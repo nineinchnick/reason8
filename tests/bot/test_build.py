@@ -232,7 +232,7 @@ def test_live_state_scripts_declare_the_same_functions():
     ours = build.live_state_script(True)
     stock = build.live_state_script(False)
     assert ours.count("{") == ours.count("}") and stock.count("{") == stock.count("}")
-    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 12
+    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 13
 
 
 def test_library_bindings_are_those_the_scripts_call():
@@ -325,6 +325,19 @@ def test_assemble_with_next_order_files(tmp_path):
     assert without["next_order_sha256"] is None and without["stand_in_sha256"] is None
     assert without["stand_in_rows"] == 0
     assert facts["builder_model"] is None and "reason8/builder_model.json" not in files
+
+
+def test_assemble_with_factory_counts(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    inputs = make_inputs(tmp_path, stock_hash)
+    counts = {"phases_until_seconds": [300, 600], "units_per_order": {"armpw": [2.0, 6.04]}}
+    (inputs["source_dir"] / "factory_counts.json").write_text(json.dumps(counts))
+    files, facts = build.assemble(**inputs)
+    assert "factory_counts.json" not in files
+    assert files["reason8/factory_counts.txt"].endswith(b"phases 300 600\narmpw 2.0 6.04\n")
+    assert facts["factory_counts_sha256"] is not None
+    limited, _ = build.assemble(**inputs, limits_only=True)
+    assert "reason8/factory_counts.txt" not in limited  # BARb decides: no factory orders of ours
 
 
 def test_assemble_with_a_builder_model(tmp_path):

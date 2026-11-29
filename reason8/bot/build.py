@@ -25,6 +25,9 @@ The AI folder <shortName>/<version>/ is put together from five sources:
      reactions.json (`reason8 bot export-reactions`) is turned into the table
      script/<profile>/reason8/reaction_table.as of the reaction delays and
      batches (ADR 0004).
+     factory_counts.json (`reason8 bot export-factory-counts`) into
+     reason8/factory_counts.txt, how many units our library's factory order
+     makes.
      next_order.json (`reason8 bot export-next-order`) is turned into the
      table script/<profile>/reason8/next_order_table.as, and stand_in.json
      into the stand-in model's reason8/stand_in.txt, which our library reads
@@ -65,6 +68,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from reason8.bot import library as native
+from reason8.bot.factory_counts import counts_text
 from reason8.game.maps import MapMetadata, load_map_list
 from reason8.game.package import find_game_package, read_package
 from reason8.headless.run import find_engine
@@ -75,6 +79,7 @@ BASE_AI = Path("AI") / "Skirmish" / "BARb" / "stable"
 GAME_SIDE_PREFIX = "luarules/configs/barb/stable/"
 NEXT_ORDER_NAME = "next_order.json"
 REACTIONS_NAME = "reactions.json"
+FACTORY_COUNTS_NAME = "factory_counts.json"
 STAND_IN_NAME = "stand_in.json"  # temporary: until the learned model is in
 BASE_NAME = "base.json"
 MANIFEST_NAME = "reason8_build.json"
@@ -82,6 +87,7 @@ LIVE_STATE = "reason8/live_state.as"
 REACTION_TABLE = "reason8/reaction_table.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 STAND_IN = "reason8/stand_in.txt"  # read by our library (ai/native/NextOrder.cpp)
+FACTORY_COUNTS = "reason8/factory_counts.txt"  # read by our library (ai/native/FactoryCounts.h)
 MODEL = "reason8/builder_model.json"  # the learned model, read by our library instead
 POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library before the trees
 # none by default: the trees stay until the policy plays better (ADR 0006, ADR 0007); the
@@ -269,6 +275,7 @@ def live_state_script(available: bool) -> str:
             "bool ReactionDelays() { return Reason8ReactionDelays(); }\n"
             "bool ModelOrders() { return Reason8ModelOrders(); }\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@ unit) { return Reason8GiveOrder(unit); }\n"
+            "int OrderUnits(IUnitTask@ task) { return Reason8OrderUnits(task); }\n"
             "void UsualSpot(float x, float z) { Reason8UsualSpot(x, z); }\n"
             "void BarbOrdered(CCircuitUnit@ unit, IUnitTask@ task)\n"
             "{ Reason8BarbOrdered(unit, task); }\n"
@@ -287,6 +294,7 @@ def live_state_script(available: bool) -> str:
             "bool ReactionDelays() { return true; }  // the option is read by our library\n"
             "bool ModelOrders() { return false; }  // the model decides only with our library\n"
             "IUnitTask@ GiveOrder(CCircuitUnit@) { return null; }\n"
+            "int OrderUnits(IUnitTask@) { return 1; }\n"
             "void UsualSpot(float, float) {}\n"
             "void BarbOrdered(CCircuitUnit@, IUnitTask@) {}\n"
             "void SetStart(const string& in, const string& in) {}\n"
@@ -374,6 +382,7 @@ def assemble(
             NEXT_ORDER_NAME,
             STAND_IN_NAME,
             REACTIONS_NAME,
+            FACTORY_COUNTS_NAME,
         ):
             continue
         if name in stock:
@@ -405,8 +414,11 @@ def assemble(
     files[f"script/{profile}/{NEXT_ORDER_TABLE}"] = next_order_table(next_order, roles).encode(
         "utf-8"
     )
+    factory_counts_path = source_dir / FACTORY_COUNTS_NAME
     if not limits_only:  # without a model in the AI's folder our library leaves it to BARb
         files[STAND_IN] = stand_in_text(stand_in).encode("utf-8")
+        if factory_counts_path.is_file():
+            files[FACTORY_COUNTS] = counts_text(read_optional(factory_counts_path)).encode("utf-8")
     model_facts = None
     policy_facts = None
     if policy is not None and not limits_only:
@@ -439,6 +451,7 @@ def assemble(
         "next_order_sha256": file_sha256(next_order_path),
         "stand_in_sha256": file_sha256(stand_in_path),
         "stand_in_rows": len(stand_in.get("rows", [])),
+        "factory_counts_sha256": file_sha256(factory_counts_path),
         # the neural policy, or None: the trees or the stand-in answer
         "policy": policy_facts,
         # the learned trees, or None: the policy or the stand-in answers
