@@ -3,17 +3,17 @@
 ## Summary
 
 A model trained on every order of the first 20 minutes predicts the next order
-for an idle builder over the whole game clearly better than the first model
-and the n-grams, but on the opening alone it is a little worse than the first
-model, and its file is three times as large. On the 285 held-out games,
-`builder_v2` gets 61.8% of the steps right (top-1) over the first 20 minutes,
-against 56.9% for `builder_v1`, which was trained on the openings only, and
-50.8% for the best n-gram. It is better than `builder_v1` from the fourth
-minute on and gains with the game: 66.3% in minutes 16 to 20, where
-`builder_v1` falls to 53.5%. On the first 30 steps of the openings, where
-`builder_v1` was scored, it gets 60.8% against 62.3%, 1.5 points less. Skill
-adds nothing measurable (+0.0 points). The file is 221 MB of JSON with 489
-classes and 868,692 nodes, against 73.5 MB for `builder_v1`.
+for an idle builder over the whole game clearly better than the model trained
+on the openings and the n-grams, but on the opening alone it is a little worse
+than the openings' model, and its file is three times as large. On the 285
+held-out games, `builder_v2` gets 61.8% of the steps right (top-1) over the
+first 20 minutes, against 56.9% for `builder_v1`, which was trained on the
+openings only, and 50.8% for the best n-gram. It is better than `builder_v1`
+from the fourth minute on and gains with the game: 66.3% in minutes 16 to 20,
+where `builder_v1` falls to 53.5%. On the first 30 steps of the openings,
+where `builder_v1` was scored, it gets 60.8% against 62.3%, 1.5 points less.
+Skill adds nothing measurable (+0.0 points). The file is 221 MB of JSON with
+489 classes and 868,692 nodes, against 73.5 MB for `builder_v1`.
 
 More training games still help, but less with each doubling: on validation
 from 60.0% with 150 games to 61.9% with 1,200, +0.4 points for the last
@@ -24,18 +24,18 @@ clicked orders and on the openings it costs nothing.
 
 What can be used:
 
-- `builder_v2` and `builder_v2_no_skill` (`data/models/whole_game/`) are files
-  of the same format as `builder_v1`, with more inputs and classes; the bot's
-  evaluator reads them as they are, and what the bot needs to play them past
-  first contact is [listed below](#what-the-bot-needs).
+- `builder_v2` (`data/models/whole_game/`) is the model the bot plays, for the
+  whole game; its file and inputs are in
+  [`builder-model.md`](../reference/builder-model.md).
 - The whole-game decision table `context_v3`
   ([`context-dataset.md`](../reference/context-dataset.md)) holds the
   openings' orders unchanged, so models of the openings and of the whole game
   are scored on the same rows.
-- Whether the bot should keep `builder_v1` for the opening and switch to the
-  whole-game model after it, or play one model throughout, the in-game
-  measures have to decide: 1.5 points on the opening against 4.9 over the
-  whole game, and a file three times the size.
+- More training games would still help a little; training on all of them needs
+  the CPU, a share of each game's steps, or fewer classes.
+- Of the three inputs the bot cannot give as players did, none is worth
+  keeping; `step_idx` is the next to drop if the bot's counts drift from
+  players'.
 
 Recorded in
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
@@ -44,14 +44,14 @@ and
 
 ## The table
 
-`reason8 context build` now takes every build order and job given to builders
-in the first 20 minutes of each re-simulated game, or until the game ended
-(944 of the 2,991 games did), from the state format 7 re-simulation of the
-context sample (`data/state-v7`). The opening dataset still gives the players,
-their columns and the splits by game; the build orders after the opening are
-taken from the commands by the same numbering, and those up to each opening's
-end must equal the opening dataset's, so the opening part (`in_opening`) is
-the same orders as before. On the validation split all 934,359 rows of
+`reason8 context build` takes every build order and job given to builders in
+the first 20 minutes of each re-simulated game, or until the game ended (944
+of the 2,991 games did), from the state format 7 re-simulation of the context
+sample (`data/state-v7`). The opening dataset still gives the players, their
+columns and the splits by game; the build orders after the opening are taken
+from the commands by the same numbering, and those up to each opening's end
+must equal the opening dataset's, so the opening part (`in_opening`) is the
+same orders as before. On the validation split all 934,359 rows of
 `context_v2` are in `context_v3` with the same answers, frames, builders and
 state; only the start positions differ, which `context_v2` took from the
 replay's last start pick and `context_v3` from where the commander was created
@@ -67,13 +67,13 @@ span: 161 and `other`.
 
 ## The model
 
-`builder_v2` has the inputs of `builder_v1` without the three ADR 0007 drops
-at the retrain, with the new table's unit types: the order history of one
-step, the builder, the game time, the economy, its own units, build power and
-skill, 510 inputs. It is trained like `builder_v1` (XGBoost, depth 6, 100
-rounds, the order view, classes of at least 20 steps), on 1,200 of the 2,407
-training games, drawn with seed 0. `builder_v2_no_skill` is the same without
-skill.
+`builder_v2` has the inputs of `builder_v1` without the three the bot cannot
+give as players did ([below](#the-inputs)), with the new table's unit types:
+the order history of one step, the builder, the game time, the economy, its
+own units, build power and skill, 510 inputs. It is trained like `builder_v1`
+(XGBoost, depth 6, 100 rounds, the order view, classes of at least 20 steps),
+on 1,200 of the 2,407 training games, drawn with seed 0. `builder_v2_no_skill`
+is the same without skill.
 
 ```sh
 uv run reason8 context build --state-dir data/state-v7     # -> data/datasets/context_v3/
@@ -217,42 +217,16 @@ validation (order view):
   the same over the whole game and are kept. Nothing else in the inputs is
   specific to the opening.
 
-## What the bot needs
+## In the game
 
-The files have the format of `builder_v1`
-([`builder-model.md`](../reference/builder-model.md)), and the library reads
-the unit types it counts from the file's `own_done_<type>` inputs and sets the
-inputs by name, so `ai/native/Trees.h`, `Model.h` and `ModelInputs.h` read
-`builder_v2` as they are. The inputs it no longer has are computed and
-ignored. To play it for the whole game, the bot needs:
-
-- **To stop handing over at first contact.** `next_order.as` ends the model's
-  orders at the team's first contact or at the end of the 8-minute opening
-  window; the model now has orders up to minute 20. It has seen no orders
-  after minute 20, where the bot could hand over to BARb instead.
-- **To place what the later game builds.** BARb places every structure but the
-  extractors on their usual spots; the model now orders advanced extractors,
-  fusion reactors, defences and second factories, which BARb then places as
-  its own tasks would.
-- **To load a file three times the size.** `builder_v1` took 2.8 s in an 8v8
-  game and 13.7 MB of arrays per process; at 221 MB and 868,692 nodes,
-  `builder_v2` should take about three times that, and a decision walks 48,900
-  trees instead of 28,900: an estimate, not measured in the library.
-  `reason8 model vectors --model data/models/whole_game/builder_v2.json`
-  writes test vectors for it.
-- **Perhaps a new `next_order.json`**: `reason8 bot export-next-order` takes
-  the usual order of metal spots and the stand-in from `context_v2`; with
-  `--context data/datasets/context_v3` it would take them from the whole game,
-  which has not been tried.
-
-The bot now plays `builder_v2` for the whole game, reads it, and takes the
-stand-in from `context_v3`; what came of it is in
-[`in-game.md`](../reference/in-game.md#the-whole-game-models-orders) and
-[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits).
-
-Nothing the enemy did is an input yet: after first contact the model decides
-from its own side's state only. What format 7 adds for that is in
+The bot plays `builder_v2` for the whole game, past first contact and past the
+20 minutes it was trained on; the library reads the file as it is
+([`builder-model.md`](../reference/builder-model.md#in-the-bot)). Nothing the
+enemy did is an input: after first contact the model decides from its own
+side's state only. What state format 7 would add for that is in
 [`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add).
+How the bot plays with it is in
+[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits).
 
 ## Cost
 
