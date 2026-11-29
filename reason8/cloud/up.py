@@ -58,8 +58,12 @@ def https_url(remote: str) -> str:
 
 
 def pushed_commit(requested: str | None) -> str:
-    """The full hash of `requested` (default: HEAD); exits unless origin has it."""
+    """The full hash of `requested` (default: HEAD); exits unless origin has it now.
+
+    Origin is asked first: the local copy of its branches can still name a branch that was
+    merged and deleted there, and then no instance can check the commit out."""
     commit = git("rev-parse", "--verify", f"{requested or 'HEAD'}^{{commit}}")
+    git("fetch", "--prune", "--quiet", "origin")
     branches = git("branch", "--remotes", "--contains", commit).splitlines()
     if not any(branch.strip().startswith("origin/") for branch in branches):
         raise SystemExit(
