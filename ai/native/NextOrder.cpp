@@ -355,7 +355,9 @@ struct UnitFacts {
 	bool isExtractor = false;  // among the policy's extractors
 };
 
-/* A feature that does not move: read once. */
+/* A feature that does not move: read once, and again when the id has another
+ * type or place (the engine gives a freed id to a new feature once the others
+ * run out). */
 struct FeatureFacts {
 	float x = 0.f;
 	float z = 0.f;
@@ -752,6 +754,9 @@ public:
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
 	{
+		// a new unit: nothing known of a gone one whose id it got
+		seen.Forget(unitId);
+		worked.erase(unitId);
 		if (policyModel != nullptr) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
 		}
@@ -2395,6 +2400,8 @@ private:
 				unit.moves = facts.moves;
 				if (facts.isExtractor) {
 					enemyExtractors[id] = {unit.x, unit.z};
+				} else {
+					enemyExtractors.erase(id);  // the id of a gone extractor, given to another unit
 				}
 			} else {
 				unit.type = policyNetwork->RadarBlip();
@@ -2460,12 +2467,18 @@ private:
 		features.reserve(count);
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
+			const int defId = engine->Feature_getDef(Id(), id);
+			float position[3];
+			engine->Feature_getPosition(Id(), id, position);
 			auto known = featureFacts.find(id);
+			if (known != featureFacts.end()
+				&& (known->second.defId != defId || known->second.x != position[0] || known->second.z != position[2])) {
+				featureFacts.erase(known);  // a new feature under a freed id
+				known = featureFacts.end();
+			}
 			if (known == featureFacts.end()) {
 				FeatureFacts facts;
-				facts.defId = engine->Feature_getDef(Id(), id);
-				float position[3];
-				engine->Feature_getPosition(Id(), id, position);
+				facts.defId = defId;
 				facts.x = position[0];
 				facts.z = position[2];
 				const int wreckDef = engine->Feature_getResurrectDef(Id(), id);
