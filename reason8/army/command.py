@@ -6,18 +6,22 @@ Usage::
     uv run reason8 army train                    # -> data/models/army_v1.pt
     uv run reason8 army train --without enemies --name army_v1_no_enemies
     uv run reason8 army score data/models/army_v1.pt ... --split validation
+    uv run reason8 army rollout data/models/army_v1.pt --split validation
 
 `prepare` turns every decision point of the army table into fixed-size arrays
 (`reason8.army.samples`), with the team's vector from the decision table; a stopped run
 goes on where it stopped. `train` fits the network (`reason8.army.network`) by imitation
 on the training split (`reason8.army.training`). `score` scores model files on a split
 with the protocol of ADR 0016, on the rows and with the measures of the rules in
-docs/research/army-baselines.md (`reason8.army.scoring`).
+docs/research/army-baselines.md (`reason8.army.scoring`). `rollout` decides held-out
+threats from start to end, feeding the model its own earlier orders, and sets how often
+and how soon it sends and pulls back beside the players (`reason8.army.rollout`).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from reason8.army import samples
@@ -61,6 +65,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scorer.add_argument("--pull-back-threshold", type=float, default=None)
     scorer.add_argument("--out", type=Path, default=None)
 
+    roller = commands.add_parser("rollout", help="decide held-out threats from the model's orders")
+    roller.add_argument("model", type=Path)
+    roller.add_argument("--table", type=Path, default=army.dataset_dir())
+    roller.add_argument("--samples", type=Path, default=samples.cache_dir())
+    roller.add_argument("--split", default="validation", choices=["validation", "test"])
+    roller.add_argument("--games", type=int, default=50)
+    roller.add_argument("--seed", type=int, default=0)
+    roller.add_argument("--out", type=Path, default=None)
+
 
 def _write(text: str, out: Path | None) -> None:
     print(text)
@@ -92,6 +105,12 @@ def run(args: argparse.Namespace) -> int:
         for group in args.without:
             setattr(config, f"use_{group}", False)
         print(training.train(args.samples, args.out, config))
+        return 0
+    if args.action == "rollout":
+        from reason8.army import rollout
+
+        found = rollout.run(args.model, args.table, args.samples, args.split, args.games, args.seed)
+        _write(json.dumps(found, indent=1), args.out)
         return 0
     from reason8.army import scoring
 
