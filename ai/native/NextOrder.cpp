@@ -155,6 +155,10 @@ constexpr int CMD_RECLAIM_ID = 90;
 constexpr int CMD_RESTORE_ID = 110;
 constexpr int CMD_RESURRECT_ID = 125;
 constexpr int CMD_CAPTURE_ID = 130;
+/* The time decisions take is logged every this many decisions of a team:
+ * the whole decision, from the idle builder to the orders given, batch and
+ * places included, and the time all decisions of one frame take. */
+constexpr int TIMES_LOGGED_EVERY = 512;
 /* The option of a command queued after the unit's others (shift). */
 constexpr short SHIFT_OPTION = 32;
 
@@ -533,6 +537,15 @@ public:
 		if (!on || unit == nullptr) {
 			return nullptr;
 		}
+		const auto start = std::chrono::steady_clock::now();
+		IUnitTask* task = DecideAndGive(unit);
+		Timed(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		return task;
+	}
+
+	/* What GiveOrder does, untimed. */
+	IUnitTask* DecideAndGive(CCircuitUnit* unit)
+	{
 		IUnitTask* current = unit->GetTask();
 		if (current != nullptr
 			&& (current->GetType() == IUnitTask::Type::BUILDER || current->GetType() == IUnitTask::Type::FACTORY)) {
@@ -574,6 +587,38 @@ public:
 		}
 		batchTaken = BatchTaken();
 		return Give(unit, *order, batch);
+	}
+
+	/* One decision took `milliseconds`: kept with the frame's, and the
+	 * distribution logged every TIMES_LOGGED_EVERY decisions. */
+	void Timed(double milliseconds)
+	{
+		const int frame = circuit->GetLastFrame();
+		decisionTimes.push_back(milliseconds);
+		if (frame != timedFrame) {
+			if (timedFrame >= 0) {
+				frameTimes.push_back(frameTime);
+			}
+			timedFrame = frame;
+			frameTime = 0.0;
+		}
+		frameTime += milliseconds;
+		if (decisionTimes.size() % TIMES_LOGGED_EVERY != 0) {
+			return;
+		}
+		const auto describe = [](std::vector<double> times) {
+			if (times.empty()) {
+				return std::string("none");
+			}
+			std::sort(times.begin(), times.end());
+			const auto at = [&](double share) {
+				return times[std::min(times.size() - 1, static_cast<std::size_t>(share * times.size()))];
+			};
+			return "median " + Number(at(0.5)) + " ms, p99 " + Number(at(0.99)) + " ms, max " + Number(times.back()) + " ms";
+		};
+		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.size())
+			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.size())
+			+ " frames with decisions");
 	}
 
 	/* When nothing the decision drew can be given: the most likely of the
@@ -2747,6 +2792,10 @@ private:
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
+	std::vector<double> decisionTimes;  // milliseconds of every decision
+	std::vector<double> frameTimes;  // milliseconds of every frame's decisions, but the current frame's
+	int timedFrame = -1;
+	double frameTime = 0.0;
 };
 
 std::unordered_map<int, std::unique_ptr<NextOrders>> nextOrders;
