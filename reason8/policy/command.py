@@ -9,6 +9,7 @@ Usage::
     uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
     uv run reason8 policy vectors                 # tests/models/policy_vectors.json
     uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
+    uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
 
 `prepare` turns every decision step of the decision table (``context_v3``) and the policy
 table (``policy_v1``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
@@ -18,6 +19,8 @@ the end of its schedule (`reason8.policy.training`). `score` scores model files 
 split with the protocol of ADR 0016 against the trees and the nearest-candidate baselines
 (`reason8.policy.scoring`). `export` writes a model file to the file the bot's library
 reads, `vectors` the test vectors the library is checked with (`reason8.policy.export`).
+`rollout` decides the batches of held-out steps as the library does, from the policy's own
+earlier orders, and sets them beside the players' (`reason8.policy.rollout`).
 """
 
 from __future__ import annotations
@@ -81,6 +84,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     vectors.add_argument("--out", type=Path, default=None)
     vectors.add_argument("--decisions", type=int, default=None)
 
+    roller = commands.add_parser("rollout", help="batches from the policy's own orders")
+    roller.add_argument("model", type=Path)
+    roller.add_argument("--samples", type=Path, default=samples.cache_dir())
+    roller.add_argument("--split", default="validation", choices=["validation", "test"])
+    roller.add_argument("--parts", type=int, default=4, help="chunks of the split")
+    roller.add_argument("--steps", type=int, default=60000)
+    roller.add_argument("--seed", type=int, default=0)
+    roller.add_argument("--out", type=Path, default=None)
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -113,6 +125,18 @@ def run(args: argparse.Namespace) -> int:
         config.use_strategy = not args.no_strategy
         path = training.train(args.samples, args.out, config)
         print(path)
+        return 0
+    if args.action == "rollout":
+        import json
+
+        from reason8.policy import rollout
+
+        found = rollout.run(args.model, args.samples, args.split, args.parts, args.steps, args.seed)
+        text = json.dumps(found, indent=1)
+        print(text)
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text + "\n")
         return 0
     if args.action in ("export", "vectors"):
         import json
