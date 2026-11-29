@@ -31,12 +31,12 @@ The AI folder <shortName>/<version>/ is put together from five sources:
      when there is no learned model. Our library decides the builders' next
      orders whenever the AI folder has either model; `--limits-only` installs
      neither, so BARb decides.
-  5. the neural policy (--policy: a file of `reason8 policy export`, by default
-     neural_policy_v1_no_strategy in the data directory's models/), copied to
-     reason8/policy.r8policy when it exists: our library plays it (ADR 0006).
-     Without it, the learned trees (--model: a file of `reason8 model train`,
-     by default whole_game/builder_v2), copied to reason8/builder_model.json
-     when it exists. Both are built from private data and never committed;
+  5. with --policy, the neural policy (a file of `reason8 policy export`, or
+     its name in the data directory's models/), copied to
+     reason8/policy.r8policy: our library plays it (ADR 0006). Without it, the
+     learned trees (--model: a file of `reason8 model train`, by default
+     whole_game/builder_v2), copied to reason8/builder_model.json when it
+     exists. Both are built from private data and never committed;
      without either the stand-in answers.
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
@@ -84,8 +84,9 @@ NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 STAND_IN = "reason8/stand_in.txt"  # read by our library (ai/native/NextOrder.cpp)
 MODEL = "reason8/builder_model.json"  # the learned model, read by our library instead
 POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library before the trees
-# in <REASON8_DATA_DIR>/models/: the policy trained without the strategy summary
-DEFAULT_POLICY = "neural_policy_v1_no_strategy"
+# none by default: the trees stay until the policy plays better (ADR 0006, ADR 0007); the
+# policy measured is neural_policy_v1_no_strategy in <REASON8_DATA_DIR>/models/
+DEFAULT_POLICY = "none"
 POLICY_SUFFIX = ".r8policy"
 # in <REASON8_DATA_DIR>/models/: the model of the first 20 minutes, which the bot plays for
 DEFAULT_MODEL = "whole_game/builder_v2"
@@ -473,8 +474,8 @@ def find_model(choice: str | None) -> Path | None:
 def find_policy(choice: str | None) -> Path | None:
     """The neural policy to install: a file, or a name in the data directory's models/
     (``neural_policy_v1_no_strategy`` finds ``models/neural_policy_v1_no_strategy.r8policy``).
-    None when the choice is `NO_MODEL`, or when it is the default and that file is not
-    there: the trees then answer. A policy asked for by name or path must exist."""
+    None when the choice is `NO_MODEL`, the default: the trees then answer. A policy asked
+    for by name or path must exist."""
     choice = choice or DEFAULT_POLICY
     if choice == NO_MODEL:
         return None
@@ -483,8 +484,6 @@ def find_policy(choice: str | None) -> Path | None:
         path = data_dir() / "models" / f"{choice}{POLICY_SUFFIX}"
     if path.is_file():
         return path.resolve()
-    if choice == DEFAULT_POLICY:
-        return None
     raise SystemExit(f"no policy at {path}")
 
 
@@ -572,8 +571,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy",
         default=DEFAULT_POLICY,
         help="the neural policy, played instead of the trees: a name in <data dir>/models/ "
-        f"(default {DEFAULT_POLICY}, left out when it is not there), a .r8policy file, or "
-        f"'{NO_MODEL}' to play the trees (--model)",
+        "(neural_policy_v1_no_strategy finds its .r8policy file) or a .r8policy file; "
+        f"default '{NO_MODEL}': the trees (--model) play, as ADR 0007 decides",
     )
     parser.add_argument(
         "--allow-base-drift",
