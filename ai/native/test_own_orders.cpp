@@ -187,6 +187,27 @@ void TheNearestSectorWhereItCanStandIsFound()
 	EXPECT(reason8::NearestSector(none, 3, FakePosition{0.f, 0.f}, distance) == nullptr);
 }
 
+void WideSearchesAreCapped()
+{
+	reason8::SiteSearchBudget budget(2, 3);
+	budget.NewDecision(10);
+	EXPECT(budget.Take(10) && budget.Take(10));
+	EXPECT(!budget.Take(10));  // two a decision
+	budget.NewDecision(10);
+	EXPECT(budget.Take(10));
+	EXPECT(!budget.Take(10));  // three a frame
+	budget.NewDecision(11);
+	EXPECT(budget.Take(11));  // a new frame
+	EXPECT(budget.Refused() == 2);
+
+	reason8::Unplaceable unplaceable(512.f, 300);
+	unplaceable.Remember(42, 100.f, 100.f, 1000);
+	EXPECT(unplaceable.Recent(42, 400.f, 20.f, 1299));  // the same square, soon after
+	EXPECT(!unplaceable.Recent(42, 600.f, 100.f, 1100));  // another square
+	EXPECT(!unplaceable.Recent(7, 100.f, 100.f, 1100));  // another type
+	EXPECT(!unplaceable.Recent(42, 100.f, 100.f, 1300));  // forgotten
+}
+
 void ADamagedTableMakesNoHugeOrder()
 {
 	std::istringstream table("phases 300\narmpw 1e9\narmck nan\narmflea -5\n");
@@ -220,6 +241,7 @@ int main()
 	AGuardIsTheLastOrderOfItsBatch();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
+	WideSearchesAreCapped();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	if (failures != 0) {

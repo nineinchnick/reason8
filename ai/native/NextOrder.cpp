@@ -147,6 +147,14 @@ constexpr float POLICY_SITE_RADIUS = 400.f;
  * keep a gap around structures that blow up (a converter's yard, a wind
  * turbine's or a defence's circle) and none between walls. */
 constexpr float CELL_SITE_RADIUS = 16.f;
+/* Site searches wider than POLICY_SITE_RADIUS run at most this many times a
+ * decision and a frame, and a structure type one found no site for around a
+ * place (a square of UNPLACEABLE_CELL) is not searched for there again for
+ * UNPLACEABLE_FRAMES: 10 s, two decisions of a builder that waits. */
+constexpr int WIDE_SEARCHES_PER_DECISION = 2;
+constexpr int WIDE_SEARCHES_PER_FRAME = 4;
+constexpr float UNPLACEABLE_CELL = 512.f;
+constexpr int UNPLACEABLE_FRAMES = 10 * 30;
 /* Most features a team can see, for the buffer of getFeatures. */
 constexpr int MAX_FEATURES_SEEN = 30000;
 /* The engine's command ids a builder's work is read from (the state export's
@@ -548,6 +556,7 @@ public:
 	/* What GiveOrder does, untimed. */
 	IUnitTask* DecideAndGive(CCircuitUnit* unit)
 	{
+		wideSearches.NewDecision(circuit->GetLastFrame());
 		IUnitTask* current = unit->GetTask();
 		if (current != nullptr
 			&& (current->GetType() == IUnitTask::Type::BUILDER || current->GetType() == IUnitTask::Type::FACTORY)) {
@@ -620,7 +629,8 @@ public:
 		};
 		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.size())
 			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.size())
-			+ " frames with decisions");
+			+ " frames with decisions; wide site searches not run: " + std::to_string(wideSearches.Refused())
+			+ " over the budget, " + std::to_string(searchesRemembered) + " found no site there lately");
 	}
 
 	/* When nothing the decision drew can be given: the most likely of the
@@ -1164,7 +1174,7 @@ private:
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
 		};
-		springai::AIFloat3 site = terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
+		springai::AIFloat3 site = WideSearch(built, center, SITE_SEARCH_RADIUS, facing, predicate);
 		std::string what = "a free site";
 		if (!geom::is_valid(site)) {
 			site = SiteWhereItCanStand(built, center, facing, predicate, what);
@@ -1322,13 +1332,40 @@ private:
 		}
 		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
 			what = "the nearest site where it can stand, the place cannot hold it";
-			return terrain->FindBuildSite(built, near, distance + POLICY_SITE_RADIUS, facing, predicate);
+			return WideSearch(built, near, distance + POLICY_SITE_RADIUS, facing, predicate);
 		}
 		springai::AIFloat3 center = sector;
 		circuit::CTerrainManager::CorrectPosition(center);
 		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
 			+ " from the place";
 		return terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, facing, predicate);
+	}
+
+	/* BARb's site finder within `radius` of `center`, which runs over up to
+	 * 40,000 places when the radius is wide: at most WIDE_SEARCHES_PER_DECISION
+	 * and WIDE_SEARCHES_PER_FRAME of those, and none for a structure type one
+	 * found no site for around the same place lately. Invalid when there is no
+	 * site or the search does not run. */
+	springai::AIFloat3 WideSearch(CCircuitDef* built, const springai::AIFloat3& center, float radius, int facing,
+		circuit::CTerrainManager::TerrainPredicate& predicate)
+	{
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		if (radius <= POLICY_SITE_RADIUS) {
+			return terrain->FindBuildSite(built, center, radius, facing, predicate);
+		}
+		const int frame = circuit->GetLastFrame();
+		if (unplaceable.Recent(built->GetId(), center.x, center.z, frame)) {
+			++searchesRemembered;
+			return -RgtVector;
+		}
+		if (!wideSearches.Take(frame)) {
+			return -RgtVector;
+		}
+		const springai::AIFloat3 site = terrain->FindBuildSite(built, center, radius, facing, predicate);
+		if (!geom::is_valid(site)) {
+			unplaceable.Remember(built->GetId(), center.x, center.z, frame);
+		}
+		return site;
 	}
 
 	/* Whether a structure `built` can stand anywhere on this map: a tidal
@@ -2842,6 +2879,9 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	SiteSearchBudget wideSearches{WIDE_SEARCHES_PER_DECISION, WIDE_SEARCHES_PER_FRAME};
+	Unplaceable unplaceable{UNPLACEABLE_CELL, UNPLACEABLE_FRAMES};
+	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
 	std::vector<double> decisionTimes;  // milliseconds of every decision

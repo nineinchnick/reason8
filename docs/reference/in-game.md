@@ -677,7 +677,11 @@ Carrying it out
   When it is within 1,200 of the place, the site BARb's site finder gives
   nearest the place itself, reaching that sector; when it is further, the site
   nearest the sector's centre, and the log says how far it is. When the place
-  is in such a sector already, its searches have run and there is none.
+  is in such a sector already, its searches have run and there is none. A site
+  search wider than 400 (up to 40,000 places, each with BARb's masks, the
+  engine's check and reachability) runs at most twice a decision and four
+  times a frame, and a structure type one found no site for around a place (a
+  square of 512) is not searched for there again for 10 s.
 
   A structure's site, while it is planned, is marked on BARb's blocking map,
   as BARb's builder tasks mark theirs, so that BARb's block masks keep their
