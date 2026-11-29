@@ -545,7 +545,7 @@ def with_spawn_positions(
     commander was created (`commander_spawns`) instead of the replay's start point.
 
     The replay's start is the player's last start pick, which the game may have refused
-    (docs/decisions/0011). The position is the spawn point nearest to the spawn on the
+    (ADR 0014). The position is the spawn point nearest to the spawn on the
     side of the player's recorded position, as `reason8.game.positions.position_of` finds
     it. Players without a spawn, or on a map without a layout in `map_list`, keep theirs.
     """

@@ -999,7 +999,7 @@ function widget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, attackerD
 end
 
 -- A factory or builder that ran out of orders: BAR's interface lists it as idle, and the
--- player's next order to it is their reaction (docs/decisions/0008).
+-- player's next order to it is their reaction (ADR 0004).
 function widget:UnitIdle(unitID, unitDefID, unitTeam)
 	local unitDef = unitDefID and UnitDefs[unitDefID]
 	if unitDef and (unitDef.isBuilder or unitDef.isFactory) then
