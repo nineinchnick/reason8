@@ -114,12 +114,30 @@ now.
 - On held-out games the policy predicts the next order a little better than
   the trees (62.7% against 61.8%) and the targets of jobs and spots of
   extractors far better than the nearest candidate; it places the first
-  structure of a step no better than at the builder. Whether it plays better
-  than the trees is for the game to show, once the library evaluates it.
+  structure of a step no better than at the builder.
+- **The library plays it**, trained without the strategy summary
+  (`neural_policy_v1_no_strategy`, `bot build --policy`): a file of 32-bit
+  weights it evaluates in plain C++, its inputs gathered from the game as the
+  samples hold them, matching the state export of the same game
+  ([`policy-file.md`](../reference/policy-file.md),
+  [`in-game.md`](../reference/in-game.md#the-neural-policys-orders)). A
+  target, metal spot or place is the one it scores highest among those the
+  game allows; a batch's later orders are queued until its stop answer, drawn,
+  up to 8.
+- **It plays worse than the trees.** Against stock BARb with the limits off it
+  has built 98% of BARb's metal value at 4:00, 77% at 10:00, 48% at 15:00 and
+  16% at 20:00, against 97%, 85%, 65% and 37% for the trees, with 2.2
+  extractors at 15:00 against the trees' 3.2 and BARb's 7.0
+  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)). It drags
+  long rows of wind turbines, metal makers and dragon's teeth and orders few
+  extractors after the opening. Its jobs find targets more often than the
+  trees' nearest candidate did. So the trees stay in the bot by default.
 - Fights, and which areas to hold, are not part of this policy; they follow as
   models of their own or as parts of this one.
 - Team play (answering help requests and raids, following a team captain's
   requests) becomes part of the policy's inputs and answers later; at first
   the policy sees its allies only as part of the state.
 - Revisit if the policy does not beat the trees in the game after it reads
-  places and targets: then the gap is elsewhere.
+  places and targets: then the gap is elsewhere. Its first version, which
+  reads them, does not; what it decides past the opening (its batches, the
+  economy it builds, no answer to the enemy) is where to look next.

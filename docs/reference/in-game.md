@@ -16,24 +16,25 @@ ships with BAR, and the scripts mentioned here.
   install it as the Skirmish AI `Reason8`. It loads next to stock BARb and
   plays against it headlessly. With the engine's own library instead, it needs
   no C++ build at all.
-- **The model decides each builder's next order.** For the whole game the bot,
-  as one player, decides the next order for every unit with build power that
-  has nothing to do, by consulting one model of the team's state, and our
-  library gives the engine's commands for it, choosing the place or target
-  with a stand-in: the metal spots players usually take, otherwise the nearest
-  candidate ([When the model decides](#when-the-model-decides)). This is the
-  bot's only mode: it is meant to be a player of its own, not BARb with a
-  learned start. The model is the learned one of
-  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
-  `builder_v2`, trained on the first 20 minutes: our library evaluates its
-  trees and computes its inputs from the live game, the same inputs the
-  decision table has, checked against the state export. It reads the 221 MB
-  file in 6.4 to 8.1 s once per process and takes 1.7 ms a decision. 92% of
-  the orders it gives are carried out and none goes to BARb, but construction
-  turrets' and rezbots' jobs mostly have no target, and they wait
-  ([The bot's own orders](#the-bots-own-orders)). Its economy is as much
-  weaker than BARb's as when BARb's tasks carried the orders out
-  ([`evaluation.md`](evaluation.md#the-bots-own-commands)).
+- **The model decides each builder's next order, and where and on what.** For
+  the whole game the bot, as one player, decides the next order for every unit
+  with build power that has nothing to do, by consulting one model, and our
+  library gives the engine's commands for it
+  ([When the model decides](#when-the-model-decides)). Built with `--policy`,
+  the model is the neural policy of
+  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  which decides the answer, its target, metal spot or place and facing, and
+  whether another order of the batch follows; the library evaluates it in
+  plain C++ from a 2.3 MB file, with inputs gathered from the live game as its
+  samples hold them, checked against the state export, in about 1.7 ms a
+  decision. This is the bot's only mode: it is meant to be a player of its
+  own, not BARb with a learned start. It plays as well as the trees of
+  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+  in the opening and worse after: long drags of wind turbines, metal makers
+  and dragon's teeth, few extractors
+  ([`evaluation.md`](evaluation.md#the-neural-policy)). So the trees stay the
+  default, as ADR 0006 decides until the policy plays better: `builder_v2`
+  decides the answer, and a stand-in the place or target.
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -293,10 +294,13 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    position from the map list, and `stand_in.json` into the stand-in's
    `reason8/stand_in.txt`, which our library reads.
    `script/hard/reason8/live_state.as` is generated for the library installed;
-5. the learned builder model (`--model`, by default `whole_game/builder_v2` in
-   the data directory's `models/`), copied to `reason8/builder_model.json`
-   when it is there. It is built from players' data and never committed;
-   `reason8_build.json` records its name, size and SHA-256.
+5. with `--policy` (a file `reason8 policy export` writes, or its name in the
+   data directory's `models/`, such as `neural_policy_v1_no_strategy`), the
+   neural policy, copied to `reason8/policy.r8policy`; without it the learned
+   trees (`--model`, by default `whole_game/builder_v2`), copied to
+   `reason8/builder_model.json` when it is there. Both are built from players'
+   data and never committed; `reason8_build.json` records the name, size and
+   SHA-256 of the one installed.
 
 The tables are rows of strings, split by the script when it reads them: the
 480 openings of the retired opening table as nested script arrays made each AI
@@ -553,12 +557,20 @@ which has no model, BARb decides every order.
 
 The model
 
-: The learned trees of ADR 0007, `reason8/builder_model.json` in the AI folder
-  ([`builder-model.md`](builder-model.md)): `builder_v2`, trained on every
-  order of the first 20 minutes, by default. The library reads it when the AI
-  starts, once per process for all its AIs: 6.4 to 8.1 s and 28.5 MB of arrays
-  in an 8v8 game for the 221 MB file, about 1.7 ms a decision
-  ([Loading and deciding](#loading-and-deciding)). Without that file a
+: With `bot build --policy`, the neural policy of
+  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  `reason8/policy.r8policy` in the AI folder
+  ([`policy-file.md`](policy-file.md)): `neural_policy_v1_no_strategy`, the
+  policy trained without the strategy summary, is the one measured. It decides
+  the answer, and for it the target, the metal spot or the place and facing,
+  and whether another order of the batch follows. The library reads the 2.3 MB
+  file once per process in a few milliseconds and takes about 1.5 ms a
+  decision, 0.8 ms of it reading the game ([Cost](#cost)). Without the policy,
+  the default, the learned trees of ADR 0007 answer,
+  `reason8/builder_model.json` ([`builder-model.md`](builder-model.md)):
+  `builder_v2`, 6.4 to 8.1 s to read the 221 MB file and about 1.7 ms a
+  decision ([Loading and deciding](#loading-and-deciding)); they decide only
+  the answer, and the stand-in below the place or target. Without either a
   **stand-in** answers: NOT the learned model, but a fixed table of how often
   players' builders of each unit got each answer in each of the first 20
   minutes, measured on the training split of the decision table `context_v3`
@@ -569,10 +581,13 @@ The model
 The inputs
 
 : Computed from the live game for every decision, as the decision table
-  defines them ([The model's inputs](#the-models-inputs)). The AI option
-  `skill` sets the skill the model is told; empty, it is the 90th percentile
-  of the training players' skill (45.5 for `builder_v2`, 43.9 for
-  `builder_v1`), high but inside the range seen in training, as ADR 0007 asks.
+  defines them ([The model's inputs](#the-models-inputs)), and for the policy
+  the units, features and metal spots the team has, as its samples hold them
+  ([The entities](#the-entities)). The AI option `skill` sets the skill the
+  model is told; empty, it is the 90th percentile of the training players'
+  skill (45.5 for `builder_v2` and the policy, which reads the same vector,
+  43.9 for `builder_v1`), high but inside the range seen in training, as ADR
+  0007 asks.
 
 The answer
 
@@ -596,11 +611,13 @@ Carrying it out
   the model decides what, and where or on what is chosen among the candidates
   the game allows. Our library gathers the candidates, BARb's library
   answering only questions (can this site be built on, can the builder get
-  there safely, which metal spots are free, which features the team sees), and
-  `PlacesAndTargets` chooses one. Until a model decides places and targets the
-  stand-in `NearestStandIn` chooses: for an extractor the metal spot its
-  position's players usually take first among those left, otherwise the
-  nearest candidate. What a player means by the order:
+  there safely, which metal spots are free, which features the team sees).
+  With the policy, the candidate it finds most likely is taken
+  ([Places and targets from the policy](#places-and-targets-from-the-policy));
+  with the trees the stand-in `NearestStandIn` chooses: for an extractor the
+  metal spot its position's players usually take first among those left,
+  otherwise the nearest candidate. What a player means by the order, with the
+  trees:
 
   - a unit, by a factory: build it;
   - a structure of a type the team is building already: help build it (repair
@@ -628,6 +645,44 @@ Carrying it out
   While the team stalls (metal or energy nearly gone), a structure that is not
   an extractor, a geothermal or another energy building is built at BAR's low
   build priority, so that the economy is built first.
+
+Places and targets from the policy
+
+: The candidates are the same; the policy chooses among them:
+
+  - a job: the target the policy's pointer scores highest among the targets
+    the game allows; when it sees none of them (they are beyond the 128 units
+    or 256 features nearest to the builder), the nearest;
+  - an extractor: the free metal spot it scores highest;
+  - a geothermal plant: the free vent nearest to the place it finds most
+    likely;
+  - any other structure: the policy's facing, and the first cell around its
+    three most likely anchors, in the order of the joint probability of anchor
+    and cell, that can be built on (inside the map, free for BARb and the
+    engine with that facing, not overlapping a site another order of the bot
+    plans, reachable safely), at most 64 tried; when none can, the site BARb's
+    site finder gives within 400 of the most likely one. A place the engine
+    refuses is not tried again for the order, and placing again goes on down
+    the same list;
+  - a structure of a type the team is already building is helped only for a
+    factory: the policy points at a structure to help build with the answer
+    `assist`, and a build order on an unfinished structure's place helps build
+    it.
+
+Batches
+
+: With the policy, an order can be the first of a batch, as a player's drag or
+  queue. The policy draws whether the order is the last of its batch with the
+  probability its stop answer gives; while it is not, the next order is
+  decided from the one before it (the policy's answers for that order of the
+  batch, masked and drawn as the first, and its place or target), up to 8
+  orders. A later order that cannot be given ends the batch, and one does not
+  take a spot, target or site an earlier one took. The batch's orders are sent
+  in one frame, the later ones queued with shift (a factory queues without
+  it), so the governor counts one action per kind of order, as for a drag. The
+  order ends when the builder is idle after the last; it is stuck only when it
+  is far from every place of the batch. All orders of a batch enter the order
+  history when the first is carried out.
 
 Following it
 
@@ -729,11 +784,42 @@ Log
   Reason8 next order: team 0: first contact at frame 7472, armpw by corllt; the model goes on
   ```
 
+  These lines are from a game with the trees.
+
   The first AI of the process to start reads the model
   (`read in 6.4 s, 28.5 MB` in place of `shared with an AI of this process`);
   without the file the line names the stand-in and says why. The inputs of
   every fourth decision of a team are logged: every name, every number but
   zero, `?` for a missing one.
+
+  With the policy, the lines say how each place or target was chosen, and a
+  batch's later orders follow its first:
+
+  ```
+  Reason8 next order: team 0: model neural_policy_v1_no_strategy (the neural policy) from reason8/policy.r8policy: 554175 weights, 561 answers, 510 inputs and the entities, read in 0.004 s, 2.26 MB; skill 45.5039101 (the 0.9 quantile of training); 90 metal spots, the first worth 9.01917648; batches of at most 8
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: model chose armmex 0.99; 1 of 29 possible of 561 at 10% or more: armmex 0.99 armwin 0.01 ...
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: order 2 of the batch: then armmex 0.99
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: order 3 of the batch: then armwin 0.87
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: entities at 711 7215; units 18284:50:0:-1:0:0:100:100:12:15 ...; features 28536:-39:386:0:250:-1 ...; spots 0:5745:-6903:9.01562:0 ...
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: gave armmex: build armmex, usual spot 1 of 10, metal spot 58 at 808 7416, the policy's choice 1, p 0.73, of 90 it sees of 90 spots
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: queued armmex: build armmex, usual spot 2 of 10, metal spot 54 at 536 7168, the policy's choice 1, p 0.94, of 89 it sees of 89 spots; order 2 of the batch
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: queued armwin: build armwin, a cell near the order before at 808 7120, the policy's place 1, p 0.08; order 3 of the batch
+  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, chosen at frame 25
+  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, queued at frame 25
+  Reason8 next order: team 0: frame 2545: armcom 18284 commander: gave assist: guard, factory armlab 26214 at 912 7152, the policy's choice 1, p 0.99, of 1 it sees of 1 target
+  Reason8 next order: team 0: frame 3081: armrectr 9533 other: gave reclaim: reclaim, cycas8 12447 at 1658 8494, the policy's choice 62, p 0.00, of 2 it sees of 2 targets
+  Reason8 next order: team 0: the policy's decisions take 0.78 ms to gather the inputs and 0.91 ms in the network, a mean of 1025
+  ```
+
+  `the policy's choice 62` is the rank among every unit or feature the policy
+  sees of the one taken: here its 61 more likely targets were none the game
+  allows (no metal in them, out of reach). `the policy's place 1` is the rank
+  of the cell taken among those tried; `p` is the policy's probability of that
+  target, spot or anchor and cell. The entities of every 32nd decision of a
+  team are logged, from the first, for the check below
+  (`id:type:side:task:dx:dz:health:build:age:flags` for a unit,
+  `id:dx:dz:metal:energy:wreck` for a feature, `index:dx:dz:metal:state` for a
+  metal spot), and every 256th decision the mean time a decision has taken.
 
   The answers held back are named at the end of a decision's line.
 
@@ -755,18 +841,25 @@ Log
   carried out and those that helped build, where the extractors went, how long
   the first AI took to read the model, the team's first contact, the orders
   BARb gave the units left to it (`barb_orders`) and the decisions whose
-  inputs were logged. Under `own_orders` it counts the bot's own orders per
-  game minute (`by_minute`) and per builder unit (`by_builder`): given,
-  carried out, refused (no place or target), redrawn, ended at once, placed
-  again and waits, and how they ended (`ended`). A choice drawn again belongs
-  to its decision, whose outcome is its last choice's. The share ended at once
-  is read from the decisions alone, so it works for the logs of earlier builds
-  too; those, whose orders were BARb's tasks, have no `own_orders` and count a
-  decision without an order as left to BARb. A team passes when the model
-  decided some of its orders. An AI built under another short name
-  (`--short-name`) logs under that name; one built before that logs as
-  Reason8, and `reason8 bot check --ai NAME` reads its lines for the teams the
-  replay gives it.
+  inputs were logged. With the policy, `policy` counts the batches (how many
+  decisions queued later orders, how many orders were queued, by answer and by
+  their place in the batch, how many were carried out, how many batches ended
+  on an order that could not be given), how targets and metal spots were
+  chosen (the policy's pick, how often its first, and the nearest when it saw
+  none of the candidates), how places were chosen (a cell it scored, how often
+  its first, the median rank of the cell taken, and BARb's site finder when
+  none could be built on) and the time a decision took. Under `own_orders` it
+  counts the bot's own orders per game minute (`by_minute`) and per builder
+  unit (`by_builder`): given, carried out, refused (no place or target),
+  redrawn, ended at once, placed again and waits, and how they ended
+  (`ended`). A choice drawn again belongs to its decision, whose outcome is
+  its last choice's. The share ended at once is read from the decisions alone,
+  so it works for the logs of earlier builds too; those, whose orders were
+  BARb's tasks, have no `own_orders` and count a decision without an order as
+  left to BARb. A team passes when the model decided some of its orders. An AI
+  built under another short name (`--short-name`) logs under that name; one
+  built before that logs as Reason8, and `reason8 bot check --ai NAME` reads
+  its lines for the teams the replay gives it.
 
 ### The model's inputs
 
@@ -819,7 +912,51 @@ Checked against training
   (`reason8/bot/model_inputs.py`), computes the inputs of every logged
   decision again from the state export of the same game, the way the table
   does, encodes both rows as the trees read them, and lists every input that
-  differs (`model_inputs_by_team`).
+  differs (`model_inputs_by_team`). The policy reads the same inputs, so the
+  same check holds for it.
+
+#### The entities
+
+The policy also reads the units, features and metal spots the team has, as
+`reason8 policy prepare` takes them from a re-simulated replay
+(`reason8.context.entities`, `reason8.policy.samples`), in `LiveEntities.h`
+and `NextOrder.cpp`. The state is that of the frame before the decision's,
+around the builder:
+
+Units
+: The team's own and its allies' (`getFriendlyUnits`), and the enemy units in
+  its sight or on its radar (`getEnemyUnits`); an enemy is in sight when the
+  engine tells its health. The 128 nearest to the builder, with their type
+  (the radar blip's for an enemy on radar only), side, what a builder of the
+  team works on (from its first command; -1 for one that never had work, and
+  for allies and enemies, whose commands the library does not see), place,
+  health, build progress, how long ago its place was seen, and whether it is
+  finished, in sight and of a type that moves. As in the export, a unit that
+  moves or is being built is where the last snapshot saw it (every 150 frames:
+  the library takes the same snapshot of what the team sees), or the team's
+  own unit where its last idle or created event was, with the health and build
+  progress of that snapshot; a finished structure is where it stands, its
+  health unknown; a unit being built is at 0 until its first snapshot.
+
+Features
+: The 256 nearest of those the team sees (`getFeatures`), with the metal and
+  energy left in them and the unit a wreck can be resurrected as.
+
+Metal spots
+: Every spot of BARb's metal manager, with its worth divided by 255 (the
+  game's spot finder sums the metal map's bytes, the map metadata the samples
+  use scales a byte of 255 to 1; without it the policy built dragon's teeth
+  instead of extractors) and who has an extractor within 80 of it: the team,
+  an ally, or an enemy, once the team has seen it and while BARb's enemy
+  manager knows it.
+
+Checked against training
+: `reason8 bot check --state` (`reason8/bot/policy_inputs.py`) makes the
+  team's entities at every logged decision's state frame from the state export
+  of the same game, the way the policy table and `policy prepare` do, around
+  the same place, and counts per team (`policy_inputs_by_team`) how many of
+  the units and features logged are in the expected slots, how often each of
+  their fields and each metal spot's state and worth agree.
 
 ### What a script can see and do
 
@@ -1009,6 +1146,61 @@ AI folder in `<write dir>/AI/Skirmish/` instead of the engine folder
 Default options
 : The profile (`hard`) and `game_config = false` are taken from our
   `AIOptions.lua` when the start script sets nothing.
+
+### The neural policy's orders
+
+**Summary.** With the neural policy the library's inputs are those of
+training: in 10 games the entities it gave the policy matched those made from
+the state export of the same game for 98% of the units and nearly all features
+and metal spots, and the vector for 405 of 414 decisions checked. A decision
+took 0.81 ms to read the game and 0.86 ms in the network. Its orders turn into
+work as the trees' did, and its jobs find a target more often: construction
+turrets and rezbots wait after 48% and 61% of their decisions, against 57% and
+67% with the trees.
+
+The 10 games of [The neural policy](evaluation.md#the-neural-policy), counted
+by `reason8 bot check --infolog --state` and summed over the 80 Reason8 teams.
+By kind of builder:
+
+| builder      | decisions | carried out | ended at once | without order |
+| ------------ | --------: | ----------: | ------------: | ------------: |
+| commander    |     3,734 |       96.3% |          3.7% |          0.0% |
+| construction |    10,057 |       96.1% |          3.8% |          0.0% |
+| factory      |     6,327 |      100.0% |          0.0% |          0.0% |
+| tower        |    25,451 |       48.4% |          3.1% |         48.3% |
+| other        |    35,671 |       35.1% |          4.3% |         60.6% |
+
+How the 47,060 orders with commands ended: done 41,206, guards timed out
+2,427, nothing started 1,791, the builder destroyed 996, unfinished 323, stuck
+317\. A build that started nothing was placed again 4,370 times.
+
+The entities logged (every 32nd decision of a team, 2,577 decisions) against
+those made from the export:
+
+units in the same slots
+: 97.9%; of those, type, side and flags 100%, place (within 2 map units)
+  97.2%, health 96.5%, build progress 97.0%, how long ago their place was seen
+  93.4%, what a builder works on 85.3%.
+
+features in the same slots
+: 99.8%; of those, place 99.2%, metal, energy and wreck 100%.
+
+metal spots
+: state 97.6%, worth 100%.
+
+- **Units differ where the library sees less than the export.** The export is
+  a spectator's: it knows what allies' and enemies' builders work on (the
+  library knows only its own team's commands, and reads the first command
+  rather than the work), enemies' health on radar, and when the team learns of
+  an enemy extractor's end. A unit created between two snapshots can also be
+  on either side of the nearest 128.
+- **Batches.** 3,206 decisions queued later orders, 16,665 in all, 57% of the
+  batches to the cap of 8; 222 ended on an order that could not be given.
+- **Places and targets.** 32,986 targets were the policy's pick, 53% its first
+  choice among every unit or feature it saw, and 2,384 the nearest because it
+  saw none of the candidates; 883 metal spots, 56% its first; 20,523
+  structures went to a cell it scored, 33% its most likely, and 773 to BARb's
+  site finder near its place.
 
 ### The bot's own orders
 

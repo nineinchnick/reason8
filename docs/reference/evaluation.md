@@ -5,8 +5,10 @@ plays them, the measures of
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
 A/A test that sets how many games a comparison needs, the comparisons with
 stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
-builders are ordered by the model for the whole game, and the library gives
-their commands itself ([The bot's own commands](#the-bots-own-commands));
+builders are ordered by the trees for the whole game, and the library gives
+their commands itself ([The bot's own commands](#the-bots-own-commands)); the
+neural policy, which decides places and targets too, plays worse
+([The neural policy](#the-neural-policy));
 [The model's bot](#the-models-bot-with-and-without-the-limits) measured its
 orders given as BARb's tasks, and the sections before that one the retired
 opening table.
@@ -14,8 +16,9 @@ opening table.
 ## Running it
 
 ```sh
-# once: the AI with the learned model, in a copy of the engine, on our BARb
-# library (built the first time, 5 to 7 minutes)
+# once: the AI with the learned trees, in a copy of the engine, on our BARb
+# library (built the first time, 5 to 7 minutes); add --policy
+# neural_policy_v1_no_strategy for the neural policy (`reason8 policy export`)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
@@ -540,6 +543,102 @@ P14 10%, P15 24%, P16 77%.
   dropped, every team's orders decided by the model to 20:00. An earlier build
   crashed the engine when a job's target was an aircraft outside the map; the
   games above are with the fix.
+
+## The neural policy
+
+**Summary.** The neural policy plays worse than the trees past the opening.
+With the limits off it has built 98% of BARb's metal value at 4:00 (the trees:
+97%), 77% at 10:00 (85%), 48% at 15:00 (65%) and 16% at 20:00 (37%). At 15:00
+it has 2.2 extractors against BARb's 7.0 (the trees: 3.2 against 6.2), and its
+teams lose almost everything by 20:00. Its inputs are those of training (the
+entities match the state export of the same game for 98% of the units and
+nearly all features and metal spots), so the gap is in what it decides in the
+game: long drags of wind turbines, metal makers and dragon's teeth, few
+extractors after the opening, and fewer defences than BARb. Its jobs find a
+target more often than the trees' did: construction turrets wait after 48% of
+their decisions instead of 57%, rezbots after 61% instead of 67%.
+
+The bot with the neural policy of
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+(`neural_policy_v1_no_strategy`, `bot build --policy`,
+[`in-game.md`](in-game.md#when-the-model-decides)) against stock BARb,
+20.5-minute games, seeds 1 to 5, 80 pairs of teams, Supreme Isthmus, the
+limits off; "trees" is [The bot's own commands](#the-bots-own-commands) (10
+seeds):
+
+| limits off    | 4:00, trees  | 4:00, policy   | 10:00, trees  | 10:00, policy  |
+| ------------- | ------------ | -------------- | ------------- | -------------- |
+| metal income  | 91% (87–96)  | 88% (85–92)    | 80% (76–85)   | 77% (72–81)    |
+| energy income | 98% (93–103) | 118% (110–126) | 105% (99–113) | 120% (105–135) |
+| built metal   | 97% (95–98)  | 98% (95–101)   | 85% (82–88)   | 77% (74–80)    |
+| built energy  | 97% (95–99)  | 101% (99–103)  | 91% (87–94)   | 90% (86–93)    |
+| units         | 87% (83–91)  | 99% (97–103)   | 95% (90–101)  | 109% (100–116) |
+
+| limits off    | 15:00, trees | 15:00, policy | 20:00, trees | 20:00, policy |
+| ------------- | ------------ | ------------- | ------------ | ------------- |
+| metal income  | 57% (54–61)  | 47% (40–55)   | 28% (23–32)  | 14% (7–24)    |
+| energy income | 82% (75–90)  | 69% (64–74)   | 38% (31–44)  | 17% (8–29)    |
+| built metal   | 65% (60–70)  | 48% (44–51)   | 37% (31–42)  | 16% (8–27)    |
+| built energy  | 72% (66–79)  | 54% (51–57)   | 38% (32–46)  | 15% (7–25)    |
+| units         | 89% (81–98)  | 77% (67–86)   | 56% (46–68)  | 25% (10–42)   |
+
+Finished units per team, the bot's against BARb's in the same games, counted
+from the state export (the trees' counted again the same way):
+
+| at    | extractors, trees | extractors, policy | factories, policy | turrets, policy | rezbots, policy |
+| ----- | ----------------- | ------------------ | ----------------- | --------------- | --------------- |
+| 4:00  | 3.8 (4.1)         | 3.4 (4.2)          | 0.9 (1.0)         | 0.5 (0.1)       | 1.9 (0.1)       |
+| 10:00 | 4.3 (5.2)         | 3.5 (5.5)          | 0.8 (1.1)         | 4.0 (2.2)       | 4.9 (1.3)       |
+| 15:00 | 3.2 (6.2)         | 2.2 (7.0)          | 0.6 (1.5)         | 4.6 (2.8)       | 4.4 (2.0)       |
+| 20:00 | 1.9 (7.1)         | 0.8 (8.4)          | 0.3 (1.8)         | 1.8 (4.1)       | 1.0 (4.3)       |
+
+With the limits on (the default), 10.5-minute games, seeds 1 to 5; "trees" is
+the limits-on row of
+[The model's bot](#the-models-bot-with-and-without-the-limits), whose orders
+BARb's tasks carried out (the trees with their own commands were not played
+with the limits on):
+
+| limits on     | 4:00, trees | 4:00, policy | 10:00, trees | 10:00, policy |
+| ------------- | ----------- | ------------ | ------------ | ------------- |
+| metal income  | 70% (66–74) | 82% (71–95)  | 60% (56–64)  | 70% (62–76)   |
+| energy income | 67% (64–71) | 97% (88–111) | 58% (55–61)  | 100% (89–115) |
+| built metal   | 86% (85–88) | 92% (89–95)  | 68% (66–70)  | 72% (66–78)   |
+| built energy  | 87% (85–88) | 95% (92–99)  | 65% (63–67)  | 78% (70–86)   |
+| units         | 62% (60–64) | 84% (78–92)  | 58% (56–61)  | 87% (77–96)   |
+
+With the limits on it has 3.4 extractors at 10:00 against BARb's 5.4, as with
+them off; the governors of all 80 teams kept the budget and lost no command.
+
+Built metal at 20:00 by position: Armada P1 30%, P2 46%, P3 23%, P4 15%, P5
+7%, P6 3%, P7 18%, P8 18%; Cortex P9 25%, P10 15%, P11 6%, P12 14%, P13 1%,
+P14 7%, P15 24%, P16 11%.
+
+- **As strong as the trees in the opening, weaker after.** Built metal and
+  energy at 4:00 are within the trees' intervals and the policy builds more
+  energy and units; from 10:00 on every measure is lower, and at 20:00 no
+  position keeps half of BARb's built metal, where the trees kept P1 and P16.
+- **What it orders.** Over the 80 teams it decided 16,665 orders as later
+  orders of 3,206 batches; 57% of the batches ran to the cap of 8. Those
+  orders were 8,736 wind turbines, 4,642 metal makers, 1,156 Armada dragon's
+  teeth, 847 reclaims and 182 extractors; one team had 101 metal makers at the
+  end. Four in five answers it chose, draws again included, were jobs (repair
+  23,484, assist 16,337, reclaim 12,501, resurrect 5,314); turrets and rezbots
+  made 58% of the decisions that got an order. It ordered about as many
+  extractors as the trees (883 extractor orders against about 1,900 for twice
+  as many teams), and kept fewer of them.
+- **Places and targets are its own.** 53% of the targets taken were the
+  policy's first choice among every unit or feature it saw, 7% the nearest
+  because it saw none of the candidates; 56% of the metal spots its first;
+  structures went to a cell it scored 96% of the time (to its most likely cell
+  33%), to BARb's site finder near its place 4%.
+- **Under the limits** it is ahead of the trees as BARb's tasks carried them
+  out (72% of BARb's built metal at 10:00 against 68%), but that run predates
+  the bot's own commands, which gained 2 to 4 points with the limits off.
+- `reason8 bot check` passed for all 10 games of each run: no script error, no
+  command dropped, every team's orders decided by the policy to the end. The
+  inputs it logged matched the state export: the vector for 405 of 414
+  decisions of one game, the entities as in
+  [`in-game.md`](in-game.md#the-neural-policys-orders).
 
 ## Our BARb library
 

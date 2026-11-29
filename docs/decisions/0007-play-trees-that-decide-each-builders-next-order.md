@@ -59,7 +59,11 @@ The inputs and the file format are in
 the model in [`in-game.md`](../reference/in-game.md#when-the-model-decides).
 Skill stays an input only if the bot plays better with it in the game. The
 trees are replaced when the policy of ADR 0006 plays better than they do
-against stock BARb.
+against stock BARb. Its first version, played by the library with its own
+places and targets, plays worse past the opening (16% of BARb's built metal at
+20:00 against 37%,
+[`evaluation.md`](../reference/evaluation.md#the-neural-policy)), so the trees
+stay the default; `bot build --policy` installs the policy instead.
 
 ## Consequences
 

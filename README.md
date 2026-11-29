@@ -54,9 +54,15 @@ The honest numbers:
   and loses no command
   ([`command-governor.md`](docs/research/command-governor.md)).
 
-The next model is one policy that decides what, where and on what together,
-reads single units and the map, and is told which strategy it plays
+The next model is one policy that decides what, where and on what together and
+reads single units and the map
 ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+Its first version runs in the library and plays whole games
+(`bot build --policy`), but worse than the trees past the opening: 16% of
+BARb's built metal at 20:00, against 37%, building long rows of wind turbines,
+metal makers and dragon's teeth and few extractors
+([`evaluation.md`](docs/reference/evaluation.md#the-neural-policy)). The trees
+stay the default until it plays better.
 
 ## How it works
 
@@ -160,7 +166,7 @@ the commands of each usual task in order. What is being worked on is in the
 
 1. **A bot of its own for builders.** The bot gives its own orders instead of
    BARb's tasks (done), and one policy decides what to build, where, and on
-   what to work
+   what to work (it plays, but not yet better than the trees)
    ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
 2. **Learn to win by playing.** Starting from the policy learned from replays,
    improve it from the bot's own headless games and their outcomes, under the
