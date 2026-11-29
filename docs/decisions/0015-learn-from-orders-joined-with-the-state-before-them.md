@@ -72,6 +72,21 @@ decides places and targets too, and learns from the **policy table**
 - **Orders are numbered by batch and by queue**, since half of them are not
   the first of the batch they were sent in.
 
+The army model of [ADR 0017](0017-answer-threats-with-a-first-army-model.md)
+learns from the **army table** (`reason8 context army`,
+[`army-dataset.md`](../reference/army-dataset.md)), built on the same games,
+splits and timelines:
+
+- **A step is an army gesture** with its held-button repeats folded in, with
+  the units it went to and its place or target found in the state just before
+  it.
+- **Threats and answers**: every threat to a player with its events, and what
+  the player did by hand in the seconds after it and after a matched quiet
+  moment.
+- **Decision points** every 5 s while a threat is open, and one at each
+  threat's quiet moment, labelled with what the player did in the next 5 s, so
+  that doing nothing is learned with its true rate.
+
 The decision table takes its players, their columns and the split of each game
 from the opening dataset `openings_v2` (`reason8 dataset`), and marks the rows
 in the opening (`in_opening`). There an **opening** is a player's build orders

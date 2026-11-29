@@ -52,8 +52,15 @@ everything else:
 
 ## Consequences
 
-- The training data needs army orders with their units and places, the threats
-  with players' answers, and the moments they did nothing.
+- It learns from the army table
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)),
+  and is consulted every 5 s while a threat is open. Players do nothing at 47%
+  of those points and send army at 13%, twice the rate of a quiet moment.
+- The rules it has to beat are weak at whether to send (an AUC of 0.67, never
+  confident enough to send) and when to pull back, and fair at which units
+  (sending every army unit matches 60% of the players' choice) and where (the
+  threat's latest event is within 400 map units for 54% of sends)
+  ([`army-baselines.md`](../research/army-baselines.md)).
 - The library needs to take units from BARb's military manager for the time of
   an answer and hand them back, as it does for builders, and to count these
   commands in the action budget.
