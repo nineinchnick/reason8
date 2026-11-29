@@ -43,11 +43,16 @@ state.
   cannot be given now (no target for a job, no free metal spot) is removed
   when drawn, and the choice drawn again.
 - **Choosing:** the bot samples among the answers with a probability of at
-  least 10%. When none is left, BARb decides that order.
-- **Where:** extractors go to the metal spots players of that map and position
-  usually take, in their order; a builder ordered a structure the team is
-  already building helps build it; BARb places every other structure and picks
-  the target of every job.
+  least 10%. When none is left, the builder waits a few seconds and the model
+  decides again; only a unit the model has no answers for is left to BARb.
+- **Where and on what:** the trees do not decide it; a stand-in does, behind
+  the interface a policy will take over
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)):
+  extractors go to the metal spots players of that map and position usually
+  take, in their order, then to the nearest free one; a builder ordered a
+  structure the team is already building helps build it; any other structure
+  goes on a free site near the builder, and a job to the nearest target it can
+  reach.
 
 The inputs and the file format are in
 [`builder-model.md`](../reference/builder-model.md), and how the bot consults

@@ -248,14 +248,14 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 : The live state, logged every 30 s of game time while units go idle.
 
 `script/hard/reason8/common.as`
-: What the other scripts share: reading the generated tables, BARb's task
-  types, the unit to build for an order and the game's metal spots.
+: What the other scripts share: reading the generated tables and the log.
 
 `next_order.json`
 : What the bot uses when the model decides builders' next orders
   ([When the model decides](#when-the-model-decides)), written by
   `reason8 bot export-next-order`: the usual order of metal spots per map and
-  start position, and BARb's task type for every structure.
+  start position, and the kind of every structure by the BARb task that would
+  build it, which `reason8 bot check` uses to tell answers apart.
 
 `stand_in.json`
 : The stand-in model's table, written by the same command: how often players'
@@ -263,8 +263,10 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   it was built without the learned model's file.
 
 `script/hard/reason8/next_order.as`
-: The script side of the model's orders: it carries out the order our library
-  chooses for an idle builder with BARb's tasks, or leaves it to BARb.
+: The script side of the model's orders: it finds the start position and its
+  usual metal spots for our library and asks the library for the next order of
+  an idle builder, which the library gives itself
+  ([When the model decides](#when-the-model-decides)).
 
 `script/hard/manager/builder.as`, `factory.as`
 : Copies of BARb's two scripts with added calls into `reaction.as` and
@@ -414,28 +416,30 @@ The live state
 The next order
 
 : Functions for the scripts with which the bot decides the next order of an
-  idle builder ([When the model decides](#when-the-model-decides)):
-  `Reason8ModelOrders()` (the AI's folder has a model, the learned one or the
-  stand-in; `reason8 bot build --limits-only` installs neither),
-  `Reason8NextOrder(builder)`, which consults the model, masks, chooses, logs
-  the decision and returns the order or nothing,
-  `Reason8OrderFailed(builder, order, reason)`,
-  `Reason8OrderEnded(builder, order, done, frames)` (the end of an order's
-  task, and whether it ended at once), `Reason8TaskInProgress(builder)` (the
-  task BARb reevaluates), `Reason8HelpBuild(builder, unit)`,
-  `Reason8BarbTask(builder, job)`, a task for a job with the target BARb's
-  tasks choose, `Reason8BarbSpotTask(builder, unit, spot)`, an extractor on
-  BARb's next free spot, `Reason8SpotOpen(spot)`, `Reason8SpotUsable(spot)`,
-  `Reason8BarbOrdered(builder, task)` (BARb gave a builder left to it a task:
-  an order for the model's history) and `Reason8SetStart(position, role)`.
-  What became of each order is kept in `OrderBook.h`. The model sits behind
-  one interface (`AnswerModel` in `Model.h`): given the builder the order is
-  for, a probability per answer. The learned trees are read and evaluated by
-  `Trees.h`, their inputs computed in `NextOrder.cpp` with the rules of
-  `ModelInputs.h`; the mask and the choice are in `Choice.h`. The parts
-  without the engine have tests that `build.sh` runs before every build:
-  `test_next_order.cpp` (mask, choice, stand-in, order history, the export's
-  rounding, orders carried out and held back) and `test_trees.cpp` (every
+  idle builder and gives it
+  ([When the model decides](#when-the-model-decides)): `Reason8ModelOrders()`
+  (the AI's folder has a model, the learned one or the stand-in;
+  `reason8 bot build --limits-only` installs neither),
+  `Reason8GiveOrder(builder)`, which consults the model, masks, chooses, logs
+  the decision, chooses the place or target, and returns the task that gives
+  the engine's commands for the order and follows it to its end (null when the
+  model has no answers for the unit), `Reason8UsualSpot(x, z)` (a usual metal
+  spot of the AI's position, in order), `Reason8BarbOrdered(builder, task)`
+  (BARb gave a unit left to it a task: an order for the model's history) and
+  `Reason8SetStart(position, role)`. What became of each order is kept in
+  `OrderBook.h`. The model sits behind one interface (`AnswerModel` in
+  `Model.h`): given the builder the order is for, a probability per answer.
+  The place or target sits behind another (`PlacesAndTargets` in
+  `PlacesAndTargets.h`): given the order and the candidates the game allows,
+  the one chosen. The bookkeeping of the orders the bot gives (places and
+  targets taken, a builder stuck, an order placed again) is in `OwnOrders.h`.
+  The learned trees are read and evaluated by `Trees.h`, their inputs computed
+  in `NextOrder.cpp` with the rules of `ModelInputs.h`; the mask and the
+  choice are in `Choice.h`. The parts without the engine have tests that
+  `build.sh` runs before every build: `test_next_order.cpp` (mask, choice,
+  stand-in, order history, the export's rounding, orders carried out and held
+  back), `test_own_orders.cpp` (the stand-in for places and targets, a stuck
+  builder, places and targets taken and refused) and `test_trees.cpp` (every
   decision of the builder model's test vectors,
   [`builder-model.md`](builder-model.md#test-vectors)).
 
@@ -444,7 +448,8 @@ Our changes to BARb's own files
 : A few lines in `AIExport.cpp` (install and release the governor, call it on
   every update and unit-finished event; pass each unit-damaged event to the
   live state; pass every update and each idle event to the next order, for the
-  model's inputs) and four in `InitScript.cpp` (register the live state and
+  model's inputs, and each unit-created event, for what the bot's own build
+  orders started) and four in `InitScript.cpp` (register the live state and
   the next order), as patches in `ai/native`; the rest is new files.
 
 What it measured is in
@@ -468,22 +473,26 @@ sequenceDiagram
     Managers->>Reaction: ReactionWait
     Reaction-->>Managers: a wait task, until a player would notice
     Managers->>NextOrder: NextOrderFor
-    NextOrder->>Library: Reason8NextOrder(builder)
-    Library-->>NextOrder: an answer drawn from the model, or none
-    NextOrder-->>Managers: BARb's task for it
-    Managers->>Managers: BARb's DefaultMakeTask, when still none
-    Managers-->>Library: the task
+    NextOrder->>Library: Reason8GiveOrder(builder)
+    Library-->>NextOrder: our task for the order, or none
+    NextOrder-->>Managers: the task
+    Managers->>Managers: BARb's DefaultMakeTask, when none
+    Managers-->>Library: the task starts
     Library->>Engine: its commands, through the command governor
 ```
 
 Builders and factories
 : `Builder::AiMakeTask` and `Factory::AiMakeTask` are called whenever a
-  builder or factory has nothing to do. `next_order.as` returns the task for
-  the order the model chose, created with BARb's own task functions
-  (`TaskB::Common`, `TaskB::Factory`, `TaskB::Spot`, `TaskS::Recruit`), so
-  BARb still chooses the exact site and handles the walk; with no order,
-  BARb's default decides. `AiTaskRemoved` tells the scripts that a task
-  finished or failed. See [When the model decides](#when-the-model-decides).
+  builder or factory has nothing to do. `next_order.as` returns the task our
+  library made for the order the model chose: a task of BARb's own
+  player-controlled type, which BARb's managers leave alone (they do not
+  reevaluate it, run no actions of theirs on the unit and pass its idle and
+  damage events to the task). When it starts, the library gives the engine's
+  commands; when the order ends, the library tells the scripts through
+  `AiTaskRemoved` and puts the unit back among its manager's idle units, whose
+  next `AiMakeTask` decides again. Only for a unit the model has no answers
+  for does BARb's default decide. See
+  [When the model decides](#when-the-model-decides).
 
 Reaction delays
 : Every factory and builder of the AI waits before its next task as long as a
@@ -504,8 +513,9 @@ Reaction delays
 
 Hidden timers
 : BARb's configs hold some units back (`since` in `behaviour.json`): the radar
-  until 120 s, the light laser tower until 70 s. The script sets the unit's
-  `sinceFrame` to 0 when the model orders it earlier.
+  until 120 s, the light laser tower until 70 s. They gate BARb's own tasks
+  only; the bot's own orders ignore them, as they ignore BARb's limits per
+  unit type.
 
 A new factory
 : `Factory::AiUnitAdded` is called when a factory is finished. When the model
@@ -581,78 +591,98 @@ The mask and the choice
 
 Carrying it out
 
-: What a player means by the order:
+: The bot gives the engine's commands itself
+  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)):
+  the model decides what, and where or on what is chosen among the candidates
+  the game allows. Our library gathers the candidates, BARb's library
+  answering only questions (can this site be built on, can the builder get
+  there safely, which metal spots are free, which features the team sees), and
+  `PlacesAndTargets` chooses one. Until a model decides places and targets the
+  stand-in `NearestStandIn` chooses: for an extractor the metal spot its
+  position's players usually take first among those left, otherwise the
+  nearest candidate. What a player means by the order:
 
-  - a unit, by a factory: a recruit task;
-  - a structure of a type the team is building already: the builder helps
-    build it instead of starting another, a factory wherever it is, any other
-    structure within 600 of the builder (the distance within which BARb's
-    builders assist a factory). It is not decided for again until that has
-    ended;
-  - an extractor: the next of the metal spots its position's players usually
-    take, in the order they usually take them (`metal_spots` in
-    `next_order.json`), skipping spots with an extractor on them, already
-    ordered, in an ally's area (where BARb drops an extractor task at once) or
+  - a unit, by a factory: build it;
+  - a structure of a type the team is building already: help build it (repair
+    the unfinished structure) instead of starting another, a factory wherever
+    it is, any other structure within 600 of the builder (the distance within
+    which BARb's builders assist a factory);
+  - an extractor: build it on a free metal spot: no extractor on it, not taken
+    by another order of the bot or refused by the engine in the last 30 s, not
+    in an ally's area, and one the builder can reach safely. The usual spots
+    of its position come first (`metal_spots` in `next_order.json`, those no
     further from the AI's own start than the farthest usual spot is from its
-    position's start; a lobby game with fewer players than positions starts a
-    team hundreds of units from the nearest position. When none is left, or
-    the map has none, the free spot BARb would take for its own next
-    extractor: the nearest open one, outside an ally's area, that the builder
-    can reach safely;
-  - any other structure: a build task next to the builder, BARb choosing the
-    site;
-  - a job: a task with the target BARb's own tasks choose for that job. To
-    reclaim or resurrect, BARb's choice near a builder: the nearest reachable,
-    safe feature within 20 to 60 s of its travel. To assist, a factory that
-    wants help, else guarding the closest factory for a minute. To repair, the
-    nearest of BARb's repair tasks. A construction turret takes the target
-    BARb's turret task would in its reach: to assist, the unit under
-    construction closest to finished; to repair, a damaged unit; to reclaim,
-    the features in reach.
+    position's start: a lobby game with fewer players than positions starts a
+    team hundreds of units from the nearest position), then the nearest;
+  - a geothermal plant: build it on the nearest free vent, likewise;
+  - any other structure: build it on the site BARb's site finder gives near
+    the builder (within 1,600, facing the middle of the map, not overlapping a
+    site another order of the bot plans, reachable safely);
+  - a job, on the nearest target within 1,500 that the builder can reach, or
+    within its build range for a construction turret. To repair, a damaged
+    finished unit of the team or an ally; to assist, a unit under construction
+    (help build it) or a factory of the team that is making something (guard
+    it for a minute); to reclaim, a feature with metal in it; to resurrect, a
+    wreck. A feature is reclaimed or resurrected by one order at a time.
+
+  While the team stalls (metal or energy nearly gone), a structure that is not
+  an extractor, a geothermal or another energy building is built at BAR's low
+  build priority, so that the economy is built first.
+
+Following it
+
+: The order's task is of BARb's player-controlled type: BARb's managers leave
+  the unit alone until the order ends. It ends when the builder is idle again
+  (built, the target repaired, reclaimed, resurrected or gone), when a guard
+  has lasted a minute, or when the builder has neither moved 32 nor been
+  within reach of its place or target for 20 s: stuck, it is stopped. A build
+  that started nothing (a site or spot the engine refused, or an order it
+  dropped) is placed again without that place, up to three times. The engine
+  can deliver an idle event a few frames late, after the next order was given,
+  so an idle event within half a second of the commands is not taken for the
+  end of the order; a builder that has no command a second after its commands
+  were sent, the governor holding none, is idle all the same.
 
 Carried out
 
-: An order is carried out once its task has lasted a second, or once the
-  builder is idle again after a build it finished sooner; only then does it
-  enter the model's order history. BARb also asks the script for a task while
-  it reevaluates the task a builder is on (`IBuilderTask::Reevaluate`); the
-  model is not consulted then, and a model order's task goes on. A task that
-  lasted and then ended, done or not (a guard that timed out, a build site
-  BARb gave up), carried the order out; the model decides at the builder's
-  next idle.
+: An order is carried out once it has lasted a second, or once the builder is
+  idle again after a build it finished sooner; only then does it enter the
+  model's order history. One that ended within a second (nothing started, or a
+  job done with nothing to do) was not: its answer is held back for the
+  builder for 30 s, so that the model does not choose it again while nothing
+  changed, and the model decides again for the builder.
 
 Drawn again
 
-: An order that cannot be given (no target for the job, no free metal spot,
-  the unit not available, no task builds it) is held back for the builder for
-  30 s, and the choice is drawn again at once from the same answers without
-  it, rescaled, as if the mask had removed it: the model is not consulted
-  again. This goes on until an order can be given or no answer of 10% is left,
-  at most 10 times.
+: An order that cannot be given (no target for the job, no free metal spot or
+  site) is held back for the builder for 30 s, and the choice is drawn again
+  at once from the same answers without it, rescaled, as if the mask had
+  removed it: the model is not consulted again. This goes on until an order
+  can be given or no answer of 10% is left, at most 10 times.
 
-When it is left to BARb
+Waiting, and BARb
 
-: When no possible answer reaches 10%, none is left after those that cannot be
-  given, the model has none for the builder, or the order's task ends within a
-  second (unfinished, or a job done with nothing to do), the builder is left
-  to BARb until BARb gives it something to do; at the builder's next idle the
-  model decides again. An answer whose task ended within a second is held back
-  for the builder for 30 s too, so that the model does not choose it again
-  while nothing changed.
+: When no possible answer reaches 10%, or none is left after those that cannot
+  be given, the builder waits 5 s and the model decides again. Only a unit the
+  model has no answers for at all is left to BARb, until BARb gives it
+  something to do; BARb's orders to it enter the model's order history.
 
 ```mermaid
 flowchart TD
     idle["a builder is idle"] --> model["the model decides,<br/>without the answers held back"]
-    model -->|"no answer of 10%"| barb["left to BARb until<br/>BARb gives it a task"]
-    model --> task["a task: help build,<br/>usual or BARb's spot,<br/>BARb's target for a job"]
-    task -->|"none"| again["held back 30 s,<br/>drawn again without it"]
-    again --> task
-    again -->|"none left"| barb
-    task -->|"ends within 1 s"| held["held back 30 s"]
-    held --> barb
-    task -->|"lasts 1 s"| history["carried out:<br/>in the order history"]
-    history -->|"its task ends"| idle
-    barb -->|"BARb's task ends"| idle
+    model -->|"no answer of 10%"| wait["waits 5 s"]
+    wait --> idle
+    model --> place["place or target<br/>(PlacesAndTargets)"]
+    place -->|"none"| again["held back 30 s,<br/>drawn again without it"]
+    again --> place
+    again -->|"none left"| wait
+    place --> order["the bot's commands"]
+    order -->|"nothing started"| placed["placed again,<br/>up to 3 times"]
+    placed --> order
+    order -->|"ends within 1 s"| held["held back 30 s"]
+    order -->|"lasts 1 s"| history["carried out:<br/>in the order history"]
+    held --> idle
+    history -->|"idle, stuck, timed out"| idle
 ```
 
 Until when
@@ -677,22 +707,26 @@ Log
   and so is what came of it:
 
   ```
-  Reason8 next order: team 2: model builder_v2 (the learned trees) from reason8/builder_model.json: 48900 trees, 868692 nodes, 510 inputs, shared with an AI of this process; skill 45.5039101 (the 0.9 quantile of training)
-  Reason8 next order: team 2: the model decides the next orders of idle builders for the whole game
-  Reason8 next order: team 2: map 'Supreme Isthmus v2.1', start 2155 11744: position P3 (start 2146 11801), role air, 4 usual metal spots
-  Reason8 next order: team 2: frame 19: armcom 25947 commander: model chose armmex 0.99; 1 of 29 possible of 414 at 10% or more: armmex 0.99 armwin 0.01 armlab 0.00 armap 0.00 armsolar 0.00
-  Reason8 next order: team 2: frame 19: armcom 25947 commander: inputs faction=Armada; map=Supreme Isthmus v2.1; position=P3; role=air; previous_1=<start>; builder_kind=commander; ...
-  Reason8 next order: team 2: frame 19: armcom 25947: armmex on usual spot 1 of 4, BARb's spot 88 at 2280 11960
-  Reason8 next order: team 2: frame 49: armcom 25947 commander: carried out armmex, chosen at frame 19
-  Reason8 next order: team 2: frame 412: armcom 25947 commander: armmex ended done after 393 frames
-  Reason8 next order: team 2: frame 1880: armcom 25947 commander: model chose armlab 0.52; 2 of 29 possible of 414 at 10% or more: armlab 0.52 armwin 0.28 ...
-  Reason8 next order: team 2: frame 1880: armcom 25947: armlab: helps build the one the team is building
-  Reason8 next order: team 2: frame 2350: armcom 25947 commander: cannot carry out reclaim: its task ended at once, unfinished; left to BARb
-  Reason8 next order: team 2: frame 2379: armcom 25947 commander: BARb ordered armmex
-  Reason8 next order: team 2: first contact at frame 5528, armfig by corcom; the model goes on
-  Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: model chose reclaim 0.18; 2 of 3 possible of 561 at 10% or more: assist 0.80 reclaim 0.18 repair 0.02
-  Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: cannot carry out reclaim: no target for reclaim; drawn again
-  Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: drawn again: model chose assist 0.98; 1 of 2 possible of 561 at 10% or more: assist 0.98 repair 0.02; held back after it could not carry them out: reclaim
+  Reason8 next order: team 0: model builder_v2 (the learned trees) from reason8/builder_model.json: 48900 trees, 868692 nodes, 510 inputs, shared with an AI of this process; skill 45.5039101 (the 0.9 quantile of training)
+  Reason8 next order: team 0: the model decides the next orders of idle builders for the whole game
+  Reason8 next order: team 0: map 'Supreme Isthmus v2.1', start 711 7215: position P1 (start 681 7376), role sea, 10 usual metal spots, 163 from this start; those within 5861 of it are used
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: model chose armmex 0.98; 1 of 29 possible of 561 at 10% or more: armmex 0.98 armtide 0.01 armwin 0.00 armlab 0.00 armsolar 0.00
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: inputs faction=Armada; map=Supreme Isthmus v2.1; position=P1; role=sea; previous_1=<start>; builder_kind=commander; ...
+  Reason8 next order: team 0: frame 25: armcom 18284 commander: gave armmex: build armmex, usual spot 1 of 10, metal spot 58 at 808 7416, the nearest of 90 spots
+  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, chosen at frame 25
+  Reason8 next order: team 0: frame 378: armcom 18284 commander: armmex ended done after 353 frames
+  Reason8 next order: team 0: frame 401: armcom 18284 commander: gave armwin: build armwin, a free site at 728 7288, the nearest of 1 site
+  Reason8 next order: team 0: frame 1965: armlab 12874 factory: gave armrectr: build armrectr, in the factory
+  Reason8 next order: team 0: frame 1977: armcom 18284 commander: cannot carry out assist: no target for assist; drawn again
+  Reason8 next order: team 0: frame 1977: armcom 18284 commander: drawn again: model chose armwin 0.40; 2 of 28 possible of 561 at 10% or more: armwin 0.40 armmex 0.39 armlab 0.04 armsy 0.04 armllt 0.03; held back after it could not carry them out: assist
+  Reason8 next order: team 0: frame 2593: armrectr 31972 other: gave reclaim: reclaim, cycas6 26769 at 1674 8478, the nearest of 4 targets
+  Reason8 next order: team 0: frame 2625: armrectr 31972 other: drawn again: nothing possible; 0 of 0 possible of 561 at 10% or more; held back after it could not carry them out: reclaim repair resurrect; waits
+  Reason8 next order: team 0: frame 2625: armrectr 31972 other: waits 5 s, then the model decides again
+  Reason8 next order: team 2: frame 8243: armnanotc 6660 tower: gave assist: guard, factory armap 24993 at 2216 11552, the nearest of 2 targets
+  Reason8 next order: team 2: frame 9675: armca 23073 construction: gave assist: help build, armwin under construction 28804 at 5624 11064, the nearest of 2 targets
+  Reason8 next order: team 2: frame 10049: armnanotc 6660 tower: assist ended timed out after 1806 frames
+  Reason8 next order: team 4: frame 4956: armck 3165 construction: armmex placed again, attempt 2 of 3: nothing started at metal spot 59 at 5824 7432, the nearest of 39 spots; now usual spot 4 of 4, metal spot 49 at 5208 6704, the nearest of 37 spots
+  Reason8 next order: team 0: first contact at frame 7472, armpw by corllt; the model goes on
   ```
 
   The first AI of the process to start reads the model
@@ -703,26 +737,36 @@ Log
 
   The answers held back are named at the end of a decision's line.
 
+  An order ends with `ended done`, `unfinished` (the builder is idle and what
+  it started is still under construction), `nothing started`, `stuck`,
+  `timed out` (a guard of a minute) or `destroyed`.
+
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model
-  chose, how often the order was decided by the model and how often left to
-  BARb, how many ended at once (`ended_at_once`: given, and the builder idle
-  again or decided for again within a second), how many choices were drawn
-  again; by kind of answer (`by_answer`: each job, extractor, factory, other
-  structure, unit) how many were chosen, could not be given, ended at once and
-  were carried out; by kind of builder (`by_kind`) and by game minute
-  (`by_minute`) how many decisions there were, how many the model chose an
-  order for, carried out, ended at once and left to BARb; the orders carried
-  out and those that helped build, where the extractors went, how long the
-  first AI took to read the model, the team's first contact and when the
-  model's orders ended, the orders BARb gave the builders left to it
-  (`barb_orders`) and the decisions whose inputs were logged. A choice drawn
-  again belongs to its decision, whose outcome is its last choice's. The share
-  ended at once is read from the decisions alone, so it works for the logs of
-  earlier builds too. A team passes when the model decided some of its orders.
-  An AI built under another short name (`--short-name`) logs under that name;
-  one built before that logs as Reason8, and `reason8 bot check --ai NAME`
-  reads its lines for the teams the replay gives it.
+  chose, how often the order was decided by the model, how often it waited
+  (`without_order`) and how often it was left to BARb (only the units the
+  model has no answers for), how many ended at once (`ended_at_once`: given,
+  and the builder idle again or decided for again within a second), how many
+  choices were drawn again; by kind of answer (`by_answer`: each job,
+  extractor, factory, other structure, unit) how many were chosen, could not
+  be given, ended at once and were carried out; by kind of builder (`by_kind`)
+  and by game minute (`by_minute`) how many decisions there were, how many the
+  model chose an order for, carried out, ended at once and waited; the orders
+  carried out and those that helped build, where the extractors went, how long
+  the first AI took to read the model, the team's first contact, the orders
+  BARb gave the units left to it (`barb_orders`) and the decisions whose
+  inputs were logged. Under `own_orders` it counts the bot's own orders per
+  game minute (`by_minute`) and per builder unit (`by_builder`): given,
+  carried out, refused (no place or target), redrawn, ended at once, placed
+  again and waits, and how they ended (`ended`). A choice drawn again belongs
+  to its decision, whose outcome is its last choice's. The share ended at once
+  is read from the decisions alone, so it works for the logs of earlier builds
+  too; those, whose orders were BARb's tasks, have no `own_orders` and count a
+  decision without an order as left to BARb. A team passes when the model
+  decided some of its orders. An AI built under another short name
+  (`--short-name`) logs under that name; one built before that logs as
+  Reason8, and `reason8 bot check --ai NAME` reads its lines for the teams the
+  replay gives it.
 
 ### The model's inputs
 
@@ -818,7 +862,7 @@ content folder made by `reason8 headless setup`
 ```sh
 # 0. what the bot uses besides the model: the reaction delays
 #    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
-#    metal spots and BARb's tasks (ai/Reason8/next_order.json) and the
+#    metal spots and the kind of each structure (ai/Reason8/next_order.json) and the
 #    stand-in (ai/Reason8/stand_in.json, from the decision table context_v3);
 #    the learned model itself is data/models/whole_game/builder_v2.json, from
 #    `reason8 model train`
