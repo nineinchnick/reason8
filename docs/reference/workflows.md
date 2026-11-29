@@ -356,25 +356,27 @@ sequenceDiagram
     Person->>Export: --data-dir data/bar --game GAME
     Export->>Repo: openings.json, from ngram_v2 and openings_v2
     Person->>NextOrder: --data-dir data/bar --game GAME
-    NextOrder->>Repo: next_order.json, stand_in.json, from context_v2
+    NextOrder->>Repo: next_order.json, stand_in.json, from context_v3
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR
     Build->>Engine: BARb's own files
     Build->>Native: our library for the engine's tag and platform
     Native-->>Build: libSkirmishAI.so or SkirmishAI.dll, cached
     Build->>Repo: our scripts and data files
-    Build->>Models: --model builder_v1, when it is there
+    Build->>Models: --model whole_game/builder_v2, when it is there
     Build->>Engine: AI/Skirmish/Reason8/VERSION/, with reason8/builder_model.json
 ```
 
 `reason8 bot export` reads the reaction times of `reason8 analysis reactions`
 too (`data/reactions/idle.parquet`). The learned model is used only with the
 AI option `builder_orders=model`. `bot build` copies it from the data
-directory's `models/` (`--model`: `builder_v1` by default, another name there
-or a path, `none` for none); it is built from players' data and is never
-committed. Without it the AI plays `stand_in.json`, a stand-in that knows only
-the builder and the minute, and its log says which one plays. The game's BARb
-scripts come from the game package in the content folder. The first library
-build takes 5 to 7 minutes; later builds reuse it until `ai/native` changes.
+directory's `models/` (`--model`: `whole_game/builder_v2` by default, the
+model of the first 20 minutes; another name there such as `builder_v1`, the
+openings' model, or a path; `none` for none); it is built from players' data
+and is never committed. Without it the AI plays `stand_in.json`, a stand-in
+that knows only the builder and the minute, and its log says which one plays.
+The game's BARb scripts come from the game package in the content folder. The
+first library build takes 5 to 7 minutes; later builds reuse it until
+`ai/native` changes.
 
 ```sh
 uv run reason8 bot export --data-dir data/bar \
@@ -397,8 +399,8 @@ uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
 `--limits-only` builds `BARbLimited`, stock BARb under Reason8's limits and
 without openings; `--library stock` keeps the engine's own library. To play
 the model without skill next to the one with it, build it under another short
-name: `--model builder_v1_no_skill --short-name Reason8NoSkill`, and check its
-games with `reason8 bot check --ai Reason8NoSkill`.
+name: `--model whole_game/builder_v2_no_skill --short-name Reason8NoSkill`,
+and check its games with `reason8 bot check --ai Reason8NoSkill`.
 
 ## Running a headless game and checking it
 
@@ -443,7 +445,7 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
     --state data/runs/team-isthmus.state.jsonl
 # with the learned model: also compare its logged inputs with the state
-#   --model data/models/builder_v1.json
+#   --model data/models/whole_game/builder_v2.json
 ```
 
 With `--model` (the file the AI was built with) and the learned model playing,
@@ -551,5 +553,6 @@ The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and
 the AI in it, and the library must match the engine, so build and copy again
 after an update. The AI option `builder_orders` (Opening or Model) chooses who
-decides the builders' orders in the opening; Model plays the learned model
-when the AI was built with one, and `skill` sets the skill it is told.
+decides the builders' orders: Opening plays an opening, Model plays the
+learned model for the first 20 minutes when the AI was built with one, and
+`skill` sets the skill it is told.
