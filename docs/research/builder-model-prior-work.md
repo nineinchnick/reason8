@@ -1,10 +1,12 @@
 # Prior work for the builder model
 
-The first learned model is gradient-boosted trees that every unit with build
-power asks, during the game, what to do next
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-This document collects what prior work says about five questions that decision
-raises, and what Reason8 should do about each:
+The bot decides the next order of each of its builders and factories with a
+model that imitates players: gradient-boosted trees by default
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+or a neural policy that also decides where and on what
+([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+This document collects what prior work says about five questions that raises,
+and what Reason8 takes from it:
 
 1. [Drift](#1-drift): the bot picks every step live, so one unusual choice
    leads to states no human was in.
@@ -12,16 +14,16 @@ raises, and what Reason8 should do about each:
    skill, and in the game the skill is a number we choose.
 3. [Action masking](#3-action-masking): one model answers every kind of
    builder, so impossible answers have to be excluded.
-4. [What the model sees of the map](#4-what-the-model-sees-of-the-map): the
-   next decisions to learn are where to build and which target to reclaim,
-   resurrect, repair or assist.
+4. [What the model sees of the map](#4-what-the-model-sees-of-the-map): where
+   to build and which target to reclaim, resurrect, repair or assist.
 5. [How hand-written AIs choose builder jobs and targets](#5-how-hand-written-ais-choose-builder-jobs-and-targets):
-   what BARb does for the model until those are learned, and a source of
-   features.
+   rules a model has to beat, and a source of features.
 
 Apex, the BARb fork that learns from AI games, is covered in
 [`related-work.md`](related-work.md) and not repeated here; BARb's design is
-in [`barb.md`](barb.md).
+in [`barb.md`](barb.md); what the work on AlphaStar says about learning a
+neural policy from replays, and improving it by play, is in
+[`replay-learning.md`](replay-learning.md).
 
 **How it was read.** Every claim below links the source it comes from. Papers
 were read in full text unless marked *abstract only* or *introduction only*.
@@ -43,14 +45,14 @@ transfers is cheap:
 - measure drift from the bot's own games, then try a shorter order history, so
   that the model leans less on its own earlier answers;
 - check on held-out games that skill changes the answers before relying on it;
-- for targets and placements later, rank candidates near the builder with
-  trees, on what hand-written AIs use: value, distance, danger and builders
-  already sent.
+- for targets and placements, score candidates near the builder, on what
+  hand-written AIs use: value, distance, danger and builders already sent.
 
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-records the mask, the skill check, the drift measures and the test with a
-shorter history. A wider skill filter and ranked candidates for the target
-model are still proposals ([below](#what-the-records-took-from-this)).
+records the mask, the skill check and the drift measures;
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+chooses targets and places by pointing at candidates. A wider skill filter is
+still a proposal ([below](#what-the-records-took-from-this)).
 
 ## 1. Drift
 
@@ -139,7 +141,7 @@ Rules on critical states
   on a small set of states "considered to be critical by human experts", in
   its RL stage ([arXiv:2011.13729](https://arxiv.org/abs/2011.13729)). No
   source found mixes a scripted fallback into an imitation policy at play
-  time, as ADR 0007 does with BARb.
+  time.
 
 **The league.** AlphaStar's league and its later RL stages improve on
 imitation by playing; they need the simulator at a scale far beyond ours
@@ -174,23 +176,22 @@ measure: the distribution of states the agent visits against the humans'.
     alone scores 32% top-1
     ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)), so the
     trees can lean on it. Held-out accuracy does not show this; play does.
-  - A plan in the style of z fits our data: from each training game, take a
-    few facts about the player's opening (the first factory, the number of
-    extractors by 3:00, whether they built a second factory), give them to the
-    model as inputs, and in the game sample them from the human openings of
-    that map and position. This is our proposal, not tested anywhere for
-    trees. It needs care in evaluation: the plan is taken from the future of
-    the same game, so a model given the true plan scores better on held-out
-    games than it will play; it has to be scored with sampled plans as well.
-- ADR 0003's classifier, which tells the bot's openings from human ones, is
-  already a drift measure of the kind Pearce and Zhu use.
+  - A plan in the style of z fits our data: a few facts about the player's
+    game as inputs, sampled in the game from players of that map and position.
+    It needs care in evaluation: the plan is taken from the future of the same
+    game, so a model given the true plan scores better on held-out games than
+    it will play; it has to be scored with sampled plans as well. The neural
+    policy's strategy summary is such a plan; in its first version it added
+    nothing measurable ([`neural-policy.md`](neural-policy.md)).
+- ADR 0003's classifier, which tells what the bot builds from what players
+  build, is a drift measure of the kind Pearce and Zhu use.
 
 ### Recommendation
 
 1. **Measure first**, from the games the bot plays anyway
    ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)):
-   - the share of asks where no answer reaches 10% and BARb decides, by game
-     minute: it rises as the bot drifts;
+   - the share of decisions where no answer reaches 10% and the builder waits,
+     by game minute: it rises as the bot drifts;
    - the log-likelihood, under the model, of the states-and-choices of the
      bot's games against that of held-out human games (the average probability
      the model gave to what was chosen, by minute);
@@ -201,9 +202,11 @@ measure: the distribution of states the agent visits against the humans'.
 2. **Then try the cheapest change:** a model with a shorter history (the
    previous step only, or counts only) next to the one with three steps, both
    played. If the shorter one drifts less in the game while scoring slightly
-   worse on replays, prefer it.
-3. **Then a plan input**, sampled from human openings of the map and position,
-   if drift remains.
+   worse on replays, prefer it. On replays, one step of history loses nothing
+   measurable and repeats slightly less
+   ([`context.md`](context.md#repeating-the-previous-answer)).
+3. **Then a plan input**, sampled from players of the map and position, if
+   drift remains.
 
 ## 2. Skill as an input
 
@@ -266,7 +269,8 @@ Lux AI 2021
   answers), the trees should split on it (feature gain), and log-loss by skill
   band should be better than that of the same model without skill. If skill
   barely changes the answers, either drop it or train per skill band, as Maia
-  did.
+  did. Done for the trees: both conditions hold, narrowly
+  ([`context.md`](context.md#skill)).
 - In the game, set skill to a high value **inside** the training range, not
   above it.
 - Consider widening the skill filter once skill is an input, since the model
@@ -348,8 +352,8 @@ that do nothing. In imitation the case differs (our reading):
   come in, and players do queue more than they can pay for, so the model's
   economy inputs should handle them, not a mask (our reading of the game).
   Unit limits and a job with no target in reach (nothing to reclaim or repair)
-  are impossible at that moment and can be masked, since BARb would fail at
-  them anyway.
+  are impossible at that moment and can be masked, since they cannot be
+  carried out.
 
 ### Recommendation
 
@@ -407,9 +411,8 @@ Hand-written AIs
   metal and energy, its distance or travel time from the builder, its distance
   from the base and from the front, the builders already on it, and later what
   the player could see of the enemy near it; the label is whether the player
-  chose it. A binary classifier or XGBoost's ranking objectives fit this, and
-  BARb can take the best-scored candidate as the target of its task. Placement
-  works the same way, with candidate spots instead of wrecks.
+  chose it. A binary classifier or XGBoost's ranking objectives fit this.
+  Placement works the same way, with candidate spots instead of wrecks.
 - Players often reclaim an area with one order rather than one wreck. The
   candidates are then cells of a grid, as M28AI and RNGAI use, rather than
   single features.
@@ -420,11 +423,12 @@ Hand-written AIs
 
 ### Recommendation
 
-For the next model (where to reclaim, resurrect, build), **rank candidates
-with trees**: one row per candidate around the asking builder, local features
-per candidate, the player's choice as the label. Keep the global inputs of the
-first model on every row. Leave grids and pointer networks for when a network
-replaces the trees.
+Score candidates around the asking builder, with local features per candidate
+and the player's choice as the label, rather than cells of a grid over the
+map: with trees as a ranking model, with a network as pointers.
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+takes the network's way: the policy points at a target, a metal spot, or an
+anchor and a cell around it.
 
 ## 5. How hand-written AIs choose builder jobs and targets
 
@@ -521,33 +525,26 @@ is below half and the team has more than two fusion reactors
   (M28AI, RNGAI) by how many builders are **already there**. None models where
   the fight will be, which is what ADR 0007 says matters on maps like Supreme
   Isthmus.
-- BARb reclaims late: only when no other task fits. A model that answers
-  "reclaim" often will hand BARb a job it handles with its simplest rule, the
-  nearest wreck anywhere on the map; the bot may send builders far.
+- BARb reclaims late: only when no other task fits, and then by its simplest
+  rule, the nearest wreck anywhere on the map. The stand-in that chooses
+  targets for the trees is as simple, the nearest target the builder can reach
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+  and players rarely reclaim the nearest feature
+  ([`policy-table.md`](policy-table.md#baselines)).
 - The features of section 4 follow from this list: value, distance, danger,
   builders already assigned, and the team's metal storage.
-
-### Recommendation
-
-Until the target model exists, watch how far BARb sends builders on reclaim
-jobs the model asked for (distance travelled, time spent, builders lost), and
-if it is far, restrict the job to wrecks within a radius around the builder,
-as BARb already does in its other call (`isNear`). Use value, distance, threat
-and builders already assigned as the first candidate features.
 
 ## What the records took from this
 
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-states the mask, the check that keeps skill as an input, the measures of drift
-and the test with a shorter order history. This doc keeps the evidence for
+states the mask, the condition that keeps skill as an input and the measures
+of drift, and
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+chooses targets and places among candidates. This doc keeps the evidence for
 them.
 
-Still proposals:
-
-- **The slice's skill filter:** consider training on a wider skill range and
-  conditioning on skill, as AlphaStar Unplugged's results favour.
-- **A new record when the target model is decided:** targets and placements as
-  candidates ranked by trees.
+Still a proposal: **the slice's skill filter**, training on a wider skill
+range and conditioning on skill, as AlphaStar Unplugged's results favour.
 
 ## Sources not read in full
 
