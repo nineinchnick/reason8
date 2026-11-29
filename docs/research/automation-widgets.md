@@ -1,18 +1,5 @@
 # Automation widgets in replays
 
-Some BAR widgets give orders for the player: build queues, copied constructor
-queues, factory queue tricks. Their orders are recorded in the replay as if
-the player gave them, so imitation would learn the widget along with the
-human. This document says where a replay tells which widgets a player had,
-what the slice holds, and how much of the opening dataset comes from players
-with widgets that automate build orders. The decision that follows is
-[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md). Code:
-`reason8/replays/widgets.py` (`reason8 widgets`) and the widget columns of
-`reason8/openings/dataset.py`.
-
-Replays of the slice as downloaded on 2026-11-24, `openings_v2` as built on
-the same day.
-
 ## Summary
 
 Automation widgets are too rare to change the dataset: dropping their openings
@@ -26,8 +13,24 @@ The flag is a lower bound (players can turn off the report, and widgets are
 known only by name), and the lobby option that forbids such widgets is not a
 reliable filter.
 
-Used in [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): these
-openings stay in the dataset with a flag, and evaluation reports them apart.
+What to use: keep these players' orders and flag them, so that a measurement
+can report them apart, as the count of orders per action does
+(`reason8 analysis orders`). ADR 0009 records this
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)); the flags
+are columns of the opening dataset
+([`openings-dataset.md`](../reference/openings-dataset.md)), whose players the
+decision table uses for the whole game.
+
+Some BAR widgets give orders for the player: build queues, copied constructor
+queues, factory queue tricks. Their orders are recorded in the replay as if
+the player gave them, so imitation would learn the widget along with the
+human. This document says where a replay tells which widgets a player had,
+what the slice holds, and how much of the opening dataset comes from players
+with widgets that automate build orders. Code: `reason8/replays/widgets.py`
+(`reason8 widgets`) and the widget columns of `reason8/openings/dataset.py`.
+
+Replays of the slice as downloaded on 2026-11-24, `openings_v2` as built on
+the same day.
 
 ## Where the list comes from
 
