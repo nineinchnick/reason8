@@ -672,6 +672,13 @@ Carrying it out
     it for a minute); to reclaim, a feature with metal in it; to resurrect, a
     wreck. A feature is reclaimed or resurrected by one order at a time.
 
+  A structure's site, while it is planned, is marked on BARb's blocking map,
+  as BARb's builder tasks mark theirs, so that BARb's block masks keep their
+  gap around it before it exists: around a metal maker 4 squares of 16 on each
+  side, a wind turbine or a light defence a circle of 4 or 5 squares against
+  those of its kind, and none between walls, so dragged lines of dragon's
+  teeth stay closed.
+
   While the team stalls (metal or energy nearly gone), a structure that is not
   an extractor, a geothermal or another energy building is built at BAR's low
   build priority, so that the economy is built first.
@@ -688,15 +695,16 @@ Places and targets from the policy
     likely;
   - any other structure: the policy's facing, and the first cell around its
     three most likely anchors, in the order of the joint probability of anchor
-    and cell, that can be built on (inside the map, free for BARb and the
-    engine with that facing, not overlapping a site another order of the bot
-    plans, reachable safely), at most 64 tried; when none can, the site BARb's
-    site finder gives within 400 of the most likely one, and when there is
-    none, the site it gives within 1,600 of the nearest place where the
-    structure can stand: a shipyard's cells around a builder on land are all
-    on land, which is where every one of the policy's shipyard orders failed
-    before. A place the engine refuses is not tried again for the order, and
-    placing again goes on down the same list;
+    and cell, where BARb's site finder finds a site within 16 of the cell's
+    centre (inside the map, free for BARb and the engine with that facing,
+    with the gap BARb's block masks keep around it, not overlapping a site
+    another order of the bot plans, reachable safely), at most 64 tried; when
+    none can, the site BARb's site finder gives within 400 of the most likely
+    one, and when there is none, the site it gives within 1,600 of the nearest
+    place where the structure can stand: a shipyard's cells around a builder
+    on land are all on land, which is where every one of the policy's shipyard
+    orders failed before. A place the engine refuses is not tried again for
+    the order, and placing again goes on down the same list;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build

@@ -136,6 +136,11 @@ constexpr float REFUSED_PLACE_RADIUS = 48.f;
 /* When no cell the policy scores can be built on, BARb's site finder searches
  * this far around its most likely place. */
 constexpr float POLICY_SITE_RADIUS = 400.f;
+/* A cell the policy scores is built on where BARb's site finder finds a site
+ * within this of its centre: one square of BARb's blocking map, whose masks
+ * keep a gap around structures that blow up (a converter's yard, a wind
+ * turbine's or a defence's circle) and none between walls. */
+constexpr float CELL_SITE_RADIUS = 16.f;
 /* Most features a team can see, for the buffer of getFeatures. */
 constexpr int MAX_FEATURES_SEEN = 30000;
 /* The engine's command ids a builder's work is read from (the state export's
@@ -956,6 +961,7 @@ private:
 		} else if (order.IsStructure()) {
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
 			batchTaken.sites.push_back({{order.x, order.z}, built == nullptr ? 0.f : built->GetRadius()});
+			TakeSite(order, built);  // its gap holds for the batch's later orders too
 		} else if (order.targetId >= 0 && order.command != Command::BUILD) {
 			batchTaken.ids.insert({Pick::TARGET, order.targetId});
 		}
@@ -1073,24 +1079,29 @@ private:
 		return true;
 	}
 
-	/* Whether a structure `built` facing `facing` can go at `place` for the
-	 * builder: inside the map, free for BARb and the engine, not overlapping a
-	 * site another order of the bot or an earlier order of the batch plans,
-	 * not refused lately for this order, and reachable safely. */
-	bool CanPlace(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order, const springai::AIFloat3& place,
-		int facing)
+	/* Where a structure `built` facing `facing` goes in the cell around `place`
+	 * for the builder: the site BARb's site finder gives within CELL_SITE_RADIUS
+	 * of it, inside the map, free for BARb and the engine with the gap BARb's
+	 * block masks keep around it (sites planned by the bot's orders included),
+	 * not overlapping a site another order of the bot or an earlier order of the
+	 * batch plans, not refused lately for this order, and reachable safely.
+	 * Invalid when there is none. */
+	springai::AIFloat3 SiteInCell(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order,
+		const springai::AIFloat3& place, int facing)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
 		if (place.x < 0.f || place.z < 0.f || place.x > terrain->GetTerrainWidth() || place.z > terrain->GetTerrainHeight()) {
-			return false;
+			return -RgtVector;
 		}
-		return !RefusedNear(order, place.x, place.z, REFUSED_PLACE_RADIUS)
-			&& !claims.SiteTakenByOther(place.x, place.z, radius, unit->GetId())
-			&& !batchTaken.Overlaps(place.x, place.z, radius)
-			&& terrain->CanBeBuiltAt(built, place)
-			&& circuit->GetMap()->IsPossibleToBuildAt(built->GetDef(), place, facing)
-			&& terrain->CanReachAtSafe(unit, place, unit->GetCircuitDef()->GetBuildDistance());
+		const int unitId = unit->GetId();
+		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
+			return !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS)
+				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
+				&& !batchTaken.Overlaps(position.x, position.z, radius)
+				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
+		};
+		return terrain->FindBuildSite(built, place, CELL_SITE_RADIUS, facing, predicate);
 	}
 
 	/* The place of a structure the policy decides: its facing, then the cells it
@@ -1125,12 +1136,13 @@ private:
 				continue;
 			}
 			++tried;
-			if (!CanPlace(unit, built, order, at, order.facing)) {
+			const springai::AIFloat3 site = SiteInCell(unit, built, order, at, order.facing);
+			if (!geom::is_valid(site)) {
 				continue;
 			}
 			order.pick = Pick::SITE;
-			order.x = place.x;
-			order.z = place.z;
+			order.x = site.x;
+			order.z = site.z;
 			order.place = "a cell near " + place.what + " at " + std::to_string(static_cast<int>(place.x)) + " "
 				+ std::to_string(static_cast<int>(place.z)) + ", the policy's place " + std::to_string(rank + 1)
 				+ ", p " + Rounded(std::exp(place.logProbability));
@@ -1426,6 +1438,44 @@ private:
 			+ (order.built.empty() || order.command != Command::BUILD ? "" : " " + order.built) + ", " + order.place;
 	}
 
+	/* The order plans a structure `built` at its place: the site is the order's
+	 * (Claims), and a blocker on BARb's blocking map, as BARb's builder tasks
+	 * put one on the sites they plan (IBuilderTask::SetBuildPos), so that BARb's
+	 * site finder keeps its gap around the site before the structure exists. */
+	void TakeSite(const OwnOrder& order, CCircuitDef* built)
+	{
+		if (built == nullptr) {
+			claims.TakeSite(order.x, order.z, 0.f, order.unitId);
+			return;
+		}
+		const springai::AIFloat3 place = circuit::CTerrainManager::Pos2BuildPos(built,
+			springai::AIFloat3(order.x, 0.f, order.z), order.facing);
+		std::vector<PlannedSite>& planned = plannedSites[order.unitId];
+		for (const PlannedSite& site : planned) {
+			if (site.built == built && site.place.x == place.x && site.place.z == place.z) {
+				return;  // taken already, as an order of its batch
+			}
+		}
+		claims.TakeSite(order.x, order.z, built->GetRadius(), order.unitId);
+		circuit->GetTerrainManager()->AddBlocker(built, place, order.facing);
+		planned.push_back({built, place, order.facing});
+	}
+
+	/* Everything the order of `unitId` took is free again, its planned sites'
+	 * blockers gone (a structure it started has its own, BuilderManager). */
+	void FreeClaims(int unitId)
+	{
+		claims.Free(unitId);
+		const auto planned = plannedSites.find(unitId);
+		if (planned == plannedSites.end()) {
+			return;
+		}
+		for (const PlannedSite& site : planned->second) {
+			circuit->GetTerrainManager()->DelBlocker(site.built, site.place, site.facing);
+		}
+		plannedSites.erase(planned);
+	}
+
 	void ClaimFor(const OwnOrder& order)
 	{
 		if (order.spot >= 0) {
@@ -1434,7 +1484,7 @@ private:
 			claims.Take(Pick::SITE, order.targetId, order.unitId);  // a geothermal vent
 		} else if (order.IsStructure()) {
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
-			claims.TakeSite(order.x, order.z, built == nullptr ? 0.f : built->GetRadius(), order.unitId);
+			TakeSite(order, built);
 		} else if (order.command == Command::RECLAIM || order.command == Command::RESURRECT) {
 			claims.Take(Pick::TARGET, order.targetId, order.unitId);
 		}
@@ -1525,7 +1575,7 @@ private:
 		}
 		++order.attempts;
 		if (order.IsStructure()) {
-			claims.Free(order.unitId);
+			FreeClaims(order.unitId);
 			OwnOrder placed = order;
 			placed.spot = -1;
 			placed.targetId = -1;
@@ -1545,7 +1595,7 @@ private:
 			} else if (order.targetId >= 0) {
 				claims.Take(Pick::SITE, order.targetId, order.unitId);
 			} else {
-				claims.TakeSite(order.x, order.z, built->GetRadius(), order.unitId);
+				TakeSite(order, built);
 			}
 		}
 		order.progressFrame = frame;
@@ -2584,6 +2634,12 @@ private:
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestStandIn>();
 	FactoryCounts factoryCounts;  // how many units a factory order makes
+	struct PlannedSite {
+		CCircuitDef* built;
+		springai::AIFloat3 place;
+		int facing;
+	};
+	std::unordered_map<int, std::vector<PlannedSite>> plannedSites;  // by unit: blockers of its orders' sites
 	IUnitTask* endedTask = nullptr;  // the task of the order that ended last, and its units
 	int endedUnits = 1;
 	Claims claims;  // metal spots, sites and features taken or refused
