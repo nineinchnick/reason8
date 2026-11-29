@@ -729,56 +729,71 @@ def resolve_gestures(
     )
 
 
-def episode_events(
+def nearest_structure(
+    game: Game, team: int, frames: np.ndarray, x: np.ndarray, z: np.ndarray
+) -> np.ndarray:
+    """For each place at each frame, how far the nearest finished structure of `team` that
+    stood then was (infinite when it had none)."""
+    frames = np.asarray(frames, np.int64)
+    x, z = np.asarray(x, np.float64), np.asarray(z, np.float64)
+    found = np.full(frames.size, np.inf)
+    mine = np.nonzero((game.life_team == team) & ~game.life_moves)[0]
+    if mine.size == 0 or frames.size == 0:
+        return found
+    born, gone = game.life_from[mine], game.life_until[mine]
+    finished = game.life_finished[mine]
+    sx, sz = game.life_x[mine], game.life_z[mine]
+    for lo in range(0, frames.size, 1024):
+        part = slice(lo, lo + 1024)
+        when = frames[part, None]
+        standing = (born <= when) & (gone > when) & (finished <= when)
+        squared = (x[part, None] - sx) ** 2 + (z[part, None] - sz) ** 2
+        squared[~standing] = np.inf
+        found[part] = np.sqrt(squared.min(axis=1))
+    return found
+
+
+def threat_events(
     game: Game,
     hurt: pl.DataFrame,
     visibility: pl.DataFrame,
     players: list[int],
     span: int,
 ) -> pl.DataFrame:
-    """The threats to each player (`EPISODE_KINDS`), one row per first event of a run of
-    events of a kind with no gap longer than `EPISODE_GAP`."""
-    rows: list[dict] = []
+    """Every event that makes or continues a threat to one of `players` (`EPISODE_KINDS`),
+    with ``run``: the events of a player and kind with no gap longer than `EPISODE_GAP`
+    share a run, numbered from 1 in time."""
     frames = hurt["frame"].to_numpy()
     team = hurt["team"].to_numpy()
-    klass = hurt["class"].to_numpy()
+    klass = hurt["class"].to_numpy().astype(str)
     x, z = hurt["x"].to_numpy(), hurt["z"].to_numpy()
-    by_def = hurt["by_def"].to_list()
+    kind = np.full(hurt.height, None, object)
+    kind[klass == classes.COMMANDER] = "commander"
+    kind[np.isin(klass, classes.ECONOMY)] = "economy"
+    fighting = np.isin(klass, [*classes.ARMY, classes.DEFENCE])
+    for player in players:
+        wanted = np.nonzero(fighting & (team == player))[0]
+        near = nearest_structure(game, player, frames[wanted], x[wanted], z[wanted])
+        kind[wanted] = np.where(near <= HOME, "front", "away")
+    kind[~np.isin(team, players)] = None
+    keep = kind != None  # noqa: E711 - an array of objects
     lost = (hurt["how"] == "lost").to_numpy()
-    metal = hurt["metal"].to_numpy()
-    for index in range(hurt.height):
-        if team[index] not in players:
-            continue
-        kind_of = klass[index]
-        if kind_of == classes.COMMANDER:
-            kind = "commander"
-        elif kind_of in classes.ECONOMY:
-            kind = "economy"
-        elif kind_of in (*classes.ARMY, classes.DEFENCE):
-            state = int(frames[index])
-            own = (
-                game.alive(state)
-                & ~game.life_moves
-                & (game.life_team == team[index])
-                & (game.life_finished <= state)
-            )
-            near, _ = _nearest(x[index], z[index], game.life_x[own], game.life_z[own])
-            kind = "front" if np.isfinite(near) and near <= HOME else "away"
-        else:
-            continue
-        rows.append(
+    parts = [
+        pl.DataFrame(
             {
-                "team": int(team[index]),
-                "kind": kind,
-                "frame": int(frames[index]),
-                "x": float(x[index]),
-                "z": float(z[index]),
-                "unit_class": kind_of,
-                "by_def": by_def[index],
-                "lost": bool(lost[index]),
-                "metal": float(metal[index]),
+                "team": team[keep].astype(np.int32),
+                "kind": kind[keep].astype(str),
+                "frame": frames[keep].astype(np.int64),
+                "x": x[keep].astype(np.float64),
+                "z": z[keep].astype(np.float64),
+                "unit_class": klass[keep],
+                "by_def": hurt["by_def"].filter(pl.Series(keep)),
+                "lost": lost[keep],
+                "metal": hurt["metal"].to_numpy()[keep].astype(np.float64),
             }
         )
+    ]
+    rows: list[dict] = []
     # enemy army entering sight or radar near a player's structures
     entered = visibility.filter(pl.col("entered") & (pl.col("frame") <= span)).select(
         pl.col("frame").cast(pl.Int64), pl.col("unit_id").cast(pl.Int64), "ally_team", "x", "z"
@@ -793,31 +808,29 @@ def episode_events(
         for player in players:
             ally_team = game.teams[player]
             mine = entered.filter(pl.col("ally_team") == ally_team)
-            for frame, ex, ez, life in mine.select("frame", "x", "z", "life").iter_rows():
-                own = (
-                    game.alive(frame)
-                    & ~game.life_moves
-                    & (game.life_team == player)
-                    & (game.life_finished <= frame)
-                )
-                if not own.any():
-                    continue
-                near, _ = _nearest(ex, ez, game.life_x[own], game.life_z[own])
-                if near > NEAR_BASE:
-                    continue
-                rows.append(
+            near = nearest_structure(
+                game,
+                player,
+                mine["frame"].to_numpy(),
+                mine["x"].to_numpy().astype(np.float64),
+                mine["z"].to_numpy().astype(np.float64),
+            )
+            close = mine.filter(pl.Series(near <= NEAR_BASE))
+            parts.append(
+                pl.DataFrame(
                     {
-                        "team": player,
-                        "kind": "sighted",
-                        "frame": int(frame),
-                        "x": float(ex),
-                        "z": float(ez),
-                        "unit_class": None,
-                        "by_def": game.life_def[life],
-                        "lost": False,
-                        "metal": float(game.life_metal[life]),
+                        "team": np.full(close.height, player, np.int32),
+                        "kind": ["sighted"] * close.height,
+                        "frame": close["frame"].to_numpy().astype(np.int64),
+                        "x": close["x"].to_numpy().astype(np.float64),
+                        "z": close["z"].to_numpy().astype(np.float64),
+                        "unit_class": pl.Series([None] * close.height, dtype=pl.String),
+                        "by_def": [game.life_def[life] for life in close["life"].to_list()],
+                        "lost": np.zeros(close.height, bool),
+                        "metal": game.life_metal[close["life"].to_numpy()].astype(np.float64),
                     }
                 )
+            )
     # enemy army massing in sight, every 5 s
     for player in players:
         ally_team = game.teams[player]
@@ -870,16 +883,31 @@ def episode_events(
         "lost": pl.Boolean,
         "metal": pl.Float64,
     }
-    events = pl.DataFrame(rows, schema=schema).sort("team", "kind", "frame")
+    parts.append(pl.DataFrame(rows, schema=schema))
+    events = pl.concat([part.cast(schema) for part in parts]).sort(  # type: ignore[arg-type]
+        "team", "kind", "frame", maintain_order=True
+    )
     # runs: a new episode when the player had no event of the kind for EPISODE_GAP
-    events = events.with_columns(
+    return events.with_columns(
         (pl.col("frame").diff().over("team", "kind").fill_null(EPISODE_GAP + 1) > EPISODE_GAP)
         .cum_sum()
         .over("team", "kind")
         .alias("run")
     )
+
+
+def episode_events(
+    game: Game,
+    hurt: pl.DataFrame,
+    visibility: pl.DataFrame,
+    players: list[int],
+    span: int,
+) -> pl.DataFrame:
+    """The threats to each player (`EPISODE_KINDS`), one row per first event of a run of
+    events of a kind with no gap longer than `EPISODE_GAP` (`threat_events`)."""
+    events = threat_events(game, hurt, visibility, players, span)
     return (
-        events.group_by("team", "kind", "run")
+        events.group_by("team", "kind", "run", maintain_order=True)
         .agg(
             pl.col("frame").first().alias("frame"),
             pl.col("x").first(),
@@ -893,7 +921,7 @@ def episode_events(
             pl.col("metal").max().alias("metal_max"),
         )
         .drop("run")
-        .sort("team", "frame")
+        .sort("team", "frame", maintain_order=True)
     )
 
 
@@ -962,6 +990,21 @@ def response_counts(
     return result
 
 
+def control_moment(threats: np.ndarray, start: int, until: int) -> int | None:
+    """The nearest frame to `start`, on a grid of `CONTROL_STEP` up to `CONTROL_RANGE` away
+    (earlier first at the same distance), with a whole window of `WINDOWS_S` before `until`
+    and no frame of `threats` (the player's threats) within `EPISODE_GAP`; None when none."""
+    for step in range(1, CONTROL_RANGE // CONTROL_STEP + 1):
+        for sign in (-1, 1):
+            candidate = start + sign * step * CONTROL_STEP
+            if candidate < 0 or candidate + WINDOWS_S[-1] * SECOND > until:
+                continue
+            if threats.size and np.abs(threats - candidate).min() <= EPISODE_GAP:
+                continue
+            return candidate
+    return None
+
+
 def episode_responses(
     game: Game,
     episodes: pl.DataFrame,
@@ -1012,19 +1055,7 @@ def episode_responses(
             else:
                 result[name] = values
         # a control moment of the same player with no threat around it
-        frames = busy.get(team, np.zeros(0, np.int64))
-        control = None
-        for step in range(1, CONTROL_RANGE // CONTROL_STEP + 1):
-            for sign in (-1, 1):
-                candidate = start + sign * step * CONTROL_STEP
-                if candidate < 0 or candidate + WINDOWS_S[-1] * SECOND > until.get(team, 0):
-                    continue
-                if frames.size and np.abs(frames - candidate).min() <= EPISODE_GAP:
-                    continue
-                control = candidate
-                break
-            if control is not None:
-                break
+        control = control_moment(busy.get(team, np.zeros(0, np.int64)), start, until.get(team, 0))
         result["control_frame"] = control
         if control is not None:
             found_control = response_counts(orders, team, control, x, z, aa_defence)
