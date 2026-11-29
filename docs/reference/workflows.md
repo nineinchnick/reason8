@@ -2,7 +2,7 @@
 
 The usual tasks, one section each: when you do it, what happens between the
 parts, and the commands. The overview of how they fit together is in the
-[README](../../README.md#how-the-model-is-built); every command is listed in
+[README](../../README.md#how-it-works); every command is listed in
 [`commands.md`](commands.md), and has more in
 `uv run reason8 <command> --help`.
 
