@@ -30,8 +30,9 @@ An early version plays whole 8v8 games. Gradient-boosted trees decide, for
 each of its builders that has nothing to do, what it does next: a unit or
 building to make, or a job such as repair or reclaim
 ([ADR 0007](docs/decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-BARb's own code still places most buildings, picks the targets of jobs and
-controls the army.
+Our build of BARb's library gives the commands for them itself, choosing
+places and targets with a simple stand-in until a model decides those; BARb
+still controls the army.
 
 The honest numbers:
 
@@ -39,12 +40,13 @@ The honest numbers:
   against 50.8% for the best counting baseline
   ([`whole-game-model.md`](docs/research/whole-game-model.md)).
 - That does not make a good player. In paired games against stock BARb on
-  Supreme Isthmus, with the human-like limits off, the bot has built 83% of
-  BARb's metal value at 10:00 and 39% at 20:00
-  ([`evaluation.md`](docs/reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
-  Nothing decides where it builds and on what its builders work: most jobs of
-  its construction turrets and rezbots find no target, and it has half of
-  BARb's extractors at 15:00.
+  Supreme Isthmus, with the human-like limits off, the bot has built 85% of
+  BARb's metal value at 10:00 and 37% at 20:00, and it has half of BARb's
+  extractors at 15:00
+  ([`evaluation.md`](docs/reference/evaluation.md#the-bots-own-commands)).
+  Giving its own commands made its orders turn into work but not the bot
+  stronger: the trees order few extractors past the opening, and most jobs of
+  its construction turrets and rezbots find no target.
 - When the bot played human openings, a classifier still told what it built
   from what people built 84 to 92% of the time; the model's games have not
   been measured that way yet.
@@ -157,8 +159,8 @@ the commands of each usual task in order. What is being worked on is in the
 ## Roadmap
 
 1. **A bot of its own for builders.** The bot gives its own orders instead of
-   BARb's tasks, and one policy decides what to build, where, and on what to
-   work
+   BARb's tasks (done), and one policy decides what to build, where, and on
+   what to work
    ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
 2. **Learn to win by playing.** Starting from the policy learned from replays,
    improve it from the bot's own headless games and their outcomes, under the
