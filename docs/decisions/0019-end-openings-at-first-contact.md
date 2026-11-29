@@ -1,4 +1,4 @@
-# 0019. End openings at first contact and split games by match id
+# 0019. End openings at first contact
 
 - **Status:** Accepted
 - **Date:** 2026-11-23
@@ -8,8 +8,7 @@
 The first milestone learns openings per start position
 ([ADR 0018](0018-start-with-team-game-openings.md)) from the build orders in
 replay commands ([ADR 0011](0011-parse-replays-into-tables.md)). The dataset,
-the baselines and later models need one definition of what an opening is and
-one way to hold games out.
+the baselines and later models need one definition of what an opening is.
 
 What we know about the orders
 ([`openings-dataset.md`](../reference/openings-dataset.md),
@@ -46,12 +45,6 @@ down every first hit between two enemy units
   about a minute in either direction.
 - Most games of the slice are not re-simulated yet.
 
-The 16 openings of a game are not independent: the players share a game
-version and a lobby and react to each other. Replays are downloaded in a fixed
-random order and parsed over days
-([ADR 0010](0010-download-and-store-the-data.md)), so the dataset is built
-many times from a growing part of the slice.
-
 ## Decision
 
 An **opening** is the build orders a player gives up to their **first
@@ -81,12 +74,6 @@ unit, numbered by `seq_idx`. Every opening and row carries the frame its
 opening ends at and which of the three rules decided it (`cutoff_frame`,
 `cutoff_source`).
 
-Games are **split as a whole** into train (80%), validation (10%) and test
-(10%) by their match id alone: the first 8 bytes of
-`sha256("reason8-openings-split/<match id>")` as a number, modulo 100. The
-lists of match ids are written next to the dataset. Model choices are made on
-validation; test is used only for the numbers a model is reported with.
-
 The dataset is `openings_v2` in `data/datasets/`, built by `reason8 dataset`,
 which records what went in (`manifest.json`). The window and the cutoff are
 parameters of the builder; `--cutoff window` builds the 8-minute openings
@@ -108,13 +95,6 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
 - Contact is damage. A player who has only seen the enemy, or who was asked
   for help by a teammate under attack, counts as not yet in contact; what a
   player could see is not recorded yet.
-- Splitting by match id keeps the players of one game together, and a game's
-  split never changes as more replays are parsed: later models are compared on
-  the same held-out games. The split is not by time, so validation and test
-  have the same mix of game versions as training; accuracy after a new patch
-  is measured separately ([ADR 0009](0009-choose-the-games-to-learn-from.md)).
-- Rosetta has about 1,100 games in the slice, so its validation and test
-  splits have about 110 games each; results there have wide intervals.
 - The bot in the game ends the opening it plays at its team's own first
   contact, by this definition, as our BARb library reports it, or at the end
   of the opening window, whichever comes first, and hands the commander and

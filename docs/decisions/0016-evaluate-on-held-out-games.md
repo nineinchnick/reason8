@@ -1,108 +1,83 @@
-# 0016. Evaluate on held-out games, one step per decision
+# 0016. Evaluate on held-out games, split by match, one step per decision
 
 - **Status:** Accepted
-- **Date:** 2026-11-27
+- **Date:** 2026-11-29
 
 ## Context
 
-Models of the opening will be compared for a long time: counting baselines
-first, learned models later. The comparison only means something if every
+Models of players' orders are compared all the time: counting baselines,
+trees, and later the policy. The comparison only means something if every
 model is scored the same way, on the same games, with the noise known. It is a
-development metric that picks which models are worth playing in the game;
-whether the bot succeeds is measured there
+development measure that picks which models are worth playing; whether the bot
+succeeds is measured in the game
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 What shapes the protocol:
 
-- The dataset ([ADR 0019](0019-end-openings-at-first-contact.md)) keeps every
-  build order of an opening. About half of them repeat the order before them
-  in the same frame: one drag of the mouse places a line of buildings.
-  Predicting the 20th wind turbine of a drag from the 19th is free and says
-  nothing about the player's decisions; on raw orders the faction trigram
-  scores 60% top-1, on steps 43% ([`results.md`](../results.md)).
-
+- The players of one game are not independent: they share a game version and a
+  lobby and react to each other. Replays are downloaded in a fixed random
+  order and parsed over days
+  ([ADR 0010](0010-download-and-store-the-data.md)), so the data is built many
+  times from a growing part of the slice.
+- About half of the build orders repeat the order before them in the same
+  frame: one drag places a line of buildings. Predicting the 20th wind turbine
+  of a drag from the 19th says nothing about decisions; on raw orders the
+  faction trigram scores 60% top-1, on steps 43%
+  ([`results.md`](../results.md)).
 - Quick runs of clicks are the same thing spread over a few frames: five
   clicks on a factory's unit icon a tenth of a second apart are five orders.
   Factory orders have a sharp edge after 6 frames (0.2 s): up to it the next
   order is nearly always another click on the same icon
   ([`openings-dataset.md`](../reference/openings-dataset.md#quick-runs-of-clicks)).
-
-- An opening has a median of 28 to 34 steps once drags and runs of clicks are
-  merged, and some have hundreds of orders. Scoring every step lets the
-  longest openings decide the result.
-
-- The 16 openings of a game share a lobby, a version and the players'
-  reactions to each other, so steps and openings are not independent; games
-  are.
-
-- Accuracy alone hides how sure a model is. The bot will play one opening per
-  position, but a model that later samples, or a mixture of models, needs
-  calibrated probabilities.
-
-- [ADR 0009](0009-choose-the-games-to-learn-from.md) asks for accuracy per
-  opening era; the milestone asks for it per map and position.
+- Accuracy alone hides how sure a model is, and a bot that samples from a
+  model needs calibrated probabilities.
 
 ## Decision
 
-A model predicts the unit of the **next step** of an opening from the steps
-before it and what is known before the game: faction, map, start position and
-its role. A step is one order with the orders that continue it: an order that
-adds the same unit as the order before it (the player's last order that added
-units) **at most 6 frames (0.2 s) later** is part of that order's step, for
-factory and structure orders alike. A drag is one step (its orders share a
-frame), and so is a run of quick clicks; runs chain, each order being compared
-with the one directly before it, so five clicks 4 frames apart are one step.
-The rule is `step_starts()` in `reason8.openings.dataset`, which every model,
-the evaluation, the decision table and the bot's export use; the steps are
-formed from each order's `frame` and `unit` when the rows are loaded. Scoring
-is `reason8.models.evaluate`, run by `reason8 baseline`.
+**Split by match.** Games are split as a whole into train (80%), validation
+(10%) and test (10%) by their match id alone: the first 8 bytes of
+`sha256("reason8-openings-split/<match id>")` as a number, modulo 100. The
+opening dataset writes the lists of match ids next to it, and every later
+table (the decision table) takes the split from there.
 
-- **Scored steps:** the first 30 steps of every opening of the held-out split,
-  off-spot starts included (their position is the nearest spawn point). An
-  opening that ends at first contact before its 30th step is scored whole.
-- **Metrics:** top-1 and top-3 accuracy, and log-loss in nats. A model must
-  give every unit a probability above zero, including units it never saw (one
-  shared "unknown" entry). When the true unit ties with others, the ties rank
-  above it.
-- **Noise:** 95% intervals from 1,000 bootstrap draws of whole games;
-  differences between two models are paired (the same draws for both).
-- **Breakdowns:** by step (1, 2–5, 6–10, 11–20, 21–30), map, faction, opening
-  era, and map and position, each with its number of games and steps.
-- **Selection:** models are compared and chosen on the validation split, by
-  log-loss. The test split is scored once per reported model, and those are
-  the numbers in [`results.md`](../results.md). A new model is compared with
-  the best baseline on the same dataset version and split.
-- **Raw orders** are scored once, with the faction trigram, only to connect
-  with earlier measurements.
-- **Saved models** carry what they were trained on (`TrainedOn`: first and
-  last build, the units they can order) and the dataset's manifest, and are
-  checked with `check_game_version()` before use.
+**One step per decision.** A model predicts the answer of the next step. An
+order that adds the same unit, or gives the same job, as the order before it
+at most 6 frames (0.2 s) later is part of that order's step; a drag is one
+step, and runs chain. The rule is `step_starts()` in
+`reason8.openings.dataset`, used by every model, the evaluation and the
+decision table.
+
+**Scoring.** Top-1 and top-3 accuracy and log-loss in nats. A model gives
+every answer a probability above zero, including an "unknown" one; ties with
+the true answer rank above it. The builders' models are scored on the steps of
+the decision table
+([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)) with
+the mask of the answers the builder can carry out, as in the game; the
+counting baselines on the first 30 steps of every opening (`reason8 baseline`,
+`reason8.models.evaluate`).
+
+**Noise and selection.** 95% intervals come from 1,000 bootstrap draws of
+whole games; differences between two models are paired. Models are compared
+and chosen on validation; the test split is scored once per reported model,
+and those are the numbers in [`results.md`](../results.md). Results are broken
+down by step or game minute, map, faction, opening era and position.
 
 ## Consequences
 
-- Drags and runs of clicks no longer inflate accuracy, and a model is not
-  rewarded for guessing their length. How many buildings a drag places, or how
-  many units a run of clicks queues, is not predicted at all; the in-game
-  export takes it from the human opening it plays. The rule removes 13% of the
-  steps of the training split.
-- Structure orders of one unit more than 6 frames apart stay separate steps,
-  although most of them repeat the unit too: placing another one after a pause
-  is a decision, and no gap marks where a run of clicks ends. Factory orders 7
-  to 9 frames apart are separate steps although a quarter to a half of them
-  repeat the unit.
-- A model that sees when the order is given, and how long after the one
-  before, still learns part of the rule: an order a few frames after another
-  that starts a step is a different unit. The decision table keeps that time
-  out of the context
-  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
-- The counting baselines set the bar: the repeat baseline already scores 32%
-  top-1 and the chosen n-gram (4-gram, faction, map and position) 48.1% on
-  test ([`results.md`](../results.md)).
-- Intervals over games make small maps and positions honest: a position of
-  Rosetta has about 110 openings in a held-out split of the whole slice.
-- Choosing on validation and reporting test keeps the test numbers unbiased,
-  as long as nobody tunes on test.
-- Models that see the game state
-  ([ADR 0011](0011-parse-replays-into-tables.md)) are scored the same way on
-  the same games, so the gain from each kind of context is measured against
-  these baselines.
+- The players of one game stay together, and a game's split never changes as
+  more replays are parsed, so later models are compared on the same held-out
+  games.
+- The split is not by time, so validation and test have the same mix of game
+  versions as training; accuracy after a new patch is measured separately
+  ([ADR 0009](0009-choose-the-games-to-learn-from.md)).
+- Drags and runs of clicks no longer inflate accuracy (the rule removes 13% of
+  the steps of the openings' training split). How many orders a step holds is
+  not predicted.
+- Rosetta has about 1,100 games, so about 110 in each held-out split, and
+  results there have wide intervals.
+- The baselines set the bar: on the openings, repeating the last unit is right
+  for 32% of steps, and on the decision table the best n-gram scores 50.8%
+  top-1 against 61.8% for the whole-game trees
+  ([`whole-game-model.md`](../research/whole-game-model.md)).
+- A model that predicts better here can still play worse: the whole-game model
+  is the evidence. That is why the game decides.
