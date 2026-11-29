@@ -125,3 +125,5 @@ The [index](decisions/README.md) lists every record under its subject.
   prior work says about drift, skill inputs, masking and builders' jobs.
 - [`whole-game-model.md`](research/whole-game-model.md): the builders' model
   for the whole game, and how it compares with the openings' model.
+- [`policy-table.md`](research/policy-table.md): what the re-simulated games
+  give a policy that decides places and targets, and the rules it has to beat.
