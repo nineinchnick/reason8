@@ -26,6 +26,9 @@ void UpdateGovernor(int skirmishAIId, int frame);
  * handles it. */
 void GovernorUnitFinished(int skirmishAIId, int unitId);
 
+/* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
+bool GovernorHolds(int skirmishAIId, int unitId);
+
 /* Logs the last minute and the totals, and frees the governor's state. */
 void ReleaseGovernor(int skirmishAIId);
 
