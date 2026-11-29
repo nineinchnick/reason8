@@ -48,6 +48,16 @@ Our changes are the command governor of
 [ADR 0004](0004-play-under-human-like-limits.md), the live state the model
 reads (economy, wind, units, first contact), and the model itself.
 
+The library's model decides whenever the AI's folder holds one: the learned
+model, or without it a stand-in that knows only the builder and the minute.
+There is no other mode. `reason8 bot build --limits-only` builds
+`BARbLimited`, stock BARb under the same limits, with no model in its folder,
+so BARb decides every order; it is the fair opponent with the limits on
+([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). Where our library
+cannot be built, `--library stock` installs the engine's: then BARb decides
+every order, under the reaction delays but without the command budget, and the
+live state is unknown.
+
 **Models run inside the library**, consulted during the game: first as data
 files the library evaluates with its own code, a runtime such as ONNX only
 when a model needs it, and no second process.
@@ -83,8 +93,8 @@ that the model decided its builders' orders.
 - A model can read more of what the AI interface gives a team (line of sight
   and radar, enemy units in them, unit queues) by adding a binding in
   `ai/native`.
-- A broken AI or a missing model does not stop the game; the team stands
-  still. That is why the check is mandatory.
+- A broken AI does not stop the game; the team stands still. That is why the
+  check is mandatory.
 - We keep a fork of CircuitAI current with the engine: on each engine release,
   move to the engine's BARb commit, carry our changes over and build both
   platforms. Revisit if that costs more than an engine release allows.
