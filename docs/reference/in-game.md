@@ -18,22 +18,22 @@ ships with BAR, and the scripts mentioned here.
   no C++ build at all.
 - **The model decides each builder's next order.** For the whole game the bot,
   as one player, decides the next order for every unit with build power that
-  has nothing to do, by consulting one model of the team's state, and
-  extractors go to the metal spots players usually take
-  ([When the model decides](#when-the-model-decides)). This is the bot's only
-  mode: it is meant to be a player of its own, not BARb with a learned start.
-  The model is the learned one of
+  has nothing to do, by consulting one model of the team's state, and our
+  library gives the engine's commands for it, choosing the place or target
+  with a stand-in: the metal spots players usually take, otherwise the nearest
+  candidate ([When the model decides](#when-the-model-decides)). This is the
+  bot's only mode: it is meant to be a player of its own, not BARb with a
+  learned start. The model is the learned one of
   [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   `builder_v2`, trained on the first 20 minutes: our library evaluates its
   trees and computes its inputs from the live game, the same inputs the
   decision table has, checked against the state export. It reads the 221 MB
-  file in 6.4 to 8.1 s once per process and takes 1.7 ms a decision. Past the
-  opening, half the decisions turn into work: commanders', construction units'
-  and factories' 79 to 99%, but construction turrets' and rezbots' jobs mostly
-  have nothing to do and fall to BARb
-  ([The whole-game model's orders](#the-whole-game-models-orders)). Its
-  economy is weaker than BARb's
-  ([`evaluation.md`](evaluation.md#the-models-bot-with-and-without-the-limits)).
+  file in 6.4 to 8.1 s once per process and takes 1.7 ms a decision. 92% of
+  the orders it gives are carried out and none goes to BARb, but construction
+  turrets' and rezbots' jobs mostly have no target, and they wait
+  ([The bot's own orders](#the-bots-own-orders)). Its economy is as much
+  weaker than BARb's as when BARb's tasks carried the orders out
+  ([`evaluation.md`](evaluation.md#the-bots-own-commands)).
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -1009,6 +1009,57 @@ AI folder in `<write dir>/AI/Skirmish/` instead of the engine folder
 Default options
 : The profile (`hard`) and `game_config = false` are taken from our
   `AIOptions.lua` when the start script sets nothing.
+
+### The bot's own orders
+
+**Summary.** With the library giving the commands, 92% of the orders it gives
+are carried out and none of the model's decisions goes to BARb; past the
+opening, 9 of 10 orders of commanders, construction units and factories are
+carried out. Construction turrets and rezbots still have nothing to do most of
+the time: 57% and 67% of their decisions end without an order, waiting 5 s,
+because no job of theirs has a target within reach. A build that started
+nothing was placed again 2,184 times, 179 orders were stopped as stuck, and
+the library made no decision for BARb.
+
+The 20 games of [The bot's own commands](evaluation.md#the-bots-own-commands),
+counted by `reason8 bot check --infolog` (`own_orders`, `by_kind`) and summed
+over the 160 Reason8 teams:
+
+| minutes |   given | carried out | refused |  waits | ended at once | placed again |
+| ------- | ------: | ----------: | ------: | -----: | ------------: | -----------: |
+| 0–4     |   6,307 |       6,182 |   1,709 |  2,248 |            82 |          132 |
+| 4–8     |  17,688 |      16,609 |   8,195 | 12,532 |         1,032 |          343 |
+| 8–12    |  28,918 |      26,512 |  13,225 | 20,720 |         2,308 |          518 |
+| 12–16   |  32,675 |      29,692 |  12,790 | 19,127 |         2,967 |          642 |
+| 16–20   |  26,625 |      24,020 |  10,522 | 15,399 |         2,575 |          518 |
+| all     | 114,879 |     105,397 |  47,549 | 71,757 |         9,230 |        2,184 |
+
+"Refused" are choices that could not be given (no place or target), each drawn
+again; "all" includes the last half minute. By kind of builder:
+
+| builder      | decisions | carried out | ended at once | without order |
+| ------------ | --------: | ----------: | ------------: | ------------: |
+| commander    |     7,136 |       96.6% |          3.4% |          0.0% |
+| construction |    46,335 |       87.5% |         12.4% |          0.0% |
+| factory      |    17,243 |       99.9% |          0.0% |          0.0% |
+| tower        |    54,438 |       39.8% |          3.5% |         56.5% |
+| other        |    61,484 |       31.0% |          2.2% |         66.7% |
+
+How the 113,365 orders with commands ended: done 97,804, guards timed out
+after a minute 7,849, nothing started 5,555 (after being placed again), the
+builder destroyed 1,655, unfinished 323, stuck 179.
+
+- **What BARb did with the turrets' and rezbots' decisions is now waiting.**
+  Before, 62% of the turrets' and 43% of the rezbots' decisions fell to BARb
+  ([The whole-game model's orders](#the-whole-game-models-orders)); now 57%
+  and 67% end without an order. Their carried-out share rose from 30% to 40%
+  and from 30% to 31%.
+- **Jobs on the nearest target turn into work.** Ended at once fell from 17.5%
+  of the decisions to 4.9%: an idle event within half a second of the commands
+  is taken for a late one, and a target is chosen among those that exist.
+- **Construction units' builds still end at once one time in eight**, mostly
+  extractors and structures whose site the engine refused, which are then
+  placed again.
 
 ### The whole-game model's orders
 
