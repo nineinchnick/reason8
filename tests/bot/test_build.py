@@ -187,6 +187,7 @@ def test_assemble(tmp_path):
     assert files["script/hard/manager/factory.as"] == b"// ours\n"
     assert files["script/hard/main.as"] == b"// hard main\n"
     assert b"MakeOpenings" in files["script/hard/reason8/opening_table.as"]
+    assert b"REACTIONS" in files["script/hard/reason8/reaction_table.as"]
     assert "script/easy/main.as" not in files
     assert "base.json" not in files and "openings.json" not in files
     assert facts["short_name"] == "Reason8" and facts["version"] == "0.1"
@@ -229,11 +230,21 @@ def test_replaced_scripts_are_listed_with_their_base():
         assert "Reason8:" in (SOURCE / name).read_text(encoding="utf-8")
 
 
-def test_opening_table_with_reactions():
+def test_reaction_table():
     reactions = {"builder": [{"until_seconds": 180, "answered": 0.9, "quantiles": [1.0, 2.5]}]}
-    table = build.opening_table({"openings": [], "reactions": reactions})
+    table = build.reaction_table({"reactions": reactions, "batches": {"factory": 2.5}})
     assert '\t"builder 180 1.0 2.5"\n};' in table
-    assert "const array<string> REACTIONS;" in build.opening_table({"openings": []})
+    assert '\t"factory 2.5"\n};' in table
+    empty = build.reaction_table({})
+    assert "const array<string> REACTIONS;" in empty and "const array<string> BATCHES;" in empty
+
+
+def test_exported_reactions_build():
+    reactions = json.loads((SOURCE / "reactions.json").read_text(encoding="utf-8"))
+    table = build.reaction_table(reactions)
+    # a row per phase, and the batch
+    assert table.count('"builder ') == len(reactions["reactions"]["builder"]) + 1 > 1
+    assert '"turret ' in table and '"factory ' in table
 
 
 def test_assemble_with_our_library(tmp_path):
@@ -374,6 +385,7 @@ def test_assemble_with_next_order_files(tmp_path):
     (inputs["source_dir"] / "stand_in.json").write_text(json.dumps(STAND_IN))
     files, facts = build.assemble(**inputs)
     assert "next_order.json" not in files and "stand_in.json" not in files
+    assert "reactions.json" not in files
     assert b"armmex MEX" in files["script/hard/reason8/next_order_table.as"]
     assert files["reason8/stand_in.txt"].endswith(b"armcom 0 armmex 0.6 assist 0.4\n")
     assert facts["stand_in_rows"] == 2 and facts["usual_metal_spot_positions"] == 1

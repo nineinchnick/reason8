@@ -8,6 +8,7 @@ from types import ModuleType
 
 from reason8.analysis import apm, map_meta, opening_shift, orders, play_quality, reactions
 from reason8.bot import build, check, export, game, next_order
+from reason8.bot import reactions as bot_reactions
 from reason8.cloud import content as cloud_content
 from reason8.cloud import down as cloud_down
 from reason8.cloud import run as cloud_run
@@ -97,6 +98,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "export-next-order",
                 next_order,
                 "export what the bot uses when the model decides orders",
+            ),
+            (
+                "export-reactions",
+                bot_reactions,
+                "export the bot's reaction delays and batches (ADR 0004)",
             ),
             ("game", game, "write the start script of an 8v8 AI game"),
             ("check", check, "check from a replay that the AI played its opening"),
