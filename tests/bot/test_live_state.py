@@ -63,8 +63,8 @@ def test_infolog_keeps_state_lines_apart(tmp_path):
         tmp_path,
         [
             "Skirmish AI <Reason8-0.1>: Load script: /engine/Reason8/0.1/script/hard/main.as",
-            "Skirmish AI <Reason8-0.1>: Reason8 opening: team 4: " + LINE,
-            "Skirmish AI <Reason8-0.1>: Reason8 opening: team 4: unit 7 idle, answering in 4 s",
+            "Skirmish AI <Reason8-0.1>: Reason8 bot: team 4: " + LINE,
+            "Skirmish AI <Reason8-0.1>: Reason8 bot: team 4: unit 7 idle, answering in 4 s",
         ],
     )
     result = check.check_infolog(log, "Reason8")

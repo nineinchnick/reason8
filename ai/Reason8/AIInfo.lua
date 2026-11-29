@@ -1,4 +1,5 @@
--- Reason8: a BARb variant that plays openings learned from human replays.
+-- Reason8: a BARb variant whose builders are ordered by a model learned from
+-- human replays.
 --
 -- The engine finds a Skirmish AI by the short name and version below. Reason8
 -- needs its own short name: lobbies send only the short name, so a variant
@@ -23,7 +24,7 @@ local infos = {
 	},
 	{
 		key = 'description',
-		value = 'BARb with openings learned from human replays.',
+		value = 'BARb with builders ordered by a model learned from human replays.',
 		desc = 'tooltip.',
 	},
 	{

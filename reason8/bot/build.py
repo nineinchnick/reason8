@@ -1,4 +1,4 @@
-"""Build the Reason8 in-game AI: BARb under its own short name, with our library and openings.
+"""Build the Reason8 in-game AI: BARb under its own short name, with our library and model.
 
     # a copy of the engine with Reason8 installed, for headless runs (--engine-dir)
     uv run reason8 bot build --data-dir data/bar \\
@@ -8,7 +8,7 @@
     uv run reason8 bot build --data-dir data/bar --game "..." \\
         --skirmish-dir "<BAR install>/data/engine/<engine>/AI/Skirmish"
 
-The AI folder <shortName>/<version>/ is put together from four sources:
+The AI folder <shortName>/<version>/ is put together from five sources:
 
   1. the engine's own BARb (AI/Skirmish/BARb/stable): its library and the
      files that come with it;
@@ -21,8 +21,7 @@ The AI folder <shortName>/<version>/ is put together from four sources:
   3. the game's BARb scripts and configs (luarules/configs/BARb/stable in the
      game archive), for one profile;
   4. this repo's ai/Reason8: AIInfo.lua (short name and version),
-     AIOptions.lua, the scripts we changed or added, and openings.json, which
-     is turned into the AngelScript table script/<profile>/reason8/opening_table.as.
+     AIOptions.lua and the scripts we changed or added.
      reactions.json (`reason8 bot export-reactions`) is turned into the table
      script/<profile>/reason8/reaction_table.as of the reaction delays and
      batches (ADR 0004).
@@ -71,13 +70,11 @@ from reason8.paths import REPO_ROOT, data_dir
 DEFAULT_SOURCE = REPO_ROOT / "ai" / "Reason8"
 BASE_AI = Path("AI") / "Skirmish" / "BARb" / "stable"
 GAME_SIDE_PREFIX = "luarules/configs/barb/stable/"
-OPENINGS_NAME = "openings.json"
 NEXT_ORDER_NAME = "next_order.json"
 REACTIONS_NAME = "reactions.json"
 STAND_IN_NAME = "stand_in.json"  # temporary: until the learned model is in
 BASE_NAME = "base.json"
 MANIFEST_NAME = "reason8_build.json"
-OPENING_TABLE = "reason8/opening_table.as"
 LIVE_STATE = "reason8/live_state.as"
 REACTION_TABLE = "reason8/reaction_table.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
@@ -89,7 +86,7 @@ NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
 
-# openings.json "tasks" values -> BARb's Task::BuildType (script/task.as). Types that
+# next_order.json "tasks" values -> BARb's Task::BuildType (script/task.as). Types that
 # need more than a unit and a position (geothermal spots, pylons) are left out.
 TASK_TYPES = {
     "factory": "FACTORY",
@@ -134,66 +131,6 @@ def profile_files(game_side: dict[str, bytes], profile: str) -> dict[str, bytes]
         if len(parts) == 2 or parts[1] == profile:
             kept[name] = content
     return kept
-
-
-def opening_table(openings: dict) -> str:
-    """openings.json as the AngelScript function Reason8::MakeOpenings().
-
-    Each opening's steps and factory units are one string each (``unit TYPE x z;...`` and
-    ``factory:unit,unit;...``), decoded by ``opening.as`` only for the opening it plays:
-    an AI with hundreds of openings as nested AngelScript arrays took minutes to compile.
-    """
-
-    def check_unit(name: object) -> str:
-        if not isinstance(name, str) or not UNIT_NAME.match(name):
-            raise SystemExit(f"{OPENINGS_NAME}: bad unit name {name!r}")
-        return name
-
-    tasks = openings.get("tasks", {})
-    entries = []
-    for opening in openings.get("openings", []):
-        side = opening.get("side")
-        if not isinstance(side, str) or not UNIT_NAME.match(side):
-            raise SystemExit(f"{OPENINGS_NAME}: bad side {side!r}")
-        steps = []
-        places = opening.get("places") or []
-        for index, unit in enumerate(opening.get("commander", [])):
-            task = tasks.get(check_unit(unit))
-            if task not in TASK_TYPES:
-                known = ", ".join(sorted(TASK_TYPES))
-                raise SystemExit(
-                    f'{OPENINGS_NAME}: "tasks" has {task!r} for {unit} (known: {known})'
-                )
-            place = places[index] if index < len(places) and places[index] else (-1, -1)
-            steps.append(f"{unit} {TASK_TYPES[task]} {round(place[0])} {round(place[1])}")
-        factories = [
-            f"{check_unit(factory)}:" + ",".join(check_unit(unit) for unit in units)
-            for factory, units in opening.get("factories", {}).items()
-        ]
-        map_name = opening.get("map", "")
-        position = opening.get("position", "")
-        for text in (map_name, position):
-            if not isinstance(text, str) or not MAP_TEXT.match(text):
-                raise SystemExit(f"{OPENINGS_NAME}: bad map or position {text!r}")
-        start_x, start_z = opening.get("start", (0, 0))
-        entries.append(
-            f'SOpening("{side}", "{map_name}", "{position}", {float(start_x)}f, '
-            f'{float(start_z)}f, "{";".join(steps)}", "{";".join(factories)}")'
-        )
-    body = "".join(f"\n\t\t{entry}," for entry in entries).rstrip(",")
-    openings_array = f"array<SOpening> = {{{body}\n\t}}" if entries else "array<SOpening>()"
-    return (
-        f"// Generated by `reason8 bot build` from ai/Reason8/{OPENINGS_NAME}. Do not edit.\n"
-        "\n"
-        "namespace Reason8 {\n"
-        "\n"
-        "array<SOpening> MakeOpenings()\n"
-        "{\n"
-        f"\treturn {openings_array};\n"
-        "}\n"
-        "\n"
-        "}  // namespace Reason8\n"
-    )
 
 
 def reaction_table(reactions: dict) -> str:
@@ -469,7 +406,6 @@ def assemble(
         name = path.relative_to(source_dir).as_posix()
         if not path.is_file() or name in (
             BASE_NAME,
-            OPENINGS_NAME,
             NEXT_ORDER_NAME,
             STAND_IN_NAME,
             REACTIONS_NAME,
@@ -487,15 +423,12 @@ def assemble(
             + ", ".join(drifted)
             + f". Carry the changes over and update {BASE_NAME} (or pass --allow-base-drift)."
         )
-    openings = json.loads((source_dir / OPENINGS_NAME).read_text(encoding="utf-8"))
     if limits_only:
-        openings = {**openings, "openings": []}
         short_name = short_name or LIMITS_ONLY_NAME
     if short_name:
         files["AIInfo.lua"] = set_short_name(
             files["AIInfo.lua"].decode("utf-8"), short_name
         ).encode("utf-8")
-    files[f"script/{profile}/{OPENING_TABLE}"] = opening_table(openings).encode("utf-8")
     reactions_path = source_dir / REACTIONS_NAME
     files[f"script/{profile}/{REACTION_TABLE}"] = reaction_table(
         read_optional(reactions_path)
@@ -531,9 +464,7 @@ def assemble(
         "stock_files": len(stock),
         "replaced": replaced,
         "base_drift": drifted,
-        "openings": len(openings.get("openings", [])),
         "limits_only": limits_only,
-        "openings_sha256": sha256((source_dir / OPENINGS_NAME).read_bytes()),
         "reactions_sha256": file_sha256(reactions_path),
         "next_order_sha256": file_sha256(next_order_path),
         "stand_in_sha256": file_sha256(stand_in_path),

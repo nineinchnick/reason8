@@ -1,9 +1,10 @@
 // Reason8: a copy of BARb's script/hard/manager/builder.as (Beyond All Reason,
-// luarules/configs/BARb/stable) with hooks for the Reason8 opening. Every
+// luarules/configs/BARb/stable) with hooks for the Reason8 bot. Every
 // change is marked "Reason8:". reason8/bot/build.py refuses to build when the
 // stock file differs from the one this copy was made from (see ../../../base.json).
 #include "../../unit.as"
-#include "../reason8/opening.as"  // Reason8:
+#include "../reason8/reaction.as"  // Reason8:
+#include "../reason8/next_order.as"  // Reason8:
 
 
 namespace Builder {
@@ -18,10 +19,8 @@ IUnitTask@ AiMakeTask(CCircuitUnit@ unit)
 	if (reactionFrames > 0)
 		return aiBuilderMgr.Enqueue(TaskB::Wait(reactionFrames));
 
-	// Reason8: the commander plays the opening first, or the model decides the order
-	IUnitTask@ task = Reason8::MakeCommanderTask(unit);
-	if (task is null)
-		@task = Reason8::NextOrderFor(unit, false);
+	// Reason8: the model decides the builder's next order
+	IUnitTask@ task = Reason8::NextOrderFor(unit, false);
 	if (task is null) {
 		@task = aiBuilderMgr.DefaultMakeTask(unit);
 		Reason8::BarbGave(unit, task);  // Reason8:
@@ -36,7 +35,6 @@ void AiTaskAdded(IUnitTask@ task)
 
 void AiTaskRemoved(IUnitTask@ task, bool done)
 {
-	Reason8::CommanderTaskRemoved(task, done);  // Reason8:
 	Reason8::OrderTaskEnded(task, done);  // Reason8:
 	Reason8::TaskEnded(task, done);  // Reason8:
 }

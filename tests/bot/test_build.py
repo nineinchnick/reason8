@@ -17,13 +17,6 @@ from reason8.openings import contact
 from reason8.paths import REPO_ROOT
 
 SOURCE = REPO_ROOT / "ai" / "Reason8"
-# Openings no human or stock BARb would play, so a game shows whether they were played.
-OPENINGS = json.loads(
-    (REPO_ROOT / "tests" / "fixtures" / "bot" / "unusual_openings.json").read_text(encoding="utf-8")
-)
-EXPORTED = json.loads((SOURCE / "openings.json").read_text(encoding="utf-8"))
-TASKS = OPENINGS["tasks"]
-ARMADA = next(opening for opening in OPENINGS["openings"] if opening["side"] == "armada")
 
 
 def test_ai_identity_of_our_ai():
@@ -37,66 +30,6 @@ def test_ai_identity_of_our_ai():
 def test_ai_identity_needs_both_keys():
     with pytest.raises(SystemExit):
         build.ai_identity("return { { key = 'shortName', value = 'X' } }")
-
-
-def test_opening_table_of_our_openings():
-    table = build.opening_table(OPENINGS)
-    assert "array<SOpening> MakeOpenings()" in table
-    assert (
-        'SOpening("armada", "", "", 0.0f, 0.0f, "armwin ENERGY -1 -1;armwin ENERGY -1 -1;' in table
-    )
-    assert "armmex MEX -1 -1;" in table
-    assert '"armlab:armrectr,armjeth,armjeth,armck,armham")' in table
-    assert table.count("{") == table.count("}")
-
-
-def test_opening_table_without_openings():
-    table = build.opening_table({"openings": []})
-    assert "return array<SOpening>();" in table
-
-
-def test_opening_table_empty_lists():
-    table = build.opening_table({"openings": [{"side": "armada"}]})
-    assert 'SOpening("armada", "", "", 0.0f, 0.0f, "", "")' in table
-
-
-def test_opening_table_with_map_and_position():
-    opening = {"side": "cortex", "map": "Supreme Isthmus v2.1", "position": "P4", "start": [1, 2]}
-    table = build.opening_table({"openings": [opening]})
-    assert 'SOpening("cortex", "Supreme Isthmus v2.1", "P4", 1.0f, 2.0f, "", "")' in table
-
-
-@pytest.mark.parametrize(
-    "opening",
-    [
-        {"side": "armada", "commander": ["armfus"]},  # no task for the unit
-        {"side": "armada", "commander": ["armgeo"]},  # a task type the script cannot make
-        {"side": "armada", "commander": ['armwin"); Evil(']},
-        {"side": "armada", "factories": {"armlab": ["Arm Peewee"]}},
-        {"side": "Not A Side"},
-        {"side": "armada", "map": 'Map"); Evil('},
-    ],
-)
-def test_opening_table_rejects_bad_input(opening):
-    tasks = {"armwin": "energy", "armgeo": "geo", 'armwin"); Evil(': "energy"}
-    with pytest.raises(SystemExit):
-        build.opening_table({"tasks": tasks, "openings": [opening]})
-
-
-def test_every_commander_structure_has_a_task():
-    for openings in (OPENINGS, EXPORTED):
-        for opening in openings["openings"]:
-            for unit in opening["commander"]:
-                assert openings["tasks"][unit] in build.TASK_TYPES
-
-
-def test_exported_openings_build():
-    table = build.opening_table(EXPORTED)
-    assert table.count("SOpening(") == len(EXPORTED["openings"]) > 0
-    for opening in EXPORTED["openings"]:
-        assert opening["side"] in ("armada", "cortex") and opening["map"] and opening["position"]
-        # the first factory is the commander's and its units are listed for it
-        assert set(opening["factories"]) <= set(opening["commander"])
 
 
 def write_rapid_package(data_dir: Path, game: str, files: dict[str, bytes]) -> None:
@@ -162,7 +95,6 @@ def make_inputs(tmp_path: Path, stock_factory_hash: str) -> dict:
     (source_dir / "script" / "hard" / "manager").mkdir(parents=True)
     (source_dir / "AIInfo.lua").write_bytes((SOURCE / "AIInfo.lua").read_bytes())
     (source_dir / "script" / "hard" / "manager" / "factory.as").write_text("// ours\n")
-    (source_dir / "openings.json").write_text(json.dumps(OPENINGS))
     replaced = {"script/hard/manager/factory.as": stock_factory_hash}
     (source_dir / "base.json").write_text(json.dumps({"replaced": replaced}))
     prefix = build.GAME_SIDE_PREFIX
@@ -186,10 +118,10 @@ def test_assemble(tmp_path):
     assert files["AIInfo.lua"] == (SOURCE / "AIInfo.lua").read_bytes()  # ours, not stock
     assert files["script/hard/manager/factory.as"] == b"// ours\n"
     assert files["script/hard/main.as"] == b"// hard main\n"
-    assert b"MakeOpenings" in files["script/hard/reason8/opening_table.as"]
+    assert "script/hard/reason8/opening_table.as" not in files
     assert b"REACTIONS" in files["script/hard/reason8/reaction_table.as"]
     assert "script/easy/main.as" not in files
-    assert "base.json" not in files and "openings.json" not in files
+    assert "base.json" not in files
     assert facts["short_name"] == "Reason8" and facts["version"] == "0.1"
     assert facts["library"] == {"source": "stock"}
     assert facts["engine_files"] == ["libSkirmishAI.so"]
@@ -203,9 +135,7 @@ def test_assemble(tmp_path):
 def test_assemble_limits_only(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), limits_only=True)
-    assert facts["short_name"] == build.LIMITS_ONLY_NAME and facts["openings"] == 0
-    assert facts["limits_only"]
-    assert b"array<SOpening>()" in files["script/hard/reason8/opening_table.as"]
+    assert facts["short_name"] == build.LIMITS_ONLY_NAME and facts["limits_only"]
     # without a model in the AI's folder our library leaves every order to BARb
     model = tmp_path / "builder_v9.json"
     model.write_bytes(b"{}")
@@ -442,7 +372,7 @@ def test_library_scouts_are_those_of_first_contact():
 def test_assemble_under_another_short_name(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), short_name="Reason8Stock")
-    assert facts["short_name"] == "Reason8Stock" and facts["openings"] > 0
+    assert facts["short_name"] == "Reason8Stock"
     # the engine logs the AI under its name: the same, for `reason8 bot check`
     ai_info = files["AIInfo.lua"].decode("utf-8")
     assert ai_info.count("value = 'Reason8Stock'") == 2 and "'Reason8'" not in ai_info

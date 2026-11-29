@@ -206,8 +206,8 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
                     next_order_lines.setdefault(int(team_line.group(1)), []).append(
                         team_line.group(2)
                     )
-            if message.startswith("Reason8 opening:"):
-                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 opening: "))
+            if message.startswith("Reason8 bot:"):
+                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 bot: "))
                 if team_line and (state := live_state.parse_line(team_line.group(2))):
                     state_lines.setdefault(int(team_line.group(1)), []).append(state)
                 elif team_line:
