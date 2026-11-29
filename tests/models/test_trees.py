@@ -6,6 +6,7 @@ import json
 import math
 
 import numpy as np
+import polars as pl
 import pytest
 
 from reason8.models import builder, trees
@@ -102,3 +103,24 @@ def test_config_round_trips():
     assert again == config
     assert again.parameters["min_child_weight"] == 50
     assert again.seed == 0
+
+
+def test_scoring_with_xgboost_gives_the_files_probabilities(synthetic, tmp_path):
+    _, tree, model = synthetic
+    frame = pl.DataFrame(
+        {
+            "builder_kind": ["commander", "factory", "construction", None],
+            "builder_previous": ["mex", "<start>", "never-seen", "win"],
+            "time_s": [10.0, 400.0, 200.0, None],
+            "metal": [100.0, None, 900.0, 50.0],
+            "skill": [20.0, 30.0, None, 40.0],
+            "builder_moves": [True, False, True, True],
+        }
+    )
+    tree.booster.save_model(tmp_path / "synthetic.xgb.ubj")
+    booster = builder.booster_of(tmp_path / "synthetic.json")
+    assert booster is not None
+    assert builder.booster_of(tmp_path / "other.json") is None
+    from_file = builder.FileModel(model).probabilities(frame)
+    from_xgboost = builder.FileModel(model, booster).probabilities(frame)
+    assert np.abs(from_file - from_xgboost).max() < 1e-5
