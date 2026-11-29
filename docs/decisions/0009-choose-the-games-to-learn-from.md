@@ -13,13 +13,13 @@ levels differ between maps. Replays older than about 2023 no longer download.
 
 BAR ships a new game version about every day and a balance patch every few
 weeks: 13 in 12 months, 5 of which touch what players order in the first
-minutes ([`game-versions.md`](../research/game-versions.md)). On 94 Supreme
+minutes ([`game-versions.md`](../research/game-versions.md)). On 142 Supreme
 Isthmus games from 12 months, no shift in first factory, opening shape or
-first orders stood clear of sampling noise; a frequency model trained on
-12-month-old games predicted today's orders 0.3 points worse (interval −0.9 to
-+0.4), and adding them to current games gained 0.9 points. A cutoff at the
-last opening-changing patch would keep 30% of the Isthmus slice. The sample
-would miss a shift of a few points.
+first orders stood clear of sampling noise; a frequency model trained on games
+from before a patch predicted today's orders as well as one trained on as many
+current games (within half a point), and adding them to current games gained
+about two thirds of a point. A cutoff at the last opening-changing patch would
+keep 30% of the Isthmus slice. The sample would miss a shift of a few points.
 
 Some BAR widgets give orders for the player, and the replay records them like
 the player's own. On the slice, 1.2% of openings come from players with a user
@@ -76,8 +76,9 @@ orders. Models train on every player; the flag is for evaluation.
 - `BALANCE_PATCHES` and the list of automation widgets are kept by hand.
 - Because the era is a column, a cutoff, weights or a version input can be
   tried later without rebuilding the data. The counting baselines are saved
-  with the builds and units they were trained on (`TrainedOn`) and checked
-  against the game when loaded; the builders' model is not yet.
+  with the builds and units they were trained on (`TrainedOn`), which a check
+  compares with a game's version; nothing runs that check when the bot is
+  built or plays, and the trees carry no such record.
 - The widget flag is a lower bound: it misses players who turned off BAR's
   analytics widget and widgets not known by name. Built-in widgets are not
   flagged; the replay marks their orders (`via`).
