@@ -64,6 +64,11 @@ order and what each one talks to.
   adds
   ([workflow](workflows.md#building-the-decision-table-and-measuring-models-on-it)).
 
+`context policy`
+: Build the policy table: the decision table's orders with their place or
+  target, and each game's units, features and metal spots over time
+  ([reference](context-dataset.md#the-policy-table-policy_v1)).
+
 `model train|score|vectors`
 : Train the builders' model on the decision table and write the file the bot
   evaluates; score saved models on a split; write the test vectors the bot's

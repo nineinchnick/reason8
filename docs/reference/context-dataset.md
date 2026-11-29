@@ -310,7 +310,8 @@ can read through the engine's AI interface
 
 ## What state format 7 would add
 
-The games re-simulated in format 7 have tables the build does not read yet:
+The games re-simulated in format 7 have tables the build does not read yet;
+the policy table ([below](#the-policy-table-policy_v1)) reads them all:
 
 `visibility`
 : Each enemy unit entering and leaving each ally team's sight and radar, with
@@ -400,3 +401,182 @@ the order's builders: for a structure, the unit named in the `created` line of
 the unit made on the spot; for a factory order, whether the factory created a
 unit of that type after it. The results are in
 [`context.md`](../research/context.md#the-join).
+
+## The policy table (`policy_v1`)
+
+The orders of `context_v3` with what the policy of
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+decides besides the answer: where a structure goes, what a job is done on, and
+the entities of the game just before the order. Same games, splits, orders and
+builders, with the same keys (`match_id`, `player_slot`, `decision_index`,
+`builder_index`). What it holds is measured in
+[`policy-table.md`](../research/policy-table.md). Code:
+`reason8/context/policy.py`, `entities.py`, `strategy.py`, `policy_loader.py`
+and `reason8/game/metal_spots.py`.
+
+```sh
+uv run reason8 context policy          # context_v3 + data/state-v7 -> data/datasets/policy_v1/
+uv run reason8 context policy --limit 3 --out data/datasets/policy_try   # a quick try
+```
+
+The build takes the decision table's games, finds each game's orders again the
+way `reason8 context build` does (the same decisions, keeping each one's place
+in the replay's stream), joins each with its command, resolves its target in
+the state tables at its `state_frame`, and writes each game's entity
+timelines. It needs the replay tables, the state tables in format 7, and the
+maps and game versions in `data/bar` (`7z` reads the map archives). It took 6
+minutes for the 2,991 games with 8 processes of 50 games each, about 4 GB
+each.
+
+### Rows
+
+`train.parquet`, `validation.parquet`, `test.parquet` have one row per order
+and builder, as `context_v3`, with its columns about the order and the builder
+(not the context groups: join `context_v3` on the keys for those) and:
+
+`seq`, `state_frame`
+: The command's place in the replay's stream, and the frame whose state the
+  row has (the frame before the order's).
+
+`command`, `options`, `shift`, `ctrl`, `alt`, `meta`, `right`, `params`, `facing`
+: The command as recorded: its name, its option bits and the main ones by
+  name, its parameters and, for a structure, its facing (0 to 3).
+
+`place_x`, `place_z`, `area_radius`
+: Where a structure goes, or the centre and radius of a job on an area.
+
+`spot`, `spot_distance`
+: For an order to build an extractor (`extractors` in the manifest), the
+  nearest metal spot (its index in `metal_spots.parquet`) and how far the
+  place is from its middle; `spot` is null farther than 80 map units.
+
+`target_unit`, `target_feature`
+: The unit id or feature id a job names (a command's feature ids are offset by
+  32,000; here they are the feature's own).
+
+`target_status`, `target_resolved`
+: What the job pointed at in the state at `state_frame`: a unit of the team
+  (`own`), of an ally (`ally`), of the enemy (`enemy`), of Gaia (`gaia`), a
+  feature that was there (`feature`), an `area`; or not resolved: a unit
+  already destroyed (`dead`), an id of no unit (`no such unit`), a feature
+  already gone (`feature gone`) or not there yet (`feature not there yet`), an
+  id of no feature (`no such feature`), a `point`. Null for build orders.
+
+`target_def`, `target_team`, `target_finished`, `target_x`, `target_z`
+: The target unit's type (today's name), team, whether it was finished, and
+  its last known place; for a feature its place.
+
+`feature_def`, `feature_metal`, `feature_energy`
+: A target feature's type and its metal and energy when it appeared.
+
+`builder_x`, `builder_z`, `builder_place_age`
+: The builder's last known place up to `state_frame`, and how many frames old
+  it is (at most a snapshot interval, 150 frames).
+
+`batch_index`, `batch_size`, `in_batch`, `queue_index`
+: A batch is the orders of one frame that went to the same units, numbered per
+  player in stream order, with its size and the order's place in it. A queue
+  is a batch given without shift and the shift-queued batches to the same
+  units after it.
+
+### Entities
+
+`timelines/<table>/<split>.parquet` hold each game's entities once, with when
+they existed (`reason8.context.entities`, sorted by game):
+
+`units`
+: One row per unit and owner: `unit_id`, `unit_def` (today's name), `team`,
+  the place it was created at, `from_frame` (created, or given to the team),
+  `finished_frame`, `until_frame` (destroyed or given away) and `moves`. A
+  unit is there from `from_frame` to the frame before `until_frame`.
+
+`places`
+: Where the units that move, and structures being built, were: every snapshot
+  (with `health_pct` and `build_pct`) and every unit line with a place (health
+  unknown).
+
+`features`, `reclaim`
+: The reclaimable features with place, metal and energy when they appeared,
+  `created_frame`, `destroyed_frame` and the unit a wreck can be resurrected
+  as; the metal and energy each team took from them, per stretch of
+  reclaiming.
+
+`sight`
+: The stretches each unit spent in an ally team's sight (`los`) or radar,
+  `from_frame` to `until_frame` (null: until its end).
+
+`work`
+: What each builder worked on from each frame (`task`, `target_unit`,
+  `target_feature`).
+
+`metal_spots.parquet`
+: The spots of each map (`map`, `spot`, `x`, `z`, `squares`, `metal`), found
+  as the game finds them (`reason8.game.metal_spots`).
+
+`teams.parquet`, `unit_types.parquet`
+: Every team of each game with its ally team and the map's size; the unit
+  types of the timelines, numbered (`type`), with `<radar>` last for an enemy
+  seen on radar only, and which ones extract metal.
+
+### Loader
+
+`reason8.context.policy_loader` reads a split and rebuilds the entities a team
+had at any frame:
+
+```python
+import polars as pl
+
+from reason8.context.policy_loader import PolicyDataset, pad
+
+dataset = PolicyDataset("data/datasets/policy_v1", "validation")
+match_id = dataset.match_ids[0]
+rows = dataset.decisions(match_id).filter(pl.col("builder_index") == 0)
+game = dataset.game(match_id)
+views = [
+    game.at(frame, team)
+    for frame, team in rows.select("state_frame", "player_slot").iter_rows()
+]
+batch = pad(views, centres=list(zip(rows["builder_x"], rows["builder_z"])))
+```
+
+`GameEntities.at(frame, team)` gives three groups of NumPy arrays, one entry
+per entity:
+
+units
+: The team's own and its allies' units, and the enemy units in its ally team's
+  sight or radar: `unit_id`, `type` (`<radar>` for an enemy on radar only),
+  `side` (0 own, 1 ally, 2 enemy), `x`, `z`, `health` (0 to 1; NaN when
+  unknown, as for every finished structure), `build` (0 to 1), `finished`,
+  `in_sight`, `place_age` (frames) and `task` (what a builder works on, an
+  index of `WORK_TASKS`; -1 for units without work lines).
+
+features
+: `feature_id`, `x`, `z`, `metal` and `energy` left (after the stretches of
+  reclaiming that ended by then), `wreck_of` (a type, -1 for features that are
+  not wrecks). Every feature, whether the team had seen it or not.
+
+spots
+: `spot`, `x`, `z`, `metal`, and `state`: 0 free, 1 the team's extractor on
+  it, 2 an ally's, 3 an enemy's the team has seen (an extractor within 80 map
+  units of the spot's middle, finished or not).
+
+`pad` makes arrays of shape (orders, entities) with a `<group>_mask`, keeping
+up to 512 units and 256 features per order, those nearest to the given centre
+first. A game takes 0.05 s to load and 0.5 ms per order to rebuild.
+
+### Strategies
+
+`strategies.parquet` has one row per player: `opening` (the first ten units
+their build orders added, as types without the faction prefix), `factories`
+(the factory types the team started, in order) and `counts_5`, `counts_10`,
+`counts_15`, `counts_20` (the team's finished units of each of the manifest's
+`strategy.roles` at that minute; null when the game was over by then).
+
+### Manifest
+
+`manifest.json` has the decision table it was built from, the span, the spot
+radius, the extractor types, the strategy settings, the target statuses and
+which count as resolved, the counts (rows and decisions by split, structures
+with a place and extractors on a spot, builders with a place, jobs by command,
+target and status), the size of every file and the build time. `games.parquet`
+and `builder_types.parquet` are those of the decision table's games.
