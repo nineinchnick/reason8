@@ -29,8 +29,9 @@ The AI folder <shortName>/<version>/ is put together from four sources:
      next_order.json (`reason8 bot export-next-order`) is turned into the
      table script/<profile>/reason8/next_order_table.as, and stand_in.json
      into the stand-in model's reason8/stand_in.txt, which our library reads
-     when the model decides builders' next orders and there is no learned
-     model.
+     when there is no learned model. Our library decides the builders' next
+     orders whenever the AI folder has either model; `--limits-only` installs
+     neither, so BARb decides.
   5. the learned builder model (--model: a file of `reason8 model train`, by
      default whole_game/builder_v2 in the data directory's models/), copied to
      reason8/builder_model.json when it exists. It is built from private data
@@ -433,8 +434,9 @@ def assemble(
     """(files of the AI folder by relative path, facts about the build).
 
     With `limits_only` the AI is stock BARb's decisions under Reason8's human-like limits
-    (ADR 0004) and no openings, installed under the short name `LIMITS_ONLY_NAME`: the fair
-    opponent for Reason8 (ADR 0003). `library` replaces the engine's library (None keeps
+    (ADR 0004), installed under the short name `LIMITS_ONLY_NAME`: the fair opponent for
+    Reason8 (ADR 0003). It has neither the learned model nor the stand-in, so our library
+    leaves every order to BARb. `library` replaces the engine's library (None keeps
     it); `short_name` installs the AI under another name. `roles` are the start positions'
     roles (`position_roles`), for the model's inputs; `model` the learned builder model's
     file (None: the stand-in answers).
@@ -505,9 +507,10 @@ def assemble(
     files[f"script/{profile}/{NEXT_ORDER_TABLE}"] = next_order_table(next_order, roles).encode(
         "utf-8"
     )
-    files[STAND_IN] = stand_in_text(stand_in).encode("utf-8")
+    if not limits_only:  # without a model in the AI's folder our library leaves it to BARb
+        files[STAND_IN] = stand_in_text(stand_in).encode("utf-8")
     model_facts = None
-    if model is not None:
+    if model is not None and not limits_only:
         content = model.read_bytes()
         files[MODEL] = content
         model_facts = {
@@ -620,7 +623,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--limits-only",
         action="store_true",
-        help=f"build {LIMITS_ONLY_NAME}: BARb's decisions under Reason8's limits, no openings",
+        help=f"build {LIMITS_ONLY_NAME}: BARb's decisions under Reason8's limits, no model",
     )
     parser.add_argument(
         "--library",

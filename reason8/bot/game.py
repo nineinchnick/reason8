@@ -130,7 +130,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an option of the first ally team's AI, e.g. builder_orders=model (repeatable)",
+        help="an option of the first ally team's AI, e.g. reaction_delays=off (repeatable)",
     )
     parser.add_argument("--out", type=Path, required=True, help="where to write the script")
 

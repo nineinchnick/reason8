@@ -206,6 +206,13 @@ def test_assemble_limits_only(tmp_path):
     assert facts["short_name"] == build.LIMITS_ONLY_NAME and facts["openings"] == 0
     assert facts["limits_only"]
     assert b"array<SOpening>()" in files["script/hard/reason8/opening_table.as"]
+    # without a model in the AI's folder our library leaves every order to BARb
+    model = tmp_path / "builder_v9.json"
+    model.write_bytes(b"{}")
+    inputs = make_inputs(tmp_path / "with_model", stock_hash)
+    files, facts = build.assemble(**inputs, limits_only=True, model=model)
+    assert "reason8/stand_in.txt" not in files and "reason8/builder_model.json" not in files
+    assert facts["builder_model"] is None
 
 
 def test_assemble_stops_when_the_stock_script_changed(tmp_path):

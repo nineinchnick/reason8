@@ -7,9 +7,8 @@
 --
 -- Three are Reason8's own, read by our BARb library:
 --   command_budget       How the AI keeps to the action budget of ADR 0004.
---   builder_orders       Who decides the builders' orders: the opening table
---                        during the opening, or the model for the whole
---                        game (ADR 0007).
+--   reaction_delays      Whether idle units wait as long as a player takes
+--                        to notice them (ADR 0004).
 --   skill                The player's skill the model is told (ADR 0007);
 --                        empty: the 90th percentile of the players it was
 --                        trained on.
@@ -62,14 +61,14 @@ local options = {
 	{
 		key = 'profile',
 		name = 'Profile',
-		desc = 'BARb profile the openings are layered on.\nkey: profile',
+		desc = 'BARb profile the Reason8 bot is built on.\nkey: profile',
 		type = 'list',
 		def = 'hard',
 		items = {
 			{
 				key = 'hard',
 				name = 'Hard',
-				desc = 'BARb hard, with Reason8 openings',
+				desc = 'BARb hard, with the model deciding the builders\' orders',
 			},
 		},
 	},
@@ -113,25 +112,6 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'Idle units get their next order at once',
-			},
-		},
-	},
-	{
-		key = 'builder_orders',
-		name = 'Builder orders',
-		desc = 'Who decides the builders\' orders: an opening, or the model for the whole game.\nkey: builder_orders',
-		type = 'list',
-		def = 'opening',
-		items = {
-			{
-				key = 'opening',
-				name = 'Opening',
-				desc = 'The commander and the first factory play an opening of the start position',
-			},
-			{
-				key = 'model',
-				name = 'Model',
-				desc = 'The model decides the next order of every idle builder for the whole game',
 			},
 		},
 	},

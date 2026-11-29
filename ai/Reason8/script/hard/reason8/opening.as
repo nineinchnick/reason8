@@ -25,8 +25,8 @@
  * library the live state (live_state.as) is logged too: at every commander
  * step, and every 30 s of game time while units go idle.
  *
- * When the AI option builder_orders is "model", the opening is not played:
- * the model decides the next order of every idle builder instead
+ * With our BARb library and a model in the AI's folder, the opening is not
+ * played: the model decides the next order of every idle builder instead
  * (next_order.as).
  */
 
