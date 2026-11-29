@@ -144,6 +144,9 @@ How people play, and the limits the bot keeps:
 - [`player-objectives.md`](research/player-objectives.md): which objectives
   per player, from the game's milestones and by role, tell the team's result
   beyond its economy.
+- [`answering-the-enemy.md`](research/answering-the-enemy.md): how players
+  command their army and answer threats, what fights look like, and the rules
+  a model has to beat.
 
 The models:
 
