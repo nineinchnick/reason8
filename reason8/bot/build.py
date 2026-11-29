@@ -29,13 +29,13 @@ The AI folder <shortName>/<version>/ is put together from four sources:
      when the model decides builders' next orders and there is no learned
      model.
   5. the learned builder model (--model: a file of `reason8 model train`, by
-     default builder_v1 in the data directory's models/), copied to
+     default whole_game/builder_v2 in the data directory's models/), copied to
      reason8/builder_model.json when it exists. It is built from private data
      and never committed; without it the stand-in answers.
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
 
-The model file is large (73 MB), so it goes only into the AI folder, not into
+The model file is large (221 MB), so it goes only into the AI folder, not into
 reason8_build.json, which records its name, size and SHA-256.
 
 A script of ours that replaces a BARb script was made from one version of that
@@ -77,7 +77,8 @@ LIVE_STATE = "reason8/live_state.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 STAND_IN = "reason8/stand_in.txt"  # read by our library (ai/native/NextOrder.cpp)
 MODEL = "reason8/builder_model.json"  # the learned model, read by our library instead
-DEFAULT_MODEL = "builder_v1"  # in <REASON8_DATA_DIR>/models/
+# in <REASON8_DATA_DIR>/models/: the model of the first 20 minutes, which the bot plays for
+DEFAULT_MODEL = "whole_game/builder_v2"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -515,7 +516,8 @@ def assemble(
 
 def find_model(choice: str | None) -> Path | None:
     """The learned builder model to install: a file, or a name in the data directory's
-    models/ (``builder_v1`` finds ``models/builder_v1.json``). None when the choice is
+    models/ (``builder_v1`` finds ``models/builder_v1.json``, ``whole_game/builder_v2``
+    ``models/whole_game/builder_v2.json``). None when the choice is
     `NO_MODEL`, or when it is the default and that file is not there: the stand-in then
     answers. A model asked for by name or path must exist."""
     choice = choice or DEFAULT_MODEL

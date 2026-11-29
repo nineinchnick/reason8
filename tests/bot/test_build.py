@@ -403,11 +403,14 @@ def test_find_model(tmp_path, monkeypatch):
     assert build.find_model("none") is None
     with pytest.raises(SystemExit, match="no builder model"):
         build.find_model("builder_v1_no_skill")
-    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "whole_game").mkdir(parents=True)
     (tmp_path / "models" / "builder_v1.json").write_text("{}")
     (tmp_path / "models" / "builder_v1_no_skill.json").write_text("{}")
-    assert build.find_model(None) == (tmp_path / "models" / "builder_v1.json").resolve()
+    (tmp_path / "models" / "whole_game" / "builder_v2.json").write_text("{}")
+    default = tmp_path / "models" / "whole_game" / "builder_v2.json"
+    assert build.find_model(None) == default.resolve()  # the whole game's model
     assert build.find_model("builder_v1_no_skill").name == "builder_v1_no_skill.json"
+    assert build.find_model("builder_v1") == (tmp_path / "models" / "builder_v1.json").resolve()
     assert build.find_model(str(tmp_path / "models" / "builder_v1.json")).is_file()
 
 
