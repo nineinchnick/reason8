@@ -1,15 +1,5 @@
 # Game versions, balance patches and openings
 
-BAR is rebalanced every few weeks. This document lists the balance patches of
-the last 12 months with the game versions they shipped in, measures how much
-openings on Supreme Isthmus moved across them, and describes what to do after
-a patch. The policy that follows from it is
-[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md). Code:
-`reason8/game/versions.py` (versions, patches, checks) and
-`reason8/analysis/opening_shift.py` (the measurement).
-
-Dump of 2026-11-21; replays parsed on 2026-11-22.
-
 ## Summary
 
 Balance patches did not measurably change openings in the last 12 months, so
@@ -23,10 +13,19 @@ openings would keep only 30% of the Isthmus slice. No unit was renamed; one
 Legion unit used in openings was removed. The sample is small and on one map:
 a shift under about a point of accuracy would not show.
 
-Used in [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): train
-across patches, check each new patch with the
-[routine](#routine-after-a-patch) below, and warn when a model is used on a
-game newer than its training games.
+What to use: train across patches, check each new patch with the
+[routine](#routine-after-a-patch) below, and record what a model was trained
+on so that a game newer than its training games can be noticed
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md) records the
+policy).
+
+BAR is rebalanced every few weeks. This document lists the balance patches of
+the last 12 months with the game versions they shipped in, measures how much
+openings on Supreme Isthmus moved across them, and describes what to do after
+a patch. Code: `reason8/game/versions.py` (versions, patches, checks) and
+`reason8/analysis/opening_shift.py` (the measurement).
+
+Dump of 2026-11-21; replays parsed on 2026-11-22.
 
 ## How versions work
 
@@ -231,8 +230,9 @@ positions of the map metadata; the conclusions are the same.
 
 ### Method
 
-An opening is the list of units a player ordered in the first 8 minutes
-(`Replay.build_orders()`; orders, not finished units). From it:
+An opening here is the list of units a player ordered in the first 8 minutes
+(`Replay.build_orders()`; orders, not finished units), the measurement's own
+window; the openings of the opening dataset end at first contact. From it:
 
 first factory
 : the kind of the first factory ordered (bot lab, vehicle plant, …)
@@ -464,26 +464,27 @@ The decisions behind this routine are in
    interval of such a difference was ±0.4 to ±0.9 points; on 300 it should be
    about half of that.
 4. **If accuracy on the new games is lower by 2 points or more** (interval
-   clear of zero), the patch moved openings. Keep the old model in use (it
-   warns, see below), and retrain with `select_matches(min_build=<patch>)`
-   once a week of games is in: about 800 to 1,100 games per big map, as many
-   openings per start position. Rosetta gets 12 to 71 games in a week, so it
-   keeps its older games and gets the patch era as a feature instead.
+   clear of zero), the patch moved openings. Keep the old model in use and
+   retrain with `select_matches(min_build=<patch>)` once a week of games is
+   in: about 800 to 1,100 games per big map. Rosetta gets 12 to 71 games in a
+   week, so it keeps its older games.
 5. **Otherwise retrain on schedule.** Rebuild the dataset on the moved 182-day
    window and retrain once a month, whether or not there was a patch. This is
    what happened across every patch measured here.
 
 The 2-point threshold is a first choice, well above anything a year of patches
-cost in the measurement above; revise it when the first real model exists.
+cost in the measurement above.
 
 ## The version a model was trained on
 
-A model is saved with a `TrainedOn` record: the first and last build of its
-training games and every unit name it can output
-(`TrainedOn.from_training_data()`, `to_json()`). Before the model is used in a
-game, `check_game_version()` compares the record with the running game's
-version and unit names, and `ensure_compatible()` turns the result into a
-warning or an error:
+The counting baselines (`reason8.models.ngram`) are saved with a `TrainedOn`
+record: the first and last build of their training games and every unit name
+they can output (`TrainedOn.from_training_data()`, `to_json()`).
+`check_game_version()` compares the record with a game's version and unit
+names (`check_model()` for a saved baseline), and `ensure_compatible()` turns
+the result into a warning or an error. Nothing calls them when the bot is
+built or plays, and the builders' model does not carry the record yet
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)).
 
 refuse
 : the model can order a unit that the game (with the factions it has loaded)
@@ -509,10 +510,7 @@ uv run reason8 analysis opening-shift          # every table above
 Both read the match dumps; `--list` then looks for the sample's replays in the
 Parquet tables of the parsed replays, and the measurement reads its games from
 them ([`replay-format.md`](../reference/replay-format.md#tables)), of the days
-`--since` and `--until` name. Loading the 1,512 games of the tables sample
-(2026-10-14 to 2026-10-27) takes 4.1 s from the tables instead of about nine
-minutes from the JSON documents; the label shuffles take the rest. The replay
-files of the sample are the slice-quality Isthmus games that are parsed
-locally; with more parsed replays the same command measures a bigger sample.
-The cutoff counts are
+`--since` and `--until` name. The replay files of the sample are the
+slice-quality Isthmus games that are parsed locally; with more parsed replays
+the same command measures a bigger sample. The cutoff counts are
 `select_matches(maps=[…], since=…, until=…, min_avg_skill=…, min_build=…)`.
