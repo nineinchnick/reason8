@@ -660,7 +660,11 @@ Carrying it out
   - a geothermal plant: build it on the nearest free vent, likewise;
   - any other structure: build it on the site BARb's site finder gives near
     the builder (within 1,600, facing the middle of the map, not overlapping a
-    site another order of the bot plans, reachable safely);
+    site another order of the bot plans, reachable safely); when there is
+    none, the site it gives within 1,600 of the nearest place where the
+    structure can stand (BARb's terrain sectors: water for a shipyard or
+    anything else that floats, as BARb places the structures of its own
+    plans);
   - a job, on the nearest target within 1,500 that the builder can reach, or
     within its build range for a construction turret. To repair, a damaged
     finished unit of the team or an ally; to assist, a unit under construction
@@ -687,9 +691,12 @@ Places and targets from the policy
     and cell, that can be built on (inside the map, free for BARb and the
     engine with that facing, not overlapping a site another order of the bot
     plans, reachable safely), at most 64 tried; when none can, the site BARb's
-    site finder gives within 400 of the most likely one. A place the engine
-    refuses is not tried again for the order, and placing again goes on down
-    the same list;
+    site finder gives within 400 of the most likely one, and when there is
+    none, the site it gives within 1,600 of the nearest place where the
+    structure can stand: a shipyard's cells around a builder on land are all
+    on land, which is where every one of the policy's shipyard orders failed
+    before. A place the engine refuses is not tried again for the order, and
+    placing again goes on down the same list;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build
