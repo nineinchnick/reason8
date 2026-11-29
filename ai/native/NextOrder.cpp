@@ -1316,7 +1316,9 @@ private:
 	 *   repair: a damaged finished unit of the team or an ally;
 	 *   assist: a unit under construction (help build it), or a factory of the team
 	 *           that is making something (guard it);
-	 *   reclaim: a feature with metal in it that no other order of ours reclaims;
+	 *   reclaim: a feature with metal or energy in it (a rock, a wreck, a tree:
+ *            players reclaim trees for energy) that no other order of ours
+ *            reclaims;
 	 *   resurrect: a wreck that can be resurrected, likewise. */
 	void JobTargets(CCircuitUnit* unit, const std::string& what, std::vector<Candidate>& candidates,
 		std::vector<Command>& commands)
@@ -1377,6 +1379,7 @@ private:
 		auto* callback = circuit->GetCallback();
 		std::vector<springai::Feature*> features = callback->GetFeaturesIn(position, radius);
 		springai::Resource* metalResource = circuit->GetEconomyManager()->GetMetalRes();
+		springai::Resource* energyResource = circuit->GetEconomyManager()->GetEnergyRes();
 		for (springai::Feature* feature : features) {
 			const int id = feature->GetFeatureId();
 			springai::AIFloat3 at = feature->GetPosition();
@@ -1391,7 +1394,9 @@ private:
 			}
 			const std::string name = featureDef->GetName();
 			const bool fits = resurrect ? callback->Feature_IsResurrectable(id)
-				: featureDef->IsReclaimable() && featureDef->GetContainedResource(metalResource) >= 1.f;
+				: featureDef->IsReclaimable()
+					&& (featureDef->GetContainedResource(metalResource) >= 1.f
+						|| featureDef->GetContainedResource(energyResource) >= 1.f);
 			delete featureDef;
 			if (fits) {
 				add(id, at, name, resurrect ? Command::RESURRECT : Command::RECLAIM);
