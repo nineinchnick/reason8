@@ -16,6 +16,7 @@ from reason8.analysis import (
     player_objectives,
     reactions,
 )
+from reason8.army import command as army_command
 from reason8.bot import build, check, game, next_order
 from reason8.bot import factory_counts as bot_factory_counts
 from reason8.bot import reactions as bot_reactions
@@ -107,6 +108,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     ),
     ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
     ("policy", policy_command, "prepare, train and score the neural policy (ADR 0006)"),
+    ("army", army_command, "prepare, train and score the army model (ADR 0017)"),
     (
         "bot",
         "the Reason8 AI, a BARb variant",
