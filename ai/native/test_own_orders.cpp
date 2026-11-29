@@ -9,6 +9,7 @@
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
+#include "Timing.h"
 
 #include <cmath>
 #include <cstdio>
@@ -237,6 +238,20 @@ void WideSearchesAreCapped()
 	EXPECT(!unplaceable.Recent(42, 100.f, 100.f, 1300));  // forgotten
 }
 
+void TimesAreKeptInFixedMemory()
+{
+	reason8::TimeHistogram times;
+	EXPECT(times.Quantile(0.5) == 0.0);
+	for (int index = 1; index <= 100; ++index) {
+		times.Add(index);  // 1 to 100 ms
+	}
+	EXPECT(std::abs(times.Quantile(0.5) - 50.0) <= 0.05 * 50.0);
+	EXPECT(std::abs(times.Quantile(0.99) - 99.0) <= 0.05 * 99.0);
+	EXPECT(times.Largest() == 100.0 && times.Quantile(1.0) == 100.0);
+	times.Add(1e9);  // longer than the last bucket: kept as the largest
+	EXPECT(times.Largest() == 1e9 && times.Count() == 101);
+}
+
 void ADamagedTableMakesNoHugeOrder()
 {
 	std::istringstream table("phases 300\narmpw 1e9\narmck nan\narmflea -5\n");
@@ -273,6 +288,7 @@ int main()
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
 	WideSearchesAreCapped();
+	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	if (failures != 0) {

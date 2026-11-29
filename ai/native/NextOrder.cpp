@@ -13,6 +13,7 @@
 #include "PlacesAndTargets.h"
 #include "Policy.h"
 #include "SiteSearch.h"
+#include "Timing.h"
 #include "StandIn.h"
 #include "Trees.h"
 
@@ -612,30 +613,27 @@ public:
 	void Timed(double milliseconds)
 	{
 		const int frame = circuit->GetLastFrame();
-		decisionTimes.push_back(milliseconds);
+		decisionTimes.Add(milliseconds);
 		if (frame != timedFrame) {
 			if (timedFrame >= 0) {
-				frameTimes.push_back(frameTime);
+				frameTimes.Add(frameTime);
 			}
 			timedFrame = frame;
 			frameTime = 0.0;
 		}
 		frameTime += milliseconds;
-		if (decisionTimes.size() % TIMES_LOGGED_EVERY != 0) {
+		if (decisionTimes.Count() % TIMES_LOGGED_EVERY != 0) {
 			return;
 		}
-		const auto describe = [](std::vector<double> times) {
-			if (times.empty()) {
+		const auto describe = [](const TimeHistogram& times) {
+			if (times.Count() == 0) {
 				return std::string("none");
 			}
-			std::sort(times.begin(), times.end());
-			const auto at = [&](double share) {
-				return times[std::min(times.size() - 1, static_cast<std::size_t>(share * times.size()))];
-			};
-			return "median " + Number(at(0.5)) + " ms, p99 " + Number(at(0.99)) + " ms, max " + Number(times.back()) + " ms";
+			return "median " + Number(times.Quantile(0.5)) + " ms, p99 " + Number(times.Quantile(0.99)) + " ms, max "
+				+ Number(times.Largest()) + " ms";
 		};
-		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.size())
-			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.size())
+		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.Count())
+			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.Count())
 			+ " frames with decisions; wide site searches not run: " + std::to_string(wideSearches.Refused())
 			+ " over the budget, " + std::to_string(searchesRemembered) + " found no site there lately");
 	}
@@ -2891,8 +2889,8 @@ private:
 	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
-	std::vector<double> decisionTimes;  // milliseconds of every decision
-	std::vector<double> frameTimes;  // milliseconds of every frame's decisions, but the current frame's
+	TimeHistogram decisionTimes;  // milliseconds of every decision
+	TimeHistogram frameTimes;  // milliseconds of every frame's decisions, but the current frame's
 	int timedFrame = -1;
 	double frameTime = 0.0;
 };
