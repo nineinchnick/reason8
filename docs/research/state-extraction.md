@@ -22,7 +22,7 @@ the part being learned
 in bulk on spot instances,
 [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 [Section 4](#4-state-snapshots) describes the state files and tables the
-widget writes, in state format 7, and [section 7](#7-the-budget) the cost.
+widget writes, in state format 8, and [section 7](#7-the-budget) the cost.
 
 A replay records **commands**, not the world. To know what the game looked
 like at minute 7 (units, positions, resources) the replay has to run through
@@ -279,7 +279,7 @@ watches as a full-view spectator, and writes JSON lines to
 `LuaUI/Config/reason8_state.jsonl` in the run's write dir. That folder is one
 of the two that BAR allows a user widget to write to.
 
-Format 7 (the `v` of the header) writes these lines:
+Format 8 (the `v` of the header) writes these lines:
 
 `header`
 : *When:* once
@@ -289,12 +289,18 @@ Format 7 (the `v` of the header) writes these lines:
   (`builders`), how often resource, snapshot and work lines come, whether
   sight and radar are written, and every unit type as the game loaded it
   (`loaded`: build power, the types it can build, and whether it can move,
-  assist, repair, reclaim and resurrect)
+  assist, repair, reclaim and resurrect); from format 8 how often damage,
+  health and positions are written, which units the positions are of, whether
+  queues are written, and the game's rule of which features each team sees
+  (`feature_visibility`)
 
 `r`
 : *When:* every second (30 frames)
 : *Content:* the wind strength at that moment; per team: metal and energy
-  (stored, storage, income, expense)
+  (stored, storage, income, expense), and from format 8 what the team sent to
+  and received from other teams and wasted with full storage in the last
+  second, as the engine counts it (`Spring.GetTeamResources`): sent and
+  received count shares by hand and the overflow of full storage into allies'
 
 `s`
 : *When:* every 5 game seconds
@@ -363,6 +369,37 @@ Format 7 (the `v` of the header) writes these lines:
 : *When:* an enemy unit enters or leaves an ally team's sight or radar
 : *Content:* frame, unit, the ally team, in or out, position
 
+`dmg` (format 8)
+: *When:* every second in which a unit was damaged
+: *Content:* per damaged unit and attacker: both units' ids, types and teams,
+  hits, damage and paralysis. Attacker -1 when the engine no longer knows it.
+  Friendly damage too; damage to the neutral team is left out
+
+`hp` (format 8)
+: *When:* every second, for a finished structure whose health changed: from a
+  hit until it is full again or destroyed
+: *Content:* frame, unit, health %. A structure without a line is at full
+  health
+
+`p` (format 8)
+: *When:* every second, but on snapshot frames
+: *Content:* every finished unit that can move: id, x, z, health %
+
+`q` (format 8)
+: *When:* at the end of a frame in which a builder (not a factory) got an
+  order, finished one or went idle, and its queue changed
+: *Content:* frame, builder, team, and the queue: every order (command id, for
+  a build order minus the unit type id, and its parameters), or how many
+  orders were taken off its front and which were added at its end, or its
+  first order alone when only that changed (the engine rewrites the order it
+  carries out: a move's next point, the target of an area reclaim)
+
+`stats` (format 8)
+: *When:* at the end, once per team
+: *Content:* the engine's team statistics, every 15 s of the game: metal and
+  energy used, produced, wasted, sent and received, damage dealt and received,
+  units produced, lost, given, taken, captured and killed
+
 `end`
 : *When:* game over or last frame
 : *Content:* frame, reason, winning ally teams, how the attackers were told
@@ -376,15 +413,16 @@ the frame did, so a line of frame F shows the world after the unit lines up to
 frame F (`"sampled":"frame_end"`). An engine without that call-in gets them at
 the start of the frame (`"frame_start"`); every engine we use has it.
 
-Format 6 had the same lines without sight and radar and the new fields of the
-header and `end`. Format 5 had them without the features, reclaim and work and
-the new fields of `created`, `destroyed`, the header and `end`. Up to format 4
-the snapshot held the wind and the resources too, listed every unit, and was
-written in `GameFrame`, at the start of its frame (formats 2 to 4 add the
-`hit` and `damage` lines and the wind, the exact attacker, and `idle`).
-`read_records()` in `state.py` reads every format the same way: the snapshots
-of format 5 come back whole, with the wind and resources of the same frame and
-the finished buildings rebuilt from the unit lines (health unknown).
+Format 7 had the same lines without those of format 8 and the new fields of
+the header and `r`. Format 6 had them without sight and radar and the new
+fields of the header and `end`. Format 5 had them without the features,
+reclaim and work and the new fields of `created`, `destroyed`, the header and
+`end`. Up to format 4 the snapshot held the wind and the resources too, listed
+every unit, and was written in `GameFrame`, at the start of its frame (formats
+2 to 4 add the `hit` and `damage` lines and the wind, the exact attacker, and
+`idle`). `read_records()` in `state.py` reads every format the same way: the
+snapshots of format 5 come back whole, with the wind and resources of the same
+frame and the finished buildings rebuilt from the unit lines (health unknown).
 
 The `finished` lines are the **finished builds**: what was actually built and
 when, not just what was ordered. `reason8 headless state --builds` prints them
@@ -476,6 +514,27 @@ file `<name>.jsonl.gz` gets one file per table next to it,
 : an enemy unit entering or leaving an ally team's sight or radar, with
   position. Sorted by unit and frame
 
+`unit_damage` (format 8)
+: damage per damaged unit, attacker and second, with both units' types and
+  teams
+
+`health` (format 8)
+: a finished structure's health each second in which it changed. Sorted by
+  unit and frame
+
+`positions` (format 8)
+: every finished unit that can move, every second but on snapshot frames, with
+  position and health. Sorted by unit and frame
+
+`queues` (format 8)
+: a builder's queue each time it changed: the whole queue (`set`), orders
+  taken off its front and added at its end (`drop`), or its first order
+  (`head`); `tables.expand_queues()` gives the whole queue of every row.
+  Sorted by builder and frame
+
+`team_stats` (format 8)
+: the engine's statistics per team, every 15 s
+
 Unit types are names, dictionary-encoded, so tables of different game versions
 can be read together; teams are 16-bit, frames, ids and positions 32-bit
 integers, money and damage 32-bit floats; zstd level 19. Sorting the units by
@@ -487,8 +546,10 @@ reads one table of many games as a lazy Polars frame, by date range;
 the units of a snapshot sorted by id). Games written before format 6 have no
 `features`, `reclaim` and `work` files and fewer `events` columns, those
 before format 7 no `visibility` file and fewer `game` columns and unit type
-fields; `tables.scan()` and `tables.read_game()` read them with the full
-schema, as empty tables and null columns.
+fields, those before format 8 none of its five tables and fewer `resources`
+and `game` columns; `tables.scan()` and `tables.read_game()` read them with
+the full schema, as empty tables and null columns. A state file of a format
+newer than the code is rejected.
 
 Format 5 made two changes for the tables: resources and wind, which change all
 the time and are small, come every second, and finished buildings, which do

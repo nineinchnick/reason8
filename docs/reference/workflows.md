@@ -261,7 +261,36 @@ so two formats never mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
-`hits`, `damage`, `features`, `reclaim`, `work` and `visibility`.
+`hits`, `damage`, `features`, `reclaim`, `work` and `visibility`, and from
+state format 8 `unit_damage`, `health`, `positions`, `queues` and
+`team_stats`. Without `--max-frame` a batch plays every game to its end.
+
+### A trial of a new state format
+
+Before every game is played again in a new state format, a trial of the
+sample's first games tells what it costs and what it adds. The games are
+played to their end into an area of their own, checked, and compared with the
+earlier runs of the same games; the JSON lines are deleted once the tables are
+checked.
+
+```sh
+uv run reason8 headless list --out data/state-v8-trial/trial.txt --first 100 \
+    --state-dir data/state-v8-trial/state
+uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v8-trial/state \
+    --jobs 2 --timeout 10800 --set Reason8Timing=1 \
+    --list data/state-v8-trial/trial.txt >> data/state-v8-trial/batch.log
+uv run reason8 analysis state-trial --verify --prune   # checks, sizes per line
+uv run reason8 analysis player-objectives --state-dir data/state-v8-trial/state \
+    --out data/state-v8-trial/player-objectives --last-minute 60
+uv run reason8 analysis state-trial > data/state-v8-trial/report.md
+```
+
+`Reason8Timing=1` makes the widget log its own time; the batch log then has,
+per game, the simulation time to each game minute, so one whole run also tells
+what a cut at any minute would have cost. The widget's `Reason8DamageEvents=1`
+and `Reason8PositionUnits=3` write the alternatives format 8 chose against
+(every damage event, the positions of the units engaged only) as extra lines,
+to measure them again.
 
 ### A batch in the cloud
 

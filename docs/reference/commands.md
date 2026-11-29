@@ -37,9 +37,9 @@ order and what each one talks to.
 `headless setup|run|batch|list|state|tables`
 : Fetch an engine, game and map; run a game or play back a replay headlessly;
   play many replays and keep their state; write a batch's replay list from a
-  sample, in parts for several machines; summarise a state file; convert state
-  files to Parquet tables
-  ([workflow](workflows.md#re-simulating-replays-for-game-state)).
+  sample, in parts for several machines or only its first games (`--first`);
+  summarise a state file; convert state files to Parquet tables and check them
+  (`--check`) ([workflow](workflows.md#re-simulating-replays-for-game-state)).
 
 `cloud up|content|run|status|down|worker`
 : Re-simulate a batch of replays on EC2 spot instances: deploy the stack of
@@ -121,14 +121,17 @@ order and what each one talks to.
   for the bot's games or for human games on a map
   ([workflow](workflows.md#paired-evaluation-games)).
 
-`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army`
+`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|state-trial`
 : The measurements behind the research on balance patches, on the opening meta
   of each start position, on how many actions per minute people take, on how
   long they take to give an idle unit new orders, on scores of how well a
   player played the opening, on objectives per player (the game's milestones
   and strikes, and measures by role, against the team's result), on how many
   orders one action holds, and on army orders, threats, the answers to them
-  and fights (`--report` prints the tables).
+  and fights (`--report` prints the tables); and a trial of a new state
+  format: what whole games cost and what the new lines add (`--verify` checks
+  the games played, the report compares them with their earlier runs)
+  ([workflow](workflows.md#a-trial-of-a-new-state-format)).
 
 ## Using the S3 bucket
 
