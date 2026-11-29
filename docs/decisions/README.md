@@ -16,7 +16,7 @@ number and add it to the list below, which is in the same order.
 - [0003. Define success as in-game measures](0003-define-success-as-in-game-measures.md)
 - [0004. Start from human replays, then learn to win by playing](0004-learn-from-human-replays-by-imitation.md)
 - [0005. Learn decisions with their context](0005-learn-decisions-with-their-context.md)
-- [0006. Build on BARb and replace its decisions layer by layer](0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md)
+- [0006. Build on BARb's library, give our own orders, replace it layer by layer](0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md)
 - [0007. Ship the model as generated tables in a BARb variant](0007-ship-the-model-as-tables-in-a-barb-variant.md)
 - [0008. Play under human-like limits](0008-play-under-human-like-limits.md)
 - [0009. Start with team-game openings per start position](0009-start-with-team-game-openings.md)
