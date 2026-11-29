@@ -252,25 +252,99 @@ void TheNearestSectorWhereItCanStandIsFound()
 	EXPECT(reason8::NearestSector(none, 3, FakePosition{0.f, 0.f}, distance) == nullptr);
 }
 
-void WideSearchesAreCapped()
+void SiteSearchIsBudgetedInPlacesExamined()
 {
-	reason8::SiteSearchBudget budget(2, 3);
-	budget.NewDecision(10);
-	EXPECT(budget.Take(10) && budget.Take(10));
-	EXPECT(!budget.Take(10));  // two a decision
-	budget.NewDecision(10);
-	EXPECT(budget.Take(10));
-	EXPECT(!budget.Take(10));  // three a frame
-	budget.NewDecision(11);
-	EXPECT(budget.Take(11));  // a new frame
-	EXPECT(budget.Refused() == 2);
+	EXPECT(reason8::PositionsWithin(1600.f) == 40000);
+	EXPECT(reason8::PositionsWithin(400.f) == 2500);
+	EXPECT(reason8::PositionsWithin(16.f) == 4);
+	EXPECT(reason8::SearchRings(1600.f, 400.f) == std::vector<float>({400.f, 800.f, 1600.f}));
+	EXPECT(reason8::SearchRings(1200.f, 400.f) == std::vector<float>({400.f, 800.f, 1200.f}));
+	EXPECT(reason8::SearchRings(16.f, 400.f) == std::vector<float>({16.f}));
 
-	reason8::Unplaceable unplaceable(512.f, 300);
-	unplaceable.Remember(42, 100.f, 100.f, 1000);
-	EXPECT(unplaceable.Recent(42, 400.f, 20.f, 1299));  // the same square, soon after
-	EXPECT(!unplaceable.Recent(42, 600.f, 100.f, 1100));  // another square
-	EXPECT(!unplaceable.Recent(7, 100.f, 100.f, 1100));  // another type
-	EXPECT(!unplaceable.Recent(42, 100.f, 100.f, 1300));  // forgotten
+	reason8::SiteSearchBudget budget(50000, 60000);
+	budget.NewDecision(10);
+	EXPECT(budget.Take(10, 2500));  // a small search that finds a site costs little
+	EXPECT(budget.Take(10, 40000));
+	EXPECT(!budget.Take(10, 10000));  // the decision's places are used up
+	budget.NewDecision(10);  // another builder's decision, or an order placed again
+	EXPECT(budget.Take(10, 10000));
+	EXPECT(!budget.Take(10, 10000));  // the frame's are
+	budget.NewDecision(11);
+	EXPECT(budget.Take(11, 40000));  // a new frame
+	EXPECT(budget.Refused() == 2 && budget.Charged() == 92500);
+
+	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+	unplaceable.Remember(42, 100.f, 100.f, 1000, 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, 140.f, 120.f, 1299) == 400.f);  // about the same place, soon after
+	EXPECT(unplaceable.SearchedWithout(42, 400.f, 20.f, 1100) == 0.f);  // the same square, but 300 away
+	EXPECT(unplaceable.SearchedWithout(7, 100.f, 100.f, 1100) == 0.f);  // another type
+	EXPECT(unplaceable.SearchedWithout(42, 100.f, 100.f, 1300) == 0.f);  // forgotten
+	// a wider search that found nothing raises it; a narrower one does not lower it
+	unplaceable.Remember(42, 100.f, 100.f, 1100, 1600.f);
+	unplaceable.Remember(42, 100.f, 100.f, 1150, 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, 100.f, 100.f, 1200) == 1600.f);
+	unplaceable.Prune(5000);  // expired entries go
+	EXPECT(unplaceable.Size() == 0);
+}
+
+void ASiteSearchRunsInBudgetedRings()
+{
+	using reason8::SearchEnd;
+	std::vector<float> rings;
+	const auto finds = [&](float atRing) {
+		return [&rings, atRing](float ring) {
+			rings.push_back(ring);
+			return ring >= atRing;
+		};
+	};
+	// a search that uses up the budget exactly is allowed, and remembered when it finds nothing
+	{
+		reason8::SiteSearchBudget budget(52500, 52500);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		EXPECT(rings == std::vector<float>({400.f, 800.f, 1600.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 1600.f);
+		// from about the same place soon after: no ring runs
+		rings.clear();
+		budget.NewDecision(11);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 10.f, 0.f, 1600.f, 400.f, 400.f, true, 11, finds(1e9f))
+			== SearchEnd::REMEMBERED);
+		EXPECT(rings.empty());
+	}
+	// a refused search is not remembered
+	{
+		reason8::SiteSearchBudget budget(10000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
+			== SearchEnd::REFUSED);
+		EXPECT(rings == std::vector<float>({400.f}));  // the 800 ring did not fit
+		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 0.f);
+	}
+	// rings within the remembered distance are skipped; a site found is not remembered
+	{
+		reason8::SiteSearchBudget budget(60000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		unplaceable.Remember(1, 0.f, 0.f, 10, 800.f);
+		budget.NewDecision(10);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1600.f))
+			== SearchEnd::FOUND);
+		EXPECT(rings == std::vector<float>({1600.f}));
+	}
+	// a search of one order's own (not shared) is not remembered
+	{
+		reason8::SiteSearchBudget budget(60000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 0.f);
+	}
 }
 
 void TimesAreKeptInFixedMemory()
@@ -325,7 +399,8 @@ int main()
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
-	WideSearchesAreCapped();
+	SiteSearchIsBudgetedInPlacesExamined();
+	ASiteSearchRunsInBudgetedRings();
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();

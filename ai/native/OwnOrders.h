@@ -129,6 +129,7 @@ struct OwnOrder {
 	int sentFrame = 0;     // when its commands were last sent
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
 	int attempts = 1;
+	int searchRetries = 0;  // placings again the site search budget refused
 	int startedUnit = -1;  // BUILD: what it started, once the engine created it
 	std::vector<RankedPlace> ranked;  // the policy's places or spots, most likely first
 	std::vector<std::pair<float, float>> refused;  // places the engine refused for it

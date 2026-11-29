@@ -616,10 +616,11 @@ The mask and the choice
   unit definition as the game loaded it: units outside its build list, jobs
   its definition does not allow, every job for a factory, and a structure that
   can stand nowhere on the map (a tidal generator or a shipyard on a map
-  without water: BARb's terrain has no sector for it). It also holds back
-  every answer this builder could not carry out lately (below). It rescales
-  the rest to sum to one and draws among those of at least 10%, in proportion
-  to their probabilities. What the team cannot afford stays possible.
+  without water: BARb's terrain has no sector for it), found the first time a
+  builder that can build it is decided for. It also holds back every answer
+  this builder could not carry out lately (below). It rescales the rest to sum
+  to one and draws among those of at least 10%, in proportion to their
+  probabilities. What the team cannot afford stays possible.
 
 Carrying it out
 
@@ -677,11 +678,23 @@ Carrying it out
   When it is within 1,200 of the place, the site BARb's site finder gives
   nearest the place itself, reaching that sector; when it is further, the site
   nearest the sector's centre, and the log says how far it is. When the place
-  is in such a sector already, its searches have run and there is none. A site
-  search wider than 400 (up to 40,000 places, each with BARb's masks, the
-  engine's check and reachability) runs at most twice a decision and four
-  times a frame, and a structure type one found no site for around a place (a
-  square of 512) is not searched for there again for 10 s.
+  is in such a sector already, its searches have run and there is none.
+
+  Every site search runs out in rings from the centre (400, 800, 1,600), and
+  BARb's site finder may examine at most 60,000 places for one decision (or
+  one order placed again) and 80,000 in one frame: a whole search within 1,600
+  that finds nothing takes 52,500, and a place costs about 0.06 µs in such a
+  search, so a frame's search stays near 5 ms. A search of 400 or more that
+  found no site is remembered for 10 s with its centre and radius, unless its
+  result was one order's own (places refused for that order, sites its batch
+  took): a search for the same type from within 64 of that centre skips what
+  was searched, and a wider one runs only beyond it (water for a shipyard
+  further than the policy's place). An order whose search the budget refused
+  is logged with that reason, held back only for the rest of the frame, and a
+  builder left with nothing waits 1 s instead of 5 s; an order placed again
+  whose search was refused keeps its attempt and is placed again the next
+  frame, for up to a second; `reason8 bot check` counts those refusals by team
+  and minute.
 
   A structure's site, while it is planned, is marked on BARb's blocking map,
   as BARb's builder tasks mark theirs, so that BARb's block masks keep their

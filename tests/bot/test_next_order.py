@@ -356,6 +356,24 @@ def test_a_fallback_is_part_of_its_decision():
     assert team["by_kind"]["construction"]["idle_builders"] == 1
 
 
+def test_site_searches_the_budget_refused_are_counted_by_minute():
+    lines = [
+        "frame 1900: armck 7 construction: model chose armwin 0.60; 1 of 9 possible of 561 at "
+        "10% or more: armwin 0.60",
+        "frame 1900: armck 7 construction: cannot carry out armwin: the site search budget of "
+        "this decision or frame is used up; drawn again",
+        "frame 3700: armck 7 construction: armwin not placed again: the site search budget of "
+        "this decision or frame is used up",
+        "frame 3800: armck 7 construction: armwin not placed again: no site to build it near "
+        "the builder",
+    ]
+    teams: dict[int, dict] = {}
+    for line in lines:
+        next_order.count_line(teams, 2, line)
+    team = next_order.summary(teams[2])
+    assert team["search_refused_by_minute"] == {"1": 1, "2": 1}
+
+
 OWN_ORDER_LINES = [
     # an extractor on a usual spot, carried out and built
     "frame 25: armcom 1 commander: model chose armmex 0.98; 1 of 29 possible of 561 at 10% or "

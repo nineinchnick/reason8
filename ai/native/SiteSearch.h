@@ -4,10 +4,14 @@
 #ifndef REASON8_SITE_SEARCH_H
 #define REASON8_SITE_SEARCH_H
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <map>
+#include <iterator>
 #include <tuple>
+#include <vector>
 
 namespace reason8 {
 
@@ -36,71 +40,160 @@ auto NearestSector(const Sectors& sectors, int ownIndex, const Position& near, f
 	return nearest;
 }
 
-/* How many wide site searches (BARb's site finder over more than a few
- * hundred: up to 40,000 places, each with its masks, the engine's check and
- * reachability) the library runs: at most `perDecision` for one decision and
- * `perFrame` in one frame, so that a builder whose structures fit nowhere
- * cannot stall the game with ten draws, five fallbacks and a batch of them. */
+/* How many places BARb's site finder examines within `radius`: it walks the
+ * squares of its blocking map (16 map units) of a square around the centre,
+ * up to (2 radius / 16)^2, testing the structure's mask, BARb's safe-build
+ * check and the engine's at each. */
+inline std::int64_t PositionsWithin(float radius)
+{
+	const std::int64_t side = static_cast<std::int64_t>(std::ceil(2.f * std::max(radius, 0.f) / 16.f));
+	return std::max<std::int64_t>(1, side * side);
+}
+
+/* The radii a search out to `radius` runs at: from `first`, doubling, then
+ * `radius` itself. Each is a search from the centre, so a site near the
+ * centre is found by a small one at a small cost. BARb's site finder walks a
+ * table of offsets sorted by distance, built once for the widest radius asked
+ * so far; a ring walks the start of that table, so its site is the nearest
+ * the whole search would find once the table has been built that wide (a
+ * smaller table, before then, can order places at the same distance
+ * differently). */
+inline std::vector<float> SearchRings(float radius, float first)
+{
+	std::vector<float> rings;
+	for (float ring = first; ring < radius; ring *= 2.f) {
+		rings.push_back(ring);
+	}
+	rings.push_back(radius);
+	return rings;
+}
+
+/* How much site search the library does, in places examined
+ * (PositionsWithin): at most `perDecision` for one decision (or one order
+ * placed again) and `perFrame` in one frame, so that builders whose
+ * structures fit nowhere cannot stall the game. A search is charged before it
+ * runs, at its largest. */
 class SiteSearchBudget {
 public:
-	SiteSearchBudget(int perDecision, int perFrame) : perDecision(perDecision), perFrame(perFrame) {}
+	SiteSearchBudget(std::int64_t perDecision, std::int64_t perFrame) : perDecision(perDecision), perFrame(perFrame) {}
 
-	/* A decision starts at `frame`. */
+	/* A decision, or an order placed again, starts at `frame`. */
 	void NewDecision(int frame)
 	{
 		Advance(frame);
-		decisionSearches = 0;
+		decisionPositions = 0;
 	}
 
-	/* Whether one more wide search may run at `frame`; counted when it may. */
-	bool Take(int frame)
+	/* Whether a search of `positions` may run at `frame`; charged when it may. */
+	bool Take(int frame, std::int64_t positions)
 	{
 		Advance(frame);
-		if (decisionSearches >= perDecision || frameSearches >= perFrame) {
+		if (decisionPositions + positions > perDecision || framePositions + positions > perFrame) {
 			++refused;
 			return false;
 		}
-		++decisionSearches;
-		++frameSearches;
+		decisionPositions += positions;
+		framePositions += positions;
+		charged += positions;
 		return true;
 	}
 
 	int Refused() const { return refused; }
+	std::int64_t Charged() const { return charged; }
 
 private:
 	void Advance(int frame)
 	{
 		if (frame != currentFrame) {
 			currentFrame = frame;
-			frameSearches = 0;
+			framePositions = 0;
 		}
 	}
 
-	int perDecision;
-	int perFrame;
+	std::int64_t perDecision;
+	std::int64_t perFrame;
 	int currentFrame = -1;
-	int decisionSearches = 0;
-	int frameSearches = 0;
+	std::int64_t decisionPositions = 0;
+	std::int64_t framePositions = 0;
+	std::int64_t charged = 0;
 	int refused = 0;
 };
 
-/* Structure types a wide search found no site for around a place, remembered
- * for a while: the same builder asking again a few seconds later, near
- * enemies where nothing can be reached safely, finds none either. A place is
- * known by the square of `cellSize` it is in. */
+/* Searches that found no site, with where they started and how far they
+ * looked, remembered for a while: the same builder asking again a few
+ * seconds later, near enemies where nothing can be reached safely, finds none
+ * either within that distance of about the same place. A search from further
+ * than `near` away, or a wider one (water beyond the first search for a
+ * shipyard), still runs, the wider one only beyond the distance searched. Only
+ * searches whose result does not depend on one order (places refused for it,
+ * sites an earlier order of its batch took) are remembered. Entries are kept
+ * by the type and the square of `cellSize` they start in, and expired ones
+ * are dropped. */
 class Unplaceable {
 public:
-	Unplaceable(float cellSize, int frames) : cellSize(cellSize), frames(frames) {}
+	Unplaceable(float cellSize, int frames, float near) : cellSize(cellSize), frames(frames), near(near) {}
 
-	void Remember(int type, float x, float z, int frame) { until[Key(type, x, z)] = frame + frames; }
-
-	bool Recent(int type, float x, float z, int frame) const
+	void Remember(int type, float x, float z, int frame, float radius)
 	{
-		const auto found = until.find(Key(type, x, z));
-		return found != until.end() && frame < found->second;
+		if (++remembered % PRUNE_EVERY == 0) {
+			Prune(frame);
+		}
+		std::vector<Failed>& failures = entries[Key(type, x, z)];
+		for (Failed& failed : failures) {
+			if (Near(failed, x, z)) {
+				failed.radius = frame < failed.until ? std::max(failed.radius, radius) : radius;
+				failed.until = frame + frames;
+				return;
+			}
+		}
+		failures.push_back({x, z, radius, frame + frames});
+	}
+
+	/* How far a search from within `near` of (x, z) found nothing lately; 0
+	 * for none. */
+	float SearchedWithout(int type, float x, float z, int frame) const
+	{
+		const auto found = entries.find(Key(type, x, z));
+		if (found == entries.end()) {
+			return 0.f;
+		}
+		float radius = 0.f;
+		for (const Failed& failed : found->second) {
+			if (frame < failed.until && Near(failed, x, z)) {
+				radius = std::max(radius, failed.radius);
+			}
+		}
+		return radius;
+	}
+
+	std::size_t Size() const { return entries.size(); }
+
+	/* Drops what expired by `frame`. */
+	void Prune(int frame)
+	{
+		for (auto entry = entries.begin(); entry != entries.end();) {
+			std::vector<Failed>& failures = entry->second;
+			failures.erase(std::remove_if(failures.begin(), failures.end(),
+				[frame](const Failed& failed) { return frame >= failed.until; }), failures.end());
+			entry = failures.empty() ? entries.erase(entry) : std::next(entry);
+		}
 	}
 
 private:
+	static constexpr int PRUNE_EVERY = 256;
+
+	struct Failed {
+		float x;
+		float z;
+		float radius;
+		int until;
+	};
+
+	bool Near(const Failed& failed, float x, float z) const
+	{
+		return (failed.x - x) * (failed.x - x) + (failed.z - z) * (failed.z - z) <= near * near;
+	}
+
 	std::tuple<int, int, int> Key(int type, float x, float z) const
 	{
 		return {type, static_cast<int>(std::floor(x / cellSize)), static_cast<int>(std::floor(z / cellSize))};
@@ -108,8 +201,51 @@ private:
 
 	float cellSize;
 	int frames;
-	std::map<std::tuple<int, int, int>, int> until;
+	float near;
+	int remembered = 0;
+	std::map<std::tuple<int, int, int>, std::vector<Failed>> entries;
 };
+
+/* How a site search (RunSiteSearch) ended. */
+enum class SearchEnd {
+	FOUND,       // a ring found a site
+	NONE,        // every ring ran and found none
+	REFUSED,     // the budget refused a ring
+	REMEMBERED,  // a search from about here found none within this lately: none ran
+};
+
+/* A site search for a structure of `type` from (x, z) out to `radius`: in
+ * rings (SearchRings from `firstRing`), each charged to `budget` before it
+ * runs and run by `find(ring)`, which tells whether it found a site. A search
+ * of `rememberFrom` or wider skips the rings within the distance `unplaceable`
+ * remembers having searched from about here, and is remembered when it finds
+ * nothing and is `shared` (its result does not depend on one order). A search
+ * the budget refused is never remembered. */
+template <typename Find>
+SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int type, float x, float z, float radius,
+	float firstRing, float rememberFrom, bool shared, int frame, Find&& find)
+{
+	const bool wide = radius >= rememberFrom;
+	const float searched = wide ? unplaceable.SearchedWithout(type, x, z, frame) : 0.f;
+	if (searched >= radius) {
+		return SearchEnd::REMEMBERED;
+	}
+	for (float ring : SearchRings(radius, firstRing)) {
+		if (ring <= searched) {
+			continue;
+		}
+		if (!budget.Take(frame, PositionsWithin(ring))) {
+			return SearchEnd::REFUSED;
+		}
+		if (find(ring)) {
+			return SearchEnd::FOUND;
+		}
+	}
+	if (wide && shared) {
+		unplaceable.Remember(type, x, z, frame, radius);
+	}
+	return SearchEnd::NONE;
+}
 
 }  // namespace reason8
 

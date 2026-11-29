@@ -148,16 +148,36 @@ constexpr float POLICY_SITE_RADIUS = 400.f;
  * keep a gap around structures that blow up (a converter's yard, a wind
  * turbine's or a defence's circle) and none between walls. */
 constexpr float CELL_SITE_RADIUS = 16.f;
-/* Site searches wider than POLICY_SITE_RADIUS run at most this many times a
- * decision and a frame, and a structure type one found no site for around a
- * place (a square of UNPLACEABLE_CELL) is not searched for there again for
- * UNPLACEABLE_FRAMES: 10 s, two decisions of a builder that waits. */
-constexpr int WIDE_SEARCHES_PER_DECISION = 2;
-constexpr int WIDE_SEARCHES_PER_FRAME = 4;
+/* The places BARb's site finder may examine (SiteSearchBudget) for one
+ * decision, or one order placed again, and in one frame, from the cost of a
+ * place measured in the games (0.06 microseconds a place in rings that found
+ * nothing, 0.01 to 0.9 by team): a whole search within SITE_SEARCH_RADIUS that
+ * finds nothing (52,500 places with its rings) fits a decision, and the
+ * search of a frame stays near 5 ms. A search from a centre
+ * runs out in rings from SEARCH_FIRST_RING, so one that finds a site near
+ * the centre costs little. A structure type a search of POLICY_SITE_RADIUS
+ * or more found no site for around a place (a square of UNPLACEABLE_CELL) is
+ * not searched for there again for UNPLACEABLE_FRAMES: 10 s, two decisions of
+ * a builder that waits. A builder whose order was refused for the budget
+ * waits SEARCH_REFUSED_WAIT_FRAMES, not NOTHING_WAIT_FRAMES: the site may be
+ * free to search next frame. */
+constexpr std::int64_t SEARCH_PLACES_PER_DECISION = 60000;
+constexpr std::int64_t SEARCH_PLACES_PER_FRAME = 80000;
+constexpr float SEARCH_FIRST_RING = 400.f;
+/* A search remembered as finding nothing stands for searches from within this
+ * of its centre: four squares of BARb's blocking map. */
+constexpr float UNPLACEABLE_NEAR = 64.f;
+/* An order whose placing again the search budget refused is placed again the
+ * next frame, at most this many times (1 s), without using a place attempt. */
+constexpr int SEARCH_RETRIES = 30;
+constexpr int SEARCH_REFUSED_WAIT_FRAMES = 30;
 constexpr float UNPLACEABLE_CELL = 512.f;
 constexpr int UNPLACEABLE_FRAMES = 10 * 30;
 /* Most features a team can see, for the buffer of getFeatures. */
 constexpr int MAX_FEATURES_SEEN = 30000;
+/* Why an order cannot be given when the budget refused a site search for it:
+ * not that there is no site, which no search said. */
+const char* const SEARCH_REFUSED_REASON = "the site search budget of this decision or frame is used up";
 /* The engine's command ids a builder's work is read from (the state export's
  * work lines read the engine's worker task). */
 constexpr int CMD_GUARD_ID = 25;
@@ -411,6 +431,22 @@ public:
 			const bool busy = unit->second.busyFrom >= 0 && unit->second.busyFrom < frame;
 			unit = busy || circuit->GetTeamUnit(unit->first) == nullptr ? idle.erase(unit) : std::next(unit);
 		}
+		std::vector<int> retried;  // placing again the budget refused, due now
+		for (auto retry = placeRetries.begin(); retry != placeRetries.end();) {
+			if (frame < retry->second) {
+				++retry;
+				continue;
+			}
+			retried.push_back(retry->first);
+			retry = placeRetries.erase(retry);
+		}
+		for (int unitId : retried) {  // may be refused again, and enter placeRetries again
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			const auto found = orders.find(unitId);
+			if (unit != nullptr && found != orders.end() && unit->GetTask() == found->second.task) {
+				OrderIdle(unit, found->second.task);
+			}
+		}
 		if (frame % ECONOMY_FRAMES == 1) {
 			// what the AI reads at the start of a frame is the state at the end of the
 			// frame before, the one the export writes a resource line for
@@ -497,7 +533,9 @@ public:
 		}
 		const int frame = circuit->GetLastFrame();
 		const bool isSameDecision = last.builder.unitId == unit->GetId() && last.builder.frame == frame;
-		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "waits", NOT_GIVEN_FRAMES);
+		// refused for the search budget: held back for the rest of this frame only
+		const bool refused = reason == SEARCH_REFUSED_REASON;
+		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "waits", refused ? 1 : NOT_GIVEN_FRAMES);
 		return isSameDecision ? Choose(unit->GetCircuitDef(), "drawn again: ") : "";
 	}
 
@@ -557,7 +595,8 @@ public:
 	/* What GiveOrder does, untimed. */
 	IUnitTask* DecideAndGive(CCircuitUnit* unit)
 	{
-		wideSearches.NewDecision(circuit->GetLastFrame());
+		siteSearches.NewDecision(circuit->GetLastFrame());
+		decisionSearchRefused = false;
 		IUnitTask* current = unit->GetTask();
 		if (current != nullptr
 			&& (current->GetType() == IUnitTask::Type::BUILDER || current->GetType() == IUnitTask::Type::FACTORY)) {
@@ -597,7 +636,8 @@ public:
 			}
 			OwnOrder wait = NewOrder(unit, "");
 			wait.command = Command::WAIT;
-			wait.untilFrame = wait.givenFrame + NOTHING_WAIT_FRAMES;
+			// a search the budget refused: the site may be searched for next frame
+			wait.untilFrame = wait.givenFrame + (decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES);
 			order = wait;
 		}
 		std::vector<OwnOrder> batch;
@@ -634,8 +674,10 @@ public:
 		};
 		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.Count())
 			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.Count())
-			+ " frames with decisions; wide site searches not run: " + std::to_string(wideSearches.Refused())
-			+ " over the budget, " + std::to_string(searchesRemembered) + " found no site there lately");
+			+ " frames with decisions; site searches: " + std::to_string(siteSearches.Charged()) + " places in "
+			+ Number(searchMilliseconds) + " ms (rings that found nothing: " + std::to_string(emptyRingPlaces) + " places in "
+			+ Number(emptyRingMilliseconds) + " ms), " + std::to_string(siteSearches.Refused()) + " refused over the budget, "
+			+ std::to_string(searchesRemembered) + " not run: no site there lately");
 	}
 
 	/* When nothing the decision drew can be given: the most likely of the
@@ -662,7 +704,9 @@ public:
 			std::string reason;
 			std::optional<OwnOrder> order = Prepare(unit, answer.name, reason);
 			if (!order) {
-				Fail(unit->GetId(), answer.name, reason, "the next one falls back", NOT_GIVEN_FRAMES);
+				// refused for the search budget: held back for the rest of this frame only
+				Fail(unit->GetId(), answer.name, reason, "the next one falls back",
+					reason == SEARCH_REFUSED_REASON ? 1 : NOT_GIVEN_FRAMES);
 				continue;
 			}
 			Log(Describe(builder) + ": falls back to " + answer.name + " " + Rounded(answer.probability)
@@ -796,8 +840,18 @@ public:
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
 			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
-			if (order.attempts < PLACE_ATTEMPTS && PlaceAgain(unit, order)) {
-				return;
+			if (order.attempts < PLACE_ATTEMPTS) {
+				const Placed placed = PlaceAgain(unit, order);
+				if (placed == Placed::AGAIN) {
+					return;
+				}
+				if (placed == Placed::REFUSED && order.searchRetries < SEARCH_RETRIES) {
+					// the budget refused the search, not the site: the order stays and is placed
+					// again next frame, with its attempt kept
+					++order.searchRetries;
+					placeRetries[unit->GetId()] = circuit->GetLastFrame() + 1;
+					return;
+				}
 			}
 			EndOrder(unit, End::NOTHING_STARTED);
 			return;
@@ -1095,6 +1149,17 @@ private:
 	 * none, with the reason, when it cannot be given now. */
 	std::optional<OwnOrder> Prepare(CCircuitUnit* unit, const std::string& answer, std::string& reason)
 	{
+		searchRefused = false;
+		std::optional<OwnOrder> prepared = PrepareOrder(unit, answer, reason);
+		if (!prepared && searchRefused) {
+			reason = SEARCH_REFUSED_REASON;  // not "no site": no search ran to say so
+			decisionSearchRefused = true;
+		}
+		return prepared;
+	}
+
+	std::optional<OwnOrder> PrepareOrder(CCircuitUnit* unit, const std::string& answer, std::string& reason)
+	{
 		OwnOrder order = NewOrder(unit, answer);
 		const PlaceRequest request = RequestFor(unit, answer);
 		CCircuitDef* def = unit->GetCircuitDef();
@@ -1181,10 +1246,11 @@ private:
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
 		};
-		springai::AIFloat3 site = WideSearch(built, center, SITE_SEARCH_RADIUS, facing, predicate);
+		// its predicate is the same for every order of the type near here: remembered
+		springai::AIFloat3 site = SiteSearch(built, center, SITE_SEARCH_RADIUS, facing, predicate, true);
 		std::string what = "a free site";
 		if (!geom::is_valid(site)) {
-			site = SiteWhereItCanStand(built, center, facing, predicate, what);
+			site = SiteWhereItCanStand(built, center, facing, predicate, what, true);
 		}
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
@@ -1223,7 +1289,7 @@ private:
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
 		};
-		return terrain->FindBuildSite(built, place, CELL_SITE_RADIUS, facing, predicate);
+		return SiteSearch(built, place, CELL_SITE_RADIUS, facing, predicate, false);
 	}
 
 	/* The place of a structure the policy decides: its facing, then the cells it
@@ -1282,12 +1348,14 @@ private:
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS);
 		};
-		springai::AIFloat3 site = terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, order.facing, predicate);
+		// places refused for this order and sites its batch took make the result its own
+		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
+		springai::AIFloat3 site = SiteSearch(built, center, POLICY_SITE_RADIUS, order.facing, predicate, shared);
 		std::string where = "near the policy's place";
 		if (!geom::is_valid(site)) {
 			// nothing near it: a structure that floats or needs water, or ground
 			// the builder cannot reach safely; the nearest site where it can stand
-			site = SiteWhereItCanStand(built, center, order.facing, predicate, where);
+			site = SiteWhereItCanStand(built, center, order.facing, predicate, where, shared);
 		}
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
@@ -1329,7 +1397,7 @@ private:
 	 * `near` itself, within that sector's reach; otherwise the site nearest
 	 * that sector's centre. `what` says which. Invalid when there is none. */
 	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& near, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what)
+		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		float distance = 0.f;
@@ -1339,45 +1407,51 @@ private:
 		}
 		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
 			what = "the nearest site where it can stand, the place cannot hold it";
-			return WideSearch(built, near, distance + POLICY_SITE_RADIUS, facing, predicate);
+			return SiteSearch(built, near, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
 		}
 		springai::AIFloat3 center = sector;
 		circuit::CTerrainManager::CorrectPosition(center);
 		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
 			+ " from the place";
-		return terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, facing, predicate);
+		return SiteSearch(built, center, POLICY_SITE_RADIUS, facing, predicate, shared);
 	}
 
-	/* BARb's site finder within `radius` of `center`, which runs over up to
-	 * 40,000 places when the radius is wide: at most WIDE_SEARCHES_PER_DECISION
-	 * and WIDE_SEARCHES_PER_FRAME of those, and none for a structure type one
-	 * found no site for around the same place lately. Invalid when there is no
-	 * site or the search does not run. */
-	springai::AIFloat3 WideSearch(CCircuitDef* built, const springai::AIFloat3& center, float radius, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate)
+	/* BARb's site finder within `radius` of `center`, every search of the
+	 * library, run by RunSiteSearch: in rings charged to the budget of places,
+	 * those within a distance a search from about here found nothing lately
+	 * skipped, remembered when it finds nothing and is `shared` (its predicate
+	 * has no term of one order or batch). Invalid when there is no site or the
+	 * budget refuses a ring, which sets `searchRefused`. */
+	springai::AIFloat3 SiteSearch(CCircuitDef* built, const springai::AIFloat3& center, float radius, int facing,
+		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		if (radius <= POLICY_SITE_RADIUS) {
-			return terrain->FindBuildSite(built, center, radius, facing, predicate);
-		}
-		const int frame = circuit->GetLastFrame();
-		if (unplaceable.Recent(built->GetId(), center.x, center.z, frame)) {
+		springai::AIFloat3 site = -RgtVector;
+		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), center.x, center.z, radius,
+			SEARCH_FIRST_RING, POLICY_SITE_RADIUS, shared, circuit->GetLastFrame(), [&](float ring) {
+				const auto start = std::chrono::steady_clock::now();
+				site = terrain->FindBuildSite(built, center, ring, facing, predicate);
+				const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+				searchMilliseconds += took;
+				if (geom::is_valid(site)) {
+					return true;
+				}
+				emptyRingPlaces += PositionsWithin(ring);  // a ring that found nothing examined every place
+				emptyRingMilliseconds += took;
+				return false;
+			});
+		if (end == SearchEnd::REFUSED) {
+			searchRefused = true;
+		} else if (end == SearchEnd::REMEMBERED) {
 			++searchesRemembered;
-			return -RgtVector;
 		}
-		if (!wideSearches.Take(frame)) {
-			return -RgtVector;
-		}
-		const springai::AIFloat3 site = terrain->FindBuildSite(built, center, radius, facing, predicate);
-		if (!geom::is_valid(site)) {
-			unplaceable.Remember(built->GetId(), center.x, center.z, frame);
-		}
-		return site;
+		return end == SearchEnd::FOUND ? site : -RgtVector;
 	}
 
 	/* Whether a structure `built` can stand anywhere on this map: a tidal
 	 * generator, a floating converter or a shipyard cannot on a map without
-	 * water. Read once per type. */
+	 * water. Read from BARb's terrain the first time a builder that can build
+	 * the type is decided for (CanGive), and kept for the game. */
 	bool CanStandOnMap(const CCircuitDef* built) const
 	{
 		if (built->IsMobile()) {
@@ -1759,7 +1833,10 @@ private:
 	/* A build that started nothing: its place is refused, and the order placed
 	 * again without it and sent. False when no other place is left (for a unit of
 	 * a factory: the same order sent again). */
-	bool PlaceAgain(CCircuitUnit* unit, OwnOrder& order)
+	/* How placing an order again went. */
+	enum class Placed { AGAIN, NOT, REFUSED };
+
+	Placed PlaceAgain(CCircuitUnit* unit, OwnOrder& order)
 	{
 		const int frame = circuit->GetLastFrame();
 		std::string refused = order.place;
@@ -1770,6 +1847,8 @@ private:
 		}
 		++order.attempts;
 		if (order.IsStructure()) {
+			siteSearches.NewDecision(frame);  // its own allowance: it runs outside any decision
+			searchRefused = false;
 			FreeClaims(order.unitId);
 			OwnOrder placed = order;
 			placed.spot = -1;
@@ -1788,8 +1867,14 @@ private:
 				placedAgain = PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason);
 			}
 			if (!placedAgain) {
-				Log(Who(order.unitId) + ": " + order.answer + " not placed again: " + reason);
-				return false;
+				Log(Who(order.unitId) + ": " + order.answer + " not placed again: "
+					+ (searchRefused ? std::string(SEARCH_REFUSED_REASON) : reason)
+					+ (searchRefused ? "; tried again next frame" : ""));
+				if (searchRefused) {
+					--order.attempts;  // no attempt used: no search said there is no site
+					return Placed::REFUSED;
+				}
+				return Placed::NOT;
 			}
 			order = placed;
 			if (order.spot >= 0) {
@@ -1804,9 +1889,9 @@ private:
 		Log(Who(order.unitId) + ": " + order.answer + " placed again, attempt " + std::to_string(order.attempts) + " of "
 			+ std::to_string(PLACE_ATTEMPTS) + ": nothing started at " + refused + "; now " + order.place);
 		if (!Send(unit, order)) {
-			return false;
+			return Placed::NOT;
 		}
-		return true;
+		return Placed::AGAIN;
 	}
 
 	/* A structure placed again by the places the policy ranked when it was
@@ -2853,8 +2938,14 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
-	SiteSearchBudget wideSearches{WIDE_SEARCHES_PER_DECISION, WIDE_SEARCHES_PER_FRAME};
-	Unplaceable unplaceable{UNPLACEABLE_CELL, UNPLACEABLE_FRAMES};
+	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
+	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
+	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again
+	std::int64_t emptyRingPlaces = 0;  // examined by rings that found no site, and the time they took
+	double emptyRingMilliseconds = 0.0;
+	bool searchRefused = false;  // the order being prepared had a search refused
+	bool decisionSearchRefused = false;  // the decision had one
+	Unplaceable unplaceable{UNPLACEABLE_CELL, UNPLACEABLE_FRAMES, UNPLACEABLE_NEAR};
 	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
