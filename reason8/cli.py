@@ -29,6 +29,7 @@ from reason8.context import policy as context_policy
 from reason8.context import sample as context_sample
 from reason8.context import table as context_table
 from reason8.data import download, sync
+from reason8.evaluation import breakdown as evaluation_breakdown
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation import openings as evaluation_openings
 from reason8.evaluation import report as evaluation_report
@@ -126,6 +127,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("games", evaluation_games, "play paired 8v8 games and measure each team"),
             ("report", evaluation_report, "compare the evaluated AI with its opponent"),
             ("openings", evaluation_openings, "tell the bot's openings from human ones"),
+            ("breakdown", evaluation_breakdown, "break each team's game down by minute"),
         ],
     ),
     (
