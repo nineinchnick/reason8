@@ -86,19 +86,6 @@ NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
 
-# next_order.json "tasks" values -> BARb's Task::BuildType (script/task.as). Types that
-# need more than a unit and a position (geothermal spots, pylons) are left out.
-TASK_TYPES = {
-    "factory": "FACTORY",
-    "nano": "NANO",
-    "store": "STORE",
-    "energy": "ENERGY",
-    "defence": "DEFENCE",
-    "radar": "RADAR",
-    "sonar": "SONAR",
-    "convert": "CONVERT",
-    "mex": "MEX",
-}
 UNIT_NAME = re.compile(r"^[a-z0-9_]+$")
 MAP_TEXT = re.compile(r"^[A-Za-z0-9 ._()\-]*$")  # map and position names, quoted as they are
 ROLE_TEXT = re.compile(r"^[a-z/]*$")  # a position's role: front, front/tech, ...
@@ -196,10 +183,10 @@ def position_roles(
 
 
 def next_order_table(next_order: dict, roles: Mapping[tuple[str, str], str] | None = None) -> str:
-    """next_order.json as the AngelScript tables of ``next_order.as``: the usual metal spots
+    """next_order.json as the AngelScript table of ``next_order.as``: the usual metal spots
     with the role of their position for the model's inputs
     (``"<map>|<position>|<start x> <start z>|<x> <z> ...|<role>"``, the role empty when
-    `roles` has none) and BARb's task type of each structure (``"<unit> <TYPE>"``)."""
+    `roles` has none)."""
     spot_rows = []
     for row in next_order.get("metal_spots", []):
         for text in (row["map"], row["position"]):
@@ -211,11 +198,6 @@ def next_order_table(next_order: dict, roles: Mapping[tuple[str, str], str] | No
         start = " ".join(str(round(value)) for value in row["start"])
         spots = " ".join(f"{round(spot['x'])} {round(spot['z'])}" for spot in row["spots"])
         spot_rows.append(f'"{row["map"]}|{row["position"]}|{start}|{spots}|{role}"')
-    task_rows = []
-    for unit, task in sorted(next_order.get("tasks", {}).items()):
-        if not UNIT_NAME.match(unit) or task not in TASK_TYPES:
-            raise SystemExit(f"{NEXT_ORDER_NAME}: bad task {unit!r}: {task!r}")
-        task_rows.append(f'"{unit} {TASK_TYPES[task]}"')
 
     def table(name: str, rows: list[str]) -> str:
         if not rows:
@@ -232,8 +214,6 @@ def next_order_table(next_order: dict, roles: Mapping[tuple[str, str], str] | No
         "// Usual metal spots, in the order players take them, and the position's role:\n"
         '// "<map>|<position>|<start>|<x> <z> ...|<role>".\n'
         + table("USUAL_SPOTS", spot_rows)
-        + '// BARb\'s task for each structure: "<unit> <TYPE>".\n'
-        + table("BUILD_TASKS", task_rows)
         + "\n}  // namespace Reason8\n"
     )
 
@@ -280,27 +260,12 @@ def live_state_script(available: bool) -> str:
             "string FirstContact() { return Reason8FirstContact(); }\n"
             "bool ReactionDelays() { return Reason8ReactionDelays(); }\n"
             "bool ModelOrders() { return Reason8ModelOrders(); }\n"
-            "string NextOrder(CCircuitUnit@ unit) { return Reason8NextOrder(unit); }\n"
-            "void OrderFailed(CCircuitUnit@ unit, const string& in order,\n"
-            "\tconst string& in reason) { Reason8OrderFailed(unit, order, reason); }\n"
-            "string NextOrderWithout(CCircuitUnit@ unit, const string& in order,\n"
-            "\tconst string& in reason) { return Reason8NextOrderWithout(unit, order, reason); }\n"
-            "IUnitTask@ BarbTask(CCircuitUnit@ unit, const string& in what)\n"
-            "{ return Reason8BarbTask(unit, what); }\n"
-            "bool SpotOpen(int spot) { return Reason8SpotOpen(spot); }\n"
+            "IUnitTask@ GiveOrder(CCircuitUnit@ unit) { return Reason8GiveOrder(unit); }\n"
+            "void UsualSpot(float x, float z) { Reason8UsualSpot(x, z); }\n"
             "void BarbOrdered(CCircuitUnit@ unit, IUnitTask@ task)\n"
             "{ Reason8BarbOrdered(unit, task); }\n"
             "void SetStart(const string& in position, const string& in role)\n"
             "{ Reason8SetStart(position, role); }\n"
-            "bool OrderEnded(int unitId, const string& in order, bool done, int lasted)\n"
-            "{ return Reason8OrderEnded(unitId, order, done, lasted); }\n"
-            "IUnitTask@ TaskInProgress(CCircuitUnit@ unit)\n"
-            "{ return Reason8TaskInProgress(unit); }\n"
-            "IUnitTask@ HelpBuild(CCircuitUnit@ unit, const string& in unitName)\n"
-            "{ return Reason8HelpBuild(unit, unitName); }\n"
-            "IUnitTask@ BarbSpotTask(CCircuitUnit@ unit, const string& in unitName,\n"
-            "\tint& out spot) { return Reason8BarbSpotTask(unit, unitName, spot); }\n"
-            "bool SpotUsable(int spot) { return Reason8SpotUsable(spot); }\n"
         )
     else:
         body = (
@@ -313,20 +278,10 @@ def live_state_script(available: bool) -> str:
             'string FirstContact() { return ""; }\n'
             "bool ReactionDelays() { return true; }  // the option is read by our library\n"
             "bool ModelOrders() { return false; }  // the model decides only with our library\n"
-            'string NextOrder(CCircuitUnit@) { return ""; }\n'
-            "void OrderFailed(CCircuitUnit@, const string& in, const string& in) {}\n"
-            "string NextOrderWithout(CCircuitUnit@, const string& in, const string& in)\n"
-            '{ return ""; }\n'
-            "IUnitTask@ BarbTask(CCircuitUnit@, const string& in) { return null; }\n"
-            "bool SpotOpen(int) { return true; }\n"
+            "IUnitTask@ GiveOrder(CCircuitUnit@) { return null; }\n"
+            "void UsualSpot(float, float) {}\n"
             "void BarbOrdered(CCircuitUnit@, IUnitTask@) {}\n"
             "void SetStart(const string& in, const string& in) {}\n"
-            "bool OrderEnded(int, const string& in, bool, int) { return false; }\n"
-            "IUnitTask@ TaskInProgress(CCircuitUnit@) { return null; }\n"
-            "IUnitTask@ HelpBuild(CCircuitUnit@, const string& in) { return null; }\n"
-            "IUnitTask@ BarbSpotTask(CCircuitUnit@, const string& in, int& out spot)\n"
-            "{ spot = -1; return null; }\n"
-            "bool SpotUsable(int) { return true; }\n"
         )
     return header + "namespace Reason8 {\n\n" + body + "\n}  // namespace Reason8\n"
 

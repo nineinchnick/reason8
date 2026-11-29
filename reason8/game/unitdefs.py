@@ -159,8 +159,9 @@ class UnitDef:
 
 
 def build_task(unit: UnitDef) -> str | None:
-    """The BARb task type that builds this structure (a key of the bot build's
-    ``TASK_TYPES``), or None for a mobile unit or a structure no script task can build."""
+    """The kind of structure this is by the BARb task type that would build it (``mex``,
+    ``factory``, ``energy``, ...), or None for a mobile unit or a structure no script task
+    can build. ``reason8 bot check`` tells the model's answers apart by it."""
     if not unit.is_static:
         return None
     if unit.number("extractsmetal") > 0:

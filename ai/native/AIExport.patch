@@ -28,7 +28,7 @@ index 6e9da12..d7784d6 100644
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +82,16 @@ EXPORT(int) handleEvent(int skirmishAIId, int topic, const void* data) {
+@@ -77,6 +82,19 @@ EXPORT(int) handleEvent(int skirmishAIId, int topic, const void* data) {
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -38,6 +38,9 @@ index 6e9da12..d7784d6 100644
 +		}
 +		if (topic == EVENT_UNIT_IDLE)  // Reason8: the model's idle build power
 +			reason8::NextOrderUnitIdle(skirmishAIId, static_cast<const SUnitIdleEvent*>(data)->unit);
++		if (topic == EVENT_UNIT_CREATED)  // Reason8: what the bot's own build orders started
++			reason8::NextOrderUnitCreated(skirmishAIId, static_cast<const SUnitCreatedEvent*>(data)->unit,
++				static_cast<const SUnitCreatedEvent*>(data)->builder);
 +		if (topic == EVENT_UNIT_DAMAGED)  // Reason8: note the first contact
 +			reason8::UnitDamaged(skirmishAIId, static_cast<const SUnitDamagedEvent*>(data));
 +		if (topic == EVENT_UNIT_FINISHED)  // Reason8: its settings take no action

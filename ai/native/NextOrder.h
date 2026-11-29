@@ -1,7 +1,7 @@
 /* Reason8 next order: the bot, as one player, decides the next order for a
  * builder that has nothing to do, as a person notices an idle builder and
- * gives it something to do (ADR 0007). For BARb's AngelScript scripts.
- * GPL-2.0-or-later. */
+ * gives it something to do (ADR 0007), and gives the engine's commands for it
+ * itself (ADR 0008). For BARb's AngelScript scripts. GPL-2.0-or-later. */
 
 #ifndef REASON8_NEXT_ORDER_H
 #define REASON8_NEXT_ORDER_H
@@ -19,49 +19,25 @@ namespace reason8 {
  *       whether the model decides the next order for each idle builder for
  *       the whole game: whenever the AI's folder has a model, the learned
  *       one or the stand-in; without either BARb decides
- *   string Reason8NextOrder(CCircuitUnit@ builder)
- *       consults the model (Model.h) about the idle builder, masks, holds
- *       back the answers it could not carry out lately and chooses
- *       (Choice.h, OrderBook.h), logs the decision, and returns the order
- *       chosen: a unit name, or a job (assist, reclaim, repair, resurrect);
- *       "" when it is left to BARb. The order enters the order history once
- *       it is carried out
- *   void Reason8OrderFailed(CCircuitUnit@ builder, const string& in order,
- *                           const string& in reason)
- *       logs that the order chosen cannot be given: it is left to BARb, and
- *       held back for the builder for a while
- *   string Reason8NextOrderWithout(CCircuitUnit@ builder,
- *                                  const string& in order,
- *                                  const string& in reason)
- *       logs that the order chosen cannot be given, holds it back for the
- *       builder for a while, and draws the choice again from the same
- *       answers without it: the order drawn, "" when none is left
- *   bool Reason8OrderEnded(int builder, const string& in order, bool done,
- *                          int lastedFrames)
- *       logs the end of a model order's task; true when it ended at once:
- *       not carried out, held back for the builder, left to BARb
- *   IUnitTask@ Reason8TaskInProgress(CCircuitUnit@ builder)
- *       the builder's task when BARb reevaluates it, null when it is idle
- *   IUnitTask@ Reason8HelpBuild(CCircuitUnit@ builder, const string& in unit)
- *       the task building a structure `unit` that the team has under
- *       construction (a factory anywhere, another one near the builder),
- *       for the builder to help; null when there is none
- *   IUnitTask@ Reason8BarbTask(CCircuitUnit@ builder, const string& in what)
- *       a task for the job `what` ("assist", "reclaim", "repair" or
- *       "resurrect") with the target BARb's own tasks choose for it; null
- *       when there is none
- *   IUnitTask@ Reason8BarbSpotTask(CCircuitUnit@ builder,
- *                                  const string& in unit, int& out spot)
- *       an extractor `unit` on the free metal spot BARb would take for its
- *       own next one; null when there is none
- *   bool Reason8SpotOpen(int spot)
- *       whether BARb's metal spot `spot` has no extractor on it
- *   bool Reason8SpotUsable(int spot)
- *       whether it has none and is not in an ally's area
+ *   IUnitTask@ Reason8GiveOrder(CCircuitUnit@ builder)
+ *       consults the model (Model.h) about the idle builder or factory,
+ *       masks, holds back the answers it could not carry out lately and
+ *       chooses (Choice.h, OrderBook.h); chooses the place or target among
+ *       those the game allows (PlacesAndTargets.h), drawing the choice again
+ *       without an order that cannot be given; and returns the task that
+ *       gives the engine's commands for it and follows it to its end
+ *       (OwnOrders.h). The task is of BARb's player-controlled type, so
+ *       BARb's managers leave the unit alone until the order ends; then the
+ *       unit is idle in its manager again. When the model chooses nothing
+ *       the task only waits a few seconds. Null when the model has no
+ *       answers for the unit: BARb decides for it
+ *   void Reason8UsualSpot(float x, float z)
+ *       a metal spot players of the AI's map and position usually take, in
+ *       their order: extractors go there first
  *   void Reason8BarbOrdered(CCircuitUnit@ builder, IUnitTask@ task)
- *       BARb gave the builder `task`: an order of the bot for the model's
- *       order history all the same, unless the builder keeps the task it is
- *       on
+ *       BARb gave a unit the model has no answers for `task`: an order of the
+ *       bot for the model's order history all the same, unless the unit keeps
+ *       the task it is on
  *   void Reason8SetStart(const string& in position, const string& in role)
  *       the team's start position and its role, for the model's inputs
  *
@@ -79,6 +55,10 @@ void NextOrderUpdate(int skirmishAIId, int frame);
 /* Called with every idle event of an AI's own units: the idle build power of
  * the model's inputs. */
 void NextOrderUnitIdle(int skirmishAIId, int unitId);
+
+/* Called with every unit-created event of an AI: what a build order of the
+ * bot's started. */
+void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);
 
 }  // namespace reason8
 
