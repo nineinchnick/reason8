@@ -1,10 +1,5 @@
 # Recovering game state by re-running replays
 
-A replay records **commands**, not the world. To know what the game looked
-like at minute 7 (units, positions, resources) we have to run the replay
-through the engine again and write the state down while it plays. This
-document measures how well that works.
-
 ## Summary
 
 **Go.** Running a replay again in a headless engine plays back the same game,
@@ -20,11 +15,19 @@ RAM, which caps how many run at once. Only the exact engine and game version
 reproduce a game, and a wrong game version gives no error, just wrong state.
 The answers per question, with the numbers, are in sections 1 to 6.
 
-Used in
-[ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md):
-replays are re-simulated with the versions named in their header, any run with
-a desync warning is rejected, and 8v8 games are played only for the part being
-learned. [Section 7](#7-go--no-go-for-using-state-in-v2) has the budget.
+What to use: re-simulate each replay with the engine and game version named in
+its header, reject any run with a desync warning, and play 8v8 games only for
+the part being learned
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md);
+in bulk on spot instances,
+[ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
+[Section 4](#4-state-snapshots) describes the state files and tables the
+widget writes, in state format 7, and [section 7](#7-the-budget) the cost.
+
+A replay records **commands**, not the world. To know what the game looked
+like at minute 7 (units, positions, resources) the replay has to run through
+the engine again while a widget writes the state down. This document measures
+how well that works.
 
 ## How it works
 
@@ -66,6 +69,10 @@ arguments; nothing is committed from `data/`.
   the state as `date=<day>/<replay name>.jsonl.gz` with its Parquet tables
   next to it, skips the ones already done
 
+`list`
+: Writes the replay list of a batch from a sample, in parts for several
+  machines, leaving out the games already played (`batch_list.py`)
+
 `state`
 : Reads a state file; prints sizes and counts, and the first finished builds
   per team
@@ -79,8 +86,8 @@ arguments; nothing is committed from `data/`.
 `widgets/reason8_state_export.lua`
 : The widget that writes the state file
 
-`startscripts/barb_vs_barb.txt`
-: BARb vs BARb start script template
+`startscripts/barb_vs_barb.txt`, `startscripts/ai_vs_ai.txt`
+: start script templates: BARb against BARb, and any two AIs
 
 `reason8 header` (in `reason8/replays/sdfz.py`) reads a replay's header:
 engine version, game version, map, length.
@@ -196,8 +203,8 @@ Speed drops as the game fills with units. Game minutes per wall minute, in
 | 20 to 25     |                         | 1.8x                      |
 
 So the first 10 minutes of an 8v8 cost 44 s of simulation, and the last 5
-minutes cost 165 s. A 40-minute 8v8 will run close to real time at the end. If
-only openings matter, stop early with `--max-frame`.
+minutes cost 165 s. A 40-minute 8v8 will run close to real time at the end. To
+learn only part of a game, stop early with `--max-frame`.
 
 BAR's own 250 UI widgets also load in headless mode. Switching them all off
 made the 1v1 16% faster (16.3 s to 13.7 s) and made no clear difference for
@@ -321,7 +328,7 @@ Format 7 (the `v` of the header) writes these lines:
 `hit`
 : *When:* a unit is damaged by a given enemy team for the first time
 : *Content:* frame, unit, type, team, position, the attacking unit, its type
-  and team, the damage
+  and team, the damage, whether it paralyses
 
 `damage`
 : *When:* every second in which one team damaged units of an enemy team
@@ -379,9 +386,9 @@ written in `GameFrame`, at the start of its frame (formats 2 to 4 add the
 of format 5 come back whole, with the wind and resources of the same frame and
 the finished buildings rebuilt from the unit lines (health unknown).
 
-The `finished` lines are the **finished builds** that the opening model needs:
-what was actually built and when, not just what was ordered.
-`reason8 headless state --builds` prints them per team.
+The `finished` lines are the **finished builds**: what was actually built and
+when, not just what was ordered. `reason8 headless state --builds` prints them
+per team.
 
 Unit type ids change between game versions, which is why every file carries
 its own id-to-name table.
@@ -414,46 +421,21 @@ attacker is measured in [`first-contact.md`](first-contact.md).
 
 ### Size per game
 
-| Snapshot every | 1v1, 12.9 min, raw | gzip   | 8v8, 25.7 min, raw | gzip   |
-| -------------- | ------------------ | ------ | ------------------ | ------ |
-| 1 s            | 3.8 MB             | 293 KB |                    |        |
-| 5 s            | 853 KB             | 86 KB  | 23.2 MB            | 6.0 MB |
-| 10 s           | 486 KB             | 57 KB  | 12.3 MB            | 3.1 MB |
-| 30 s           | 239 KB             | 35 KB  | 5.1 MB             | 1.2 MB |
-| 60 s           | 177 KB             | 29 KB  | 3.3 MB             | 0.7 MB |
-| events only    | 114 KB             | 18 KB  | 1.5 MB             | 0.2 MB |
+Snapshots cost little time: a 1v1 took about 15 s without them, 16.3 s with a
+snapshot every 5 s and 19.1 s every 1 s, whose file is 4.5 times as big. The
+first 10 minutes of an 8v8 game in format 7 are 3.3 MB of JSON lines, 643 KB
+gzipped and 403 KB of tables
+([cost against format 6](#cost-against-format-6)). For comparison an 8v8
+replay is about 3 MB.
 
-The 1 s and 5 s rows are measured runs; 10 s to 60 s are the 5 s file with
-snapshots dropped. For comparison the replays themselves are 0.55 MB (1v1) and
-3.1 MB (8v8).
+### The tables
 
-Snapshots cost little time: the 1v1 took about 15 s without them, 16.3 s at 5
-s and 19.1 s at 1 s.
-
-At 5 s, 100,000 duels need about 9 GB gzipped, and 43,000 8v8 games about 260
-GB. For 8v8 a 30 s interval (50 GB) or a binary format is the better choice.
-The 8v8 file has 669,214 unit rows; packed at 16 bytes per row that is 10.7 MB
-before compression.
-
-The sizes in the table were measured before the `hit` and `damage` lines and
-the wind were added. The first 12 minutes of an 8v8 game, with snapshots every
-5 s, are 3.6 to 4.2 MB raw and 0.8 to 0.9 MB gzipped.
-
-### Format 5 and the tables
-
-The state is joined with every build order of every player: what stood on the
-map and what the team had at that frame. Two things changed for that in format
-5\. Resources and wind, which change all the time and are small, come every
-second. Finished buildings, which do not move, are left out of the snapshots:
-in format 4 they were 62% to 67% of the snapshot rows of 8v8 games (six games
-measured), and what stands follows from the unit lines (below). Their health
-is the only thing lost; the `hit` and `damage` lines still say when and how
-hard they were attacked.
-
-A Lua widget can only write text, so the JSON lines are converted to Parquet
-tables after the run (`reason8 headless tables`, run by `batch` and the
-evaluation games). A state file `<name>.jsonl.gz` gets one file per table next
-to it, `<name>.<table>.parquet`, in the date partition of the replay:
+The state is joined with every order of every player: what stood on the map
+and what the team had at that frame. A Lua widget can only write text, so the
+JSON lines are converted to Parquet tables after the run
+(`reason8 headless tables`, run by `batch` and the evaluation games). A state
+file `<name>.jsonl.gz` gets one file per table next to it,
+`<name>.<table>.parquet`, in the date partition of the replay:
 
 `game`
 : one row: format, versions, map, wind range, intervals, teams, unit types
@@ -508,34 +490,18 @@ before format 7 no `visibility` file and fewer `game` columns and unit type
 fields; `tables.scan()` and `tables.read_game()` read them with the full
 schema, as empty tables and null columns.
 
-Size of the first 10 minutes of the same 8v8 replay (Rosetta, 16 players,
-engine 2026.09.03), per game minute:
-
-| Format                                  | JSON raw | JSON gzip | Tables |
-| --------------------------------------- | -------- | --------- | ------ |
-| 4: resources and all units every 5 s    | 263 KB   | 43 KB     | 24 KB  |
-| 5: resources every 1 s, units every 5 s | 186 KB   | 39 KB     | 28 KB  |
-
-Of the format 5 tables, per game minute: units 12.6 KB, resources 7.4 KB,
-events 4.2 KB, hits 1.3 KB, damage 1.0 KB and the game row 1.2 KB (most of it
-the 500 unit type names). The resource lines are 434 KB of the 1.86 MB of JSON
-lines, the snapshots 865 KB (2.07 MB in format 4).
+Format 5 made two changes for the tables: resources and wind, which change all
+the time and are small, come every second, and finished buildings, which do
+not move, are left out of the snapshots. In format 4 they were 62 to 67% of
+the snapshot rows of 8v8 games, and what stands follows from the unit lines
+(below). Their health is the only thing lost; the `hit` and `damage` lines
+still say when and how hard they were attacked. The widget's own time was the
+same in both formats (0.41 s for the first 10 minutes of an 8v8).
 
 The JSON lines stay next to the tables: they are what the engine wrote, they
 are converted again in a fraction of a second when the layout changes, and
 writing them again means playing the game again. They are 40% bigger than the
-tables. The 152 state files written before format 5 (formats 2 and 4, 108 MB
-gzipped, 22 measured: 62 KB per game minute) give 46 KB of tables per game
-minute, with every unit in the snapshots and resources every 5 s, in 0.3 to
-0.5 s per file.
-
-The widget's cost did not change. Measured on the same replay and the same
-first 10 minutes, with a copy of each widget that adds up the time spent in
-its own call-ins (`Spring.GetTimer`): 0.413 s in format 4 and 0.415 s in
-format 5, of 150 to 200 s of simulation. The wall times of the runs themselves
-(155 to 205 s of simulation for either format) were set by the 8 other engines
-running on the machine at the time, not by the widget. Each format's file was
-byte-identical across two runs, under different load.
+tables.
 
 ### What stands, from the events
 
@@ -584,11 +550,13 @@ start.
 
 ### Features, reclaim and builders' work (format 6)
 
-The next models choose what to reclaim, resurrect and assist. Reclaim and
-resurrection are among the decisions that set experienced players apart, so
-format 6 records what a spectator widget can read of them. What each item
-comes from, read in the engine's Lua API (Recoil 2026.09.03 source) and BAR's
-widget handler, and checked on every engine we use (2025.06.19 to 2026.09.03):
+A policy that decides on what a builder works
+([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md))
+chooses what to reclaim, resurrect and assist. Reclaim and resurrection are
+among the decisions that set experienced players apart, so format 6 records
+what a spectator widget can read of them. What each item comes from, read in
+the engine's Lua API (Recoil 2026.09.03 source) and BAR's widget handler, and
+checked on every engine we use (2025.06.19 to 2026.09.03):
 
 Features the map starts with
 : *Exact.* `Spring.GetAllFeatures()` when the widget starts: type, position,
@@ -1003,92 +971,54 @@ matches and 136 cover 90%.
 `reason8 headless setup` keeps a list of what it has fetched
 (`headless_setup.json` in the data dir) and skips those.
 
-### Example: the first training slice
+### Example: the slice
 
-The first slice ([`dataset.md`](../reference/dataset.md)) is 42,913 ranked 8v8
-games on three maps from the last 6 months. It spans 7 engines and 199 game
-versions. Three engines cover 94% of it: 2026.07.04 (52%), 2025.06.24 (30%)
-and 2026.06.12 (12%).
+The slice ([`dataset.md`](../reference/dataset.md)) was 42,913 ranked 8v8
+games on three maps over 6 months when this was measured. It spans 7 engines
+and 199 game versions. Three engines cover 94% of it: 2026.07.04 (52%),
+2025.06.24 (30%) and 2026.06.12 (12%).
 
-Top 3 engines
-: 98 MB download, 358 MB on disk, under 20 s each. All three downloaded and
-  unpacked fine
+Content
+: all 7 engines about 230 MB to download and 0.8 GB on disk, all with the
+  `recoil_<version>_amd64-linux.7z` name; the 199 game versions about 2.5 to 4
+  GB (estimated from the versions measured), one to three hours of polite
+  downloading, once; replays 1 to 3 MB each, about 100 GB
 
-All 7 engines
-: about 230 MB download, 0.8 GB on disk. All have the
-  `recoil_<version>_amd64-linux.7z` name
+Simulation
+: whole games 42,913 × 430 to 670 s, 5,100 to 8,000 core-hours with 6 GB of
+  RAM per engine; the first 10 minutes only 42,913 × 65 to 100 s, 800 to 1,200
+  core-hours (the 100 s assumes the 1.5x slowdown of engines side by side)
 
-199 game versions
-: 2.0 GB for the first, then 1 to 40 MB each: about 2.5 to 4 GB in total
-  (estimate from the versions measured), plus 0.1 GB of file lists. One to
-  three hours of polite downloading, once
+Replay files since 2023 still download, 2022 ones do not
+([`dataset.md`](../reference/dataset.md)). Engine 2025.06.24 logs a line about
+a texture atlas several hundred times per second, 23 MB of log for one 8v8
+game, so clean up run dirs.
 
-3 maps
-: 144 MB for Supreme Isthmus; the other two were not downloaded here
+## 7. The budget
 
-Replays
-: 1 to 3 MB each: about 100 GB (estimate)
+- **1v1:** about 40 s and 90 KB per replay. 100,000 duels are about 1,100
+  core-hours, two weeks on one machine like the test machine or a small cloud
+  job, and 9 GB of state.
+- **8v8:** a full game costs 7 to 11 minutes of one core and 6 GB of RAM; its
+  first 10 minutes about 65 s. Whole games in bulk belong on a cloud cluster
+  ([ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md) has
+  the measured cost per game there).
 
-Simulation, whole games
-: 42,913 x 430 to 670 s = 5,100 to 8,000 core-hours, 6 GB RAM per engine
-
-Whole games on this machine (5 engines)
-: about 27 replays per hour: roughly 9 weeks
-
-Simulation, first 10 minutes only
-: 42,913 x 65 to 100 s = 800 to 1,200 core-hours (the 100 s assumes the 1.5x
-  slowdown of running engines side by side)
-
-First 10 minutes on this machine (5 engines)
-: about 180 replays per hour: roughly 10 days
-
-State of whole games, 5 s / 30 s snapshots
-: 260 GB / 50 GB gzipped
-
-Old game versions by exact name: still fetchable, see above. Replay files were
-not tested here beyond the ones we played; `dataset.md` reports that files
-since 2023 still download and 2022 ones do not.
-
-Replays from engines 2026.07.04 and 2025.06.24 were played back on their own
-engines as a test (the last two rows of the table in section 2): 0 desyncs,
-right winner, right length. Engine 2026.06.12 was installed and a game version
-for it fetched, but no replay was played on it. One thing to watch on engine
-2025.06.24: it logs a line about a texture atlas several hundred times per
-second, 23 MB of log for one 8v8 game, so clean up run dirs.
-
-## 7. Go / no-go for using state in v2
-
-**Go.** The decision is recorded in
-[ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md);
-this section keeps the numbers behind it.
-
-- **1v1 (milestone 2, learned macro):** clear go. About 40 s and 90 KB per
-  replay. 100,000 duels are about 1,100 core-hours, which is two weeks on this
-  machine or a small cloud job, and 9 GB of state.
-- **8v8 (team openings):** go, with a budget. A full game costs 7 to 11
-  minutes of one core and 6 GB of RAM. For openings, stop at minute 10: about
-  65 s per replay instead of 430 s. Whole games in bulk belong on a cloud
-  cluster.
-
-What the pipeline must do, all of it already in `reason8/headless/`:
+What the pipeline must do, all of it in `reason8/headless/`:
 
 1. Read engine, game version and map from each replay's header and fetch
    exactly those.
 2. Run one engine per replay with 1 thread, its own write dir and a free port.
 3. Reject any run with a desync warning, a non-zero exit code, or a timeout.
 
-## Open items
+## Limits
 
 - Reclaim between allies on the same feature is split by reclaim speed at the
   samples. Each builder's own income (`Spring.GetUnitResources`, which
   includes what it reclaims, summed over the engine's last 30 frames) would
   split it exactly, at the price of a line per reclaiming builder and second.
-- Ten table files per game: if tens of thousands get slow to list or sync,
-  merge the tables of a day into one file per table.
-- The cloud cost per 1,000 replays. `reason8 headless batch` runs a list of
-  replays with N engines at once and skips what is done, on one machine.
-- Find out why engines slow each other down (memory bandwidth, or fast and
-  slow cores) and whether a server CPU behaves better.
+- Why engines slow each other down (memory bandwidth, or fast and slow cores)
+  is not known, nor whether a server CPU behaves better.
 - Engines before 2025.03 use another download name and are untested. Engines
   older than 2025.06.24 are untested for playback.
 - RAM: 4.6 GB per engine is mostly rendering data a headless run does not
