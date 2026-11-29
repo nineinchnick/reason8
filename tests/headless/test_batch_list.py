@@ -77,3 +77,13 @@ def test_the_command_writes_parts_the_batch_reads(tmp_path, capsys):
     assert [path.name for path in listed] == [NAMES[0], NAMES[1], *NAMES[3:9]]
     assert len(batch.read_list(first)) == 5
     assert '"to_play": 8' in capsys.readouterr().out
+
+
+def test_the_first_games_of_the_sample(tmp_path):
+    sample_path, replays, states = setup_data(tmp_path)
+    out = tmp_path / "trial.txt"
+    arguments = ["headless", "list", "--sample", str(sample_path), "--replays", str(replays)]
+    arguments += ["--state-dir", str(states), "--out", str(out), "--first", "4"]
+    assert cli.main(arguments) == 0
+    assert "# its first 4 games" in out.read_text()
+    assert [path.name for path in batch.read_list(out)] == [NAMES[0], NAMES[1], NAMES[3]]

@@ -5,6 +5,8 @@ Usage::
     uv run reason8 headless list --out data/workers/context.txt
     uv run reason8 headless list --out data/workers/context.txt --parts 3
     uv run reason8 headless list --out data/workers/context.txt --weights 6,4,3
+    uv run reason8 headless list --out data/state-v8-trial/trial.txt --first 100 \
+        --state-dir data/state-v8-trial/state
     uv run reason8 headless batch --data-dir data/bar --out-dir data/state \\
         --jobs 6 --max-frame 18000 --list data/workers/context.1.txt
 
@@ -12,6 +14,10 @@ The games are those of a sample (``--sample``, by default the context sample of
 `reason8 context sample`), in its order, without the games that already have a state file in
 ``--state-dir``, the folder the batch writes to. A game's replay is looked for in its date
 partition of ``--replays``; a game whose replay is not there is left out and counted.
+
+With ``--first N`` only the first N games of the sample are listed (those with a state file
+among them are still left out): the sample is shuffled, so they are a sample too, spread
+over the maps in the sample's proportions; a trial of a new state format uses them.
 
 With ``--parts N`` the list is cut into N parts of consecutive games, ``<out stem>.1<suffix>``
 to ``<out stem>.N<suffix>``; ``--weights 6,4,3`` cuts it in proportion to how many games each
@@ -85,7 +91,9 @@ def part_path(out: Path, part: int, parts: int) -> Path:
     return out if parts == 1 else out.with_name(f"{out.stem}.{part}{out.suffix}")
 
 
-def header(sample: Path, states: Path, part: int, parts: int, games: int) -> list[str]:
+def header(
+    sample: Path, states: Path, part: int, parts: int, games: int, first: int | None = None
+) -> list[str]:
     description_file = description_path(sample)
     seed = None
     if description_file.exists():
@@ -94,6 +102,7 @@ def header(sample: Path, states: Path, part: int, parts: int, games: int) -> lis
     drawn = f"seed {seed}" if seed is not None else "how it was drawn is not recorded"
     return [
         f"# replays of the sample {sample} (sha256 {digest}, {drawn})",
+        *([f"# its first {first} games"] if first is not None else []),
         f"# without the games that have a state file in {states}",
         f"# part {part} of {parts}: {games} games; written "
         + datetime.now(UTC).isoformat(timespec="seconds"),
@@ -126,6 +135,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "(default: <data dir>/state)",
     )
     parser.add_argument("--out", type=Path, required=True, help="the list to write")
+    parser.add_argument("--first", type=int, help="only the first N games of the sample")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--parts", type=int, default=1, help="equal parts, one per machine")
     group.add_argument(
@@ -139,13 +149,16 @@ def run(args: argparse.Namespace) -> int:
     if args.parts < 1:
         raise SystemExit("--parts must be at least 1")
     weights = args.weights or [1.0] * args.parts
-    paths, counts = replays_to_play(pl.read_parquet(args.sample), replays, states)
+    sample = pl.read_parquet(args.sample)
+    if args.first is not None:
+        sample = sample.head(args.first)
+    paths, counts = replays_to_play(sample, replays, states)
     parts = split(paths, weights)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     written = []
     for index, part in enumerate(parts, start=1):
         target = part_path(args.out, index, len(parts))
-        lines = header(args.sample, states, index, len(parts), len(part))
+        lines = header(args.sample, states, index, len(parts), len(part), args.first)
         target.write_text("\n".join([*lines, *(str(path) for path in part)]) + "\n")
         written.append({"file": str(target), "games": len(part)})
     print(json.dumps({**counts, "to_play": len(paths), "parts": written}, indent=2))
