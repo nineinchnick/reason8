@@ -1,30 +1,31 @@
-"""Build the decision table: every order of an opening given to builders, build orders
-and jobs, with the builders that got it and the game state at its frame.
+"""Build the decision table: every order given to builders in the first 20 minutes of a
+game, build orders and jobs, with the builders that got it and the game state at its frame.
 
 Usage::
 
-    uv run reason8 context build        # the re-simulated games of the sample -> context_v2/
+    uv run reason8 context build        # the re-simulated games of the sample -> context_v3/
     uv run reason8 context build --out data/datasets/context_try --sample other.parquet
 
 The build orders are the rows of the opening dataset (`reason8.openings.dataset`,
 ``openings_v2``) of the games of the context sample (``<data dir>/logs/context-sample.
-parquet``) that have been re-simulated: the same orders and the same splits. The job
-orders of builders (assist, reclaim, repair, resurrect) up to the end of each opening come
-from the replay tables, and every order goes to the builders the command reached
-(`reason8.context.builders`): one row per order and builder. Each row gets the state of
-the player's team and of its allies as the game wrote it just before the order
-(`state_frame`, the frame before the order's): what the bot can read for its own team and
-its allies through the engine's AI interface (ADR 0007). Nothing about the enemy and
-nothing about what anyone could see is used.
+parquet``) that have been re-simulated, and the build orders after each opening taken
+from the commands by the same numbering: the same players and the same splits. The job
+orders of builders (assist, reclaim, repair, resurrect) come from the replay tables, and
+every order goes to the builders the command reached (`reason8.context.builders`): one row
+per order and builder. Each row gets the state of the player's team and of its allies as
+the game wrote it just before the order (`state_frame`, the frame before the order's):
+what the bot can read for its own team and its allies through the engine's AI interface
+(ADR 0007). Nothing about the enemy and nothing about what anyone could see is used.
 
 The state comes from the Parquet tables of the re-simulated games
-(`reason8.headless.tables`, format 5: resources every second), and the joins are Polars
+(`reason8.headless.tables`; format 7, ``<data dir>/state-v7``, by default: 20 minutes,
+resources every second), and the joins are Polars
 joins: resources by ``join_asof`` on the frame, units standing by summing the changes the
 unit events make (`unit_changes`), the same units `reason8.headless.standing` rebuilds,
 and build power the same way. Building again reads whatever games are re-simulated by
 then and rewrites the table. docs/reference/context-dataset.md describes every column.
 
-The output, in ``<data dir>/datasets/context_v2/``:
+The output, in ``<data dir>/datasets/context_v3/``:
 
 ``train.parquet``, ``validation.parquet``, ``test.parquet``
     One row per order and builder (``decision_index``, ``builder_index``): the columns of
@@ -87,6 +88,8 @@ SOURCE_DATASET = openings.NAME
 #: games are re-simulated for (state format 7), or only the openings (`OPENING`).
 WHOLE_GAME_SECONDS = 20 * 60
 OPENING = "opening"
+#: The data directory's area of the re-simulations that go that far (`reason8 sync`).
+STATE_AREA = "state-v7"
 #: The last table of the openings only, which `reason8 context measure` reads by default:
 #: it holds every step in memory, which the whole-game table's steps do not fit in.
 OPENING_TABLE = "context_v2"
@@ -153,7 +156,9 @@ def sample_drawn(sample_path: Path | None) -> dict[str, Any] | None:
 
 
 def state_dir() -> Path:
-    return data_dir() / "state"
+    """The state tables of the 20-minute re-simulations (state format 7) the table is built
+    from."""
+    return data_dir() / STATE_AREA
 
 
 # --- the unit types
