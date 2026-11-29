@@ -1888,6 +1888,7 @@ private:
 			}
 		}
 		task->GetManager()->TaskRemoved(task, done);
+		endedTask = nullptr;  // asked for only within TaskRemoved; the address may be reused
 		if (end != End::DESTROYED && unit->GetTask() == task) {
 			task->RemoveAssignee(unit);  // to its manager's idle units: decided for again
 		}
