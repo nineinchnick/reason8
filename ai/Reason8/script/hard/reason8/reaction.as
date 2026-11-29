@@ -146,8 +146,9 @@ int DrawBatch(const string& in kind)
 }
 
 // Called when a task ends. A finished task uses up as much of its unit's batch as it
-// queued units (a factory order of the model makes as many as a player's order does);
-// when the batch is used up, the unit's next idle draws a delay.
+// started units: a factory order of the model as many as it queued, a builder's batch one
+// for each of its orders, as a player's drag counts; when the batch is used up, the
+// unit's next idle draws a delay.
 void TaskEnded(IUnitTask@ task, bool done)
 {
 	for (uint i = 0; i < givenTasks.length(); ++i) {

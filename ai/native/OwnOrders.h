@@ -156,6 +156,23 @@ inline bool BatchTakes(const OwnOrder& order)
 	return !EndsBatch(order);
 }
 
+/* How many units an order and the orders queued after it started, as the
+ * reaction delays' batches count a player's (reason8/bot/reactions.py: the
+ * units started between two looks): a factory order the units it queued, any
+ * other order one, so that a builder's drag of five structures uses up five
+ * of its batch, as a player's does. */
+inline int UnitsStarted(const OwnOrder& first, const std::vector<OwnOrder>& batch)
+{
+	const auto units = [](const OwnOrder& order) {
+		return order.command == Command::BUILD && order.pick == Pick::TARGET ? order.units : 1;
+	};
+	int started = units(first);
+	for (const OwnOrder& queued : batch) {
+		started += units(queued);
+	}
+	return started;
+}
+
 /* Whether (x, z) is within `radius` of a place the engine refused for `order`. */
 inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
 {

@@ -146,6 +146,23 @@ void AGuardIsTheLastOrderOfItsBatch()
 	EXPECT(!reason8::BatchTakes(guard));  // nor is a guard queued after another order
 }
 
+void ABatchUsesUpAsManyAsItStarted()
+{
+	OwnOrder factory;
+	factory.command = reason8::Command::BUILD;
+	factory.pick = Pick::TARGET;
+	factory.units = 5;
+	EXPECT(reason8::UnitsStarted(factory, {factory}) == 10);
+	OwnOrder structure;
+	structure.command = reason8::Command::BUILD;
+	structure.pick = Pick::SITE;
+	OwnOrder reclaim;
+	reclaim.command = reason8::Command::RECLAIM;
+	// a builder's drag of five structures started five, as a player's does
+	EXPECT(reason8::UnitsStarted(structure, {structure, structure, structure, structure}) == 5);
+	EXPECT(reason8::UnitsStarted(reclaim, {}) == 1);
+}
+
 void AFactoryOrderMakesAsManyAsAPlayersOrder()
 {
 	std::istringstream table("# a comment\nphases 300 600\narmpw 2.0 6.04\narmck 1.0 1.37\n");
@@ -239,6 +256,7 @@ int main()
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
+	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
 	WideSearchesAreCapped();
