@@ -8,8 +8,7 @@
  * the opening of its side and map whose start is nearest to its commander;
  * an opening without a map is for any map, when none is for this one.
  * The openings are data in opening_table.as, which reason8/bot/build.py
- * generates from ai/Reason8/openings.json; the reaction delays are in
- * reaction_table.as, from ai/Reason8/reactions.json.
+ * generates from ai/Reason8/openings.json.
  *
  * The hooks are called from manager/builder.as and manager/factory.as. When
  * there is no opening for the side, or the opening is over, they return
@@ -31,12 +30,10 @@
  * (next_order.as).
  */
 
-#include "../../define.as"
-#include "../../unit.as"
-#include "../../task.as"
+#include "common.as"
 #include "opening_table.as"
-#include "reaction_table.as"
-#include "live_state.as"
+#include "reaction.as"
+#include "state.as"
 #include "next_order.as"
 
 
@@ -65,38 +62,6 @@ class SFactoryOpening {  // the first units of one factory
 	SFactoryOpening() {}
 	string factory;
 	array<string> units;
-}
-
-// The parts of `text` between the separators.
-array<string> Split(const string& in text, const string& in separator)
-{
-	array<string> parts;
-	if (text.length() == 0)
-		return parts;
-	uint start = 0;
-	while (true) {
-		const int found = text.findFirst(separator, start);
-		if (found < 0) {
-			parts.insertLast(text.substr(start));
-			return parts;
-		}
-		parts.insertLast(text.substr(start, uint(found) - start));
-		start = uint(found) + separator.length();
-	}
-	return parts;
-}
-
-Task::BuildType TaskType(const string& in name)
-{
-	if (name == "MEX") return Task::BuildType::MEX;
-	if (name == "FACTORY") return Task::BuildType::FACTORY;
-	if (name == "NANO") return Task::BuildType::NANO;
-	if (name == "STORE") return Task::BuildType::STORE;
-	if (name == "DEFENCE") return Task::BuildType::DEFENCE;
-	if (name == "RADAR") return Task::BuildType::RADAR;
-	if (name == "SONAR") return Task::BuildType::SONAR;
-	if (name == "CONVERT") return Task::BuildType::CONVERT;
-	return Task::BuildType::ENERGY;
 }
 
 /*
@@ -169,199 +134,6 @@ array<string> factoryUnits;
 uint factoryStep = 0;
 int factoryTries = 0;
 IUnitTask@ factoryTask = null;  // the task of the current factory unit
-
-// --- reaction delays (docs/decisions/0008): an idle factory or builder waits as long as a
-// player of the bot's band takes to notice it and give it orders
-
-class SReaction {  // one kind of unit in one phase of the game
-	string kind;
-	int untilFrame;
-	array<float> quantiles;  // seconds
-}
-
-array<SReaction@> reactionRows;
-bool areReactionsRead = false;
-array<int> busyUnits;  // units whose task finished: their next idle draws a delay
-array<int> givenUnits;  // the real task each unit was last given, and the unit's kind
-array<IUnitTask@> givenTasks;
-array<string> givenKinds;
-array<int> batchUnits;  // units in a batch, and how many tasks the batch has left
-array<int> batchLeft;
-array<string> batchKinds;  // mean units started per look, by kind (BATCHES)
-array<float> batchMeans;
-array<int> waitingUnits;  // units waiting out a delay, and when it ends
-array<int> releaseFrames;
-bool madeWait = false;  // the opening just made a wait task of its own
-
-void ReadReactions()
-{
-	areReactionsRead = true;
-	for (uint i = 0; i < BATCHES.length(); ++i) {
-		array<string> fields = Split(BATCHES[i], " ");
-		if (fields.length() == 2) {
-			batchKinds.insertLast(fields[0]);
-			batchMeans.insertLast(float(parseFloat(fields[1])));
-		}
-	}
-	for (uint i = 0; i < REACTIONS.length(); ++i) {
-		array<string> fields = Split(REACTIONS[i], " ");
-		if (fields.length() < 3)
-			continue;
-		SReaction row;
-		row.kind = fields[0];
-		row.untilFrame = int(parseInt(fields[1])) * SECOND;
-		for (uint j = 2; j < fields.length(); ++j)
-			row.quantiles.insertLast(float(parseFloat(fields[j])));
-		reactionRows.insertLast(row);
-	}
-}
-
-// A reaction delay in frames for a unit of `kind`, drawn for the current phase; 0: none.
-int DrawReaction(const string& in kind)
-{
-	if (!areReactionsRead)
-		ReadReactions();
-	SReaction@ row = null;
-	for (uint i = 0; i < reactionRows.length(); ++i) {
-		if (reactionRows[i].kind != kind)
-			continue;
-		@row = reactionRows[i];
-		if (ai.frame < reactionRows[i].untilFrame)
-			break;
-	}
-	if (row is null || row.quantiles.length() == 0)
-		return 0;
-	const float seconds = row.quantiles[AiRandom(0, int(row.quantiles.length()) - 1)];
-	return int(seconds * SECOND);
-}
-
-string ReactionKind(CCircuitUnit@ unit, bool isFactory)
-{
-	if (isFactory)
-		return "factory";
-	return unit.circuitDef.GetName().findFirst("nanotc") >= 0 ? "turret" : "builder";
-}
-
-/*
- * Called first for every idle factory or builder. After a real task, the unit waits a
- * drawn delay before its next one: returns the frames to wait, or 0 to go on.
- */
-int ReactionWait(CCircuitUnit@ unit, bool isFactory)
-{
-	LogStateEvery30Seconds();
-	if (!ReactionDelays())
-		return 0;  // the AI option reaction_delays is off
-	const int waiting = waitingUnits.find(unit.id);
-	if (waiting >= 0) {
-		if (ai.frame < releaseFrames[waiting])
-			return releaseFrames[waiting] - ai.frame;
-		waitingUnits.removeAt(waiting);
-		releaseFrames.removeAt(waiting);
-		return 0;
-	}
-	const int busy = busyUnits.find(unit.id);
-	if (busy < 0)
-		return 0;
-	busyUnits.removeAt(busy);
-	const int frames = DrawReaction(ReactionKind(unit, isFactory));
-	if (frames <= 0)
-		return 0;
-	waitingUnits.insertLast(unit.id);
-	releaseFrames.insertLast(ai.frame + frames);
-	Log("unit " + unit.id + " idle, answering in " + (frames / SECOND) + " s");
-	return frames;
-}
-
-// Called with the task an idle unit got, to know whose task it is when it finishes.
-void TaskGiven(CCircuitUnit@ unit, IUnitTask@ task, bool isFactory)
-{
-	if (task !is null && !madeWait) {
-		const int index = givenUnits.find(unit.id);
-		if (index >= 0) {
-			@givenTasks[index] = task;
-		} else {
-			givenUnits.insertLast(unit.id);
-			givenTasks.insertLast(task);
-			givenKinds.insertLast(ReactionKind(unit, isFactory));
-		}
-	}
-	madeWait = false;
-}
-
-/*
- * How many tasks one look gives a unit of `kind`: a player queues several units in a
- * factory and a drag of buildings for a builder. Drawn evenly from 1 to twice the measured
- * mean less one, so its mean is the players'.
- */
-int DrawBatch(const string& in kind)
-{
-	if (!areReactionsRead)
-		ReadReactions();
-	const int index = batchKinds.find(kind);
-	if (index < 0)
-		return 1;
-	const int mean = int(batchMeans[index] + 0.5f);
-	return mean <= 1 ? 1 : AiRandom(1, 2 * mean - 1);
-}
-
-// Called when a task ends. A finished task uses up one of its unit's batch; when the batch
-// is used up, the unit's next idle draws a delay.
-void TaskEnded(IUnitTask@ task, bool done)
-{
-	for (uint i = 0; i < givenTasks.length(); ++i) {
-		if (givenTasks[i] !is task)
-			continue;
-		const int unitId = givenUnits[i];
-		const string kind = givenKinds[i];
-		givenUnits.removeAt(i);
-		givenTasks.removeAt(i);
-		givenKinds.removeAt(i);
-		if (!done)
-			return;
-		int batch = batchUnits.find(unitId);
-		if (batch < 0) {
-			batchUnits.insertLast(unitId);
-			batchLeft.insertLast(DrawBatch(kind));
-			batch = int(batchUnits.length()) - 1;
-		}
-		if (--batchLeft[batch] > 0)
-			return;
-		batchUnits.removeAt(batch);
-		batchLeft.removeAt(batch);
-		if (busyUnits.find(unitId) < 0)
-			busyUnits.insertLast(unitId);
-		return;
-	}
-}
-
-void Log(const string& in message)
-{
-	AiLog("Reason8 opening: team " + ai.teamId + ": " + message);
-}
-
-const int STATE_LOG_FRAMES = 30 * SECOND;
-int nextStateFrame = 0;  // the next periodic state line, at or after this frame
-
-// What the team's game looks like now, read from the engine by our library.
-void LogState()
-{
-	if (!LIVE_STATE)
-		return;
-	Log("state at frame " + ai.frame + ": wind " + CurrentWind()
-		+ ", metal " + Resource("metal", "current") + " of " + Resource("metal", "storage")
-		+ " +" + Resource("metal", "income") + " -" + Resource("metal", "expense")
-		+ ", energy " + Resource("energy", "current") + " of " + Resource("energy", "storage")
-		+ " +" + Resource("energy", "income") + " -" + Resource("energy", "expense")
-		+ ", standing " + Standing());
-}
-
-void LogStateEvery30Seconds()
-{
-	if (ai.frame < nextStateFrame)
-		return;
-	LogState();
-	nextStateFrame = ai.frame - ai.frame % STATE_LOG_FRAMES + STATE_LOG_FRAMES;
-}
 
 // An opening is played only when one of its first FIRST_PLACES commander places is within
 // this many map units of the commander's own start. The export leaves out openings built
@@ -458,56 +230,6 @@ SOpening@ GetOpening(const AIFloat3& in position_)
 				+ ", " + opening.commander.length() + " commander steps, "
 				+ opening.factories.length() + " factories"));
 	return opening;
-}
-
-/*
- * The unit to build, or null when the game does not have it or BARb's limit
- * for it is reached. BARb's configs hold a unit back until a given time
- * ("since" in behaviour.json); an opening is allowed to order it earlier.
- */
-CCircuitDef@ GetOrderedDef(const string& in unitName)
-{
-	CCircuitDef@ buildDef = ai.GetCircuitDef(unitName);
-	if (buildDef is null) {
-		Log("unknown unit '" + unitName + "'");
-		return null;
-	}
-	if (buildDef.sinceFrame > ai.frame) {
-		Log("lifting BARb's timer on " + unitName + " (was " + (buildDef.sinceFrame / SECOND) + " s)");
-		buildDef.sinceFrame = 0;
-	}
-	if (!buildDef.IsAvailable(ai.frame)) {
-		Log(unitName + " is not available (BARb's limit reached, or disabled)");
-		return null;
-	}
-	return buildDef;
-}
-
-array<int> takenSpots;  // metal spots the opening has asked for
-
-/*
- * The game's metal spot nearest to (x, z) that the opening has not asked for yet,
- * or -1. BAR publishes its spots as game rules (mex_count, mex_x1, mex_z1, ...),
- * and BARb reads them in that order, so spot i of the game is BARb's spot i - 1.
- */
-int NearestSpot(float x, float z, AIFloat3& out position)
-{
-	const int count = int(ai.GetGameRulesParam("mex_count", -1.f));
-	int best = -1;
-	float bestDistance = 0.f;
-	for (int i = 1; i <= count; ++i) {
-		if (takenSpots.find(i - 1) >= 0)
-			continue;
-		const float spotX = ai.GetGameRulesParam("mex_x" + i, 0.f);
-		const float spotZ = ai.GetGameRulesParam("mex_z" + i, 0.f);
-		const float distance = (spotX - x) * (spotX - x) + (spotZ - z) * (spotZ - z);
-		if (best < 0 || distance < bestDistance) {
-			best = i - 1;
-			bestDistance = distance;
-			position = AIFloat3(spotX, ai.GetGameRulesParam("mex_y" + i, 0.f), spotZ);
-		}
-	}
-	return best;
 }
 
 void NextCommanderStep()

@@ -1,0 +1,180 @@
+/*
+ * Reason8 reaction delays (docs/decisions/0004): an idle factory or builder
+ * waits as long as a player of the bot's band takes to notice it and give it
+ * orders, and one look gives it as much work as a player's look does. The
+ * delays and batches are data in reaction_table.as, which reason8/bot/build.py
+ * generates from ai/Reason8/reactions.json.
+ *
+ * ReactionWait, TaskGiven and TaskEnded are called from manager/builder.as and
+ * manager/factory.as.
+ */
+
+#include "common.as"
+#include "reaction_table.as"
+#include "state.as"
+
+
+namespace Reason8 {
+
+class SReaction {  // one kind of unit in one phase of the game
+	string kind;
+	int untilFrame;
+	array<float> quantiles;  // seconds
+}
+
+array<SReaction@> reactionRows;
+bool areReactionsRead = false;
+array<int> busyUnits;  // units whose task finished: their next idle draws a delay
+array<int> givenUnits;  // the real task each unit was last given, and the unit's kind
+array<IUnitTask@> givenTasks;
+array<string> givenKinds;
+array<int> batchUnits;  // units in a batch, and how many tasks the batch has left
+array<int> batchLeft;
+array<string> batchKinds;  // mean units started per look, by kind (BATCHES)
+array<float> batchMeans;
+array<int> waitingUnits;  // units waiting out a delay, and when it ends
+array<int> releaseFrames;
+bool madeWait = false;  // the opening just made a wait task of its own
+
+void ReadReactions()
+{
+	areReactionsRead = true;
+	for (uint i = 0; i < BATCHES.length(); ++i) {
+		array<string> fields = Split(BATCHES[i], " ");
+		if (fields.length() == 2) {
+			batchKinds.insertLast(fields[0]);
+			batchMeans.insertLast(float(parseFloat(fields[1])));
+		}
+	}
+	for (uint i = 0; i < REACTIONS.length(); ++i) {
+		array<string> fields = Split(REACTIONS[i], " ");
+		if (fields.length() < 3)
+			continue;
+		SReaction row;
+		row.kind = fields[0];
+		row.untilFrame = int(parseInt(fields[1])) * SECOND;
+		for (uint j = 2; j < fields.length(); ++j)
+			row.quantiles.insertLast(float(parseFloat(fields[j])));
+		reactionRows.insertLast(row);
+	}
+}
+
+// A reaction delay in frames for a unit of `kind`, drawn for the current phase; 0: none.
+int DrawReaction(const string& in kind)
+{
+	if (!areReactionsRead)
+		ReadReactions();
+	SReaction@ row = null;
+	for (uint i = 0; i < reactionRows.length(); ++i) {
+		if (reactionRows[i].kind != kind)
+			continue;
+		@row = reactionRows[i];
+		if (ai.frame < reactionRows[i].untilFrame)
+			break;
+	}
+	if (row is null || row.quantiles.length() == 0)
+		return 0;
+	const float seconds = row.quantiles[AiRandom(0, int(row.quantiles.length()) - 1)];
+	return int(seconds * SECOND);
+}
+
+string ReactionKind(CCircuitUnit@ unit, bool isFactory)
+{
+	if (isFactory)
+		return "factory";
+	return unit.circuitDef.GetName().findFirst("nanotc") >= 0 ? "turret" : "builder";
+}
+
+/*
+ * Called first for every idle factory or builder. After a real task, the unit waits a
+ * drawn delay before its next one: returns the frames to wait, or 0 to go on.
+ */
+int ReactionWait(CCircuitUnit@ unit, bool isFactory)
+{
+	LogStateEvery30Seconds();
+	if (!ReactionDelays())
+		return 0;  // the AI option reaction_delays is off
+	const int waiting = waitingUnits.find(unit.id);
+	if (waiting >= 0) {
+		if (ai.frame < releaseFrames[waiting])
+			return releaseFrames[waiting] - ai.frame;
+		waitingUnits.removeAt(waiting);
+		releaseFrames.removeAt(waiting);
+		return 0;
+	}
+	const int busy = busyUnits.find(unit.id);
+	if (busy < 0)
+		return 0;
+	busyUnits.removeAt(busy);
+	const int frames = DrawReaction(ReactionKind(unit, isFactory));
+	if (frames <= 0)
+		return 0;
+	waitingUnits.insertLast(unit.id);
+	releaseFrames.insertLast(ai.frame + frames);
+	Log("unit " + unit.id + " idle, answering in " + (frames / SECOND) + " s");
+	return frames;
+}
+
+// Called with the task an idle unit got, to know whose task it is when it finishes.
+void TaskGiven(CCircuitUnit@ unit, IUnitTask@ task, bool isFactory)
+{
+	if (task !is null && !madeWait) {
+		const int index = givenUnits.find(unit.id);
+		if (index >= 0) {
+			@givenTasks[index] = task;
+		} else {
+			givenUnits.insertLast(unit.id);
+			givenTasks.insertLast(task);
+			givenKinds.insertLast(ReactionKind(unit, isFactory));
+		}
+	}
+	madeWait = false;
+}
+
+/*
+ * How many tasks one look gives a unit of `kind`: a player queues several units in a
+ * factory and a drag of buildings for a builder. Drawn evenly from 1 to twice the measured
+ * mean less one, so its mean is the players'.
+ */
+int DrawBatch(const string& in kind)
+{
+	if (!areReactionsRead)
+		ReadReactions();
+	const int index = batchKinds.find(kind);
+	if (index < 0)
+		return 1;
+	const int mean = int(batchMeans[index] + 0.5f);
+	return mean <= 1 ? 1 : AiRandom(1, 2 * mean - 1);
+}
+
+// Called when a task ends. A finished task uses up one of its unit's batch; when the batch
+// is used up, the unit's next idle draws a delay.
+void TaskEnded(IUnitTask@ task, bool done)
+{
+	for (uint i = 0; i < givenTasks.length(); ++i) {
+		if (givenTasks[i] !is task)
+			continue;
+		const int unitId = givenUnits[i];
+		const string kind = givenKinds[i];
+		givenUnits.removeAt(i);
+		givenTasks.removeAt(i);
+		givenKinds.removeAt(i);
+		if (!done)
+			return;
+		int batch = batchUnits.find(unitId);
+		if (batch < 0) {
+			batchUnits.insertLast(unitId);
+			batchLeft.insertLast(DrawBatch(kind));
+			batch = int(batchUnits.length()) - 1;
+		}
+		if (--batchLeft[batch] > 0)
+			return;
+		batchUnits.removeAt(batch);
+		batchLeft.removeAt(batch);
+		if (busyUnits.find(unitId) < 0)
+			busyUnits.insertLast(unitId);
+		return;
+	}
+}
+
+}  // namespace Reason8

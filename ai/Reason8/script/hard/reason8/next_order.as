@@ -1,5 +1,5 @@
 /*
- * Reason8 next order (docs/decisions/0019): for the whole game the bot,
+ * Reason8 next order (docs/decisions/0007): for the whole game the bot,
  * as one player, decides the next order for every unit with build power that has nothing
  * to do, as a person notices an idle builder and gives it something to do, instead of
  * playing the opening table.
@@ -39,7 +39,9 @@
  * Every line is logged with the prefix "Reason8 next order:", like the library's own.
  */
 
+#include "common.as"
 #include "next_order_table.as"
+#include "state.as"
 
 
 namespace Reason8 {
@@ -364,7 +366,7 @@ IUnitTask@ NextOrderFor(CCircuitUnit@ unit, bool isFactory)
 	IUnitTask@ task = null;
 	int spot = -1;
 	// an order that cannot be given is removed from the decision, which is drawn again
-	// from the rest (docs/decisions/0019), until one can be given or none is left
+	// from the rest (docs/decisions/0007), until one can be given or none is left
 	for (uint drawn = 0; answer.length() > 0 && drawn < MAX_DRAWS; ++drawn) {
 		string reason;
 		@task = isFactory ? FactoryTaskFor(unit, answer, reason)
