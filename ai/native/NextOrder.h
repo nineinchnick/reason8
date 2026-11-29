@@ -16,9 +16,9 @@ namespace reason8 {
 /* Registers, for the scripts of one AI, the global functions
  *
  *   bool Reason8ModelOrders()
- *       whether the AI option builder_orders is "model": during the opening
- *       the model decides the next order for each idle builder, instead of
- *       the opening table being played
+ *       whether the AI option builder_orders is "model": for the first 20
+ *       minutes the model decides the next order for each idle builder,
+ *       instead of the opening table being played
  *   string Reason8NextOrder(CCircuitUnit@ builder)
  *       consults the model (Model.h) about the idle builder, masks, holds
  *       back the answers it could not carry out lately and chooses
