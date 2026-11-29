@@ -81,8 +81,9 @@ now.
 
 ## Consequences
 
-- The decision table has to hold, for every order, its target or place and the
-  units, features and metal spots that existed then, not only totals.
+- The policy learns from a table that holds, for every order, its target or
+  place and the units, features and metal spots that existed then
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - More re-simulated games become useful again: the trees gained 0.4 points
   from the last doubling, a network that reads single units is not limited
   that way, and games can be re-simulated in bulk
