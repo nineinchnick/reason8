@@ -6,7 +6,7 @@ Usage::
         --game "Beyond All Reason test-32018-ad135b9"
 
 With the AI option ``builder_orders=model`` the bot, as one player, consults the model
-about the next order of every idle builder for the first 20 minutes of the game
+about the next order of every idle builder for the whole game
 (``ai/native/NextOrder.cpp``, ``script/hard/reason8/next_order.as``), as a person notices an
 idle builder and gives it something to do. The export writes two files for it, all
 measured on the training split:

@@ -6,7 +6,7 @@ An AI for
 
 > **Status:** early proof of concept. The bot plays human openings in team
 > games and hands over to BARb; the learned model plays as an option, deciding
-> the next order of every idle builder for the first 20 minutes. See the
+> the next order of every idle builder for the whole game. See the
 > [issues](../../issues) and [milestones](../../milestones) for what's being
 > worked on.
 
@@ -267,8 +267,8 @@ path are below, each linked to the record that decides it;
   When a builder is idle, the bot computes the same inputs from the live game,
   evaluates the trees, removes the answers that builder can never carry out,
   and picks at random among the answers with a probability of at least 10%.
-  When no answer reaches that, BARb decides. The model plays the first 20
-  minutes, the span it was trained on, then BARb plays on
+  When no answer reaches that, BARb decides. The model orders the builders for
+  the whole game, also past the 20 minutes it was trained on
   ([`in-game.md`](docs/reference/in-game.md#when-the-model-decides)).
 
 ## Goals
