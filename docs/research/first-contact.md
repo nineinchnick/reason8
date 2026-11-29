@@ -1,31 +1,5 @@
 # First contact: where an opening ends
 
-An opening can only be told apart from the rest of the game until the player
-meets the enemy. After that, build orders answer raids and losses, and the
-replay's commands do not show what they answer. This document measures when
-players meet the enemy, per map and start position, on replays played again
-headlessly. The decision that follows from it is
-[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md):
-an opening ends at the player's first contact. Code:
-`reason8/openings/contact.py`, `reason8 headless batch` and the state export
-widget ([`state-extraction.md`](state-extraction.md)).
-
-```sh
-# play the first 12 game minutes of a list of replays, 4 engines at once
-uv run reason8 headless batch --data-dir data/bar --out-dir data/state \
-    --jobs 4 --max-frame 21600 --list replays.txt
-uv run reason8 contact             # data/state -> data/contact/first_contact.parquet
-uv run reason8 contact --report    # the tables below
-```
-
-`reason8 contact` joins each state file with the game, its players' positions
-and the frames of their opening orders, read from the Parquet tables of the
-parsed replays ([`replay-format.md`](../reference/replay-format.md#tables));
-`--since` and `--until` take the state files and replays of some days. On the
-12 re-simulated games of the tables sample (2026-10-14 to 2026-10-27) it takes
-2.4 s instead of 8.8 s from the JSON documents, in one process, with the same
-table.
-
 ## Summary
 
 Players meet the enemy early, so an 8-minute window is too long for an
@@ -39,11 +13,35 @@ definitions of contact move the median by about a minute either way. The
 sample is small (72 games, 45 to 51 players per position): enough to tell a
 position hit after 2 minutes from one hit after 4, not for half a minute.
 
-Used in
-[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md):
-an opening ends at the player's first contact by this definition, and in games
-not played again at the median of their map and position, which keeps 8 to 11%
-of orders given after contact and drops 8 to 16% of those given before.
+What to use: first contact is where an opening of the opening dataset
+`openings_v2` ends
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)):
+the player's first contact by this definition where the game was re-simulated,
+else the median of their map and position, which keeps 8 to 11% of orders
+given after contact and drops 8 to 16% of those given before. The bot does not
+use it: its model decides orders for the whole game. The cutoffs per position
+are a table in the code (`POSITION_CUTOFF_SECONDS` in
+`reason8.openings.contact`).
+
+This document measures when players meet the enemy, per map and start
+position, on replays played again headlessly: until then build orders follow a
+plan, after it they answer raids and losses, and the replay's commands do not
+show what they answer. Code: `reason8/openings/contact.py`,
+`reason8 headless batch` and the state export widget
+([`state-extraction.md`](state-extraction.md)).
+
+```sh
+# play the first 12 game minutes of a list of replays, 4 engines at once
+uv run reason8 headless batch --data-dir data/bar --out-dir data/state \
+    --jobs 4 --max-frame 21600 --list replays.txt
+uv run reason8 contact             # data/state -> data/contact/first_contact.parquet
+uv run reason8 contact --report    # the tables below
+```
+
+`reason8 contact` joins each state file with the game, its players' positions
+and the frames of their opening orders, read from the Parquet tables of the
+parsed replays ([`replay-format.md`](../reference/replay-format.md#tables));
+`--since` and `--until` take the state files and replays of some days.
 
 ## Method
 
@@ -81,9 +79,7 @@ versions don't allow that, and it put the damage down to the nearest enemy
 unit within 1,300 map units instead (20 games: all 18 on engine 2026.09.03 and
 2 on 2026.07.04, game versions from `test-31820`). The two ways are compared
 [below](#known-attacker-against-nearest-enemy). The widget now asks the engine
-(`Spring.GetUnitLastAttacker`, see
-[`state-extraction.md`](state-extraction.md)), which works in every version;
-re-running those 20 games with it removes the guess.
+(`Spring.GetUnitLastAttacker`), which works in every game version.
 
 **A player** is one of the 16 players of a game (a team, to the engine); a
 **side** is one of the two ally teams. A player's **position** is the
@@ -288,8 +284,8 @@ In 20 of the 72 games the widget could not read the attacker and put the
 damage down to the nearest enemy unit. To see what that does, 8 games with a
 known attacker (three on Glitters, two on Rosetta, three on Isthmus; engines
 2025.06.24, 2026.06.12 and 2026.07.04) were played a second time with the
-widget told to guess (`Reason8DamageAttacker = 0`), and the first contacts of
-their 128 players compared:
+earlier widget told to guess, and the first contacts of their 128 players
+compared:
 
 - 121 players have a first contact (`hit`) both ways and 7 have none either
   way. Nobody has one only one way.
@@ -305,35 +301,6 @@ So in the games with a guessed attacker about 6% of the first contacts are too
 early. Those games are a quarter of the sample, which makes the medians of
 this document early by a few seconds at most.
 
-## What else the state files hold
-
-The same runs wrote, for every game, what a model of the decisions after the
-opening will need as context. None of it is used yet.
-
-Wind
-: The wind strength at every snapshot (every 5 game seconds), and the map's
-  minimum and maximum wind and tidal strength in the header. The wind changes
-  all the time and decides what a wind turbine is worth at that moment.
-
-Economy
-: Per player and snapshot: metal and energy stored, storage, income and
-  expense.
-
-Units
-: Per snapshot every unit with its type, owner, position, health and build
-  progress.
-
-Placement
-: Every unit created, with its position and the unit that builds it, and when
-  it was finished: what was really built and where, not only what was ordered.
-
-Fighting
-: Every unit destroyed with the destroying team, every first hit between two
-  enemy units, and the damage between every pair of enemy players per second.
-
-A game's first 12 minutes are about 4 MB of JSON lines, 0.9 MB gzipped, in
-`data/state/date=<day>/<replay name>.jsonl.gz`.
-
 ## Limits
 
 - **A small sample.** 24 games per map and 45 to 51 players per position. It
@@ -346,8 +313,9 @@ A game's first 12 minutes are about 4 MB of JSON lines, 0.9 MB gzipped, in
   in all; and they come from the replays downloaded and parsed so far. Contact
   times per engine were not compared.
 - **Contact is damage.** A player who has seen the enemy, or whose teammate
-  called for help, counts as not yet in contact. What each player could see is
-  not recorded yet ([`state-extraction.md`](state-extraction.md)).
+  called for help, counts as not yet in contact. The state files measured here
+  do not record what each team could see; state format 7 does
+  ([`state-extraction.md`](state-extraction.md#sight-radar-and-loaded-unit-types-format-7)).
 - **One definition for every role.** For a front player the first hit on a
   raider is the start of the fight. For an air player it may be one drone shot
   at over the enemy base, which changes little of what they build next: air
@@ -362,7 +330,8 @@ A game's first 12 minutes are about 4 MB of JSON lines, 0.9 MB gzipped, in
   only needs the first 8.
 - **Start positions.** For 50 of the 1,152 players the first unit appeared
   more than 50 map units from the start position the parsed replay gives.
-  Their position, and so their row in the tables, may be wrong. Why the two
-  differ is not looked into here.
+  Their position, and so their row in the tables, may be wrong: the replay
+  records the last pick, which the game may have refused
+  ([`start-positions.md`](start-positions.md)).
 - **Skill.** The sample is not split by skill; better players may raid
   earlier.
