@@ -132,6 +132,13 @@ now.
   long rows of wind turbines, metal makers and dragon's teeth and orders few
   extractors after the opening. Its jobs find targets more often than the
   trees' nearest candidate did. So the trees stay in the bot by default.
+- **Its batches are not the cause.** Decided from its own earlier orders, it
+  ends batches as players do on held-out steps, and the library computes its
+  stop answers as PyTorch does; played with one order a decision it builds
+  about what the trees build and is as weak (22% at 20:00)
+  ([`evaluation.md`](../reference/evaluation.md#its-batches)). Like the trees,
+  it builds an economy of wind and metal makers with few extractors and loses
+  it to an enemy it has no input for.
 - Fights, and which areas to hold, are not part of this policy; they follow as
   models of their own or as parts of this one.
 - Team play (answering help requests and raids, following a team captain's

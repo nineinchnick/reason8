@@ -676,13 +676,14 @@ Batches
   probability its stop answer gives; while it is not, the next order is
   decided from the one before it (the policy's answers for that order of the
   batch, masked and drawn as the first, and its place or target), up to 8
-  orders. A later order that cannot be given ends the batch, and one does not
-  take a spot, target or site an earlier one took. The batch's orders are sent
-  in one frame, the later ones queued with shift (a factory queues without
-  it), so the governor counts one action per kind of order, as for a drag. The
-  order ends when the builder is idle after the last; it is stuck only when it
-  is far from every place of the batch. All orders of a batch enter the order
-  history when the first is carried out.
+  orders; the AI option `batch_cap` sets another most, 1 for one order a
+  decision. A later order that cannot be given ends the batch, and one does
+  not take a spot, target or site an earlier one took. The batch's orders are
+  sent in one frame, the later ones queued with shift (a factory queues
+  without it), so the governor counts one action per kind of order, as for a
+  drag. The order ends when the builder is idle after the last; it is stuck
+  only when it is far from every place of the batch. All orders of a batch
+  enter the order history when the first is carried out.
 
 Following it
 
@@ -820,6 +821,11 @@ Log
   (`id:type:side:task:dx:dz:health:build:age:flags` for a unit,
   `id:dx:dz:metal:energy:wreck` for a feature, `index:dx:dz:metal:state` for a
   metal spot), and every 256th decision the mean time a decision has taken.
+  For those decisions the library also logs what each later order of the batch
+  is decided from and the stop answer it computed
+  (`order 2 of the batch follows armmex at 97 201 (placed), whose stop is 0.1203`),
+  which `reason8 bot check --policy FILE` computes again in PyTorch from the
+  logged inputs (`policy_stops_by_team`).
 
   The answers held back are named at the end of a decision's line.
 

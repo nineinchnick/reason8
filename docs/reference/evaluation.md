@@ -556,7 +556,10 @@ nearly all features and metal spots), so the gap is in what it decides in the
 game: long drags of wind turbines, metal makers and dragon's teeth, few
 extractors after the opening, and fewer defences than BARb. Its jobs find a
 target more often than the trees' did: construction turrets wait after 48% of
-their decisions instead of 57%, rezbots after 61% instead of 67%.
+their decisions instead of 57%, rezbots after 61% instead of 67%. The drags
+are not what holds it back: deciding one order at a time it builds about what
+the trees build and is as weak (22% at 20:00), and the batches follow the
+players' when decided from its own orders ([Its batches](#its-batches)).
 
 The bot with the neural policy of
 [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
@@ -639,6 +642,86 @@ P14 7%, P15 24%, P16 11%.
   inputs it logged matched the state export: the vector for 405 of 414
   decisions of one game, the entities as in
   [`in-game.md`](in-game.md#the-neural-policys-orders).
+
+### Its batches
+
+**Summary.** The long drags are not a mismatch between training and play. Fed
+its own earlier orders, as the library feeds them, the policy ends batches as
+players do on held-out steps, and the library computes the same stop answers
+as PyTorch on the batches of a game. What it drags follows the players' drags
+in the opening and drifts later, with the game it gets into. Played with one
+order a decision, it builds about what the trees build, a third fewer wind
+turbines and metal makers than with batches, and is as weak: 22% of BARb's
+built metal at 20:00 against 16% with batches and 37% for the trees.
+
+What was checked:
+
+- **Teacher forcing.** In training a batch's later orders see the player's
+  earlier ones; in the game the policy's own. Decided from its own orders on
+  60,000 validation steps (`reason8 policy rollout`), 16.0% of its steps have
+  a second order against 16.3% of the players', 2.22 orders a step against
+  2.29, and the stop probability at every order of the batch is within 0.02 of
+  teacher forcing and of the players' rate
+  ([`neural-policy.md`](../research/neural-policy.md#batches-from-its-own-orders)).
+- **The library's continuation.** For the decisions whose inputs it logs, the
+  library logs what each later order is decided from and the stop it computed;
+  `reason8 bot check --policy` computes them again in PyTorch. In a 12-minute
+  game, all 141 stop answers up to the 7th order of a batch were within 5 ×
+  10⁻⁵.
+- **The previous order.** The samples give a later order the answer and the
+  place or target of the one before, from the builder, and none for a unit a
+  factory makes; the library gives the same (`PreviousOf`). Between the orders
+  of a batch nothing else changes, in training (all are decided from the state
+  at the step) or in the game, so a structure missing from a snapshot cannot
+  repeat an answer within a batch. A structure the bot starts is among the
+  units at once (its created line), as in the samples.
+- **What the drags hold.** The later orders of the bot's batches against the
+  players' at the same minute (validation): wind turbines 60% and 52% in the
+  first 4 minutes, metal makers 6% and 6%; from 4 to 10 minutes metal makers
+  38% against 17%; from 15 to 20 minutes dragon's teeth 23% against 2%. The
+  policy answers the game it is in, which is not the players'.
+
+One order a decision (`--ai-option batch_cap=1`), the same setup and seeds as
+[The neural policy](#the-neural-policy):
+
+| built metal, limits off | 4:00         | 10:00       | 15:00       | 20:00       |
+| ----------------------- | ------------ | ----------- | ----------- | ----------- |
+| trees (10 seeds)        | 97% (95–98)  | 85% (82–88) | 65% (60–70) | 37% (31–42) |
+| policy, batches of 8    | 98% (95–101) | 77% (74–80) | 48% (44–51) | 16% (8–27)  |
+| policy, one order       | 99% (97–101) | 80% (76–83) | 46% (42–51) | 22% (18–26) |
+
+| at 15:00, one order | metal income | energy income | extractors (BARb) |
+| ------------------- | ------------ | ------------- | ----------------- |
+| policy, one order   | 39% (37–42)  | 55% (47–63)   | 2.5 (6.7)         |
+| policy, batches     | 47% (40–55)  | 69% (64–74)   | 2.2 (7.0)         |
+
+Structures finished per team by 20:00, seeds 1 to 5, the most built:
+
+| type (both factions) | trees | policy, batches | policy, one order | BARb |
+| -------------------- | ----: | --------------: | ----------------: | ---: |
+| wind turbine         |  35.5 |            60.4 |              36.2 | 16.7 |
+| metal maker          |  19.3 |            29.3 |              20.8 |  7.6 |
+| construction turret  |  10.8 |             9.7 |              10.7 |  3.6 |
+| extractor            |   7.4 |             6.8 |               7.5 |  8.8 |
+| light laser tower    |   3.9 |             3.7 |               4.0 |  6.2 |
+| dragon's teeth       |   0.0 |             2.7 |               0.2 |  0.0 |
+| advanced solar       |   0.1 |             0.1 |               0.1 |  4.4 |
+
+(BARb's column is from the one-order games; in the others it built 16.9 and
+15.4 wind turbines and 7.0 and 6.6 metal makers.)
+
+- **Batches cost little and explain little.** Without them the bot builds as
+  many wind turbines and metal makers as the trees, twice BARb's, and as many
+  extractors, which it loses: 7.5 finished by 20:00, 1.0 standing. It ends 20
+  minutes with 22% of BARb's built metal, within the intervals of the run with
+  batches from 10:00 on.
+- **The gap is in the game it plays.** Like the trees, the policy builds an
+  economy of wind and metal makers with few extractors, almost no advanced
+  energy and two thirds of BARb's laser towers, and loses it to the enemy; it
+  decides without any input that says the enemy is coming. Its construction
+  turrets and rezbots still wait after 49% and 60% of their decisions.
+- `reason8 bot check` passed for all 10 games; with one order a decision a
+  decision took 0.77 ms to read the game and 0.85 ms in the network.
 
 ## Our BARb library
 
