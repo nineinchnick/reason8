@@ -1,24 +1,5 @@
 # Map meta: positions and openings per map
 
-On the popular team maps every start position has a role and an expected
-opening: the **meta**. This directory describes it for the three maps of the
-first training slice
-([ADR 0009](../../decisions/0009-choose-the-games-to-learn-from.md)), with
-numbers from replays:
-
-- [Supreme Isthmus v2.1](supreme-isthmus.md)
-- [All That Glitters v2.2.3](all-that-glitters.md)
-- [Rosetta 1.4.4](rosetta.md)
-
-Each document lists the map's positions with the community sources for them,
-says how the games were set up, measures how alike the openings of each
-position are, and tests whether a position can be recognised from the builds.
-How positions are defined is
-[ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md).
-Code: `reason8/game/maps.py` (BAR's map list), `reason8/game/positions.py`
-(positions and start setup), `reason8/openings/extract.py` (what an opening
-is) and `reason8/analysis/map_meta.py` (the measurement).
-
 ## Summary
 
 Every start position has a meta, but it lies in the first factory and the
@@ -35,41 +16,58 @@ smaller maps it loses up to 2.5 points by splitting the games sixteen ways.
 The samples are small: 81 to 148 games per map, 73 to 151 openings per
 position.
 
-Used in
-[ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md) (a
-player's position is the nearest recommended start position); the model the
-bot plays takes the position as one input and shares everything else
+What to use: a player's position is the nearest recommended start position
+([ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md)),
+and a model takes the position as one input and shares everything else across
+positions, as the bot's model does
 ([ADR 0007](../../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-The detail is in [Findings](#findings) and in the three map documents.
+On Supreme Isthmus the position says more than the role; on the other two maps
+the role says it all. The map pages say what players at each position open
+with. The detail is in [Findings](#findings).
+
+The three maps are those of the slice
+([ADR 0009](../../decisions/0009-choose-the-games-to-learn-from.md)), one page
+each:
+
+- [Supreme Isthmus v2.1](supreme-isthmus.md)
+- [All That Glitters v2.2.3](all-that-glitters.md)
+- [Rosetta 1.4.4](rosetta.md)
+
+Each page describes the map, lists its positions with what players open with
+there and the community sources for them, says how the games were set up, and
+gives the measurements. Code: `reason8/game/maps.py` (BAR's map list),
+`reason8/game/positions.py` (positions and start setup),
+`reason8/openings/extract.py` (what an opening is) and
+`reason8/analysis/map_meta.py` (the measurement).
 
 Replays parsed on 2026-11-22. To reproduce the tables:
 
 ```sh
 uv run reason8 maps fetch          # once: fetch the pinned map list
 uv run reason8 maps check          # start setup, starts and recommended positions
-uv run reason8 analysis map-meta   # every other table of the three documents
+uv run reason8 analysis map-meta   # every other table of the three pages
 ```
 
 Both read the Parquet tables of the parsed replays
-([`replay-format.md`](../../reference/replay-format.md#tables)), and take
-`--since` and `--until`. On the two weeks of the tables sample (2,830
-replays), `maps check` takes 4.2 s instead of 986 s from the JSON documents,
-and `map-meta` 311 s instead of 1,536 s, nearly all of it the measurement; the
-reports are the same.
+([`replay-format.md`](../../reference/replay-format.md#tables)) and take
+`--since` and `--until`. `map-meta` also prints what the pages leave out: the
+tables for players with mu ≥ 30 and per faction, the opening shapes and first
+orders in full, and the tests per position.
 
-How the maps were chosen is in [`dataset.md`](../../reference/dataset.md); how
-openings on Supreme Isthmus moved across balance patches is in
+How openings on Supreme Isthmus moved across balance patches is in
 [`game-versions.md`](../game-versions.md).
 
 ## Positions
 
-BAR defines the start positions itself. Its
-[maps-metadata](https://github.com/beyond-all-reason/maps-metadata) repository
-(`map_list.yaml`) recommends start positions per map, named `P1`, `P2`, …,
-each with a role, for a number of teams and a team size. The lobby sends them
-to every game in the `mapmetadata_startpos` lobby option, and the game draws
-them before the start, so a replay carries the positions its players saw. The
-game explains the roles like this
+A position is a spawn point of BAR's map metadata, with its role
+([ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md)
+defines it and gives the source). An 8v8 map has sixteen: `P1` to `P8` for one
+side and `P9` to `P16` for the other. On the three maps the two sides list the
+same roles in the same order, and the positions at the same place of the two
+lists are each other's image on the map, but they are kept apart: `P10` is not
+`P2`. A start is "on the spot" when it is nearer to its position than half the
+way to the next one; the measurements use only those. The game explains the
+roles like this
 ([`language/en/interface.json`](https://github.com/beyond-all-reason/Beyond-All-Reason/blob/master/language/en/interface.json)):
 
 Front
@@ -88,21 +86,9 @@ Sea
 : "Build navy units and secure a strong position on the map. Later, build
   amphibious or air units to invade enemies on land."
 
-A player's position is the nearest recommended start position of their team's
-side. It is the spawn point, with its role: `P2`, tech. An 8v8 map has sixteen
-positions, `P1` to `P8` for one side and `P9` to `P16` for the other. On the
-three maps the two sides list the same roles in the same order, and the
-positions at the same place of the two lists are each other's image on the
-map, but they are kept apart: `P10` is not `P2`. A start is "on the spot" when
-it is nearer to its position than half the way to the next one; the
-measurements use only those.
-
-The map list is fetched at a pinned commit into the data directory and read
-from there, which keeps it current and every run reproducible.
-
 The community has its own names on top (pond, geo, canyon, …). They are labels
-in the map documents, given only where the terrain and the orders identify the
-position; the documents say which names we could not place.
+in the map pages, given only where the terrain and the orders identify the
+position; the pages say which names we could not place.
 
 ## Sample
 
@@ -174,7 +160,10 @@ An **opening** is the list of units a player ordered in the first 8 minutes
 (orders, not finished units; see
 [`replay-format.md`](../../reference/replay-format.md)). Unit names are
 compared without their faction prefix (`armlab` and `corlab` are both `lab`),
-so factions can be pooled. Only openings from a start on the spot count.
+so factions can be pooled. Only openings from a start on the spot count. This
+window is the measurement's own: the openings of the opening dataset end at
+first contact
+([ADR 0015](../../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 
 Per position, three features of an opening:
 
@@ -192,15 +181,16 @@ and for each feature:
 share
 : the share of the most common value
 
-entropy
-: Shannon entropy of the shares, in bits: 0 when everyone does the same. On
-  samples this small it reads too low when many values are possible (it cannot
-  exceed log₂ of the sample size, 7.3 bits for 160 openings).
-
 agree
 : the chance that two different players of the position have the same value.
-  Unlike entropy it has no small-sample bias, so it is the number to compare
-  between groups of different size.
+  Unlike the entropy that `map-meta` also prints, it has no small-sample bias,
+  so it is the number to compare between groups of different size.
+
+Whether **the two sides** open alike: each opening is given its place in its
+side's list (`P1` and `P9` are both first), and the first side is compared
+with the second by the total variation distance of a feature per place, next
+to the same distance after shuffling whole teams between the sides 1,000
+times.
 
 Three tests, always on games the model has not seen (the games are split into
 10 parts; players of one game are never on both sides):
@@ -322,21 +312,6 @@ combat units
   ones. Against the exact position it flags many real openings too, because a
   position and its image look the same; only on Isthmus is it usable (7.8%
   real, 95.8% planted).
-
-## Recommendation for the first slice
-
-Start with **Supreme Isthmus v2.1**. It has the most games (22k in the slice),
-the most distinct positions and the clearest per-position meta, so a model
-that has learned positions shows it there: seven kinds of opening to tell
-apart, and a classifier on builds alone already names the position or its
-image on the other side in most cases. Within it, tech, air, the geothermal
-positions and the sea positions are the scripted ones; the front positions are
-the least settled and the hardest to imitate.
-
-Keep **All That Glitters** as the second map: no water, three roles, and as
-many games. It is the place to check that a model given only the role does as
-well as one given the position. **Rosetta** stays the small test of whether
-this carries over to a third map and to stronger lobbies.
 
 ## Limits
 
