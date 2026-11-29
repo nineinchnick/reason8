@@ -341,7 +341,7 @@ hold exactly (`TypeError`): a parser that starts emitting something new fails
 its replays, with the error in the index, instead of losing the field.
 `replay_documents()` gives the documents back; on the 399 replays of
 2026-10-14 and 2026-10-15 they are equal to the parsed documents without the
-names ([measured below](#tables-1)).
+names ([measured below](#measurements)).
 
 Every table has `replay`, the replay's file name without `.sdfz`, the key that
 joins them all. A replay's rows are together, the replays in name order.
@@ -504,61 +504,36 @@ check them against the documents of the fixture and of synthetic replays.
 
 ## Measurements
 
-### First sample of the slice
+What parsing costs and what the tables take, with sdfz-demo-parser 5.15.1 on a
+WSL2 machine with 32 threads.
 
-The first 100 replays of the first slice in download order
-([ADR 0010](../decisions/0010-download-and-store-the-data.md)): 8v8 games on
-the three slice maps (34 All That Glitters, 33 Supreme Isthmus, 33 Rosetta)
-played between 2026-05-23 and 2026-11-20, on **68 game versions and 6
-engines**. They were parsed one at a time (`--jobs 1`) on a WSL2 machine with
-32 threads and sdfz-demo-parser 5.15.1, by a version that wrote the document
-as JSON ("Ours"; gzipped at the time).
+- **Failures are rare.** None of the first 100 replays of the slice (68 game
+  versions from test-30166 to test-32018, 6 engines) failed, and the game and
+  engine version of every one matched the match dump's. Of the 42,909 replays
+  of the slice, 5 fail to parse. A truncated and a non-gzip file are recorded
+  as errors (`unexpected end of file`, `incorrect header check`).
+- **Parse time** is proportional to the number of events (correlation 0.996 on
+  the first 100, about 17 µs per event): an 8v8 replay has about 100,000
+  events (Glitters 88k, Isthmus 130k, Rosetta 162k on average), a 1v1 a tenth
+  of that. Parsing, making the rows and staging them takes 3.5 s per replay in
+  a worker, 0.92 s of wall time per replay with 4 processes. Over the slice
+  the parse index records 88.5 hours of compute for 42,931 replays (7.4 s per
+  replay, most of them parsed with 24 jobs). The parser binary uses 150 to 400
+  MB of RAM per process.
+- **Everything comes back.** `replay_documents()` gives back the parsed
+  document of each of the 399 replays of 2026-10-14 and 2026-10-15, but for
+  the names, and so do 8 replays of every tenth day of the slice from
+  2025-12-10 on and one replay with AIs.
+- **Reading is fast.** The build orders of the first 8 minutes of every game
+  of two weeks (2,830 replays, 6.2 million orders) take 2.4 s to collect as a
+  Polars frame (`build_order_frame(..., until_frame=14400)`), 53 s when each
+  is also made into a `BuildOrder`. The frame filter skips row groups:
+  counting the BUILD commands takes 1.1 s for whole games and 0.26 s for the
+  first 8 minutes.
 
-| Per replay  | Game length | `.sdfz`  | Parser JSON | Ours (JSON) | Ours (gz) | Events  | Time    |
-| ----------- | ----------- | -------- | ----------- | ----------- | --------- | ------- | ------- |
-| mean        | 26.1 min    | 4.09 MB  | 51.2 MB     | 20.1 MB     | 1.96 MB   | 126,270 | 2.20 s  |
-| median      | 23.0 min    | 3.66 MB  | 42.1 MB     | 16.1 MB     | 1.58 MB   | 102,626 | 1.76 s  |
-| 90th pctile | 40.6 min    | 6.15 MB  | 80.9 MB     | 32.7 MB     | 3.38 MB   | 206,767 | 3.52 s  |
-| max         | 77.8 min    | 17.25 MB | 264.8 MB    | 109.8 MB    | 10.07 MB  | 674,083 | 11.68 s |
+### Size of the tables
 
-| Map (mean)               | Replays | Game length | `.sdfz` | Ours (gz) | Events  | Time   |
-| ------------------------ | ------- | ----------- | ------- | --------- | ------- | ------ |
-| All That Glitters v2.2.3 | 34      | 25.0 min    | 3.41 MB | 1.37 MB   | 87,760  | 1.57 s |
-| Supreme Isthmus v2.1     | 33      | 28.0 min    | 4.07 MB | 1.90 MB   | 129,728 | 2.24 s |
-| Rosetta 1.4.4            | 33      | 25.4 min    | 4.80 MB | 2.63 MB   | 162,487 | 2.79 s |
-
-- **Failures: 0 of 100**, on every game version and engine. Per engine:
-
-  | Engine     | Replays | Failed |
-  | ---------- | ------- | ------ |
-  | 2025.06.19 | 3       | 0      |
-  | 2025.06.24 | 30      | 0      |
-  | 2026.06.11 | 1       | 0      |
-  | 2026.06.12 | 13      | 0      |
-  | 2026.07.04 | 52      | 0      |
-  | 2026.09.03 | 1       | 0      |
-
-  The 68 game versions (test-30166 to test-32018) have 1 to 4 replays each,
-  none failed. The game and engine version in every parsed replay match the
-  match dump's.
-
-- Parse time is proportional to the number of events (correlation 0.996), at
-  about 17 µs per event. The parser's JSON is 11.7× the `.sdfz` on average,
-  ours 4.5× uncompressed and **0.45× gzipped**.
-
-- With `--jobs 8` the same 100 replays take 43 s of wall time (0.43 s per
-  replay) when the output is gzipped.
-
-- Profiling one replay: the parser takes 0.9 to 1.8 s, reading its JSON 0.6 to
-  1.5 s, reading the command packets 0.5 to 1.1 s and building our document
-  0.7 to 2.2 s, for a median and a large 8v8 game (3.7 and 7.6 MB `.sdfz`).
-
-### Tables
-
-The 399 replays of 2026-10-14 and 2026-10-15 (201 and 198), parsed with
-`--jobs 4` on the 32-thread WSL2 machine (load average about 4 from other
-work), once straight into the tables and once into the JSON documents and the
-tables of the earlier layout.
+The 399 replays of 2026-10-14 and 2026-10-15:
 
 | Table             | Rows       | Size     | Bytes per row |
 | ----------------- | ---------- | -------- | ------------- |
@@ -575,98 +550,11 @@ tables of the earlier layout.
 | games             | 399        | 0.1 MB   | 250           |
 | all               |            | 593.3 MB |               |
 
-- **Everything comes back.** `replay_documents()` gives back the parsed
-  document of each of the 399 replays, equal to its JSON document of the
-  earlier version but for the names, and so do 8 replays of every tenth day of
-  the slice from 2025-12-10 on and the one replay with AIs.
-- **Size:** 1.49 MB per replay, 287.6 and 305.8 MB a day, 104% of the JSON
-  documents of the same replays (572.7 MB) and 126% of the tables of the
-  earlier layout (470.2 MB). The whole slice will take about 64 GB, where the
-  JSON and the earlier tables took 115 GB. Most of the growth is `seq` in
-  `commands`, 2.5 bytes a row: 221 MB a day without it, 278 MB with it.
-  Storing instead how many other events come before each command would cost
-  225 MB, but a command's place would then depend on its row number. Half of
-  the commands table is `params`: map coordinates as float32 take about 2.5
-  bytes each after compression, and storing them as integer hundredths or as
-  separate columns saves under 10%. zstd level 9 is 3% smaller than level 3
-  and costs nothing measurable when writing.
-- **Parse time:** 3.54 s per replay in a worker (parsing, making the rows and
-  staging them), 6 min 7 s of wall time for the 399 replays, 0.92 s per replay
-  with 4 processes. The earlier version took 3.45 s per replay in a worker
-  (parsing and writing the zstd JSON), then 1.63 s of CPU per replay to build
-  the tables from the JSON: 6 min 46 s of wall time, 1.02 s per replay. Over
-  the slice the parse index records 88.5 hours of compute for 42,931 replays
-  (7.4 s per replay, most of them parsed with 24 jobs).
-- **Converting the JSON of the earlier version** (done once, by a command
-  since removed): 1 min 24 s for the 399 replays with 4 processes, 0.21 s per
-  replay and 1.42 s of CPU per replay. The tables are equal to those of the
-  parse, file for file. The whole slice (42,931 replays) took 82 minutes with
-  12 processes, 2.0 s of CPU per replay. A worker holds one document; building
-  the earlier tables from the JSON, a worker peaked at 1.7 GB on the largest
-  replay of two weeks.
-- **Build orders of the first 8 minutes** of every game of two weeks (2,830
-  replays, 6,227,332 orders, measured with the earlier layout): from the
-  tables, 2.4 s to collect `build_order_frame(..., until_frame=14400)` as a
-  Polars frame, 53 s when each order is also made into a `BuildOrder` object.
-  From the JSON, 1,285 s of CPU (0.45 s per replay), 327 s of wall time with 4
-  processes. The orders were **equal for all 2,830 replays**. The frame filter
-  skips row groups: counting the BUILD commands takes 1.1 s for whole games
-  and 0.26 s for the first 8 minutes.
-
-### Passes over the tables
-
-When the passes moved from the JSON documents to the tables of the earlier
-layout, each was run on the same two weeks, from the JSON documents (before)
-and from the tables (after), on the same loaded machine (load average 12 to 22
-from other work). The outputs are equal: the dataset's Parquet files row for
-row and its manifest but for `built_at` and the code version, the APM and
-first-contact tables row for row, and the reports byte for byte. Processes are
-those of the pass; a pass from the tables ran with `POLARS_MAX_THREADS=4`.
-`opening-shift` ran with 20 label shuffles instead of 1,000, which take more
-than an hour either way.
-
-| Pass                                 | Before (JSON)      | After (tables)     |
-| ------------------------------------ | ------------------ | ------------------ |
-| `dataset`                            | 288 s, 4 processes | 14 s, 1 process    |
-| `analysis apm`                       | 383 s, 4 processes | 325 s, 3 processes |
-| `maps check`                         | 986 s, 1 process   | 4.2 s, 1 process   |
-| `analysis map-meta`                  | 1,536 s, 1 process | 311 s, 1 process   |
-| `analysis opening-shift --rounds 20` | 5,337 s, 1 process | 4,807 s, 1 process |
-| `contact` (12 re-simulated games)    | 8.8 s, 1 process   | 2.4 s, 1 process   |
-
-- `map-meta` and `opening-shift` spend nearly all of their time in the
-  measurement itself (classifiers and label shuffles): loading the sample
-  takes 6.7 s and 4.1 s from the tables.
-- `analysis apm` gains least: putting the commands, selections and events back
-  in stream order takes about 0.13 s per replay in Python, and counting the
-  actions, which is per event, another 0.15 s. From the JSON a replay took
-  about 0.7 s.
-
-With the tables as the only copy, every pass was run again on the 399 replays
-of 2026-10-14 and 2026-10-15: from the earlier tables and the JSON, and from
-the tables parsed straight from the replays. `dataset`, `maps check`,
-`contact`, `analysis apm`, `analysis reactions`, `analysis map-meta` and
-`analysis opening-shift --rounds 20` give the same output: equal Parquet
-files, the same reports, and the dataset's manifest equal but for `built_at`
-and the code version.
-
-### Earlier replays
-
-Seven replays: three 8v8 games on Supreme Isthmus, three 1v1s (Avalanche,
-Canis River) and our 1-minute BARb-vs-BARb test game, parsed the same way.
-
-| Replay              | Game       | Length   | `.sdfz` | Parser JSON | Ours (JSON / gz) | Events | Time   |
-| ------------------- | ---------- | -------- | ------- | ----------- | ---------------- | ------ | ------ |
-| 8v8 Supreme Isthmus | test-32018 | 7.5 min  | 0.89 MB | 7.5 MB      | 1.89 / 0.19 MB   | 12,579 | 0.32 s |
-| 8v8 Supreme Isthmus | test-32018 | 14.7 min | 2.39 MB | 26.3 MB     | 8.74 / 0.91 MB   | 56,172 | 1.04 s |
-| 8v8 Supreme Isthmus | test-32018 | 25.7 min | 3.05 MB | 36.3 MB     | 11.68 / 1.06 MB  | 76,368 | 1.48 s |
-| 1v1 Avalanche       | test-31986 | 14.0 min | 0.27 MB | 1.6 MB      | 0.44 / 0.05 MB   | 2,899  | 0.11 s |
-| 1v1 Canis River     | test-31992 | 14.3 min | 0.56 MB | 5.3 MB      | 1.67 / 0.19 MB   | 10,738 | 0.23 s |
-| 1v1 Canis River     | test-32018 | 12.9 min | 0.55 MB | 4.5 MB      | 1.21 / 0.13 MB   | 7,561  | 0.20 s |
-| BARb vs BARb        | test-32018 | 1 min    | 0.01 MB | 0.1 MB      | 0.02 / 0.004 MB  | 104    | 0.03 s |
-
-- 1v1 games have far fewer events than 8v8 games of the same length: about
-  0.1–0.2 MB of gzipped JSON each.
-- The parser binary uses 150–400 MB of RAM per process.
-- A truncated and a non-gzip file are recorded as errors
-  (`unexpected end of file`, `incorrect header check`).
+That is 1.49 MB per replay, about 300 MB a day, and about 64 GB for the whole
+slice. `seq` costs 2.5 bytes a row of `commands` (221 MB a day without it, 278
+MB with it); storing instead how many other events come before each command
+would cost about the same, but a command's place would then depend on its row
+number. Half of the commands table is `params`: map coordinates as float32
+take about 2.5 bytes each after compression, and storing them as integer
+hundredths or as separate columns saves under 10%. zstd level 9 is 3% smaller
+than level 3 and costs nothing measurable when writing.
