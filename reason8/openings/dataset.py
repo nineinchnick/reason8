@@ -290,46 +290,9 @@ def player_openings(
         pl.col("player_slot").cast(pl.Int32),
         pl.col("cutoff_frame").cast(pl.Int32),
     )
-    renames = {unit: current_unit_name(unit) for unit in UNIT_RENAMES}
-    window = (
-        tables.build_order_frame(commands, until_frame=seconds * GAME_SPEED)
-        .filter(pl.col("team").is_not_null(), pl.col("unit").is_not_null(), pl.col("unit") != "")
-        .select(
-            "replay",
-            pl.col("team").cast(pl.Int32).alias("player_slot"),
-            "frame",
-            pl.col("unit").alias("ordered_unit"),
-            "kind",
-            "count",
-            pl.col("via").cast(pl.String),
-            "queued",
-            "inserted",
-            "quota",
-            "x",
-            "z",
-        )
-        .join(
-            players.lazy().select("replay", *player, "cutoff_frame"),
-            on=["replay", "player_slot"],
-            maintain_order="left",
-        )
-        .sort(player, maintain_order=True)
-        .collect()
-    )
+    window = window_orders(commands, players, seconds * GAME_SPEED)
+    orders = numbered_orders(window)
     added = pl.col("count") > 0
-    orders = (
-        window.filter(pl.col("frame") <= pl.col("cutoff_frame"))
-        .with_columns(
-            unit=pl.col("ordered_unit").replace(renames),
-            order_index=pl.int_range(pl.len()).over(player),
-            seq_idx=pl.when(added).then(added.cast(pl.Int32).cum_sum().over(player) - 1),
-            repeat=(
-                (pl.col("frame") == pl.col("frame").shift(1).over(player))
-                & (pl.col("ordered_unit") == pl.col("ordered_unit").shift(1).over(player))
-            ).fill_null(False),
-        )
-        .select([pl.col(name).cast(dtype) for name, dtype in ORDER_COLUMNS.items()])
-    )
     in_window = window.group_by(player).agg(pl.len().alias("orders_in_window"))
     kept = orders.group_by(player).agg(
         pl.len().alias("orders"),
@@ -357,6 +320,71 @@ def player_openings(
     ]
     found = found.with_columns(pl.Series("faction", factions, dtype=pl.String))
     return orders, found.select([pl.col(name).cast(dtype) for name, dtype in PLAYER_SCHEMA.items()])
+
+
+def window_orders(
+    commands: pl.LazyFrame, players: pl.DataFrame, until_frame: int | None
+) -> pl.DataFrame:
+    """The build orders of `players` up to `until_frame` that have a unit, by player and in
+    stream order, with the player's ``match_id`` and ``cutoff_frame``.
+
+    `commands` are rows of the commands table, `players` have ``replay``, ``match_id``,
+    ``player_slot`` and ``cutoff_frame``. The unit is as ordered (``ordered_unit``), under
+    the name of the game version played."""
+    player = ["match_id", "player_slot"]
+    return (
+        tables.build_order_frame(commands, until_frame=until_frame)
+        .filter(pl.col("team").is_not_null(), pl.col("unit").is_not_null(), pl.col("unit") != "")
+        .select(
+            "replay",
+            pl.col("team").cast(pl.Int32).alias("player_slot"),
+            "frame",
+            pl.col("unit").alias("ordered_unit"),
+            "kind",
+            "count",
+            pl.col("via").cast(pl.String),
+            "queued",
+            "inserted",
+            "quota",
+            "x",
+            "z",
+        )
+        .join(
+            players.lazy().select(
+                "replay",
+                pl.col("match_id").cast(pl.Int64),
+                pl.col("player_slot").cast(pl.Int32),
+                pl.col("cutoff_frame").cast(pl.Int32),
+            ),
+            on=["replay", "player_slot"],
+            maintain_order="left",
+        )
+        .sort(player, maintain_order=True)
+        .collect()
+    )
+
+
+def numbered_orders(window: pl.DataFrame) -> pl.DataFrame:
+    """The orders of `window_orders` up to each player's ``cutoff_frame``, numbered and
+    with today's unit names, with `ORDER_COLUMNS`: ``order_index`` counts every order,
+    ``seq_idx`` those that add units, and ``repeat`` marks an order of the unit of the
+    order before it in the same frame."""
+    player = ["match_id", "player_slot"]
+    renames = {unit: current_unit_name(unit) for unit in UNIT_RENAMES}
+    added = pl.col("count") > 0
+    return (
+        window.filter(pl.col("frame") <= pl.col("cutoff_frame"))
+        .with_columns(
+            unit=pl.col("ordered_unit").replace(renames),
+            order_index=pl.int_range(pl.len()).over(player),
+            seq_idx=pl.when(added).then(added.cast(pl.Int32).cum_sum().over(player) - 1),
+            repeat=(
+                (pl.col("frame") == pl.col("frame").shift(1).over(player))
+                & (pl.col("ordered_unit") == pl.col("ordered_unit").shift(1).over(player))
+            ).fill_null(False),
+        )
+        .select([pl.col(name).cast(dtype) for name, dtype in ORDER_COLUMNS.items()])
+    )
 
 
 def first_places_distances(
