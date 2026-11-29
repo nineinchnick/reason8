@@ -328,3 +328,89 @@ def test_a_choice_drawn_again_is_part_of_its_decision():
     }
     assert team["by_kind"]["tower"]["left_to_barb"] == 1
     assert team["orders_chosen"] == {"assist": 1, "repair": 1, "resurrect": 1}
+
+
+OWN_ORDER_LINES = [
+    # an extractor on a usual spot, carried out and built
+    "frame 25: armcom 1 commander: model chose armmex 0.98; 1 of 29 possible of 561 at 10% or "
+    "more: armmex 0.98",
+    "frame 25: armcom 1 commander: gave armmex: build armmex, usual spot 1 of 10, metal spot 58 "
+    "at 808 7416, the nearest of 90 spots",
+    "frame 54: armcom 1 commander: carried out armmex, chosen at frame 25",
+    "frame 378: armcom 1 commander: armmex ended done after 353 frames",
+    # a job with no target, drawn again: a wind turbine whose site the engine refused once
+    "frame 1977: armcom 1 commander: model chose assist 0.81; 1 of 29 possible of 561 at 10% or "
+    "more: assist 0.81 armwin 0.07",
+    "frame 1977: armcom 1 commander: cannot carry out assist: no target for assist; drawn again",
+    "frame 1977: armcom 1 commander: drawn again: model chose armwin 0.40; 2 of 28 possible of "
+    "561 at 10% or more: armwin 0.40 armmex 0.39; held back after it could not carry them out: "
+    "assist",
+    "frame 1977: armcom 1 commander: gave armwin: build armwin, a free site at 968 7224, the "
+    "nearest of 1 site",
+    "frame 2010: armcom 1 commander: armwin placed again, attempt 2 of 3: nothing started at a "
+    "free site at 968 7224, the nearest of 1 site; now a free site at 900 7100, the nearest of 1 "
+    "site",
+    "frame 2040: armcom 1 commander: carried out armwin, chosen at frame 1977",
+    # a rezbot whose reclaim ended at once, then nothing is possible: it waits
+    "frame 3600: armrectr 2 other: model chose reclaim 1.00; 1 of 3 possible of 561 at 10% or "
+    "more: reclaim 1.00",
+    "frame 3600: armrectr 2 other: gave reclaim: reclaim, cycas6 26769 at 1674 8478, the "
+    "nearest of 4 targets",
+    "frame 3620: armrectr 2 other: reclaim ended done after 20 frames",
+    "frame 3620: armrectr 2 other: cannot carry out reclaim: its order ended at once, done; "
+    "decided again",
+    "frame 3650: armrectr 2 other: model chose repair 1.00; 1 of 1 possible of 561 at 10% or "
+    "more: repair 1.00; held back after it could not carry them out: reclaim",
+    "frame 3650: armrectr 2 other: cannot carry out repair: no target for repair; drawn again",
+    "frame 3650: armrectr 2 other: drawn again: nothing possible; 0 of 0 possible of 561 at 10% "
+    "or more; held back after it could not carry them out: reclaim repair; waits",
+    "frame 3650: armrectr 2 other: waits 5 s, then the model decides again",
+    # a turret helps build, and a unit the model has no answers for is left to BARb
+    "frame 3700: armnanotc 3 tower: model chose assist 0.90; 1 of 2 possible of 561 at 10% or "
+    "more: assist 0.90",
+    "frame 3700: armnanotc 3 tower: gave assist: help build, armwin 9 under construction at 1 2, "
+    "the nearest of 1 target",
+    "frame 3800: armthing 4 other: no answers; 0 of 0 possible of 0 at 10% or more; left to BARb",
+]
+
+
+def test_own_orders_are_counted_per_minute_and_builder():
+    teams: dict[int, dict] = {}
+    for line in OWN_ORDER_LINES:
+        next_order.count_line(teams, 0, line)
+    team = next_order.summary(teams[0])
+    own = team["own_orders"]
+    assert {name: own[name] for name in next_order.OWN_EVENTS} == {
+        "given": 4,
+        "carried_out": 2,
+        "refused": 2,
+        "redrawn": 2,
+        "ended_at_once": 1,
+        "placed_again": 1,
+        "waits": 1,
+    }
+    assert own["ended"] == {"done": 2}
+    assert [minute["given"] for minute in own["by_minute"]] == [1, 1, 2]
+    assert own["by_minute"][2]["waits"] == 1 and own["by_minute"][1]["placed_again"] == 1
+    assert own["by_builder"]["armcom"]["placed_again"] == 1
+    assert own["by_builder"]["armrectr"] == {
+        "given": 1,
+        "carried_out": 0,
+        "refused": 1,
+        "redrawn": 1,
+        "ended_at_once": 1,
+        "placed_again": 0,
+        "waits": 1,
+    }
+    assert team["helped_build"] == 1 and team["extractors"]["usual spot"] == 1
+    # a decision without an order waits; only the one with no answers is left to BARb
+    assert team["left_to_barb"] == 1 and team["without_order"] == 1
+    assert "without_order" in team["by_kind"]["other"]
+    assert "left_to_barb" not in team["by_kind"]["other"]
+
+
+def test_orders_given_as_barbs_tasks_have_no_own_orders():
+    teams: dict[int, dict] = {}
+    for line in ORDER_LINES:
+        next_order.count_line(teams, 4, line)
+    assert next_order.summary(teams[4])["own_orders"] is None
