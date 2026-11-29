@@ -241,6 +241,22 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   quantiles of how long players of the 30-40 band took to give an idle unit
   its next order, and how many units one look started on average.
 
+`factory_counts.json`
+: How many units a player's factory order makes, written by
+  `reason8 bot export-factory-counts`: per unit type and phase of the game (to
+  5, 10, 15 and 20 minutes), the mean units a row of the decision table made,
+  measured in the re-simulated games by replaying each factory's queue: a unit
+  belongs to the row whose click queued it, so a row is never credited more
+  than its click queued, a burst of clicks shares its units, and a factory
+  destroyed or given away takes its queue with it. Units started with nothing
+  of their type queued (a factory on repeat, an order missing from the table:
+  16% of the units before 10:00) belong to no row. A unit type with fewer than
+  200 rows in a phase takes its class's (builder, fighter or scout; land, air
+  or sea); no mean is above 100. On held-out games, drawing the table's count
+  for the players' own factory rows before 10:00 gives 22% construction units,
+  67% fighters and 12% scouts, where the players' factories made 19%, 68% and
+  13% (their orders: 35%, 56% and 9%).
+
 `script/hard/reason8/reaction.as`
 : The reaction delays: an idle factory or builder waits as long as a player
   takes to notice it ([How the hooks work](#how-the-hooks-work)).
@@ -1010,6 +1026,7 @@ content folder made by `reason8 headless setup`
 #    the learned model itself is data/models/whole_game/builder_v2.json, from
 #    `reason8 model train`
 uv run reason8 bot export-reactions
+uv run reason8 bot export-factory-counts
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
