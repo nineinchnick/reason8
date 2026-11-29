@@ -1052,13 +1052,18 @@ private:
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
 		};
-		const springai::AIFloat3 site = terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
+		springai::AIFloat3 site = terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
+		std::string what = "a free site";
+		if (!geom::is_valid(site)) {
+			site = SiteWhereItCanStand(built, center, facing, predicate);
+			what = "a free site where it can stand nearest the builder";
+		}
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
 			Candidate candidate;
 			candidate.x = site.x;
 			candidate.z = site.z;
-			candidate.what = "a free site";
+			candidate.what = what;
 			sites.push_back(candidate);
 		}
 		if (!Take(order, request, Pick::SITE, sites, reason, "no site to build it near the builder")) {
@@ -1143,7 +1148,14 @@ private:
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS);
 		};
-		const springai::AIFloat3 site = terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, order.facing, predicate);
+		springai::AIFloat3 site = terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, order.facing, predicate);
+		std::string where = "near the policy's place";
+		if (!geom::is_valid(site)) {
+			// nothing near it: a structure that floats or needs water, or ground
+			// the builder cannot reach safely; the nearest site where it can stand
+			site = SiteWhereItCanStand(built, center, order.facing, predicate);
+			where = "where it can stand nearest the policy's place";
+		}
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
 			return false;
@@ -1152,9 +1164,26 @@ private:
 		order.x = site.x;
 		order.z = site.z;
 		order.place = "a free site at " + std::to_string(static_cast<int>(site.x)) + " "
-			+ std::to_string(static_cast<int>(site.z)) + " near the policy's place, after " + std::to_string(tried)
+			+ std::to_string(static_cast<int>(site.z)) + " " + where + ", after " + std::to_string(tried)
 			+ " cells that cannot be built on";
 		return true;
+	}
+
+	/* A site for `built` that BARb's site finder gives within SITE_SEARCH_RADIUS
+	 * of the place nearest `near` where the structure can stand (BARb's terrain
+	 * sectors: water for one that floats or needs water, the ground for the
+	 * rest), as BARb places the structures of its own plans
+	 * (CTerrainManager::GetBuildPosition); invalid when there is none. */
+	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& near, int facing,
+		circuit::CTerrainManager::TerrainPredicate& predicate)
+	{
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		springai::AIFloat3 center = terrain->GetBuildPosition(built, near);
+		if (!geom::is_valid(center)) {
+			return center;
+		}
+		circuit::CTerrainManager::CorrectPosition(center);
+		return terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
 	}
 
 	/* Facing towards the middle of the map, as BARb faces its buildings
