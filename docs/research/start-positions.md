@@ -1,14 +1,28 @@
 # Where players really start
 
-A player's position
-([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)) is
-taken from the start point a replay records. That point is not always where
-the player's commander started. This document measures how often, why, and
-what it does to the openings; the decision is in the ADR.
+## Summary
+
+The start point a replay records is the player's last pick, and the game
+refuses some picks, so it is not always where the commander started: in 2,996
+re-simulated games 5% of commanders started more than 50 units from it and
+1.9% of players at another position. The refusals follow BAR's spawn rules,
+and most can be replayed only with the lock messages of the raw replay. An
+opening built more than 700 units from its recorded start is in 73% of cases
+one of these, and past 700 units the count per distance stays flat.
+
+What to use: where a game was re-simulated, take the start from where the
+commander was created; elsewhere drop an opening whose first buildings are
+more than 700 units from the recorded start rather than give it another
+position, as
+[ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md) records.
+The decision table takes the position from the commander
+(`with_spawn_positions` in `reason8.context.table`), and the opening dataset
+drops the openings built away (`BUILT_AWAY_DISTANCE` in
+`reason8.openings.dataset`).
 
 Data: the opening dataset `openings_v2` (670,814 openings of 42,095 games on
-the three maps of the first training slice, built on 2026-11-24) and the 2,996
-of its games that were re-simulated by 2026-11-28
+the three maps of the slice, built on 2026-11-24) and the 2,996 of its games
+that were re-simulated by 2026-11-28
 ([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)),
 47,617 players. The game's rules are those of `game_initial_spawn.lua` and
 `game_draft_spawn_order.lua` in BAR's `luarules/gadgets/` (read in game
@@ -103,19 +117,3 @@ beyond 700 for 62% of their openings, the nearest for 6 to 8%.
 
 Starts that are not on the spot of their position (`on_spot`, 1.5 to 2.4% of
 openings) mostly build near their own start; they are not the cause.
-
-## In the bot's openings
-
-`ai/Reason8/openings.json` before this was measured held 480 openings. 24 had
-the median of their first three places more than 700 units from the position's
-start:
-
-- 12 genuine: the Rosetta P4 and P12 openings above;
-- 2 at the limit: their player built just about 700 units from the start, or
-  started 470 units off the spot;
-- 10 built at another position: their player's commander did not start at the
-  recorded start, or the player started off the spot.
-
-One of them (All That Glitters, P2, Armada) was played in a lobby game: the
-bot walked about 1,200 units to an ally's metal spots, its extractor steps
-failed, and its opening ended at first contact without a factory.
