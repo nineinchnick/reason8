@@ -1,12 +1,13 @@
 // Reason8: a copy of BARb's script/hard/manager/factory.as (Beyond All Reason,
-// luarules/configs/BARb/stable) with hooks for the Reason8 opening. Every
+// luarules/configs/BARb/stable) with hooks for the Reason8 bot. Every
 // change is marked "Reason8:". reason8/bot/build.py refuses to build when the
 // stock file differs from the one this copy was made from (see ../../../base.json).
 #include "../../define.as"
 #include "../../unit.as"
 #include "../../task.as"
 #include "../misc/commander.as"
-#include "../reason8/opening.as"  // Reason8:
+#include "../reason8/reaction.as"  // Reason8:
+#include "../reason8/next_order.as"  // Reason8:
 
 
 namespace Factory {
@@ -65,10 +66,8 @@ IUnitTask@ AiMakeTask(CCircuitUnit@ unit)
 	if (reactionFrames > 0)
 		return aiFactoryMgr.Enqueue(TaskS::Wait(false, reactionFrames));
 
-	// Reason8: the opening's factory makes the opening's units first, or the model decides
-	IUnitTask@ task = Reason8::MakeFactoryTask(unit);
-	if (task is null)
-		@task = Reason8::NextOrderFor(unit, true);
+	// Reason8: the model decides the factory's next unit
+	IUnitTask@ task = Reason8::NextOrderFor(unit, true);
 	if (task is null) {
 		@task = aiFactoryMgr.DefaultMakeTask(unit);
 		Reason8::BarbGave(unit, task);  // Reason8:
@@ -83,7 +82,6 @@ void AiTaskAdded(IUnitTask@ task)
 
 void AiTaskRemoved(IUnitTask@ task, bool done)
 {
-	Reason8::FactoryTaskRemoved(task, done);  // Reason8:
 	Reason8::OrderTaskEnded(task, done);  // Reason8:
 	Reason8::TaskEnded(task, done);  // Reason8:
 }
@@ -105,9 +103,8 @@ void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 		}
 	}
 
-	// Reason8: an opening names the factory's first units, or the model decides
-	// them; otherwise BARb's opener
-	if (Reason8::StartFactoryOpening(unit) || Reason8::FactoryTakesModelOrders(unit))
+	// Reason8: the model decides the factory's first units; without it BARb's opener
+	if (Reason8::FactoryTakesModelOrders(unit))
 		return;
 
 	const array<Opener::SO>@ opener = Opener::GetOpener(facDef);
@@ -136,7 +133,6 @@ void AiUnitAdded(CCircuitUnit@ unit, Unit::UseAs usage)
 
 void AiUnitRemoved(CCircuitUnit@ unit, Unit::UseAs usage)
 {
-	Reason8::FactoryRemoved(unit);  // Reason8:
 }
 
 void AiLoad(IStream& istream)

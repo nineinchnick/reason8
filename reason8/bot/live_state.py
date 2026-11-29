@@ -1,9 +1,9 @@
-"""The live state the opening script logged, compared with the state export of the same game.
+"""The live state the bot's scripts logged, compared with the state export of the same game.
 
-With our BARb library the opening script reads the game as it is (``ai/native/LiveState.h``)
-and logs it at every commander step and every 30 s of game time::
+With our BARb library the scripts read the game as it is (``ai/native/LiveState.h``) and
+log it every 30 s of game time (``state.as``)::
 
-    Reason8 opening: team 0: state at frame 673: wind 13.2594, metal 533.997 of 1100 +2
+    Reason8 bot: team 0: state at frame 673: wind 13.2594, metal 533.997 of 1100 +2
     -20.0029, energy 559.982 of 1100 +30 -38.0055, standing armcom 1, armlab 1
 
 The state export (`reason8 headless run --snapshots`) writes the wind and every team's

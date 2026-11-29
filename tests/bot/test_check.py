@@ -46,7 +46,7 @@ def test_check_infolog_clean(tmp_path):
         [
             "Skirmish AI <Reason8-0.1>: Load script: /engine/Reason8/0.1/script/hard/main.as",
             "Skirmish AI <Reason8-0.1>: Script: 'void AiLuaMessage(const string& in)' not found!",
-            "Skirmish AI <Reason8-0.1>: Reason8 opening: team 0: unit 7 idle, answering in 4 s",
+            "Skirmish AI <Reason8-0.1>: Reason8 bot: team 0: unit 7 idle, answering in 4 s",
             "Skirmish AI <BARbarIAn-stable>: /x/main.as (1, 1) : ERR  : not ours",
         ],
     )
@@ -63,7 +63,7 @@ def test_check_infolog_reaction_waits(tmp_path):
         "team 3: unit 9 idle, answering in 35 s",
         "team 5: unit 2 idle, answering in 1 s",
     ]
-    log = write_log(tmp_path, [f"Skirmish AI <Reason8-0.1>: Reason8 opening: {x}" for x in lines])
+    log = write_log(tmp_path, [f"Skirmish AI <Reason8-0.1>: Reason8 bot: {x}" for x in lines])
     waits = check.check_infolog(log, "Reason8")["reaction_waits_by_team"]
     assert waits == {
         3: {"waits": 2, "seconds": 39, "longest_seconds": 35},
@@ -76,7 +76,7 @@ def test_check_infolog_compile_error(tmp_path):
         tmp_path,
         [
             "Skirmish AI <Reason8-0.1>: Load script: /engine/script/hard/main.as",
-            "Skirmish AI <Reason8-0.1>: /engine/script/hard/reason8/opening.as (60, 25) : ERR  : "
+            "Skirmish AI <Reason8-0.1>: /engine/script/hard/reason8/state.as (60, 25) : ERR  : "
             "Unexpected token '<identifier>'",
             "Skirmish AI <Reason8-0.1>: Script: Fix compilation errors!",
         ],

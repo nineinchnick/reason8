@@ -1,11 +1,10 @@
 /*
  * Reason8 next order (docs/decisions/0007): for the whole game the bot,
  * as one player, decides the next order for every unit with build power that has nothing
- * to do, as a person notices an idle builder and gives it something to do, instead of
- * playing the opening table.
+ * to do, as a person notices an idle builder and gives it something to do.
  *
  * On when our BARb library is installed and the AI's folder has a model (the learned one
- * or the stand-in); the opening table (opening.as) is played otherwise. Our library
+ * or the stand-in); otherwise BARb decides every order, as stock BARb. Our library
  * (ai/native/NextOrder.cpp)
  * consults the model, which sees the team's whole state, about the idle builder, removes
  * the answers the builder can never carry out and those it could not carry out in the
@@ -99,8 +98,7 @@ bool ModelOrdersMode()
 		isModeChecked = true;
 		areModelOrders = ModelOrders();
 		if (areModelOrders)
-			OrderLog("the model decides the next orders of idle builders for the whole game; "
-				+ "the opening table is not played");
+			OrderLog("the model decides the next orders of idle builders for the whole game");
 	}
 	return areModelOrders;
 }
@@ -441,10 +439,10 @@ bool FactoryTakesModelOrders(CCircuitUnit@ factory)
 	return ModelOrdersMode() && !areModelOrdersOver;
 }
 
-/* Called once a second from main.as (through Update) while the model decides. */
-void UpdateModelOrders()
+/* Called once a second from main.as. */
+void Update()
 {
-	if (areModelOrdersOver)
+	if (!ModelOrdersMode() || areModelOrdersOver)
 		return;
 	LogStateEvery30Seconds();
 	const int contactFrame = FirstContactFrame();

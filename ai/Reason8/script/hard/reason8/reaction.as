@@ -34,7 +34,6 @@ array<string> batchKinds;  // mean units started per look, by kind (BATCHES)
 array<float> batchMeans;
 array<int> waitingUnits;  // units waiting out a delay, and when it ends
 array<int> releaseFrames;
-bool madeWait = false;  // the opening just made a wait task of its own
 
 void ReadReactions()
 {
@@ -118,7 +117,7 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 // Called with the task an idle unit got, to know whose task it is when it finishes.
 void TaskGiven(CCircuitUnit@ unit, IUnitTask@ task, bool isFactory)
 {
-	if (task !is null && !madeWait) {
+	if (task !is null) {
 		const int index = givenUnits.find(unit.id);
 		if (index >= 0) {
 			@givenTasks[index] = task;
@@ -128,7 +127,6 @@ void TaskGiven(CCircuitUnit@ unit, IUnitTask@ task, bool isFactory)
 			givenKinds.insertLast(ReactionKind(unit, isFactory));
 		}
 	}
-	madeWait = false;
 }
 
 /*

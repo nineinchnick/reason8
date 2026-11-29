@@ -2,6 +2,10 @@
  * Reason8: what the scripts of the Reason8 AI share: splitting the tables that
  * reason8/bot/build.py generates, BARb's task types by name, the unit to build
  * for an order, and the game's metal spots.
+ *
+ * Lines of the reaction delays, the state log and the units ordered are logged
+ * with the prefix "Reason8 bot:" (Log); those of the model's orders with
+ * "Reason8 next order:" (next_order.as).
  */
 
 #include "../../define.as"
@@ -45,13 +49,13 @@ Task::BuildType TaskType(const string& in name)
 
 void Log(const string& in message)
 {
-	AiLog("Reason8 opening: team " + ai.teamId + ": " + message);
+	AiLog("Reason8 bot: team " + ai.teamId + ": " + message);
 }
 
 /*
  * The unit to build, or null when the game does not have it or BARb's limit
  * for it is reached. BARb's configs hold a unit back until a given time
- * ("since" in behaviour.json); an opening is allowed to order it earlier.
+ * ("since" in behaviour.json); the model is allowed to order it earlier.
  */
 CCircuitDef@ GetOrderedDef(const string& in unitName)
 {
@@ -71,10 +75,10 @@ CCircuitDef@ GetOrderedDef(const string& in unitName)
 	return buildDef;
 }
 
-array<int> takenSpots;  // metal spots the opening has asked for
+array<int> takenSpots;  // metal spots the model's orders have taken
 
 /*
- * The game's metal spot nearest to (x, z) that the opening has not asked for yet,
+ * The game's metal spot nearest to (x, z) that no order has taken yet,
  * or -1. BAR publishes its spots as game rules (mex_count, mex_x1, mex_z1, ...),
  * and BARb reads them in that order, so spot i of the game is BARb's spot i - 1.
  */

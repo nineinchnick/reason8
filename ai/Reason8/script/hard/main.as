@@ -1,5 +1,5 @@
 // Reason8: a copy of BARb's script/hard/main.as (Beyond All Reason,
-// luarules/configs/BARb/stable) with hooks for the Reason8 opening. Every
+// luarules/configs/BARb/stable) with hooks for the Reason8 bot. Every
 // change is marked "Reason8:". reason8/bot/build.py refuses to build when the
 // stock file differs from the one this copy was made from (see ../../base.json).
 #include "manager/military.as"
@@ -40,7 +40,7 @@ void AiMain()  // Initialize config params
 
 void AiUpdate()  // SlowUpdate, every 30 frames with initial offset of skirmishAIId
 {
-	Reason8::Update();  // Reason8: end the opening when it no longer applies
+	Reason8::Update();  // Reason8: the state log and first contact, once a second
 }
 
 }  // namespace Main
