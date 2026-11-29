@@ -47,7 +47,11 @@ INPUTS_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): inputs (.*)")
 DECIDED = re.compile(r"frame (\d+): (\w+) (\d+) \w+: model chose (\S+) ")
 BARB_ORDERED = re.compile(r"frame (\d+): (\w+) (\d+) \w+: BARb ordered (\S+)$")
 NOT_GIVEN = re.compile(r"frame (\d+): (\w+) (\d+) \w+: cannot carry out (\S+): (.*); left to BARb")
-CARRIED_OUT = re.compile(r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), chosen at frame \d+$")
+#: An order carried out: the model's, or with the neural policy one queued after the first of
+#: its batch, which enters the history with it.
+CARRIED_OUT = re.compile(
+    r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), (?:chosen|queued) at frame \d+$"
+)
 MISSING = "?"
 START = "<start>"
 OTHER = "other"
