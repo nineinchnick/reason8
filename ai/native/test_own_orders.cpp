@@ -159,6 +159,41 @@ void TheFirstStructureOfABatchSetsThePriority()
 	EXPECT(reason8::PriorityOrder(reclaim, {reclaim}) == -1);
 }
 
+void OnlyQueuedOrdersThatWereSentEnterTheHistory()
+{
+	reason8::QueuedAnswers queued;
+	queued.Set(3, 100, {"armwin", "armwin", "armmakr"});
+	queued.Forget(3, "armwin");  // its target went before it was sent
+	EXPECT(queued.Take(3, 99).empty());  // another batch's first
+	EXPECT(queued.Take(3, 100) == std::vector<std::string>({"armwin", "armmakr"}));
+	EXPECT(queued.Take(3, 100).empty());  // once
+	queued.Set(3, 200, {"armwin"});
+	queued.Drop(3);  // nothing queued when the first started nothing
+	EXPECT(queued.Take(3, 200).empty());
+}
+
+void APlannedSiteIsMarkedOnceAndFreedWithItsOrder()
+{
+	reason8::PlannedSites<int> sites;
+	EXPECT(sites.Take(5, {42, 100.f, 200.f, 1}));
+	EXPECT(!sites.Take(5, {42, 100.f, 200.f, 1}));  // the same site, a later order of the batch
+	EXPECT(sites.Take(5, {42, 148.f, 200.f, 1}));
+	EXPECT(sites.Take(6, {42, 100.f, 200.f, 1}));  // another builder's: its own mark
+	EXPECT(sites.Free(5).size() == 2);  // both unmarked when the order ends
+	EXPECT(sites.Free(5).empty());
+	EXPECT(sites.Free(6).size() == 1);
+}
+
+void PlacingAgainByTheStandInEndsWithIt()
+{
+	bool placingAgain = false;
+	{
+		const reason8::ScopedFlag byStandIn(placingAgain);
+		EXPECT(placingAgain);
+	}
+	EXPECT(!placingAgain);
+}
+
 void ABatchUsesUpAsManyAsItStarted()
 {
 	OwnOrder factory;
@@ -284,6 +319,9 @@ int main()
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
 	TheFirstStructureOfABatchSetsThePriority();
+	OnlyQueuedOrdersThatWereSentEnterTheHistory();
+	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
+	PlacingAgainByTheStandInEndsWithIt();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();
