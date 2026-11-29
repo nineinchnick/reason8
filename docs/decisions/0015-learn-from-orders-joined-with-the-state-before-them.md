@@ -56,10 +56,26 @@ Models of builders' orders learn from and are scored on the **decision table**
   was clicked, not what the game looked like, and in the game the bot decides
   when a builder is idle.
 
-The table takes its players, their columns and the split of each game from the
-opening dataset `openings_v2` (`reason8 dataset`), and marks the rows in the
-opening (`in_opening`). There an **opening** is a player's build orders up to
-their **first contact**, and at most those of the first 8 minutes. First
+The policy of [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)
+decides places and targets too, and learns from the **policy table**
+(`reason8 context policy`), which has the same rows, keys and splits:
+
+- **Every order has its place or its target**: where a structure went and how
+  it faced, the metal spot of an extractor, and the unit, feature or area a
+  job was done on, found in the state just before the order.
+- **The units and features are kept once per game, over time**, and a loader
+  rebuilds what a team had at the frame of an order, with enemy units only
+  while they were in its sight or radar. A copy per order is not stored.
+- **A map's metal spots are found the way the game finds them**, by grouping
+  the squares of its metal map; when the map lists its spots in a layout file,
+  the list is used instead.
+- **Orders are numbered by batch and by queue**, since half of them are not
+  the first of the batch they were sent in.
+
+The decision table takes its players, their columns and the split of each game
+from the opening dataset `openings_v2` (`reason8 dataset`), and marks the rows
+in the opening (`in_opening`). There an **opening** is a player's build orders
+up to their **first contact**, and at most those of the first 8 minutes. First
 contact is the first frame in which a unit of the player, other than a scout,
 is damaged by an enemy player's unit (`reason8.openings.contact`): measured
 where the game was re-simulated, else the median measured for the map and
@@ -79,10 +95,13 @@ position.
 - The bot must compute the same inputs from the live game; our library does,
   and checks them against the state export
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- The table holds totals, not single units, places or targets. The policy of
-  [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md) needs, for
-  every order, its target or place and the units, features and metal spots
-  that existed then.
+- The policy table is 2.4 GB for 2,991 games and is built in about 6 minutes.
+  Rebuilding the units and features of an order takes about 0.5 ms, which a
+  copy per order would save at 17 times the size.
+- State format 7 leaves out the health of finished structures, where a builder
+  was between two snapshots (up to 5 s) and what was in a builder's queue.
+  Each needs a change of the export and a new re-simulation
+  ([`policy-table.md`](../research/policy-table.md)).
 - Openings mostly end at the usual contact of the position, not at the game's
   own: a cutoff by position keeps 8 to 11% of orders given after the player's
   contact. Every re-simulated game replaces the estimate with a measurement. A
