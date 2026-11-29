@@ -1,7 +1,7 @@
 # 0019. First model: trees that decide each builder's next order, played live
 
 - **Status:** Accepted
-- **Date:** 2026-11-27
+- **Date:** 2026-11-29
 
 ## Context
 
@@ -22,9 +22,15 @@ What we measured and built since:
 - The commands say which units each order went to, and the re-simulated games
   say what those units are, so an order can be given to the builder that got
   it. The unit definitions have every builder's build power.
-- The decision table holds build orders only, without the builder, and nothing
+- The decision table holds every order players gave their builders in the
+  first 20 minutes of the re-simulated games, with the builder, and nothing
   about the enemy or what a player could see
-  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)).
+  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)). A
+  model trained on the openings only gets 62.3% of the openings' first steps
+  right but 56.9% of the steps of the first 20 minutes, and from minute 12 no
+  more than the n-grams; trained on the whole 20 minutes it gets 61.8% of
+  them, 60.8% of the openings' first steps
+  ([`whole-game-model.md`](../research/whole-game-model.md)).
 
 Everything with build power takes the same kinds of orders, with differences a
 model has to know: factories cannot move, reclaim or assist; construction
@@ -61,22 +67,23 @@ who makes it.
   time, the team's economy, its own units finished and under construction, its
   build power (the idle builder's and the team's), and the skill of the
   player. In the game the skill is a number we choose. The allies and the wind
-  are left out. The first version also has three inputs that mean something
-  else for the bot than for a player: how many orders the player gave before,
-  how many jobs of each kind, and the build power of the idle builders. A
-  player's counts grow with every building of a drag and every reclaim of a
-  feature their widget sends, while the bot gives one order per decision; and
-  the builder an order is for is idle at every decision of the bot but at few
-  of the players' orders. Leaving the three out costs 0.1 point of top-1 and
-  0.006 nats on held-out games
-  ([`context.md`](../research/context.md#inputs-the-game-cannot-give-exactly)),
-  so the models trained on the rebuilt decision table leave them out. The
-  first version keeps them, the library giving its best approximation of each,
-  so that the bot can be wired with it before that training.
+  are left out, and so are three inputs that mean something else for the bot
+  than for a player: how many orders the player gave before, how many jobs of
+  each kind, and the build power of the idle builders. A player's counts grow
+  with every building of a drag and every reclaim of a feature their widget
+  sends, while the bot gives one order per decision; and the builder an order
+  is for is idle at every decision of the bot but at few of the players'
+  orders. Over the whole game the three are worth 0.7 points of top-1, all of
+  it on the orders widgets sent, none on those players clicked
+  ([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)). Only
+  the first version, `builder_v1`, has them, the library giving its best
+  approximation of each.
 - **The model:** gradient-boosted trees, written to a data file that the
   library evaluates with its own code, without a runtime. The list of inputs
   and the form of the answer are kept independent of trees, so that a network
-  can take their place.
+  can take their place. It is trained on as many of the training games as fit
+  on the GPU, 1,200 of 2,407: a multi-class model keeps a gradient for every
+  row and class, and more games still help, by 0.4 points from 600 to 1,200.
 - **Possible answers only:** the answers the idle builder can never carry out
   (a factory cannot reclaim, a builder builds only its own list) are removed
   and the rest rescaled to sum to one. What a team cannot afford stays: the
@@ -105,8 +112,11 @@ who makes it.
   factory anywhere, another structure near the builder); BARb places every
   other structure and picks the target of every job, the way its own tasks do
   for that job.
-- **Until when:** first contact
-  ([ADR 0012](0012-end-openings-at-first-contact.md)), then BARb plays on.
+- **Until when:** the whole game as far as the re-simulated games show it, the
+  first 20 minutes; then BARb plays on. Until the bot is changed to play a
+  model trained on the whole game, it ends the model's orders at first contact
+  ([ADR 0012](0012-end-openings-at-first-contact.md)), as for the first
+  version.
 
 ## Consequences
 
@@ -129,7 +139,15 @@ who makes it.
 - The decision table has to give every order its builder and its build power,
   hold the jobs next to the build orders, and carry the skill. It can only do
   that for re-simulated games, so the amount of training data is the number of
-  games played again, and more have to be.
+  games played again, and more have to be. One model learns from as many of
+  them as fit on the GPU; more need training on the CPU, part of each game's
+  steps, or fewer classes.
+- The whole game brings more answers and fuller trees: the model's file is 221
+  MB, three times the first version's, and the library loads it and walks its
+  trees at every decision.
+- A model of the whole game is 1.5 points worse on the openings than one of
+  the openings. Whether the bot plays one model throughout, or the opening's
+  model first and the whole game's after it, the in-game measures decide.
 - The usual order of metal spots exists only for maps and positions with data.
   Elsewhere BARb places extractors too.
 - The library needs an evaluator for trees and has to consult the model for
@@ -139,10 +157,13 @@ who makes it.
   Reclaim and resurrection set new players apart from experienced ones, and
   some maps put their most valuable metal where teams fight for it, so the
   target matters more than for other jobs.
-- Playing past first contact needs line of sight per ally team, which state
-  format 7 records, re-simulated games that have it, and a finer notion of
-  contact than one frame: a scout seeing or being seen, a raid on economy
-  buildings, an allied raid that goes around the enemy's defences, a fight
-  over a choke point. Until then the model does not direct contested reclaim.
+- Past first contact the model decides without seeing the enemy: it learned
+  what players ordered then from their own side's state only. Reacting to the
+  enemy needs what each ally team saw, which state format 7 records, as
+  inputs, and a finer notion of contact than one frame: a scout seeing or
+  being seen, a raid on economy buildings, an allied raid that goes around the
+  enemy's defences, a fight over a choke point. Until then the model does not
+  direct contested reclaim.
 - Revisit the model when a network clearly beats the trees on the decision
-  table, and the hand-over when re-simulated games record visibility.
+  table or when what a player saw is an input, and the hand-over once the bot
+  has played the whole-game model.

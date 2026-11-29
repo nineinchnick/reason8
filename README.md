@@ -181,8 +181,8 @@ flowchart LR
     state[("state/<br/>game state of<br/>replays played again")]
     openings[("datasets/openings_v2/<br/>build orders<br/>of openings")]
     ngram[("models/ngram_v2.json<br/>next-build baseline")]
-    context[("datasets/context_v2/<br/>decision table")]
-    trees[("models/builder_v1.json<br/>learned model")]
+    context[("datasets/context_v3/<br/>decision table")]
+    trees[("models/whole_game/<br/>builder_v2.json<br/>learned model")]
 
     sources -- "download" --> replays
     replays -- "parse" --> tables
@@ -351,10 +351,11 @@ context
 ([ADR 0005](docs/decisions/0005-learn-decisions-with-their-context.md)).
 [`state-extraction.md`](docs/research/state-extraction.md) shows how to
 recover the state with a headless engine and what it costs. The decision table
-joins the opening orders with the state just before each, and
+joins the orders of the first 20 minutes with the state just before each, and
 [`context.md`](docs/research/context.md) measures what the state adds to
 predicting the next build: a few points, mostly from the team's economy and
-its own units.
+its own units. [`whole-game-model.md`](docs/research/whole-game-model.md)
+trains the builders' model on every order of the first 20 minutes.
 
 ### Game versions
 

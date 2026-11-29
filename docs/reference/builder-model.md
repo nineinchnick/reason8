@@ -1,28 +1,32 @@
 # The builder model's file
 
-The first learned model decides, during the game, the next order of every idle
-unit with build power: a unit to build or a job
+The builders' model decides, during the game, the next order for an idle
+builder, any unit with build power: a unit to build or a job
 ([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
-It is gradient-boosted trees trained on the decision table `context_v2`
-([`context-dataset.md`](context-dataset.md)) and written to a plain JSON file
-that the game library evaluates with its own code, without XGBoost. This
-document is the contract between the two: what the file holds, how a decision
-is evaluated, and what the library has to compute for every input. Code:
+It is gradient-boosted trees trained on the decision table `context_v3`, every
+order of the first 20 minutes ([`context-dataset.md`](context-dataset.md)),
+and written to a plain JSON file that the game library evaluates with its own
+code, without XGBoost. The first version, `builder_v1`, was trained on the
+openings only (`context_v2`); `builder_v2` is trained on the whole game
+([`whole-game-model.md`](../research/whole-game-model.md)). This document is
+the contract between the two: what the file holds, how a decision is
+evaluated, and what the library has to compute for every input. Code:
 `reason8/models/builder.py` (training, export, scoring) and
 `reason8/models/trees.py` (the reference evaluator).
 
 ```sh
-uv run reason8 model train                  # -> data/models/builder_v1.json, builder_v1_no_skill.json
-uv run reason8 model score data/models/builder_v1.json data/models/builder_v1_no_skill.json --split test
+uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
+uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
+    data/models/whole_game/builder_v2_no_skill.json --split test --reference builder_v1
 uv run reason8 model vectors                # -> tests/models/builder_vectors.json
-uv run reason8 model vectors --model data/models/builder_v1.json
+uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ```
 
 ## Training
 
 `reason8 model train` trains two models with the same settings, one with the
-player's skill as an input (`builder_v1`) and one without
-(`builder_v1_no_skill`); the in-game measures choose between them (ADR 0019).
+player's skill as an input (`builder_v2`) and one without
+(`builder_v2_no_skill`); the in-game measures choose between them (ADR 0019).
 For each it writes:
 
 `<name>.json`
@@ -32,18 +36,30 @@ For each it writes:
 : XGBoost's own model, to check the file against; the game never reads it.
 
 The settings are a `Config` (`--config` takes one as JSON; `--max-depth`,
-`--max-rounds`, `--min-class-steps` and `--drop` change one setting), written
-into the file with the seed, the rounds kept and the table's manifest. The
-defaults are the model measured in [`context.md`](../research/context.md):
+`--max-rounds`, `--min-class-steps`, `--training-games`, `--step-share`,
+`--drop` and `--keep` change one setting), written into the file with the
+seed, the rounds kept and the table's manifest. The defaults are the model
+measured in [`context.md`](../research/context.md), without the inputs the
+game cannot give, on part of the whole-game table:
 
 - **Rows:** the order view of the table's steps: one row per step, the builder
   of most build power standing for the builders the order went to (the builder
-  view has one row per builder). Trained on the training split and stopped on
-  the validation split.
+  view has one row per builder). Trained on 1,200 of the 2,407 training games,
+  drawn with the seed (`--training-games`, 0 for all; a smaller draw is part
+  of every larger one), and stopped on the validation split. A multi-class
+  model keeps a gradient for every row and class: 1,200 games, 3.2 million
+  steps and 489 classes, take 23.6 GB of the GPU's 24; the learning curve
+  gains 0.4 points of top-1 from 600 games to 1,200
+  ([`whole-game-model.md`](../research/whole-game-model.md#more-games)). The
+  steps are written to files 50 games at a time in a child process before
+  training, and each model reads only its columns of them.
 - **Inputs:** the order history of one step, the builder, the game time, the
   team's economy, its own units, build power, and skill (below). Not the pace
   of the orders and not whether the builder was idle: they describe the
-  player's timing, not the game.
+  player's timing, not the game. Not the three inputs the bot cannot give as
+  players did (`NOT_IN_THE_GAME`,
+  [below](#inputs-the-library-cannot-compute-exactly)); `--keep` puts them
+  back.
 - **Answers:** one class per answer seen at least 20 times in training; the
   rarer answers share one class.
 - **Trees:** XGBoost `multi:softprob`, depth 6, learning rate 0.15, 64 bins, a
@@ -53,9 +69,13 @@ defaults are the model measured in [`context.md`](../research/context.md):
   without a better validation log-loss.
 
 Before the file is kept, the probabilities it gives through the reference
-evaluator are compared with XGBoost's on every held-out row of the test split;
-a difference above 10⁻⁴ stops the training. The largest difference is recorded
-in the file (`training.check`).
+evaluator are compared with XGBoost's on every tenth step of the test split,
+from the first steps to the twentieth minute; a difference above 10⁻⁴ stops
+the training. The largest difference is recorded in the file
+(`training.check`). `reason8 model score` then takes the probabilities from
+XGBoost's model saved next to each file, which is checked to give the same:
+through the reference evaluator, scoring every step of the held-out games
+would take half an hour per model (`--reference-evaluator` does it).
 
 ## The file
 
@@ -248,8 +268,9 @@ gives the committed vectors and that it matches XGBoost.
 The bot decides the next order of an idle builder through `AnswerModel`
 (`ai/native/Model.h`). With this file in the AI folder
 (`reason8/builder_model.json`, copied there by
-`reason8 bot build --model builder_v1`) and the option
-`builder_orders = model`, the learned trees answer:
+`reason8 bot build --model builder_v1`; the whole-game model is
+`--model whole_game/builder_v2`, a name under the data directory's `models/`)
+and the option `builder_orders = model`, the learned trees answer:
 
 - `ai/native/Trees.h` reads the file with BARb's jsoncpp, keeps only the
   arrays and gives the probability of every answer, steps 1 to 4 above;
@@ -268,7 +289,23 @@ computed again from the state export
 answers (`StandIn.h`, `ai/Reason8/stand_in.json`), a fixed table per builder
 unit and minute.
 
+The library reads `builder_v2` as it is: it takes the unit types to count from
+the file's `own_done_<type>` inputs, sets the inputs by name, and the inputs
+`builder_v2` no longer has are ignored. The bot ends the model's orders at the
+team's first contact (`next_order.as`), so it plays only the opening part of
+`builder_v2` until that hand-over moves
+([`whole-game-model.md`](../research/whole-game-model.md#what-the-bot-needs)).
+
 ## Size
+
+`builder_v2` is 221.2 MB of JSON: 489 classes, 100 rounds, 48,900 trees and
+868,692 nodes, of which 458,796 leaves, for 510 inputs; `builder_v2_no_skill`
+is 221.2 MB with 864,822 nodes. The whole game has more answers seen often
+enough to be a class, and more rows fill the trees: on 150 training games the
+same model is 81 MB, on 600 166 MB
+([`whole-game-model.md`](../research/whole-game-model.md#more-games)). The
+library has not loaded it yet; at three times the nodes of `builder_v1`,
+loading and deciding should take about three times as long.
 
 `builder_v1` is 73.5 MB of JSON (6.3 MB gzipped): 289 classes, 100 rounds,
 28,900 trees and 489,020 nodes, of which 258,960 leaves; `builder_v1_no_skill`
@@ -339,9 +376,13 @@ and whether that is exactly what the model was trained on.
   finished a build sooner; [`in-game.md`](in-game.md#when-the-model-decides)),
   at the frame they were, and BARb's orders to the builders left to it.
 : *Exact:* the same rule, but on the bot's decisions, not a player's; see
-  [below](#inputs-the-library-cannot-compute-exactly).
+  [below](#inputs-the-library-cannot-compute-exactly). Over the whole game it
+  grows to about 170 steps per player in 20 minutes (up to 1,250), and a
+  player's widgets add steps of their own; `builder_v2` keeps it because it is
+  worth 0.1 point of top-1 and the library computes it already
+  ([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)).
 
-`decision_index`
+`decision_index` (`builder_v1` only)
 : *Table:* how many orders the player had given before this one, build orders
   and jobs: each building of a drag and each reclaim of a feature a widget
   sends counts.
@@ -362,7 +403,7 @@ and whether that is exactly what the model was trained on.
 : *Library:* the number of the bot's earlier build decisions per type.
 : *Exact:* yes for the bot's own decisions.
 
-`ordered_assist`, `ordered_reclaim`, `ordered_repair`, `ordered_resurrect`
+`ordered_assist`, `ordered_reclaim`, `ordered_repair`, `ordered_resurrect` (`builder_v1` only)
 : *Table:* how many earlier job orders of the player were of that job; a
   widget's reclaim of an area counts once per feature.
 : *Library:* the number of the bot's earlier job decisions.
@@ -426,7 +467,9 @@ and whether that is exactly what the model was trained on.
 
 `own_done_<type>`, `own_building_<type>`
 : *Table:* the team's units of each type (as `ordered_<type>`, with `com` for
-  the commander), finished and under construction.
+  the commander), finished and under construction: 79 types and `other` in
+  `builder_v1`, 161 and `other` in `builder_v2`. The library takes the types
+  from the file's `own_done_<type>` inputs.
 : *Library:* `getTeamUnits`, `Unit_getDef`, `UnitDef_getName` and
   `Unit_isBeingBuilt`, as the live state's `Reason8Standing` does, counting
   the units being built too.
@@ -445,7 +488,7 @@ and whether that is exactly what the model was trained on.
 : *Library:* the same sum over `getTeamUnits` without the units being built.
 : *Exact:* yes.
 
-`idle_build_power`, `idle_build_power_<kind>`
+`idle_build_power`, `idle_build_power_<kind>` (`builder_v1` only)
 : *Table:* the same over the builders that were idle: that went idle (an
   `UnitIdle` line of the state export) and got no order since that gives them
   work. A builder that has not gone idle yet counts as busy, however new.
@@ -476,11 +519,15 @@ cannot give the value the model learned from:
   the builder the order is for is idle at every decision of the bot and at 7%
   of the table's rows.
 
-Leaving all three out costs 0.1 point of top-1 (0.0 to 0.2) and 0.006 nats on
-validation, each alone nothing measurable
-([`context.md`](../research/context.md#inputs-the-game-cannot-give-exactly)).
-They are inputs of this first version only: `builder_v1` and
+They are inputs of the first version only: `builder_v1` and
 `builder_v1_no_skill` have them, and the library gives its best approximation
-of each as described above. The models trained on the rebuilt decision table
-leave them out
+of each as described above. `builder_v2` leaves them out
 ([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+On the openings leaving all three out cost 0.1 point of top-1 (0.0 to 0.2) and
+0.006 nats on validation
+([`context.md`](../research/context.md#inputs-the-game-cannot-give-exactly)).
+Over the whole game it costs 0.7 points (0.6 to 0.8) and 0.024 nats, but none
+of it on the orders players clicked (+0.0, −0.1 to +0.1): what the three hold
+is how many orders a player's widgets sent, which tells the model when the
+widgets send the next one
+([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)).
