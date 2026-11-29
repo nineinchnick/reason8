@@ -11,12 +11,12 @@ our measures by role, to a model of the win on the team's economy changes
 held-out log-loss by about a thousandth of a nat. The many measures that tell
 the winner on their own (trading, losses, enemy army in a player's area) do so
 because they come with winning: they add nothing to the economy at the same
-minute. The maintainer's example does not hold up: **among front positions
-that fell, holding longer does not go with the team winning more**, at equal
-team economy. Their teams win 38 to 41% of games whether the front fell at
-6:00 or at 17:00, 8 to 10 points fewer than the economy at 5:00 predicts, and
-the odds ratio per minute held is 1.003 (0.992 to 1.015). Fronts that never
-fell won 4.8 points more than predicted.
+minute. The example that prompted the study does not hold up: **among front
+positions that fell, holding longer does not go with the team winning more**,
+at equal team economy. Their teams win 38 to 41% of games whether the front
+fell at 6:00 or at 17:00, 8 to 10 points fewer than the economy at 5:00
+predicts, and the odds ratio per minute held is 1.003 (0.992 to 1.015). Fronts
+that never fell won 4.8 points more than predicted.
 
 What can be used:
 
@@ -347,7 +347,7 @@ dies later goes with a slightly better result (2% better odds per minute, 20%
 over ten minutes); one whose base is destroyed later with a slightly worse
 one. And the team's value against the enemy's does not grow while a front
 holds: from 5:00 to the fall the log ratio changes by −0.003 per minute held.
-**The data do not support the example**: what matters for the team is whether
+**The data do not support the claim**: what matters for the team is whether
 its front falls, not how long it held before.
 
 Limits of this test: the fall is our definition (commander killed, or the base
