@@ -693,8 +693,8 @@ Carrying it out
   While the team stalls (metal or energy nearly gone), a structure that is not
   an extractor, a geothermal or another energy building is built at BAR's low
   build priority, so that the economy is built first. The priority is one
-  state of the builder, not of an order, so a batch's first order sets it for
-  the batch.
+  state of the builder, not of an order, so the first structure of a batch
+  sets it for the batch, also when a job comes before it.
 
 Places and targets from the policy
 

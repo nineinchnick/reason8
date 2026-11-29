@@ -173,6 +173,25 @@ inline int UnitsStarted(const OwnOrder& first, const std::vector<OwnOrder>& batc
 	return started;
 }
 
+/* Which order of a batch sets its builder's build priority, a state of the
+ * builder in BAR rather than of an order: the first structure it builds (0
+ * for `first`, 1 for the first queued after it, ...), -1 for none. A batch
+ * that starts with a job and queues structures after it gets its priority
+ * from the first of them, not a stale one from an earlier batch. */
+inline int PriorityOrder(const OwnOrder& first, const std::vector<OwnOrder>& batch)
+{
+	const auto builds = [](const OwnOrder& order) { return order.command == Command::BUILD && order.pick != Pick::TARGET; };
+	if (builds(first)) {
+		return 0;
+	}
+	for (std::size_t index = 0; index < batch.size(); ++index) {
+		if (builds(batch[index])) {
+			return static_cast<int>(index) + 1;
+		}
+	}
+	return -1;
+}
+
 /* Whether (x, z) is within `radius` of a place the engine refused for `order`. */
 inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
 {
