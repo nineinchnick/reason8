@@ -1658,10 +1658,10 @@ compared directly; compare when things are started or finished.*
 
 Three pieces of planned work need more than a table fixed before the game:
 models that decide from the game state
-([ADR 0011](../decisions/0011-parse-replays-into-tables.md)), the action
-budget of [ADR 0004](../decisions/0004-play-under-human-like-limits.md), and
-placement and other things the scripts cannot see. We compared three routes
-for them.
+([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)),
+the action budget of
+[ADR 0004](../decisions/0004-play-under-human-like-limits.md), and placement
+and other things the scripts cannot see. We compared three routes for them.
 
 Setup for everything measured here: engine `recoil_2026.09.03`, game
 `Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1, Reason8 (Armada)

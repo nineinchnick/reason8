@@ -1,12 +1,12 @@
-# 0006. Next model: one neural policy that decides what, where and on what
+# 0006. One policy decides what, where and on what
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
 
 ## Context
 
-The first models answer what an idle builder does next: a unit to build or a
-job, one of 489 classes, from the team's totals
+The trees the bot plays today answer what an idle builder does next: a unit to
+build or a job, one of 489 classes, from the team's totals
 ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). Where
 to build and what to work on were left to BARb. Measured in the game, that gap
 decides it: the model that predicts orders best left the bot at 39% of BARb's
@@ -23,7 +23,21 @@ game's choices do not add up to a plan: a bot built four extractors before its
 first wind turbine.
 
 A player decides what, where and on what at once, sees the map, and follows a
-plan.
+plan, and none of it follows from their previous orders alone:
+
+- They set up their queues from the resources they have, which change during a
+  game; wind strength is random within each map's range, so whether wind
+  generators pay differs from game to game.
+- Where a building goes matters as much as what it is: expensive buildings get
+  protection, cheap ones are expendable, and buildings that explode when
+  destroyed are kept apart.
+- After first contact, orders answer raids and losses.
+
+Most of that context can be had: every build order carries its position, the
+map and BAR's map metadata give metal spots and terrain, the unit definitions
+give costs and build power, and re-simulating a replay gives the economy, the
+wind, what stood where and what each team saw
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)).
 
 Team games are where the bot is wanted and where the data is: Large Team (8
 against 8) is the biggest queue, one game holds 16 players' decisions, and on

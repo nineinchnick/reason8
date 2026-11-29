@@ -1,7 +1,8 @@
 # Context: what the game state adds to predicting the next order
 
 Models of the opening are to decide from the game state as well as from the
-orders before ([ADR 0011](../decisions/0011-parse-replays-into-tables.md)).
+orders before
+([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)).
 Before the whole slice is re-simulated, this document measures on a sample how
 much each kind of state improves the prediction of the next order over the
 orders alone. The first learned model is asked by every builder what it does
