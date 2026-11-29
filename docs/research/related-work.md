@@ -3,9 +3,9 @@
 These notes build on [`barb.md`](barb.md), which explains how stock BARb
 works; read that first.
 
-Everything here comes from **reading** these sources. Nothing was run for this
-document; two of Apex's observations about BARb were tried later and are
-marked below.
+Everything here comes from **reading** these sources. Two of Apex's
+observations about BARb, and its replay widget, were tried later; that is
+marked where it applies.
 
 - **Apex:** [apexearth/bar-ai](https://github.com/apexearth/bar-ai) at commit
   [`927ff16c`][head] (2026-11-18, release v0.5.17). 3,349 commits since
@@ -29,10 +29,13 @@ lines of hand-written prices. Its own army control lost to stock BARb twice,
 and both times the fix was to hand the army back. Learning from who won failed
 three times in a row: a game's result is too weak a signal for the games one
 person can simulate. Its only learned part with a measured gain predicts a
-directly observed outcome, whether a build job survives. It tried imitating
-BARb's building mix and ran one human replay, but uses neither in the game.
-Its replay extraction, a headless replay with a spectator widget, is a sound
-idea, and Reason8 re-simulates replays the same way with its own code
+directly observed outcome, whether a build job survives. Its A/A test found
+that telling a 10% change in game score apart takes about 1,100 paired games,
+against 28 pairs for the metal produced by minute 16
+([below](#what-happened-to-the-neural-nets)). It tried imitating BARb's
+building mix and ran one human replay, but uses neither in the game. Its
+replay extraction, a headless replay with a spectator widget, is a sound idea,
+and Reason8 re-simulates replays the same way with its own code
 ([`state-extraction.md`](state-extraction.md)). The repository has no licence,
 so we take ideas and copy no code.
 
@@ -170,21 +173,20 @@ These come from Apex's notes and affect hooks 1–4 in `barb.md`.
    `config/` and `script/` next to the library. When the game archive has no
    config for that name, CircuitAI falls back to those files
    ([`tools/deploy_ai.py`][deploy], header and the "archive-free play"
-   comment). *This answers the open question in `barb.md` ("confirm a custom
-   profile loads, and how") on paper, and it needs no C++ build: the stock
-   library can be reused. We tried it and it works:
-   [`in-game.md`](../reference/in-game.md).*
+   comment). *Reason8 installs the same way, with its own build of the library
+   ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).*
 2. **BARb has hidden timers.** `behaviour.json` can give a unit a `since`,
    `cooldown` or `limit`. Apex found converters banned until 300 seconds and
-   storage capped at one ([`docs/traps.md`][traps], S60). *A learned opening
-   that orders such a unit earlier would be silently refused.*
+   storage capped at one ([`docs/traps.md`][traps], S60). *A task of BARb's
+   for such a unit is silently refused before then.*
 3. **A script error fails silently.** If the AngelScript does not compile, the
    match still runs with near-stock behaviour (S3), and scripts and JSON are
-   only read at start (S51). *Our PoC bot must check the log for script errors
-   before trusting any result. When we tried it on stock BARb's library the
+   only read at start (S51). *With our scripts on stock BARb's library the
    outcome was worse than near-stock: the AI was removed and its team gave no
    orders at all, while the game ran on
-   ([`in-game.md`](../reference/in-game.md)).*
+   ([`in-game.md`](../reference/in-game.md#what-failure-looks-like)). That is
+   why every game a result is taken from is checked first
+   ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).*
 
 ## What its version history says
 
@@ -289,8 +291,8 @@ overrode the "nets off" setting in some comparisons
   fewer games. This is the main argument for Reason8's approach, and it now
   has someone else's measurements behind it.*
 - *The same applies to how we evaluate. "Did the bot win" will not separate
-  two models. We need closer measures such as how often the model's opening
-  matches a human's, and income at fixed minutes.*
+  two models; the economy at fixed minutes can
+  ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).*
 - *Apex's owner could not get its economy near his own play by pricing. A
   model that imitates strong players' economy is attacking the same gap from
   the other side.*
@@ -322,87 +324,26 @@ commonest class.
   (six humans, 1,425 structures) and no accuracy. Nothing in the repository
   reads the resulting file *(inferred from searching the tools and scripts)*.
 
-**How that compares with what human imitation needs:**
-
-**What is predicted**
-: *`imitate.py`:* One of 9 structure classes
-: *What Reason8 needs:* The exact unit, including units from factories
-: *Why:* "Energy" does not say wind or solar; the opening is mostly exact
-  units. Factory output is not predicted at all
-
-**When a sample is taken**
-: *`imitate.py`:* When a structure *finishes*
-: *What Reason8 needs:* When the player *orders* it
-: *Why:* Finishing lags the decision by the build time, and cancelled or
-  destroyed builds never appear. Orders have the opposite problem: some are
-  never carried out. We use orders, and check them against what was finished
-  in re-simulated replays
-
-**Order of events**
-: *`imitate.py`:* Only counts so far
-: *What Reason8 needs:* The sequence so far
-: *Why:* Openings are sequences. Two players with the same counts at minute 3
-  may be following different plans
-
-**Map and start position**
-: *`imitate.py`:* Not used
-: *What Reason8 needs:* Required
-: *Why:* README goal: each start position on a team map has its own meta
-
-**Faction**
-: *`imitate.py`:* Not used
-: *What Reason8 needs:* Required
-: *Why:* Unit names differ per faction
-
-**Team size and role**
-: *`imitate.py`:* Not used
-: *What Reason8 needs:* Required for team games
-: *Why:* Apex's one human replay shows it: 44% of structures at minutes 20–24
-  were construction turrets, typical of a back-line economy player
-
-**Player skill**
-: *`imitate.py`:* Not used (BARb has one skill level)
-: *What Reason8 needs:* Filter or weight by rating
-: *Why:* We want to imitate good players, and the public dataset has OpenSkill
-  ratings
-
-**Game version**
-: *`imitate.py`:* Not used
-: *What Reason8 needs:* Recorded per sample
-: *Why:* Balance patches change the right answer
-
-**Stored resources**
-: *`imitate.py`:* Not used (income only)
-: *What Reason8 needs:* Yes, from re-simulated replays
-: *Why:* Stalling or overflowing drives the next build
-
-**Enemy information**
-: *`imitate.py`:* Own army only
-: *What Reason8 needs:* What the player could see, from milestone 3
-: *Why:* Must respect fog of war to stay human-like
-
-**Where the data comes from**
-: *`imitate.py`:* Engine log lines, so every game must be simulated
-: *What Reason8 needs:* Milestone 1: commands parsed straight from the replay
-  file. Milestone 2: simulated state
-: *Why:* Parsing is far cheaper than re-simulating
-
-**Evaluation**
-: *`imitate.py`:* Held-out games, commonest-class baseline
-: *What Reason8 needs:* The same, plus top-k accuracy, and splits by map,
-  position and skill
-: *Why:* Same method, more slices
+**How it differs from Reason8's set-up.** Reason8 predicts the exact unit or
+job a builder or factory is ordered, not one of 9 structure classes; takes the
+sample when the player *orders* it, not when a structure finishes (finishing
+lags the decision by the build time, and cancelled or destroyed builds never
+appear); and gives the model the order history, the map and start position,
+the faction, the builder, the player's skill and the stored resources as well
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
+Apex's one human replay already shows why the role matters: 44% of its
+structures at minutes 20–24 were construction turrets, typical of a back-line
+economy player.
 
 *The method is the same as ours and it is a useful sanity check: even with 12
 crude inputs, a small network beat the baseline by 12 points on BARb, whose
-choices are partly random. What is missing for humans is mostly context (map,
-position, faction, skill) and exact units.*
+choices are partly random.*
 
-One idea worth keeping for later: Apex does not let the imitation model pick
-the build. It **tilts the prices** of options the game already allows, with a
-strength that can be turned to zero. *That is a safe way to plug a learned
-prior into a working bot, and it is how a Reason8 model could feed BARb's
-probability tables in milestone 2.*
+Apex does not let the imitation model pick the build. It **tilts the prices**
+of options the game already allows, with a strength that can be turned to
+zero, so the hand-written bot always plays on. Reason8 does the opposite: its
+model decides the order outright
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ## How Apex extracts data from replays
 
@@ -464,27 +405,17 @@ factory units and 1,426 deaths in the first 31 minutes
 ([`3bf605be`][c-export]). `census.py` says a replay takes "about 1 minute" at
 speed. The README says each headless engine uses 5–6 GB of memory; that figure
 is given for AI-vs-AI matches, and no separate figure is given for replays.
-**We did not measure anything. Speed, memory and output size on public replays
-are not measured here.**
+Run unchanged on one of our replays, Apex's widget works on the current game
+and costs the same time as ours
+([`state-extraction.md`](state-extraction.md)).
 
-### What it would take to reuse
-
-- **Engine, game and map must match the replay.** The engine has to find the
-  exact game version and map the replay was recorded with *(inferred from how
-  lockstep replays work; Apex replays games from the owner's own install,
-  where those versions are already present, and its tools do not fetch missing
-  ones)*. For public replays across many versions this is the main cost, and
-  it ties into the version policy in the README.
-- **Linux.** Apex's tools assume Windows (`spring-headless.exe`, PowerShell).
-  Our engine install has a Linux `spring-headless`, and the launch line is
-  simple, so this is a rewrite of about 100 lines of Python, not a port.
-- **Our own widget.** We need different output: build *starts* with the
-  builder, stored resources, periodic unit counts, and later what each player
-  could see. We also want structured output (one JSON line per event) instead
-  of text scraped from the log.
-- **Watch for stray widgets.** Apex found that headless games load every user
-  widget in the data folder, and one printing a result line was misread as
-  every match's result (S62). Use a clean write directory per run.
+Reason8 re-simulates replays the same way with its own widget and Linux tools,
+which write the state it needs as structured lines
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md),
+[`state-extraction.md`](state-extraction.md)). One of Apex's lessons applies
+to any such run: headless games load every user widget in the data folder, and
+one printing a result line was misread as every match's result (S62), so each
+run needs a clean write directory.
 
 ## Licensing
 
@@ -513,26 +444,29 @@ are not measured here.**
 **Army control**
 : *From Apex:* Leave it to stock BARb; Apex measured twice that its own
   version was worse
-: *Reason8:* Same (already in our roadmap)
+: *Reason8:* BARb controls the army
+  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
 : *Why:* Their evidence saves us the experiment
 
 **How a model enters the bot**
 : *From Apex:* Tilt existing choices with an adjustable strength; zero means
   "plain bot"
-: *Reason8:* Same idea, applied to BARb's opener and probability tables
-: *Why:* The bot can always finish a game, and the model can be turned down if
-  it is wrong
+: *Reason8:* The model decides each builder's and factory's next order, and
+  the bot gives the commands itself
+: *Why:* The bot is meant to be a player of its own, not BARb with a learned
+  bias
 
 **Installing a custom AI**
 : *From Apex:* Own short name, copy of the stock BARb folder, config and
   script next to the library
-: *Reason8:* Done the same way, with our own build tool
+: *Reason8:* The same, with our own build of the library
   ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
-: *Why:* No C++ build, works in hosted games
+: *Why:* Works in hosted games without changing the game
 
 **Replay state extraction**
 : *From Apex:* Headless replay plus an unsynced spectator widget
-: *Reason8:* Same design, our own code, used from the first milestone
+: *Reason8:* Same design, our own code
+  ([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md))
 : *Why:* Sound idea; their code is unlicensed, Windows-only and logs the wrong
   things for us
 
@@ -540,47 +474,39 @@ are not measured here.**
 : *From Apex:* Cap the game speed (uncapped headless games stall the AIs),
   swap sides and start boxes, use paired games on the same seed, run an A/A
   test to learn the noise first
-: *Reason8:* Adopt all four
+: *Reason8:* Adopt all four ([`evaluation.md`](../reference/evaluation.md))
 : *Why:* Apex lost days to each of these
 
 **Imitation set-up**
 : *From Apex:* Split by game, compare with the commonest-class baseline
 : *Reason8:* Same
+  ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md))
 : *Why:* Standard and cheap
 
 **Where decisions live**
 : *From Apex:* 115k lines of hand-written prices in a C++ fork
-: *Reason8:* Learned tables inside stock BARb, one layer at a time
+: *Reason8:* Learned models in our build of BARb's library, with small changes
+  to it, one layer at a time
 : *Why:* We want the knowledge to come from replays, and we cannot maintain a
   fork of that size
 
 **What teaches the model**
 : *From Apex:* Outcomes of AI-vs-AI games
-: *Reason8:* Human decisions in public replays; self-play only in milestone 4
+: *Reason8:* Human decisions in public replays first, then its own games
+  ([ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md))
 : *Why:* Apex's outcome-based training did not find a signal. Human games also
   contain the play we want to copy
 
-**Opponent**
-: *From Apex:* Tuned against BARb
-: *Reason8:* Judged against human play first, then against BARb
-: *Why:* A bot tuned against one AI learns that AI's habits
-
-**What is predicted**
-: *From Apex:* 9 structure classes, at finish time
-: *Reason8:* Exact units in order, at order time, with map, position, faction
-  and skill
-: *Why:* See the comparison table above
-
 **Goal**
 : *From Apex:* Strongest and most fun AI for hosted games
-: *Reason8:* Human-like team player under human limits
+: *Reason8:* A player of its own under human limits
+  ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
+  [ADR 0004](../decisions/0004-play-under-human-like-limits.md))
 : *Why:* Different goals. We found no human-like limits on command rate or
   attention in Apex (inferred)
 
 ## Limits of this study
 
-- Apex's replay extraction was read, not run: its speed, memory use and output
-  on public replays are not measured here.
 - Apex's army layer ([`docs/army.md`][army]) and its match harness
   (`tools/run_match.py`, `tools/run_tournament.py`, `tools/bench.py`) were
   only skimmed.
