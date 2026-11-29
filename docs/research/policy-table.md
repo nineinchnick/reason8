@@ -40,7 +40,9 @@ What can be used:
   own and allied units, the enemy units in its sight or radar, the features
   and the metal spots with who holds them, as NumPy arrays padded for a batch.
 - `reason8.game.metal_spots` finds the metal spots of any installed map.
-- The baselines [below](#baselines) are what a learned policy must beat.
+- The baselines [below](#baselines) are what a learned policy must beat; the
+  neural policy's comparison on the same orders is in
+  [`neural-policy.md`](neural-policy.md#targets-and-spots).
 
 ## The data
 
@@ -154,9 +156,11 @@ spans more than one batch in 36% of the cases; 90% of the queues last at most
 5.4 s. Widgets send the long ones: an area reclaim becomes one reclaim per
 feature, and a line of walls one order per piece.
 
-Whether the policy decides once per order or once per batch is open in ADR
-0006; the table numbers both (`batch_index`, `in_batch`, `queue_index`), so
-either can be trained and scored.
+The table numbers both (`batch_index`, `in_batch`, `queue_index`), so a policy
+can be trained and scored per order or per batch; the neural policy decides
+once per step and then the later orders of its batch one after the other
+([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+[`neural-policy.md`](neural-policy.md)).
 
 ### A strategy per player
 
@@ -244,8 +248,8 @@ matter only if the loader, not the network, were the bottleneck.
 
 ## What state format 7 lacks
 
-None of these needs a new re-simulation to train a first policy; each would
-need one to be fixed.
+The neural policy was trained without them; each needs a change of the export
+and a new re-simulation to be fixed.
 
 - **The health of finished structures.** Snapshots list only units that move
   or are being built, so a damaged building's health is unknown: 47% of the
