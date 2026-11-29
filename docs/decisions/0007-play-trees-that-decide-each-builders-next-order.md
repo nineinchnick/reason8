@@ -70,17 +70,11 @@ stay the default; `bot build --policy` installs the policy instead.
 - The bot plays its own model for the whole game; there is no other mode.
   Without the model's file a stand-in that knows only the builder and the
   minute answers instead.
-- It is weaker than stock BARb: with the limits off it has built 85% of BARb's
-  metal value at 10:00 and 37% at 20:00, and the positions that meet the enemy
-  first lose most of what they built
-  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)). At
-  15:00 it has half of BARb's extractors, fewer factories and more rezbots and
-  construction turrets. With its orders given as BARb's tasks it was no
-  stronger (83% and 39%): the gap is in what the trees order.
-- Construction turrets and rezbots make three fifths of the decisions, and 57%
-  and 67% of theirs end without an order: their jobs have no target within
-  reach ([`in-game.md`](../reference/in-game.md#the-bots-own-orders)). Where
-  to build and on what to work are what the trees cannot decide.
+- It is weaker than stock BARb, and giving its own commands did not change
+  that; the numbers are in
+  [`evaluation.md`](../reference/evaluation.md#the-bots-own-commands). The
+  trees decide what, while where to build and on what to work are the
+  stand-in's; that is why the policy of ADR 0006 decides all three.
 - Past first contact the model decides without seeing the enemy, and it does
   not build the army and defences BARb builds against an enemy it sees.
 - The model's file is 221 MB; the library reads it in 6 to 8 s once per
