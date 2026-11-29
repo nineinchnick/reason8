@@ -6,6 +6,9 @@ Usage::
     uv run reason8 policy train                   # -> data/models/neural_policy_v1.pt
     uv run reason8 policy train --no-entities --name neural_policy_v1_no_entities
     uv run reason8 policy score data/models/neural_policy_v1.pt ... --split validation
+    uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
+    uv run reason8 policy vectors                 # tests/models/policy_vectors.json
+    uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
 
 `prepare` turns every decision step of the decision table (``context_v3``) and the policy
 table (``policy_v1``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
@@ -13,7 +16,8 @@ of the trees' file, and scores the trees on the held-out steps. `train` fits the
 (`reason8.policy.network`) by imitation on the training split and keeps the weights at
 the end of its schedule (`reason8.policy.training`). `score` scores model files on a
 split with the protocol of ADR 0016 against the trees and the nearest-candidate baselines
-(`reason8.policy.scoring`).
+(`reason8.policy.scoring`). `export` writes a model file to the file the bot's library
+reads, `vectors` the test vectors the library is checked with (`reason8.policy.export`).
 """
 
 from __future__ import annotations
@@ -62,6 +66,21 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scorer.add_argument("--rounds", type=int, default=1000)
     scorer.add_argument("--out", type=Path, default=None)
 
+    exporter = commands.add_parser("export", help="write a policy for the bot's library")
+    exporter.add_argument("model", type=Path)
+    exporter.add_argument("--samples", type=Path, default=samples.cache_dir())
+    exporter.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
+
+    vectors = commands.add_parser("vectors", help="write test vectors for the library")
+    vectors.add_argument(
+        "--model", type=Path, default=None, help="a trained policy (default: a small random one)"
+    )
+    vectors.add_argument("--samples", type=Path, default=samples.cache_dir())
+    vectors.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    vectors.add_argument("--out", type=Path, default=None)
+    vectors.add_argument("--decisions", type=int, default=None)
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -95,6 +114,22 @@ def run(args: argparse.Namespace) -> int:
         path = training.train(args.samples, args.out, config)
         print(path)
         return 0
+    if args.action in ("export", "vectors"):
+        import json
+
+        from reason8.policy import export
+
+        if args.action == "export":
+            out = args.out or args.model.with_suffix(export.SUFFIX)
+            print(json.dumps(export.export(args.model, args.samples, args.trees, out), indent=1))
+            return 0
+        if args.model is None:
+            out = args.out or export.VECTORS
+        else:
+            out = args.out or args.model.with_suffix(".vectors.json")
+        found = export.write_vectors(out, args.model, args.samples, args.trees, args.decisions)
+        print(json.dumps(found, indent=1))
+        return 0 if export.check_vectors(out) else 1
     from reason8.policy import scoring
 
     text = scoring.score(args.samples, args.models, args.split, args.rounds)
