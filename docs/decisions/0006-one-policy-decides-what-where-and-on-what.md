@@ -91,10 +91,31 @@ now.
 - The library needs to evaluate a network. The file will be a few megabytes
   instead of 221, and the format of the trees
   ([`builder-model.md`](../reference/builder-model.md)) is replaced.
-- Open, to be settled by trying: how a place is chosen (a cell of a grid over
-  the map, or a place relative to something that exists), the shape of the
-  network, how a strategy is summarised, and how often the policy is consulted
-  when players queue several orders at once.
+- The first policy, trained by imitation (`neural_policy_v1`,
+  [`neural-policy.md`](../research/neural-policy.md)), settles how it is
+  built:
+  - **A place is a pointer at something that exists plus a cell**: an
+    extractor points at a metal spot; any other structure points at an anchor
+    (the builder, the previous order of the batch, a unit of the team or its
+    allies, a metal spot), then at one cell of a 24 × 24 grid of 32 map units
+    around it, then at one of four facings. There is no grid over the map.
+  - **The network** encodes each of the 128 units and 256 features nearest to
+    the builder and every metal spot on its own, pools them by mean and
+    maximum, adds the decision table's inputs of the trees and the strategy,
+    and decides with heads one after the other, the targets as pointers. It
+    has no attention between entities and no memory between decisions: 0.6
+    million weights, about 3.3 million multiply-adds a decision.
+  - **It is consulted once per step** (ADR 0016) and decides the orders of the
+    batch one after the other until a stop answer, at most 16.
+  - **The strategy summary** is the first ten units of the opening, the first
+    four factories and which units the team had at minutes 10 and 20, dropped
+    at random in training. It adds nothing measurable to predicting orders,
+    and how a strategy is summarised so that it does is still open.
+- On held-out games the policy predicts the next order a little better than
+  the trees (62.7% against 61.8%) and the targets of jobs and spots of
+  extractors far better than the nearest candidate; it places the first
+  structure of a step no better than at the builder. Whether it plays better
+  than the trees is for the game to show, once the library evaluates it.
 - Fights, and which areas to hold, are not part of this policy; they follow as
   models of their own or as parts of this one.
 - Team play (answering help requests and raids, following a team captain's
