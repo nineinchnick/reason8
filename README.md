@@ -5,8 +5,8 @@ An AI for
 (BAR) that learns to play from publicly available replays of human games.
 
 > **Status:** early proof of concept. The bot plays human openings in team
-> games and hands over to BARb; the first learned model plays as an option,
-> deciding the next order of every idle builder during the opening. See the
+> games and hands over to BARb; the learned model plays as an option, deciding
+> the next order of every idle builder for the first 20 minutes. See the
 > [issues](../../issues) and [milestones](../../milestones) for what's being
 > worked on.
 
@@ -200,8 +200,8 @@ Then the bot, from the models, and the games it plays:
 ```mermaid
 flowchart LR
     ngram[("models/ngram_v2.json")]
-    context[("datasets/context_v2/")]
-    trees[("models/builder_v1.json<br/>learned model")]
+    context[("datasets/context_v3/")]
+    trees[("models/whole_game/builder_v2.json<br/>learned model")]
     aidata["ai/Reason8/<br/>openings.json,<br/>next_order.json,<br/>stand_in.json (fallback)"]
     bot["Reason8 AI:<br/>BARb with our library"]
     games["paired games<br/>against stock BARb"]
@@ -267,9 +267,8 @@ path are below, each linked to the record that decides it;
   When a builder is idle, the bot computes the same inputs from the live game,
   evaluates the trees, removes the answers that builder can never carry out,
   and picks at random among the answers with a probability of at least 10%.
-  When no answer reaches that, BARb decides. The model plays until the opening
-  ends ([ADR 0012](docs/decisions/0012-end-openings-at-first-contact.md)),
-  then BARb plays on
+  When no answer reaches that, BARb decides. The model plays the first 20
+  minutes, the span it was trained on, then BARb plays on
   ([`in-game.md`](docs/reference/in-game.md#when-the-model-decides)).
 
 ## Goals

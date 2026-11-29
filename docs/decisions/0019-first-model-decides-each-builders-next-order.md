@@ -88,14 +88,19 @@ who makes it.
   (a factory cannot reclaim, a builder builds only its own list) are removed
   and the rest rescaled to sum to one. What a team cannot afford stays: the
   game lets a player start anything. Models are scored on replays with the
-  same mask, so that the model chosen there is the one that plays.
+  same mask, so that the model chosen there is the one that plays. In the game
+  an answer that cannot be given now is removed too, once it is drawn: a job
+  BARb's tasks find no target for, a unit not available yet, an extractor with
+  no free metal spot. The choice is then drawn again from the rest, rescaled,
+  which is the same as masking every such answer before the choice without
+  asking BARb for a target for each.
 - **Choosing from the answer:** after the mask, the bot samples among the
   answers with a probability of at least 10%. When no answer reaches the
-  threshold or the chosen one cannot be carried out, BARb decides. An order
-  cannot be carried out when it cannot be given or its task ends within a
-  second; that answer is then held back for that builder for 30 s of game
-  time, so that the bot does not give the same order again while nothing
-  changed. The model is consulted only for an idle builder.
+  threshold, none is left after the answers that cannot be given, or the
+  order's task ends within a second, BARb decides. An answer that could not be
+  given, or whose task ended within a second, is held back for that builder
+  for 30 s of game time, so that the bot does not give the same order again
+  while nothing changed. The model is consulted only for an idle builder.
 - **Skill stays an input only if the bot plays better with it:** on held-out
   games the predictions must change between low and high skill and the fit per
   skill band must improve; a model that passes is then played with and without
@@ -113,10 +118,10 @@ who makes it.
   other structure and picks the target of every job, the way its own tasks do
   for that job.
 - **Until when:** the whole game as far as the re-simulated games show it, the
-  first 20 minutes; then BARb plays on. Until the bot is changed to play a
-  model trained on the whole game, it ends the model's orders at first contact
-  ([ADR 0012](0012-end-openings-at-first-contact.md)), as for the first
-  version.
+  first 20 minutes, first contact or not; then BARb plays on. The bot plays
+  `builder_v2`, the model trained on those 20 minutes. The first version,
+  trained on the openings only, ended at first contact
+  ([ADR 0012](0012-end-openings-at-first-contact.md)).
 
 ## Consequences
 
@@ -143,11 +148,22 @@ who makes it.
   them as fit on the GPU; more need training on the CPU, part of each game's
   steps, or fewer classes.
 - The whole game brings more answers and fuller trees: the model's file is 221
-  MB, three times the first version's, and the library loads it and walks its
-  trees at every decision.
+  MB, three times the first version's. The library reads it in 6 to 8 s once
+  per process, keeps 28.5 MB of it and takes 1.7 ms a decision
+  ([`in-game.md`](../reference/in-game.md#loading-and-deciding)).
 - A model of the whole game is 1.5 points worse on the openings than one of
   the openings. Whether the bot plays one model throughout, or the opening's
   model first and the whole game's after it, the in-game measures decide.
+- Played for 20 minutes, past first contact, the bot is further behind stock
+  BARb than when it played the openings' model until first contact and BARb
+  took over: with the human-like limits off it has built 83% of BARb's metal
+  value at 10:00 against 91%, and 39% at 20:00 against 70%; the positions that
+  meet the enemy first lose most of what they built
+  ([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
+- Construction turrets and rezbots make two thirds of the decisions, and their
+  jobs mostly have nothing to do: with the choice drawn again, 62% of the
+  turrets' and 43% of the rezbots' decisions still fall to BARb
+  ([`in-game.md`](../reference/in-game.md#the-whole-game-models-orders)).
 - The usual order of metal spots exists only for maps and positions with data.
   Elsewhere BARb places extractors too.
 - The library needs an evaluator for trees and has to consult the model for
@@ -163,7 +179,9 @@ who makes it.
   inputs, and a finer notion of contact than one frame: a scout seeing or
   being seen, a raid on economy buildings, an allied raid that goes around the
   enemy's defences, a fight over a choke point. Until then the model does not
-  direct contested reclaim.
+  direct contested reclaim, and in the game it does not build the army,
+  defences and second factory BARb builds against the enemy.
 - Revisit the model when a network clearly beats the trees on the decision
-  table or when what a player saw is an input, and the hand-over once the bot
-  has played the whole-game model.
+  table or when what a player saw is an input, and the hand-over now that the
+  bot has played the whole-game model and is weaker with it than with BARb
+  after first contact.

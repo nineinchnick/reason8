@@ -267,10 +267,11 @@ gives the committed vectors and that it matches XGBoost.
 
 The bot decides the next order of an idle builder through `AnswerModel`
 (`ai/native/Model.h`). With this file in the AI folder
-(`reason8/builder_model.json`, copied there by
-`reason8 bot build --model builder_v1`; the whole-game model is
-`--model whole_game/builder_v2`, a name under the data directory's `models/`)
-and the option `builder_orders = model`, the learned trees answer:
+(`reason8/builder_model.json`, copied there by `reason8 bot build`, by default
+the whole-game model `whole_game/builder_v2`, a name under the data
+directory's `models/`; `--model builder_v1` for the openings' model) and the
+option `builder_orders = model`, the learned trees answer for the first 20
+minutes:
 
 - `ai/native/Trees.h` reads the file with BARb's jsoncpp, keeps only the
   arrays and gives the probability of every answer, steps 1 to 4 above;
@@ -282,19 +283,20 @@ and the option `builder_orders = model`, the learned trees answer:
 parsed whole and read from a file, on every build of the library, for Linux
 and Windows; given the vectors of a trained model
 (`reason8 model vectors --model`) it checks those too and reports what loading
-and deciding take. In a game, the library logs the inputs of every fourth
-decision, and `reason8 bot check --model` compares them with the inputs
-computed again from the state export
+and deciding take: for `builder_v2` 7.3 s to read the file, 28.5 MB of arrays
+and 1.7 ms a decision, against 2.8 s, 13.7 MB and 0.9 ms for `builder_v1`,
+both measured on a machine running two engines. In a game, the library logs
+the inputs of every fourth decision, and `reason8 bot check --model` compares
+them with the inputs computed again from the state export
 ([`in-game.md`](in-game.md#the-models-inputs)). Without the file the stand-in
 answers (`StandIn.h`, `ai/Reason8/stand_in.json`), a fixed table per builder
-unit and minute.
+unit and minute of the first 20.
 
 The library reads `builder_v2` as it is: it takes the unit types to count from
 the file's `own_done_<type>` inputs, sets the inputs by name, and the inputs
-`builder_v2` no longer has are ignored. The bot ends the model's orders at the
-team's first contact (`next_order.as`), so it plays only the opening part of
-`builder_v2` until that hand-over moves
-([`whole-game-model.md`](../research/whole-game-model.md#what-the-bot-needs)).
+`builder_v2` no longer has are ignored. The bot plays the model for the first
+20 minutes, past first contact (`next_order.as`), and BARb after them
+([`in-game.md`](in-game.md#the-whole-game-models-orders)).
 
 ## Size
 

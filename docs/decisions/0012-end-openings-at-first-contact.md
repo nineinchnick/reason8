@@ -124,6 +124,9 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
   step stalls (a commander step not finished in 111 s). With the engine's own
   library it cannot see contact, and only the window and the stalled step end
   an opening ([`in-game.md`](../reference/in-game.md#when-the-opening-ends)).
+  This is the opening table's end; when the model decides builders' next
+  orders, it goes on past first contact for the first 20 minutes
+  ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)).
 - The measurements of the opening meta and of balance patches
   ([`maps/`](../research/maps/README.md),
   [`game-versions.md`](../research/game-versions.md)) were made on the

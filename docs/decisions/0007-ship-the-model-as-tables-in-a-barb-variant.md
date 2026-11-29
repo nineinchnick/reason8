@@ -74,9 +74,9 @@ before.
 A model that decides from the state of the game is consulted inside it, by our
 library ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)).
 With the AI option `builder_orders=model`, the bot decides the next order of
-every idle builder during the opening by consulting the model, instead of
-playing the opening table; the default, `opening`, plays the table. The tables
-these orders need (the usual order of metal spots, BARb's task for each
+every idle builder for the first 20 minutes by consulting the model, instead
+of playing the opening table; the default, `opening`, plays the table. The
+tables these orders need (the usual order of metal spots, BARb's task for each
 structure, and the model's own data file) are exported offline and installed
 by the build in the same way.
 

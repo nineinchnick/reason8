@@ -25,10 +25,17 @@ uv run reason8 eval report data/eval/reason8-vs-barb
 # the A/A test: stock BARb against itself, the same way
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 
-# the model ordering builders, without the human-like limits
-uv run reason8 eval games ... --ai-option builder_orders=model \
+# the model ordering builders, without the human-like limits, 10 seeds;
+# the bot built into its own engine copy (bot build --engine-copy ...)
+uv run reason8 eval games ... --seeds 1-10 --jobs 4 --minutes 10.5 \
+    --ai-option builder_orders=model \
     --ai-option reaction_delays=off --ai-option command_budget=off \
-    --out data/eval/model-no-limits
+    --out data/eval/whole-game-no-limits
+uv run reason8 eval report data/eval/whole-game-no-limits --at-seconds 600
+# the same for 20 minutes, reported at 15:00 and 20:00
+uv run reason8 eval games ... --minutes 20.5 --timeout 1800 ... \
+    --out data/eval/whole-game-no-limits-20
+uv run reason8 eval report data/eval/whole-game-no-limits-20 --at-seconds 1200
 ```
 
 `--ai-option KEY=VALUE` gives the evaluated AI an option of its
@@ -411,36 +418,105 @@ under the same limits (`reason8 bot build --limits-only`,
 
 ## The model's bot with and without the limits
 
+**Summary.** Playing the whole-game model for 20 minutes leaves the bot
+further behind stock BARb than playing the openings' model until first contact
+and handing over to BARb, and the gap grows with the game. With the limits off
+the bot has built 83% of BARb's metal value at 10:00 (91% before), 61% at
+15:00 (80%) and 39% at 20:00 (70%); with the limits on, 68% at 10:00 (79%). At
+4:00 it is 2 to 6 points lower, within or near the intervals. The bot loses
+most at the positions that meet the enemy first, where past 15:00 its teams
+lose more than they build, far more than when BARb took over. The model
+decides without seeing the enemy; by 15:00 the bot has half of BARb's
+extractors, few advanced energy buildings, almost no second factory and a
+smaller army, and more rezbots and construction turrets.
+
 The bot whose builders the model orders (`builder_orders=model`,
 [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md))
-is behind stock BARb, and the human-like limits of
-[ADR 0008](../decisions/0008-play-under-human-like-limits.md) are about half
-of the gap at 10:00. 10 seeds each, 160 pairs of teams, Supreme Isthmus; the
+against stock BARb, 10 seeds each, 160 pairs of teams, Supreme Isthmus; the
 bot's totals as a share of BARb's, with 95% intervals:
 
-| measure       | limits off, 4:00 | limits off, 10:00 | limits on, 4:00 | limits on, 10:00 |
-| ------------- | ---------------- | ----------------- | --------------- | ---------------- |
-| metal income  | 82% (79–86)      | 81% (76–85)       | 74% (71–77)     | 74% (72–77)      |
-| energy income | 87% (83–92)      | 81% (77–85)       | 72% (70–75)     | 72% (69–75)      |
-| built metal   | 95% (94–97)      | 91% (89–93)       | 90% (88–92)     | 79% (78–80)      |
-| built energy  | 96% (95–98)      | 87% (86–89)       | 90% (89–92)     | 72% (71–74)      |
-| units         | 82% (79–87)      | 88% (85–91)       | 68% (65–70)     | 67% (66–68)      |
+- **before**: `builder_v1`, the openings' model, until the team's first
+  contact or 8:00, then BARb;
+- **now**: `builder_v2`, the model of the first 20 minutes, until 20:00, first
+  contact or not, a choice that cannot be given drawn again
+  ([`in-game.md`](in-game.md#the-whole-game-models-orders)).
 
 "Limits off" is `reaction_delays=off` and `command_budget=off`; "limits on" is
-the default. The reaction delays no longer include the minute-long wait.
+the default. 10.5-minute games:
 
-- Without the limits the model's bot has built 91% of BARb's metal value at
-  10:00 and earns 81% of its metal income. The model stops at each team's
-  first contact, at a median of 3:39, and BARb plays on from a weaker start:
-  the gap does not close afterwards.
-- The limits cost another 12 points of built metal and 21 points of units at
-  10:00. They go on after the model has stopped, so stock BARb under the
-  limits would lose most of that too.
-- Positions differ: without limits the bot is level with BARb at P6 and P10
-  and at 73 to 80% at P4, P5 and P11.
+| limits off    | 4:00, before | 4:00, now   | 10:00, before | 10:00, now  |
+| ------------- | ------------ | ----------- | ------------- | ----------- |
+| metal income  | 82% (79–86)  | 78% (71–85) | 81% (76–85)   | 78% (74–83) |
+| energy income | 87% (83–92)  | 82% (79–87) | 81% (77–85)   | 74% (68–82) |
+| built metal   | 95% (94–97)  | 93% (91–94) | 91% (89–93)   | 83% (80–87) |
+| built energy  | 96% (95–98)  | 94% (92–96) | 87% (86–89)   | 85% (81–90) |
+| units         | 82% (79–87)  | 79% (75–83) | 88% (85–91)   | 86% (82–91) |
 
-This is the standing comparison for changes to the bot: `reason8 eval games`
-with these options, reported at 10:00.
+| limits on     | 4:00, before | 4:00, now   | 10:00, before | 10:00, now  |
+| ------------- | ------------ | ----------- | ------------- | ----------- |
+| metal income  | 74% (71–77)  | 70% (66–74) | 74% (72–77)   | 60% (56–64) |
+| energy income | 72% (70–75)  | 67% (64–71) | 72% (69–75)   | 58% (55–61) |
+| built metal   | 90% (88–92)  | 86% (85–88) | 79% (78–80)   | 68% (66–70) |
+| built energy  | 90% (89–92)  | 87% (85–88) | 72% (71–74)   | 65% (63–67) |
+| units         | 68% (65–70)  | 62% (60–64) | 67% (66–68)   | 58% (56–61) |
+
+20.5-minute games, limits off:
+
+| limits off    | 15:00, before | 15:00, now  | 20:00, before | 20:00, now  |
+| ------------- | ------------- | ----------- | ------------- | ----------- |
+| metal income  | 69% (66–72)   | 47% (43–52) | 51% (47–56)   | 26% (22–31) |
+| energy income | 77% (72–81)   | 50% (46–55) | 68% (62–74)   | 30% (25–35) |
+| built metal   | 80% (76–84)   | 61% (57–65) | 70% (65–75)   | 39% (34–43) |
+| built energy  | 75% (72–78)   | 61% (57–65) | 64% (60–69)   | 35% (31–39) |
+| units         | 83% (79–87)   | 65% (60–70) | 82% (75–88)   | 43% (38–49) |
+
+Built metal at 20:00 by position, limits off:
+
+| faction | position | before         | now          |
+| ------- | -------- | -------------- | ------------ |
+| Armada  | P1       | 97% (83–112)   | 84% (77–92)  |
+| Armada  | P2       | 92% (80–106)   | 60% (44–75)  |
+| Armada  | P3       | 74% (58–94)    | 44% (29–58)  |
+| Armada  | P4       | 73% (62–84)    | 29% (16–45)  |
+| Armada  | P5       | 41% (24–57)    | 6% (3–11)    |
+| Armada  | P6       | 43% (33–53)    | 8% (3–13)    |
+| Armada  | P7       | 109% (89–133)  | 33% (14–54)  |
+| Armada  | P8       | 78% (66–94)    | 70% (58–83)  |
+| Cortex  | P9       | 95% (82–108)   | 69% (57–84)  |
+| Cortex  | P10      | 115% (103–128) | 76% (58–103) |
+| Cortex  | P11      | 65% (57–72)    | 37% (28–47)  |
+| Cortex  | P12      | 71% (57–89)    | 21% (10–33)  |
+| Cortex  | P13      | 8% (5–13)      | 10% (5–16)   |
+| Cortex  | P14      | 30% (14–52)    | 15% (6–30)   |
+| Cortex  | P15      | 80% (64–97)    | 17% (6–36)   |
+| Cortex  | P16      | 76% (67–88)    | 67% (53–82)  |
+
+- **The bot did not get closer to BARb; it fell further behind.** Every
+  measure is lower than before at every time; built metal clearly so from
+  10:00 on, and every measure from 15:00 on. With the limits on the gap at
+  10:00 is 11 points of built metal.
+- **The model's teams lose what they built.** Their built metal is 8,729 at
+  15:00 and 8,014 at 20:00, while BARb's grows from 14,361 to 20,789: built
+  metal counts the finished units a team still has. With BARb taking over at
+  contact the bot's teams still grow, from 11,225 to 13,720.
+- **The positions that meet the enemy first fall.** At 10:00 Armada P5 and
+  Cortex P13 are at 52% and 49% (73% and 71% before); by 20:00 P4 to P7 and
+  P12 to P15 are at 6 to 33%. P13 is lost either way, at 8 to 10%. P1, P8, P9
+  and P16 stay at 67 to 84%.
+- **What it has at 15:00**, the mean of the teams, against BARb's: 3.1
+  extractors (6.0), 0.2 advanced solar collectors (2.4), 0.3 radars (2.0),
+  0.03 vehicle plants (0.38) and almost no vehicles, 6.6 construction units
+  (5.4), 3.9 rezbots (1.7), 4.5 construction turrets (2.7) and 0.86 commanders
+  (1.04). Of the model's choices in 20 minutes, 396 were a factory. What the
+  model orders past the opening is builders and jobs, without the extractors,
+  army and second factory BARb builds against an enemy it sees and the model
+  does not.
+- **Load and memory are not the cause.** Each engine's peak memory is 6.07 GB
+  against 6.02 GB, and the model's 1.7 ms per decision is about 12 s per
+  20-minute game ([`in-game.md`](in-game.md#loading-and-deciding)).
+
+The comparison for changes to the bot is `reason8 eval games` with these
+options, reported at 10:00, and at 15:00 and 20:00 from 20.5-minute games.
 
 ## Our BARb library
 

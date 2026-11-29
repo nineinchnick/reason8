@@ -245,6 +245,11 @@ ignored. To play it for the whole game, the bot needs:
   `--context data/datasets/context_v3` it would take them from the whole game,
   which has not been tried.
 
+The bot now plays `builder_v2` for the 20 minutes, reads it, and takes the
+stand-in from `context_v3`; what came of it is in
+[`in-game.md`](../reference/in-game.md#the-whole-game-models-orders) and
+[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits).
+
 Nothing the enemy did is an input yet: after first contact the model decides
 from its own side's state only. What format 7 adds for that is in
 [`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add).
