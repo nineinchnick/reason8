@@ -1,0 +1,820 @@
+"""The samples the neural policy learns from: one per decision step, as fixed-size arrays.
+
+A sample is one step of the decision table in the order view (ADR 0016: the order that
+starts a step, for the builder with the most build power), the unit the trees of ADR 0007
+are trained and scored on. It holds:
+
+the vector
+    the inputs of the trees' file (``builder_v2``): the order history, the builder, the
+    time, the economy, the team's units and build power and skill. Numbers are kept as
+    ``sign(x) * log(1 + |x|)``, categories as codes of the file's categories.
+the strategy
+    the player's summary from ``strategies.parquet`` (`reason8.context.strategy`): the
+    first ten units of the opening and the first four factories as role indices, and which
+    roles the team had at minutes 10 and 20, with whether the game reached that minute.
+the entities
+    as the team had them at the step's state frame (`reason8.context.entities`), placed
+    relative to the builder: the `MAX_UNITS` units and `MAX_FEATURES` features nearest to
+    it, and every metal spot of the map with who holds it.
+the orders
+    the orders of the batch the step starts, from it to the batch's end, at most
+    `SEQUENCE` of them: each one's answer, what its target is among the entities, its
+    metal spot, its anchor and grid cell and facing, where it is, and whether another
+    order of the batch follows. The nearest-candidate baselines of
+    docs/research/policy-table.md are computed here on the full entity set, so that the
+    policy and the baselines are scored on the same orders.
+
+A place is an anchor plus a cell: the anchor is the candidate nearest to the place (in the
+larger of the two axis distances) among the builder, the previous order of the batch, the
+team's and its allies' units in the set and the metal spots; the cell is one of a
+`GRID` x `GRID` grid of `CELL` map units centred on the anchor. A place farther than the
+grid from every anchor has no cell.
+
+`prepare` writes the samples of every split into a directory, one sub-directory of NumPy
+files per chunk of games (those `reason8.models.builder.steps_file` writes); the samples of
+the held-out splits also get the trees' scores of the same steps.
+"""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import os
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from reason8.context import builders
+from reason8.context.builder_measure import load_builder_steps
+from reason8.context.entities import ALLY, FREE, OWN, TAKEN_OWN
+from reason8.context.policy_loader import PolicyDataset
+from reason8.context.table import PLAYER
+from reason8.models.ngram import UNKNOWN
+from reason8.openings.dataset import _code_version
+from reason8.paths import data_dir
+
+FORMAT = "reason8.policy-samples/1"
+MAX_UNITS = 128
+#: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
+#: 65% (8 validation games): most features are trees and rocks, and reclaims are often
+#: given far from the builder.
+MAX_FEATURES = 256
+MAX_SPOTS = 160  # the sample's maps have 90 to 152
+SEQUENCE = 16  # orders of a batch kept, as docs/research/replay-learning.md caps them
+#: A 24 x 24 grid of 32 map units reaches 86% of the places from their nearest anchor, a
+#: 16 x 16 one 74% (8 validation games).
+GRID = 24
+CELL = 32
+HALF_GRID = GRID * CELL // 2
+OPENING = 10
+FACTORIES = 4
+STRATEGY_MINUTES = (10, 20)
+#: Games whose samples a process makes at a time: 25 games take about 1 GB.
+GAMES_PER_CHUNK = 25
+
+# what an order is, for its target and for scoring
+(
+    PAD,
+    EXTRACTOR,
+    STRUCTURE,
+    FACTORY,
+    ASSIST_BUILD,
+    GUARD,
+    REPAIR,
+    RECLAIM_FEATURE,
+    RECLAIM_UNIT,
+    RESURRECT,
+    AREA_JOB,
+    UNRESOLVED_JOB,
+) = range(12)
+ORDER_KINDS = (
+    "none",
+    "extractor",
+    "structure",
+    "factory",
+    "assist (build)",
+    "assist (guard)",
+    "repair",
+    "reclaim (feature)",
+    "reclaim (unit)",
+    "resurrect",
+    "job on an area",
+    "job, target not found",
+)
+#: Extractors that upgrade one already on the spot: their baseline is the nearest spot with
+#: the team's own extractor, not the nearest free one.
+UPGRADE_EXTRACTOR_MARKS = ("moho", "mexp", "shockwave")
+BUILDER_KINDS = (*builders.BUILDER_KINDS, "none")
+
+# anchors: the builder, the previous order of the batch, the units, the spots
+ANCHOR_BUILDER = 0
+ANCHOR_PREVIOUS = 1
+ANCHOR_UNITS = 2
+ANCHOR_SPOTS = ANCHOR_UNITS + MAX_UNITS
+ANCHORS = ANCHOR_SPOTS + MAX_SPOTS
+
+UNIT_PRESENT, UNIT_FINISHED, UNIT_IN_SIGHT, UNIT_MOVES = 1, 2, 4, 8
+HEALTH_UNKNOWN = 255
+
+POLICY_COLUMNS = [
+    *PLAYER,
+    "decision_index",
+    "kind",
+    "answer",
+    "job",
+    "job_command",
+    "job_target",
+    "target_unit",
+    "target_feature",
+    "target_resolved",
+    "target_x",
+    "target_z",
+    "place_x",
+    "place_z",
+    "facing",
+    "spot",
+    "builder_id",
+    "builder_x",
+    "builder_z",
+    "state_frame",
+    "batch_index",
+    "batch_size",
+    "in_batch",
+]
+STEP_COLUMNS = [
+    *PLAYER,
+    "split",
+    "step_idx",
+    "decision_index",
+    "unit",
+    "game_version",
+    "builder_unit",
+    "builder_kind",
+    "frame",
+    "via",
+    "in_opening",
+    "map",
+]
+
+
+def cache_dir(name: str = "policy_samples_v1") -> Path:
+    return data_dir() / "cache" / name
+
+
+@dataclass
+class Inputs:
+    """What the samples encode and in which order: from the trees' file and the table."""
+
+    answers: list[str]  # the trees' answers, `UNKNOWN` last
+    numeric: list[str]  # vector columns kept as numbers
+    categorical: dict[str, list[str]]  # vector columns kept as codes, with their categories
+    roles: list[str]  # the strategy's unit roles
+    unit_types: list[str]  # the entities' unit types (policy table's `unit_types`)
+    masks: list[list[int]]  # the answers each builder can give; row 0 allows everything
+    mask_index: dict[str, int]  # "<game>|<builder_unit>" -> row of `masks`
+    extractors: list[str]
+    maps: list[str]
+
+    def to_json(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+    @classmethod
+    def from_json(cls, document: Mapping[str, Any]) -> Inputs:
+        return cls(**document)
+
+
+def make_inputs(trees_file: Path, policy_dir: Path) -> Inputs:
+    """The inputs of the trees' file `trees_file` and the policy table in `policy_dir`."""
+    document = json.loads(trees_file.read_text())
+    answers = list(document["answers"])
+    numeric, categorical = [], {}
+    for feature in document["features"]:
+        if feature["type"] == "categorical":
+            categorical[feature["name"]] = list(feature["categories"])
+        else:
+            numeric.append(feature["name"])
+    del document
+    manifest = json.loads((policy_dir / "manifest.json").read_text())
+    types = pl.read_parquet(policy_dir / "unit_types.parquet").sort("type")
+    index = {answer: position for position, answer in enumerate(answers)}
+    masks: list[list[int]] = [list(range(len(answers)))]
+    mask_index: dict[str, int] = {}
+    table = builders.answers_of(pl.read_parquet(policy_dir / "builder_types.parquet")).sort(
+        "game", "builder_unit"
+    )
+    rows: dict[tuple[int, ...], int] = {}
+    for game, unit, options in table.iter_rows():
+        allowed = (*sorted({index[option] for option in options if option in index}),)
+        allowed = (*allowed, index[UNKNOWN])
+        if allowed not in rows:
+            rows[allowed] = len(masks)
+            masks.append(list(allowed))
+        mask_index[f"{game}|{unit}"] = rows[allowed]
+    maps = sorted(pl.read_parquet(policy_dir / "games.parquet")["map"].unique().to_list())
+    return Inputs(
+        answers=answers,
+        numeric=numeric,
+        categorical=categorical,
+        roles=list(manifest["strategy"]["roles"]),
+        unit_types=types["unit_def"].to_list(),
+        masks=masks,
+        mask_index=mask_index,
+        extractors=list(manifest["extractors"]),
+        maps=maps,
+    )
+
+
+def signed_log(values: np.ndarray) -> np.ndarray:
+    return (np.sign(values) * np.log1p(np.abs(values))).astype(np.float32)
+
+
+# --- one game
+
+
+def _nearest(x: np.ndarray, z: np.ndarray, centre: tuple[float, float], limit: int) -> np.ndarray:
+    squared = (x - centre[0]) ** 2 + (z - centre[1]) ** 2
+    if squared.size <= limit:
+        return np.argsort(squared, kind="stable")
+    chosen = np.argpartition(squared, limit - 1)[:limit]
+    return chosen[np.argsort(squared[chosen], kind="stable")]
+
+
+def _nearest_of(x, z, centre, candidates: np.ndarray) -> int:
+    """The index of the candidate (a boolean mask over x, z) nearest to `centre`, or -1."""
+    if not candidates.any():
+        return -1
+    squared = np.where(candidates, (x - centre[0]) ** 2 + (z - centre[1]) ** 2, np.inf)
+    return int(np.argmin(squared))
+
+
+def place_label(
+    place: tuple[float, float], anchors_x: np.ndarray, anchors_z: np.ndarray, valid: np.ndarray
+) -> tuple[int, int]:
+    """The anchor nearest to `place` by the larger axis distance among the `valid` ones and
+    the cell of the place in its grid, or (-1, -1) when no anchor's grid reaches it."""
+    if not valid.any():
+        return -1, -1
+    distance = np.maximum(np.abs(anchors_x - place[0]), np.abs(anchors_z - place[1]))
+    distance = np.where(valid, distance, np.inf)
+    anchor = int(np.argmin(distance))
+    if distance[anchor] >= HALF_GRID:
+        return -1, -1
+    column = int(np.floor((place[0] - anchors_x[anchor] + HALF_GRID) / CELL))
+    row = int(np.floor((place[1] - anchors_z[anchor] + HALF_GRID) / CELL))
+    column, row = min(max(column, 0), GRID - 1), min(max(row, 0), GRID - 1)
+    return anchor, column * GRID + row
+
+
+def cell_centre(cell: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The offset of a cell's centre from its anchor."""
+    column, row = np.divmod(cell, GRID)
+    return (column + 0.5) * CELL - HALF_GRID, (row + 0.5) * CELL - HALF_GRID
+
+
+def order_kind(row: Mapping[str, Any], extractors: set[str]) -> int:
+    if row["kind"] == "factory":
+        return FACTORY
+    if row["kind"] == "structure":
+        return EXTRACTOR if row["answer"] in extractors else STRUCTURE
+    if row["job_target"] == "area":
+        return AREA_JOB
+    if not row["target_resolved"]:
+        return UNRESOLVED_JOB
+    job = row["job"]
+    if job == "assist":
+        return GUARD if row["job_command"] == "GUARD" else ASSIST_BUILD
+    if job == "repair":
+        return REPAIR
+    if job == "resurrect":
+        return RESURRECT
+    if job == "reclaim":
+        return RECLAIM_FEATURE if row["target_feature"] is not None else RECLAIM_UNIT
+    return UNRESOLVED_JOB
+
+
+def _empty(count: int) -> dict[str, np.ndarray]:
+    sequence = (count, SEQUENCE)
+    return {
+        "numeric": None,  # filled from the steps
+        "units_type": np.zeros((count, MAX_UNITS), np.int16),
+        "units_side": np.zeros((count, MAX_UNITS), np.int8),
+        "units_task": np.full((count, MAX_UNITS), -1, np.int8),
+        "units_dx": np.zeros((count, MAX_UNITS), np.int16),
+        "units_dz": np.zeros((count, MAX_UNITS), np.int16),
+        "units_health": np.full((count, MAX_UNITS), HEALTH_UNKNOWN, np.uint8),
+        "units_build": np.zeros((count, MAX_UNITS), np.uint8),
+        "units_age": np.zeros((count, MAX_UNITS), np.uint8),
+        "units_flags": np.zeros((count, MAX_UNITS), np.uint8),
+        "features_dx": np.zeros((count, MAX_FEATURES), np.int16),
+        "features_dz": np.zeros((count, MAX_FEATURES), np.int16),
+        "features_metal": np.zeros((count, MAX_FEATURES), np.float16),
+        "features_energy": np.zeros((count, MAX_FEATURES), np.float16),
+        "features_wreck": np.full((count, MAX_FEATURES), -1, np.int16),
+        "features_present": np.zeros((count, MAX_FEATURES), np.uint8),
+        "spots_dx": np.zeros((count, MAX_SPOTS), np.int16),
+        "spots_dz": np.zeros((count, MAX_SPOTS), np.int16),
+        "spots_metal": np.zeros((count, MAX_SPOTS), np.float16),
+        "spots_state": np.full((count, MAX_SPOTS), -1, np.int8),
+        "orders_what": np.full(sequence, -1, np.int16),
+        "orders_kind": np.zeros(sequence, np.int8),
+        "orders_target": np.full(sequence, -1, np.int16),
+        "orders_spot": np.full(sequence, -1, np.int16),
+        "orders_anchor": np.full(sequence, -1, np.int16),
+        "orders_cell": np.full(sequence, -1, np.int16),
+        "orders_facing": np.full(sequence, -1, np.int8),
+        "orders_dx": np.zeros(sequence, np.int16),
+        "orders_dz": np.zeros(sequence, np.int16),
+        "orders_has_place": np.zeros(sequence, np.uint8),
+        "orders_stop": np.full(sequence, -1, np.int8),
+        "orders_baseline": np.full(sequence, -1, np.int8),
+        "batch_size": np.zeros(count, np.int16),
+    }
+
+
+def _clip16(values: np.ndarray) -> np.ndarray:
+    return np.clip(np.round(values), -32000, 32000).astype(np.int16)
+
+
+def game_samples(
+    steps: pl.DataFrame,
+    orders: pl.DataFrame,
+    game,
+    inputs: Inputs,
+    type_moves: np.ndarray,
+    arrays: dict[str, np.ndarray],
+    offset: int,
+) -> None:
+    """Fill the rows `offset` onwards of `arrays` with the samples of one game's `steps`
+    (sorted as stored), from its policy-table `orders` (order view) and its entities."""
+    answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
+    unknown = answer_index[UNKNOWN]
+    extractors = set(inputs.extractors)
+    orders = orders.sort("player_slot", "decision_index")
+    rows = orders.to_dicts()
+    position = {(row["player_slot"], row["decision_index"]): k for k, row in enumerate(rows)}
+    views: dict[tuple[int, int], Any] = {}
+    for sample, (slot, decision) in enumerate(
+        steps.select("player_slot", "decision_index").iter_rows(), start=offset
+    ):
+        start = position.get((slot, decision))
+        if start is None:
+            continue
+        first = rows[start]
+        key = (first["state_frame"], slot)
+        if key not in views:
+            views = {key: game.at(*key)}  # the steps of one frame come together
+        view = views[key]
+        units, features, spots = view.units, view.features, view.spots
+        if first["builder_x"] is not None:
+            centre = (float(first["builder_x"]), float(first["builder_z"]))
+        else:
+            own = units["side"] == OWN
+            centre = (
+                (float(units["x"][own].mean()), float(units["z"][own].mean()))
+                if own.any()
+                else (0.0, 0.0)
+            )
+
+        chosen_units = _nearest(units["x"], units["z"], centre, MAX_UNITS)
+        count = chosen_units.size
+        arrays["units_type"][sample, :count] = units["type"][chosen_units]
+        arrays["units_side"][sample, :count] = units["side"][chosen_units]
+        arrays["units_task"][sample, :count] = units["task"][chosen_units]
+        arrays["units_dx"][sample, :count] = _clip16(units["x"][chosen_units] - centre[0])
+        arrays["units_dz"][sample, :count] = _clip16(units["z"][chosen_units] - centre[1])
+        health = units["health"][chosen_units]
+        arrays["units_health"][sample, :count] = np.where(
+            np.isnan(health), HEALTH_UNKNOWN, np.round(np.nan_to_num(health) * 100)
+        ).astype(np.uint8)
+        arrays["units_build"][sample, :count] = np.round(
+            np.clip(units["build"][chosen_units], 0, 1) * 100
+        ).astype(np.uint8)
+        arrays["units_age"][sample, :count] = np.clip(
+            units["place_age"][chosen_units] // 2, 0, 255
+        ).astype(np.uint8)
+        unit_types = units["type"][chosen_units]
+        moves = type_moves[np.clip(unit_types, 0, type_moves.size - 1)]
+        arrays["units_flags"][sample, :count] = (
+            UNIT_PRESENT
+            | np.where(units["finished"][chosen_units], UNIT_FINISHED, 0)
+            | np.where(units["in_sight"][chosen_units], UNIT_IN_SIGHT, 0)
+            | np.where(moves, UNIT_MOVES, 0)
+        ).astype(np.uint8)
+        unit_slot = {int(unit): k for k, unit in enumerate(units["unit_id"][chosen_units])}
+
+        chosen_features = _nearest(features["x"], features["z"], centre, MAX_FEATURES)
+        count = chosen_features.size
+        arrays["features_dx"][sample, :count] = _clip16(features["x"][chosen_features] - centre[0])
+        arrays["features_dz"][sample, :count] = _clip16(features["z"][chosen_features] - centre[1])
+        arrays["features_metal"][sample, :count] = features["metal"][chosen_features]
+        arrays["features_energy"][sample, :count] = features["energy"][chosen_features]
+        arrays["features_wreck"][sample, :count] = features["wreck_of"][chosen_features]
+        arrays["features_present"][sample, :count] = 1
+        feature_slot = {
+            int(feature): k for k, feature in enumerate(features["feature_id"][chosen_features])
+        }
+
+        count = min(spots["x"].size, MAX_SPOTS)
+        arrays["spots_dx"][sample, :count] = _clip16(spots["x"][:count] - centre[0])
+        arrays["spots_dz"][sample, :count] = _clip16(spots["z"][:count] - centre[1])
+        arrays["spots_metal"][sample, :count] = spots["metal"][:count]
+        arrays["spots_state"][sample, :count] = spots["state"][:count]
+        spot_slot = {int(spot): k for k, spot in enumerate(spots["spot"][:count])}
+
+        # the anchors of a place: the builder, the previous order, friendly units, spots
+        anchors_x = np.zeros(ANCHORS, np.float32)
+        anchors_z = np.zeros(ANCHORS, np.float32)
+        valid = np.zeros(ANCHORS, bool)
+        anchors_x[ANCHOR_BUILDER], anchors_z[ANCHOR_BUILDER] = centre
+        valid[ANCHOR_BUILDER] = True
+        friendly = units["side"][chosen_units] <= ALLY
+        anchor_units = slice(ANCHOR_UNITS, ANCHOR_UNITS + chosen_units.size)
+        anchors_x[anchor_units] = units["x"][chosen_units]
+        anchors_z[anchor_units] = units["z"][chosen_units]
+        valid[anchor_units] = friendly
+        anchor_spots = slice(ANCHOR_SPOTS, ANCHOR_SPOTS + count)
+        anchors_x[anchor_spots] = spots["x"][:count]
+        anchors_z[anchor_spots] = spots["z"][:count]
+        valid[anchor_spots] = True
+
+        builder_id = first["builder_id"]
+        not_builder = units["unit_id"] != (builder_id if builder_id is not None else -1)
+        friendly_all = units["side"] <= ALLY
+        arrays["batch_size"][sample] = first["batch_size"]
+        previous: tuple[float, float] | None = None
+        for step in range(SEQUENCE):
+            index = start + step
+            if index >= len(rows):
+                break
+            row = rows[index]
+            if step and (
+                row["player_slot"] != slot
+                or row["batch_index"] != first["batch_index"]
+                or row["in_batch"] != first["in_batch"] + step
+            ):
+                break
+            kind = order_kind(row, extractors)
+            arrays["orders_what"][sample, step] = answer_index.get(row["answer"], unknown)
+            arrays["orders_kind"][sample, step] = kind
+            arrays["orders_stop"][sample, step] = int(row["in_batch"] >= row["batch_size"] - 1)
+            where: tuple[float, float] | None = None
+            if row["kind"] == "structure" and row["place_x"] is not None:
+                where = (float(row["place_x"]), float(row["place_z"]))
+                if row["facing"] is not None:
+                    arrays["orders_facing"][sample, step] = row["facing"]
+            elif kind == AREA_JOB and row["place_x"] is not None:
+                where = (float(row["place_x"]), float(row["place_z"]))
+            elif row["kind"] == "job" and row["target_x"] is not None:
+                where = (float(row["target_x"]), float(row["target_z"]))
+            if where is not None:
+                arrays["orders_dx"][sample, step] = _clip16(np.array(where[0] - centre[0]))
+                arrays["orders_dz"][sample, step] = _clip16(np.array(where[1] - centre[1]))
+                arrays["orders_has_place"][sample, step] = 1
+
+            baseline = -1
+            if kind == EXTRACTOR:
+                if row["spot"] is not None and int(row["spot"]) in spot_slot:
+                    arrays["orders_spot"][sample, step] = spot_slot[int(row["spot"])]
+                upgrade = any(mark in row["answer"] for mark in UPGRADE_EXTRACTOR_MARKS)
+                wanted = spots["state"] == (TAKEN_OWN if upgrade else FREE)
+                found = _nearest_of(spots["x"], spots["z"], centre, wanted)
+                baseline = int(
+                    row["spot"] is not None and found >= 0 and spots["spot"][found] == row["spot"]
+                )
+            elif kind == STRUCTURE and where is not None:
+                valid[ANCHOR_PREVIOUS] = previous is not None
+                if previous is not None:
+                    anchors_x[ANCHOR_PREVIOUS], anchors_z[ANCHOR_PREVIOUS] = previous
+                anchor, cell = place_label(where, anchors_x, anchors_z, valid)
+                arrays["orders_anchor"][sample, step] = anchor
+                arrays["orders_cell"][sample, step] = cell
+            elif kind in (ASSIST_BUILD, GUARD, REPAIR, RECLAIM_UNIT):
+                target = row["target_unit"]
+                if target is not None and int(target) in unit_slot:
+                    arrays["orders_target"][sample, step] = unit_slot[int(target)]
+                candidates = {
+                    ASSIST_BUILD: friendly_all & ~units["finished"] & not_builder,
+                    GUARD: friendly_all & not_builder,
+                    REPAIR: friendly_all & units["finished"] & not_builder,
+                    RECLAIM_UNIT: not_builder,
+                }[kind]
+                found = _nearest_of(units["x"], units["z"], centre, candidates)
+                baseline = int(found >= 0 and units["unit_id"][found] == target)
+            elif kind in (RECLAIM_FEATURE, RESURRECT):
+                target = row["target_feature"]
+                if target is not None and int(target) in feature_slot:
+                    arrays["orders_target"][sample, step] = MAX_UNITS + feature_slot[int(target)]
+                candidates = (
+                    (features["metal"] > 0) | (features["energy"] > 0)
+                    if kind == RECLAIM_FEATURE
+                    else features["wreck_of"] >= 0
+                )
+                found = _nearest_of(features["x"], features["z"], centre, candidates)
+                baseline = int(found >= 0 and features["feature_id"][found] == target)
+            arrays["orders_baseline"][sample, step] = baseline
+            previous = where
+
+
+def strategy_arrays(
+    steps: pl.DataFrame, strategies: pl.DataFrame, roles: Sequence[str]
+) -> dict[str, np.ndarray]:
+    """The strategy of each step's player (`reason8.context.strategy`) as arrays."""
+    role_index = {role: position for position, role in enumerate(roles)}
+    found = {
+        (row["match_id"], row["player_slot"]): row
+        for row in strategies.filter(
+            pl.col("match_id").is_in(steps["match_id"].unique().implode())
+        ).iter_rows(named=True)
+    }
+    count = steps.height
+    opening = np.full((count, OPENING), -1, np.int16)
+    factories = np.full((count, FACTORIES), -1, np.int16)
+    have = np.zeros((count, len(STRATEGY_MINUTES), len(roles)), np.uint8)
+    known = np.zeros((count, len(STRATEGY_MINUTES)), np.uint8)
+    cache: dict[tuple[int, int], tuple] = {}
+    for sample, key in enumerate(steps.select(*PLAYER).iter_rows()):
+        if key not in cache:
+            row = found.get(key)
+            first = np.full(OPENING, -1, np.int16)
+            built = np.full(FACTORIES, -1, np.int16)
+            had = np.zeros((len(STRATEGY_MINUTES), len(roles)), np.uint8)
+            reached = np.zeros(len(STRATEGY_MINUTES), np.uint8)
+            if row is not None:
+                names = (row["opening"] or [])[:OPENING]
+                first[: len(names)] = [role_index.get(name, len(roles) - 1) for name in names]
+                names = (row["factories"] or [])[:FACTORIES]
+                built[: len(names)] = [role_index.get(name, len(roles) - 1) for name in names]
+                for k, minute in enumerate(STRATEGY_MINUTES):
+                    counts = row[f"counts_{minute}"]
+                    if counts is not None:
+                        had[k] = np.asarray(counts) > 0
+                        reached[k] = 1
+            cache[key] = (first, built, had, reached)
+        opening[sample], factories[sample], have[sample], known[sample] = cache[key]
+    return {
+        "strategy_opening": opening,
+        "strategy_factories": factories,
+        "strategy_roles": have,
+        "strategy_known": known,
+    }
+
+
+def vector_arrays(steps: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
+    numeric = np.column_stack(
+        [steps[name].cast(pl.Float32).fill_null(0.0).to_numpy() for name in inputs.numeric]
+    )
+    categorical = np.column_stack(
+        [
+            steps[name]
+            .cast(pl.String)
+            .replace_strict(
+                {value: code for code, value in enumerate(values)},
+                default=len(values),
+                return_dtype=pl.Int16,
+            )
+            .to_numpy()
+            for name, values in inputs.categorical.items()
+        ]
+    )
+    return {
+        "numeric": signed_log(np.nan_to_num(numeric)).astype(np.float16),
+        "categorical": categorical.astype(np.int16),
+    }
+
+
+def meta_arrays(steps: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
+    answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
+    unknown = answer_index[UNKNOWN]
+    keys = [
+        f"{game}|{unit}" for game, unit in steps.select("game_version", "builder_unit").iter_rows()
+    ]
+    kind_index = {kind: position for position, kind in enumerate(BUILDER_KINDS)}
+    map_index = {name: position for position, name in enumerate(inputs.maps)}
+    return {
+        "match_id": steps["match_id"].to_numpy().astype(np.int64),
+        "player_slot": steps["player_slot"].to_numpy().astype(np.int16),
+        "step_idx": steps["step_idx"].to_numpy().astype(np.int32),
+        "frame": steps["frame"].to_numpy().astype(np.int32),
+        "what": np.array(
+            [answer_index.get(unit, unknown) for unit in steps["unit"].to_list()], np.int16
+        ),
+        "mask": np.array([inputs.mask_index.get(key, 0) for key in keys], np.int16),
+        "builder_kind": np.array(
+            [kind_index.get(kind, len(BUILDER_KINDS) - 1) for kind in steps["builder_kind"]],
+            np.int8,
+        ),
+        "map": np.array([map_index.get(name, -1) for name in steps["map"]], np.int8),
+        "in_opening": steps["in_opening"].fill_null(False).to_numpy().astype(np.uint8),
+        "clicked": (steps["via"] == "COMMAND").fill_null(False).to_numpy().astype(np.uint8),
+    }
+
+
+_DATASETS: dict[str, PolicyDataset] = {}
+
+
+def part_samples(
+    part: Path, policy_dir: Path, inputs: Inputs, out: Path, type_moves: np.ndarray
+) -> dict[str, Any]:
+    """The samples of one steps file `part` (one split, a chunk of games), written to the
+    directory `out` as one NumPy file per array; their count and how long it took."""
+    started = time.monotonic()
+    columns = list(dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical]))
+    steps = (
+        pl.read_parquet(part, columns=columns)
+        .filter(pl.col("step_idx").is_not_null())
+        .sort(*PLAYER, "step_idx")
+    )
+    split = steps["split"][0]
+    if split not in _DATASETS:
+        _DATASETS[split] = PolicyDataset(policy_dir, split, columns=["match_id"])
+    dataset = _DATASETS[split]
+    games = steps["match_id"].unique().sort().to_list()
+    orders = (
+        pl.scan_parquet(policy_dir / f"{split}.parquet")
+        .filter(pl.col("match_id").is_in(games), pl.col("builder_index") == 0)
+        .select(POLICY_COLUMNS)
+        .collect()
+    )
+    arrays = _empty(steps.height)
+    offset = 0
+    for match_id, game_steps in steps.group_by("match_id", maintain_order=True):
+        game = dataset.game(match_id[0])
+        game_samples(
+            game_steps,
+            orders.filter(pl.col("match_id") == match_id[0]),
+            game,
+            inputs,
+            type_moves,
+            arrays,
+            offset,
+        )
+        offset += game_steps.height
+        del game
+    arrays |= vector_arrays(steps, inputs)
+    arrays |= meta_arrays(steps, inputs)
+    strategies = pl.read_parquet(policy_dir / "strategies.parquet")
+    arrays |= strategy_arrays(steps, strategies, inputs.roles)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, array in arrays.items():
+        np.save(out / f"{name}.npy", array)
+    return {"part": out.name, "samples": steps.height, "seconds": time.monotonic() - started}
+
+
+def type_moves_of(policy_dir: Path, unit_types: Sequence[str]) -> np.ndarray:
+    """Whether each unit type moves, from the units timelines of the validation split."""
+    found = (
+        pl.scan_parquet(policy_dir / "timelines" / "units" / "validation.parquet")
+        .group_by("unit_def")
+        .agg(pl.col("moves").first())
+        .collect()
+    )
+    moves = dict(zip(found["unit_def"].to_list(), found["moves"].to_list(), strict=True))
+    return np.array([bool(moves.get(name, True)) for name in unit_types], bool)
+
+
+def tree_scores(model, answers: pl.DataFrame, part: Path, out: Path) -> None:
+    """The masked scores (ADR 0007) the trees' `model` (`reason8.models.builder.FileModel`)
+    gets on the steps of `part`, in the samples' order, written next to the samples as
+    ``trees_top1``, ``trees_top3`` and ``trees_log_loss``. `answers` are the answers of each
+    builder type (`reason8.context.builders.answers_of`)."""
+    from reason8.models.builder import score_in_chunks
+
+    frame = pl.read_parquet(part).filter(pl.col("step_idx").is_not_null()).sort(*PLAYER, "step_idx")
+    scored = score_in_chunks(model, frame, answers) if frame.height else None
+    if scored is None:
+        return
+    np.save(out / "trees_top1.npy", scored.masked.top1.astype(np.uint8))
+    np.save(out / "trees_top3.npy", scored.masked.top3.astype(np.uint8))
+    np.save(out / "trees_log_loss.npy", scored.masked.log_loss.astype(np.float32))
+
+
+#: The last array `part_samples` writes: a chunk that has it is complete.
+LAST_ARRAY = "strategy_known"
+
+
+def complete(directory: Path) -> bool:
+    return (directory / f"{LAST_ARRAY}.npy").is_file()
+
+
+def renumber_masks(part: Path, inputs: Inputs, out: Path) -> None:
+    """Write the builders' masks of the samples of `part` again, numbered as `inputs`."""
+    steps = (
+        pl.read_parquet(part, columns=[*PLAYER, "step_idx", "game_version", "builder_unit"])
+        .filter(pl.col("step_idx").is_not_null())
+        .sort(*PLAYER, "step_idx")
+    )
+    keys = [
+        f"{game}|{unit}" for game, unit in steps.select("game_version", "builder_unit").iter_rows()
+    ]
+    masks = np.array([inputs.mask_index.get(key, 0) for key in keys], np.int16)
+    if masks.shape != np.load(out / "mask.npy", mmap_mode="r").shape:
+        raise RuntimeError(f"{out}: the samples do not match the steps of {part}")
+    np.save(out / "mask.npy", masks)
+
+
+def prepare(
+    table_dir: Path,
+    policy_dir: Path,
+    trees_file: Path,
+    out: Path,
+    workers: int,
+    games_per_chunk: int = GAMES_PER_CHUNK,
+    steps_dir: Path | None = None,
+    log=lambda message: print(message, file=sys.stderr, flush=True),
+) -> dict[str, Any]:
+    """Write the samples of every split of the decision table `table_dir` and the policy
+    table `policy_dir` to `out`, with the inputs of `trees_file`, using `workers`
+    processes; the manifest written next to them.
+
+    The steps are written to `steps_dir` (default: a new directory under the data
+    directory's scratch) and removed at the end. A run that stopped is resumed by giving
+    its `steps_dir`: the steps files there are taken as they are, and the chunks whose
+    samples are complete are kept, with their masks numbered again."""
+    from reason8.models import trees
+    from reason8.models.builder import GROUPS, FileModel, booster_of
+
+    started = time.monotonic()
+    inputs = make_inputs(trees_file, policy_dir)
+    type_moves = type_moves_of(policy_dir, inputs.unit_types)
+    scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"
+    if not any(scratch.glob("part-*.parquet")):
+        log(f"writing the steps to {scratch}")
+        load_builder_steps(
+            table_dir,
+            list(GROUPS),
+            games_per_chunk=games_per_chunk,
+            order_view=True,
+            parts_dir=scratch,
+        )
+    parts = sorted(scratch.glob("part-*.parquet"))
+    log(f"{len(parts)} steps files in {time.monotonic() - started:.0f} s")
+    done = [part for part in parts if complete(out / part.stem.split("-")[1] / part.stem)]
+    for part in done:
+        renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem)
+    if done:
+        log(f"{len(done)} chunks already done, their masks numbered again")
+    context = multiprocessing.get_context("spawn")
+    results = []
+    with ProcessPoolExecutor(workers, mp_context=context) as pool:
+        futures = []
+        for part in parts:
+            if part in done:
+                continue
+            split = part.stem.split("-")[1]
+            futures.append(
+                pool.submit(
+                    part_samples, part, policy_dir, inputs, out / split / part.stem, type_moves
+                )
+            )
+        for future in futures:
+            result = future.result()
+            results.append(result)
+            log(f"{result['part']}: {result['samples']} samples in {result['seconds']:.0f} s")
+    held_out = [part for part in parts if part.stem.split("-")[1] != "train"]
+    if held_out:
+        model = FileModel(trees.load(trees_file), booster_of(trees_file))
+        answers = builders.answers_of(pl.read_parquet(table_dir / "builder_types.parquet"))
+        for part in held_out:
+            tree_scores(model, answers, part, out / part.stem.split("-")[1] / part.stem)
+            log(f"{part.stem}: trees scored")
+        del model
+    for part in parts:
+        part.unlink()
+    scratch.rmdir()
+    manifest = {
+        "format": FORMAT,
+        "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "code": _code_version(),
+        "decision_table": str(table_dir.name),
+        "policy_table": str(policy_dir.name),
+        "trees": trees_file.name,
+        "inputs": inputs.to_json(),
+        "settings": {
+            "max_units": MAX_UNITS,
+            "max_features": MAX_FEATURES,
+            "max_spots": MAX_SPOTS,
+            "sequence": SEQUENCE,
+            "grid": GRID,
+            "cell": CELL,
+        },
+        "samples": {
+            split: sum(
+                np.load(directory / "what.npy", mmap_mode="r").shape[0]
+                for directory in sorted((out / split).iterdir())
+                if complete(directory)
+            )
+            for split in ("train", "validation", "test")
+            if (out / split).is_dir()
+        },
+        "seconds": time.monotonic() - started,
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    return manifest
