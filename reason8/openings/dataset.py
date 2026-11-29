@@ -898,7 +898,7 @@ def _readme(manifest: Mapping[str, Any]) -> str:
         "",
         "Opening build orders of the training slice, one row per build order.",
         "Built by `uv run reason8 dataset`; see",
-        "docs/reference/openings-dataset.md and docs/decisions/0012 in the repository.",
+        "docs/reference/openings-dataset.md and ADR 0015 (docs/decisions) in the repository.",
         "",
         f"- openings end: {_cutoff_text(manifest['opening'])}",
         f"- built: {manifest['built_at']}, code {manifest['code']['commit']}"

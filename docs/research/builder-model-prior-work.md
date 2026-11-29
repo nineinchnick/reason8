@@ -413,9 +413,10 @@ Hand-written AIs
 - Players often reclaim an area with one order rather than one wreck. The
   candidates are then cells of a grid, as M28AI and RNGAI use, rather than
   single features.
-- The state export does not record wrecks or other features yet
-  ([`state-extraction.md`](state-extraction.md#not-recorded-yet)); the target
-  model needs them first.
+- The state export records wrecks and other features with their metal and
+  energy
+  ([`state-extraction.md`](state-extraction.md#features-reclaim-and-builders-work-format-6)),
+  which a model of targets needs.
 
 ### Recommendation
 
