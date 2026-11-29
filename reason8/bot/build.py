@@ -31,10 +31,13 @@ The AI folder <shortName>/<version>/ is put together from five sources:
      when there is no learned model. Our library decides the builders' next
      orders whenever the AI folder has either model; `--limits-only` installs
      neither, so BARb decides.
-  5. the learned builder model (--model: a file of `reason8 model train`, by
-     default whole_game/builder_v2 in the data directory's models/), copied to
-     reason8/builder_model.json when it exists. It is built from private data
-     and never committed; without it the stand-in answers.
+  5. the neural policy (--policy: a file of `reason8 policy export`, by default
+     neural_policy_v1_no_strategy in the data directory's models/), copied to
+     reason8/policy.r8policy when it exists: our library plays it (ADR 0006).
+     Without it, the learned trees (--model: a file of `reason8 model train`,
+     by default whole_game/builder_v2), copied to reason8/builder_model.json
+     when it exists. Both are built from private data and never committed;
+     without either the stand-in answers.
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
 
@@ -80,6 +83,10 @@ REACTION_TABLE = "reason8/reaction_table.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 STAND_IN = "reason8/stand_in.txt"  # read by our library (ai/native/NextOrder.cpp)
 MODEL = "reason8/builder_model.json"  # the learned model, read by our library instead
+POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library before the trees
+# in <REASON8_DATA_DIR>/models/: the policy trained without the strategy summary
+DEFAULT_POLICY = "neural_policy_v1_no_strategy"
+POLICY_SUFFIX = ".r8policy"
 # in <REASON8_DATA_DIR>/models/: the model of the first 20 minutes, which the bot plays for
 DEFAULT_MODEL = "whole_game/builder_v2"
 NO_MODEL = "none"
@@ -322,6 +329,7 @@ def assemble(
     short_name: str | None = None,
     roles: Mapping[tuple[str, str], str] | None = None,
     model: Path | None = None,
+    policy: Path | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -330,8 +338,9 @@ def assemble(
     Reason8 (ADR 0003). It has neither the learned model nor the stand-in, so our library
     leaves every order to BARb. `library` replaces the engine's library (None keeps
     it); `short_name` installs the AI under another name. `roles` are the start positions'
-    roles (`position_roles`), for the model's inputs; `model` the learned builder model's
-    file (None: the stand-in answers).
+    roles (`position_roles`), for the model's inputs; `policy` the neural policy's file,
+    which our library plays when it is there; else `model`, the learned trees' file (None:
+    the stand-in answers).
     """
     files: dict[str, bytes] = {}
 
@@ -398,7 +407,12 @@ def assemble(
     if not limits_only:  # without a model in the AI's folder our library leaves it to BARb
         files[STAND_IN] = stand_in_text(stand_in).encode("utf-8")
     model_facts = None
-    if model is not None and not limits_only:
+    policy_facts = None
+    if policy is not None and not limits_only:
+        content = policy.read_bytes()
+        files[POLICY] = content
+        policy_facts = {"name": policy.stem, "bytes": len(content), "sha256": sha256(content)}
+    elif model is not None and not limits_only:
         content = model.read_bytes()
         files[MODEL] = content
         model_facts = {
@@ -424,7 +438,9 @@ def assemble(
         "next_order_sha256": file_sha256(next_order_path),
         "stand_in_sha256": file_sha256(stand_in_path),
         "stand_in_rows": len(stand_in.get("rows", [])),
-        # the learned model, or None: the stand-in answers
+        # the neural policy, or None: the trees or the stand-in answer
+        "policy": policy_facts,
+        # the learned trees, or None: the policy or the stand-in answers
         "builder_model": model_facts,
         "usual_metal_spot_positions": len(next_order.get("metal_spots", [])),
         "positions_with_role": sum(
@@ -454,6 +470,24 @@ def find_model(choice: str | None) -> Path | None:
     raise SystemExit(f"no builder model at {path}")
 
 
+def find_policy(choice: str | None) -> Path | None:
+    """The neural policy to install: a file, or a name in the data directory's models/
+    (``neural_policy_v1_no_strategy`` finds ``models/neural_policy_v1_no_strategy.r8policy``).
+    None when the choice is `NO_MODEL`, or when it is the default and that file is not
+    there: the trees then answer. A policy asked for by name or path must exist."""
+    choice = choice or DEFAULT_POLICY
+    if choice == NO_MODEL:
+        return None
+    path = Path(choice)
+    if not path.suffix:
+        path = data_dir() / "models" / f"{choice}{POLICY_SUFFIX}"
+    if path.is_file():
+        return path.resolve()
+    if choice == DEFAULT_POLICY:
+        return None
+    raise SystemExit(f"no policy at {path}")
+
+
 def build(args: argparse.Namespace) -> dict:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = find_engine(data_dir, args.engine)
@@ -475,6 +509,7 @@ def build(args: argparse.Namespace) -> dict:
         short_name=args.short_name,
         roles=position_roles(load_map_list()),
         model=find_model(args.model),
+        policy=find_policy(args.policy),
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
@@ -532,6 +567,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the learned builder model: a name in <data dir>/models/ (default "
         f"{DEFAULT_MODEL}, left out when it is not there), a file, or '{NO_MODEL}' for the "
         "stand-in",
+    )
+    parser.add_argument(
+        "--policy",
+        default=DEFAULT_POLICY,
+        help="the neural policy, played instead of the trees: a name in <data dir>/models/ "
+        f"(default {DEFAULT_POLICY}, left out when it is not there), a .r8policy file, or "
+        f"'{NO_MODEL}' to play the trees (--model)",
     )
     parser.add_argument(
         "--allow-base-drift",

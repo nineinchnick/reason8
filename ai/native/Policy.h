@@ -109,7 +109,7 @@ inline float SignedLog(float value)
 inline std::int16_t Offset(double value)
 {
 	const double rounded = std::nearbyint(value);
-	return static_cast<std::int16_t>(std::clamp(rounded, -32000.0, 32000.0));
+	return static_cast<std::int16_t>(std::clamp<double>(rounded, -32000, 32000));
 }
 
 /* The offset of a cell's centre from its anchor (reason8.policy.samples.cell_centre). */

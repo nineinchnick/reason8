@@ -98,6 +98,17 @@ constexpr int LOST_FRAMES = 30;
  * again, and to no order for this long: 30 s of game time. */
 constexpr int REFUSED_FRAMES = 30 * 30;
 
+/* A place the policy scores for a structure, or a metal spot it scores for an
+ * extractor, kept with the order so that a place the engine refuses can be
+ * chosen again in the policy's order. */
+struct RankedPlace {
+	float x = 0.f;
+	float z = 0.f;
+	int spot = -1;         // a metal spot's index, -1 for a place
+	float logProbability = 0.f;
+	std::string what;      // how the policy got there, for the log
+};
+
 /* One order the bot gave a builder or factory. */
 struct OwnOrder {
 	int unitId = -1;
@@ -116,6 +127,8 @@ struct OwnOrder {
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
 	int attempts = 1;
 	int startedUnit = -1;  // BUILD: what it started, once the engine created it
+	std::vector<RankedPlace> ranked;  // the policy's places or spots, most likely first
+	std::vector<std::pair<float, float>> refused;  // places the engine refused for it
 
 	// progress, for STUCK_FRAMES
 	float lastX = 0.f;
@@ -125,6 +138,19 @@ struct OwnOrder {
 	bool IsBuild() const { return command == Command::BUILD; }
 	bool IsStructure() const { return command == Command::BUILD && pick != Pick::TARGET; }
 };
+
+/* Whether (x, z) is within `radius` of a place the engine refused for `order`. */
+inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
+{
+	for (const auto& [refusedX, refusedZ] : order.refused) {
+		const float dx = refusedX - x;
+		const float dz = refusedZ - z;
+		if (dx * dx + dz * dz < radius * radius) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /* Whether `order`'s builder has made no progress for STUCK_FRAMES at `frame`:
  * it is at (x, z) and `working` tells whether it uses or makes resources (it

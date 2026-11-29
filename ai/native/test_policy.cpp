@@ -1,8 +1,9 @@
 /* Tests of Policy.h against the test vectors of the neural policy
  * (tests/models/policy_vectors.json, docs/reference/policy-file.md): for
  * every decision and every order of it, the logits of every head as PyTorch
- * computed them. ai/native/build.sh compiles and runs it before it builds the
- * library, with BARb's jsoncpp:
+ * computed them; and of the encoding of the live entities (LiveEntities.h)
+ * as reason8.policy.samples encodes them. ai/native/build.sh compiles and
+ * runs it before it builds the library, with BARb's jsoncpp:
  *
  *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_policy.cpp \
  *       <BARb>/src/lib/json/jsoncpp.cpp -o test_policy
@@ -14,15 +15,22 @@
  *
  * GPL-2.0-or-later. */
 
+#include "LiveEntities.h"
 #include "Policy.h"
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
+using reason8::EntitySlots;
+using reason8::LiveFeature;
+using reason8::LiveSpot;
+using reason8::LiveUnit;
 using reason8::PolicyInputs;
 using reason8::PolicyNetwork;
 using reason8::PreviousOrder;
@@ -37,6 +45,91 @@ void Fail(const std::string& what)
 		std::fprintf(stderr, "test_policy: %s\n", what.c_str());
 	}
 	++failures;
+}
+
+void Expect(bool condition, const std::string& what, int line)
+{
+	if (!condition) {
+		Fail("test_policy.cpp:" + std::to_string(line) + ": " + what);
+	}
+}
+
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+/* The encoding of the live entities, against values worked out by hand from
+ * reason8.policy.samples and reason8.context.entities. */
+void TestLiveEntities()
+{
+	namespace policy = reason8::policy;
+	// halves and offsets as NumPy stores them
+	EXPECT(policy::ToHalf(9.019176f) == 9.015625f);
+	EXPECT(policy::ToHalf(0.1f) == 0.0999755859375f);
+	EXPECT(policy::ToHalf(70000.f) == std::numeric_limits<float>::infinity());
+	EXPECT(policy::Offset(2.5) == 2 && policy::Offset(3.5) == 4 && policy::Offset(-40000.0) == -32000);
+
+	// a unit that moves is where it was last seen, with that snapshot's health
+	reason8::SeenPlaces seen;
+	seen.Snapshot(7, 150, 100.f, 200.f, 80, 100);
+	seen.Line(7, 200, 110.f, 210.f);  // an idle line: a place, no health
+	LiveUnit moving;
+	moving.id = 7;
+	moving.moves = true;
+	moving.x = 500.f;
+	reason8::PlaceAsSeen(moving, 299, seen.Find(7));
+	EXPECT(moving.x == 110.f && moving.z == 210.f && moving.ageFrames == 99 && moving.health == 80);
+	// a finished structure stands where it is, its health unknown
+	LiveUnit structure;
+	structure.x = 64.f;
+	structure.health = 50;
+	reason8::PlaceAsSeen(structure, 299, nullptr);
+	EXPECT(structure.x == 64.f && structure.health == policy::HEALTH_UNKNOWN && structure.ageFrames == 0);
+	// one being built and not in a snapshot yet is at 0, its health unknown
+	LiveUnit frame;
+	frame.finished = false;
+	frame.build = 70;
+	reason8::PlaceAsSeen(frame, 299, nullptr);
+	EXPECT(frame.build == 0 && frame.health == policy::HEALTH_UNKNOWN);
+	seen.Retain(std::set<int>{});
+	EXPECT(seen.Size() == 0);
+
+	// the nearest first, ties in their order; slots and offsets around the builder
+	std::vector<LiveUnit> units(3);
+	units[0].id = 10;
+	units[0].x = 300.f;
+	units[1].id = 11;
+	units[1].x = 100.4f;
+	units[1].moves = true;
+	units[2].id = 12;
+	units[2].x = -100.4f;
+	units[2].side = policy::ENEMY;
+	units[2].inSight = false;
+	std::vector<LiveFeature> features(1);
+	features[0].id = 99;
+	features[0].x = 10.f;
+	features[0].metal = 0.1f;
+	features[0].wreck = 3;
+	std::vector<LiveSpot> spots(2);
+	spots[0].index = 0;
+	spots[0].x = 1000.f;
+	spots[0].metal = 9.019176f;
+	spots[1].index = 1;
+	spots[1].x = 70.f;
+	std::vector<reason8::Extractor> extractors = {
+		{1000.f, 50.f, policy::SPOT_ENEMY}, {1010.f, 0.f, policy::SPOT_ALLY}, {75.f, 0.f, policy::SPOT_ENEMY}};
+	reason8::MarkSpots(spots, extractors);
+	EXPECT(spots[0].state == policy::SPOT_ALLY && spots[1].state == policy::SPOT_ENEMY);
+	PolicyInputs inputs;
+	EntitySlots slots;
+	reason8::FillEntities(inputs, slots, 0.f, 0.f, units, features, spots);
+	EXPECT(slots.units == 3 && slots.unitIds[0] == 11 && slots.unitIds[1] == 12 && slots.unitIds[2] == 10);
+	EXPECT(inputs.unitsDx[0] == 100 && inputs.unitsDx[1] == -100 && inputs.unitsDx[2] == 300);
+	EXPECT(inputs.unitsFlags[0] == (policy::UNIT_PRESENT | policy::UNIT_FINISHED | policy::UNIT_IN_SIGHT | policy::UNIT_MOVES));
+	EXPECT(inputs.unitsFlags[1] == (policy::UNIT_PRESENT | policy::UNIT_FINISHED) && inputs.unitsBuild[1] == 100);
+	EXPECT(inputs.unitsFlags[3] == 0 && inputs.unitsHealth[3] == policy::HEALTH_UNKNOWN && inputs.unitsTask[3] == -1);
+	EXPECT(slots.TargetSlot(12, false) == 1 && slots.TargetSlot(99, true) == policy::MAX_UNITS);
+	EXPECT(slots.TargetSlot(99, false) == -1 && slots.SpotSlot(1) == 1);
+	EXPECT(inputs.featuresMetal[0] == 0.0999755859375f && inputs.featuresWreck[0] == 3 && inputs.featuresPresent[1] == 0);
+	EXPECT(inputs.spotsMetal[0] == 9.015625f && inputs.spotsState[1] == policy::SPOT_ENEMY && inputs.spotsState[2] == -1);
 }
 
 double Seconds(std::chrono::steady_clock::time_point since)
@@ -130,6 +223,7 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "usage: test_policy <vectors.json>\n");
 		return 2;
 	}
+	TestLiveEntities();
 	const std::string vectorsPath = argv[1];
 	std::ifstream file(vectorsPath, std::ios::binary);
 	Json::CharReaderBuilder builder;

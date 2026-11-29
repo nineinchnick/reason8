@@ -341,6 +341,37 @@ def test_assemble_with_a_builder_model(tmp_path):
     assert "reason8/stand_in.txt" in files  # the stand-in stays, for a library without it
 
 
+def test_assemble_with_a_policy(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    policy = tmp_path / "neural_policy_v9.r8policy"
+    policy.write_bytes(b"R8POLICY")
+    model = tmp_path / "builder_v9.json"
+    model.write_bytes(b"{}")
+    inputs = make_inputs(tmp_path / "ai", stock_hash)
+    files, facts = build.assemble(**inputs, model=model, policy=policy)
+    # the policy plays; the trees are not installed beside it
+    assert files["reason8/policy.r8policy"] == b"R8POLICY"
+    assert "reason8/builder_model.json" not in files and facts["builder_model"] is None
+    assert facts["policy"]["name"] == "neural_policy_v9"
+    files, facts = build.assemble(
+        **make_inputs(tmp_path / "limits", stock_hash), limits_only=True, policy=policy
+    )
+    assert "reason8/policy.r8policy" not in files and facts["policy"] is None
+
+
+def test_find_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    assert build.find_policy(None) is None  # the default, not exported here: the trees
+    assert build.find_policy("none") is None
+    with pytest.raises(SystemExit, match="no policy"):
+        build.find_policy("neural_policy_v9")
+    (tmp_path / "models").mkdir()
+    default = tmp_path / "models" / f"{build.DEFAULT_POLICY}.r8policy"
+    default.write_bytes(b"R8POLICY")
+    assert build.find_policy(None) == default.resolve()
+    assert build.find_policy(str(default)) == default.resolve()
+
+
 def test_find_model(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     assert build.find_model(None) is None  # the default, not trained here: the stand-in

@@ -5,9 +5,10 @@
  * place or a target the library gathers the candidates the game allows, with
  * BARb's library answering the questions (can this site be built on, can the
  * builder get there, which metal spots are free, which features it sees),
- * and a PlacesAndTargets chooses one of them. Today that is NearestStandIn:
- * the usual metal spot first, otherwise the nearest candidate. A learned
- * policy replaces it behind the same interface. */
+ * and one of them is chosen. With the neural policy, the candidate it finds
+ * most likely (NextOrder.cpp); with the trees, a PlacesAndTargets:
+ * NearestStandIn, the usual metal spot first, otherwise the nearest
+ * candidate. */
 
 #ifndef REASON8_PLACES_AND_TARGETS_H
 #define REASON8_PLACES_AND_TARGETS_H
