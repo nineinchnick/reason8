@@ -210,6 +210,12 @@ public:
 			return nullptr;
 		}
 		std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		return FromBytes(bytes, error);
+	}
+
+	/* The policy of a file's bytes; null with `error` set when they are not one. */
+	static std::shared_ptr<const PolicyNetwork> FromBytes(const std::vector<char>& bytes, std::string& error)
+	{
 		auto network = std::shared_ptr<PolicyNetwork>(new PolicyNetwork());
 		if (!network->Read(bytes, error)) {
 			return nullptr;
@@ -581,11 +587,18 @@ private:
 				Tensor found;
 				std::size_t size = 1;
 				for (const Json::Value& dimension : tensor["shape"]) {
-					found.shape.push_back(dimension.asInt());
-					size *= dimension.asUInt();
+					const std::int64_t length = dimension.asInt64();
+					// no dimension of 0, none past what the file holds, and no product past it
+					if (length < 1 || static_cast<std::uint64_t>(length) > floats.size()
+						|| size > floats.size() / static_cast<std::size_t>(length) || found.shape.size() == 2) {
+						error = "tensor " + tensor["name"].asString() + " has a shape the file cannot hold";
+						return false;
+					}
+					found.shape.push_back(static_cast<int>(length));
+					size *= static_cast<std::size_t>(length);
 				}
 				const std::size_t offset = static_cast<std::size_t>(tensor["offset"].asUInt64());
-				if (offset + size > floats.size()) {
+				if (found.shape.empty() || offset > floats.size() || size > floats.size() - offset) {
 					error = "tensor " + tensor["name"].asString() + " is outside the file";
 					return false;
 				}
@@ -596,24 +609,110 @@ private:
 			error = std::string("malformed policy file: ") + exception.what();
 			return false;
 		}
-		for (const char* needed : {"numeric_mean", "numeric_scale", "vector.weight", "torso.0.weight", "torso.2.weight",
-				"entities.unit_type.weight", "entities.units.2.weight", "answer.weight", "position.weight",
-				"previous.weight", "order.weight", "what.weight", "given.weight", "stop.weight", "facing.weight",
-				"target_query.weight", "spot_query.weight", "anchor_query.weight", "unit_key.weight", "feature_key.weight",
-				"spot_key.weight", "special_key.weight", "special_anchors", "near_previous.0.weight", "cell.0.weight",
-				"cell.2.weight"}) {
-			if (tensors.count(needed) == 0) {
-				error = std::string("the policy file has no tensor ") + needed;
-				return false;
+		return Validate(error);
+	}
+
+	/* Whether every tensor the evaluation reads is there with the shape it
+	 * reads it with: each layer's weight as wide as its input and its bias as
+	 * long as its rows, each embedding with a row for every index it is looked
+	 * up with. A file that is complete but malformed would otherwise read
+	 * outside its numbers at decision time. */
+	bool Validate(std::string& error) const
+	{
+		constexpr int any = -1;
+		std::string problem;
+		// a tensor of `rows` (at least `minRows`) by `columns`; `any` for either
+		const auto need = [&](const std::string& tensorName, int rows, int columns, int minRows = 1) -> const Tensor* {
+			if (!problem.empty()) {
+				return nullptr;
 			}
-		}
-		if (Get("numeric_mean").Rows() != static_cast<int>(numericNames.size())
-			|| Get("what.weight").Rows() != static_cast<int>(answers.size())
-			|| Get("cell.2.weight").Rows() != policy::CELLS) {
-			error = "the policy file's tensors do not fit its inputs";
+			const auto found = tensors.find(tensorName);
+			if (found == tensors.end()) {
+				problem = "the policy file has no tensor " + tensorName;
+				return nullptr;
+			}
+			const Tensor& tensor = found->second;
+			const bool matrix = tensor.shape.size() == 2;
+			if ((columns != any && (!matrix || tensor.Columns() != columns)) || (rows != any && tensor.Rows() != rows)
+				|| tensor.Rows() < minRows) {
+				std::string shape;
+				for (int dimension : tensor.shape) {
+					shape += (shape.empty() ? "" : " x ") + std::to_string(dimension);
+				}
+				problem = "tensor " + tensorName + " is " + shape + ", not " + (rows == any ? "at least " + std::to_string(minRows) : std::to_string(rows))
+					+ " x " + (columns == any ? "any" : std::to_string(columns));
+				return nullptr;
+			}
+			return &tensor;
+		};
+		const auto vectorOf = [&](const std::string& tensorName, int length) {
+			const Tensor* tensor = need(tensorName, length, any);
+			if (tensor != nullptr && tensor->shape.size() != 1) {
+				problem = "tensor " + tensorName + " is not a vector";
+			}
+		};
+		// a layer y = W x + b with input `columns` wide; its rows, -1 when it is not right
+		const auto layer = [&](const std::string& prefix, int columns, int rows = -1) {
+			const Tensor* weight = need(prefix + ".weight", rows, columns);
+			if (weight == nullptr) {
+				return -1;
+			}
+			vectorOf(prefix + ".bias", weight->Rows());
+			return problem.empty() ? weight->Rows() : -1;
+		};
+		const int answerCount = static_cast<int>(answers.size());
+		const int numberCount = static_cast<int>(numericNames.size());
+		if (answerCount == 0) {
+			error = "the policy file has no answers";
 			return false;
 		}
-		return true;
+		vectorOf("numeric_mean", numberCount);
+		vectorOf("numeric_scale", numberCount);
+		int torsoInput = layer("vector", numberCount);
+		for (std::size_t column = 0; column < categorical.size(); ++column) {
+			const Tensor* embedding = need("categorical." + std::to_string(column) + ".weight", any, any);
+			torsoInput += embedding == nullptr ? 0 : embedding->Columns();
+		}
+		const int types = std::max(static_cast<int>(unitTypes.size()), radarBlip + 1);
+		const Tensor* unitType = need("entities.unit_type.weight", any, any, types);
+		const Tensor* side = need("entities.side.weight", any, any, 3);
+		const Tensor* task = need("entities.task.weight", any, any, static_cast<int>(workTasks.size()) + 1);
+		const Tensor* spotState = need("entities.spot_state.weight", any, any, 4);
+		if (!problem.empty()) {
+			error = problem;
+			return false;
+		}
+		const int offsets = 4;  // AppendOffsets
+		const int unitHidden = layer("entities.units.0", unitType->Columns() + side->Columns() + task->Columns() + offsets + 7);
+		const int entity = layer("entities.units.2", unitHidden);
+		layer("entities.features.2", layer("entities.features.0", unitType->Columns() + offsets + 3), entity);
+		layer("entities.spots.2", layer("entities.spots.0", spotState->Columns() + offsets + 1), entity);
+		const int torso = layer("torso.2", layer("torso.0", torsoInput + 6 * entity));
+		const Tensor* answer = need("answer.weight", any, any, answerCount + 1);
+		const Tensor* position = need("position.weight", any, any, policy::SEQUENCE);
+		if (!problem.empty()) {
+			error = problem;
+			return false;
+		}
+		layer("previous", answer->Columns() + 3 + position->Columns(), torso);
+		const int order = layer("order", torso);
+		layer("what", order, answerCount);
+		const int given = layer("given", order + answer->Columns());
+		layer("stop", given, 1);
+		layer("facing", given, 4);
+		const int query = layer("target_query", given);
+		layer("unit_key", entity, query);
+		layer("feature_key", entity, query);
+		layer("spot_key", entity, layer("spot_query", given, query));
+		layer("special_key", entity, layer("anchor_query", given, query));
+		const Tensor* special = need("special_anchors", any, any);
+		if (special != nullptr && static_cast<std::size_t>(special->Rows()) * special->Columns() < 2u * entity) {
+			problem = "tensor special_anchors has fewer than two anchors";
+		}
+		layer("near_previous.2", layer("near_previous.0", 2), 1);
+		layer("cell.2", layer("cell.0", given + entity), policy::CELLS);
+		error = problem;
+		return problem.empty();
 	}
 
 	const Tensor& Get(const std::string& tensorName) const { return tensors.at(tensorName); }
