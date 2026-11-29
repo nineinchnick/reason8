@@ -8,10 +8,6 @@ These notes come from reading the source:
   [Beyond-All-Reason](https://github.com/beyond-all-reason/Beyond-All-Reason)
   `luarules/configs/BARb/stable/`, `master` as of 2026-11-22
 
-The "Not covered yet" section at the end lists what still needs hands-on
-testing. Hook 1 below has since been built and run: see
-[`in-game.md`](../reference/in-game.md).
-
 ## Summary
 
 BARb, the AI that ships with BAR, does not plan. It is a C++ library
@@ -20,18 +16,15 @@ ship with the game. Its managers keep a pool of build tasks, and each idle
 unit takes the best one for itself, scored by priority, travel cost and
 safety. Its opening is a weighted random pick from a few hand-written
 sequences per factory; after that each factory draws units from hand-tuned
-probability tables by income. Those tables have the same shape as a model's
-output, so the cheapest way in is to replace them with numbers learned from
-replays and let BARb play the rest of the game.
+probability tables by income.
 
-Used in
-[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
-(Reason8 is built on BARb's library and gives its own orders). The first
-learned model goes one hook deeper, to the task an idle builder takes (hook 5
-below,
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-BARb's military layer, and how its openings compare with human ones, are not
-studied yet.
+What can be used: Reason8 is built on BARb's library
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+It takes over where an idle builder or factory asks the scripts for a task,
+gives the engine's commands for the model's order itself, and leaves the army
+to BARb ([below](#how-reason8-hooks-in)). The signals BARb reads are the ones
+our library can give a model in the game. BARb's military layer, and how its
+openings compare with human ones, are not studied.
 
 ## Where things live
 
@@ -151,8 +144,7 @@ lists defences per faction), army quotas and retreat thresholds
 (`behaviour.json`: `quota`, `retreat`, `defence`), and counter-unit responses
 (`response.json`). `AiMakeDefence` in `military.as` only allows defences after
 5 minutes, or once metal income is above 10, or when enemy mobile threat shows
-up. *This is out of scope for the PoC, but it'll matter once we go past the
-opening.*
+up. Reason8 leaves this layer, and the army, to BARb.
 
 ### How it sees the game
 
@@ -175,13 +167,13 @@ opening.*
 Unit config (`behaviour.json`)
 : Role, attributes, threat multipliers, power and retreat for every unit
 
-*A Reason8 model running inside BARb would see the same signals. That's richer
-than what we can get from replay commands alone, so the features we train on
-need to be ones we can also get at play time.*
+*Our library computes a model's inputs from the same live game, so the
+features a model is trained on have to be ones it can also get there
+([`in-game.md`](../reference/in-game.md#the-models-inputs)).*
 
 ## Where a learned model could hook in
 
-From least to most invasive:
+BARb's own extension points, from least to most invasive:
 
 **Opener tables** in `script/<profile>/misc/commander.as` (1)
 : *What the model decides:* Which opening sequence a factory plays (weights,
@@ -208,23 +200,32 @@ From least to most invasive:
 
 **C++ fork** (what Apex does) (6)
 : *What the model decides:* Anything
-: *Effort:* Needs a build in Docker against Recoil sources
+: *Effort:* Needs a build against Recoil sources
 
-*Hooks 1–4 need no new code at play time. We'd learn the numbers offline from
-human replays and write them into a custom profile, e.g. `config/reason8/` +
-`script/reason8/`. That could be our first playable PoC, and much cheaper than
-writing a bot from scratch.* A custom variant does load without changing the
-game archive: [`in-game.md`](../reference/in-game.md) has the measurements,
-and
-[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
-the decision.
+A variant under its own short name loads its scripts and configs from the
+files next to the library, without changing the game archive
+([`in-game.md`](../reference/in-game.md#does-a-custom-variant-load)).
 
-**A mismatch that turned out not to matter:** BARb's openers are in **roles**
-(RAIDER, SCOUT…), and only for **factory** output. Replays give us **unit
-names** for every BUILD order, including the commander's and builders'
-structures. No mapping is needed: a script can queue a factory task or a build
-task for a unit by name, so the opening is written in unit names and covers
-the commander too ([`in-game.md`](../reference/in-game.md)).
+### How Reason8 hooks in
+
+Reason8 uses hooks 5 and 6 together
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md);
+the details are in
+[`in-game.md`](../reference/in-game.md#how-the-hooks-work)):
+
+- `ai/Reason8/script/hard/` holds copies of BARb's `main.as`,
+  `manager/builder.as` and `manager/factory.as`, every change marked
+  `Reason8:`. The build stops when the game's stock files differ from the ones
+  copied (`ai/Reason8/base.json`).
+- `AiMakeTask` of builders and of factories first waits the reaction delay,
+  then asks our library for the model's next order. The library chooses the
+  place or target, and returns a task of BARb's player-controlled type, which
+  BARb's managers leave alone while the library gives the commands and follows
+  the order to its end (`ai/native/NextOrder.h`, `OwnOrders.h`). Only for a
+  unit the model has no answers for does BARb's `DefaultMakeTask` decide.
+- A finished factory does not queue BARb's opener: the model decides its units
+  from the first.
+- The military manager, and with it the army, is BARb's, unchanged.
 
 ## What players say (anecdotal)
 
@@ -239,16 +240,10 @@ the commander too ([`in-game.md`](../reference/in-game.md)).
 that can run out of useful tasks.* That's a reasonable guess, not something
 we've confirmed.
 
-## Not covered yet (needs BAR running)
+## Not covered
 
-- [ ] Play a few skirmishes against `hard` BARb on 1–2 popular 1v1 maps and
-  keep the replays. They'll be test data for the replay parser
-- [x] Confirm a custom profile (copy of `hard` with edited openers) loads, and
-  how: game-side override vs files next to the DLL. **It loads**, under its
-  own short name, from the files next to the library; no game-side files are
-  needed. Measured in [`in-game.md`](../reference/in-game.md)
-- [ ] Note how BARb's openings look next to human openings on the same maps
-- [ ] Military layer in depth (only if we go past the opening)
+- How BARb's openings look next to human openings on the same maps.
+- The military layer in depth.
 
 ## Sources
 
