@@ -133,3 +133,5 @@ The [index](decisions/README.md) lists every record under its subject.
 - [`player-objectives.md`](research/player-objectives.md): which objectives
   per player, from the game's milestones and by role, tell the team's result
   beyond its economy.
+- [`neural-policy.md`](research/neural-policy.md): the first neural policy,
+  trained by imitation, against the trees and the nearest-candidate rules.

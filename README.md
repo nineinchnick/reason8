@@ -210,6 +210,7 @@ reason8/              # the Python package and the `reason8` command (cli.py)
   openings/           #   openings, first contact, the opening dataset
   context/            #   the decision table and what the state adds
   models/             #   counting baselines, the builders' trees, their evaluation
+  policy/             #   the neural policy: its samples, network, training, scores
   bot/                #   building and checking the Reason8 AI
   evaluation/         #   paired games between the AIs and their comparison
   analysis/           #   measurements behind the research docs
