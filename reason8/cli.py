@@ -24,6 +24,7 @@ from reason8.cloud import run as cloud_run
 from reason8.cloud import status as cloud_status
 from reason8.cloud import up as cloud_up
 from reason8.cloud import worker as cloud_worker
+from reason8.context import army as context_army
 from reason8.context import check as context_check
 from reason8.context import measure as context_measure
 from reason8.context import policy as context_policy
@@ -98,6 +99,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("check", context_check, "check the joined state against the state tables"),
             ("measure", context_measure, "measure what each kind of context adds"),
             ("policy", context_policy, "add targets, places and entity timelines to the orders"),
+            ("army", context_army, "army steps, threats, the answers to them and decision points"),
         ],
     ),
     ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
