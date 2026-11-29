@@ -294,9 +294,9 @@ unit and minute of the first 20.
 
 The library reads `builder_v2` as it is: it takes the unit types to count from
 the file's `own_done_<type>` inputs, sets the inputs by name, and the inputs
-`builder_v2` no longer has are ignored. The bot plays the model for the first
-20 minutes, past first contact (`next_order.as`), and BARb after them
-([`in-game.md`](in-game.md#the-whole-game-models-orders)).
+`builder_v2` no longer has are ignored. The bot plays the model for the whole
+game, past first contact and past the 20 minutes it was trained on
+(`next_order.as`) ([`in-game.md`](in-game.md#the-whole-game-models-orders)).
 
 ## Size
 

@@ -29,10 +29,10 @@ ships with BAR, and the scripts mentioned here.
   position; see
   [Learned openings in team games](#learned-openings-in-team-games).
 - **The model can decide each builder's next order instead.** With the AI
-  option `builder_orders=model` the opening table is not played: for the first
-  20 minutes the bot, as one player, decides the next order for every unit
-  with build power that has nothing to do, by consulting one model of the
-  team's state, and extractors go to the metal spots players usually take
+  option `builder_orders=model` the opening table is not played: for the whole
+  game the bot, as one player, decides the next order for every unit with
+  build power that has nothing to do, by consulting one model of the team's
+  state, and extractors go to the metal spots players usually take
   ([When the model decides](#when-the-model-decides)). The model is the
   learned one of
   [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md),
@@ -616,8 +616,8 @@ Reason8 opening: team 0: opening ended at frame 12673, step: step 15 armnanotc n
 ### When the model decides
 
 With the AI option `builder_orders=model`, the opening table is not played.
-Instead, for the first 20 minutes, the bot decides the next order for every
-unit with build power that has nothing to do (the commander, factories,
+Instead, for the whole game, the bot decides the next order for every unit
+with build power that has nothing to do (the commander, factories,
 construction units, construction turrets and the others) by consulting one
 model of the team's state, as
 [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
@@ -743,9 +743,10 @@ flowchart TD
 
 Until when
 
-: The first 20 minutes of game time, the span the model was trained on, first
-  contact or not; then BARb decides for every unit. The team's first contact
-  is logged and does not end the model's orders, as it ends the opening table
+: The whole game, first contact or not. BARb never takes the builders over;
+  past the 20 minutes the model was trained on, it decides with what it
+  learned from them. The team's first contact is logged and does not end the
+  model's orders, as it ends the opening table
   ([When the opening ends](#when-the-opening-ends)). The reaction delays and
   the command budget apply to every builder as before.
 
@@ -779,7 +780,6 @@ Log
   Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: model chose reclaim 0.18; 2 of 3 possible of 561 at 10% or more: assist 0.80 reclaim 0.18 repair 0.02
   Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: cannot carry out reclaim: no target for reclaim; drawn again
   Reason8 next order: team 2: frame 9743: armnanotc 21188 tower: drawn again: model chose assist 0.98; 1 of 2 possible of 561 at 10% or more: assist 0.98 repair 0.02; held back after it could not carry them out: reclaim
-  Reason8 next order: team 2: model orders ended at frame 36000, time: the game is past the 1200 s the model was trained on; BARb takes over
   ```
 
   The first AI of the process to start reads the model

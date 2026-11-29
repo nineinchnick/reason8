@@ -554,5 +554,5 @@ version installed: keep one. An engine update replaces the engine folder and
 the AI in it, and the library must match the engine, so build and copy again
 after an update. The AI option `builder_orders` (Opening or Model) chooses who
 decides the builders' orders: Opening plays an opening, Model plays the
-learned model for the first 20 minutes when the AI was built with one, and
-`skill` sets the skill it is told.
+learned model for the whole game when the AI was built with one, and `skill`
+sets the skill it is told.

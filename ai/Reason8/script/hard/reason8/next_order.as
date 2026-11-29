@@ -1,5 +1,5 @@
 /*
- * Reason8 next order (docs/decisions/0019): for the first 20 minutes of the game the bot,
+ * Reason8 next order (docs/decisions/0019): for the whole game the bot,
  * as one player, decides the next order for every unit with build power that has nothing
  * to do, as a person notices an idle builder and gives it something to do, instead of
  * playing the opening table.
@@ -33,8 +33,8 @@
  * also held back, and the choice is drawn again at once from the same answers without it,
  * as if the mask had removed it; the builder is left to BARb when none is left. Only orders
  * carried out enter the model's order history. The model's orders go on past the team's
- * first contact, which is logged, and end after the 20 minutes of game the model was
- * trained on (MODEL_ORDERS_SECONDS); then BARb decides for every unit.
+ * first contact, which is logged, to the end of the game: past the 20 minutes the model was
+ * trained on it decides with what it learned from them. BARb never takes the builders over.
  *
  * Every line is logged with the prefix "Reason8 next order:", like the library's own.
  */
@@ -46,11 +46,8 @@ namespace Reason8 {
 
 bool isModeChecked = false;
 bool areModelOrders = false;
-bool areModelOrdersOver = false;  // past MODEL_ORDERS_SECONDS: BARb decides for every unit
+bool areModelOrdersOver = false;  // never set: the model decides to the end of the game
 bool isContactLogged = false;
-// How long the model decides: the span of the games it was trained on, every order of the
-// first 20 minutes (docs/decisions/0019). It has seen no order after it.
-const int MODEL_ORDERS_SECONDS = 20 * 60;
 
 // The usual metal spots of the AI's map and position, in the order players take them
 bool areUsualSpotsChosen = false;
@@ -99,8 +96,8 @@ bool ModelOrdersMode()
 		isModeChecked = true;
 		areModelOrders = ModelOrders();
 		if (areModelOrders)
-			OrderLog("the model decides the next orders of idle builders for the first "
-				+ MODEL_ORDERS_SECONDS + " s; the opening table is not played");
+			OrderLog("the model decides the next orders of idle builders for the whole game; "
+				+ "the opening table is not played");
 	}
 	return areModelOrders;
 }
@@ -441,13 +438,6 @@ bool FactoryTakesModelOrders(CCircuitUnit@ factory)
 	return ModelOrdersMode() && !areModelOrdersOver;
 }
 
-void EndModelOrders(const string& in reason, const string& in detail)
-{
-	areModelOrdersOver = true;
-	barbUnits.resize(0);
-	OrderLog("model orders ended at frame " + ai.frame + ", " + reason + ": " + detail + "; BARb takes over");
-}
-
 /* Called once a second from main.as (through Update) while the model decides. */
 void UpdateModelOrders()
 {
@@ -459,8 +449,6 @@ void UpdateModelOrders()
 		isContactLogged = true;
 		OrderLog("first contact at frame " + contactFrame + ", " + FirstContact() + "; the model goes on");
 	}
-	if (ai.frame >= MODEL_ORDERS_SECONDS * SECOND)
-		EndModelOrders("time", "the game is past the " + MODEL_ORDERS_SECONDS + " s the model was trained on");
 }
 
 }  // namespace Reason8

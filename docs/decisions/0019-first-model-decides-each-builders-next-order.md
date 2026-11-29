@@ -117,9 +117,11 @@ who makes it.
   factory anywhere, another structure near the builder); BARb places every
   other structure and picks the target of every job, the way its own tasks do
   for that job.
-- **Until when:** the whole game as far as the re-simulated games show it, the
-  first 20 minutes, first contact or not; then BARb plays on. The bot plays
-  `builder_v2`, the model trained on those 20 minutes. The first version,
+- **Until when:** the whole game, first contact or not. The bot is to be a
+  player of its own, so it does not hand its builders over to BARb at any
+  time. It plays `builder_v2`, trained on the first 20 minutes the
+  re-simulated games show; past them it decides with what it learned from
+  them, until games re-simulated for longer give it more. The first version,
   trained on the openings only, ended at first contact
   ([ADR 0012](0012-end-openings-at-first-contact.md)).
 
@@ -154,11 +156,12 @@ who makes it.
 - A model of the whole game is 1.5 points worse on the openings than one of
   the openings. Whether the bot plays one model throughout, or the opening's
   model first and the whole game's after it, the in-game measures decide.
-- Played for 20 minutes, past first contact, the bot is further behind stock
-  BARb than when it played the openings' model until first contact and BARb
-  took over: with the human-like limits off it has built 83% of BARb's metal
-  value at 10:00 against 91%, and 39% at 20:00 against 70%; the positions that
-  meet the enemy first lose most of what they built
+- The bot is weaker for now. Played for 20 minutes, past first contact, it is
+  further behind stock BARb than when it played the openings' model until
+  first contact and BARb took over: with the human-like limits off it has
+  built 83% of BARb's metal value at 10:00 against 91%, and 39% at 20:00
+  against 70%; the positions that meet the enemy first lose most of what they
+  built
   ([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
 - Construction turrets and rezbots make two thirds of the decisions, and their
   jobs mostly have nothing to do: with the choice drawn again, 62% of the
