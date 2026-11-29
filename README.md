@@ -47,9 +47,9 @@ The honest numbers:
   Giving its own commands made its orders turn into work but not the bot
   stronger: the trees order few extractors past the opening, and most jobs of
   its construction turrets and rezbots find no target.
-- When the bot played human openings, a classifier still told what it built
-  from what people built 84 to 92% of the time; the model's games have not
-  been measured that way yet.
+- Whether what it builds looks human, the classifier of
+  [ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
+  has not been measured on the model's games.
 - Under the limits it keeps every window of a strong player's action budget
   and loses no command
   ([`command-governor.md`](docs/research/command-governor.md)).
