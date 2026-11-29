@@ -20,7 +20,7 @@ number and add it to the list below, which is in the same order.
 - [0007. Play trees that decide each builder's next order, until the policy plays better](0007-play-trees-that-decide-each-builders-next-order.md)
 - [0008. Build on BARb's library and give our own orders](0008-build-on-barbs-library-and-give-our-own-orders.md)
 - [0009. Learn from recent ranked 8v8 games on three maps, across patches](0009-choose-the-games-to-learn-from.md)
-- [0010. Download in a fixed order, keep the data in a private S3 bucket by day, run locally first](0010-download-and-store-the-data.md)
+- [0010. Download in a fixed order, keep the data in a private bucket by day](0010-download-and-store-the-data.md)
 - [0011. Parse replays into tables, the one copy every pass reads](0011-parse-replays-into-tables.md)
 - [0012. Re-simulate replays headlessly for game state](0012-re-simulate-replays-headlessly-for-game-state.md)
 - [0013. Re-simulate replays in bulk on spot instances fed by a queue](0013-re-simulate-in-bulk-on-spot-instances.md)
