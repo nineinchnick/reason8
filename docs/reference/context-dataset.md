@@ -26,19 +26,13 @@ uv run reason8 context measure --split test    # on context_v2: docs/research/co
 
 `--span` says how far into each game the table goes: 1200 seconds by default,
 the span the games are re-simulated for in state format 7, or `opening` for
-each player's opening only, up to their first contact. The opening table,
-`context_v2`, is what [`context.md`](../research/context.md) measured and the
-first model, `builder_v1`, was trained on; `reason8 context measure`, which
-holds every step in memory, reads it by default. The whole-game table's
-opening part (`in_opening`) holds the same orders with the same builders and
-state as `context_v2`, which was built from the format 5 games (compared on
-every row of the validation split), but for the start positions: `context_v2`
-was built before they were taken from where the commander was created.
-
-The first version, `context_v1`, held the build orders only, one row per
-order, without builders, jobs, build power or skill. `reason8 context check`
-and `reason8 context measure --table data/datasets/context_v1` still read it;
-building it again needs the code of its build (see its manifest).
+each player's opening only, up to their first contact. The openings-only
+table, `context_v2`, built from the 10-minute format 5 games in `data/state`,
+is what [`context.md`](../research/context.md) measured;
+`reason8 context measure`, which holds every step in memory, reads it by
+default. The whole-game table's opening part (`in_opening`) holds the same
+orders with the same builders and state, but for the start positions, which
+`context_v3` takes from where the commander was created.
 
 ## What goes in
 
@@ -381,9 +375,8 @@ game. 30% of the decisions are in the openings. The split files are written by
 a child process with 4 Polars threads: streaming the 700 columns with 32 took
 more than 24 GB.
 
-The opening table `context_v2`, built from the format 5 games in 7 minutes,
-has about 3,000 rows per game: 2,700 decisions, of which 1,400 build orders
-and the rest jobs.
+The openings-only table `context_v2` has about 3,000 rows per game: 2,700
+decisions, of which 1,400 build orders and the rest jobs.
 
 ## Checking the join
 
