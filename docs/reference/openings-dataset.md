@@ -118,10 +118,9 @@ boxes are not the map's default (`default_boxes`: false, or empty when it
 cannot be told).
 
 Also kept and flagged
-([ADR 0021](../decisions/0021-keep-openings-with-automation-widgets-flagged.md)):
-openings of players with a user widget that automates build orders
-(`automation_widgets`), see
-[`automation-widgets.md`](../research/automation-widgets.md).
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)): openings of
+players with a user widget that automates build orders (`automation_widgets`),
+see [`automation-widgets.md`](../research/automation-widgets.md).
 
 Players who picked Random (or whose faction the replay does not know) get the
 faction whose units they ordered most; `faction_picked` keeps what the lobby
