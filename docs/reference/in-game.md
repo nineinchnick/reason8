@@ -4,7 +4,7 @@ A model that predicts what a good player does next is only useful if its
 predictions reach a running game. This document compares the ways to do that,
 describes the one we built, and gives the measurements behind the choice. The
 decision itself is
-[ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md).
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
 
 Read [`barb.md`](../research/barb.md) first: it explains BARb, the AI that
 ships with BAR, and the scripts mentioned here.

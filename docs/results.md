@@ -29,8 +29,8 @@ count jobs as answers and cannot be compared with the 48.1%; they are in
 
 The saved 4-gram is what the bot plays now: its openings are human openings
 chosen by how likely the model finds them ([below](#using-it-in-the-game),
-[ADR 0017](decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)). The
-first learned model to replace it is trees asked by every builder
+[ADR 0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+The first learned model to replace it is trees asked by every builder
 ([ADR 0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ```sh

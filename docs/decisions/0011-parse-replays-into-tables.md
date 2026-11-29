@@ -106,7 +106,7 @@ resources and the buildings already standing.
   vents and other buildings), unit properties and per-snapshot state.
 - The in-game side has to pass positions to BARb, which today chooses where to
   build itself
-  ([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - The order-only models stay as baselines to beat.
 - Batching orders by dragging, which players use to save actions, is learned
   later, with the action budget of

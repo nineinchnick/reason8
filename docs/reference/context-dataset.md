@@ -306,7 +306,7 @@ skill
 Nothing about the enemy and nothing about what any team could see is in the
 table: everything in it is the player's own team or its allies, which the bot
 can read through the engine's AI interface
-([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
 
 ## What state format 7 would add
 

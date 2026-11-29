@@ -263,7 +263,7 @@ path are below, each linked to the record that decides it;
 
 **In the game**
 : The trained trees are written to a data file that ships with the bot
-  ([ADR 0017](docs/decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0008](docs/decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
   When a builder is idle, the bot computes the same inputs from the live game,
   evaluates the trees, removes the answers that builder can never carry out,
   and picks at random among the answers with a probability of at least 10%.

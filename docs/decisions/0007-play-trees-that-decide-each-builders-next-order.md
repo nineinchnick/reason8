@@ -6,7 +6,7 @@
 ## Context
 
 The bot plays whole human openings chosen before the game and compiled into a
-table ([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)). It
+table ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)). It
 plays them from top to bottom whatever happens in the game.
 
 What we measured and built since:
