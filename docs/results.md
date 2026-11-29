@@ -371,7 +371,7 @@ and the inputs the game cannot give exactly:
   points after step 10. The first step is right 97% of the time, 5.7 points
   more than without the position.
 - **No era stands out.** Top-1 is 47.4 to 48.5% in every opening era, as ADR
-  0020 expected.
+  0009 expected.
 - **Raw orders flatter.** On raw orders, where a drag counts each building and
   a run of clicks each click, the faction trigram scores 60.4% top-1, the
   number the earlier measurements in [`maps/`](research/maps/README.md)
@@ -388,7 +388,7 @@ and the inputs the game cannot give exactly:
 trained on (`TrainedOn`: the first and last build and every unit it can order)
 and the dataset's manifest. `load_model()` reads it back and `check_model()`
 runs `check_game_version()`
-([ADR 0020](decisions/0020-train-across-balance-patches.md)): it warns when
+([ADR 0009](decisions/0009-choose-the-games-to-learn-from.md)): it warns when
 the game is a month or an opening-changing patch ahead of the training data
 and refuses when the model can order a unit the game does not have.
 

@@ -58,7 +58,7 @@ What shapes the protocol:
   position, but a model that later samples, or a mixture of models, needs
   calibrated probabilities.
 
-- [ADR 0020](0020-train-across-balance-patches.md) asks for accuracy per
+- [ADR 0009](0009-choose-the-games-to-learn-from.md) asks for accuracy per
   opening era; the milestone asks for it per map and position.
 
 ## Decision

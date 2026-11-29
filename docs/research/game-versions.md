@@ -4,7 +4,7 @@ BAR is rebalanced every few weeks. This document lists the balance patches of
 the last 12 months with the game versions they shipped in, measures how much
 openings on Supreme Isthmus moved across them, and describes what to do after
 a patch. The policy that follows from it is
-[ADR 0020](../decisions/0020-train-across-balance-patches.md). Code:
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md). Code:
 `reason8/game/versions.py` (versions, patches, checks) and
 `reason8/analysis/opening_shift.py` (the measurement).
 
@@ -23,7 +23,7 @@ openings would keep only 30% of the Isthmus slice. No unit was renamed; one
 Legion unit used in openings was removed. The sample is small and on one map:
 a shift under about a point of accuracy would not show.
 
-Used in [ADR 0020](../decisions/0020-train-across-balance-patches.md): train
+Used in [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): train
 across patches, check each new patch with the
 [routine](#routine-after-a-patch) below, and warn when a model is used on a
 game newer than its training games.
@@ -221,9 +221,9 @@ newest group is not tiny:
 No game of the Season 3 era itself (January to May 2026) is in the sample; the
 comparison of "before Season 3" with later groups spans it.
 
-[ADR 0020](../decisions/0020-train-across-balance-patches.md) quotes the first
-run of this measurement, on 94 of these games and with start spots found by
-clustering. The numbers here are from the re-run on all 142, with the start
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md) quotes the
+first run of this measurement, on 94 of these games and with start spots found
+by clustering. The numbers here are from the re-run on all 142, with the start
 positions of the map metadata; the conclusions are the same.
 
 ### Method
@@ -444,7 +444,7 @@ games a day (1,600 openings, 100 per start position), Rosetta 2 to 4.
 ## Routine after a patch
 
 The decisions behind this routine are in
-[ADR 0020](../decisions/0020-train-across-balance-patches.md).
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md).
 
 1. **Register the patch.** When `changelog.md` gets balance entries, add the
    patch to `BALANCE_PATCHES`: its first build is the first "Release …" pull
