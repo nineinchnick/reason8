@@ -104,7 +104,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "export the bot's reaction delays and batches (ADR 0004)",
             ),
             ("game", game, "write the start script of an 8v8 AI game"),
-            ("check", check, "check from a replay that the AI played its opening"),
+            ("check", check, "check from a replay and its log that the model decided"),
         ],
     ),
     (

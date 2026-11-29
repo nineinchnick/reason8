@@ -64,11 +64,10 @@ def test_infolog_keeps_state_lines_apart(tmp_path):
         [
             "Skirmish AI <Reason8-0.1>: Load script: /engine/Reason8/0.1/script/hard/main.as",
             "Skirmish AI <Reason8-0.1>: Reason8 opening: team 4: " + LINE,
-            "Skirmish AI <Reason8-0.1>: Reason8 opening: team 4: step 1 armwin: task queued, "
-            "frame 25",
+            "Skirmish AI <Reason8-0.1>: Reason8 opening: team 4: unit 7 idle, answering in 4 s",
         ],
     )
     result = check.check_infolog(log, "Reason8")
-    assert result["opening_log_lines"] == 1
+    assert result["reaction_waits_by_team"][4]["waits"] == 1
     assert result["live_state_by_team"][4][0]["frame"] == 673
     assert result["governor_by_team"] == {} and result["errors"] == []
