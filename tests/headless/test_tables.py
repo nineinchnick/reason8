@@ -156,6 +156,15 @@ LINE_ORDER = {
     "r": 7,
     "s": 8,
     "work": 9,
+    "dmg": 10,
+    "hp": 11,
+    "p": 12,
+    "q": 13,
+    "aq": 14,
+    "stock": 15,
+    "us": 16,
+    "tgt": 17,
+    "cov": 18,
 }
 
 
@@ -257,6 +266,84 @@ def lines_v7() -> list[dict]:
     return [lines[0], *body, end]
 
 
+#: Format 8 adds: the bot's damage to the commander of team 1 and the commander's to the bot,
+#: the extractor of team 1 hit and repaired, the bot's positions while engaged, the
+#: commander's queue, and the team statistics.
+ARMY = [
+    {
+        "t": "dmg",
+        "f": 120,
+        "rows": [
+            [2, COMMANDER, 1, 11, BOT, 0, 2, 40.5, 0.0],
+            [11, BOT, 0, 2, COMMANDER, 1, 3, 160.0, 0.0],
+            [11, BOT, 0, -1, -1, -1, 1, 5.0, 12.0],
+        ],
+    },
+    {"t": "hp", "f": 120, "units": [[10, 87]]},
+    {"t": "hp", "f": 150, "units": [[10, 100]]},
+    {"t": "p", "f": 90, "units": [[11, 300, 350, 100]]},
+    {"t": "p", "f": 150, "units": [[1, 101, 100, 100]]},
+    {"t": "q", "f": 10, "u": 1, "team": 0, "q": [[-EXTRACTOR, 120, 30, 140, 0]]},
+    {"t": "q", "f": 40, "u": 1, "team": 0, "drop": 1, "add": [[-BOT, 100, 30, 110, 0]]},
+    {"t": "q", "f": 70, "u": 1, "team": 0, "head": [-BOT, 100, 30, 112, 0]},
+    {"t": "q", "f": 80, "u": 1, "team": 0, "drop": 1},
+    {"t": "aq", "f": 90, "u": 11, "team": 0, "q": [[10, 400, 30, 400]]},
+    {"t": "aq", "f": 120, "u": 11, "team": 0, "drop": 1},
+    {"t": "us", "f": 90, "units": [[11, 2, 1, 0, 1, 0, -1]]},
+    {"t": "us", "f": 120, "units": [[11, 2, 1, 0, 1, 1, -1]]},
+    {"t": "tgt", "f": 120, "units": [[2, 1, 11, 1], [11, 1, 2, 0]]},
+    {"t": "stock", "f": 150, "units": [[10, 1, 2]]},
+    {
+        "t": "cov",
+        "f": 180,
+        "ally": 1,
+        "cell": 2048,
+        "nx": 4,
+        "los": "8c00",
+        "radar": "cc80",
+    },
+]
+TEAM_STATS = [
+    {"t": "stats", "team": 0, "rows": [[0, *[0.0] * 19], [450, *[1.5] * 19]]},
+    {"t": "stats", "team": 1, "rows": [[0, *[0.0] * 19]]},
+]
+
+
+def lines_v8() -> list[dict]:
+    """The game of format 7 in format 8: resources with what was sent, received and wasted,
+    damage per unit pair, health, positions, a builder's queue and the team statistics."""
+    lines = lines_v7()
+    lines[0] = {
+        **lines[0],
+        "v": 8,
+        "damage_frames": 30,
+        "health_frames": 30,
+        "position_frames": 30,
+        "position_units": "engaged",
+        "engaged_frames": 300,
+        "queues": True,
+        "feature_visibility": 3,
+        "army_queues": True,
+        "unit_state_frames": 30,
+        "target_frames": 30,
+        "coverage_frames": 150,
+        "stockpile_frames": 30,
+    }
+    for line in lines:
+        if line["t"] == "r":
+            line["teams"] = [
+                [*team, 1.5, 0.0, 0.0, 10, 0, 5, 2.5, 30, 0.99, 0.95, 600, 120]
+                for team in line["teams"]
+            ]
+    keyed = [
+        (line["f"] if "f" in line else lines[i + 2]["f"], LINE_ORDER[line["t"]], line)
+        for i, line in enumerate(lines[1:-1])
+    ]
+    keyed += [(line["f"], LINE_ORDER[line["t"]], line) for line in ARMY]
+    body = [line for *_, line in sorted(keyed, key=lambda item: item[:2])]
+    return [lines[0], *body, *TEAM_STATS, lines[-1]]
+
+
 def write_state(path: Path, lines: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(path, "wt", encoding="utf-8") as file:
@@ -311,7 +398,7 @@ def test_format_5_reads_like_format_4(tmp_path):
     assert units(new) == units(old)
 
 
-@pytest.mark.parametrize("make_lines", [lines_v7, lines_v6, lines_v5, lines_v4])
+@pytest.mark.parametrize("make_lines", [lines_v8, lines_v7, lines_v6, lines_v5, lines_v4])
 def test_tables_read_like_the_state_file(tmp_path, make_lines):
     path = write_state(tmp_path / "date=2026-11-21" / "2026-11-21_game.jsonl.gz", make_lines())
     result = tables.convert(path)
@@ -607,3 +694,109 @@ def test_check_of_visibility(tmp_path):
     assert (checks["pairs"]["leave_first"], checks["pairs"]["unexplained"]) == (1, 1)
     assert checks["pairs"]["end"] == 1
     assert checks["radar_covers_sight"]["not_on_radar"] == 2
+
+
+def test_format_8_tables(tmp_path):
+    path = write_state(tmp_path / "2026-11-21_game.jsonl.gz", lines_v8())
+    tables.convert(path)
+    game = tables.read_game(path)
+    for table, schema in tables.TABLE_SCHEMAS.items():
+        assert dict(game[table].schema) == schema, table
+    row = game["game"].row(0, named=True)
+    assert (row["version"], row["position_units"], row["feature_visibility"]) == (8, "engaged", 3)
+    resources = game["resources"].row(0, named=True)
+    assert (resources["metal_sent"], resources["energy_excess"]) == (1.5, 5)
+    damage = game["unit_damage"]
+    assert damage.height == 3
+    assert damage.row(2, named=True)["attacker"] == -1
+    assert damage.row(2, named=True)["attacker_def"] is None
+    assert damage.row(0, named=True)["attacker_def"] == "armpw"
+    assert game["health"].get_column("health_pct").to_list() == [87, 100]
+    assert game["positions"].get_column("unit_id").to_list() == [1, 11]
+    assert game["team_stats"].height == 3
+    assert (resources["metal_pull"], resources["convert_use"]) == (2.5, 120)
+    assert game["army_queues"].height == 2
+    states = game["unit_states"].row(1, named=True)
+    assert (states["stunned"], states["transporter"], states["fire_state"]) == (True, None, 2)
+    targets = game["targets"]
+    assert targets.get_column("target_kind").to_list() == ["unit", "unit"]
+    assert targets.filter(pl.col("unit_id") == 2).row(0, named=True)["user_target"]
+    assert game["coverage"].row(0, named=True)["los"] == "8c00"
+    assert game["stockpiles"].row(0, named=True)["queued"] == 2
+    queues = tables.expand_queues(game["queues"])
+    whole = [[order["command"] for order in queue] for queue in queues["queue"]]
+    assert whole == [[-EXTRACTOR], [-BOT], [-BOT], []]
+    assert queues["queue"][2][0]["params"] == [100, 30, 112, 0]
+
+
+def test_format_7_tables_read_with_format_8(tmp_path):
+    """Tables written before format 8 have none of its tables and fewer resource and game
+    columns."""
+    state_dir = tmp_path / "state"
+    old = write_state(state_dir / "date=2026-11-20" / "2026-11-20_old.jsonl.gz", lines_v7())
+    new = write_state(state_dir / "date=2026-11-21" / "2026-11-21_new.jsonl.gz", lines_v8())
+    tables.convert(old)
+    tables.convert(new)
+    for table in (
+        "unit_damage",
+        "health",
+        "positions",
+        "queues",
+        "team_stats",
+        "army_queues",
+        "unit_states",
+        "targets",
+        "coverage",
+        "stockpiles",
+    ):
+        tables.table_path(old, table).unlink()
+    for table, columns in (
+        ("resources", tables.FLOW_FIELDS),
+        ("game", ("damage_frames", "position_units", "queues", "feature_visibility")),
+    ):
+        table_file = tables.table_path(old, table)
+        pl.read_parquet(table_file).drop(columns).write_parquet(table_file)
+    game = tables.read_game(old)
+    assert game["queues"].height == 0
+    assert dict(game["resources"].schema) == tables.TABLE_SCHEMAS["resources"]
+    assert tables.scan(state_dir, "positions").collect().height == 2
+    resources = tables.scan(state_dir, "resources").collect()
+    assert resources.get_column("metal_sent").null_count() == resources.height // 2
+    game_path = tables.table_path(old, "game")
+    assert list(read_records(game_path, True)) == list(read_records(old, True))
+
+
+def test_a_newer_format_is_rejected(tmp_path):
+    lines = lines_v8()
+    lines[0] = {**lines[0], "v": tables.NEWEST_FORMAT + 1}
+    with pytest.raises(ValueError, match="newer"):
+        tables.convert(write_state(tmp_path / "game.jsonl.gz", lines))
+
+
+def test_check_of_format_8(tmp_path):
+    checks = tables.check_file(write_state(tmp_path / "game.jsonl.gz", lines_v8()))["army"]
+    damage = checks["damage"]
+    assert (damage["rows"], damage["damage"], damage["paralysis"]) == (3, 206, 12)
+    # the commander's damage to the bot is the damage line of that second, and its hit
+    assert damage["seconds_differing_from_damage_lines"] == 1  # the bot's 40.5 has no line
+    assert (damage["first_hits"], damage["first_hits_found"]) == (1, 1)
+    assert damage["attacker_unknown_share"] == round(5 / 205.5, 4)
+    health = checks["health"]
+    assert (health["rows"], health["not_a_structure"], health["not_standing"]) == (2, 0, 0)
+    positions = checks["positions"]
+    assert (positions["rows"], positions["not_mobile"], positions["not_standing"]) == (2, 0, 0)
+    assert positions["faster_than_possible"] == 0
+    queues = checks["queues"]
+    assert queues["by_change"] == {"set": 1, "drop": 2, "head": 1}
+    assert queues["not_a_builder_type"] == 0
+    assert checks["team_stats"]["units_produced"]["engine_total"] == 1.5
+    assert checks["army_queues"]["not_an_army_unit"] == 0
+    assert checks["army_queues"]["not_standing"] == 0
+    assert checks["unit_states"]["stunned_rows"] == 1
+    assert checks["targets"]["target_an_enemy"] == 2
+    # team 1 sees the commander of team 0 come into the square it has in sight at 3 s
+    lines = lines_v8()
+    lines.insert(-1, sight("los", 170, 1, 1, True, 270, 100))
+    other = tables.check_file(write_state(tmp_path / "other.jsonl.gz", lines))["army"]
+    coverage = other["coverage"]
+    assert (coverage["units_in_sight"], coverage["in_a_square_in_sight"]) == (1, 1)

@@ -15,6 +15,19 @@ The file is JSON lines (see the widget for the fields):
     {"t":"work","f":frame,"u":unitID,"team":team,"task":...}   a builder's work changed
     {"t":"los"|"radar","f":frame,"u":unitID,"ally":allyTeam,"in":bool,"x":x,"z":z}   an
         enemy unit entered or left an ally team's sight or radar (format 7)
+    {"t":"dmg","f":frame,"rows":[[unit,type,team,attacker,type,team,hits,damage,paralysis]]}
+        damage per unit pair, per second (format 8)
+    {"t":"hp","f":frame,"units":[[unitID,health%],...]}   structures whose health changed
+    {"t":"p","f":frame,"units":[[unitID,x,z,health%],...]}   engaged units, every second
+    {"t":"q","f":frame,"u":unitID,"team":team,"q"|"drop"+"add"|"head":...}   a builder's
+        command queue changed
+    {"t":"aq",...}   an army unit's command queue changed, as "q" (but the engine's rewrites
+        of its first order)
+    {"t":"us","f":frame,"units":[[unitID,fire,move,cloaked,on,stunned,transporter]]}
+    {"t":"tgt","f":frame,"units":[[unitID,kind,target,chosen]]}   what first weapons aim at
+    {"t":"cov","f":frame,"ally":allyTeam,"cell":size,"nx":columns,"los":hex,"radar":hex}
+    {"t":"stock","f":frame,"units":[[unitID,stockpiled,queued]]}   stockpiles changed
+    {"t":"stats","team":team,"rows":[[frame,...],...]}   the engine's team statistics
     {"t":"end","f":frame,"reason":...,"winners":[allyTeam,...],"attackers":...}
 
 `read_records()` reads every format the same way, from the JSON lines or from the Parquet
@@ -64,11 +77,23 @@ EVENT_KINDS = (
     "work",
     "los",
     "radar",
+    "dmg",
+    "hp",
+    "q",
+    "aq",
+    "us",
+    "tgt",
+    "cov",
+    "stock",
 )
 #: From this format on resources are lines of their own ("r") and snapshots leave out
 #: finished units that cannot move (the header lists their types as "static").
 RESOURCE_LINES_FORMAT = 5
-SNAPSHOT_KINDS = ("s", "r")
+SNAPSHOT_KINDS = ("s", "r", "p")
+#: The lines that `read_lines` skips without `snapshots`: snapshots, resources, the
+#: positions of format 8, and the lines a measuring run of the widget adds (every damage
+#: event, every unit's position).
+BULK_PREFIXES = ('{"t":"s"', '{"t":"r"', '{"t":"p"', '{"t":"pall"', '{"t":"dev"')
 SNAPSHOT_UNIT_FIELDS = ("unit_id", "unit_def_id", "team", "x", "z", "health_pct", "build_pct")
 
 
@@ -87,7 +112,9 @@ def read_lines(path: str | Path, snapshots: bool = False) -> Iterator[dict]:
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8") as file:
         for line in file:
-            if not snapshots and line.startswith(('{"t":"s"', '{"t":"r"')):
+            if line.startswith(BULK_PREFIXES[3:]) or (
+                not snapshots and line.startswith(BULK_PREFIXES)
+            ):
                 continue
             if not line.endswith("}\n"):
                 return
