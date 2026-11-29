@@ -52,7 +52,7 @@ from reason8 import markdown
 from reason8.context import builders
 from reason8.context.measure import CATEGORICAL as HISTORY_CATEGORICAL
 from reason8.context.measure import TreeModel, _loss, _percent, default_device
-from reason8.context.table import PLAYER, dataset_dir, role_expression
+from reason8.context.table import OPENING_TABLE, PLAYER, dataset_dir, role_expression
 from reason8.models.evaluate import (
     BOOTSTRAP_ROUNDS,
     SCORED_STEPS,
@@ -778,7 +778,9 @@ def report(
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--table", type=Path, default=dataset_dir(), help="the decision table")
+    parser.add_argument(
+        "--table", type=Path, default=dataset_dir(OPENING_TABLE), help="the decision table"
+    )
     parser.add_argument("--split", default="validation", choices=["validation", "test"])
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--device", default=None)

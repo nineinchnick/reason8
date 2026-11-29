@@ -55,11 +55,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -73,14 +75,21 @@ from reason8.game.positions import position_of, spot_radii
 from reason8.headless import tables as state_tables
 from reason8.headless.state import RESOURCE_LINES_FORMAT
 from reason8.openings import dataset as openings
-from reason8.openings.extract import unit_role
+from reason8.openings.extract import OPENING_SECONDS, unit_role
 from reason8.paths import data_dir, partition
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "context_v2"
-FORMAT = "reason8.context/2"
+NAME = "context_v3"
+FORMAT = "reason8.context/3"
 SOURCE_DATASET = openings.NAME
+#: How far into each game the table goes: every order of the first 20 minutes, the span
+#: games are re-simulated for (state format 7), or only the openings (`OPENING`).
+WHOLE_GAME_SECONDS = 20 * 60
+OPENING = "opening"
+#: The last table of the openings only, which `reason8 context measure` reads by default:
+#: it holds every step in memory, which the whole-game table's steps do not fit in.
+OPENING_TABLE = "context_v2"
 
 # Why a game of the sample is not in the table (games.parquet, column `status`).
 INCLUDED = "ok"
@@ -174,6 +183,14 @@ def role_expression(column: str, roles: Sequence[str]) -> pl.Expr:
         .otherwise(pl.col(column).cast(pl.String))
     )
     return pl.when(role.is_in(list(roles))).then(role).otherwise(pl.lit(OTHER))
+
+
+def merged_roles(first: Sequence[str], second: Sequence[str]) -> list[str]:
+    """The unit types of `first` (from `unit_roles`), then those of `second` it lacks, then
+    the commander and `OTHER`."""
+    found = [role for role in first if role not in (COMMANDER, OTHER)]
+    found += [role for role in second if role not in (*found, COMMANDER, OTHER)]
+    return [*found, COMMANDER, OTHER]
 
 
 # --- what stands: the changes the unit events make
@@ -435,6 +452,29 @@ def source_rows(source: Path, match_ids: Iterable[int]) -> pl.LazyFrame:
     )
 
 
+def span_units(games: pl.DataFrame, source: Path, replay_source: replay_tables.Source) -> list[str]:
+    """The units added by the build orders of `games` (with ``match_id``, ``replay`` and
+    ``until_frame``) up to their ``until_frame``, of the players of the opening dataset
+    `source`."""
+    found: list[str] = []
+    for start in range(0, games.height, GAMES_PER_CHUNK * 4):
+        chunk = games.slice(start, GAMES_PER_CHUNK * 4)
+        players = (
+            source_rows(source, chunk["match_id"].to_list())
+            .select(*PLAYER)
+            .unique()
+            .join(chunk.lazy().select("match_id", "replay", "until_frame"), on="match_id")
+            .select("replay", *PLAYER, pl.col("until_frame").alias("cutoff_frame"))
+            .collect()
+        )
+        commands = replay_source.scan(replay_tables.COMMANDS, chunk["replay"].to_list()).filter(
+            pl.col("command") == "BUILD"
+        )
+        orders = openings.numbered_orders(openings.window_orders(commands, players, None))
+        found += orders.filter(pl.col("count") > 0)["unit"].to_list()
+    return found
+
+
 def as_of(
     rows: pl.DataFrame, sums: pl.DataFrame, names: Sequence[str], key: str = "team"
 ) -> pl.DataFrame:
@@ -550,6 +590,37 @@ def with_spawn_positions(
     return orders.update(pl.from_dicts(found, schema=schema), on=PLAYER, how="left")
 
 
+def span_orders(opening_rows: pl.DataFrame, commands: pl.DataFrame) -> pl.DataFrame:
+    """The build orders of the players of `opening_rows` up to their ``until_frame``, with
+    the columns of `opening_rows`.
+
+    `opening_rows` are rows of the opening dataset with ``replay`` and ``until_frame``,
+    `commands` the commands of their games. The orders are numbered and named as the
+    opening dataset does it (`reason8.openings.dataset.numbered_orders`), and those up to
+    each player's ``cutoff_frame`` must be the opening dataset's: `OrdersNotFound`
+    otherwise. A player without orders in their opening has no rows in the opening
+    dataset, and none here.
+    """
+    player_columns = [name for name in opening_rows.columns if name not in builders.ORDER_ONLY]
+    players = opening_rows.select(player_columns).unique(PLAYER, keep="first")
+    window = openings.window_orders(
+        commands.lazy(),
+        players.select("replay", *PLAYER, pl.col("until_frame").alias("cutoff_frame")),
+        until_frame=None,
+    )
+    orders = openings.numbered_orders(window).join(players, on=PLAYER)
+    key = [*PLAYER, "order_index", "frame", "unit"]
+    found = orders.filter(pl.col("frame") <= pl.col("cutoff_frame")).select(key).sort(key)
+    expected = opening_rows.select(key).cast(found.schema).sort(key)
+    if not found.equals(expected):
+        differing = pl.concat([found, expected]).filter(pl.struct(key).is_unique())
+        raise builders.OrdersNotFound(
+            f"{found.height} build orders up to the cutoffs in the commands, "
+            f"{expected.height} in the opening dataset, e.g. {differing.row(0)}"
+        )
+    return orders.select(opening_rows.columns)
+
+
 def join_chunk(
     orders: pl.DataFrame,
     games: pl.DataFrame,
@@ -579,7 +650,7 @@ def join_chunk(
         load_map_list() if map_list is None else map_list,
     )
     lives = builders.unit_lives(events).collect()
-    decisions = builders.opening_decisions(orders, commands, lives)
+    decisions = builders.player_decisions(orders, commands, lives)
     joined = join_state(with_times(decisions), games, resources, events, roles)
     rows = builders.order_builders(joined, lives, types, games)
     # a job that went to no builder is an order to army units: not a decision of a builder
@@ -622,9 +693,14 @@ def build_table(
     types: pl.DataFrame | None = None,
     sample_path: Path | None = None,
     map_list: Mapping[str, MapMetadata] | None = None,
+    span_seconds: int | None = WHOLE_GAME_SECONDS,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
+
+    The table holds every order given to builders in the first `span_seconds` of each
+    game, cut at the end of its state, or with `span_seconds` None the orders of each
+    player's opening only.
 
     `sample` has a row per game (``match_id``, ``replay_file_name``, ``map``, ``split``);
     `source` is the opening dataset whose rows are used, `states` the directory of the
@@ -634,6 +710,10 @@ def build_table(
     already read, `reason8.context.builders.builder_types`). `map_list` defaults to the
     cached pinned map list.
     """
+    whole_game = span_seconds is not None
+    span_frames = (
+        span_seconds * GAME_SPEED if span_seconds is not None else OPENING_SECONDS * GAME_SPEED
+    )
     map_list = load_map_list() if map_list is None else map_list
     tables = tables or replay_tables.tables_dir()
     content = content or data_dir() / "bar"
@@ -669,7 +749,11 @@ def build_table(
             .when(~pl.col("replay").is_in(sorted(replay_source.stored)))
             .then(pl.lit(NOT_PARSED))
             .otherwise(pl.lit(INCLUDED))
-            .alias("status")
+            .alias("status"),
+            # the last frame of the game's decisions in a whole-game table
+            pl.min_horizontal("last_frame", pl.lit(span_frames)).cast(pl.Int32).alias("until_frame")
+            if whole_game
+            else pl.lit(None, dtype=pl.Int32).alias("until_frame"),
         )
     )
     included = games.filter(pl.col("status") == INCLUDED).sort("match_id")
@@ -681,6 +765,14 @@ def build_table(
         .select("unit")
         .collect()["unit"]
     )
+    if whole_game:
+        # the opening's types, and those of the whole span of the training games
+        roles = merged_roles(
+            roles,
+            unit_roles(
+                span_units(included.filter(pl.col("split") == "train"), source, replay_source)
+            ),
+        )
     if types is None:
         types = builders.builder_types(included["game"].to_list(), content)
 
@@ -697,18 +789,20 @@ def build_table(
         stems = [state_stem(states, name) for name in names]
         orders = (
             source_rows(source, chunk["match_id"].to_list())
-            .join(chunk.lazy().select("match_id", "replay"), on="match_id")
+            .join(chunk.lazy().select("match_id", "replay", "until_frame"), on="match_id")
+            .with_columns(pl.coalesce("until_frame", "cutoff_frame").alias("until_frame"))
             .collect()
         )
-        last_frame = builders.OPENING_SECONDS * GAME_SPEED
         commands = builders.command_units(
             replay_source.scan(replay_tables.COMMANDS, names)
-            .filter(pl.col("frame").is_null() | (pl.col("frame") <= last_frame))
+            .filter(pl.col("frame").is_null() | (pl.col("frame") <= span_frames))
             .select(builders.COMMAND_COLUMNS),
             replay_source.scan(replay_tables.SELECTIONS, names).filter(
-                pl.col("frame").is_null() | (pl.col("frame") <= last_frame)
+                pl.col("frame").is_null() | (pl.col("frame") <= span_frames)
             ),
         ).collect()
+        if whole_game:
+            orders = span_orders(orders, commands)
         # games of different formats have different event columns
         events = (
             state_tables.scan_files(
@@ -731,19 +825,12 @@ def build_table(
             map_list,
         )
         parts.append(work_dir / "parts" / f"part-{len(parts):05d}.parquet")
-        joined.drop("seq").write_parquet(parts[-1])
+        joined.drop("seq").with_columns(
+            (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
+        ).write_parquet(parts[-1])
         log(f"{min(start + GAMES_PER_CHUNK, len(replays))} of {len(replays)} games joined")
 
-    rows = pl.scan_parquet(parts) if parts else None
-    row_counts = {}
-    for split, _ in openings.SPLITS:
-        target = work_dir / f"{split}.parquet"
-        if rows is None:
-            pl.DataFrame().write_parquet(target)
-            row_counts[split] = 0
-            continue
-        rows.filter(pl.col("split") == split).drop("split").sink_parquet(target)
-        row_counts[split] = pl.scan_parquet(target).select(pl.len()).collect().item()
+    row_counts = write_splits(parts, work_dir)
 
     (work_dir / "splits").mkdir()
     for split, _ in openings.SPLITS:
@@ -752,7 +839,16 @@ def build_table(
             "".join(f"{match_id}\n" for match_id in match_ids)
         )
     games.select(
-        "match_id", "replay_file_name", "map", "split", "status", "version", "last_frame", "game"
+        "match_id",
+        "replay_file_name",
+        "map",
+        "split",
+        "status",
+        "version",
+        "last_frame",
+        "end_reason",
+        "until_frame",
+        "game",
     ).sort("match_id").write_parquet(work_dir / "games.parquet")
     types.write_parquet(work_dir / "builder_types.parquet")
 
@@ -779,9 +875,22 @@ def build_table(
             "format": f"at least {RESOURCE_LINES_FORMAT}",
             "frame": "the state written at the end of the frame before the order's",
         },
+        "span": {
+            "seconds": span_seconds,
+            "until": (
+                f"the first {span_seconds} s of each game, or the end of its state"
+                if whole_game
+                else "the end of each player's opening (cutoff_frame)"
+            ),
+        },
         "unit_roles": {
             "coverage": ROLE_COVERAGE,
-            "of": f"the added orders of the train split of {source_manifest.get('name')}",
+            "of": f"the added orders of the train split of {source_manifest.get('name')}"
+            + (
+                ", and then those of the whole span of the table's training games"
+                if whole_game
+                else ""
+            ),
             "roles": list(roles),
         },
         "answers": {
@@ -799,6 +908,17 @@ def build_table(
             "rows": row_counts,
             **counts,
             "jobs_to_army_units_only": left_out["jobs_to_army_units_only"],
+            "games_cut_before_the_span": (
+                dict(
+                    Counter(
+                        included.filter(pl.col("until_frame") < span_frames)["end_reason"]
+                        .fill_null("unknown")
+                        .to_list()
+                    ).most_common()
+                )
+                if whole_game
+                else None
+            ),
         },
     }
     (work_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -811,6 +931,40 @@ def build_table(
 
 
 DECISION = ["match_id", "player_slot", "decision_index"]
+#: Polars threads that write the split files: streaming the hundreds of columns of the
+#: whole-game table with 32 threads took more than 24 GB, with 4 threads 11 GB.
+SPLIT_WRITER_THREADS = 4
+
+
+def _write_split_files(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
+    rows = pl.scan_parquet(list(parts)) if parts else None
+    row_counts = {}
+    for split, _ in openings.SPLITS:
+        target = work_dir / f"{split}.parquet"
+        if rows is None:
+            pl.DataFrame().write_parquet(target)
+            row_counts[split] = 0
+            continue
+        rows.filter(pl.col("split") == split).drop("split").sink_parquet(target)
+        row_counts[split] = pl.scan_parquet(target).select(pl.len()).collect().item()
+    return row_counts
+
+
+def write_splits(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
+    """Write the rows of the `parts` into one file per split in `work_dir`; the rows of
+    each. Done in a child process with `SPLIT_WRITER_THREADS` Polars threads, which bounds
+    the memory streaming takes; Polars reads its thread count once, when it loads."""
+    previous = os.environ.get("POLARS_MAX_THREADS")
+    os.environ["POLARS_MAX_THREADS"] = str(SPLIT_WRITER_THREADS)
+    try:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(1, mp_context=context) as pool:
+            return pool.submit(_write_split_files, list(parts), work_dir).result()
+    finally:
+        if previous is None:
+            del os.environ["POLARS_MAX_THREADS"]
+        else:
+            os.environ["POLARS_MAX_THREADS"] = previous
 
 
 def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
@@ -851,9 +1005,9 @@ def _readme(manifest: Mapping[str, Any]) -> str:
     lines = [
         f"# {manifest['name']}",
         "",
-        "Opening build orders and builders' jobs of the re-simulated games of the context",
-        "sample, one row per order and builder that got it, with the state of the player's",
-        "team and allies before it. Built by",
+        "Build orders and builders' jobs of the re-simulated games of the context sample,",
+        f"up to {manifest['span']['until']}, one row per order and builder that got it,",
+        "with the state of the player's team and allies before it. Built by",
         "`uv run reason8 context build`; see docs/reference/context-dataset.md in the",
         "repository.",
         "",
@@ -893,6 +1047,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="the game's content directory with the game versions (default: <data dir>/bar)",
     )
+    parser.add_argument(
+        "--span",
+        type=_span,
+        default=WHOLE_GAME_SECONDS,
+        help=f"how far into each game, in seconds, or '{OPENING}' for the openings only "
+        f"(default: {WHOLE_GAME_SECONDS})",
+    )
+
+
+def _span(value: str) -> int | None:
+    return None if value == OPENING else int(value)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -904,6 +1069,7 @@ def run(args: argparse.Namespace) -> int:
         tables=args.tables,
         content=args.content,
         sample_path=args.sample,
+        span_seconds=args.span,
     )
     print(json.dumps(manifest["counts"], indent=2))
     return 0

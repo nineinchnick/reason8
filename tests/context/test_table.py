@@ -254,11 +254,13 @@ def test_join_state():
     assert rows[1, 0]["own_done_com"] == 1 and rows[1, 0]["allies_done_com"] == 1
 
 
-def write_source(directory, splits):
-    """A made-up opening dataset with the given split of match 7."""
+def write_source(directory, splits, cutoff_frame=180):
+    """A made-up opening dataset with the given split of match 7, its openings ending at
+    `cutoff_frame`."""
     directory.mkdir(parents=True)
     rows = (
         orders_frame()
+        .filter(pl.col("frame") <= cutoff_frame)
         .drop("replay")
         .with_columns(
             pl.lit("Test Valley 1.0").alias("map"),
@@ -272,7 +274,7 @@ def write_source(directory, splits):
             pl.lit(31000, dtype=pl.Int32).alias("build"),
             pl.lit(None, dtype=pl.Int32).alias("opening_era"),
             pl.lit(GAME).alias("game_version"),
-            pl.lit(180, dtype=pl.Int32).alias("cutoff_frame"),
+            pl.lit(cutoff_frame, dtype=pl.Int32).alias("cutoff_frame"),
             (20.0 + pl.col("player_slot")).cast(pl.Float32).alias("skill"),
         )
     )
@@ -393,8 +395,8 @@ def write_replay_tables(directory):
     return write_tables(directory, {REPLAY: document})
 
 
-def build(tmp_path, sample):
-    write_source(tmp_path / "source", {7: "train"})
+def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECONDS):
+    write_source(tmp_path / "source", {7: "train"}, cutoff_frame)
     write_state_tables(tmp_path / "state")
     write_replay_tables(tmp_path / "tables")
     out = tmp_path / "context"
@@ -406,6 +408,7 @@ def build(tmp_path, sample):
         tables=tmp_path / "tables",
         types=builder_types(),
         map_list=MAP_LIST,
+        span_seconds=span_seconds,
         log=lambda _: None,
     )
     return out, manifest
@@ -525,3 +528,89 @@ def test_sample_drawn_reads_how_the_sample_was_drawn(tmp_path):
     description = {"rule": "a rule", "seed": 48, "counts": {"Map A": 3}, "source": {}}
     (tmp_path / "sample.json").write_text(json.dumps({**description, "excluded_match_ids": ["1"]}))
     assert table.sample_drawn(sample_path) == {**description, "drawn_at": None}
+
+
+SAMPLE = pl.DataFrame(
+    {"match_id": [7], "replay_file_name": [REPLAY + ".sdfz"], "map": ["M"], "split": ["train"]}
+)
+
+
+def test_whole_game_goes_past_the_opening(tmp_path):
+    """Openings that end at frame 100: the whole-game table has every order up to the end
+    of the state, marked whether it is in the opening; the opening table stops there."""
+    out, manifest = build(tmp_path / "whole", SAMPLE, cutoff_frame=100)
+    rows = check.load_rows(out).filter(pl.col("player_slot") == 0)
+    assert rows["frame"].to_list() == [0, 0, 60, 61, 90, 121, 151]
+    assert rows["in_opening"].to_list() == [True] * 5 + [False] * 2
+    assert rows["order_index"].to_list() == [0, 1, 2, 3, None, 4, 5]
+    assert rows["until_frame"].unique().to_list() == [180]  # the state's last frame
+    assert manifest["span"]["seconds"] == table.WHOLE_GAME_SECONDS
+    assert manifest["counts"]["games_cut_before_the_span"] == {"maxframe": 1}
+    games = pl.read_parquet(out / "games.parquet")
+    assert games["until_frame"].to_list() == [180]
+
+    out, manifest = build(tmp_path / "opening", SAMPLE, cutoff_frame=100, span_seconds=None)
+    rows = check.load_rows(out).filter(pl.col("player_slot") == 0)
+    assert rows["frame"].to_list() == [0, 0, 60, 61, 90]
+    assert rows["in_opening"].all()
+    assert manifest["span"]["seconds"] is None
+    assert manifest["counts"]["games_cut_before_the_span"] is None
+
+
+def test_whole_game_roles_keep_the_openings():
+    assert table.merged_roles(["mex", "win", "com", "other"], ["win", "fus", "other"]) == [
+        "mex",
+        "win",
+        "fus",
+        "com",
+        "other",
+    ]
+
+
+def test_span_orders_must_match_the_opening_dataset():
+    commands = builders.command_units(
+        pl.DataFrame(
+            [
+                {
+                    "replay": REPLAY,
+                    "seq": seq,
+                    "frame": frame,
+                    "player": 0,
+                    "team": 0,
+                    "via": "COMMAND",
+                    "units": None,
+                    "command": "BUILD",
+                    "unit": unit,
+                    "options": 0,
+                    "params": [100.0, 0.0, 100.0, 0.0],
+                    "facing": 0,
+                    "inserted": False,
+                    "insert_options": None,
+                    "x": 100.0,
+                    "z": 100.0,
+                }
+                for seq, (frame, unit) in enumerate([(0, "armmex"), (50, "armwin"), (90, "armmex")])
+            ]
+        ).lazy(),
+        pl.LazyFrame(
+            schema={
+                "replay": pl.String,
+                "player": pl.Int64,
+                "seq": pl.Int64,
+                "units": pl.List(pl.Int64),
+            }
+        ),
+    ).collect()
+    opening = pl.DataFrame(
+        [order(0, 0, 0, "armmex", 0), order(0, 1, 50, "armwin", 1)], schema=ORDER_COLUMNS
+    ).with_columns(
+        pl.lit(REPLAY).alias("replay"),
+        pl.lit(60, dtype=pl.Int32).alias("cutoff_frame"),
+        pl.lit(180, dtype=pl.Int32).alias("until_frame"),
+    )
+    found = table.span_orders(opening, commands)
+    assert found["unit"].to_list() == ["armmex", "armwin", "armmex"]
+    assert found["order_index"].to_list() == [0, 1, 2]
+    assert found.columns == opening.columns
+    with pytest.raises(builders.OrdersNotFound):
+        table.span_orders(opening.with_columns(pl.lit("armpw").alias("unit")), commands)

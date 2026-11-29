@@ -1,6 +1,6 @@
 """Who got each order: the builders of the decision table, their kind and their build power.
 
-The decision table (`reason8.context.table`) gives every order of an opening to the units
+The decision table (`reason8.context.table`) gives every order of a player to the units
 it went to. A ``COMMAND`` packet goes to the player's current selection (the last
 ``select`` event of the player before it in the replay's stream), an ``AICOMMAND`` or
 ``AICOMMANDS`` packet to the units it lists, as in `reason8.analysis.apm`
@@ -40,9 +40,8 @@ import polars as pl
 
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.game.versions import UNIT_RENAMES, current_unit_name
-from reason8.openings.extract import OPENING_SECONDS, unit_role
+from reason8.openings.extract import unit_role
 from reason8.replays import tables as replay_tables
-from reason8.replays.replay import GAME_SPEED
 
 COMMANDER, FACTORY, CONSTRUCTION, TOWER, OTHER_BUILDER = (
     "commander",
@@ -335,7 +334,7 @@ def idle_transitions(
     )
 
 
-# --- the decisions of an opening: its build orders and its jobs
+# --- the decisions of a player: their build orders and their jobs
 
 #: The columns of a row of the opening dataset that are about one order; the others are
 #: about the game and the player.
@@ -371,6 +370,8 @@ COMMAND_COLUMNS = (
     "facing",
     "inserted",
     "insert_options",
+    "x",
+    "z",
 )
 
 
@@ -378,22 +379,24 @@ class OrdersNotFound(ValueError):
     """The commands do not hold the build orders of the opening dataset."""
 
 
-def opening_decisions(
+def player_decisions(
     orders: pl.DataFrame, commands: pl.DataFrame, lives: pl.DataFrame
 ) -> pl.DataFrame:
-    """The build orders and the job orders of the openings, in the order they were given.
+    """The build orders and the job orders of the players, in the order they were given.
 
-    `orders` are rows of the opening dataset with ``replay``; `commands` the commands of
-    the same games with ``targets`` (`command_units`), `lives` their `unit_lives`. Each
-    build order is found again among the commands (the opening dataset numbers a player's
-    build orders in stream order), which gives it its ``seq`` and ``targets``. The job
-    orders (`JOB_COMMANDS`) of each player up to the end of their opening are added with
-    kind ``job``, their ``job``, ``job_command`` and ``job_target``, and the columns of the
-    player. ``decision_index`` numbers a player's rows, ``answer`` is the unit an order adds
-    or the job (null for orders that take units out of a factory queue).
+    `orders` are rows with the columns of the opening dataset's rows, ``replay`` and
+    ``until_frame``, the last frame of the player's decisions: the build orders up to it.
+    `commands` are the commands of the same games with ``targets`` (`command_units`),
+    `lives` their `unit_lives`. Each build order is found again among the commands (the
+    opening dataset numbers a player's build orders in stream order), which gives it its
+    ``seq`` and ``targets``. The job orders (`JOB_COMMANDS`) of each player up to their
+    ``until_frame`` are added with kind ``job``, their ``job``, ``job_command`` and
+    ``job_target``, and the columns of the player. ``decision_index`` numbers a player's
+    rows, ``answer`` is the unit an order adds or the job (null for orders that take units
+    out of a factory queue).
     """
     build = (
-        replay_tables.build_order_frame(commands.lazy(), until_frame=OPENING_SECONDS * GAME_SPEED)
+        replay_tables.build_order_frame(commands.lazy())
         .filter(
             pl.col("team").is_not_null(),
             pl.col("unit").is_not_null(),
@@ -437,7 +440,7 @@ def opening_decisions(
         )
         .with_columns(pl.col("team").cast(pl.Int32).alias("player_slot"))
         .join(players, on=["replay", "player_slot"])
-        .filter(pl.col("frame") <= pl.col("cutoff_frame"))
+        .filter(pl.col("frame") <= pl.col("until_frame"))
         .with_columns(
             pl.when(pl.col("params").list.len() == 1)
             .then(pl.col("params").list.first().cast(pl.Int32))
@@ -521,7 +524,7 @@ def order_builders(
 ) -> pl.DataFrame:
     """One row per decision and builder that got it, with the builder (`BUILDER_COLUMNS`).
 
-    `decisions` come from `opening_decisions`, `lives` from `unit_lives`, `types` from
+    `decisions` come from `player_decisions`, `lives` from `unit_lives`, `types` from
     `builder_types`, and `games` has the ``game`` version of each ``replay``. A builder of
     an order is a unit the order went to that was the player's and alive in its frame and
     can carry the order out: a build order a unit of its build list, a job a job it can

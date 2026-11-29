@@ -47,7 +47,7 @@ import polars as pl
 import xgboost
 
 from reason8 import markdown
-from reason8.context.table import GROUPS, PLAYER, dataset_dir, role_expression
+from reason8.context.table import GROUPS, OPENING_TABLE, PLAYER, dataset_dir, role_expression
 from reason8.models.evaluate import (
     BOOTSTRAP_ROUNDS,
     SCORED_STEPS,
@@ -564,7 +564,9 @@ def measure(
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--table", type=Path, default=dataset_dir(), help="the decision table")
+    parser.add_argument(
+        "--table", type=Path, default=dataset_dir(OPENING_TABLE), help="the decision table"
+    )
     parser.add_argument("--split", default="validation", choices=["validation", "test"])
     parser.add_argument(
         "--saved-model",
