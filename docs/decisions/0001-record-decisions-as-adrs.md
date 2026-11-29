@@ -1,7 +1,7 @@
 # 0001. Record decisions as ADRs
 
 - **Status:** Accepted
-- **Date:** 2026-11-23
+- **Date:** 2026-11-29
 
 ## Context
 
@@ -21,7 +21,10 @@ Each record states the decision as it stands now. When a decision changes, its
 record is rewritten to say what holds, and the commit that changes it says
 what changed and why; git keeps the earlier versions. There are no superseded
 records. Records are numbered from the most fundamental decision to the most
-specific; a new record takes the next free number.
+specific; a new record takes the next free number. When records are merged or
+the order no longer reads from the fundamental to the specific, they are
+renumbered: the commit lists the old and the new numbers and updates every
+reference, which a test checks.
 
 ## Consequences
 
