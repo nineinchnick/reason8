@@ -104,6 +104,10 @@ constexpr float HELP_DISTANCE = 600.f;
 /* The most answers one decision tries: at most ten reach the choice's threshold
  * of 10%. */
 constexpr int MAX_DRAWS = 10;
+/* When no answer the decision drew can be given, this many of the most likely
+ * answers that can be given at all are tried, at 10% or not, before the
+ * builder waits. */
+constexpr int FALLBACK_TRIES = 5;
 /* A usual metal spot is the game's metal spot this close to it. */
 constexpr float USUAL_SPOT_RADIUS = 200.f;
 /* How far from its centre a site for a structure is searched for, as BARb's
@@ -547,7 +551,10 @@ public:
 		}
 		if (!order && !answer.empty()) {
 			Fail(unit->GetId(), answer, "not tried after " + std::to_string(MAX_DRAWS) + " answers that could not be given",
-				"waits");
+				"falls back", NOT_GIVEN_FRAMES);
+		}
+		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
+			order = FallBack(unit);
 		}
 		if (!order) {
 			if (lastOutcome == Outcome::NO_ANSWERS) {
@@ -564,6 +571,43 @@ public:
 		}
 		batchTaken = BatchTaken();
 		return Give(unit, *order, batch);
+	}
+
+	/* When nothing the decision drew can be given: the most likely of the
+	 * decision's answers that can be given, over all the answers the mask
+	 * leaves, below the 10% threshold too, at most FALLBACK_TRIES tried. A
+	 * player whose first idea does not work does the next best thing that does
+	 * instead of nothing. None when no answer tried can be given. */
+	std::optional<OwnOrder> FallBack(CCircuitUnit* unit)
+	{
+		const IdleBuilder builder = last.builder;
+		if (builder.unitId != unit->GetId()) {
+			return std::nullopt;
+		}
+		CCircuitDef* def = unit->GetCircuitDef();
+		const Answers possible = Mask(last.answers, [&](const std::string& answer) {
+			return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
+		});
+		int tried = 0;
+		for (const Answer& answer : possible) {
+			if (tried == FALLBACK_TRIES) {
+				break;
+			}
+			++tried;
+			std::string reason;
+			std::optional<OwnOrder> order = Prepare(unit, answer.name, reason);
+			if (!order) {
+				Fail(unit->GetId(), answer.name, reason, "the next one falls back", NOT_GIVEN_FRAMES);
+				continue;
+			}
+			Log(Describe(builder) + ": falls back to " + answer.name + " " + Rounded(answer.probability)
+				+ ", the most likely answer that can be given, " + std::to_string(tried) + " of "
+				+ std::to_string(possible.size()) + " possible");
+			book.Chosen(builder.unitId, answer.name, builder.frame);
+			Busy(builder.unitId, builder.frame);
+			return order;
+		}
+		return std::nullopt;
 	}
 
 	/* The orders of the batch after `first`, decided one after the other until
