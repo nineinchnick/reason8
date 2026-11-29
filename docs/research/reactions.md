@@ -123,65 +123,14 @@ answered: an order within 60 s.
 
 ### Any order, widgets included
 
-#### Factory, by skill
+Every skill band and phase alike, as the widgets answer at once (the tables by
+band and phase are in `--report`):
 
-| skill band | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| below 10   | 378    | 74%      | 6.3     | 13.1    | 28.1    | 45.2    |
-| 10-20      | 3253   | 73%      | 5.0     | 12.2    | 24.1    | 41.0    |
-| 20-30      | 4556   | 68%      | 5.1     | 12.5    | 25.9    | 40.7    |
-| 30-40      | 2286   | 67%      | 4.4     | 11.1    | 23.3    | 40.0    |
-| 40 and up  | 704    | 64%      | 2.0     | 8.0     | 19.7    | 37.7    |
-| all        | 11177  | 69%      | 4.7     | 11.9    | 24.6    | 40.5    |
-
-#### Factory, by phase
-
-| phase      | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| 0:00-3:00  | 2489   | 62%      | 3.5     | 7.6     | 16.6    | 31.6    |
-| 3:00-6:00  | 4101   | 64%      | 5.5     | 14.0    | 29.5    | 45.2    |
-| 6:00-10:00 | 4587   | 78%      | 5.2     | 12.5    | 24.7    | 39.6    |
-| all        | 11177  | 69%      | 4.7     | 11.9    | 24.6    | 40.5    |
-
-#### Builder, by skill
-
-| skill band | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| below 10   | 3798   | 94%      | 0.0     | 0.2     | 2.0     | 13.7    |
-| 10-20      | 31003  | 93%      | 0.0     | 0.3     | 2.4     | 12.5    |
-| 20-30      | 45099  | 92%      | 0.0     | 0.3     | 3.1     | 13.3    |
-| 30-40      | 24892  | 92%      | 0.0     | 0.5     | 3.5     | 14.7    |
-| 40 and up  | 13121  | 93%      | 0.0     | 0.4     | 2.5     | 10.3    |
-| all        | 117913 | 93%      | 0.0     | 0.3     | 2.9     | 12.9    |
-
-#### Builder, by phase
-
-| phase      | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| 0:00-3:00  | 12809  | 98%      | 0.0     | 0.1     | 1.6     | 7.3     |
-| 3:00-6:00  | 42211  | 94%      | 0.0     | 0.4     | 2.7     | 11.3    |
-| 6:00-10:00 | 62893  | 90%      | 0.0     | 0.4     | 3.5     | 15.8    |
-| all        | 117913 | 93%      | 0.0     | 0.3     | 2.9     | 12.9    |
-
-#### Turret, by skill
-
-| skill band | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| below 10   | 712    | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-| 10-20      | 7918   | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-| 20-30      | 16948  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-| 30-40      | 9409   | 100%     | 0.2     | 0.2     | 0.3     | 0.3     |
-| 40 and up  | 3902   | 100%     | 0.2     | 0.2     | 0.3     | 0.3     |
-| all        | 38889  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-
-#### Turret, by phase
-
-| phase      | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
-| ---------- | ------ | -------- | ------- | ------- | ------- | ------- |
-| 0:00-3:00  | 353    | 100%     | 0.2     | 0.2     | 0.3     | 0.3     |
-| 3:00-6:00  | 11736  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-| 6:00-10:00 | 26800  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
-| all        | 38889  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
+| kind    | events | answered | p25 (s) | p50 (s) | p75 (s) | p90 (s) |
+| ------- | ------ | -------- | ------- | ------- | ------- | ------- |
+| factory | 11177  | 69%      | 4.7     | 11.9    | 24.6    | 40.5    |
+| builder | 117913 | 93%      | 0.0     | 0.3     | 2.9     | 12.9    |
+| turret  | 38889  | 100%     | 0.2     | 0.2     | 0.3     | 0.4     |
 
 ## Findings
 
@@ -204,11 +153,16 @@ answered: an order within 60 s.
 
 ## What the bot does with it
 
-Decided in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the
-bot waits the clicked delays of its band (30-40) and of the game phase, by
-kind of unit. It does not copy the share of idle units players leave without
-an order for a minute: drawn blindly, that left a bot's first factory idle for
-182 of its first 223 seconds in a lobby game, with its commander assisting it.
+Decided in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): an
+idle factory or builder of the bot waits a delay drawn from the clicked delays
+of its band (30-40) answered within the minute, by kind of unit and phase of
+the game, and one look then gives it as much work as a player's look: about
+six units for a factory and one or two orders for a builder, the mean a
+player's idle unit starts between two idle events.
+`reason8 bot export-reactions` writes both into `ai/Reason8/reactions.json`.
+The bot does not copy the share of idle units players leave without an order
+for a minute: drawn blindly, that left a bot's first factory idle for 182 of
+its first 223 seconds in a lobby game, with its commander assisting it.
 
 ## Limits
 
