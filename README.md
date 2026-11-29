@@ -168,13 +168,17 @@ the commands of each usual task in order. What is being worked on is in the
    BARb's tasks (done), and one policy decides what to build, where, and on
    what to work (it plays, but not yet better than the trees)
    ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
-2. **Learn to win by playing.** Starting from the policy learned from replays,
-   improve it from the bot's own headless games and their outcomes, under the
-   same limits
+2. **React to the enemy and win fights.** The bot loses what it builds: at
+   minute 20 it has two extractors standing where BARb has seven. So before
+   anything else it learns to see the enemy and answer it: defend what it has,
+   make the units a fight needs, and control its army itself instead of
+   leaving it to BARb.
+3. **Learn to win by playing.** Starting from the policies learned from
+   replays, improve them from the bot's own headless games and their outcomes,
+   under the same limits
    ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)).
-3. **Fights, the map and the team.** Models for the army, for which areas to
-   hold, and for playing with teammates: answering help requests, joining
-   raids, following the captain. Until then BARb controls the army.
+4. **The map and the team.** Which areas to hold, and playing with teammates:
+   answering help requests, joining raids, following the captain.
 
 PvE modes (Scavengers, Raptors) and free-for-all games are out of scope for
 now.
