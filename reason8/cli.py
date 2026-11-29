@@ -39,6 +39,7 @@ from reason8.models import builder as builder_model
 from reason8.models import evaluate
 from reason8.openings import contact, dataset
 from reason8.paths import LayoutError
+from reason8.policy import command as policy_command
 from reason8.replays import fixture, parse, sdfz, widgets
 
 # (name, module, summary): each module has `run(args)` and, when it takes arguments,
@@ -98,6 +99,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         ],
     ),
     ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
+    ("policy", policy_command, "prepare the samples of the neural policy (ADR 0006)"),
     (
         "bot",
         "the Reason8 AI, a BARb variant",
