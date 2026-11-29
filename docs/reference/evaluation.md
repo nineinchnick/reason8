@@ -5,9 +5,11 @@ plays them, the measures of
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
 A/A test that sets how many games a comparison needs, the comparisons with
 stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
-builders are ordered by the model for the whole game
-([The model's bot](#the-models-bot-with-and-without-the-limits)); the sections
-before that one measured the retired opening table.
+builders are ordered by the model for the whole game, and the library gives
+their commands itself ([The bot's own commands](#the-bots-own-commands));
+[The model's bot](#the-models-bot-with-and-without-the-limits) measured its
+orders given as BARb's tasks, and the sections before that one the retired
+opening table.
 
 ## Running it
 
@@ -468,6 +470,76 @@ Built metal at 20:00 by position, limits off:
 
 The comparison for changes to the bot is `reason8 eval games` with these
 options, reported at 10:00, and at 15:00 and 20:00 from 20.5-minute games.
+
+## The bot's own commands
+
+**Summary.** Giving the builders' and factories' commands itself, instead of
+handing the model's orders to BARb's managers, makes the orders turn into
+work, but not the bot stronger: it builds as much as before, within the
+intervals from 10:00 on. With the limits off it has built 97% of BARb's metal
+value at 4:00 (93% before), 85% at 10:00 (83%), 65% at 15:00 (61%) and 37% at
+20:00 (39%). At 15:00 it still has about half of BARb's extractors, 3.2
+against 6.2, as before: the model orders few extractors after the opening, and
+those it orders find a spot. The gap is in what the model orders, not in where
+or on what; the positions that meet the enemy first still lose almost all they
+built.
+
+The bot whose library gives the commands
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md),
+[`in-game.md`](in-game.md#carrying-it-out)) against stock BARb, 20.5-minute
+games, seeds 1 to 10, 160 pairs of teams, Supreme Isthmus, the limits off;
+"before" is the same model with its orders given as BARb's tasks
+([above](#the-models-bot-with-and-without-the-limits); its 4:00 and 10:00 are
+from the 10.5-minute games, the new ones from the 20.5-minute games):
+
+| limits off    | 4:00, before | 4:00, now    | 10:00, before | 10:00, now    |
+| ------------- | ------------ | ------------ | ------------- | ------------- |
+| metal income  | 78% (71–85)  | 91% (87–96)  | 78% (74–83)   | 80% (76–85)   |
+| energy income | 82% (79–87)  | 98% (93–103) | 74% (68–82)   | 105% (99–113) |
+| built metal   | 93% (91–94)  | 97% (95–98)  | 83% (80–87)   | 85% (82–88)   |
+| built energy  | 94% (92–96)  | 97% (95–99)  | 85% (81–90)   | 91% (87–94)   |
+| units         | 79% (75–83)  | 87% (83–91)  | 86% (82–91)   | 95% (90–101)  |
+
+| limits off    | 15:00, before | 15:00, now  | 20:00, before | 20:00, now  |
+| ------------- | ------------- | ----------- | ------------- | ----------- |
+| metal income  | 47% (43–52)   | 57% (54–61) | 26% (22–31)   | 28% (23–32) |
+| energy income | 50% (46–55)   | 82% (75–90) | 30% (25–35)   | 38% (31–44) |
+| built metal   | 61% (57–65)   | 65% (60–70) | 39% (34–43)   | 37% (31–42) |
+| built energy  | 61% (57–65)   | 72% (66–79) | 35% (31–39)   | 38% (32–46) |
+| units         | 65% (60–70)   | 89% (81–98) | 43% (38–49)   | 56% (46–68) |
+
+Finished units per team, the bot's against BARb's in the same games, counted
+from the state export; "before" counted the same way from the games above:
+
+| at    | extractors, before | extractors, now | factories, now | turrets, now | rezbots, now |
+| ----- | ------------------ | --------------- | -------------- | ------------ | ------------ |
+| 4:00  | 3.3 (4.1)          | 3.9 (4.1)       | 1.0 (1.0)      | 0.4 (0.0)    | 1.5 (0.1)    |
+| 10:00 | 4.2 (5.2)          | 4.3 (5.2)       | 1.0 (1.1)      | 3.9 (2.0)    | 3.2 (1.1)    |
+| 15:00 | 3.2 (6.2)          | 3.2 (6.2)       | 0.8 (1.4)      | 5.4 (2.6)    | 2.9 (2.0)    |
+| 20:00 | 2.1 (7.3)          | 1.9 (7.3)       | 0.5 (1.7)      | 4.3 (3.7)    | 1.5 (4.2)    |
+
+Built metal at 20:00 by position: Armada P1 102%, P2 58%, P3 44%, P4 9%, P5
+5%, P6 6%, P7 15%, P8 57%; Cortex P9 69%, P10 63%, P11 37%, P12 13%, P13 2%,
+P14 10%, P15 24%, P16 77%.
+
+- **Better only in the opening.** Built metal at 4:00 is 97% (95–98%) against
+  93% (91–94%), and energy income and units are higher up to 15:00; built
+  metal from 10:00 on is within the intervals of before.
+- **The extractors are what the model orders.** Over the 160 teams the model
+  ordered 897 extractors in the first 4 minutes, 438 from 4:00 to 10:00, 324
+  from 10:00 to 15:00 and 244 after: about 6 per team after 4:00, while its
+  teams have fewer at 20:00 than at 10:00 and BARb's two more. 124 extractor
+  orders found no free metal spot the builder could reach safely, almost all
+  after 10:00; the usual spots and the nearest free ones are not what is
+  missing.
+- **The front positions still collapse.** P4 to P7 and P12 to P15 end at 2 to
+  24% of BARb's built metal, P1 and P16 at 102% and 77%. The model decides
+  without seeing the enemy, and the bot builds more construction turrets and
+  rezbots and fewer factories than BARb.
+- `reason8 bot check` passed for all 20 games: no script error, no command
+  dropped, every team's orders decided by the model to 20:00. An earlier build
+  crashed the engine when a job's target was an aircraft outside the map; the
+  games above are with the fix.
 
 ## Our BARb library
 
