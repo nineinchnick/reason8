@@ -40,13 +40,15 @@ The honest numbers:
   against 50.8% for the best counting baseline
   ([`whole-game-model.md`](docs/research/whole-game-model.md)).
 - That does not make a good player. In paired games against stock BARb on
-  Supreme Isthmus, with the human-like limits off, the bot has built 85% of
-  BARb's metal value at 10:00 and 37% at 20:00, and it has half of BARb's
-  extractors at 15:00
-  ([`evaluation.md`](docs/reference/evaluation.md#the-bots-own-commands)).
-  Giving its own commands made its orders turn into work but not the bot
-  stronger: the trees order few extractors past the opening, and most jobs of
-  its construction turrets and rezbots find no target.
+  Supreme Isthmus, with the human-like limits off, the bot has built 96% of
+  BARb's metal value at 10:00 and 44% at 20:00, and it has about a third of
+  BARb's extractors at 20:00
+  ([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
+  Carrying out the model's orders as a player would (a gap between structures
+  that blow up, shipyards on water, reclaiming trees, as many units as a
+  player's factory order makes) raised it at 10:00 and 15:00 more than at
+  20:00; its front positions still fall once BARb's army comes, and its army,
+  BARb's to command, stays at home.
 - Whether what it builds looks human, the classifier of
   [ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
   has not been measured on the model's games.
@@ -58,11 +60,12 @@ The next model is one policy that decides what, where and on what together and
 reads single units and the map
 ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
 Its first version runs in the library and plays whole games
-(`bot build --policy`), but worse than the trees past the opening: 16% of
-BARb's built metal at 20:00, against 37%, building long rows of wind turbines,
-metal makers and dragon's teeth and few extractors
-([`evaluation.md`](docs/reference/evaluation.md#the-neural-policy)). The trees
-stay the default until it plays better.
+(`bot build --policy`); deciding one order at a time, its orders carried out
+as a player's, it plays as well as the trees or better (56% of BARb's built
+metal at 20:00 against 44%, within intervals that overlap), and with batches
+it builds long rows of wind turbines, metal makers and dragon's teeth
+([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
+The trees stay the default for now.
 
 ## How it works
 

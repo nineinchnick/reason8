@@ -122,23 +122,37 @@ now.
   ([`policy-file.md`](../reference/policy-file.md),
   [`in-game.md`](../reference/in-game.md#the-neural-policys-orders)). A
   target, metal spot or place is the one it scores highest among those the
-  game allows; a batch's later orders are queued until its stop answer, drawn,
-  up to 8.
-- **It plays worse than the trees.** Against stock BARb with the limits off it
-  has built 98% of BARb's metal value at 4:00, 77% at 10:00, 48% at 15:00 and
-  16% at 20:00, against 97%, 85%, 65% and 37% for the trees, with 2.2
-  extractors at 15:00 against the trees' 3.2 and BARb's 7.0
-  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)). It drags
-  long rows of wind turbines, metal makers and dragon's teeth and orders few
-  extractors after the opening. Its jobs find targets more often than the
-  trees' nearest candidate did. So the trees stay in the bot by default.
+  game allows, a place keeping the gap BARb keeps around structures that blow
+  up; a batch's later orders are queued until its stop answer, drawn, up to 8.
+- **An order needs what the policy does not say.** Its answer has no count, so
+  a factory order makes as many units as players' orders of that unit type
+  make; a structure with no site near its place goes to the nearest place
+  where it can stand
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
+  Carried out with one unit per order, no shipyard and packed fields that blew
+  up in chains, the policy made a third of BARb's fighters and lost nearly
+  half as much to its own explosions as to the enemy.
+- **With one order a decision it plays as well as the trees or better.**
+  Against stock BARb with the limits off, its orders carried out as a
+  player's, it has built 102% of BARb's metal value at 4:00, 100% at 10:00,
+  86% at 15:00 and 56% at 20:00, against 98%, 96%, 78% and 44% for the trees,
+  within intervals that overlap at 20:00
+  ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)).
+  With batches of up to 8, measured before those changes, it was weaker than
+  the trees (16% at 20:00 against 37%): it drags long rows of wind turbines,
+  metal makers and dragon's teeth. Its jobs find targets more often than the
+  trees' nearest candidate does. The trees stay in the bot by default until
+  the policy plays better.
 - **Its batches are not the cause.** Decided from its own earlier orders, it
   ends batches as players do on held-out steps, and the library computes its
   stop answers as PyTorch does; played with one order a decision it builds
-  about what the trees build and is as weak (22% at 20:00)
+  about what the trees build
   ([`evaluation.md`](../reference/evaluation.md#its-batches)). Like the trees,
   it builds an economy of wind and metal makers with few extractors and loses
-  it to an enemy it has no input for.
+  its front positions once BARb's army comes: it has no input for the enemy
+  beyond the 128 units nearest to the builder, and the army that would hold
+  the front is BARb's manager's, which keeps it home while it is weaker than
+  the enemy's.
 - Fights, and which areas to hold, are not part of this policy; they follow as
   models of their own or as parts of this one.
 - Team play (answering help requests and raids, following a team captain's
@@ -146,5 +160,6 @@ now.
   the policy sees its allies only as part of the state.
 - Revisit if the policy does not beat the trees in the game after it reads
   places and targets: then the gap is elsewhere. Its first version, which
-  reads them, does not; what it decides past the opening (its batches, the
-  economy it builds, no answer to the enemy) is where to look next.
+  reads them, plays as well as the trees and not better; what it decides past
+  the opening (its batches, the economy it builds, no answer to the enemy) and
+  the army it does not control are where to look next.
