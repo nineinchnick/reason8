@@ -24,6 +24,12 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - Push and open the PR without asking. The maintainer reviews and merges on
   GitHub; never merge, and never push to `main`.
 - A PR can have several commits, each one a self-contained step.
+- Before opening a PR that changes the bot's library or scripts (`ai/`), have
+  it reviewed by an agent that did not write it, and fix what it finds or list
+  it in the description. The library runs inside the game's process, and the
+  maintainer cannot read every line.
+- End a PR description with what to look at: the one or two choices in the
+  change that deserve the reviewer's attention.
 - Do refactors (renames, moves, reformatting existing files) in separate
   commits that come before the change that needs them.
 - Fold review fixes into the commit they belong to (fixup + autosquash)
