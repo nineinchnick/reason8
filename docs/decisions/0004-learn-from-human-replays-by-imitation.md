@@ -1,36 +1,68 @@
-# 0004. Learn from human replays by imitation
+# 0004. Start from human replays, then learn to win by playing
 
 - **Status:** Accepted
-- **Date:** 2026-11-22
+- **Date:** 2026-11-29
 
 ## Context
 
-BAR's own AI, BARb, plays from hand-written rules and tables. Writing better
-rules by hand doesn't scale, and learning from game outcomes needs far more
-games than one person can simulate: Apex, a BARb fork, tried several
-outcome-driven methods and found that telling a 10% difference in game score
-apart takes about 1,100 paired games
-([`related-work.md`](../research/related-work.md)). Meanwhile hundreds of
-thousands of public human replays exist, with match metadata and player
-ratings ([`dataset.md`](../reference/dataset.md)).
+The bot is meant to challenge human players while playing under the
+constraints they have ([ADR 0008](0008-play-under-human-like-limits.md)): it
+should try to win, and what makes it interesting is the strategies it uses.
+BAR's own AI, BARb, plays from hand-written rules and tables and has no
+strategy to speak of.
+
+Learning to win from nothing needs far more games than we can simulate: Apex,
+a BARb fork, tried several outcome-driven methods and found that telling a 10%
+difference in game score apart takes about 1,100 paired games
+([`related-work.md`](../research/related-work.md)). Hundreds of thousands of
+public human replays exist, with match metadata and player ratings
+([`dataset.md`](../reference/dataset.md)), and every decision in them is a
+labelled example. Replays are therefore the way to skip the long first phase
+of learning, not the goal.
+
+Copying players is not enough on its own. A model that predicts the next order
+of held-out games better did not play better: the whole-game model got 61.8%
+of orders right against 56.9%, and the bot playing it had built 39% of BARb's
+metal value at 20:00
+([`whole-game-model.md`](../research/whole-game-model.md),
+[`evaluation.md`](../reference/evaluation.md)). The player's rating as an
+input changed nothing measurable. A copy of an average player also has no
+reason to prefer what wins, and each choice no player made leads to states no
+player was in.
 
 ## Decision
 
-Train models to predict what a good human player does next in a given
-situation (imitation learning, or behavioural cloning) from public replays of
-human games. Offline RL and self-play come later, only after imitation works
-(see the roadmap in the README).
+Learn in two stages:
+
+1. **Imitation.** Train the policy to predict what players did in a situation,
+   from public replays of human games, so that it starts with human strategies
+   and plausible play.
+2. **Improvement by playing.** Let the bot play headless games and learn from
+   their outcomes, starting from the imitation policy and under the human-like
+   limits, so that it prefers what wins. Who won, which the replays also
+   record, is the signal; economy and what a team has built are earlier, less
+   noisy ones.
+
+The second stage starts as soon as the imitation policy plays whole games with
+its own orders
+([ADR 0021](0021-one-policy-decides-what-where-and-on-what.md)), not only
+after imitation "works" by a prediction score.
 
 ## Consequences
 
-- Every decision in a replay is a labelled example, so far fewer games are
-  needed than for learning from wins and losses.
 - We need a replay pipeline: selection, polite download, parsing, and
   re-simulation for game state.
-- Models are compared during development by how often they predict the human's
-  choice on unseen games, against simple baselines
+- Prediction of held-out games stays a development measure
   ([ADR 0013](0013-evaluate-on-held-out-games.md)); whether the bot succeeds
   is measured in the game
   ([ADR 0003](0003-define-success-as-in-game-measures.md)).
-- The bot can only be as good as the players it learns from, so the data is
-  filtered by skill.
+- The second stage needs many games. A 20-minute game of 8 against 8 costs
+  about six minutes of a core and about $0.006 on spot instances
+  ([ADR 0020](0020-re-simulate-in-bulk-on-spot-instances.md)), so thousands of
+  games are affordable and millions are not: the method has to learn from few
+  games, and how is open (ranking candidate orders with a model of who wins,
+  weighting imitation by outcome, reinforcement learning on top).
+- Winning must not cost the constraints: the limits of ADR 0008 are part of
+  the game the bot learns to win.
+- Strategies have to stay distinct and coherent through a game, so the policy
+  is told which one it plays (ADR 0021).
