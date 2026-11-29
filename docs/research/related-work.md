@@ -527,7 +527,7 @@ are not measured here.**
 : *From Apex:* Own short name, copy of the stock BARb folder, config and
   script next to the library
 : *Reason8:* Done the same way, with our own build tool
-  ([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md))
+  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
 : *Why:* No C++ build, works in hosted games
 
 **Replay state extraction**

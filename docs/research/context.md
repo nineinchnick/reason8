@@ -827,7 +827,7 @@ For the first learned model (the next step after the n-gram tables):
   +2.3 and +3.0 points and overlapping (all context together +3.2), and both
   are close to what BARb's scripts already see: the team's resources and its
   unit counts
-  ([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
   Neither needs the current wind or the allies, which only our build of the
   library can read.
 - **Leave the wind out**, and the allies until the bigger sample says they

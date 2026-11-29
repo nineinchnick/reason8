@@ -1,4 +1,4 @@
-# 0008. Build on BARb's library, give our own orders, replace it layer by layer
+# 0008. Build on BARb's library and give our own orders
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -7,49 +7,84 @@
 
 BARb, the AI that ships with BAR, already plays whole games: pathing,
 placement, threat maps, production and army control
-([`barb.md`](../research/barb.md)). A learned model that covers only part of
-the game still needs something to play the rest. Apex replaced BARb's army
-control with its own and lost to stock BARb twice before reverting
-([`related-work.md`](../research/related-work.md)).
+([`barb.md`](../research/barb.md)). It is a Skirmish AI: a native library,
+CircuitAI, with AngelScript scripts and configs from the game. A learned model
+that covers only part of the game still needs something to play the rest. Apex
+replaced BARb's army control with its own and lost to stock BARb twice before
+reverting ([`related-work.md`](../research/related-work.md)).
 
-BARb decides through managers, one each for builders, factories, the economy
-and the army. A manager keeps a list of tasks ("build this here", "assist
-that", "reclaim around here"), hands its units to them, and reconsiders both
-all the time by its own rules. The first models gave their orders as tasks of
-these managers and left the place and the target to them
+We compared the ways to get a model's decisions into a running game
+([`in-game.md`](../reference/in-game.md#the-options)). A Lua AI is part of the
+game archive and sees the whole map; a widget plays a human's slot, needs a
+client per bot and loses its network and, at the host's choice, its right to
+give orders; a bridge from BARb's scripts to a widget worked but is a second
+thing to install and cannot limit commands. A variant of BARb under its own
+short name loads next to stock BARb, and our own build of its library took
+under 7 minutes on four cores. A command governor of about 200 lines in front
+of the one engine callback every command goes through holds the bot to the
+action budget with no command lost
+([`command-governor.md`](../research/command-governor.md)).
+
+BARb decides through managers for builders, factories, the economy and the
+army, each keeping a list of tasks and reconsidering them by its own rules.
+The model's orders are given as tasks of these managers today, with the place
+and the target left to them
 ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). That
-did not hold past the opening: the managers were written for BARb's own plan.
-For construction turrets and rezbots about 30% of the model's orders turned
-into work, the bot had half of BARb's extractors at 15:00, and BARb took
-builders off their orders ([`evaluation.md`](../reference/evaluation.md),
-[`in-game.md`](../reference/in-game.md)).
-
-The maintainer wants a bot of its own, not a BARb with a learned start.
+does not hold past the opening: for construction turrets and rezbots about 30%
+of the model's orders turned into work, the bot had half of BARb's extractors
+at 15:00, and BARb took builders off their orders
+([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits),
+[`in-game.md`](../reference/in-game.md#orders-that-turn-into-work)).
 
 ## Decision
 
-Reason8 keeps BARb's library as the body it plays through, and stops using its
-managers for what our policy decides. For builders and factories our code
-gives the engine's commands itself (build this at this place, repair this
-unit, reclaim this wreck), as the policy decides them
+Reason8 is a Skirmish AI with the short name `Reason8`, built by
+`reason8 bot build` from our own build of BARb's library, the game's BARb
+scripts and configs for one profile, and the files in `ai/Reason8`. The
+library is CircuitAI at the commit the engine pins for BARb, plus our changes
+in `ai/native`, built for the engine the AI is installed into: for Linux with
+a pinned toolchain, for Windows (`SkirmishAI.dll`) in BAR's own build image.
+Our changes are the command governor of
+[ADR 0004](0004-play-under-human-like-limits.md), the live state the model
+reads (economy, wind, units, first contact), and the model itself.
+
+**Models run inside the library**, consulted during the game: first as data
+files the library evaluates with its own code, a runtime such as ONNX only
+when a model needs it, and no second process.
+
+**For what our policy decides, the bot gives the engine's commands itself**
+(build this at this place, repair this unit, reclaim this wreck) instead of
+handing tasks to BARb's managers
 ([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)). The library's
 helpers stay in use where they only answer questions: whether a site can be
-built on, paths, the map's metal spots, what is visible.
+built on, paths, the map's metal spots, what is visible. Whatever no model
+decides yet stays with BARb's manager for it, the army and unit micro at
+first, and is replaced the same way when a model for it exists. The bot never
+hands a layer back to BARb during a game.
 
-Whatever no model decides yet stays with BARb's manager for it: the army and
-unit micro at first. Each is replaced the same way when a model for it exists.
-The bot never hands a layer back to BARb during a game.
+**Every game a result is taken from** is checked from its engine log and
+recorded replay with `reason8 bot check` first: that the AI loaded cleanly
+with a library built for its engine, kept the budget and lost no command, and
+that the model decided its builders' orders.
 
 ## Consequences
 
-- The bot can still finish a game while models cover only part of it.
-- Our orders become work as given, and what the bot does can be read from its
-  own commands instead of BARb's tasks.
-- We own what the managers did silently for builders: retrying a blocked site,
-  noticing a dead target, not sending two builders to the same job, stalling
-  economy. Each has to be handled or learned.
-- We depend on BARb's code for less, but still on its build: our library is a
-  patched build of it
-  ([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)).
-- With the army still BARb's, the bot is not fully its own until fights have a
-  model too.
+- No change to the game: only the player who adds the bot needs it installed,
+  as one folder. The folder is tied to one engine version and one game version
+  and rebuilt when either changes; the build stops when a BARb script we
+  replace has changed upstream.
+- The bot can finish a game while models cover only part of it, but it is not
+  fully its own until fights have a model too.
+- Today the model's orders still become BARb's tasks; giving the commands
+  ourselves comes with the policy that decides places and targets. Then we own
+  what the managers did silently for builders: retrying a blocked site,
+  noticing a dead target, not sending two builders to the same job. Each has
+  to be handled or learned.
+- A model can read more of what the AI interface gives a team (line of sight
+  and radar, enemy units in them, unit queues) by adding a binding in
+  `ai/native`.
+- A broken AI or a missing model does not stop the game; the team stands
+  still. That is why the check is mandatory.
+- We keep a fork of CircuitAI current with the engine: on each engine release,
+  move to the engine's BARb commit, carry our changes over and build both
+  platforms. Revisit if that costs more than an engine release allows.

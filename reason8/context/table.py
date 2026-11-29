@@ -15,7 +15,7 @@ every order goes to the builders the command reached (`reason8.context.builders`
 per order and builder. Each row gets the state of the player's team and of its allies as
 the game wrote it just before the order (`state_frame`, the frame before the order's):
 what the bot can read for its own team and its allies through the engine's AI interface
-(ADR 0017). Nothing about the enemy and nothing about what anyone could see is used.
+(ADR 0008). Nothing about the enemy and nothing about what anyone could see is used.
 
 The state comes from the Parquet tables of the re-simulated games
 (`reason8.headless.tables`; format 7, ``<data dir>/state-v7``, by default: 20 minutes,
