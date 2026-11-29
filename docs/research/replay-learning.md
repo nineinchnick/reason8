@@ -1,10 +1,11 @@
 # Learning a policy from replays, then improving it by play
 
 What the closest prior work says about learning a real-time strategy policy
-from human replays and then improving it by playing, and what Reason8's next
-model
+from human replays and then improving it by playing, and what Reason8's neural
+policy
 ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md))
-should take from it.
+takes from it. Drift, masking and skill as an input, which apply to the trees
+as well, are in [`builder-model-prior-work.md`](builder-model-prior-work.md).
 
 **How it was read.** Every claim links its source. Papers were read in full
 text unless marked otherwise; AlphaStar's supplementary files
@@ -58,8 +59,10 @@ What to use:
   end, an Elo anchored at stock BARb, and robustness as the worst result
   against the panel.
 
-The recommendations settle four points ADR 0006 leaves open; they are listed
-at the end, not recorded, until the maintainer decides.
+The first neural policy was built on the first four, with two sizes changed by
+measurement ([`neural-policy.md`](neural-policy.md#two-sizes-changed)), and
+ADR 0006 states the design as built. The steps after behaviour cloning are
+untried.
 
 ## The sources
 
@@ -245,25 +248,13 @@ top-1 error from 54.6% to 58.2%; leaving out what is under construction, to
 
 ### The smallest useful subset for BAR *(our inference)*
 
-Inputs
-: The vector of the decision table (time, economy, wind, the team's units by
-  type, build power, the builder's type, skill) plus the strategy; up to 128
-  units and 64 features nearest the builder and the map's metal spots, each
-  with its place relative to the builder. No map planes at first; the entities
-  carry the places.
-
-Outputs
-: What (the 489 answers of today's trees plus wait, masked to what the builder
-  can do), then by the kind of answer: a pointer at a unit, feature or spot;
-  or a place as a pointer at an anchor (the builder itself, one of the team's
-  structures, a metal spot) plus one cell of a 16×16 grid of 32 map units
-  around it (±256) plus the facing; then "another order in this batch" or
-  stop.
-
-Left out
-: The units that act (the bot knows which builder it decides for), the delay
-  (the bot decides when a builder is idle, under ADR 0004's reaction delay),
-  repeat, and army orders.
+The team's totals as a vector, the units, features and metal spots nearest the
+builder as entities with their places relative to it, and no map planes at
+first; out, the answer masked to what the builder can do, then a pointer at a
+target or spot, or at an anchor plus a cell of a small grid around it, then
+whether another order of the batch follows. The units that act, the delay and
+repeat are left out: the bot knows which builder it decides for and decides
+when that builder is idle. ADR 0006 states the design as built.
 
 ## 2. Which replays, and a strategy to follow
 
@@ -299,10 +290,10 @@ trajectories (section 4.4).
 
 **Skill as an input.** AlphaStar feeds the MMR of the imitated player in
 supervised learning and fixes it at 6200 everywhere else
-(`detailed-architecture.txt`, Scalar Encoder). Unplugged does the same and
-sets it to the highest value in play, without an experiment that varies it
-(section 4.2). Unplugged's conditioning on the game's result was ignored by
-the agent (section 5.12).
+(`detailed-architecture.txt`, Scalar Encoder); Unplugged sets it to the
+highest value in play without testing it, and its agent ignored conditioning
+on the game's result
+([`builder-model-prior-work.md`](builder-model-prior-work.md#2-skill-as-an-input)).
 
 **The strategy statistic `z`.** From each replay AlphaStar takes the player's
 first 20 buildings and units and a boolean vector of the units, buildings,
@@ -744,84 +735,33 @@ the dense signal that section 5 asks for.
 ## Recommendations for Reason8's first neural policy
 
 All of it is our inference from the sections above, not something a source
-tested on a game like BAR.
+tested on a game like BAR. The first four were built, and ADR 0006 states them
+as they hold:
 
-```mermaid
-flowchart LR
-    vec["team's totals,<br/>builder, skill"]
-    z["strategy z"]
-    ents["units, features,<br/>metal spots near the builder"]
-    torso["vector torso"]
-    what["what"]
-    ptr["target pointer"]
-    place["anchor pointer<br/>+ cell + facing"]
-    more["another order?<br/>(loop)"]
+- **Inputs and outputs** as in
+  [the subset above](#the-smallest-useful-subset-for-bar-our-inference).
+- **The network:** a small MLP per entity, pooled by mean and max, a torso
+  with the vector and the strategy, heads one after the other with the
+  pointers as dot products between a query and a key per entity; no
+  transformer over entities and no recurrent memory, since Unplugged's
+  memoryless agent did better than its LSTM one and a memory adds the copycat
+  risk of
+  [`builder-model-prior-work.md`](builder-model-prior-work.md#1-drift). About
+  half a million weights, a few million multiply-adds a decision, within a
+  millisecond in plain C++ on one core. A single attention layer from the
+  builder over the entities is the first thing to add if the pooled set loses
+  too much.
+- **One decision per step** (ADR 0016) and per action (ADR 0004), with the
+  "another order" loop producing drags and runs of reclaims, capped at 16.
+- **A strategy in `z`'s form**, dropped at random in training as AlphaStar's
+  pseudocode does, drawn in the game from players of the same map and
+  position, and scored on held-out games with drawn ones too.
 
-    vec --> torso
-    z --> torso
-    ents -- "per-entity MLP, pooled" --> torso
-    torso --> what
-    what --> ptr
-    what --> place
-    ents -. "keys" .-> ptr
-    ents -. "keys" .-> place
-    ptr --> more
-    place --> more
-```
+The order of training methods the sources support:
 
-**Inputs.** The decision table's vector for the builder's team (time, economy,
-wind, units by type, build power, builder type, skill); the strategy `z`; and
-as entities the 128 units and 64 features nearest the builder and all of the
-map's metal spots, each with its type, side, place relative to the builder,
-health, build progress, task and, for features and spots, metal and who holds
-them. These are what the policy table's loader already pads (512 units and 256
-features), cut shorter for speed. No map planes until the entities are shown
-to miss something.
-
-**Outputs.** In order: what (the trees' answers and wait, masked to what the
-builder can do, as ADR 0007 masks); for a job, a pointer at a unit or feature,
-for an extractor a pointer at a metal spot; for any other structure a pointer
-at an anchor (the builder, a structure of the team, a spot) plus a cell of a
-16×16 grid of 32 map units around it plus one of four facings; then whether
-another order follows in the same batch, with the orders drawn so far as
-input. A queued answer says whether the first order replaces what the builder
-is doing or goes behind it; the rest queue.
-
-**Network shape.** A two-layer MLP per entity (to 64 numbers), pooled by mean
-and max per group; with the vector and `z` into a torso of two layers of 256;
-heads as small MLPs, the pointers as dot products between a query from the
-torso and the answer and a key per entity. No transformer over entities and no
-recurrent memory at first: Unplugged's memoryless agent did better than its
-LSTM one, and a memory adds the copycat risk of
-[`builder-model-prior-work.md`](builder-model-prior-work.md#1-drift). With
-those sizes the network has about half a million weights and a decision costs
-a few million multiply-adds, well within a millisecond in plain C++ on one
-core, as a data file the library evaluates itself
-([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
-A single attention layer from the builder over the entities is the first thing
-to add if the pooled set loses too much; its cost grows with the entities, not
-with their square.
-
-**Per batch, not per order.** One decision per batch, as one step of ADR 0016
-and one action of ADR 0004; the "another order" loop produces drags and runs
-of reclaims, capped at 16 orders. Area jobs stay one order with a centre
-feature and a radius class. Scoring: the first order of the batch as today,
-plus how many orders and where.
-
-**Strategy.** `z` = the first ten units of the opening (as AlphaStar's build
-order, with the place of each relative to the start position), the team's
-factories in order, and which roles the team had at minute 10 and 20 as
-booleans. Drop the opening and the counts independently in training, as
-AlphaStar's pseudocode does (kept with probability 0.8 and 0.5). In the game,
-draw `z` from players of the same map and position. The places of the
-opening's structures are not in `strategies.parquet` yet; the policy table has
-them. Score held-out games with their own `z` and with drawn ones.
-
-**Order of training methods.**
-
-1. Behaviour cloning on all 2,991 games (and every new one), skill and `z` as
-   inputs, the loss of each head only where it applies. Compare with the trees
-   on held-out games, then in paired games.
+1. Behaviour cloning on all games, skill and the strategy as inputs, the loss
+   of each head only where it applies; compared with the trees on held-out
+   games, then in paired games.
 2. Fine-tuning on the best players' games, once a measure of "best" in a team
    game exists.
 3. A value head predicting the team's result and economy, trained with the
@@ -832,20 +772,6 @@ them. Score held-out games with their own `z` and with drawn ones.
    (economy at fixed minutes, `z` pseudo-rewards) and a KL penalty towards the
    cloned policy; a league only if strategies collapse onto one, as
    TStarBot-X's did.
-
-## What ADR 0006 leaves open, and what this proposes
-
-ADR 0006 lists four points as "to be settled by trying". This doc proposes an
-answer to each; none is recorded until the maintainer decides:
-
-- **How a place is chosen**: a pointer at an anchor that exists plus a cell of
-  a small grid around it, not a grid over the whole map.
-- **The shape of the network**: per-entity MLP, pooled, pointer heads, no
-  memory, about half a million weights.
-- **How a strategy is summarised**: AlphaStar's `z` from `strategies.parquet`,
-  dropped at random in training.
-- **How often the policy is consulted**: once per batch, with a loop for the
-  orders of the batch.
 
 ## Limits of this study
 
