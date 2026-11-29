@@ -167,11 +167,23 @@ def test_model_orders_log_counts():
     assert team["not_given_reasons"] == {"BARb has no assist task for it": 1}
     assert team["decided_by_model"] == 2 and team["decided_by_model_share"] == 0.4
     assert team["left_to_barb"] == 3 and team["left_to_barb_share"] == 0.6
-    assert team["by_kind"]["commander"] == {"idle_builders": 3, "model_chose": 3}
-    assert team["by_kind"]["factory"] == {"idle_builders": 1, "model_chose": 0}
-    assert team["by_minute"] == [
-        {"idle_builders": 2, "left_to_barb": 1},
-        {"idle_builders": 3, "left_to_barb": 2},
+    assert team["by_kind"]["commander"] == {
+        "idle_builders": 3,
+        "model_chose": 3,
+        "carried_out": 0,
+        "ended_at_once": 0,
+        "left_to_barb": 1,
+    }
+    assert team["by_kind"]["factory"] == {
+        "idle_builders": 1,
+        "model_chose": 0,
+        "carried_out": 0,
+        "ended_at_once": 0,
+        "left_to_barb": 1,
+    }
+    assert [(minute["idle_builders"], minute["left_to_barb"]) for minute in team["by_minute"]] == [
+        (2, 1),
+        (3, 2),
     ]
     assert team["orders_chosen"] == {"armmex": 2, "assist": 1}
     assert team["extractors"] == {"usual spot": 1, "BARb's metal spot": 1}
@@ -219,13 +231,20 @@ def test_model_orders_that_ended_at_once_by_kind_of_answer():
     assert team["ended_at_once"] == 2 and team["ended_at_once_share"] == round(2 / 7, 3)
     assert team["left_to_barb"] == 1
     assert team["by_answer"] == {
-        "assist": {"chosen": 2, "not_given": 0, "ended_at_once": 1},
-        "repair": {"chosen": 1, "not_given": 1, "ended_at_once": 0},
-        "extractor": {"chosen": 1, "not_given": 0, "ended_at_once": 1},
-        "factory": {"chosen": 1, "not_given": 0, "ended_at_once": 0},
-        "other structure": {"chosen": 1, "not_given": 0, "ended_at_once": 0},
-        "unit": {"chosen": 1, "not_given": 0, "ended_at_once": 0},
+        "assist": {"chosen": 2, "not_given": 0, "ended_at_once": 1, "carried_out": 1},
+        "repair": {"chosen": 1, "not_given": 1, "ended_at_once": 0, "carried_out": 0},
+        "extractor": {"chosen": 1, "not_given": 0, "ended_at_once": 1, "carried_out": 0},
+        "factory": {"chosen": 1, "not_given": 0, "ended_at_once": 0, "carried_out": 1},
+        "other structure": {"chosen": 1, "not_given": 0, "ended_at_once": 0, "carried_out": 0},
+        "unit": {"chosen": 1, "not_given": 0, "ended_at_once": 0, "carried_out": 0},
     }
+    # by game minute: 0-1 (frames 100 to 450), 2 (5000) and 3 (6000 to 7000)
+    assert [
+        (minute["idle_builders"], minute["carried_out"], minute["ended_at_once"])
+        for minute in team["by_minute"]
+    ] == [(3, 1, 2), (0, 0, 0), (1, 1, 0), (3, 0, 0)]
+    assert team["by_minute"][3]["left_to_barb"] == 1  # the repair not given
+    assert team["by_kind"]["construction"]["left_to_barb"] == 1
 
 
 def test_answer_kinds():
@@ -248,6 +267,7 @@ def test_learned_model_log_counts():
         "model builder_v1 (the learned trees) from reason8/builder_model.json: 28900 trees, "
         "489020 nodes, 281 inputs, read in 2.8 s, 13.7 MB; skill 43.894001 (the 0.9 quantile "
         "of training)",
+        "first contact at frame 6433, armflash by corak; the model goes on",
         "map 'M', start 711 7215: position P1 (start 681 7376), role sea, 10 usual metal spots",
         "frame 25: armcom 18284 commander: model chose armmex 0.98; 1 of 29 possible of 414 at "
         "10% or more: armmex 0.98",
@@ -258,5 +278,7 @@ def test_learned_model_log_counts():
     team = next_order.summary(teams[0])
     assert (team["model"], team["model_trees"], team["model_rows"]) == ("builder_v1", 28900, None)
     assert team["skill"] == "skill 43.894001 (the 0.9 quantile of training)"
+    assert (team["model_read_seconds"], team["model_megabytes"]) == (2.8, 13.7)
+    assert team["contact_frame"] == 6433 and team["ended"] is None
     assert (team["position"], team["role"], team["usual_spots"]) == ("P1", "sea", 10)
     assert team["idle_builders"] == 1 and team["inputs_logged"] == 1 and team["barb_orders"] == 1
