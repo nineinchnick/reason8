@@ -146,6 +146,18 @@ void AGuardIsTheLastOrderOfItsBatch()
 	EXPECT(!reason8::BatchTakes(guard));  // nor is a guard queued after another order
 }
 
+void TheFirstStructureOfABatchSetsThePriority()
+{
+	OwnOrder structure;
+	structure.command = reason8::Command::BUILD;
+	structure.pick = Pick::SITE;
+	OwnOrder reclaim;
+	reclaim.command = reason8::Command::RECLAIM;
+	EXPECT(reason8::PriorityOrder(structure, {structure}) == 0);
+	EXPECT(reason8::PriorityOrder(reclaim, {reclaim, structure, structure}) == 2);
+	EXPECT(reason8::PriorityOrder(reclaim, {reclaim}) == -1);
+}
+
 void ABatchUsesUpAsManyAsItStarted()
 {
 	OwnOrder factory;
@@ -256,6 +268,7 @@ int main()
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
+	TheFirstStructureOfABatchSetsThePriority();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();

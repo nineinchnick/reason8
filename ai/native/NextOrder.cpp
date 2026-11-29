@@ -745,21 +745,23 @@ public:
 			return;
 		}
 		OwnOrder& order = found->second.order;
-		if (order.command != Command::WAIT && !Send(unit, order)) {
+		const int priority = PriorityOrder(order, found->second.batch);
+		if (order.command != Command::WAIT && !Send(unit, order, 0, priority == 0)) {
 			found->second.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
 			return;
 		}
-		SendBatch(unit, found->second.batch);
+		SendBatch(unit, found->second.batch, priority - 1);
 	}
 
 	/* The orders of the batch, queued after the first in the same frame: one
 	 * action for each kind of order, as a player's drag (Budget.h). An order
 	 * whose target went away is left out. */
-	void SendBatch(CCircuitUnit* unit, std::vector<OwnOrder>& batch)
+	void SendBatch(CCircuitUnit* unit, std::vector<OwnOrder>& batch, int priority)
 	{
 		const bool factory = Kind(unit->GetCircuitDef()) == FACTORY;  // a factory queues without shift
-		for (auto queued = batch.begin(); queued != batch.end();) {
-			if (Send(unit, *queued, factory ? 0 : SHIFT_OPTION)) {
+		int index = 0;
+		for (auto queued = batch.begin(); queued != batch.end(); ++index) {
+			if (Send(unit, *queued, factory ? 0 : SHIFT_OPTION, index == priority)) {
 				++queued;
 				continue;
 			}
@@ -1689,7 +1691,7 @@ private:
 
 	/* Sends the order's commands, with the command options `options`; false when
 	 * its target is gone. */
-	bool Send(CCircuitUnit* unit, OwnOrder& order, short options = 0)
+	bool Send(CCircuitUnit* unit, OwnOrder& order, short options = 0, bool setsPriority = true)
 	{
 		order.sentFrame = circuit->GetLastFrame();
 		springai::Unit* engineUnit = unit->GetUnit();
@@ -1700,11 +1702,11 @@ private:
 				if (built == nullptr) {
 					return false;
 				}
-				if (Kind(unit->GetCircuitDef()) != FACTORY && (options & SHIFT_OPTION) == 0) {
+				if (Kind(unit->GetCircuitDef()) != FACTORY && setsPriority) {
 					// economy first: while the team stalls, what is not economy builds at low
 					// priority. BAR's priority is one state of the builder (the gadget
-					// unit_builder_priority), not part of an order, so the batch's first order
-					// sets it; a queued one would override it for the whole batch
+					// unit_builder_priority), not part of an order, so the batch's first
+					// structure sets it (PriorityOrder); a later one would override it
 					const bool economy = built->IsMex() || built->GetDef()->IsNeedGeo()
 						|| circuit->GetEconomyManager()->GetEnergyMake(built) > 0.f;
 					unit->CmdBARPriority(economy || !Stalling() ? 1.f : 0.f);
