@@ -1,0 +1,66 @@
+"""Tests for the classes of unit types (`reason8.analysis.unit_classes`)."""
+
+import pytest
+
+from reason8.analysis.unit_classes import unit_class
+from reason8.game.unitdefs import UnitDef
+
+
+def unit(**fields) -> UnitDef:
+    return UnitDef("test", fields)
+
+
+def weapon(range_: float, kind: str = "Cannon") -> dict:
+    return {"main": {"range": range_, "weapontype": kind}}
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"speed": 40, "workertime": 300, "customparams": {"iscommander": True}}, "commander"),
+        ({"workertime": 100, "buildoptions": ["armpw"]}, "factory"),
+        ({"speed": 40, "workertime": 80, "buildoptions": ["armmex"]}, "builder"),
+        ({"workertime": 200}, "builder"),
+        ({"weapondefs": weapon(500)}, "defence"),
+        ({}, "structure"),
+        ({"speed": 300, "canfly": True, "transportcapacity": 1}, "air"),
+        ({"speed": 50, "movementclass": "BOAT4", "weapondefs": weapon(400)}, "naval"),
+        ({"speed": 50, "movementclass": "HOVER3", "weapondefs": weapon(400)}, "assault"),
+        ({"speed": 130, "category": "GROUNDSCOUT", "weapondefs": weapon(100)}, "scout"),
+        ({"speed": 40}, "support"),
+        ({"speed": 40, "customparams": {"unitgroup": "aa"}, "weapondefs": weapon(800)}, "antiair"),
+        ({"speed": 50, "weapondefs": weapon(710)}, "artillery"),
+        ({"speed": 87, "weapondefs": weapon(180)}, "raider"),
+        ({"speed": 45, "weapondefs": weapon(380)}, "assault"),
+    ],
+)
+def test_classes(fields, expected):
+    assert unit_class(unit(**fields))[0] == expected
+
+
+def test_dummy_weapons_do_not_count():
+    dummy = {"bogus_missile": {"range": 900, "weapontype": "Cannon"}}
+    assert unit_class(unit(speed=40, weapondefs=dummy))[0] == "support"
+    long_dummy = {**weapon(300), "bogus_missile": {"range": 900, "weapontype": "Cannon"}}
+    assert unit_class(unit(speed=40, weapondefs=long_dummy))[0] == "assault"
+
+
+@pytest.mark.parametrize(
+    ("fields", "detail"),
+    [
+        (
+            {"customparams": {"unitgroup": "aa"}, "weapondefs": weapon(700, "MissileLauncher")},
+            "fighter",
+        ),
+        ({"weapondefs": weapon(1280, "AircraftBomb")}, "bomber"),
+        ({"weapondefs": weapon(400, "LaserCannon")}, "gunship"),
+        ({}, "scout"),
+    ],
+)
+def test_aircraft(fields, detail):
+    assert unit_class(unit(speed=250, canfly=True, **fields)) == ("air", detail)
+
+
+def test_anti_air_defence():
+    found = unit_class(unit(customparams={"unitgroup": "aa"}, weapondefs=weapon(765)))
+    assert found == ("defence", "aa")
