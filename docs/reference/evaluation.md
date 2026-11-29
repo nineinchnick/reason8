@@ -3,14 +3,17 @@
 How the Reason8 AI is judged where it matters, in games: the harness that
 plays them, the measures of
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
-A/A test that sets how many games a comparison needs, the first comparison
-with stock BARb, and what the games cost. Code: `reason8/evaluation/`.
+A/A test that sets how many games a comparison needs, the comparisons with
+stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
+builders are ordered by the model for the whole game
+([The model's bot](#the-models-bot-with-and-without-the-limits)); the sections
+before that one measured the retired opening table.
 
 ## Running it
 
 ```sh
-# once: the AI with the current openings (reason8 bot export), in a copy of the
-# engine, on our BARb library (built the first time, 5 to 7 minutes)
+# once: the AI with the learned model, in a copy of the engine, on our BARb
+# library (built the first time, 5 to 7 minutes)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
@@ -25,10 +28,9 @@ uv run reason8 eval report data/eval/reason8-vs-barb
 # the A/A test: stock BARb against itself, the same way
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 
-# the model ordering builders, without the human-like limits, 10 seeds;
-# the bot built into its own engine copy (bot build --engine-copy ...)
+# without the human-like limits, 10 seeds; the bot built into its own engine
+# copy (bot build --engine-copy ...)
 uv run reason8 eval games ... --seeds 1-10 --jobs 4 --minutes 10.5 \
-    --ai-option builder_orders=model \
     --ai-option reaction_delays=off --ai-option command_budget=off \
     --out data/eval/whole-game-no-limits
 uv run reason8 eval report data/eval/whole-game-no-limits --at-seconds 600
@@ -105,80 +107,29 @@ Stock BARb against itself, 30 seeds, 60 games, all of them played to the end.
 - 99.5% of the teams met the enemy before the end, at a median of 3:31 and
   3:34.
 
-## Reason8 against stock BARb
+## The retired opening table
 
 This section and the ones after it, up to
-[Our BARb library](#our-barb-library), measured earlier versions of the AI,
-with openings chosen when every click on a unit was its own step. They were
-not played again with the current openings; they record what each change did.
-
-The openings of `reason8 bot export` (the 4-gram's most typical human opening
-of each position, [`results.md`](../results.md#using-it-in-the-game)), 30
-seeds, 60 games, all played to the end.
-
-| measure       | Reason8 | BARb    | share                  |
-| ------------- | ------- | ------- | ---------------------- |
-| metal income  | 8.8     | 10.9    | 81.0% (78.8%–83.5%)    |
-| energy income | 252.1   | 167.3   | 150.6% (144.8%–157.5%) |
-| built metal   | 4904.4  | 5113.5  | 95.9% (93.9%–97.9%)    |
-| built energy  | 42879.4 | 46462.5 | 92.3% (89.9%–94.7%)    |
-| units         | 27.1    | 24.8    | 109.5% (105.3%–113.9%) |
-
-Built metal by position, Reason8's share of BARb's:
-
-| faction | position | Reason8 | BARb | share                  |
-| ------- | -------- | ------- | ---- | ---------------------- |
-| Armada  | P1       | 6461    | 7924 | 81.5% (75.5%–89.5%)    |
-| Armada  | P2       | 6242    | 6200 | 100.7% (91.4%–109.8%)  |
-| Armada  | P3       | 5833    | 4435 | 131.5% (120.2%–141.9%) |
-| Armada  | P4       | 4805    | 6779 | 70.9% (66.2%–76.5%)    |
-| Armada  | P5       | 4150    | 4396 | 94.4% (84.7%–103.4%)   |
-| Armada  | P6       | 4815    | 4062 | 118.5% (112.2%–125.3%) |
-| Armada  | P7       | 4939    | 4596 | 107.5% (99.0%–115.8%)  |
-| Armada  | P8       | 5473    | 5507 | 99.4% (90.6%–109.1%)   |
-| Cortex  | P9       | 4882    | 4959 | 98.4% (90.8%–106.4%)   |
-| Cortex  | P10      | 4423    | 5548 | 79.7% (73.4%–86.9%)    |
-| Cortex  | P11      | 3988    | 5661 | 70.4% (66.1%–75.0%)    |
-| Cortex  | P12      | 5459    | 4914 | 111.1% (103.8%–118.5%) |
-| Cortex  | P13      | 4053    | 3995 | 101.4% (96.1%–107.0%)  |
-| Cortex  | P14      | 3887    | 3599 | 108.0% (104.6%–111.7%) |
-| Cortex  | P15      | 4887    | 4678 | 104.5% (94.1%–116.3%)  |
-| Cortex  | P16      | 4174    | 4564 | 91.5% (83.8%–100.4%)   |
-
-- **Not yet at BARb's economy.** At first contact Reason8 has built 96% of
-  BARb's value in metal and 92% in energy, both intervals below 100%: the
-  second measure of ADR 0003 is not met.
-- **More energy, less metal.** Reason8 makes half again as much energy and a
-  fifth less metal. The human openings it plays build long lines of wind and
-  tidal generators before their extractors and factory, and the commander
-  builds them alone (at most 30 structures, see
-  [`in-game.md`](in-game.md#learned-openings-in-team-games)); BARb spreads the
-  work over its constructors and builds extractors first.
-- **Most extractors after the third are never built.** Scripts cannot see
-  metal spots, so an extractor step takes BARb's own next task when that is an
-  extractor ([`in-game.md`](in-game.md#how-the-hooks-work)), and after the
-  first three BARb rarely offers one. Of the extractor steps in these games,
-  all 1,050 of steps 1 to 3 were built, 157 of 347 of steps 4 to 8, and 108 of
-  691 of steps 9 to 30; the rest were given up. That is most of the metal gap.
-- **Sharing the structures with constructors does not help.** A version in
-  which the first two constructors took structures from the commander's list
-  (30 seeds, not merged) built 96.2% (94.3%–98.1%) of BARb's metal value: the
-  same. The constructors meet the same refusal for extractors.
-- **It depends on the position.** Reason8 is ahead at Armada `P3` (+31%), `P6`
-  (+18%) and Cortex `P12`, `P14`, and behind at the pond (Armada `P4`, 71%:
-  the 30 tidal generators come before the factory) and at Cortex `P10` and
-  `P11` (70–80%).
-- **Later contact.** 81% of Reason8's teams met the enemy before the end
-  against 98% of BARb's, and later: a median of 4:01 against 3:31. So its
-  measures come from later in the game, which favours it; the gap would be
-  larger at a fixed minute.
+[The model's bot with and without the limits](#the-models-bot-with-and-without-the-limits),
+and [Our BARb library](#our-barb-library), measured the retired opening table:
+the commander and the first factory played a human opening exported from the
+next-build model, until first contact, and stock BARb played the rest. The bot
+no longer plays openings. They are kept as the evidence the decisions cite:
+that a team measured at its own first contact is measured later, and that a
+classifier tells the bot's builds from human ones
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)), and
+what the human-like limits cost BARb, so that `BARbLimited` is the fair
+opponent with them on
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)).
 
 ## Extractors on the human's spots
 
-The same comparison after extractors were given their own metal spot, the one
-nearest to where the human built them, and structures were first placed where
-the human placed them ([`in-game.md`](in-game.md#how-the-hooks-work)): 30
-seeds, 60 games, all played to the end.
+Reason8 against stock BARb, with extractors given their own metal spot, the
+one nearest to where the human built them, and structures first placed where
+the human placed them: 30 seeds, 60 games, all played to the end. A version
+before it, whose extractors took BARb's own next task, built 95.9%
+(93.9%–97.9%) of BARb's metal value and met the enemy later, a median of 4:01
+against 3:31.
 
 | measure       | Reason8 | BARb    | share                  |
 | ------------- | ------- | ------- | ---------------------- |
@@ -316,8 +267,8 @@ By position, in order:
 
 The bot played the same opening at a position in every game. With five per
 position, the most likely one and four drawn from the more likely half, and
-one picked at random per game (`reason8 bot export`,
-[`in-game.md`](in-game.md#what-we-built)), the same 30 seeds again:
+one picked at random per game (the export of the time, retired with the
+opening table), the same 30 seeds again:
 
 | measure       | at first contact       | at 4:00                |
 | ------------- | ---------------------- | ---------------------- |
@@ -430,8 +381,8 @@ decides without seeing the enemy; by 15:00 the bot has half of BARb's
 extractors, few advanced energy buildings, almost no second factory and a
 smaller army, and more rezbots and construction turrets.
 
-The bot whose builders the model orders (`builder_orders=model`,
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md))
+The bot whose builders the model orders
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md))
 against stock BARb, 10 seeds each, 160 pairs of teams, Supreme Isthmus; the
 bot's totals as a share of BARb's, with 95% intervals:
 
@@ -526,7 +477,7 @@ the commands over the action budget of ADR 0004 and sends them later
 anything, the same AI was built twice, on our library (`Reason8`) and on the
 engine's (`--library stock --short-name Reason8Stock`), and the two played
 each other: 10 seeds, 20 games, all played to the end, one game at a time,
-with the current openings.
+with the retired opening table and its openings of the time.
 
 | measure at 4:00 | Reason8 | Reason8Stock | share                 | seeds for 10% |
 | --------------- | ------- | ------------ | --------------------- | ------------- |
@@ -563,10 +514,10 @@ with the current openings.
 
 ADR 0003's second measure, against `BARbLimited` with both on our library (so
 both keep the budget), 10 seeds, 20 games, all played to the end, with the
-current openings. The bot ends its opening at its team's first contact, after
-the 8-minute window or when a commander step stalls for 111 s
-([`in-game.md`](in-game.md#when-the-opening-ends)); "before" is the same AI
-without those ends, the same seeds played again:
+retired opening table. It ended its opening at its team's first contact, after
+the 8-minute window or when a commander step stalled for 111 s, the 99%
+quantile of the gap between two structure orders in human openings; "before"
+is the same AI without those ends, the same seeds played again:
 
 | measure at 4:00 | Reason8 | BARbLimited | share                  | before                 |
 | --------------- | ------- | ----------- | ---------------------- | ---------------------- |
@@ -679,7 +630,7 @@ workload to the cloud when it would take this machine more than a night.
 
 - Only Supreme Isthmus, and only Reason8 as Armada on the first ally team and
   Cortex on the second; Legion and the other maps are not played.
-- The first measure of ADR 0003, a classifier that tells the bot's openings
-  from human ones, is not built yet.
+- The classifier of ADR 0003 has not been run on the games of the model's bot:
+  its numbers above are from the retired opening table.
 - Win rate: the games end after 8.5 minutes.
 - A run in the cloud: the numbers above are for this machine only.

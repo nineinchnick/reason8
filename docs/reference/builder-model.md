@@ -269,9 +269,9 @@ The bot decides the next order of an idle builder through `AnswerModel`
 (`ai/native/Model.h`). With this file in the AI folder
 (`reason8/builder_model.json`, copied there by `reason8 bot build`, by default
 the whole-game model `whole_game/builder_v2`, a name under the data
-directory's `models/`; `--model builder_v1` for the openings' model) and the
-option `builder_orders = model`, the learned trees answer for the first 20
-minutes:
+directory's `models/`; `--model builder_v1` for the openings' model), the
+learned trees answer for the whole game, also past the 20 minutes they were
+trained on:
 
 - `ai/native/Trees.h` reads the file with BARb's jsoncpp, keeps only the
   arrays and gives the probability of every answer, steps 1 to 4 above;

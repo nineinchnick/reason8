@@ -347,15 +347,15 @@ headless engine or a BAR install ([`in-game.md`](in-game.md#what-we-built)).
 ```mermaid
 sequenceDiagram
     actor Person
-    participant Export as reason8 bot export
+    participant Reactions as reason8 bot export-reactions
     participant NextOrder as reason8 bot export-next-order
     participant Repo as ai/Reason8
     participant Models as data/models
     participant Build as reason8 bot build
     participant Native as ai/native/build.sh
     participant Engine as engine folder
-    Person->>Export: --data-dir data/bar --game GAME
-    Export->>Repo: openings.json, from ngram_v2 and openings_v2
+    Person->>Reactions: no arguments
+    Reactions->>Repo: reactions.json, from reactions/idle.parquet
     Person->>NextOrder: --data-dir data/bar --game GAME
     NextOrder->>Repo: next_order.json, stand_in.json, from context_v3
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR
@@ -367,21 +367,21 @@ sequenceDiagram
     Build->>Engine: AI/Skirmish/Reason8/VERSION/, with reason8/builder_model.json
 ```
 
-`reason8 bot export` reads the reaction times of `reason8 analysis reactions`
-too (`data/reactions/idle.parquet`). The learned model is used only with the
-AI option `builder_orders=model`. `bot build` copies it from the data
-directory's `models/` (`--model`: `whole_game/builder_v2` by default, the
-model of the first 20 minutes; another name there such as `builder_v1`, the
-openings' model, or a path; `none` for none); it is built from players' data
-and is never committed. Without it the AI plays `stand_in.json`, a stand-in
-that knows only the builder and the minute, and its log says which one plays.
-The game's BARb scripts come from the game package in the content folder. The
+`reason8 bot export-reactions` writes the bot's reaction delays and batches
+(ADR 0004) from the reaction times of `reason8 analysis reactions`
+(`data/reactions/idle.parquet`). The learned model decides every builder's
+next order for the whole game. `bot build` copies it from the data directory's
+`models/` (`--model`: `whole_game/builder_v2` by default, the model of the
+first 20 minutes; another name there such as `builder_v1`, the openings'
+model, or a path; `none` for none); it is built from players' data and is
+never committed. Without it the AI plays `stand_in.json`, a stand-in that
+knows only the builder and the minute, and its log says which one plays. The
+game's BARb scripts come from the game package in the content folder. The
 first library build takes 5 to 7 minutes; later builds reuse it until
 `ai/native` changes.
 
 ```sh
-uv run reason8 bot export --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9"
+uv run reason8 bot export-reactions
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
@@ -397,9 +397,10 @@ uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
     --skirmish-dir /mnt/c/<folder>/bar/engine/recoil_2026.09.03/AI/Skirmish
 ```
 
-`--limits-only` builds `BARbLimited`, stock BARb under Reason8's limits and
-without openings; `--library stock` keeps the engine's own library. To play
-the model without skill next to the one with it, build it under another short
+`--limits-only` builds `BARbLimited`, stock BARb under Reason8's limits: it
+has no model, so BARb decides every order. `--library stock` keeps the
+engine's own library, with which the model cannot decide either. To play the
+model without skill next to the one with it, build it under another short
 name: `--model whole_game/builder_v2_no_skill --short-name Reason8NoSkill`,
 and check its games with `reason8 bot check --ai Reason8NoSkill`.
 
@@ -407,7 +408,7 @@ and check its games with `reason8 bot check --ai Reason8NoSkill`.
 
 After every build, to see that the bot loads and plays. A failure is silent in
 the game: a team whose AI did not load stands still. `reason8 bot check` reads
-the replay, the engine log and the state to say what happened
+the replay and the engine log, and optionally the state, to say what happened
 ([`in-game.md`](in-game.md#how-to-run-it)).
 
 ```mermaid
@@ -425,16 +426,15 @@ sequenceDiagram
     AI->>Engine: orders, through the command governor
     Engine-->>Person: demos/GAME.sdfz, infolog.txt
     Person->>Run: --snapshots --out STATE GAME.sdfz
-    Run-->>Person: what was really built
-    Person->>Check: GAME.sdfz --infolog --state [--model FILE]
-    Check-->>Person: per team: ordered, built, log, model's inputs, verdict
+    Run-->>Person: the game's state, optional
+    Person->>Check: GAME.sdfz --infolog [--state --model FILE]
+    Check-->>Person: per team: the model's orders, budget, inputs, verdict
 ```
 
 ```sh
 uv run reason8 bot game --map "Supreme Isthmus v2.1" \
-    --game "Beyond All Reason test-32018-ad135b9" --minutes 6 \
+    --game "Beyond All Reason test-32018-ad135b9" --minutes 10 \
     --out data/runs/team-isthmus/script.txt
-# with the model's next orders: add --ai-option builder_orders=model
 uv run reason8 headless run --data-dir data/bar --threads 2 \
     --engine-dir data/bar/engine-variants/reason8 \
     --run-dir data/runs/team-isthmus --timeout 1500 \
@@ -454,8 +454,7 @@ With `--model` (the file the AI was built with) and the learned model playing,
 logged again from the state file and says which differ
 ([`in-game.md`](in-game.md#the-models-inputs)). `reason8 bot check` exits
 non-zero unless the AI loaded without errors, its command governor kept the
-budget and every team played its opening, or had its orders decided by the
-model.
+budget and the model decided orders for every team.
 
 ## Paired evaluation games
 
@@ -528,7 +527,7 @@ sequenceDiagram
     Install-->>Person: data/demos/GAME.sdfz, data/infolog.txt
     Note over Person,Check: back in the repo
     Person->>Check: GAME.sdfz --infolog infolog.txt
-    Check-->>Person: per team: opening, where it ended and why, budget
+    Check-->>Person: per team: the model's orders, budget
 ```
 
 ```sh
@@ -544,16 +543,14 @@ uv run reason8 bot check "<BAR install>/data/demos/GAME.sdfz" \
     --infolog "<BAR install>/data/infolog.txt"
 ```
 
-`reason8 bot check` gives, per Reason8 team, the opening it played, where the
-opening ended and why, whether the orders matched it, and the command
-governor's budget. To compare with what was really built, play the replay
-again headlessly (`reason8 headless setup --replay`, then
-`reason8 headless run --snapshots --out STATE`) and add `--state STATE`.
+`reason8 bot check` gives, per Reason8 team, what came of the model's
+decisions, the reaction waits and the command governor's budget. To compare
+the logged state and the model's inputs with the game, play the replay again
+headlessly (`reason8 headless setup --replay`, then
+`reason8 headless run --snapshots --out STATE`) and add `--state STATE` and
+`--model FILE`.
 
 The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and
 the AI in it, and the library must match the engine, so build and copy again
-after an update. The AI option `builder_orders` (Opening or Model) chooses who
-decides the builders' orders: Opening plays an opening, Model plays the
-learned model for the whole game when the AI was built with one, and `skill`
-sets the skill it is told.
+after an update. The AI option `skill` sets the skill the model is told.

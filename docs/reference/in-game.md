@@ -16,25 +16,13 @@ ships with BAR, and the scripts mentioned here.
   install it as the Skirmish AI `Reason8`. It loads next to stock BARb and
   plays against it headlessly. With the engine's own library instead, it needs
   no C++ build at all.
-- **It plays a build order we give it.** The commander builds the listed
-  structures in order and the first factory makes the listed units in order,
-  by unit name. Then stock BARb takes over. Checked against what was really
-  built in 11 games: the commander's part was complete and in order in all 11;
-  the factory's part was in order in all 11 and complete in 10 (in one game
-  the economy was too weak to finish it in time).
-- **It plays the model's openings of its start position.**
-  `reason8 bot export` writes five openings per map, position and faction from
-  the next-build model, and the AI picks one of those whose position is
-  nearest to its commander. In two 8v8 games every Reason8 team found its
-  position; see
-  [Learned openings in team games](#learned-openings-in-team-games).
-- **The model can decide each builder's next order instead.** With the AI
-  option `builder_orders=model` the opening table is not played: for the whole
-  game the bot, as one player, decides the next order for every unit with
-  build power that has nothing to do, by consulting one model of the team's
-  state, and extractors go to the metal spots players usually take
-  ([When the model decides](#when-the-model-decides)). The model is the
-  learned one of
+- **The model decides each builder's next order.** For the whole game the bot,
+  as one player, decides the next order for every unit with build power that
+  has nothing to do, by consulting one model of the team's state, and
+  extractors go to the metal spots players usually take
+  ([When the model decides](#when-the-model-decides)). This is the bot's only
+  mode: it is meant to be a player of its own, not BARb with a learned start.
+  The model is the learned one of
   [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   `builder_v2`, trained on the first 20 minutes: our library evaluates its
   trees and computes its inputs from the live game, the same inputs the
@@ -44,12 +32,13 @@ ships with BAR, and the scripts mentioned here.
   and factories' 79 to 99%, but construction turrets' and rezbots' jobs mostly
   have nothing to do and fall to BARb
   ([The whole-game model's orders](#the-whole-game-models-orders)). Its
-  economy is weaker than BARb's, and weaker than when BARb took over at first
-  contact, so the option is off by default
+  economy is weaker than BARb's
   ([`evaluation.md`](evaluation.md#the-models-bot-with-and-without-the-limits)).
-- **The openings' model does not run inside the game.** For openings its
-  output is known before the game starts, so it is exported to a data file and
-  compiled into a script table.
+- **An opening table came first, and is retired.** The first versions played a
+  fixed human opening per start position, exported offline from the next-build
+  model, with the commander and the first factory, and handed the game to
+  stock BARb at first contact. The model now decides from the start; what was
+  measured of the opening table is kept only where a decision cites it.
 - **Failures are silent.** A missing AI or a script error leaves the team
   standing still while the game runs on and exits normally. Every result has
   to be checked against the log and the replay, and there is a tool for it.
@@ -91,7 +80,7 @@ What it sees
   map name, side, positions, sums about the enemy. Enemy information goes
   through BARb's own tracking, which uses line of sight and radar unless the
   `cheating` option is on ([`barb.md`](../research/barb.md)); our options
-  leave it off. An opening table needs none of it.
+  leave it off. A table of openings needs none of it.
 
 Install and lobbies
 : One folder, `AI/Skirmish/Reason8/<version>/`, in the engine folder or in the
@@ -243,27 +232,24 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   defaults differ from BARb's: `game_config` is off, because the game archive
   has no scripts for this AI, and the only profile is `hard`.
 
-`openings.json`
-: The openings, as data, written by `reason8 bot export` from the next-build
-  model ([`results.md`](../results.md#using-it-in-the-game)). For each side,
-  map and start position, five openings (`variant` 0 to 4, the one the model
-  finds most likely first): where the position's players start, the structures
-  the commander builds with where the human placed each (`places`), and the
-  first units of its first factory, by unit name. An opening whose first three
-  places are all more than 700 units from the position's start is not exported
-  for it. A separate `tasks` map says which BARb task type builds each
-  structure. An opening without a map is played on any map, by side only; the
-  tests use a file of deliberately unusual ones, so that a game shows at once
-  whether they were played.
+`reactions.json`
+: The reaction delays and batches of
+  [ADR 0004](../decisions/0004-play-under-human-like-limits.md), written by
+  `reason8 bot export-reactions` from the idle events of
+  `reason8 analysis reactions`: per kind of unit and phase of the game, 19
+  quantiles of how long players of the 30-40 band took to give an idle unit
+  its next order, and how many units one look started on average.
 
-`script/hard/reason8/opening.as`
-: The logic, about 400 lines of AngelScript. It finds the position of the AI's
-  side and map whose start is nearest to the commander, picks one of its
-  openings at random, of those with one of the first three places within 700
-  units of the commander (in lobby games with fewer players than positions the
-  bot starts hundreds of units from a position's start), and gives the
-  commander one build task per step and the factory one task per unit, moving
-  on when a task is done and trying again, after a pause, when it fails.
+`script/hard/reason8/reaction.as`
+: The reaction delays: an idle factory or builder waits as long as a player
+  takes to notice it ([How the hooks work](#how-the-hooks-work)).
+
+`script/hard/reason8/state.as`
+: The live state, logged every 30 s of game time while units go idle.
+
+`script/hard/reason8/common.as`
+: What the other scripts share: reading the generated tables, BARb's task
+  types, the unit to build for an order and the game's metal spots.
 
 `next_order.json`
 : What the bot uses when the model decides builders' next orders
@@ -281,64 +267,17 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   chooses for an idle builder with BARb's tasks, or leaves it to BARb.
 
 `script/hard/manager/builder.as`, `factory.as`
-: Copies of BARb's two scripts with added calls into `opening.as` and
+: Copies of BARb's two scripts with added calls into `reaction.as` and
   `next_order.as`, marked `Reason8:`.
 
 `script/hard/main.as`
-: A copy of BARb's main script, unchanged.
+: A copy of BARb's main script with one call into `next_order.as` once a
+  second: the state log and the team's first contact.
 
 `base.json`
 : The SHA-256 of the stock scripts those copies were made from.
 
-```json
-{
-  "tasks": {
-    "armlab": "factory",
-    "armmex": "mex",
-    "armwin": "energy"
-  },
-  "openings": [
-    {
-      "side": "armada",
-      "map": "Supreme Isthmus v2.1",
-      "position": "P1",
-      "start": [
-        681,
-        7376
-      ],
-      "candidates": 1965,
-      "log_likelihood": -9.262,
-      "commander": [
-        "armmex",
-        "armmex",
-        "armmex",
-        "armwin",
-        "armwin",
-        "armwin",
-        "armwin",
-        "armlab"
-      ],
-      "factories": {
-        "armlab": [
-          "armck",
-          "armrectr",
-          "armck"
-        ]
-      },
-      "dropped": {
-        "after the commander's last structure": 4
-      }
-    }
-  ]
-}
-```
-
-(Shortened: the opening has 30 commander steps and six factory units.)
-`candidates` is how many human openings the export scored for the position and
-`log_likelihood` the model's score of the one chosen; `dropped` counts what
-the AI cannot play (see [`results.md`](../results.md#using-it-in-the-game)).
-
-`reason8 bot build` puts the AI folder together from four sources:
+`reason8 bot build` puts the AI folder together from five sources:
 
 1. the engine's own `AI/Skirmish/BARb/stable/`: the files that come with
    BARb's library;
@@ -346,11 +285,8 @@ the AI cannot play (see [`results.md`](../results.md#using-it-in-the-game)).
    [Our BARb library](#our-barb-library));
 3. the installed game's `luarules/configs/BARb/stable/`: BARb's scripts and
    configs for the `hard` profile, read from the game package;
-4. `ai/Reason8`, on top, with `openings.json` turned into
-   `script/hard/reason8/opening_table.as`. Each opening's steps and factory
-   units are one string there, decoded only for the opening played: 480
-   openings as nested script arrays made each Reason8 AI take minutes to
-   compile. `next_order.json` is turned into
+4. `ai/Reason8`, on top, with `reactions.json` turned into
+   `script/hard/reason8/reaction_table.as` and `next_order.json` into
    `script/hard/reason8/next_order_table.as`, with the role of each start
    position from the map list, and `stand_in.json` into the stand-in's
    `reason8/stand_in.txt`, which our library reads.
@@ -359,6 +295,10 @@ the AI cannot play (see [`results.md`](../results.md#using-it-in-the-game)).
    the data directory's `models/`), copied to `reason8/builder_model.json`
    when it is there. It is built from players' data and never committed;
    `reason8_build.json` records its name, size and SHA-256.
+
+The tables are rows of strings, split by the script when it reads them: the
+480 openings of the retired opening table as nested script arrays made each AI
+take minutes to compile.
 
 It stops when a stock script that we replace no longer has the recorded hash,
 because our copy would silently drop the game's change.
@@ -394,8 +334,9 @@ Platforms
   BAR's own Windows build image, run by podman or docker without network (see
   [Windows](#c-our-own-build-of-barbs-library) under Past the tables). Where
   neither can be built, `--library stock` installs the engine's own library:
-  the AI plays its openings, without the command budget, and the live state
-  reads as unknown (-1): the scripts do not learn of the team's first contact.
+  the model cannot decide and BARb plays every order, under the reaction
+  delays but without the command budget, and the live state reads as unknown
+  (-1).
 
 Engine version
 
@@ -463,18 +404,19 @@ The live state
   [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
   The scripts call them through `live_state.as`, which `reason8 bot build`
   generates for the library it installs: with the stock library they return -1
-  and an empty string, so the same scripts compile with either. The opening
-  script logs them at every commander step and every 30 s:
+  and an empty string, so the same scripts compile with either. `state.as`
+  logs them every 30 s:
 
   ```
-  Reason8 opening: team 0: state at frame 1761: wind 17.1668, metal 349.494 of 1150 +4.30268 -6.96429, energy 23.3591 of 1101 +64.4555 -78, standing armcom 1, armflea 2, armlab 1, armmex 1, armwin 2
+  Reason8 bot: team 0: state at frame 1761: wind 17.1668, metal 349.494 of 1150 +4.30268 -6.96429, energy 23.3591 of 1101 +64.4555 -78, standing armcom 1, armflea 2, armlab 1, armmex 1, armwin 2
   ```
 
 The next order
 
 : Functions for the scripts with which the bot decides the next order of an
   idle builder ([When the model decides](#when-the-model-decides)):
-  `Reason8ModelOrders()` (the AI option `builder_orders` is `model`),
+  `Reason8ModelOrders()` (the AI's folder has a model, the learned one or the
+  stand-in; `reason8 bot build --limits-only` installs neither),
   `Reason8NextOrder(builder)`, which consults the model, masks, chooses, logs
   the decision and returns the order or nothing,
   `Reason8OrderFailed(builder, order, reason)`,
@@ -512,120 +454,92 @@ What it measured is in
 ### How the hooks work
 
 What happens when a builder or factory has nothing to do, in the order the
-hooks ask (`builder.as`; `factory.as` is the same with `MakeFactoryTask`):
+hooks ask (`builder.as`; `factory.as` is the same for a factory):
 
 ```mermaid
 sequenceDiagram
     participant Engine as Recoil engine
     participant Library as our BARb library
     participant Managers as builder.as, factory.as
-    participant Opening as opening.as
+    participant Reaction as reaction.as
     participant NextOrder as next_order.as
     Engine->>Library: a unit has nothing to do
     Library->>Managers: AiMakeTask(unit)
-    Managers->>Opening: ReactionWait
-    Opening-->>Managers: a wait task, until a player would notice
-    Managers->>Opening: MakeCommanderTask
-    Opening-->>Managers: the opening's next step (builder_orders=opening)
-    Managers->>NextOrder: NextOrderFor, when there is no step
+    Managers->>Reaction: ReactionWait
+    Reaction-->>Managers: a wait task, until a player would notice
+    Managers->>NextOrder: NextOrderFor
     NextOrder->>Library: Reason8NextOrder(builder)
     Library-->>NextOrder: an answer drawn from the model, or none
-    NextOrder-->>Managers: BARb's task for it (builder_orders=model)
+    NextOrder-->>Managers: BARb's task for it
     Managers->>Managers: BARb's DefaultMakeTask, when still none
     Managers-->>Library: the task
     Library->>Engine: its commands, through the command governor
 ```
 
-Commander
-: `Builder::AiMakeTask` is called whenever a builder has nothing to do. For
-  the commander, `opening.as` returns a task for the next step, created with
-  BARb's own task functions (`TaskB::Common`, `TaskB::Factory`), so BARb still
-  chooses the exact spot and handles the walk. `AiTaskRemoved` tells the
-  script that the step finished or failed. After the last step the hook
-  returns nothing and BARb's default takes over.
-
-Extractors
-: An extractor task needs one of BARb's metal spots. BAR publishes the map's
-  spots as game rules (`mex_count`, `mex_x1`, `mex_z1`, ...), BARb reads them
-  in that order, and scripts can read game rules, so spot `i` of the game is
-  BARb's spot `i - 1`. For a `mex` step the script takes the free spot nearest
-  to where the human player built that extractor and creates the task on it
-  (`TaskB::Spot`). Without a known place, or without the game's spots, it asks
-  BARb for its default task and accepts it only if it is an extractor of the
-  ordered type; after the first three extractors BARb rarely offers one.
-
-Placement
-: Every step carries where the human player placed it (`places` in
-  `openings.json`). The first try builds there, BARb choosing the exact site
-  around it; when that fails, the next tries build next to the builder.
+Builders and factories
+: `Builder::AiMakeTask` and `Factory::AiMakeTask` are called whenever a
+  builder or factory has nothing to do. `next_order.as` returns the task for
+  the order the model chose, created with BARb's own task functions
+  (`TaskB::Common`, `TaskB::Factory`, `TaskB::Spot`, `TaskS::Recruit`), so
+  BARb still chooses the exact site and handles the walk; with no order,
+  BARb's default decides. `AiTaskRemoved` tells the scripts that a task
+  finished or failed. See [When the model decides](#when-the-model-decides).
 
 Reaction delays
-: Every factory and builder of the AI, the opening's and BARb's, waits before
-  its next task as long as a player of the 30-40 band takes to notice it
+: Every factory and builder of the AI waits before its next task as long as a
+  player of the 30-40 band takes to notice it
   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md),
   [`reactions.md`](../research/reactions.md)). The hooks in `builder.as` and
-  `factory.as` ask `opening.as` first: when a unit's batch of tasks is used
+  `factory.as` ask `reaction.as` first: when a unit's batch of tasks is used
   up, it draws a delay for its kind (factory, builder, construction turret)
-  and phase of the game from the table `reason8 bot export` writes, and gives
-  the unit a wait task. A batch is how many tasks one look gives a unit, drawn
-  around what players start between two idle events: about six units for a
-  factory, one or two structures for a builder. Only a finished task uses up
-  the batch, so a unit taking back a task it dropped, or the opening's own
-  short waits, add no delay. The AI option `reaction_delays=off` gives idle
-  units their next task at once. `reason8 bot build --limits-only` builds the
-  same AI without openings as `BARbLimited`, stock BARb under the same limits.
+  and phase of the game from the table `reason8 bot export-reactions` writes,
+  and gives the unit a wait task; past the last phase, 10 minutes, it keeps
+  the last one. A batch is how many tasks one look gives a unit, drawn around
+  what players start between two idle events: about six units for a factory,
+  one or two structures for a builder. Only a finished task uses up the batch,
+  so a unit taking back a task it dropped adds no delay. The AI option
+  `reaction_delays=off` gives idle units their next task at once.
+  `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
+  same limits: it has no model in its folder, so BARb decides every order.
 
 Hidden timers
 : BARb's configs hold some units back (`since` in `behaviour.json`): the radar
   until 120 s, the light laser tower until 70 s. The script sets the unit's
-  `sinceFrame` to 0 when an opening orders it earlier. *Measured:* the radar
-  was ordered at second 28 and the laser tower at second 25.
+  `sinceFrame` to 0 when the model orders it earlier.
 
-Factory
-: `Factory::AiUnitAdded` is called when a factory is finished; the script
-  remembers the first factory the opening has units for. `Factory::AiMakeTask`
-  is called whenever a factory has nothing to do, and the script returns a
-  recruit task for the next listed unit, by name. BARb's own opener works in
-  roles (RAIDER, SCOUT...); a recruit task takes a unit, so no mapping from
-  units to roles is needed. One unit is queued at a time, so a task that BARb
-  gives up on can be queued again without changing the order.
+A new factory
+: `Factory::AiUnitAdded` is called when a factory is finished. When the model
+  decides, BARb's own opener does not queue the factory's first units: the
+  model decides them at the factory's first idle.
 
-End of the opening
-: `Main::AiUpdate`, which BARb calls once a second, asks `opening.as` whether
-  the opening still applies. When it does not, the opening ends before its
-  last step: the commander's current step is aborted, the factory finishes the
-  unit it is making, and BARb decides for both from then on. See
-  [When the opening ends](#when-the-opening-ends).
+Once a second
+: `Main::AiUpdate`, which BARb calls once a second, lets `next_order.as` log
+  the live state every 30 s and the team's first contact. A commander stuck on
+  a task is never idle, so this cannot wait for the builder hooks.
 
 Log
-: Every decision is logged with the prefix `Reason8 opening: team <id>:`, so
-  the lines of several Reason8 teams in one game can be told apart.
+: The reaction delays and the state are logged with the prefix
+  `Reason8 bot: team <id>:`, the model's orders with
+  `Reason8 next order: team <id>:`, so the lines of several Reason8 teams in
+  one game can be told apart.
 
 ```
-Reason8 opening: team 0: side 'armada', map 'Supreme Isthmus v2.1', start 711 7215: position P1 (start 681 7376), opening 2 of 5, 30 commander steps, 1 factories
-Reason8 opening: team 0: step 1 armmex: BARb's extractor task, frame 81
-Reason8 opening: team 0: step 1: finished, frame 334
-Reason8 opening: team 0: step 4 armwin: task queued, frame 1017
-Reason8 opening: team 0: step 8: finished, frame 2768
-Reason8 opening: team 0: factory armlab: will make armck armrectr armck armrectr armck armrectr, frame 2768
-Reason8 opening: team 0: factory unit 1 armck: task queued, frame 2789
-Reason8 opening: team 0: factory unit 1: done, frame 3520
-Reason8 opening: team 0: opening ended at frame 12673, step: step 15 armnanotc not finished 111 s after it was queued; commander steps done 14 of 30, factory units done 31 of 36; BARb takes over
+Reason8 bot: team 4: unit 28820 idle, answering in 12 s
+Reason8 bot: team 0: state at frame 900: wind 9.79049, metal 1013.07 of 1100 +6.59792 -0, energy 948.685 of 1000 +30 -6, standing armcom 1, armmex 2
 ```
 
 ### When the model decides
 
-With the AI option `builder_orders=model`, the opening table is not played.
-Instead, for the whole game, the bot decides the next order for every unit
-with build power that has nothing to do (the commander, factories,
+For the whole game, from its first second, the bot decides the next order for
+every unit with build power that has nothing to do (the commander, factories,
 construction units, construction turrets and the others) by consulting one
 model of the team's state, as
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 decides. The bot is one player: it notices an idle builder and gives it
 something to do, as a person does; the builder is what the decision is about,
-not who makes it. The default, `opening`, plays the opening table as before.
-The model's orders need our library; with the engine's own the option has no
-effect.
+not who makes it. There is no option for it: our library decides whenever the
+AI's folder has a model. With the engine's own library, or in `BARbLimited`,
+which has no model, BARb decides every order.
 
 The model
 
@@ -746,9 +660,8 @@ Until when
 : The whole game, first contact or not. BARb never takes the builders over;
   past the 20 minutes the model was trained on, it decides with what it
   learned from them. The team's first contact is logged and does not end the
-  model's orders, as it ends the opening table
-  ([When the opening ends](#when-the-opening-ends)). The reaction delays and
-  the command budget apply to every builder as before.
+  model's orders. The reaction delays and the command budget apply to every
+  builder.
 
 The usual order of metal spots
 
@@ -765,7 +678,7 @@ Log
 
   ```
   Reason8 next order: team 2: model builder_v2 (the learned trees) from reason8/builder_model.json: 48900 trees, 868692 nodes, 510 inputs, shared with an AI of this process; skill 45.5039101 (the 0.9 quantile of training)
-  Reason8 next order: team 2: the model decides the next orders of idle builders for the first 1200 s; the opening table is not played
+  Reason8 next order: team 2: the model decides the next orders of idle builders for the whole game
   Reason8 next order: team 2: map 'Supreme Isthmus v2.1', start 2155 11744: position P3 (start 2146 11801), role air, 4 usual metal spots
   Reason8 next order: team 2: frame 19: armcom 25947 commander: model chose armmex 0.99; 1 of 29 possible of 414 at 10% or more: armmex 0.99 armwin 0.01 armlab 0.00 armap 0.00 armsolar 0.00
   Reason8 next order: team 2: frame 19: armcom 25947 commander: inputs faction=Armada; map=Supreme Isthmus v2.1; position=P3; role=air; previous_1=<start>; builder_kind=commander; ...
@@ -806,11 +719,10 @@ Log
   (`barb_orders`) and the decisions whose inputs were logged. A choice drawn
   again belongs to its decision, whose outcome is its last choice's. The share
   ended at once is read from the decisions alone, so it works for the logs of
-  earlier builds too. A team whose orders the model decided is not compared
-  with an opening; it passes when the model decided some. An AI built under
-  another short name (`--short-name`) logs under that name; one built before
-  that logs as Reason8, and `reason8 bot check --ai NAME` reads its lines for
-  the teams the replay gives it.
+  earlier builds too. A team passes when the model decided some of its orders.
+  An AI built under another short name (`--short-name`) logs under that name;
+  one built before that logs as Reason8, and `reason8 bot check --ai NAME`
+  reads its lines for the teams the replay gives it.
 
 ### The model's inputs
 
@@ -893,8 +805,9 @@ Cannot
   as the map's average, in the energy BARb expects from a wind generator
   (`aiEconomyMgr.GetEnergyMake`).
 
-*So the start position needed for per-position openings is available: the map
-name and the commander's position at frame 0. The opening script uses both.*
+*So the start position is available: the map name and the commander's position
+at frame 0. `next_order.as` uses both to find the usual metal spots and the
+position's role.*
 
 ## How to run it
 
@@ -903,20 +816,20 @@ content folder made by `reason8 headless setup`
 ([`state-extraction.md`](../research/state-extraction.md)).
 
 ```sh
-# 0. the openings, from the saved model (written to ai/Reason8/openings.json),
-#    and what the bot uses when the model decides builders' next orders
-#    (ai/Reason8/next_order.json, and the stand-in's ai/Reason8/stand_in.json;
-#    the stand-in from the decision table context_v3; the learned model itself
-#    is data/models/whole_game/builder_v2.json, from `reason8 model train`)
-uv run reason8 bot export --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9"
+# 0. what the bot uses besides the model: the reaction delays
+#    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
+#    metal spots and BARb's tasks (ai/Reason8/next_order.json) and the
+#    stand-in (ai/Reason8/stand_in.json, from the decision table context_v3);
+#    the learned model itself is data/models/whole_game/builder_v2.json, from
+#    `reason8 model train`
+uv run reason8 bot export-reactions
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
 # 1. build the AI into the folder the game will run in (the first time this
 #    also builds our BARb library, 5 to 7 minutes), with the learned model
 #    when data/models/whole_game/builder_v2.json is there (--model to pick
-#    another, e.g. --model builder_v1 for the openings' model)
+#    another, e.g. --model builder_v1 for the model of the openings only)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --skirmish-dir data/runs/reason8/AI/Skirmish
@@ -931,27 +844,28 @@ uv run reason8 headless run --data-dir data/bar --threads 1 \
     --var "AI1=ShortName=BARb; Version=stable;" \
     reason8/headless/startscripts/ai_vs_ai.txt
 
-# 3. what was really built: play the recorded game again and keep the state
+# 3. optional: play the recorded game again and keep the state, to compare
+#    the live state and the model's inputs with it
 uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     --max-frame 7500 --out data/runs/reason8.state.jsonl \
     data/runs/reason8/demos/*.sdfz
 
-# 4. check the log, the orders and what was built
+# 4. check the log: the model decided, no script errors, the budget kept
 uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
-    --state data/runs/reason8.state.jsonl
+    --state data/runs/reason8.state.jsonl \
+    --model data/models/whole_game/builder_v2.json
 ```
 
 For a team game on the map's recommended positions, `reason8 bot game` writes
 the start script in place of step 2's `ai_vs_ai.txt`: eight Reason8 teams of
 one side against eight stock BARb teams of the other. `--ai-option KEY=VALUE`
-gives the Reason8 teams an AI option: with `--ai-option builder_orders=model`
-the model decides their builders' next orders
-([When the model decides](#when-the-model-decides)).
+gives the Reason8 teams an AI option, such as `reaction_delays=off` or
+`skill=30`.
 
 ```sh
 uv run reason8 bot game --map "Supreme Isthmus v2.1" \
-    --game "Beyond All Reason test-32018-ad135b9" --minutes 6 \
+    --game "Beyond All Reason test-32018-ad135b9" --minutes 10 \
     --out data/runs/team-isthmus/script.txt
 uv run reason8 headless run --data-dir data/bar --threads 2 \
     --engine-dir data/bar/engine-variants/reason8 \
@@ -967,25 +881,19 @@ folder is never changed.
 `AI0` and `AI1` hold everything that identifies an AI in the start script.
 Leaving `Version` out is what a lobby does.
 
-With `--infolog`, `reason8 bot check` also counts each team's opening log
-lines (`opening_by_team`): its position, the steps finished and skipped, and
-the factory units made. When an opening was ended early
-([When the opening ends](#when-the-opening-ends)) the team has `ended`: the
-frame, the reason, what happened, and how many commander steps and factory
-units were done by then. Only those are compared with what was ordered and
-built.
-
-With `--infolog` it also checks each team's command governor
-(`governor_by_team`): the library ran in the engine it was built for, every
-command the AI gave was sent, replaced by a newer order to the same unit or
-still held at the end (none dropped), the minutes add up, and the logged
-actions kept every window of the budget. With `--state` too it compares the
-live state the script logged with the export (`live_state_by_team`).
-`reaction_waits_by_team` tells how often each team's idle factories and
-builders waited out a reaction delay, for how long in all and at most: a bot
-whose units stand idle shows there. Each team also gets `replay_budget`: its
-commands in the replay counted as actions, and the most in each window, a
-cross-check that is not part of the verdict (see
+`reason8 bot check` reads the engine log (`--infolog`, required): per team,
+what came of the model's decisions (`next_order_by_team`, see
+[When the model decides](#when-the-model-decides)). It also checks each team's
+command governor (`governor_by_team`): the library ran in the engine it was
+built for, every command the AI gave was sent, replaced by a newer order to
+the same unit or still held at the end (none dropped), the minutes add up, and
+the logged actions kept every window of the budget. With `--state` too it
+compares the live state the script logged with the export
+(`live_state_by_team`). `reaction_waits_by_team` tells how often each team's
+idle factories and builders waited out a reaction delay, for how long in all
+and at most: a bot whose units stand idle shows there. Each team also gets
+`replay_budget`: its commands in the replay counted as actions, and the most
+in each window, a cross-check that is not part of the verdict (see
 [`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 
 When two AIs built by `reason8 bot build` play in one game, the engine logs
@@ -994,10 +902,10 @@ lines carry their team, so they stay apart; checking the second AI by its name
 finds no scripts loaded.
 
 `reason8 bot check` exits non-zero unless the AI loaded without errors, its
-governor kept the budget and lost nothing, and every team it played followed
-its opening. Its output has three parts per team: what was `ordered` (from the
-replay's commands, read with `reason8.replays.parse`), what was `built` (from
-the state file) and the `log`.
+governor kept the budget and lost nothing, and the model decided orders for
+every team it played. Its output has the `teams`, each with its `next_order`
+summary and `replay_budget` (from the replay's commands, read with
+`reason8.replays.parse`), and the `log`.
 
 ### On Windows, from WSL
 
@@ -1057,194 +965,6 @@ AI folder in `<write dir>/AI/Skirmish/` instead of the engine folder
 Default options
 : The profile (`hard`) and `game_config = false` are taken from our
   `AIOptions.lua` when the start script sets nothing.
-
-### Does it play the opening?
-
-Eleven games of Reason8, with the deliberately unusual openings of the tests,
-against stock BARb: ten of 5 minutes and one of 15 (seed 21). Odd seeds have
-Reason8 as Armada, even seeds as Cortex. Each recorded game was played again
-with state export up to frame 7,500 (250 s), and `reason8 bot check` compared
-what was built with the opening. "Done" is the second the last listed
-structure or unit was finished.
-
-| Seed | Side   | Commander steps built | Done (s) | Factory units built | Done (s) | Orders as listed |
-| ---- | ------ | --------------------- | -------- | ------------------- | -------- | ---------------- |
-| 1    | Armada | 5 of 5                | 54       | 5 of 5              | 139      | yes              |
-| 2    | Cortex | 4 of 4                | 59       | 2 of 4              | -        | no               |
-| 11   | Armada | 5 of 5                | 55       | 5 of 5              | 170      | yes              |
-| 12   | Cortex | 4 of 4                | 58       | 4 of 4              | 199      | no               |
-| 13   | Armada | 5 of 5                | 53       | 5 of 5              | 167      | yes              |
-| 14   | Cortex | 4 of 4                | 62       | 4 of 4              | 198      | yes              |
-| 15   | Armada | 5 of 5                | 59       | 5 of 5              | 170      | yes              |
-| 16   | Cortex | 4 of 4                | 60       | 4 of 4              | 238      | yes              |
-| 17   | Armada | 5 of 5                | 58       | 5 of 5              | 168      | yes              |
-| 18   | Cortex | 4 of 4                | 59       | 4 of 4              | 234      | no               |
-| 21   | Armada | 5 of 5                | 58       | 5 of 5              | 164      | yes              |
-
-- **Commander: 11 of 11.** Every listed structure was built, in order, and the
-  last one was finished within 53 to 62 s.
-- **Factory: in order in all 11, complete in 10.** In the game with seed 2 the
-  factory had made two of its four units, both the right ones, when the check
-  ended. In that game the team ordered five more laser towers and only one
-  wind generator after the opening, and the factory starved. The opening's
-  units compete with whatever BARb spends on afterwards.
-- **No script errors, no failed or skipped steps** in any log, and no desyncs
-  when the replays were played again.
-- **"Orders as listed" is "no" in three games** although the right units were
-  built: BARb sent a factory order twice. See the next section.
-- Stock BARb took over each time. In the 15-minute game the Reason8 team gave
-  201 build orders for 30 different unit types.
-
-#### The first version lost a unit
-
-The first version of the script queued all of the factory's units as soon as
-the factory was finished, as BARb's own opener does. In 11 games of the same
-kind the commander's part was right in all 11, the factory's orders were sent
-twice in 3, and in 1 of those a unit was lost: the extra order made the
-factory start a second resurrection bot, BARb cancelled it three frames later,
-and only one of the two anti-air bots was made. The built units were
-`armrectr, armjeth, armck, armham` instead of
-`armrectr, armjeth, armjeth, armck, armham`.
-
-The current version queues one unit at a time and queues a failed task again.
-It lost no unit in 11 games, with orders sent twice in 3 of them, and the
-retry was never needed. *Eleven games are too few to say the change is what
-fixed it; the loss may simply not have come up.*
-
-### Learned openings in team games
-
-Two 8v8 games of 6 minutes, eight Reason8 teams against eight stock BARb
-teams, each team on its recommended position (`reason8 bot game`), with the
-openings of `reason8 bot export`: Reason8 as Armada on Supreme Isthmus with
-seed 1, and as Cortex on All That Glitters with seed 2. The AI is the current
-one: one of five openings per position picked at random, the reaction delays
-of [ADR 0004](../decisions/0004-play-under-human-like-limits.md) and our BARb
-library. Counted from each team's log lines (`reason8 bot check --infolog`,
-`opening_by_team`). "Built" is the commander steps finished; a skipped step
-was given up after five tries.
-
-| Map             | Position | Steps | Built | Skipped | Factory units made |
-| --------------- | -------- | ----- | ----- | ------- | ------------------ |
-| Supreme Isthmus | P1       | 27    | 12    | 0       | 6                  |
-| Supreme Isthmus | P2       | 30    | 19    | 0       | 4                  |
-| Supreme Isthmus | P3       | 30    | 18    | 0       | 8                  |
-| Supreme Isthmus | P4       | 30    | 14    | 0       | 0                  |
-| Supreme Isthmus | P5       | 14    | 8     | 0       | 13                 |
-| Supreme Isthmus | P6       | 30    | 6     | 1       | 10                 |
-| Supreme Isthmus | P7       | 30    | 9     | 1       | 8                  |
-| Supreme Isthmus | P8       | 30    | 11    | 0       | 7                  |
-| Glitters        | P1       | 30    | 14    | 2       | 7                  |
-| Glitters        | P2       | 30    | 15    | 0       | 10                 |
-| Glitters        | P3       | 30    | 14    | 2       | 8                  |
-| Glitters        | P4       | 30    | 17    | 1       | 9                  |
-| Glitters        | P5       | 30    | 16    | 0       | 14                 |
-| Glitters        | P6       | 26    | 14    | 0       | 13                 |
-| Glitters        | P7       | 30    | 15    | 0       | 6                  |
-| Glitters        | P8       | 30    | 11    | 0       | 10                 |
-
-- **Every team found its position.** Each of the 16 Reason8 teams chose an
-  opening of the position it started on. Fifteen started within 170 map units
-  of the median start of that position's human players. Isthmus `P4`, the
-  pond, started 800 units from it, because the map list's spot is that far
-  from where its human players stand; it was still nearest to its own.
-- **No script errors and no desyncs**, and the governor of every team kept the
-  budget and lost no command. The Isthmus game took 103 s of wall time, the
-  Glitters game 69 s.
-- **Few steps are given up.** 7 of 220 finished or skipped steps: five
-  extractors, a geothermal plant and an energy storage. Extractors have their
-  own metal spot (see [How the hooks work](#how-the-hooks-work)).
-- **Six minutes are not enough for the long openings, and fewer steps are
-  built than before.** The commander works through up to 30 structures one at
-  a time, where a human shares them with the first constructors, and under the
-  reaction delays each one waits as long as a player takes to notice the
-  commander is idle: it finished 6 to 19 of them, 213 of 457 in all. The first
-  version of the AI, with one opening per position, no delays and the engine's
-  library, finished 332 of 433 in the same two games; the delays came in
-  between, so these two games do not tell how much of the drop is the
-  openings'. Isthmus `P4` drew an opening of eight tidal generators before its
-  extractors, and its vehicle plant, the 17th structure, was not reached.
-- **A task that fails at once needs a pause.** In a first run the tidal
-  generators of Isthmus `P4` failed the moment they were queued and used up
-  their five tries in a second each, and 28 of its 30 steps were skipped. The
-  script now waits 2 s times the number of tries before trying a failed step
-  again.
-
-### When the opening ends
-
-An opening is what a player builds until first contact, and at most the first
-8 minutes
-([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
-The bot plays it one step at a time, and ends it early, handing the commander
-and the factory to BARb, when it no longer applies:
-
-`step`
-: A commander step is not finished 111 s after it was first queued, its
-  retries included.
-
-`time`
-: The game is 8 minutes old, the opening window of ADR 0015, which no human
-  opening goes past. The bot builds one structure at a time where players
-  queue several, so it is slower than the human it follows: at the median
-  first contact of its position, which ends the human openings of the dataset,
-  it has done a median of half its commander steps (the 160 teams of the last
-  comparison with `BARbLimited`). It plays on until its own contact or the
-  window instead.
-
-`contact`
-: A unit of the team other than a scout is damaged by an enemy unit, as our
-  BARb library reports it ([Our BARb library](#our-barb-library), the live
-  state): the definition of first contact of ADR 0015. With the engine's own
-  library (`--library stock`) the scripts cannot see it, and only the step
-  limit and the window end an opening.
-
-They are checked once a second, contact first and the step limit last; the log
-line names the one that applied.
-
-#### Why a step limit
-
-In a real-time 4v4 lobby game on Supreme Isthmus one commander queued step 15
-of its opening, a construction turret, at 5:11 and finished it at 16:26, then
-went on with its wind generators past minute 25. The replay, played again with
-the state export, shows why:
-
-- BARb placed the turret about 130 elmos from where the human had put it,
-  where the commander and the wind generators it had just built stood. For the
-  first 5 minutes the commander stood 113 to 141 elmos from the site, within
-  its build distance of 145.
-- The commander never started it. For 11 minutes it did no work, but for a
-  4-second capture (the state export logs it idle). Once a minute BARb's
-  builder watchdog found it idle with a task, nudged it for a second and sent
-  the same build order again: 15 orders in all.
-- Nothing ended the step. The task neither finished nor failed, so BARb kept
-  it, and whenever the commander was idle the opening handed it the same task
-  back. The turret was started at 16:05 by one of three constructors BARb sent
-  to help, and the commander finished it with them.
-
-Steps stall in headless games too: in the 20 games of the last comparison with
-`BARbLimited` the longest of 2,648 commander steps, also a construction
-turret, took 314 s.
-
-#### Where the limit comes from
-
-From the openings dataset (`openings_v2`, training split, Supreme Isthmus,
-Armada and Cortex players: 268,227 openings, 23.4 million structure orders):
-the time from one structure order of an opening to the next, when it is not
-given in the same frame.
-
-| quantile | gap between two structure orders (s) |
-| -------- | ------------------------------------ |
-| 50%      | 4.2                                  |
-| 90%      | 42.1                                 |
-| 95%      | 63.5                                 |
-| 99%      | 110.9                                |
-| 99.9%    | 185.3                                |
-
-The limit is the 99% quantile, 111 s: a player who has not moved on to the
-next structure that long after the last one is rarely still playing the same
-opening. The bot's own steps rarely take that long: in the same 20 games 18 of
-2,648 commander steps (0.7%) were not finished 111 s after they were first
-queued, and the median was 10 s. Its factory units are not limited: the
-slowest of 1,682 took 86 s.
 
 ### The whole-game model's orders
 
@@ -1364,13 +1084,12 @@ when BARb had no task for the order. The inputs the library computes are the
 ones the decision table has: all 240 logged decisions of the game with
 `builder_v1` and 190 of 191 with `builder_v1_no_skill` gave exactly the row
 computed again from the state export. No script error, and every team kept the
-action budget. Its economy at 8:00 is weaker than the openings': 11.0 and 12.3
-metal income against 13.1, with one extractor fewer. One finding held it back:
-about half the model's orders ended at once, mostly `assist` and extractors
-for the commander, and the builder was idle again within half a second. That
-was how BARb's tasks carried the orders out, not the model; it is fixed in
-[Orders that turn into work](#orders-that-turn-into-work), and these games
-were played before.
+action budget. Its metal income at 8:00 was 11.0 and 12.3. One finding held it
+back: about half the model's orders ended at once, mostly `assist` and
+extractors for the commander, and the builder was idle again within half a
+second. That was how BARb's tasks carried the orders out, not the model; it is
+fixed in [Orders that turn into work](#orders-that-turn-into-work), and these
+games were played before.
 
 10-minute 8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against
 stock BARb as Cortex, one game per row, one at a time on a machine running six
@@ -1407,18 +1126,14 @@ What came of the idle builders, the 8 teams together:
   7:43) and at the end of the 8-minute window for the others.
   `reason8 bot check` passed for both games: no script error, no command
   dropped, and every team kept every window of the budget (the busiest
-  5-minute window had 249 actions of 250, as in the game with the openings).
+  5-minute window had 249 actions of 250).
 
 The teams' economy from the state export, the mean of the 8 teams:
 
 | game                  | metal income at 5:00 | at 8:00 | energy income at 8:00 | extractors at 8:00 | factories at 8:00 | units at 10:00 |
 | --------------------- | -------------------: | ------: | --------------------: | -----------------: | ----------------: | -------------: |
-| openings (default)    |                  9.7 |    13.1 |                   245 |                4.5 |               1.0 |             58 |
 | `builder_v1`          |                  7.9 |    11.0 |                   214 |                3.4 |               1.2 |             49 |
 | `builder_v1_no_skill` |                  8.5 |    12.3 |                   354 |                3.2 |               1.1 |             43 |
-
-In the game with the openings, 6 of 8 teams followed their opening as far as
-they played it, as in the earlier games below.
 
 Loading and deciding, with the 73 MB `builder_v1`:
 
@@ -1449,9 +1164,9 @@ consulted again each time, so a builder walking to its site got the same order
 over and over. The model is now consulted only for an idle builder. More
 decisions are left to BARb (37% against 5%): jobs with nothing to do, mostly
 `repair` and `reclaim` by rezbots and turrets, held back for 30 s and then
-left to BARb. The economy at 8:00 is closer to the openings' but still below
-it: 10.9 metal income against 9.4 before and 12.4 with the openings, 3.8
-extractors against 2.9 and 4.4. One game each: a first look, not a ranking.
+left to BARb. The economy at 8:00 is stronger: 10.9 metal income against 9.4
+before, 3.8 extractors against 2.9. One game each: a first look, not a
+ranking.
 
 What the orders that ended at once were, in the game before the change, from
 the end of every order's task that the log now has:
@@ -1512,7 +1227,6 @@ teams, and of the 8 stock BARb teams they played against:
 
 | game                 | metal income | extractors | BARb's metal income | BARb's extractors |
 | -------------------- | -----------: | ---------: | ------------------: | ----------------: |
-| openings (default)   |         12.4 |        4.4 |                14.2 |               4.5 |
 | `builder_v1`, before |          9.4 |        2.9 |                14.3 |               4.8 |
 | `builder_v1`, after  |         10.9 |        3.8 |                15.4 |               5.0 |
 
@@ -1572,28 +1286,20 @@ unit was built before its orders ended, because the stand-in seldom orders a
 factory (a lab is 6% of the commander's answers in its first minute).
 
 The teams' economy as the live state logged it, the mean of the 8 teams. The
-first three games were played before the openings were re-exported without
-those built away from their start, and before the usual order of metal spots
-left such openings out; the last one after:
+first game was played before the usual order of metal spots left out the
+openings built away from their start; the second one after:
 
 | game                      | metal income at 5:00 | at 8:00 | extractors at 8:00 | factories at 8:00 | units at 10:00 |
 | ------------------------- | -------------------: | ------: | -----------------: | ----------------: | -------------: |
 | the model's orders        |                  8.1 |    10.6 |                3.5 |               0.9 |             40 |
-| opening table             |                  9.7 |    15.0 |                4.4 |               1.4 |           44.5 |
-| the commit before         |                 10.8 |    12.2 |                4.1 |               0.9 |           46.5 |
 | the model's orders, after |                  7.4 |    10.8 |                3.2 |               1.0 |           49.5 |
 
-*The stand-in plays a weaker economy than the openings, as a table that knows
-nothing of the game should: more wind, fewer extractors. That is why the
-option is off by default. With the option off the bot plays its openings as
-before: 6 of 8 teams followed their opening as far as they played it in the
-game of the commit before, and 4 of 8 in the game with the default option; in
-both games the other teams' commander or factory orders left their opening
-after some steps.*
+*The stand-in plays a weak economy, as a table that knows nothing of the game
+should: more wind, fewer extractors.*
 
 ### What failure looks like
 
-Script error (one bad token in `opening.as`)
+Script error (one bad token in a script of ours, the retired `opening.as`)
 : The log has the file, line and message
   (`opening.as (60, 25) : ERR : Unexpected token '<identifier>'`), then
   `Script: Fix compilation errors!`, and the AI is removed before the game
@@ -1605,9 +1311,9 @@ AI that cannot be loaded (we broke `interfaceVersion` in `AIInfo.lua` by acciden
 : `Error: [FetchSkirmishAILibrary] unknown skirmish AI specified`. Same
   result: an idle team and exit code 0.
 
-Stock BARb checked against our opening
-: `reason8 bot check --ai BARb` fails, as it should: the commander's first
-  orders were `armmex, armmex, armmex, armwin, armwin`.
+Stock BARb checked as if it were ours
+: `reason8 bot check --ai BARb` fails, as it should: the model decided no
+  order for its teams.
 
 `reason8 bot check` reports all three as failures.
 
@@ -1629,9 +1335,10 @@ Building the AI folder
 
 ### Command rate
 
-Commands per minute, counted from the replay of the 15-minute game. This is
-BARb's own behaviour: both sides run the same library, and after the opening
-the script does nothing.
+Commands per minute, counted from the replay of a 15-minute game of the
+retired opening table, before our library and its governor. This is BARb's own
+behaviour: both sides run the same library, and after the opening the script
+did nothing.
 
 | Minute  | 1   | 2   | 3   | 4   | 5   | 8    | 10  | 13   | 15   |
 | ------- | --- | --- | --- | --- | --- | ---- | --- | ---- | ---- |
@@ -1643,16 +1350,16 @@ The busiest single second had 77 commands (Reason8) and 49 (BARb). An earlier
 second. In a 5-minute game most commands were `MOVE`, `WAIT` and `REMOVE`.
 
 *This is far from a person's rate, and it comes from BARb's unit handling, not
-from the opening: the opening itself is 5 build orders in the first minute.
+from the opening: the opening itself was 5 build orders in the first minute.
 The limits of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
 cannot be met by scripts; they need a change in the library (see
 [the governor](#a-command-governor)) or have to be accepted for the layers
 BARb still plays.*
 
-The opening's own timing is not human-like either: each order is given 2 to 4
-s after the previous structure is finished, one at a time. People queue the
-first buildings at once. *So order times of the bot and of humans cannot be
-compared directly; compare when things are started or finished.*
+The opening table's own timing was not human-like either: each order was given
+2 to 4 s after the previous structure was finished, one at a time. People
+queue the first buildings at once. *So order times of the bot and of humans
+cannot be compared directly; compare when things are started or finished.*
 
 ## Past the tables
 
@@ -1682,9 +1389,9 @@ What a table can branch on
 
 What fits
 : A decision tree or an n-gram whose context includes a few state buckets,
-  such as income bands or "has a factory", exported like today's openings.
-  Tables have to stay strings decoded when used: 480 openings as nested script
-  arrays took minutes to compile.
+  such as income bands or "has a factory", exported like the opening table of
+  the time. Tables have to stay strings decoded when used: 480 openings as
+  nested script arrays took minutes to compile.
 
 What cannot be done
 : Anything that needs the current wind, the team's line of sight or a list of
@@ -1917,9 +1624,9 @@ C. Own build of the library
 ### Recommendation
 
 Build the library ourselves (C) and keep the scripts and their tables on top
-of it; the opening hooks need no change. Do not use the bridge (B) for play.
-Tables that branch on state (A) stay useful for anything the scripts can see,
-in either library.
+of it; the hooks of the time, those of the opening table, needed no change. Do
+not use the bridge (B) for play. Tables that branch on state (A) stay useful
+for anything the scripts can see, in either library.
 
 Done since: the governor defers commands over the budget instead of dropping
 them, `reason8 bot build` installs our library, and the scripts read the
@@ -1932,15 +1639,15 @@ build both in CI.
 1. **Check every run.** Nothing fails loudly. Use the log and the replay.
 2. **An order is not a build.** BARb sometimes sends a factory order twice (3
    of 11 games in both versions). The check on orders cannot tell a re-sent
-   order from a second unit; the check on what was built can. Judge an opening
-   by what was built.
+   order from a second unit; the check on what was built can. Judge a build
+   order by what was built.
 3. **Games are not repeatable.** With the same seed, stock BARb as Cortex
    opened with four wind generators and a bot lab in one game, and with three
    solar collectors and a vehicle plant in another. BARb seeds its own random
    numbers from the clock. Evaluation needs several games per setting.
-4. **Placement is shared.** Extractors go on the free spot nearest to where
-   the human built them. Other structures get a position from the opening and
-   BARb picks the exact site around it.
+4. **Placement is shared.** The model's extractors go on the next free spot of
+   those the position's players usually take. Other structures are built next
+   to the builder, and BARb picks the exact site.
 5. **The parser's `kind` is wrong for AI factories.** An AI's factory orders
    carry a position, so `reason8.replays.replay` labels them `structure`. Tell
    factories from the builder's id, as `reason8 bot check` does.
@@ -1954,10 +1661,11 @@ build both in CI.
 Reason8 has played real-time lobby (skirmish) games in the Windows BAR client:
 three 4v4 games, two on Supreme Isthmus and one on All That Glitters, of 30 to
 50 minutes, with Reason8 bots as allies and opponents of a human player next
-to stock BARb. Our library loaded, the action budget held, the openings were
-played and BARb took over after them. The games also showed bugs that have
-been fixed or filed since: a commander waiting on a step, openings built at
-another position, and a second factory from BARb.
+to stock BARb. They were played with the retired opening table: our library
+loaded, the action budget held, the openings were played and BARb took over
+after them. The games also showed bugs that were fixed or filed: a commander
+waiting on a step, openings built at another position, and a second factory
+from BARb. The model's bot has not played a lobby game yet.
 
 How it is installed and checked:
 
@@ -1970,8 +1678,8 @@ How it is installed and checked:
   says the same), so build and copy again after an update.
 - In the lobby the AI is added as `Reason8`, like any skirmish AI.
 - After the game, `reason8 bot check` reads the replay in the install's
-  `data/demos/` and the log `data/infolog.txt`: each team's opening, where it
-  ended and why, whether the orders matched it, and the governor's budget.
+  `data/demos/` and the log `data/infolog.txt`: what came of each team's
+  decisions by the model, the reaction waits and the governor's budget.
 - BAR's lobby lists every AI the engine finds (`VFS.GetAvailableAIs`), but its
   "Simple AI list" setting, on by default, shows only AIs it knows by name.
   Apex's installer turns the setting off for that reason.
@@ -1996,9 +1704,7 @@ How it is installed and checked:
   replay records the bot's commands up to a second late, so only the
   governor's own log shows the budget exactly
   ([`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
-- Whether queueing one unit at a time really prevents the lost unit; more
-  games are needed.
-- Saving and loading a game in the middle of an opening.
+- Saving and loading a game in the middle.
 - Human command rates to compare with; only BARb's were measured.
 
 ## Sources

@@ -71,20 +71,20 @@ order and what each one talks to.
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   [`builder-model.md`](builder-model.md)).
 
-`bot export`, `bot export-next-order`, `bot build`
-: Export the model's openings, and what the bot needs when the model decides
-  builders' next orders, into `ai/Reason8`; build the Reason8 AI from BARb and
-  `ai/Reason8`
+`bot export-reactions`, `bot export-next-order`, `bot build`
+: Export the bot's reaction delays, and what it needs besides the model to
+  decide builders' next orders, into `ai/Reason8`; build the Reason8 AI from
+  BARb, `ai/Reason8` and the learned model
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it)).
 
 `bot game`, `bot check`
-: Write the start script of an 8v8 AI game; check from a replay and its log
-  what the AI played
+: Write the start script of an 8v8 AI game; check from a replay and its engine
+  log (`--infolog`, required) that the model decided the AI's orders
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings`
 : Play paired 8v8 games against stock BARb; compare their economy; tell the
-  bot's openings from human ones
+  bot's builds until first contact from human openings
   ([workflow](workflows.md#paired-evaluation-games)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|orders`
