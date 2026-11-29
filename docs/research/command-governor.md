@@ -3,41 +3,37 @@
 The bot has to stay within a strong player's action budget
 ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and BARb's
 library sends far more: 400 to 3,000 commands a minute
-([`in-game.md`](../reference/in-game.md#command-rate)). A first governor in
-our build of the library dropped the commands over the budget, 45% of them,
-with BARb believing they were given
-([`in-game.md`](../reference/in-game.md#a-command-governor)). This document
-measures the governor that holds them instead and sends them later, and the
-live state the same library gives the scripts, and what one action holds. How
+([`in-game.md`](../reference/in-game.md#command-rate)). Dropping the commands
+over the budget loses work that the AI believes was given
+([`in-game.md`](../reference/in-game.md#a-command-governor)), so the governor
+in our build of the library
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
+holds them and sends them later. This document measures that governor, what
+one action holds, and the live state the same library gives the scripts. How
 it works is in [`in-game.md`](../reference/in-game.md#our-barb-library); code:
-`ai/native`, `reason8/bot/budget.py`, `reason8/bot/live_state.py`,
-`reason8/analysis/orders.py`.
+`ai/native` (`Budget.h`, `Governor.cpp`), `reason8/bot/budget.py`,
+`reason8/bot/live_state.py`, `reason8/analysis/orders.py`.
 
 ## Summary
 
-The governor keeps the bot within its action budget and loses no command, but
-counting the commands of a frame as one action let one action hold far more
-than a player's: in games played in real time a counted action of the bot held
-4.8 kinds of order and 9.9 different orders on average, where 99.4% of a
-player's clicked actions give one kind of order (89.6% with their widgets). So
-ADR 0004 now counts each kind of order in a frame as one action, and the
-governor counts that way. Under that rule the budget still holds and nothing
-is lost, but the bot's commands wait longer: in paired games a third of them
-are replaced by a newer order while they wait (a tenth before), and the
-longest wait of a team is 8.6 s at the median (1.6 s before). At 4:00, the
-time ADR 0003 measures, this costs nothing: the bot builds 100.2%
-(97.6%–102.6%) of the metal value it built before. Past the opening it falls
-behind its earlier self: 96% of the built metal at 7:00 and 94% at 9:00, and
-about 10% fewer units, in 6 seeds whose intervals only just exclude no
-difference; 30 seeds would settle it.
+The governor works: in every game measured it kept every window of the 30-40
+band's budget and lost no command. What it cannot do is make one action hold
+as little as a player's. A player's action is one kind of order (99.4% of
+clicked actions, 89.6% with their widgets), while a counted action of the bot,
+when a frame counted as one action, held 4.8 kinds and 9.9 different orders in
+games played in real time. So ADR 0004 counts each kind of order in a frame as
+one action, and the governor counts that way. The price is waiting: a third of
+the bot's commands are replaced by a newer order to the same unit while held,
+and a team's longest wait is 7 to 9 s at the median (under 2 s when a frame
+was one action). In paired games of the bot of the time, this cost nothing at
+4:00 and about 4 to 6% of built metal by 9:00, in 6 seeds: not settled.
 
-What to use from here: the governor's log as the measure of the budget (a
-headless replay records the bot's commands late and overcounts its actions,
-now by 12 to 25%), the evidence that one action is one kind of order
-([What one action holds](#what-one-action-holds)), and the holding numbers of
-[Under the count by kind of order](#under-the-count-by-kind-of-order), and the
-paired games of [Effect on play](#effect-on-play) as the first sign that the
-count by kind costs economy after the opening.
+What to use from here: the governor's log, not the replay, as the measure of
+the budget ([The replay as a check](#the-replay-as-a-check)); the evidence
+that one action is one kind of order
+([What one action holds](#what-one-action-holds)); pacing as the way to spend
+a window ([Holding without pacing](#holding-without-pacing)); and the live
+state as the game's own values ([The live state](#the-live-state)).
 
 ## Method
 
@@ -47,9 +43,11 @@ Library
   `Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1.
 
 Budget
-: The 30-40 band of ADR 0004: at most 11 actions in any second, 50 in any 10
+: The 30-40 band of ADR 0004: at most 14 actions in any second, 60 in any 10
   s, 40 in any minute of the first two and 90 in any later minute, and 250 in
-  any 5 minutes.
+  any 5 minutes, each kind of order in a frame one action. Sections measured
+  before ADR 0004 counted by kind say so: they counted at most one action a
+  frame, with caps of 11 in a second and 50 in 10 s.
 
 What is counted
 : The governor logs, per team and minute, the commands the AI gave (`seen`),
@@ -63,9 +61,10 @@ What is counted
 
 ## Holding without pacing
 
-The first version sent a held command as soon as one more action fitted every
-window. `test_budget.cpp` feeds it a command to one of 40 units every other
-frame for 10 minutes, about 900 a minute.
+A governor can send a held command as soon as one more action fits every
+window (greedy), or pace its spending. `test_budget.cpp` feeds it a command to
+one of 40 units every other frame for 10 minutes, about 900 a minute; measured
+at one action a frame and the caps of that count.
 
 | version | actions | most held | longest wait | dropped |
 | ------- | ------: | --------: | -----------: | ------: |
@@ -86,39 +85,14 @@ Of 9,000 commands in each run.
   than 2 s. It takes fewer actions (43 a minute against the 50 the 5-minute
   window allows on average) and is never stopped by a full window.
 
-## One game
-
-Reason8 (Armada) on our library against stock BARb, 5 game minutes, seed 1,
-one AI a side (`ai_vs_ai.txt`). `reason8 bot check` passed for the governor
-and the opening was played in order (20 steps, 12 done in 5 minutes).
-
-| minute | seen | sent at once | sent later | collapsed | actions | worst delay |
-| -----: | ---: | -----------: | ---------: | --------: | ------: | ----------: |
-|      1 |   89 |           49 |         35 |         5 |      31 |       1.9 s |
-|      2 |   98 |           22 |         58 |        18 |      29 |       2.0 s |
-|      3 |  160 |          103 |         51 |         2 |      88 |       0.8 s |
-|      4 |  189 |           28 |        139 |        22 |      48 |       1.4 s |
-|      5 |  341 |           39 |        250 |        50 |      38 |       1.6 s |
-
-- **Nothing was lost.** Of 877 commands, 774 were sent (533 of them after
-  being held), 97 were replaced by a newer order to the same unit while held
-  and 6 were still held when the game ended. None was dropped; 10 held
-  commands were refused by the engine because their unit was gone.
-- **Every window held.** At most 6 actions in a second, 25 in 10 s, 37 in a
-  minute of the first two, 89 in a later minute, 234 in the 5 minutes.
-- **Holding is short.** The longest wait was 59 frames (2 s).
-
 ## In team games
 
 Twenty 8v8 games of
-[`evaluation.md`](../reference/evaluation.md#our-barb-library): 10 seeds, each
-played twice with the sides swapped, eight Reason8 teams on our library
-against eight on the engine's library (`Reason8Stock`, the same scripts and
-openings), 8.5 game minutes, with the current openings. Every team-game below
-is one team of one game, 160 per AI.
-
-Commands and actions per team-game, counted in the replays the same way for
-both:
+[`evaluation.md`](../reference/evaluation.md#our-barb-library), at one action
+a frame: 10 seeds, each played twice with the sides swapped, eight Reason8
+teams on our library against eight on the engine's library (`Reason8Stock`,
+the same scripts), 8.5 game minutes, 160 team-games per AI. Commands and
+actions per team-game, counted in the replays the same way for both:
 
 | per team-game, median (most) | engine's library |      ours |
 | ---------------------------- | ---------------: | --------: |
@@ -130,41 +104,24 @@ both:
 | most in any later 60 s       |        243 (689) |   87 (95) |
 | most in 5 min                |      708 (1,977) | 249 (264) |
 
-Within every window of the budget: 29 of 160 team-games on the engine's
-library, 81 of 160 on ours (see
-[The replay as a check](#the-replay-as-a-check)).
-
-The governor's own log, summed over the 160 team-games of our library:
-
-| commands                               |   count |
-| -------------------------------------- | ------: |
-| given by the AI (`seen`)               | 248,827 |
-| sent at once                           |  65,528 |
-| held, then sent                        | 162,583 |
-| replaced while held (`collapsed`)      |  19,866 |
-| dropped                                |       0 |
-| still held at the end                  |     850 |
-| refused by the engine after being held |     925 |
-
+- **The engine's library is far over the budget.** Without the governor a team
+  took 94 actions a minute at the median, up to 689 in a minute and 1,977 in 5
+  minutes; 29 of its 160 team-games kept every window.
 - **The budget holds and nothing is lost.** `reason8 bot check` passed the
-  governor of all 160 team-games: every command accounted for, none dropped,
-  every window kept. The most actions in any window were 10 in a second, 33 in
-  10 s, 39 in a minute of the first two, 89 in a later minute and 249 in 5
-  minutes, against caps of 11, 50, 40, 90 and 250.
-- **Holding is short.** The longest wait in a team-game was 47 frames at the
-  median and 59 (2 s) at most.
-- **The commands are about as many; the actions are a third.** BARb gives
-  about as many commands as before: the governor replaces 8% of them while
-  held, and sends most of the rest in batches, a frame at a time, which by the
-  counting rule of ADR 0004 is one action. Three quarters of the commands were
-  held at least a frame.
-- **The engine's library is far over the budget.** Without the governor a
-  Reason8 team took 94 actions a minute at the median, up to 689 in a minute
-  and 1,977 in 5 minutes.
-- **It costs nothing measurable in play.** At 4:00 the teams on our library
-  had built 99.0% (97.4%–100.5%) of the metal value of those on the engine's,
-  and their openings were in order a little less often (108 against 124 of
-  160).
+  governor of all 160 team-games: of 248,827 commands, 65,528 were sent at
+  once, 162,583 held and sent later, 19,866 replaced while held by a newer
+  order to the same unit, 850 still held at the end and 925 refused by the
+  engine after being held (their unit was gone); none was dropped. The most
+  actions in any window were 10 in a second, 33 in 10 s, 39 in a minute of the
+  first two, 89 in a later minute and 249 in 5 minutes, against caps of 11,
+  50, 40, 90 and 250. Counted from the replay instead, 81 of 160 kept every
+  window ([The replay as a check](#the-replay-as-a-check)).
+- **Holding was short.** The longest wait in a team-game was 47 frames at the
+  median and 59 (2 s) at most. The governor sends what it holds in batches, so
+  BARb gives about as many commands as without it, in a third of the actions.
+- What it cost in economy is in
+  [`evaluation.md`](../reference/evaluation.md#our-barb-library): nothing
+  measurable at 4:00.
 
 ## The replay as a check
 
@@ -177,8 +134,8 @@ faster than real time, and the replay records an AI's commands when the server
 handles them: 12 to 30 frames after the governor sent them, and unevenly.
 Commands the governor sent in one frame, one action, land in different frames
 of the replay and count as two; a command just outside a unit's 7 frames moves
-inside or out. In the first game, the replay had 332, 319 and 85 actions for
-three teams whose governors sent 330, 315 and 83.
+inside or out. In the first of these games, the replay had 332, 319 and 85
+actions for three teams whose governors sent 330, 315 and 83.
 
 So `reason8 bot check` judges the budget by the governor's log, which records
 the frame each command left the AI, and reports the replay's count next to it.
@@ -189,9 +146,9 @@ action in the frame the governor sent them (one game) or 4 to 5 frames later
 
 ## The live state
 
-The opening script logged the live state 5,308 times in the 20 games, at every
-commander step and every 30 s. Each line is compared with the state export of
-the same game (the host's widget, `Spring.GetWind` and
+The bot's script logged the live state 5,308 times in the same 20 games, at
+every step of its commander and every 30 s. Each line is compared with the
+state export of the same game (the host's widget, `Spring.GetWind` and
 `Spring.GetTeamResources`), the last resource line within a second before it.
 Medians over the teams of the per-team median difference:
 
@@ -217,12 +174,13 @@ Medians over the teams of the per-team median difference:
 
 ## What one action holds
 
-ADR 0004 counts the commands of one frame as at most one action, which fits a
-player: one click on 20 selected units is 20 commands in one frame. The
-governor uses the same rule: when one action fits the budget it sends every
-command it holds in that frame, to any number of units, with any mix of
-orders. This section measures what one counted action holds for players and
-for the bot. Code: `reason8/analysis/orders.py`.
+Counting the commands of one frame as at most one action fits a player: one
+click on 20 selected units is 20 commands in one frame. A governor that counts
+this way sends, when one action fits, every command it holds, to any number of
+units, with any mix of orders. This section measures what one action counted
+so holds for players and for the bot; it is the evidence for counting each
+kind of order in a frame instead, as ADR 0004 does now. Code:
+`reason8/analysis/orders.py`.
 
 ```sh
 uv run reason8 analysis orders --every 16 --jobs 1 --out data/orders
@@ -246,13 +204,12 @@ Kind
   shift-queued `MOVE` are two, as they are two clicks.
 
 Action
-: A frame that counts as an action under the rule ADR 0004 had then, one
-  action a frame (`reason8.analysis.apm.ActionCounter` without kinds),
-  counting either only the player's clicked commands (`COMMAND` packets, to
-  the current selection) or all of their commands, widgets' included (`all` in
-  [`apm.md`](apm.md), the figure the budget is drawn from). Every number below
-  is per action and counts the commands of the action's frame, clicked ones
-  only or all.
+: A frame that counts as an action at one action a frame
+  (`reason8.analysis.apm.ActionCounter` without kinds), counting either only
+  the player's clicked commands (`COMMAND` packets, to the current selection)
+  or all of their commands, widgets' included (`all` in [`apm.md`](apm.md),
+  the figure the budget is drawn from). Every number below is per action and
+  counts the commands of the action's frame, clicked ones only or all.
 
 Action span
 : An action and the commands of the frames after it until the next action:
@@ -269,8 +226,7 @@ Bot
 : The governed Reason8 teams of two lobby games played in real time on Supreme
   Isthmus (a 3v3 with five Reason8 teams, 24.7 minutes, and a game with three
   Reason8 teams and four of stock BARb, which has no governor), 8 team-games
-  in all, and the 20 headless 8v8 games of the comparison with `BARbLimited`
-  with the opening's new ends
+  in all, and 20 headless 8v8 games against `BARbLimited`
   ([`evaluation.md`](../reference/evaluation.md#our-barb-library)), 8.5
   minutes, 160 team-games of each AI. The bot's commands come from the
   replays, and its intervals are bootstrap intervals over team-games.
@@ -423,19 +379,18 @@ action is 2.1 to 18.4 (2.1, 2.5, 6.3, 6.6 and 8.7 in the first game; 10.8,
 
 ## Under the count by kind of order
 
-ADR 0004 now counts each kind of order in a frame as an action, and leaves out
-the commands a unit gets in the frame it is finished, as BAR's gadget does;
-the bands were rounded again from players' actions counted the same way
-([`apm.md`](apm.md#the-count-by-kind-of-order)), the 30-40 band's to 14
-actions in any second, 60 in any 10 s, 40 in any minute of the first two, 90
-in any later minute and 250 in any 5 minutes. The governor counts this way:
+ADR 0004 counts each kind of order in a frame as an action, and leaves out the
+commands a unit gets in the frame it is finished, as BAR's gadget does; its
+bands are rounded from players' actions counted the same way
+([`apm.md`](apm.md#the-count-by-kind-of-order)). The governor counts this way:
 when one action fits, it sends the held commands of that kind, and every other
-kind waits for an action of its own.
+kind waits for an action of its own. Every command the library gives, the
+bot's own orders to builders and factories and BARb's to the army, goes
+through it.
 
 One game, to see that it works: 8v8 on Supreme Isthmus, seed 1, 10 game
-minutes, headless at 5.3 times real time, eight Reason8 teams (with the model
-deciding idle builders' next orders, ADR 0007: 319 decisions logged) against
-eight `BARbLimited`, both on this library.
+minutes, headless at 5.3 times real time, eight Reason8 teams against eight
+`BARbLimited`, both on this library.
 
 | per team-game, median (range)  | Reason8            | `BARbLimited`      |
 | ------------------------------ | ------------------ | ------------------ |
@@ -449,16 +404,15 @@ eight `BARbLimited`, both on this library.
   governor of all 16 teams: every command accounted for, none dropped, every
   window kept. The most actions in any window were 9 in a second, 34 in a
   minute of the first two, 89 in a later minute and 249 in 5 minutes, against
-  caps of 14, 40, 90 and 250. The orders that follow the model's decisions go
-  through the governor like the rest: the model gives BARb a task, and BARb
-  gives the unit commands through the governed callback.
-- **The bot waits longer.** In the 8v8 games under the old count three
-  quarters of the commands were held, 8% were replaced while held and none
-  waited over 59 frames (2 s). Now 82% are held, a third are replaced by a
-  newer order to the same unit before they go, and the longest wait is 7 s at
-  the median and 11.5 s at most. From minute 6 on, Reason8's teams act about
-  37 times a minute, the pace the 5-minute budget allows, while BARb gives
-  each of them hundreds of commands a minute (team 1: 290 to 800).
+  caps of 14, 40, 90 and 250.
+- **The bot waits longer.** At one action a frame three quarters of the
+  commands were held, 8% were replaced while held and none waited over 59
+  frames (2 s) ([In team games](#in-team-games)). By kind, 82% are held, a
+  third are replaced by a newer order to the same unit before they go, and the
+  longest wait is 7 s at the median and 11.5 s at most. From minute 6 on, the
+  teams act about 37 times a minute, the pace the 5-minute budget allows,
+  while BARb gives each of them hundreds of commands a minute (team 1: 290 to
+  800).
 - **The replay overcounts more.** Counted from the replay, Reason8's teams
   took 12 to 25% more actions than their governors logged (team 1: 469 against
   418), and the replay goes over the 5-minute cap for seven of them. Most of
@@ -469,27 +423,14 @@ eight `BARbLimited`, both on this library.
 
 ## Effect on play
 
-Paired games as in [`evaluation.md`](../reference/evaluation.md): Reason8
-against stock BARb on Supreme Isthmus, seeds 1 to 6, each played twice with
-the sides swapped (12 games and 96 pairs of teams per version), 10 game
-minutes, the bot playing its opening table (not the model's orders). *Before*
-is Reason8 from the commit before the count by kind, *after* the commit that
-completed it; the two differ only in the library's counting and bands, and the
-same stock BARb plays the other side. Each version's share of BARb is the
-report of `reason8 eval report`; *after / before* divides the two shares seed
-by seed, with a 95% interval from resampling the seeds.
+Paired games as in [`evaluation.md`](../reference/evaluation.md), against
+stock BARb on Supreme Isthmus, seeds 1 to 6, each played twice with the sides
+swapped (96 pairs of teams per version), 10 game minutes. The bot then played
+the retired opening table. *Before* counted one action a frame, *after* each
+kind; nothing else differed. *After / before* divides the two versions' shares
+of BARb seed by seed, with a 95% interval from resampling the seeds.
 
-| measure at 4:00 | before              | after               | after / before        |
-| --------------- | ------------------- | ------------------- | --------------------- |
-| metal income    | 83.4% (77.5%–87.9%) | 84.8% (81.4%–88.0%) | 101.7% (96.4%–107.5%) |
-| energy income   | 77.9% (72.0%–85.1%) | 77.4% (72.0%–83.9%) | 99.4% (88.0%–114.3%)  |
-| built metal     | 83.3% (82.1%–85.1%) | 83.5% (81.8%–85.1%) | 100.2% (97.6%–102.6%) |
-| built energy    | 81.5% (79.5%–83.4%) | 80.5% (78.9%–82.6%) | 98.8% (95.1%–103.4%)  |
-| units           | 66.5% (63.2%–71.0%) | 64.3% (62.0%–66.6%) | 96.7% (88.2%–105.5%)  |
-
-Built metal and units over the game, after / before:
-
-| at                 | built metal           | units                |
+| after / before     | built metal           | units                |
 | ------------------ | --------------------- | -------------------- |
 | 4:00               | 100.2% (97.6%–102.6%) | 96.7% (88.2%–105.5%) |
 | 5:00               | 98.6% (95.0%–102.3%)  | 95.2% (86.0%–106.4%) |
@@ -497,54 +438,35 @@ Built metal and units over the game, after / before:
 | 9:00               | 93.9% (88.4%–99.7%)   | 87.7% (77.9%–99.8%)  |
 | each first contact | 95.5% (90.9%–100.7%)  | 87.9% (79.6%–96.7%)  |
 
-Contact came at a median of 290 s before and 291 s after (BARb's teams: 218 s
-and 234 s), and 95.8% and 96.9% of the bot's teams met the enemy before the
-end.
+| governors' logs, 96 team-games | before            | after               |
+| ------------------------------ | ----------------- | ------------------- |
+| commands held at least a frame | 80%               | 84%                 |
+| replaced while held            | 10%               | 37%                 |
+| longest wait, median team      | 47 frames (1.6 s) | 257 frames (8.6 s)  |
+| longest wait, most             | 59 frames (2.0 s) | 356 frames (11.9 s) |
+| actions a minute, median team  | 36.5              | 37.9                |
 
-The governors' logs, per version:
+Both versions kept every window and dropped nothing.
 
-| 96 team-games                            | before            | after               |
-| ---------------------------------------- | ----------------- | ------------------- |
-| commands held at least a frame           | 80%               | 84%                 |
-| replaced while held                      | 10%               | 37%                 |
-| longest wait, median team                | 47 frames (1.6 s) | 257 frames (8.6 s)  |
-| longest wait, most                       | 59 frames (2.0 s) | 356 frames (11.9 s) |
-| actions a minute, median team            | 36.5              | 37.9                |
-| most in any 1 s, 10 s, later 60 s, 5 min | 9, 33, 89, 249    | 11, 33, 89, 249     |
-| windows exceeded, commands dropped       | none, 0           | none, 0             |
-
-The caps were 11, 50, 90 and 250 before and 14, 60, 90 and 250 after; the most
-in a minute of the first two was 39 in both (cap 40).
-
-- **Nothing changes at 4:00.** The measure ADR 0003 judges by, built metal at
-  4:00, is 100.2% (97.6%–102.6%) of what the bot built before: a loss of more
-  than 2.4% there is ruled out.
-- **The bot falls behind after the opening.** From 5:00 on its built metal,
-  built energy and units are below the old version's at every time, and the
-  gap grows: built metal 96.1% (92.9%–99.1%) of before at 7:00 and 93.9%
-  (88.4%–99.7%) at 9:00, units 90% and 88%, and at each team's first contact
-  95.5% of the built metal and 87.9% (79.6%–96.7%) of the units. The likely
-  cause is the holding: BARb gives a growing army hundreds of commands a
-  minute, each kind now needs an action of its own, and 37% of the bot's
-  commands are replaced by a newer order before they go (10% before).
-- **What 6 seeds can show.** The A/A test needs 3 seeds to find a 10%
-  difference in built metal and 11 in units and energy income, and its 30
-  seeds narrow built metal to about ±2%
-  ([`evaluation.md`](../reference/evaluation.md#the-aa-test)). Here built
-  metal's after / before interval is about ±2.5% at 4:00 and ±5.5% at 9:00, so
-  6 seeds find a difference of about 5% or more in built metal and only far
-  larger ones in units and energy income. Each version met BARb in its own
-  games, so the ratio carries the noise of both runs. The intervals at 7:00
-  and 9:00 only just exclude 100%, and five measures were looked at at five
-  times, so one of them could do so by chance; the steady fall over the game
-  makes chance less likely, and 30 seeds would settle it.
+- **Nothing changes at 4:00:** a loss of more than 2.4% of built metal there
+  is ruled out.
+- **The bot falls behind after the opening,** and the gap grows over the game.
+  The likely cause is the holding: BARb gives a growing army hundreds of
+  commands a minute, each kind now needs an action of its own, and 37% of the
+  commands are replaced by a newer order before they go.
+- **Not settled.** 6 seeds find a difference of about 5% or more in built
+  metal (the A/A test,
+  [`evaluation.md`](../reference/evaluation.md#the-aa-test)), and only far
+  larger ones in units. The intervals at 7:00 and 9:00 only just exclude 100%,
+  and several measures were looked at; the steady fall makes chance less
+  likely, and 30 seeds would settle it.
 
 ## Not measured
 
-- Whether the bot's fall behind its earlier self after the opening holds over
-  30 seeds, and what drives it: the longer waits or the orders replaced while
-  held.
-- Whether BARb's own timeouts on tasks (a builder whose order is held for two
-  seconds) change what it does later; the economy measures of
+- Whether the fall after the opening holds over 30 seeds with the bot of
+  today, which gives its builders its own orders, and what drives it: the
+  longer waits or the orders replaced while held.
+- Whether holding changes what BARb does later with the army, whose tasks time
+  out; the economy measures of
   [`evaluation.md`](../reference/evaluation.md#our-barb-library) cover the
   effect as a whole.
