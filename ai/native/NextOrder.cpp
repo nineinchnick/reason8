@@ -192,45 +192,28 @@ public:
 			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
 		}
 
-		const Answers answers = model->Predict(builder);
-		// what the builder can never carry out, and what it could not carry out lately
-		const Choice choice = Choose(answers, [&](const std::string& answer) {
-				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
-			},
-			std::uniform_real_distribution<float>(0.f, 1.f)(random));
-		std::string line = Describe(builder) + ": " + OutcomeName(choice.outcome);
-		if (choice.outcome == Outcome::CHOSEN) {
-			line += " " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
-		} else if (choice.outcome == Outcome::BELOW_THRESHOLD) {
-			line += ", best " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
-		}
-		line += "; " + std::to_string(choice.candidates) + " of " + std::to_string(choice.possible.size())
-			+ " possible of " + std::to_string(answers.size()) + " at 10% or more";
-		if (!choice.possible.empty()) {
-			line += ":";
-			for (std::size_t index = 0; index < choice.possible.size() && index < LOGGED_ANSWERS; ++index) {
-				line += " " + choice.possible[index].name + " " + Rounded(choice.possible[index].probability);
-			}
-		}
-		const std::vector<std::string> heldBack = book.HeldBackAnswers(builder.unitId, builder.frame);
-		if (!heldBack.empty()) {
-			line += "; held back after it could not carry them out:";
-			for (const std::string& answer : heldBack) {
-				line += " " + answer;
-			}
-		}
-		if (choice.outcome != Outcome::CHOSEN) {
-			line += "; left to BARb";
-		}
-		Log(line);
+		last = {builder, model->Predict(builder)};
+		const std::string chosen = Choose(def, "");
 		if (trees != nullptr && decisions++ % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, trees->LastInputs());
 		}
-		if (choice.outcome == Outcome::CHOSEN) {
-			book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
-			Busy(builder.unitId, builder.frame);
+		return chosen;
+	}
+
+	/* The order `order` that Decide chose for the unit cannot be given (`reason`):
+	 * it is held back as an order not carried out is, and the choice is drawn again
+	 * in the same decision, from the same answers without it and without the others
+	 * held back, rescaled, as if the mask had removed it (ADR 0019). Returns the
+	 * order drawn, or "" when none is left: the unit is then left to BARb. */
+	std::string DecideWithout(CCircuitUnit* unit, const std::string& order, const std::string& reason)
+	{
+		if (!on || unit == nullptr) {
+			return "";
 		}
-		return choice.outcome == Outcome::CHOSEN ? choice.chosen.name : "";
+		const int frame = circuit->GetLastFrame();
+		const bool isSameDecision = last.builder.unitId == unit->GetId() && last.builder.frame == frame;
+		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "left to BARb");
+		return isSameDecision ? Choose(unit->GetCircuitDef(), "drawn again: ") : "";
 	}
 
 	/* BARb gave `task` to a unit the model did not decide for: an order of the bot
@@ -497,6 +480,51 @@ public:
 	}
 
 private:
+	/* The choice from the last decision's answers, without what the builder can
+	 * never carry out and what it could not carry out lately; logged, with `again`
+	 * before the outcome when it is drawn again. Returns the order chosen, "" for
+	 * none. */
+	std::string Choose(CCircuitDef* def, const std::string& again)
+	{
+		const IdleBuilder& builder = last.builder;
+		const Answers& answers = last.answers;
+		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
+				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
+			},
+			std::uniform_real_distribution<float>(0.f, 1.f)(random));
+		std::string line = Describe(builder) + ": " + again + OutcomeName(choice.outcome);
+		if (choice.outcome == Outcome::CHOSEN) {
+			line += " " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
+		} else if (choice.outcome == Outcome::BELOW_THRESHOLD) {
+			line += ", best " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
+		}
+		line += "; " + std::to_string(choice.candidates) + " of " + std::to_string(choice.possible.size())
+			+ " possible of " + std::to_string(answers.size()) + " at 10% or more";
+		if (!choice.possible.empty()) {
+			line += ":";
+			for (std::size_t index = 0; index < choice.possible.size() && index < LOGGED_ANSWERS; ++index) {
+				line += " " + choice.possible[index].name + " " + Rounded(choice.possible[index].probability);
+			}
+		}
+		const std::vector<std::string> heldBack = book.HeldBackAnswers(builder.unitId, builder.frame);
+		if (!heldBack.empty()) {
+			line += "; held back after it could not carry them out:";
+			for (const std::string& answer : heldBack) {
+				line += " " + answer;
+			}
+		}
+		if (choice.outcome != Outcome::CHOSEN) {
+			line += "; left to BARb";
+		}
+		Log(line);
+		if (choice.outcome != Outcome::CHOSEN) {
+			return "";
+		}
+		book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
+		Busy(builder.unitId, builder.frame);
+		return choice.chosen.name;
+	}
+
 	int Id() const { return circuit->GetSkirmishAIId(); }
 
 	const SSkirmishAICallback* Engine() const { return EngineCallback(Id()); }
@@ -603,7 +631,8 @@ private:
 		return Describe(builder);
 	}
 
-	void Fail(int unitId, const std::string& order, const std::string& reason)
+	void Fail(int unitId, const std::string& order, const std::string& reason,
+		const std::string& then = "left to BARb")
 	{
 		const int frame = circuit->GetLastFrame();
 		if (book.Failed(unitId, order, frame)) {
@@ -612,7 +641,7 @@ private:
 				unit->second.busyFrom = -1;  // never given: it stayed idle
 			}
 		}
-		Log(Who(unitId) + ": cannot carry out " + order + ": " + reason + "; left to BARb");
+		Log(Who(unitId) + ": cannot carry out " + order + ": " + reason + "; " + then);
 	}
 
 	/* The model's order was carried out: an order of the history from now on. */
@@ -889,6 +918,11 @@ private:
 	double skill = std::numeric_limits<double>::quiet_NaN();
 	std::string skillSource;
 	int decisions = 0;
+	struct Decision {
+		IdleBuilder builder;
+		Answers answers;
+	};
+	Decision last;  // the last decision's builder and the model's answers, to draw again
 
 	// what the inputs need to remember
 	OrderHistory history;
@@ -932,6 +966,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8OrderFailed(CCircuitUnit@, const string& in, const string& in)", asMETHOD(NextOrders, Failed), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("string Reason8NextOrderWithout(CCircuitUnit@, const string& in, const string& in)", asMETHOD(NextOrders, DecideWithout), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("IUnitTask@+ Reason8BarbTask(CCircuitUnit@, const string& in)", asMETHOD(NextOrders, BarbTask), asCALL_THISCALL_ASGLOBAL, object);

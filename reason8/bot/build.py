@@ -328,6 +328,8 @@ def live_state_script(available: bool) -> str:
             "string NextOrder(CCircuitUnit@ unit) { return Reason8NextOrder(unit); }\n"
             "void OrderFailed(CCircuitUnit@ unit, const string& in order,\n"
             "\tconst string& in reason) { Reason8OrderFailed(unit, order, reason); }\n"
+            "string NextOrderWithout(CCircuitUnit@ unit, const string& in order,\n"
+            "\tconst string& in reason) { return Reason8NextOrderWithout(unit, order, reason); }\n"
             "IUnitTask@ BarbTask(CCircuitUnit@ unit, const string& in what)\n"
             "{ return Reason8BarbTask(unit, what); }\n"
             "bool SpotOpen(int spot) { return Reason8SpotOpen(spot); }\n"
@@ -358,6 +360,8 @@ def live_state_script(available: bool) -> str:
             "bool ModelOrders() { return false; }  // the model decides only with our library\n"
             'string NextOrder(CCircuitUnit@) { return ""; }\n'
             "void OrderFailed(CCircuitUnit@, const string& in, const string& in) {}\n"
+            "string NextOrderWithout(CCircuitUnit@, const string& in, const string& in)\n"
+            '{ return ""; }\n'
             "IUnitTask@ BarbTask(CCircuitUnit@, const string& in) { return null; }\n"
             "bool SpotOpen(int) { return true; }\n"
             "void BarbOrdered(CCircuitUnit@, IUnitTask@) {}\n"
