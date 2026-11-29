@@ -30,6 +30,7 @@ number and add it to the list below, under its heading.
 ## The bot
 
 - [0008. Build on BARb's library and give our own orders](0008-build-on-barbs-library-and-give-our-own-orders.md)
+- [0017. Answer threats with a first army model](0017-answer-threats-with-a-first-army-model.md)
 
 ## Data
 

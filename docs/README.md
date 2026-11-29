@@ -78,6 +78,8 @@ The [index](decisions/README.md) lists every record under its subject.
   the decision table, and what an opening and first contact are as data.
 - [0016](decisions/0016-evaluate-on-held-out-games.md): how models are scored
   on held-out games.
+- [0017](decisions/0017-answer-threats-with-a-first-army-model.md): what the
+  first army model decides, and what stays with BARb.
 
 ## Reference
 
