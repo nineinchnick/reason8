@@ -8,6 +8,7 @@ from types import ModuleType
 
 from reason8.analysis import (
     apm,
+    army,
     map_meta,
     opening_shift,
     orders,
@@ -145,6 +146,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "the game's milestones and strikes, and measures by role, per player",
             ),
             ("orders", orders, "how many commands and distinct orders one action holds"),
+            ("army", army, "army orders, threats and the answers to them, and fights"),
         ],
     ),
 ]

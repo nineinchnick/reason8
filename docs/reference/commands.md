@@ -121,13 +121,14 @@ order and what each one talks to.
   for the bot's games or for human games on a map
   ([workflow](workflows.md#paired-evaluation-games)).
 
-`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders`
+`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army`
 : The measurements behind the research on balance patches, on the opening meta
   of each start position, on how many actions per minute people take, on how
   long they take to give an idle unit new orders, on scores of how well a
   player played the opening, on objectives per player (the game's milestones
-  and strikes, and measures by role, against the team's result) and on how
-  many orders one action holds.
+  and strikes, and measures by role, against the team's result), on how many
+  orders one action holds, and on army orders, threats, the answers to them
+  and fights (`--report` prints the tables).
 
 ## Using the S3 bucket
 
