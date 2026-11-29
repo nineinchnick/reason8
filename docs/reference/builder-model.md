@@ -1,33 +1,43 @@
-# The builder model's file
+# The builders' trees and their file
 
-The builders' model decides, during the game, the next order for an idle
-builder, any unit with build power: a unit to build or a job
+The bot plays gradient-boosted trees that decide, for each of its builders
+that has nothing to do (any unit with build power), the next order: a unit to
+build or a job
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-It is gradient-boosted trees trained on the decision table `context_v3`, every
-order of the first 20 minutes ([`context-dataset.md`](context-dataset.md)),
-and written to a plain JSON file that the game library evaluates with its own
-code, without XGBoost. The first version, `builder_v1`, was trained on the
-openings only (`context_v2`); `builder_v2` is trained on the whole game
-([`whole-game-model.md`](../research/whole-game-model.md)). This document is
-the contract between the two: what the file holds, how a decision is
-evaluated, and what the library has to compute for every input. Code:
-`reason8/models/builder.py` (training, export, scoring) and
-`reason8/models/trees.py` (the reference evaluator).
+The model it plays by default is `builder_v2`, trained on the whole-game
+decision table `context_v3`, every order of the first 20 minutes
+([`context-dataset.md`](context-dataset.md)), and written to a plain JSON file
+that our build of BARb's library evaluates with its own code, without XGBoost.
+How it scores on held-out games is in
+[`whole-game-model.md`](../research/whole-game-model.md).
+
+This document is the contract between training and the library: how the model
+is trained, what the file holds, how a decision is evaluated, and what the
+library computes for every input. Code: `reason8/models/builder.py` (training,
+export, scoring) and `reason8/models/trees.py` (the reference evaluator); in
+the library `ai/native/Trees.h` (reading and evaluating the file),
+`ai/native/ModelInputs.h` and `ai/native/NextOrder.cpp` (the inputs) and
+`ai/native/Choice.h` (mask and choice).
 
 ```sh
 uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
-uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
-    data/models/whole_game/builder_v2_no_skill.json --split test --reference builder_v1
+uv run reason8 model score data/models/whole_game/builder_v2.json \
+    data/models/whole_game/builder_v2_no_skill.json --split test
 uv run reason8 model vectors                # -> tests/models/builder_vectors.json
 uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ```
+
+An older file of the same format, `builder_v1`, was trained on the openings
+only (`context_v2`). The library still reads it
+(`reason8 bot build --model builder_v1`); the inputs only it has are marked
+below.
 
 ## Training
 
 `reason8 model train` trains two models with the same settings, one with the
 player's skill as an input (`builder_v2`) and one without
-(`builder_v2_no_skill`); the in-game measures choose between them (ADR 0007).
-For each it writes:
+(`builder_v2_no_skill`); the bot plays the first, and skill stays an input
+only if the bot plays better with it (ADR 0007). For each it writes:
 
 `<name>.json`
 : The model file below.
@@ -38,9 +48,7 @@ For each it writes:
 The settings are a `Config` (`--config` takes one as JSON; `--max-depth`,
 `--max-rounds`, `--min-class-steps`, `--training-games`, `--step-share`,
 `--drop` and `--keep` change one setting), written into the file with the
-seed, the rounds kept and the table's manifest. The defaults are the model
-measured in [`context.md`](../research/context.md), without the inputs the
-game cannot give, on part of the whole-game table:
+seed, the rounds kept and the table's manifest. The defaults:
 
 - **Rows:** the order view of the table's steps: one row per step, the builder
   of most build power standing for the builders the order went to (the builder
@@ -48,8 +56,7 @@ game cannot give, on part of the whole-game table:
   drawn with the seed (`--training-games`, 0 for all; a smaller draw is part
   of every larger one), and stopped on the validation split. A multi-class
   model keeps a gradient for every row and class: 1,200 games, 3.2 million
-  steps and 489 classes, take 23.6 GB of the GPU's 24; the learning curve
-  gains 0.4 points of top-1 from 600 games to 1,200
+  steps and 489 classes take 23.6 GB of the GPU's 24
   ([`whole-game-model.md`](../research/whole-game-model.md#more-games)). The
   steps are written to files 50 games at a time in a child process before
   training, and each model reads only its columns of them.
@@ -64,18 +71,16 @@ game cannot give, on part of the whole-game table:
   rarer answers share one class.
 - **Trees:** XGBoost `multi:softprob`, depth 6, learning rate 0.15, 64 bins, a
   leaf weight of at least 50 rows, subsampling 0.8 of the rows and of the
-  inputs per node, seed 0, 100 rounds (a smaller file than the 400 the
-  measurement allows; see [size](#size)), stopped earlier only after 20 rounds
-  without a better validation log-loss.
+  inputs per node, seed 0, 100 rounds (see [size](#size)), stopped earlier
+  only after 20 rounds without a better validation log-loss.
 
 Before the file is kept, the probabilities it gives through the reference
-evaluator are compared with XGBoost's on every tenth step of the test split,
-from the first steps to the twentieth minute; a difference above 10⁻⁴ stops
-the training. The largest difference is recorded in the file
-(`training.check`). `reason8 model score` then takes the probabilities from
-XGBoost's model saved next to each file, which is checked to give the same:
-through the reference evaluator, scoring every step of the held-out games
-would take half an hour per model (`--reference-evaluator` does it).
+evaluator are compared with XGBoost's on every tenth step of the test split; a
+difference above 10⁻⁴ stops the training. The largest difference is recorded
+in the file (`training.check`). `reason8 model score` takes the probabilities
+from XGBoost's model saved next to each file, which is checked to give the
+same: through the reference evaluator, scoring every step of the held-out
+games would take half an hour per model (`--reference-evaluator` does it).
 
 ## The file
 
@@ -85,7 +90,7 @@ this version cannot evaluate gets a new format name. Abridged:
 ```json
 {
   "format": "reason8.builder-trees/1",
-  "name": "builder_v1",
+  "name": "builder_v2",
   "answers": ["assist", "armwin", "...", "reclaim", "<unknown>"],
   "features": [
     {
@@ -197,18 +202,19 @@ this version cannot evaluate gets a new format name. Abridged:
 ## Deciding an order
 
 `TreeFile.decide` in `reason8/models/trees.py` is the reference. Steps 1 to 4
-are the model's part, what replaces the stand-in behind `AnswerModel` in
-`ai/native/Model.h`; steps 5 and 6 are the bot's mask and choice, `Mask` and
-`Choose` in `ai/native/Choice.h`, which the reference does the same way so
-that the test vectors cover a whole decision.
+are the model's part, `TreeModel` in `ai/native/Trees.h` behind the
+`AnswerModel` interface of `ai/native/Model.h`; steps 5 and 6 are the bot's
+mask and choice, `Mask` and `Choose` in `ai/native/Choice.h`, which the
+reference does the same way so that the test vectors cover a whole decision.
 
 1. **Encode** each input of `features`: a number as a 32-bit float, true and
    false as 1 and 0, a name as its index in `categories`. A name not in
    `categories` and an input the library does not have are missing (NaN).
 2. **Margins:** each class starts at its `base_score`; walk each tree from
    node 0 to a leaf as above and add the leaf's value to the margin of the
-   tree's class. Compare as 32-bit floats; the reference sums in 64 bits and
-   XGBoost in 32, which differ by about 10⁻⁷ in the probabilities.
+   tree's class. Compare as 32-bit floats; the reference and the library sum
+   in 64 bits and XGBoost in 32, which differ by about 10⁻⁷ in the
+   probabilities.
 3. **Class probabilities:** the softmax of the margins.
 4. **Answer probabilities:** each class's probability split over its answers
    by `classes`. `Predict` returns these, one `Answer` per entry of `answers`
@@ -216,17 +222,18 @@ that the test vectors cover a whole decision.
 5. **Mask:** remove the answers the builder the order is for cannot give and
    those of probability zero, rescale the rest to sum to one, most likely
    first. In the game the bot reads the unit definitions as the game loaded
-   them (`CanGive` in `ai/native/NextOrder.cpp`); the unknown answer is no
-   unit, so it is always removed. The reference takes the builder's answers
-   from `builders`, the unit files the model was trained with.
+   them (`CanGive` in `ai/native/NextOrder.cpp`), and also holds back the
+   answers it could not carry out for that builder in the last 30 s; the
+   unknown answer is no unit, so it is always removed. The reference takes the
+   builder's answers from `builders`, the unit files the model was trained
+   with.
 6. **Choose:** the candidates are the possible answers of at least
-   `choice.threshold`; with none, BARb decides. Otherwise a uniform number u
-   in \[0, 1) times the candidates' total picks the first candidate, most
-   likely first, at which their running sum exceeds it.
-
-The scores of [`context.md`](../research/context.md#the-first-model) mask by
-each game's own unit files and keep the unknown answer, so that an answer no
-model has seen still has a probability.
+   `choice.threshold`. A uniform number u in \[0, 1) times the candidates'
+   total picks the first candidate, most likely first, at which their running
+   sum exceeds it. With no candidate the reference chooses nothing; in the
+   game the builder then waits five seconds and is decided for again, and only
+   a builder the model has no answers for is left to BARb
+   ([`in-game.md`](in-game.md#when-the-model-decides)).
 
 ### Test vectors
 
@@ -253,87 +260,75 @@ to mask) and 40 `decisions`, each with:
 : The answers after the mask, most likely first, as `[answer, probability]`.
 
 `uniform`, `answer`
-: The number of the draw and the answer `Choose` draws with it (`null`: BARb
-  decides). The draws are at least 10⁻⁴ from where the answer changes, so 32-
-  and 64-bit sums draw the same.
+: The number of the draw and the answer `Choose` draws with it (`null`: no
+  candidate). The draws are at least 10⁻⁴ from where the answer changes, so
+  32- and 64-bit sums draw the same.
 
 The library must reproduce the numbers to within `tolerance`.
 `reason8 model vectors` writes them again, the same every time; with `--model`
 it writes 100 synthetic decisions of a trained model next to it, to test the
-library against the file it plays. The tests check that the evaluator still
-gives the committed vectors and that it matches XGBoost.
+library against the file it plays. The Python tests check that the evaluator
+still gives the committed vectors and that it matches XGBoost.
+`ai/native/test_trees.cpp` checks every decision of the vectors, from the
+model parsed whole and read from a file, on every build of the library, for
+Linux and Windows; given the vectors of a trained model it checks those too
+and reports what loading and deciding take.
 
 ## In the bot
 
-The bot decides the next order of an idle builder through `AnswerModel`
-(`ai/native/Model.h`). With this file in the AI folder
-(`reason8/builder_model.json`, copied there by `reason8 bot build`, by default
-the whole-game model `whole_game/builder_v2`, a name under the data
-directory's `models/`; `--model builder_v1` for the openings' model), the
-learned trees answer for the whole game, also past the 20 minutes they were
-trained on:
+`reason8 bot build` copies the model file into the AI folder as
+`reason8/builder_model.json`: by default `whole_game/builder_v2` under the
+data directory's `models/`, another with `--model`. With `--policy` the neural
+policy is installed instead of the trees
+([`policy-file.md`](policy-file.md#in-the-bot)). Without either, a stand-in
+answers: a fixed table per builder unit and minute of the first 20
+(`ai/native/StandIn.h`, from `ai/Reason8/stand_in.json`).
 
 - `ai/native/Trees.h` reads the file with BARb's jsoncpp, keeps only the
-  arrays and gives the probability of every answer, steps 1 to 4 above;
+  arrays and gives the probability of every answer, steps 1 to 4 above. The
+  library takes the unit types to count from the file's `own_done_<type>`
+  inputs and sets the inputs by name, so a file with other unit types or fewer
+  inputs needs no change of the library; an input the file does not have is
+  ignored.
 - `ai/native/NextOrder.cpp` computes the inputs below for the builder the
-  order is for, with the bookkeeping of `ai/native/ModelInputs.h`;
-- the mask and the choice stay as they are (`ai/native/Choice.h`).
+  order is for, with the bookkeeping of `ai/native/ModelInputs.h`, and gives
+  the order itself; where and on what is chosen by the stand-in of ADR 0007
+  and ADR 0008, not by the trees.
+- The mask and the choice are those of `ai/native/Choice.h`.
 
-`test_trees.cpp` checks every decision of the test vectors, from the model
-parsed whole and read from a file, on every build of the library, for Linux
-and Windows; given the vectors of a trained model
-(`reason8 model vectors --model`) it checks those too and reports what loading
-and deciding take: for `builder_v2` 7.3 s to read the file, 28.5 MB of arrays
-and 1.7 ms a decision, against 2.8 s, 13.7 MB and 0.9 ms for `builder_v1`,
-both measured on a machine running two engines. In a game, the library logs
-the inputs of every fourth decision, and `reason8 bot check --model` compares
-them with the inputs computed again from the state export
-([`in-game.md`](in-game.md#the-models-inputs)). Without the file the stand-in
-answers (`StandIn.h`, `ai/Reason8/stand_in.json`), a fixed table per builder
-unit and minute of the first 20.
-
-The library reads `builder_v2` as it is: it takes the unit types to count from
-the file's `own_done_<type>` inputs, sets the inputs by name, and the inputs
-`builder_v2` no longer has are ignored. The bot plays the model for the whole
-game, past first contact and past the 20 minutes it was trained on
-(`next_order.as`) ([`in-game.md`](in-game.md#the-whole-game-models-orders)).
+The bot consults the model for the whole game, past first contact and past the
+20 minutes it was trained on. The library logs the inputs of every fourth
+decision, and `reason8 bot check --model` compares them with the inputs
+computed again from the state export
+([`in-game.md`](in-game.md#the-models-inputs)). What reading the file and a
+decision take in the game is in
+[`in-game.md`](in-game.md#loading-and-deciding).
 
 ## Size
 
 `builder_v2` is 221.2 MB of JSON: 489 classes, 100 rounds, 48,900 trees and
 868,692 nodes, of which 458,796 leaves, for 510 inputs; `builder_v2_no_skill`
-is 221.2 MB with 864,822 nodes. The whole game has more answers seen often
-enough to be a class, and more rows fill the trees: on 150 training games the
-same model is 81 MB, on 600 166 MB
-([`whole-game-model.md`](../research/whole-game-model.md#more-games)). The
-library has not loaded it yet; at three times the nodes of `builder_v1`,
-loading and deciding should take about three times as long.
+is 221.2 MB with 864,822 nodes. More training games bring more classes and
+fuller trees: on 150 training games the same model is 81 MB, on 600 166 MB
+([`whole-game-model.md`](../research/whole-game-model.md#more-games)). A
+decision walks every tree once. Held as arrays of 20 bytes a node (a 16-bit
+input index, a 32-bit threshold or leaf value, two 32-bit children, the
+missing side and the categorical set), the trees take 28.5 MB per process.
 
-`builder_v1` is 73.5 MB of JSON (6.3 MB gzipped): 289 classes, 100 rounds,
-28,900 trees and 489,020 nodes, of which 258,960 leaves; `builder_v1_no_skill`
-is 73.3 MB with 484,522 nodes. A decision walks every tree once: about 55,000
-split nodes (at most 60,400 on 20 synthetic decisions), 1.7 ms in the library
-on a machine running six game engines (1.9 ms on Windows). Held as arrays of
-20 bytes a node (a 16-bit input index, a 32-bit threshold or leaf value, two
-32-bit children, the missing side and the categorical set), the trees take
-13.7 MB per process.
-
-Trained for the 400 rounds the measurement allows, without stopping by itself,
-the model is 293 MB of JSON with 2.1 million nodes, too large to load in the
-game. Cutting rounds costs the least accuracy for the size: the shipped 100
-rounds cost 1.3 points of top-1 and 0.043 nats on validation against 400,
-while fewer classes or shallower trees of the same size cost more
+The boosting does not stop by itself within 400 rounds: `builder_v1` trained
+that long was 293 MB of JSON with 2.1 million nodes, against 73.5 MB at 100
+rounds. Cutting rounds costs the least accuracy for the size: on the openings'
+table the 100 rounds cost 1.3 points of top-1 and 0.043 nats on validation
+against 400, while fewer classes or shallower trees of the same size cost more
 ([`context.md`](../research/context.md#the-size-of-the-model)).
 
 The file is plain JSON so that the library reads it with the JSON parser BARb
-already has (jsoncpp, in BARb's `src/lib/json`). Parsed whole by jsoncpp,
-`builder_v1` took 1.9 GB, so the library parses the file without its trees and
-then each tree alone, which leaves 25 MB more resident memory after reading.
-It reads the file once per process, when the first AI starts, and the other
-AIs of the process share it: 2.8 s in an 8v8 game. It is not committed: it is
-built from data that stays private and it is larger than anything in the
-repository. `reason8 bot build` copies it from `data/models/` into the AI
-folder.
+already has (jsoncpp, in BARb's `src/lib/json`). Parsed whole, jsoncpp holds
+many times the memory of the text (1.9 GB for the 73.5 MB of `builder_v1`), so
+the library parses the file without its trees and then each tree alone. It
+reads the file once per process, when the first AI starts, and the other AIs
+of the process share it. The file is not committed: it is built from data that
+stays private and it is larger than anything in the repository.
 
 ## The inputs
 
@@ -356,17 +351,16 @@ and whether that is exactly what the model was trained on.
 
 `map`
 : *Table:* the map's name with its version, e.g. `Supreme Isthmus v2.1`.
-: *Library:* `Map_getName` (as the opening script reads it). Any map not in
-  `categories` is missing.
+: *Library:* `Map_getName`. Any map not in `categories` is missing.
 : *Exact:* yes.
 
 `position`, `role`
 : *Table:* the start position (the nearest spawn point of the map's metadata,
   `P1` …) and its role, from the opening dataset.
 : *Library:* the position whose usual metal spots start nearest to the
-  commander (`next_order.as`, from `next_order.json`), and its role in the map
-  list's layout for two teams of eight, which `reason8 bot build` adds to the
-  usual spots.
+  commander (`next_order.as`, from the table `reason8 bot build` writes from
+  `ai/Reason8/next_order.json`), and its role in the map list's layout for two
+  teams of eight, which `reason8 bot build` adds to the usual spots.
 : *Exact:* yes for the maps and positions of the metadata; elsewhere missing.
 
 `step_idx`
@@ -377,11 +371,10 @@ and whether that is exactly what the model was trained on.
   the model's orders that were carried out (their task lasted a second, or
   finished a build sooner; [`in-game.md`](in-game.md#when-the-model-decides)),
   at the frame they were, and BARb's orders to the builders left to it.
-: *Exact:* the same rule, but on the bot's decisions, not a player's; see
-  [below](#inputs-the-library-cannot-compute-exactly). Over the whole game it
-  grows to about 170 steps per player in 20 minutes (up to 1,250), and a
-  player's widgets add steps of their own; `builder_v2` keeps it because it is
-  worth 0.1 point of top-1 and the library computes it already
+: *Exact:* the same rule, but on the bot's decisions, not a player's. Over the
+  whole game it grows to about 170 steps per player in 20 minutes (up to
+  1,250), and a player's widgets add steps of their own; it is kept because it
+  is worth 0.1 point of top-1
   ([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)).
 
 `decision_index` (`builder_v1` only)
@@ -505,8 +498,8 @@ and whether that is exactly what the model was trained on.
 `skill`
 : *Table:* the player's rating before the game.
 : *Library:* the AI option `skill`; when it is empty, the 0.9 quantile of
-  `training.skill_quantiles` (43.9 for `builder_v1`): high, but inside the
-  range seen in training, as ADR 0007 asks. Absent from `builder_v1_no_skill`.
+  `training.skill_quantiles`: high, but inside the range seen in training.
+  Absent from the `_no_skill` files.
 : *Exact:* not a measurement; chosen.
 
 ### Inputs the library cannot compute exactly
