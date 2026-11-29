@@ -267,6 +267,7 @@ def play(args: argparse.Namespace) -> dict:
         peak_threads = None
     cpu_seconds = (usage.ru_utime + usage.ru_stime) if usage else None
     desync_count, first_desync = desyncs(infolog)
+    minutes, widget_seconds = widget_timing(infolog, load_seconds)
     result = {
         "target": target.name,
         "kind": "replay" if is_replay else "script",
@@ -287,6 +288,9 @@ def play(args: argparse.Namespace) -> dict:
         "peak_threads": peak_threads,
         "desyncs": desync_count,
         "first_desync_frame": first_desync,
+        # simulation seconds until each game minute, and the state widget's own time
+        "minute_seconds": minutes,
+        "widget_seconds": widget_seconds,
         "run_dir": str(run_dir),
     }
     if header:
@@ -379,6 +383,34 @@ def sim_window(infolog: Path) -> tuple[float, float, int]:
             if frame > last_frame:
                 last_frame, last_frame_time = frame, seconds
     return load_end, max(last_frame_time - load_end, 0.0), last_frame
+
+
+WIDGET_LINE = re.compile(
+    r"^\[t=(\d+):(\d+):(\d+\.\d+)\]\[f=-?\d+\] \[R8\] (minute (\d+)|widget time ([\d.]+) s)"
+)
+
+
+def widget_timing(infolog: Path, load_seconds: float) -> tuple[list[float], float | None]:
+    """(simulation seconds until each game minute, the widget's own seconds) from the lines
+    the state widget logs: one at the start of every game minute, and its own time at the
+    end when ``Reason8Timing`` is set. Empty and None without them."""
+    minutes: list[float] = []
+    widget_seconds = None
+    if not infolog.is_file():
+        return minutes, widget_seconds
+    with infolog.open(encoding="utf-8", errors="replace") as file:
+        for line in file:
+            if "[R8] " not in line:
+                continue
+            match = WIDGET_LINE.match(line)
+            if not match:
+                continue
+            seconds = int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+            if match.group(5) is not None:
+                minutes.append(round(max(seconds - load_seconds, 0.0), 1))
+            else:
+                widget_seconds = float(match.group(6))
+    return minutes, widget_seconds
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
