@@ -1,7 +1,7 @@
 # 0018. Learn from orders joined with the state just before them
 
 - **Status:** Accepted
-- **Date:** 2026-11-27
+- **Date:** 2026-11-29
 
 ## Context
 
@@ -13,11 +13,12 @@ second each team's resources and the wind, and a line for every unit created,
 finished, given and destroyed and every builder that runs out of orders.
 Before re-simulating the whole slice, a sample of a few thousand games
 measures what the state adds over the order-only baselines
-([`results.md`](../results.md)).
+([`results.md`](../results.md)). The sample is re-simulated for its first 20
+minutes in state format 7.
 
-The first learned model decides for every unit with build power what it does
-next, a unit to build or a job, and takes that builder and the team's build
-power and the player's skill as inputs
+The builders' model decides the next order for an idle builder, a unit to
+build or a job, for the whole game, and takes that builder and the team's
+build power and the player's skill as inputs
 ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)). The
 commands of a replay say which units each order went to: a clicked command
 goes to the player's selection, a widget's command lists its units. The
@@ -34,7 +35,7 @@ plays only on what a player could see
 re-simulated in state format 7 record what each team could see. An opening, as
 the dataset defines it, ends at first contact
 ([ADR 0012](0012-end-openings-at-first-contact.md)), before the enemy matters
-much.
+much; after it, the enemy matters.
 
 The join was checked against the state tables and against the units that built
 what was ordered, and the measurement of what each kind of state adds is in
@@ -42,17 +43,21 @@ what was ordered, and the measurement of what each kind of state adds is in
 
 ## Decision
 
-Models of the opening learn from and are scored on the **decision table**
+Models of builders' orders learn from and are scored on the **decision table**
 (`reason8 context build`,
 [`context-dataset.md`](../reference/context-dataset.md)):
 
-- **The rows are the orders players gave their builders** in the openings of
-  the re-simulated games: the build orders of `openings_v2`, with the same
-  openings and splits, and the job orders (guard, repair, reclaim, resurrect),
-  with the unit or the job as the answer. Steps are formed from both by the
-  one rule of the opening models
+- **The rows are the orders players gave their builders** in the first 20
+  minutes of the re-simulated games, or until the game ended: the build orders
+  and the job orders (guard, repair, reclaim, resurrect), with the unit or the
+  job as the answer. The players, their columns and the split of each game are
+  those of `openings_v2`, and the build orders up to the end of each opening
+  are its rows; those after it are taken from the commands by the same rule.
+  Each row says whether it is in the opening. Steps are formed from both kinds
+  by the one rule of the opening models
   ([ADR 0013](0013-evaluate-on-held-out-games.md)), with the answer in place
-  of the unit. Other commands, such as moves, are not answers.
+  of the unit. Other commands, such as moves, are not answers. A table of the
+  openings only is built the same way (`--span opening`).
 - **Every order has the builders it went to**: the units the command reached
   that were the player's and alive and can carry it out (the unit is in their
   build list, or they can do the job). The table has one row per order and
@@ -67,11 +72,14 @@ Models of the opening learn from and are scored on the **decision table**
   the allies' resources and units summed, the builder the order is for (its
   kind, type, whether it moves, the answer it got before), the build power of
   the builder and of the team's finished and idle builders by kind, and the
-  player's skill. No enemy units and no visibility data. A player sees their
-  own and their allies' units and resources, so this needs no line of sight.
-- **Unit types are names without the faction prefix**, those that make up 99%
-  of the orders of the training split, with the commander, and every other
-  type counted together.
+  player's skill. No enemy units and no visibility data yet. A player sees
+  their own and their allies' units and resources, so this needs no line of
+  sight.
+- **Unit types are names without the faction prefix**: those that make up 99%
+  of the opening orders of the training split, then those that make up 99% of
+  the orders of the table's training games over the whole span, with the
+  commander, and every other type counted together. The opening's types come
+  first so that a model of the openings can be scored on the whole table.
 - **The context comes in named groups**, so that what each group adds is
   measured on its own against the same model with the order history alone.
 - **The time since the player's previous order is not context.** The table
@@ -85,9 +93,12 @@ Models of the opening learn from and are scored on the **decision table**
 
 ## Consequences
 
-- Opening models need no visibility data. Line of sight per ally team, which
-  state format 7 records, is needed before enemy units are used, after first
-  contact or for scouting.
+- The table holds the orders after first contact without what the player saw
+  of the enemy then, so a model learns those orders from its own side's state
+  only. The games re-simulated in state format 7 record each ally team's sight
+  and radar, which is what adding the enemy needs; they also record what each
+  builder worked on and the reclaimable features
+  ([`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add)).
 - The bot must read the same inputs at decision time: the allies' resources
   and units through the AI interface, which has to be checked in our build of
   the library before a model that uses the allies group is played, and the
@@ -114,10 +125,14 @@ Models of the opening learn from and are scored on the **decision table**
   format 6 records, would tell it exactly.
 - The openings end where `openings_v2` ends them, mostly at the usual contact
   of the position, not at the re-simulated game's own contact. A dataset that
-  ends them at the measured contact is a new version of both datasets.
+  ends them at the measured contact is a new version of both datasets. In the
+  whole-game table this only moves where rows are marked `in_opening`.
+- The whole-game table has four times the rows of the openings' table: 35
+  million rows of 735 columns for 2,991 games, about 100 GB as 32-bit numbers.
+  It is built, written and read for training a chunk of games at a time, and a
+  model is trained on part of it (ADR 0019).
 - Every newly re-simulated game makes the table bigger without changing the
   rows of the others, so the measurement is repeated as the sample grows.
-- Revisit when the bot plays past first contact, when the state export records
-  visibility, or when the measurement shows that a kind of state the table
-  leaves out (placement, metal spots, reclaimable features, queues) is what
-  models need.
+- Revisit when the enemy units a player saw are added, or when the measurement
+  shows that a kind of state the table leaves out (placement, metal spots,
+  reclaimable features, queues) is what models need.

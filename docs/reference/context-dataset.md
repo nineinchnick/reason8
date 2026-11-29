@@ -1,23 +1,38 @@
-# The decision table (`context_v2`)
+# The decision table (`context_v3`)
 
-The orders players gave their builders in their openings, build orders and
-jobs, with the builders that got them and the game state just before each. It
-is built from the games of the context sample that have been re-simulated
+The orders players gave their builders in the first 20 minutes of their games,
+build orders and jobs, with the builders that got them and the game state just
+before each. It is built from the games of the context sample that have been
+re-simulated
 ([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md)),
-and it is what the first learned model, which decides every builder's next
-order
+and it is what the builders' model, which decides the next order for an idle
+builder
 ([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)),
 learns from and is scored on
 ([ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)).
 What the builders, the jobs and the context add to prediction is measured in
-[`context.md`](../research/context.md). Code: `reason8/context/`.
+[`context.md`](../research/context.md), the model trained on this table in
+[`whole-game-model.md`](../research/whole-game-model.md). Code:
+`reason8/context/`.
 
 ```sh
 uv run reason8 context sample                  # once: which games
-uv run reason8 context build                   # -> data/datasets/context_v2/
-uv run reason8 context check                   # the join, on 20 games
-uv run reason8 context measure --split test    # docs/research/context.md
+uv run reason8 context build --state-dir data/state-v7   # -> data/datasets/context_v3/
+uv run reason8 context check --table data/datasets/context_v3   # the join, on 20 games
+uv run reason8 context build --span opening --out data/datasets/context_v2   # openings only
+uv run reason8 context measure --split test    # on context_v2: docs/research/context.md
 ```
+
+`--span` says how far into each game the table goes: 1200 seconds by default,
+the span the games are re-simulated for in state format 7, or `opening` for
+each player's opening only, up to their first contact. The opening table,
+`context_v2`, is what [`context.md`](../research/context.md) measured and the
+first model, `builder_v1`, was trained on; `reason8 context measure`, which
+holds every step in memory, reads it by default. The whole-game table's
+opening part (`in_opening`) holds the same orders with the same builders and
+state as `context_v2`, which was built from the format 5 games (compared on
+every row of the validation split), but for the start positions: `context_v2`
+was built before they were taken from where the commander was created.
 
 The first version, `context_v1`, held the build orders only, one row per
 order, without builders, jobs, build power or skill. `reason8 context check`
@@ -33,7 +48,7 @@ flowchart LR
     tables[("replay tables<br/>job orders, selections")]
     state[("state tables<br/>game, resources, events")]
     units[("unit files<br/>in data/bar")]
-    table[("context_v2<br/>decision table")]
+    table[("context_v3<br/>decision table")]
     build["reason8 context build"]
     draw["reason8 context sample"]
     draw --> sample
@@ -51,28 +66,41 @@ The sample
   `replay_file_name`, `map` and `split`. `context-sample.json` next to it says
   how a sample was drawn (the rule is in `reason8 context sample --help`).
   `reason8 headless list` writes their replays for `reason8 headless batch`,
-  which re-simulates them, the first 10 minutes of each.
+  which re-simulates them: in state format 7 (`data/state-v7`) the first 20
+  minutes of each, in format 5 (`data/state`) the first 10.
 
-The build orders
-: The rows of the opening dataset (`openings_v2`,
-  [`openings-dataset.md`](openings-dataset.md)) of the sample's games: the
-  same orders, where each opening ends and the same split. A game is used once
-  its state is there in format 5 or later (resources every second), reaches
-  past the last order of its openings, and its replay is in the replay tables
-  (`data/tables`), whose commands and selections say which units each order
-  went to.
+The players and the build orders
+: The opening dataset (`openings_v2`,
+  [`openings-dataset.md`](openings-dataset.md)) gives the players of the
+  sample's games, their columns (map, faction, position, skill, where their
+  opening ends) and the split of each game; a player whose opening the dataset
+  dropped, or who gave no build order in it, is not in the table. Its rows are
+  the build orders up to each opening's end. The build orders after it come
+  from the commands of the replay tables (`data/tables`), numbered and named
+  by the same code (`reason8.openings.dataset.numbered_orders`); those up to
+  the opening's end must be the dataset's rows, or the build stops. A game is
+  used once its state is there in format 5 or later (resources every second),
+  reaches past the last order of its openings, and its replay is in the replay
+  tables, whose commands and selections say which units each order went to.
+
+The span
+: A player's decisions end at their `until_frame`: the end of the span (20
+  minutes) or of the game's state, whichever comes first, or with
+  `--span opening` the end of their opening (`cutoff_frame` of `openings_v2`).
+  Of the 2,991 games, 944 ended before 20 minutes; the median state reaches 20
+  minutes.
 
 The job orders
-: The commands that give builders a job, up to the end of each opening
-  (`cutoff_frame` of `openings_v2`), from the replay tables: `GUARD`,
-  `REPAIR`, `RECLAIM` and `RESURRECT`, clicked or sent by a widget.
+: The commands that give builders a job, up to the player's `until_frame`,
+  from the replay tables: `GUARD`, `REPAIR`, `RECLAIM` and `RESURRECT`,
+  clicked or sent by a widget.
 
 The state
-: The Parquet tables next to each state file in `data/state/`
+: The Parquet tables next to each state file in the state directory
   (`reason8/headless/tables.py`): `game` (teams, wind range, game version),
   `resources` (every second) and `events` (units created, finished, given and
   destroyed, and builders going idle). The snapshots, hits and damage are not
-  used.
+  used, nor what format 7 adds ([below](#what-state-format-7-would-add)).
 
 The unit types
 : The unit files of each game version, installed in `data/bar` by
@@ -198,6 +226,13 @@ columns of a build order: `order_index`, `seq_idx`, `unit`, `count`), and:
 `decision_index`, `builder_index`, `answer`, `builders`, `targets`, `other_units`
 : See above. `kind` is `structure`, `factory` or `job`.
 
+`in_opening`
+: Whether the order is in the player's opening: its frame is at most the
+  opening's `cutoff_frame`.
+
+`until_frame`
+: The last frame of the player's decisions in the table (see the span above).
+
 `job`, `job_command`, `job_target`
 : For job rows: the job, the command and what it pointed at.
 
@@ -240,7 +275,11 @@ own_units
   finished and under construction. A type is a unit name without its faction
   prefix (`armmex` and `cormex` are both `mex`). The types are those that make
   up 99% of the added orders of `openings_v2`'s training split (79 types),
-  plus `com` (the commander); every other type is counted as `other`.
+  then those that make up 99% of the added orders of the table's training
+  games over the whole span (80 more), plus `com` (the commander): 161 in all.
+  Every other type is counted as `other`. Keeping the opening's types first
+  lets a model of the opening table be scored on this one, its other types
+  folded into `other`.
 
 allies
 : `allies_<economy column>` and `allies_done_<type>`,
@@ -268,9 +307,33 @@ table: everything in it is the player's own team or its allies, which the bot
 can read through the engine's AI interface
 ([ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)).
 
+## What state format 7 would add
+
+The games re-simulated in format 7 have tables the build does not read yet:
+
+`visibility`
+: Each enemy unit entering and leaving each ally team's sight and radar, with
+  where it was: the enemy units a player could see, by type and place, at any
+  frame. This is what a model needs to react to the enemy after first contact.
+
+`work`
+: What each builder worked on, sampled: build, assist, repair, reclaim,
+  resurrect or nothing. It says exactly whether a builder was idle, where the
+  table now infers it from the idle lines and the commands after them.
+
+`features` and `reclaim`
+: The reclaimable features (wrecks, rocks, trees) with their metal and energy,
+  and what each team reclaimed: the metal on the ground near a builder, for
+  the reclaim and resurrect answers and their targets.
+
+The unit types as loaded
+: The `game` table lists each unit type's build power, build options and jobs
+  as the game loaded them, which the bot also reads; the table reads the unit
+  files as written.
+
 ## Files
 
-In `data/datasets/context_v2/`:
+In `data/datasets/context_v3/`:
 
 `train.parquet`, `validation.parquet`, `test.parquet`
 : The rows of each split, by player, `decision_index` and `builder_index`.
@@ -289,7 +352,8 @@ In `data/datasets/context_v2/`:
   `split`, `status` (`ok`, `not re-simulated yet`, `state before format 5`,
   `state ends before the opening does`, `no openings in the opening dataset`,
   `replay not in the replay tables`), the state's format `version`,
-  `last_frame` and the game version `game`.
+  `last_frame`, `end_reason`, the game's `until_frame` (empty for an opening
+  table) and the game version `game`.
 
 `splits/<split>.txt`
 : The match ids of each split that are in the table.
@@ -297,18 +361,27 @@ In `data/datasets/context_v2/`:
 `manifest.json`
 : When and from which code it was built, the source dataset (name, build time,
   commit), the sample file and its SHA-256 and how it was drawn (`drawn`, when
-  `context sample` drew it), the split rule, when the state is taken, the unit
-  types, the answers (jobs, job commands, builder kinds), the groups with
-  their columns, the columns that hold names, and the counts of games,
-  openings, decisions by kind and by number of builders, rows and steps.
+  `context sample` drew it), the split rule, when the state is taken, the
+  span, the unit types, the answers (jobs, job commands, builder kinds), the
+  groups with their columns, the columns that hold names, and the counts of
+  games, openings, decisions by kind and by number of builders, rows, steps
+  and the games that ended before the span did.
 
 `README.md`
 : The counts, for a reader of the data directory.
 
-A build of the 2,996 games of the sample took 7 minutes with up to 32 threads,
-in chunks of 50 games. The table has about 3,000 rows per game: 2,700
-decisions, of which 1,400 build orders and the rest jobs, most of them
-reclaims of single features sent by widgets.
+A build of the 2,991 games of the sample in format 7 took 10 minutes with up
+to 32 threads, in chunks of 50 games, and the table is 916 MB with 735
+columns. It has 35.5 million rows, about 11,900 per game: 9,000 decisions, of
+which 4,900 build orders and the rest jobs, most of them reclaims of single
+features and repairs sent by widgets; they make 8.0 million steps, 2,700 per
+game. 30% of the decisions are in the openings. The split files are written by
+a child process with 4 Polars threads: streaming the 700 columns with 32 took
+more than 24 GB.
+
+The opening table `context_v2`, built from the format 5 games in 7 minutes,
+has about 3,000 rows per game: 2,700 decisions, of which 1,400 build orders
+and the rest jobs.
 
 ## Checking the join
 

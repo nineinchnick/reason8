@@ -14,16 +14,18 @@ and described in [`context-dataset.md`](../reference/context-dataset.md).
 Code: `reason8/context/`.
 
 ```sh
-uv run reason8 context build                   # data/state -> data/datasets/context_v2/
+uv run reason8 context build --span opening --out data/datasets/context_v2   # from data/state
 uv run reason8 context check --games 20        # the join, below
 uv run reason8 context measure                 # validation: compare
 uv run reason8 context measure --split test    # the tables below
 ```
 
-The first part is the builder model's table, `context_v2`: orders with their
-builders, jobs next to build orders, build power and skill. The second part is
-the first table, `context_v1`, with the build orders only; its numbers stay as
-they were measured.
+The first part is the builder model's table of the openings, `context_v2`:
+orders with their builders, jobs next to build orders, build power and skill.
+The model trained on the whole game's table, `context_v3`, is measured in
+[`whole-game-model.md`](whole-game-model.md). The second part is the first
+table, `context_v1`, with the build orders only; its numbers stay as they were
+measured.
 
 ## Summary
 

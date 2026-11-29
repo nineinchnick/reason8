@@ -291,8 +291,8 @@ again.
 ## Building the decision table and measuring models on it
 
 After a batch of the context sample has played. The decision table joins every
-order players gave their builders in their openings with the state of the game
-just before it ([`context-dataset.md`](context-dataset.md),
+order players gave their builders in the first 20 minutes with the state of
+the game just before it ([`context-dataset.md`](context-dataset.md),
 [ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)).
 It grows as more games of the sample are re-simulated, so build it again after
 a batch. Its manifest says which sample it was built from and how that was
@@ -307,7 +307,7 @@ sequenceDiagram
     Person->>Context: context build
     Context->>Data: reads openings_v2, the sample, state tables, replay tables
     Context->>Content: unit files of each game version
-    Context->>Data: datasets/context_v2/
+    Context->>Data: datasets/context_v3/
     Person->>Context: context check
     Context->>Data: compares rows of some games with the state tables
     Person->>Context: context measure --split test
@@ -316,9 +316,10 @@ sequenceDiagram
 ```
 
 ```sh
-uv run reason8 context build                  # -> data/datasets/context_v2/
-uv run reason8 context check                  # the join, on 20 games
-uv run reason8 context measure                # validation
+uv run reason8 context build --state-dir data/state-v7   # -> data/datasets/context_v3/
+uv run reason8 context check --table data/datasets/context_v3   # the join, on 20 games
+uv run reason8 context build --span opening --out data/datasets/context_v2   # openings only
+uv run reason8 context measure                # on context_v2, validation
 uv run reason8 context measure --split test   # the numbers of context.md
 ```
 
@@ -328,8 +329,10 @@ is trained on this table and written as a file the bot reads
 ([`builder-model.md`](builder-model.md)):
 
 ```sh
-uv run reason8 model train    # -> data/models/builder_v1.json, builder_v1_no_skill.json
-uv run reason8 model vectors --model data/models/builder_v1.json
+uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
+uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
+    --split test --reference builder_v1   # whole-game-model.md
+uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ```
 
 ## Exporting for the bot and building it
