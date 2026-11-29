@@ -285,18 +285,28 @@ class ArmyDataset:
         directory: str | Path,
         split: str,
         policy_directory: str | Path | None = None,
+        match_ids: Sequence[int] | None = None,
     ) -> None:
+        """One split; with `match_ids`, only those games, so that a process working on a
+        few games of the training split does not hold all of it."""
         self.directory = Path(directory)
         self.split = split
         manifest = json.loads((self.directory / "manifest.json").read_text())
         self.policy_directory = Path(
             policy_directory or self.directory.parent / manifest["policy_table"]["name"]
         )
-        self.step_rows = pl.read_parquet(self.directory / "steps" / f"{split}.parquet")
-        self.decision_rows = pl.read_parquet(self.directory / "decisions" / f"{split}.parquet")
-        self.threat_rows = pl.read_parquet(self.directory / "threats" / f"{split}.parquet")
-        self.answer_rows = pl.read_parquet(self.directory / "answers" / f"{split}.parquet")
-        self.hurt_rows = pl.read_parquet(self.directory / "hurt" / f"{split}.parquet")
+
+        def read(table: str) -> pl.DataFrame:
+            rows = pl.scan_parquet(self.directory / table / f"{split}.parquet")
+            if match_ids is not None:
+                rows = rows.filter(pl.col("match_id").is_in(list(match_ids)))
+            return rows.collect()
+
+        self.step_rows = read("steps")
+        self.decision_rows = read("decisions")
+        self.threat_rows = read("threats")
+        self.answer_rows = read("answers")
+        self.hurt_rows = read("hurt")
         self.players = pl.read_parquet(self.directory / "players.parquet")
         self.match_ids = sorted(self.decision_rows["match_id"].unique().to_list())
         policy = self.policy_directory
