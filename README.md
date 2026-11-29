@@ -195,7 +195,9 @@ Related work: BARb is built on
 [Apex](https://github.com/apexearth/bar-ai) is a BARb fork with small neural
 nets trained on AI-vs-AI games; AlphaStar learned StarCraft II from human
 replays first. [`related-work.md`](docs/research/related-work.md) compares
-them with Reason8.
+Apex with Reason8, and
+[`replay-learning.md`](docs/research/replay-learning.md) what AlphaStar and
+the work after it teach.
 
 ## Being a good citizen
 
