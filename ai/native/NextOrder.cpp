@@ -704,6 +704,7 @@ public:
 				continue;
 			}
 			Log(Who(unit->GetId()) + ": queued " + queued->answer + " left out: its target is gone");
+			ForgetQueued(unit->GetId(), queued->answer);  // never given: not for the history
 			queued = batch.erase(queued);
 		}
 	}
@@ -727,6 +728,7 @@ public:
 		}
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
+			batchAnswers.erase(unit->GetId());  // and does not enter the history unless it already has
 			if (order.attempts < PLACE_ATTEMPTS && PlaceAgain(unit, order)) {
 				return;
 			}
@@ -2068,6 +2070,21 @@ private:
 			}
 		}
 		Log(Who(unitId) + ": cannot carry out " + order + ": " + reason + "; " + then);
+	}
+
+	/* A queued order of the unit's batch that was not sent: the history does
+	 * not get it when the batch's first order is carried out. */
+	void ForgetQueued(int unitId, const std::string& answer)
+	{
+		const auto queued = batchAnswers.find(unitId);
+		if (queued == batchAnswers.end()) {
+			return;
+		}
+		std::vector<std::string>& answers = queued->second.second;
+		const auto found = std::find(answers.begin(), answers.end(), answer);
+		if (found != answers.end()) {
+			answers.erase(found);
+		}
 	}
 
 	/* The model's order was carried out: an order of the history from now on. */

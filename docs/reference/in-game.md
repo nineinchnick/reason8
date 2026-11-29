@@ -727,7 +727,10 @@ Batches
   factory queues without it), so the governor counts one action per kind of
   order, as for a drag. The order ends when the builder is idle after the
   last; it is stuck only when it is far from every place of the batch. All
-  orders of a batch enter the order history when the first is carried out.
+  orders of a batch that were sent enter the order history when the first is
+  carried out; one left out because its target went, or a batch dropped
+  because the builder had nothing queued when its first build started nothing,
+  does not.
 
 Following it
 
