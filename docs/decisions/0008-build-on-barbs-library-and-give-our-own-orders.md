@@ -27,10 +27,10 @@ action budget with no command lost
 
 BARb decides through managers for builders, factories, the economy and the
 army, each keeping a list of tasks and reconsidering them by its own rules.
-The model's orders are given as tasks of these managers today, with the place
+The model's orders were first given as tasks of these managers, with the place
 and the target left to them
 ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). That
-does not hold past the opening: for construction turrets and rezbots about 30%
+did not hold past the opening: for construction turrets and rezbots about 30%
 of the model's orders turned into work, the bot had half of BARb's extractors
 at 15:00, and BARb took builders off their orders
 ([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits),
@@ -62,15 +62,23 @@ live state is unknown.
 files the library evaluates with its own code, a runtime such as ONNX only
 when a model needs it, and no second process.
 
-**For what our policy decides, the bot gives the engine's commands itself**
+**For what our models decide, the bot gives the engine's commands itself**
 (build this at this place, repair this unit, reclaim this wreck) instead of
 handing tasks to BARb's managers
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)). The library's
+([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)). That holds
+for every builder and factory the model decides for: the order becomes a task
+of BARb's player-controlled type, which BARb's managers leave alone, and the
+library sends the commands and follows the order to its end. The library's
 helpers stay in use where they only answer questions: whether a site can be
-built on, paths, the map's metal spots, what is visible. Whatever no model
-decides yet stays with BARb's manager for it, the army and unit micro at
-first, and is replaced the same way when a model for it exists. The bot never
-hands a layer back to BARb during a game.
+built on, whether a builder can reach a place, the map's metal spots, what is
+visible. Until a policy decides places and targets, a stand-in chooses them
+behind one interface, `PlacesAndTargets`: the metal spot players of the
+position usually take first, otherwise the nearest candidate the game allows.
+Whatever no model decides yet stays with BARb's manager for it, the army and
+unit micro at first, and is replaced the same way when a model for it exists.
+The bot never hands a layer back to BARb during a game: a builder for which
+the model chooses nothing waits and is decided for again; only a unit the
+model has no answers for at all is left to BARb.
 
 **Every game a result is taken from** is checked from its engine log and
 recorded replay with `reason8 bot check` first: that the AI loaded cleanly
@@ -85,11 +93,20 @@ that the model decided its builders' orders.
   replace has changed upstream.
 - The bot can finish a game while models cover only part of it, but it is not
   fully its own until fights have a model too.
-- Today the model's orders still become BARb's tasks; giving the commands
-  ourselves comes with the policy that decides places and targets. Then we own
-  what the managers did silently for builders: retrying a blocked site,
-  noticing a dead target, not sending two builders to the same job. Each has
-  to be handled or learned.
+- We own what the managers did silently for builders, and handle it in the
+  library: a build that started nothing is placed again elsewhere, an order
+  ends when its target is gone or its builder idle or stuck, a metal spot,
+  site or feature goes to one order at a time, and while the team stalls only
+  economy buildings are built at high priority. A learned policy can take over
+  any of it.
+- Giving the commands ourselves made the orders turn into work (92% of those
+  given are carried out) but did not make the bot stronger: with the limits
+  off it has built 97% of BARb's metal value at 4:00 and 37% at 20:00, against
+  93% and 39% with BARb's tasks, and half of BARb's extractors at 15:00 as
+  before
+  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)). The
+  gap is in what the model orders; the stand-in for places and targets is not
+  what holds the bot back.
 - A model can read more of what the AI interface gives a team (line of sight
   and radar, enemy units in them, unit queues) by adding a binding in
   `ai/native`.
