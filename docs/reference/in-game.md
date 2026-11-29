@@ -669,8 +669,9 @@ Carrying it out
     within its build range for a construction turret. To repair, a damaged
     finished unit of the team or an ally; to assist, a unit under construction
     (help build it) or a factory of the team that is making something (guard
-    it for a minute); to reclaim, a feature with metal in it; to resurrect, a
-    wreck. A feature is reclaimed or resurrected by one order at a time.
+    it for a minute); to reclaim, a feature with metal or energy in it (a
+    rock, a wreck or a tree); to resurrect, a wreck. A feature is reclaimed or
+    resurrected by one order at a time.
 
   A structure's site, while it is planned, is marked on BARb's blocking map,
   as BARb's builder tasks mark theirs, so that BARb's block masks keep their
