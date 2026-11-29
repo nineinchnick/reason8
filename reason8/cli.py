@@ -7,7 +7,7 @@ import sys
 from types import ModuleType
 
 from reason8.analysis import apm, map_meta, opening_shift, orders, play_quality, reactions
-from reason8.bot import build, check, export, game, next_order
+from reason8.bot import build, check, game, next_order
 from reason8.bot import reactions as bot_reactions
 from reason8.cloud import content as cloud_content
 from reason8.cloud import down as cloud_down
@@ -93,7 +93,6 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         "the Reason8 AI, a BARb variant",
         [
             ("build", build, "build the AI folder from BARb and ai/Reason8"),
-            ("export", export, "export the model's openings for the AI"),
             (
                 "export-next-order",
                 next_order,
