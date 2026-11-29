@@ -74,11 +74,9 @@ and picks those worth playing, but it is not the goal.
 - Each game is checked from its engine log and replay before its result is
   used, because a broken AI leaves its team standing still while the game runs
   on.
-- Today the bot does not meet the measures: it has built 85% of stock BARb's
-  metal value at 10:00 and 37% at 20:00 with the limits off
-  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)), and
-  when it played human openings a classifier still told its builds from human
-  ones 84 to 92% of the time; the model's games have not been classified yet.
+- Today the bot does not meet the measures; its current numbers are in
+  [`evaluation.md`](../reference/evaluation.md), and the classifier has not
+  been run on the games of the model's bot.
 - Games are only played on Supreme Isthmus so far; other maps test how far the
   bot carries.
 - Revisit when win rate can be measured cheaply enough to decide on, or when
