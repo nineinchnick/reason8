@@ -476,9 +476,9 @@ public:
 	}
 
 	/* How many units the order whose task is `task` queued, for the reaction
-	 * delays' batches (reaction.as), which count units started per look: a
-	 * factory order's units and those of its batch; 1 for any other task. Asked
-	 * while the task ends, after the order is gone. */
+	 * delays' batches (reaction.as), which count units started per look: the
+	 * order's and its batch's (UnitsStarted); 1 for any other task. Asked while
+	 * the task ends, after the order is gone. */
 	int OrderUnits(IUnitTask* task) const
 	{
 		return task != nullptr && task == endedTask ? endedUnits : 1;
@@ -1870,10 +1870,7 @@ private:
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
 		endedTask = task;
-		endedUnits = order.command == Command::BUILD && order.pick == Pick::TARGET ? order.units : 1;
-		for (const OwnOrder& queued : found->second.batch) {
-			endedUnits += queued.command == Command::BUILD && queued.pick == Pick::TARGET ? queued.units : 0;
-		}
+		endedUnits = UnitsStarted(order, found->second.batch);
 		orders.erase(found);
 		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
