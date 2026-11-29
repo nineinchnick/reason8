@@ -46,10 +46,10 @@ def test_team_game_script_with_ai_options():
         sides=("Armada", "Cortex"),
         seed=7,
         frames=900,
-        options={"builder_orders": "model"},
+        options={"skill": "30"},
     )
     # the first ally team's AI only
-    assert "ShortName=Reason8; Team=1; [OPTIONS] { builder_orders=model; } }" in script
+    assert "ShortName=Reason8; Team=1; [OPTIONS] { skill=30; } }" in script
     assert "Version=stable; Team=3; }" in script
 
 
@@ -71,7 +71,7 @@ def test_team_game_script_with_options_of_the_second_ally_team():
 
 def test_ai_options_are_checked():
     with pytest.raises(SystemExit, match="bad AI option"):
-        ai_options({"builder_orders": "model; cheating=1"})
+        ai_options({"skill": "30; cheating=1"})
     with pytest.raises(SystemExit, match="KEY=VALUE"):
-        parse_options(["builder_orders"])
+        parse_options(["skill"])
     assert parse_options(["a=b", "c=d=e"]) == {"a": "b", "c": "d=e"}

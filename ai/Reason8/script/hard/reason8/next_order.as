@@ -4,8 +4,9 @@
  * to do, as a person notices an idle builder and gives it something to do, instead of
  * playing the opening table.
  *
- * On when the AI option builder_orders is "model" and our BARb library is installed; the
- * opening table (opening.as) is played otherwise. Our library (ai/native/NextOrder.cpp)
+ * On when our BARb library is installed and the AI's folder has a model (the learned one
+ * or the stand-in); the opening table (opening.as) is played otherwise. Our library
+ * (ai/native/NextOrder.cpp)
  * consults the model, which sees the team's whole state, about the idle builder, removes
  * the answers the builder can never carry out and those it could not carry out in the
  * last 30 s, rescales the rest and draws among those of at least 10%; this script carries

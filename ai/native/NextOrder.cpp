@@ -32,7 +32,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -129,10 +128,14 @@ class NextOrders {
 public:
 	explicit NextOrders(CCircuitAI* circuit) : circuit(circuit), random(std::random_device()())
 	{
-		const char* value = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), "builder_orders");
-		on = value != nullptr && std::strcmp(value, "model") == 0;
+		// the model decides whenever the AI's folder has one, the learned model or the
+		// stand-in; `reason8 bot build --limits-only` installs neither, and BARb decides
+		on = HasFile(MODEL_FILE) || HasFile(STAND_IN_FILE);
 		if (on) {
 			LoadModel();  // at the start, while the game loads: reading the trees takes seconds
+		} else {
+			Log(std::string("no model in the AI's folder (") + MODEL_FILE + " or " + STAND_IN_FILE
+				+ "): BARb decides every order");
 		}
 	}
 
@@ -541,10 +544,21 @@ private:
 			+ " " + builder.kind;
 	}
 
-	void LoadModel()
+	/* The AI's own folder, where `reason8 bot build` puts the model. */
+	std::string Folder() const
 	{
 		const char* folderValue = Engine()->SkirmishAI_Info_getValueByKey(Id(), SKIRMISH_AI_PROPERTY_DATA_DIR);
-		const std::string folder = folderValue == nullptr ? "." : folderValue;
+		return folderValue == nullptr ? "." : folderValue;
+	}
+
+	bool HasFile(const char* name) const
+	{
+		return std::ifstream(Folder() + "/" + name).is_open();
+	}
+
+	void LoadModel()
+	{
+		const std::string folder = Folder();
 		const std::string modelPath = folder + "/" + MODEL_FILE;
 		std::string why = std::string("no learned model in ") + MODEL_FILE;
 		if (std::ifstream(modelPath).is_open()) {
