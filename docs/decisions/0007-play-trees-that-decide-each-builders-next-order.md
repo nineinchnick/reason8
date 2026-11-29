@@ -60,10 +60,12 @@ the model in [`in-game.md`](../reference/in-game.md#when-the-model-decides).
 Skill stays an input only if the bot plays better with it in the game. The
 trees are replaced when the policy of ADR 0006 plays better than they do
 against stock BARb. Its first version, played by the library with its own
-places and targets, plays worse past the opening (16% of BARb's built metal at
-20:00 against 37%,
-[`evaluation.md`](../reference/evaluation.md#the-neural-policy)), so the trees
-stay the default; `bot build --policy` installs the policy instead.
+places and targets and one order a decision, plays as well as the trees or
+better (56% of BARb's built metal at 20:00 against 44%, within intervals that
+overlap,
+[`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)),
+and the trees stay the default; `bot build --policy` installs the policy
+instead.
 
 ## Consequences
 
@@ -72,8 +74,8 @@ stay the default; `bot build --policy` installs the policy instead.
   minute answers instead.
 - It is weaker than stock BARb, and giving its own commands did not change
   that; the numbers are in
-  [`evaluation.md`](../reference/evaluation.md#the-bots-own-commands). The
-  trees decide what, while where to build and on what to work are the
+  [`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players).
+  The trees decide what, while where to build and on what to work are the
   stand-in's; that is why the policy of ADR 0006 decides all three.
 - Past first contact the model decides without seeing the enemy, and it does
   not build the army and defences BARb builds against an enemy it sees.

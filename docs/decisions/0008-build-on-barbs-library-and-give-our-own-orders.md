@@ -77,15 +77,34 @@ library sends the commands and follows the order to its end. The library's
 helpers stay in use where they only answer questions: whether a site can be
 built on, whether a builder can reach a place, the map's metal spots, what is
 visible. The policy chooses the place or target among the candidates the game
-allows: the target or metal spot it scores highest, the first buildable cell
-it scores for any other structure, and it queues the later orders of a batch
-in one frame, as a player's drag. With the trees a stand-in chooses behind one
-interface, `PlacesAndTargets`: the metal spot players of the position usually
-take first, otherwise the nearest candidate the game allows. Whatever no model
-decides yet stays with BARb's manager for it, the army and unit micro at
-first, and is replaced the same way when a model for it exists. The bot never
-hands a layer back to BARb during a game: a builder for which the model
-chooses nothing waits and is decided for again; only a unit the model has no
+allows: the target or metal spot it scores highest, the first cell it scores
+where BARb's site finder finds a site for any other structure, and it queues
+the later orders of a batch in one frame, as a player's drag. With the trees a
+stand-in chooses behind one interface, `PlacesAndTargets`: the metal spot
+players of the position usually take first, otherwise the nearest candidate
+the game allows.
+
+**The bot carries out an order as a player would.** A model decides what
+players ordered, so the library adds what the order meant and the model does
+not say:
+
+- a factory order makes as many units as players' orders of that unit type
+  made at that time of the game (`factory_counts.json`), queued as a player
+  clicks them, since one order of the model has no count;
+- a structure keeps the gap BARb's block masks keep around what blows up
+  (metal makers, turbines, defences; none between walls), against the sites
+  the bot's orders plan too;
+- a structure with no site near the model's place or the builder goes to the
+  nearest place where it can stand (water for a shipyard);
+- when nothing the model drew can be given, the most likely answer that can be
+  given is.
+
+Whatever no model decides yet stays with BARb's manager for it, the army and
+unit micro at first, and is replaced the same way when a model for it exists.
+Units the bot's factories make reach BARb's military manager as BARb's own do:
+it takes them by their unit type, not by the order that made them. The bot
+never hands a layer back to BARb during a game: a builder for which nothing
+can be given waits and is decided for again; only a unit the model has no
 answers for at all is left to BARb.
 
 **Every game a result is taken from** is checked from its engine log and
@@ -117,6 +136,16 @@ that the model decided its builders' orders.
   what holds the bot back. The neural policy, which chooses places and targets
   itself, finds targets for more jobs but plays worse past the opening
   ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
+- Carrying an order out as a player would mattered more than where the
+  commands come from for the policy: a factory order with the players' count,
+  BARb's gap between structures that blow up, a site where a structure can
+  stand and reclaiming trees together raised its built metal at 20:00 from 22%
+  to 56% of BARb's, one order a decision; the trees', whose sites came from
+  BARb's site finder already, rose less (44% at 20:00 from 37%, within the
+  noise of five seeds, and 96% and 78% at 10:00 and 15:00 from 85% and 65%)
+  ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)).
+  What a model's answer leaves out has to be added this way until the model
+  says it.
 - A model can read more of what the AI interface gives a team (line of sight
   and radar, enemy units in them, unit queues) by adding a binding in
   `ai/native`.
