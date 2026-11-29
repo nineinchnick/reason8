@@ -8,7 +8,8 @@
  * the opening of its side and map whose start is nearest to its commander;
  * an opening without a map is for any map, when none is for this one.
  * The openings are data in opening_table.as, which reason8/bot/build.py
- * generates from ai/Reason8/openings.json.
+ * generates from ai/Reason8/openings.json; the reaction delays are in
+ * reaction_table.as, from ai/Reason8/reactions.json.
  *
  * The hooks are called from manager/builder.as and manager/factory.as. When
  * there is no opening for the side, or the opening is over, they return
@@ -34,6 +35,7 @@
 #include "../../unit.as"
 #include "../../task.as"
 #include "opening_table.as"
+#include "reaction_table.as"
 #include "live_state.as"
 #include "next_order.as"
 
