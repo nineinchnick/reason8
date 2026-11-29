@@ -6,9 +6,9 @@ the player gave them, so imitation would learn the widget along with the
 human. This document says where a replay tells which widgets a player had,
 what the slice holds, and how much of the opening dataset comes from players
 with widgets that automate build orders. The decision that follows is
-[ADR 0021](../decisions/0021-keep-openings-with-automation-widgets-flagged.md).
-Code: `reason8/replays/widgets.py` (`reason8 widgets`) and the widget columns
-of `reason8/openings/dataset.py`.
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md). Code:
+`reason8/replays/widgets.py` (`reason8 widgets`) and the widget columns of
+`reason8/openings/dataset.py`.
 
 Replays of the slice as downloaded on 2026-11-24, `openings_v2` as built on
 the same day.
@@ -26,10 +26,8 @@ The flag is a lower bound (players can turn off the report, and widgets are
 known only by name), and the lobby option that forbids such widgets is not a
 reliable filter.
 
-Used in
-[ADR 0021](../decisions/0021-keep-openings-with-automation-widgets-flagged.md):
-these openings stay in the dataset with a flag, and evaluation reports them
-apart.
+Used in [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): these
+openings stay in the dataset with a flag, and evaluation reports them apart.
 
 ## Where the list comes from
 
