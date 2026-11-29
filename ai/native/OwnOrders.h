@@ -115,6 +115,7 @@ struct OwnOrder {
 	std::string answer;  // the model's answer
 	Command command = Command::WAIT;
 	std::string built;   // BUILD: the unit or structure built
+	int units = 1;       // BUILD in a factory: how many units it queues
 	int targetId = -1;   // a unit or feature
 	int spot = -1;       // an extractor's metal spot
 	float x = 0.f;       // the place, or the target's position

@@ -1,15 +1,18 @@
-/* Tests of PlacesAndTargets.h and OwnOrders.h without the engine. ai/native/build.sh
+/* Tests of PlacesAndTargets.h, OwnOrders.h and FactoryCounts.h without the engine. ai/native/build.sh
  * compiles and runs it before it builds the library:
  *
  *   g++ -std=c++20 -I ai/native ai/native/test_own_orders.cpp -o test_own_orders && ./test_own_orders
  *
  * GPL-2.0-or-later. */
 
+#include "FactoryCounts.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -130,6 +133,45 @@ void ARefusedPlaceIsLeftOutForAWhile()
 	EXPECT(!claims.IsRefused(Pick::TARGET, 4, 1000));
 }
 
+void AFactoryOrderMakesAsManyAsAPlayersOrder()
+{
+	std::istringstream table("# a comment\nphases 300 600\narmpw 2.0 6.04\narmck 1.0 1.37\n");
+	reason8::FactoryCounts counts;
+	EXPECT(counts.Load(table) == 2);
+	EXPECT(counts.Mean("armpw", 10.0) == 2.0);
+	EXPECT(counts.Mean("armpw", 300.0) == 6.04);
+	EXPECT(counts.Mean("armpw", 5000.0) == 6.04);  // after the last phase, the last one
+	EXPECT(counts.Mean("armflea", 10.0) == 1.0);  // not in the table: one unit
+	EXPECT(reason8::DrawUnits(6.04, 0.03) == 7);
+	EXPECT(reason8::DrawUnits(6.04, 0.05) == 6);
+	EXPECT(reason8::DrawUnits(0.5, 0.0) == 1);  // at least one
+	double total = 0.0;
+	for (int draw = 0; draw < 1000; ++draw) {
+		total += reason8::DrawUnits(1.37, (draw + 0.5) / 1000.0);
+	}
+	EXPECT(std::abs(total / 1000.0 - 1.37) < 1e-9);
+}
+
+void ADamagedTableMakesNoHugeOrder()
+{
+	std::istringstream table("phases 300\narmpw 1e9\narmck nan\narmflea -5\n");
+	reason8::FactoryCounts counts;
+	counts.Load(table);
+	EXPECT(counts.Mean("armpw", 10.0) == reason8::MAX_FACTORY_UNITS);
+	EXPECT(counts.Mean("armflea", 10.0) == 1.0);
+	EXPECT(reason8::DrawUnits(1e300, 0.5) == 100);
+	EXPECT(reason8::DrawUnits(std::nan(""), 0.5) == 1);
+	EXPECT(reason8::FactoryClicks(reason8::DrawUnits(1e300, 0.5)).size() == 5);
+}
+
+void UnitsAreQueuedAsAPlayerClicksThem()
+{
+	EXPECT(reason8::FactoryClicks(1) == std::vector<short>({0}));
+	EXPECT(reason8::FactoryClicks(5) == std::vector<short>({reason8::FACTORY_BY_FIVE}));
+	EXPECT(reason8::FactoryClicks(27)
+		== std::vector<short>({reason8::FACTORY_BY_TWENTY, reason8::FACTORY_BY_FIVE, 0, 0}));
+}
+
 }  // namespace
 
 int main()
@@ -140,6 +182,9 @@ int main()
 	ASpotOrFeatureGoesToOneOrder();
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();
+	AFactoryOrderMakesAsManyAsAPlayersOrder();
+	ADamagedTableMakesNoHugeOrder();
+	UnitsAreQueuedAsAPlayerClicksThem();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

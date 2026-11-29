@@ -3,6 +3,7 @@
 #include "NextOrder.h"
 
 #include "Choice.h"
+#include "FactoryCounts.h"
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
@@ -79,6 +80,9 @@ const char* const MODEL_FILE = "reason8/builder_model.json";
 /* The stand-in's table in the AI's folder, written by `reason8 bot build`: the
  * model when there is no learned one. */
 const char* const STAND_IN_FILE = "reason8/stand_in.txt";
+/* How many units a player's factory order makes, by unit type and phase, written
+ * by `reason8 bot build` (FactoryCounts.h); without it a factory order makes one. */
+const char* const FACTORY_COUNTS_FILE = "reason8/factory_counts.txt";
 /* Answers listed in a decision's log line. */
 constexpr std::size_t LOGGED_ANSWERS = 5;
 /* The inputs of every this many decisions of a team are logged, from the first,
@@ -443,6 +447,15 @@ public:
 		}
 		++decisions;
 		return chosen;
+	}
+
+	/* How many units the order whose task is `task` queued, for the reaction
+	 * delays' batches (reaction.as), which count units started per look: a
+	 * factory order's units and those of its batch; 1 for any other task. Asked
+	 * while the task ends, after the order is gone. */
+	int OrderUnits(IUnitTask* task) const
+	{
+		return task != nullptr && task == endedTask ? endedUnits : 1;
 	}
 
 	/* The order `order` that Decide chose for the unit cannot be given (`reason`):
@@ -982,7 +995,10 @@ private:
 		order.built = answer;
 		if (Kind(def) == FACTORY) {
 			order.pick = Pick::TARGET;  // made in the factory: no place to choose
-			order.place = "in the factory";
+			const double mean = factoryCounts.Mean(answer, order.givenFrame / static_cast<double>(FRAMES_PER_SEC));
+			order.units = DrawUnits(mean, std::uniform_real_distribution<double>(0.0, 1.0)(random));
+			order.place = "in the factory, " + std::to_string(order.units) + (order.units == 1 ? " unit" : " units")
+				+ " (players' orders of it make " + Number(mean) + ")";
 			return order;
 		}
 		// a structure of this type the team is building: help build it. The policy
@@ -1414,8 +1430,15 @@ private:
 						|| circuit->GetEconomyManager()->GetEnergyMake(built) > 0.f;
 					unit->CmdBARPriority(economy || !Stalling() ? 1.f : 0.f);
 				}
-				const springai::AIFloat3 place = Kind(unit->GetCircuitDef()) == FACTORY ? unit->GetPos(order.givenFrame) : at;
-				engineUnit->Build(built->GetDef(), place, order.facing, options, INT_MAX);
+				if (Kind(unit->GetCircuitDef()) == FACTORY) {
+					// as a player clicks them: a ctrl-click for each 20, a shift-click for each 5
+					const springai::AIFloat3 place = unit->GetPos(order.givenFrame);
+					for (short click : FactoryClicks(order.units)) {
+						engineUnit->Build(built->GetDef(), place, order.facing, static_cast<short>(options | click), INT_MAX);
+					}
+					return true;
+				}
+				engineUnit->Build(built->GetDef(), at, order.facing, options, INT_MAX);
 				return true;
 			}
 			case Command::HELP_BUILD:
@@ -1559,8 +1582,13 @@ private:
 		}
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
+		endedTask = task;
+		endedUnits = order.command == Command::BUILD && order.pick == Pick::TARGET ? order.units : 1;
+		for (const OwnOrder& queued : found->second.batch) {
+			endedUnits += queued.command == Command::BUILD && queued.pick == Pick::TARGET ? queued.units : 0;
+		}
 		orders.erase(found);
-		claims.Free(order.unitId);
+		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
 		const bool done = end == End::DONE || (end == End::TIMED_OUT && order.command == Command::GUARD);
@@ -1729,6 +1757,7 @@ private:
 	void LoadModel()
 	{
 		const std::string folder = Folder();
+		LoadFactoryCounts(folder);
 		const std::string policyPath = folder + "/" + POLICY_FILE;
 		std::string whyNoPolicy = std::string("no policy in ") + POLICY_FILE;
 		if (std::ifstream(policyPath).is_open()) {
@@ -1782,6 +1811,18 @@ private:
 			+ why + "), " + std::to_string(rows) + " rows for " + std::to_string(standIn->Units())
 			+ " builder units from " + STAND_IN_FILE + (found ? "" : ", which is missing: every order is left to BARb"));
 		model = std::move(standIn);
+	}
+
+	void LoadFactoryCounts(const std::string& folder)
+	{
+		std::ifstream file(folder + "/" + FACTORY_COUNTS_FILE);
+		if (!file.is_open()) {
+			Log(std::string("no ") + FACTORY_COUNTS_FILE + ": a factory order makes one unit");
+			return;
+		}
+		const int units = factoryCounts.Load(file);
+		Log(std::string("factory orders make as many units as players' orders of the unit type, from ")
+			+ FACTORY_COUNTS_FILE + ": " + std::to_string(units) + " unit types");
 	}
 
 	void UseTrees(const std::shared_ptr<const TreeModel>& loaded)
@@ -2513,6 +2554,9 @@ private:
 
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestStandIn>();
+	FactoryCounts factoryCounts;  // how many units a factory order makes
+	IUnitTask* endedTask = nullptr;  // the task of the order that ended last, and its units
+	int endedUnits = 1;
 	Claims claims;  // metal spots, sites and features taken or refused
 	std::unordered_map<int, Given> orders;  // by unit: the order it is on
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
@@ -2556,6 +2600,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	int result = engine->RegisterGlobalFunction("bool Reason8ModelOrders()", asMETHOD(NextOrders, IsOn), asCALL_THISCALL_ASGLOBAL, object);
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("IUnitTask@+ Reason8GiveOrder(CCircuitUnit@)", asMETHOD(NextOrders, GiveOrder), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("int Reason8OrderUnits(IUnitTask@)", asMETHOD(NextOrders, OrderUnits), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8UsualSpot(float, float)", asMETHOD(NextOrders, UsualSpot), asCALL_THISCALL_ASGLOBAL, object);

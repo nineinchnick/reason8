@@ -635,7 +635,17 @@ Carrying it out
   otherwise the nearest candidate. What a player means by the order, with the
   trees:
 
-  - a unit, by a factory: build it;
+  - a unit, by a factory: build as many as players' orders of that unit type
+    make at that time of the game (`factory_counts.json`), a whole number
+    drawn with their mean, queued as a player clicks them: a ctrl-click for
+    each 20, a shift-click for each 5, a click for each unit left (players
+    click a few of one unit as plain clicks about 5 frames apart, a multiple
+    of 5 with shift), at most 100. The clicks go out in one frame; the
+    governor counts one action per kind of click, as many as a player's burst
+    counts or more (a burst's later clicks fall within 7 frames of the one
+    before and do not count, ADR 0004). The order history records one order,
+    as the decision table does. A factory's reaction batch counts the units
+    the order queued;
   - a structure of a type the team is building already: help build it (repair
     the unfinished structure) instead of starting another, a factory wherever
     it is, any other structure within 600 of the builder (the distance within
