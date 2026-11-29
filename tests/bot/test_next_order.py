@@ -414,3 +414,63 @@ def test_orders_given_as_barbs_tasks_have_no_own_orders():
     for line in ORDER_LINES:
         next_order.count_line(teams, 4, line)
     assert next_order.summary(teams[4])["own_orders"] is None
+
+
+POLICY_LINES = [
+    "model neural_policy_v1_no_strategy (the neural policy) from reason8/policy.r8policy: "
+    "554175 weights, 561 answers, 510 inputs and the entities, read in 0.004 s, 2.26 MB; "
+    "skill 45.5 (the 0.9 quantile of training); 90 metal spots, the first worth 9.02; "
+    "batches of at most 8",
+    "frame 25: armcom 18284 commander: model chose armmex 0.99; 1 of 29 possible of 561 at 10% "
+    "or more: armmex 0.99",
+    "frame 25: armcom 18284 commander: order 2 of the batch: then armmex 0.99",
+    "frame 25: armcom 18284 commander: order 3 of the batch: then armwin 0.87",
+    "frame 25: armcom 18284 commander: order 4 of the batch, armwin, cannot be given: no site "
+    "to build it near the policy's place (64 cells tried); the batch ends",
+    "frame 25: armcom 18284 commander: entities at 711 7215; units "
+    "18284:50:0:-1:0:0:100:100:12:15; features; spots 0:5745:-6903:9.02:0",
+    "the policy's decisions take 0.6 ms to gather the inputs and 0.7 ms in the network, "
+    "a mean of 1",
+    "frame 25: armcom 18284 commander: gave armmex: build armmex, usual spot 1 of 10, "
+    "metal spot 58 at 808 7416, the policy's choice 1, p 0.73, of 90 it sees of 90 spots",
+    "frame 25: armcom 18284 commander: queued armmex: build armmex, metal spot 54 at 536 7168, "
+    "the policy's choice 2, p 0.24, of 89 it sees of 89 spots; order 2 of the batch",
+    "frame 25: armcom 18284 commander: queued armwin: build armwin, a cell near the order "
+    "before at 808 7120, the policy's place 3, p 0.08; order 3 of the batch",
+    "frame 54: armcom 18284 commander: carried out armmex, chosen at frame 25",
+    "frame 54: armcom 18284 commander: carried out armmex, queued at frame 25",
+    "frame 54: armcom 18284 commander: carried out armwin, queued at frame 25",
+    "frame 2545: armrectr 9533 other: model chose reclaim 0.99; 1 of 3 possible of 561 at 10% or "
+    "more: reclaim 0.99",
+    "frame 2545: armrectr 9533 other: gave reclaim: reclaim, cycas8 12447 at 1658 8494, the "
+    "nearest of 2 targets, none of which the policy sees",
+    "frame 2600: armck 22070 construction: model chose armlab 0.44; 1 of 33 possible of 561 at 10% "
+    "or more: armlab 0.44",
+    "frame 2600: armck 22070 construction: gave armlab: build armlab, a free site at 912 7152 near "
+    "the policy's place, after 64 cells that cannot be built on",
+]
+
+
+def test_policy_batches_and_picks_are_counted():
+    teams: dict[int, dict] = {}
+    for line in POLICY_LINES:
+        next_order.count_line(teams, 0, line)
+    team = next_order.summary(teams[0])
+    policy = team["policy"]
+    assert team["model"] == "neural_policy_v1_no_strategy"
+    assert policy["batches"] == 1 and policy["queued"] == 2
+    assert policy["queued_by_position"] == {"2": 1, "3": 1}
+    assert policy["queued_chosen"] == {"armmex": 1, "armwin": 1}
+    assert policy["queued_carried_out"] == 2 and policy["batch_ended_not_given"] == 1
+    assert policy["spots"] == {"policy": 2, "its_first": 1, "nearest_unseen": 0}
+    assert policy["targets"] == {"policy": 0, "its_first": 0, "nearest_unseen": 1}
+    assert policy["places"] == {
+        "policy_cell": 1,
+        "its_first": 0,
+        "site_finder": 1,
+        "median_cell_rank": 3,
+    }
+    assert policy["entities_logged"] == 1 and policy["network_ms"] == 0.7
+    # the queued orders are no decisions of their own, and their extractors are counted
+    assert team["idle_builders"] == 3 and team["carried_out"] == 1
+    assert team["extractors"] == {"usual spot": 1, "BARb's metal spot": 0, "other free spot": 1}

@@ -418,6 +418,36 @@ POSITION = re.compile(r"position (\S+) \(start .*?\), (?:role (\S+), )?(\d+) usu
 INPUTS = re.compile(r"frame \d+: \w+ \d+ \w+: inputs ")
 BARB_ORDERED = re.compile(r"frame \d+: \w+ \d+ \w+: BARb ordered (\S+)$")
 CARRIED_OUT = re.compile(r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), chosen at frame (\d+)$")
+#: The neural policy (ADR 0006): an order of a batch after the first, decided from the one
+#: before it and queued after it; one carried out with the batch's first; the batch ending
+#: on an order that cannot be given; a queued order whose target went away before it was
+#: sent.
+BATCH_CHOICE = re.compile(
+    r"frame (\d+): (\w+) (\d+) (\w+): order (\d+) of the batch: (?:then (\S+) |none, )"
+)
+QUEUED = re.compile(
+    r"frame (\d+): (\w+) (\d+) (\w+): queued (\w+): "
+    r"(build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*); order (\d+) of the batch$"
+)
+QUEUED_CARRIED_OUT = re.compile(
+    r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), queued at frame (\d+)$"
+)
+BATCH_NOT_GIVEN = re.compile(
+    r"frame \d+: \w+ \d+ \w+: order \d+ of the batch, \S+, cannot be given: "
+)
+QUEUED_LEFT_OUT = re.compile(r"frame \d+: \w+ \d+ \w+: queued \S+ left out: ")
+#: How the place or target of an order was chosen, at the end of a "gave" or "queued" line.
+POLICY_PICK = re.compile(
+    r"the policy's choice (\d+), p [\d.]+, of \d+ it sees of \d+ (target|spot)s?"
+)
+NEAREST_UNSEEN = re.compile(r"the nearest of \d+ (target|spot)s?, none of which the policy sees")
+POLICY_CELL = re.compile(r"the policy's place (\d+), p [\d.]+")
+SITE_NEAR_POLICY = re.compile(r"near the policy's place, after (\d+) cells")
+POLICY_TIME = re.compile(
+    r"the policy's decisions take ([\d.e+-]+) ms to gather the inputs and ([\d.e+-]+) ms in "
+    r"the network, a mean of (\d+)"
+)
+ENTITIES = re.compile(r"frame \d+: \w+ \d+ \w+: entities at ")
 HELPS_BUILD = re.compile(r"frame \d+: \w+ \d+: \w+: helps build ")
 ENDED = re.compile(r"model orders ended at frame (\d+), (\w+): (.*); BARb takes over")
 CONTACT = re.compile(r"first contact at frame (\d+), (.*); the model goes on$")
@@ -493,7 +523,48 @@ def new_team() -> dict:
         # them per minute and per builder unit
         "own": [],
         "own_ends": {},  # how the bot's own orders ended, by end
+        # the neural policy's: the batches, and how places and targets were chosen
+        "policy": None,
     }
+
+
+def new_policy() -> dict:
+    return {
+        "batches": 0,  # decisions with an order queued after the first
+        "queued": 0,  # orders queued after the first of their batch
+        "queued_carried_out": 0,
+        "queued_chosen": {},  # by answer
+        "queued_by_position": {},  # orders queued as the batch's second, third, ...
+        "batch_ended_not_given": 0,  # a later order of the batch could not be given
+        "queued_left_out": 0,  # its target went away before it was sent
+        "targets": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
+        "spots": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
+        "places": {"policy_cell": 0, "its_first": 0, "site_finder": 0, "cells_rank": []},
+        "entities_logged": 0,
+        "gather_ms": None,  # the mean over the team's decisions, the last time it was logged
+        "network_ms": None,
+        "timed_decisions": None,
+    }
+
+
+def count_place(counts: dict, place: str) -> None:
+    """How the policy chose the place or target of a given or queued order (`place`, the end
+    of its line)."""
+    if counts["policy"] is None:
+        counts["policy"] = new_policy()
+    policy = counts["policy"]
+    if pick := POLICY_PICK.search(place):
+        group = policy["targets" if pick.group(2) == "target" else "spots"]
+        group["policy"] += 1
+        group["its_first"] += int(pick.group(1)) == 1
+    elif unseen := NEAREST_UNSEEN.search(place):
+        policy["targets" if unseen.group(1) == "target" else "spots"]["nearest_unseen"] += 1
+    elif cell := POLICY_CELL.search(place):
+        policy["places"]["policy_cell"] += 1
+        policy["places"]["its_first"] += int(cell.group(1)) == 1
+        policy["places"]["cells_rank"].append(int(cell.group(1)))
+    elif SITE_NEAR_POLICY.search(place):
+        policy["places"]["site_finder"] += 1
 
 
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
@@ -509,9 +580,46 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         counts["own"].append((int(carried.group(1)), carried.group(2), "carried_out"))
     elif HELPS_BUILD.match(text):
         counts["helped_build"] += 1
+    elif queued := QUEUED.match(text):
+        count_place(counts, queued.group(8))
+        policy = counts["policy"]
+        policy["queued"] += 1
+        answer = queued.group(5)
+        policy["queued_chosen"][answer] = policy["queued_chosen"].get(answer, 0) + 1
+        position = queued.group(9)
+        policy["queued_by_position"][position] = policy["queued_by_position"].get(position, 0) + 1
+        if position == "2":
+            policy["batches"] += 1
+        if queued.group(8).startswith("usual spot"):
+            counts["extractors"]["usual spot"] += 1
+        elif queued.group(8).startswith("metal spot"):
+            counts["extractors"]["other free spot"] = (
+                counts["extractors"].get("other free spot", 0) + 1
+            )
+    elif carried := QUEUED_CARRIED_OUT.match(text):
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["queued_carried_out"] += 1
+    elif BATCH_CHOICE.match(text):
+        pass  # counted by the orders queued
+    elif BATCH_NOT_GIVEN.match(text):
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["batch_ended_not_given"] += 1
+    elif QUEUED_LEFT_OUT.match(text):
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["queued_left_out"] += 1
+    elif ENTITIES.match(text):
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["entities_logged"] += 1
+    elif timing := POLICY_TIME.search(text):
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["gather_ms"] = float(timing.group(1))
+        counts["policy"]["network_ms"] = float(timing.group(2))
+        counts["policy"]["timed_decisions"] = int(timing.group(3))
     elif gave := GAVE.match(text):
         counts["own"].append((int(gave.group(1)), gave.group(2), "given"))
         command, place = gave.group(6), gave.group(8)
+        if "the policy's" in place or "none of which the policy sees" in place:
+            count_place(counts, place)
         if command == "help build":
             counts["helped_build"] += 1
         elif place.startswith("usual spot"):
@@ -738,6 +846,22 @@ def summary(counts: Mapping) -> dict:
             counted["without_order"] = counted.pop("left_to_barb")
         return counted
 
+    policy = counts["policy"]
+    if policy is not None:
+        ranks = sorted(policy["places"]["cells_rank"])
+        policy = {
+            **policy,
+            "places": {
+                **{name: value for name, value in policy["places"].items() if name != "cells_rank"},
+                "median_cell_rank": ranks[len(ranks) // 2] if ranks else None,
+            },
+            "queued_chosen": dict(
+                sorted(policy["queued_chosen"].items(), key=lambda item: (-item[1], item[0]))
+            ),
+            "queued_by_position": dict(
+                sorted(policy["queued_by_position"].items(), key=lambda item: int(item[0]))
+            ),
+        }
     to_barb = counts["outcomes"]["no answers"] if own is not None else left
     without_order = {"without_order": left - to_barb} if own is not None else {}
     return {
@@ -746,6 +870,7 @@ def summary(counts: Mapping) -> dict:
             for name, value in counts.items()
             if name not in ("events", "carried", "own", "own_ends")
         },
+        "policy": policy,
         "own_orders": own,
         "orders_chosen": dict(
             sorted(counts["orders_chosen"].items(), key=lambda item: (-item[1], item[0]))
