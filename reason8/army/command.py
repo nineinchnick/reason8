@@ -3,10 +3,13 @@
 Usage::
 
     uv run reason8 army prepare                  # -> data/cache/army_samples_v1/
+    uv run reason8 army train                    # -> data/models/army_v1.pt
+    uv run reason8 army train --without enemies --name army_v1_no_enemies
 
 `prepare` turns every decision point of the army table into fixed-size arrays
 (`reason8.army.samples`), with the team's vector from the decision table; a stopped run
-goes on where it stopped.
+goes on where it stopped. `train` fits the network (`reason8.army.network`) by imitation
+on the training split (`reason8.army.training`).
 """
 
 from __future__ import annotations
@@ -17,6 +20,11 @@ from pathlib import Path
 from reason8.army import samples
 from reason8.context import army
 from reason8.context.table import dataset_dir as decision_table_dir
+from reason8.models.ngram import models_dir
+
+NAME = "army_v1"
+#: The groups of entities a model can be trained without.
+LEAVE_OUT = ("enemies", "remembered", "hurt")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -28,6 +36,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer.add_argument("--workers", type=int, default=samples.WORKERS)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
     preparer.add_argument("--split", action="append", choices=samples.SPLITS, default=None)
+
+    trainer = commands.add_parser("train", help="train the army model by imitation")
+    trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
+    trainer.add_argument("--out", type=Path, default=models_dir())
+    trainer.add_argument("--name", default=NAME)
+    trainer.add_argument("--epochs", type=float, default=None)
+    trainer.add_argument("--batch", type=int, default=None)
+    trainer.add_argument("--learning-rate", type=float, default=None)
+    trainer.add_argument("--training-games", type=int, default=None)
+    trainer.add_argument("--without", action="append", choices=LEAVE_OUT, default=[])
+    trainer.add_argument("--seed", type=int, default=None)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -41,5 +60,17 @@ def run(args: argparse.Namespace) -> int:
             tuple(args.split or samples.SPLITS),
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
+        return 0
+    if args.action == "train":
+        from reason8.army import training
+
+        config = training.Config(name=args.name)
+        for option in ("epochs", "batch", "learning_rate", "training_games", "seed"):
+            value = getattr(args, option)
+            if value is not None:
+                setattr(config, option, value)
+        for group in args.without:
+            setattr(config, f"use_{group}", False)
+        print(training.train(args.samples, args.out, config))
         return 0
     raise ValueError(args.action)
