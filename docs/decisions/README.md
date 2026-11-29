@@ -17,7 +17,7 @@ number and add it to the list below, which is in the same order.
 - [0004. Play under human-like limits](0004-play-under-human-like-limits.md)
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
 - [0006. One policy decides what, where and on what](0006-one-policy-decides-what-where-and-on-what.md)
-- [0007. First model: trees that decide each builder's next order, played live](0007-play-trees-that-decide-each-builders-next-order.md)
+- [0007. Play trees that decide each builder's next order, until the policy plays better](0007-play-trees-that-decide-each-builders-next-order.md)
 - [0008. Build on BARb's library and give our own orders](0008-build-on-barbs-library-and-give-our-own-orders.md)
 - [0009. Learn from recent ranked 8v8 games on three maps, across patches](0009-choose-the-games-to-learn-from.md)
 - [0010. Download in a fixed order, keep the data in a private S3 bucket by day, run locally first](0010-download-and-store-the-data.md)
