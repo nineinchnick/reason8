@@ -416,6 +416,12 @@ public:
 		std::vector<float> logits(policy::TARGETS, policy::NEGATIVE);
 		const int size = static_cast<int>(query.size());
 		const float has = previous.hasPlace ? 1.f : 0.f;
+		// the small network of the distance from the order before, looked up once
+		const Tensor& nearWeight = Get("near_previous.0.weight");
+		const Tensor& nearBias = Get("near_previous.0.bias");
+		const Tensor& outWeight = Get("near_previous.2.weight");
+		const Tensor& outBias = Get("near_previous.2.bias");
+		std::vector<float> hidden(nearWeight.Rows());
 		for (int slot = 0; slot < policy::TARGETS; ++slot) {
 			const bool isUnit = slot < policy::MAX_UNITS;
 			const bool present = isUnit ? encoded.unitPresent[slot] : encoded.featurePresent[slot - policy::MAX_UNITS];
@@ -428,8 +434,14 @@ public:
 				const float dx = encoded.targetOffsets[2 * slot] - previous.dx;
 				const float dz = encoded.targetOffsets[2 * slot + 1] - previous.dz;
 				const float apart = std::sqrt(dx * dx + dz * dz);
-				const std::vector<float> near = {std::log1p(apart / 100.f), has};
-				logit += Linear("near_previous.2", Relu(Linear("near_previous.0", near)))[0] * has;
+				const float near[2] = {std::log1p(apart / 100.f), has};
+				LinearInto(nearWeight, nearBias, near, hidden.data());
+				for (float& value : hidden) {
+					value = std::max(value, 0.f);
+				}
+				float out = 0.f;
+				LinearInto(outWeight, outBias, hidden.data(), &out);  // its first row: Validate keeps one
+				logit += out * has;
 			}
 			logits[slot] = logit;
 		}
