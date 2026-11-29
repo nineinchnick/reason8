@@ -50,6 +50,11 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   decision record in `docs/decisions/` (see its README). When a decision
   changes, rewrite its record so it states what holds now. Research docs keep
   the evidence and link to the record instead of restating the decision.
+- Research docs keep evidence that lasts: about players, the game, methods,
+  and measured comparisons of models. A diagnosis of the bot as it plays today
+  (why it loses, what is broken) goes in the issue it serves, not in the repo:
+  the fixes it leads to make it outdated at once. Keep the measurement as a
+  command, and the current numbers in the reference docs.
 - Start every research doc with a concise summary: first the verdict in plain
   words, including when the result is negative or the numbers are low, then
   what can be used from it. A reader should know the conclusion and what to do
