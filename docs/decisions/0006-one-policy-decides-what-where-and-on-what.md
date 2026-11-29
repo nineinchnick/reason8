@@ -25,6 +25,12 @@ first wind turbine.
 A player decides what, where and on what at once, sees the map, and follows a
 plan.
 
+Team games are where the bot is wanted and where the data is: Large Team (8
+against 8) is the biggest queue, one game holds 16 players' decisions, and on
+popular team maps each start position has an established opening meta
+([`maps/`](../research/maps/README.md)). In a team game a player is one of
+several, with allies to share the map, the metal and the fights with.
+
 ## Decision
 
 The next model is one neural policy for builders and factories. For the
@@ -55,6 +61,10 @@ library evaluates it in the game and gives the commands itself
 The trees of ADR 0007 stay in the bot until this policy plays better than they
 do against stock BARb.
 
+The policy is learned and played in team games first, as one player of a team.
+PvE modes (Scavengers, Raptors) and free-for-all games are out of scope for
+now.
+
 ## Consequences
 
 - The decision table has to hold, for every order, its target or place and the
@@ -72,5 +82,8 @@ do against stock BARb.
   when players queue several orders at once.
 - Fights, and which areas to hold, are not part of this policy; they follow as
   models of their own or as parts of this one.
+- Team play (answering help requests and raids, following a team captain's
+  requests) becomes part of the policy's inputs and answers later; at first
+  the policy sees its allies only as part of the state.
 - Revisit if the policy does not beat the trees in the game after it reads
   places and targets: then the gap is elsewhere.

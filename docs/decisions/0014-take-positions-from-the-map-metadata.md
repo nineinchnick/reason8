@@ -5,9 +5,11 @@
 
 ## Context
 
-The first milestone learns openings per start position
-([ADR 0018](0018-start-with-team-game-openings.md)), so "position" needs one
-definition that the dataset, the measurements and later the bot all share.
+Players open differently by where they start, and team games are played on
+maps with established start positions
+([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)), so "position"
+needs one definition that the dataset, the measurements and later the bot all
+share.
 
 BAR already defines start positions. Its
 [maps-metadata](https://github.com/beyond-all-reason/maps-metadata) repository

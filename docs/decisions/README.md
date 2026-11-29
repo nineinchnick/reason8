@@ -28,4 +28,3 @@ number and add it to the list below, which is in the same order.
 - [0015. Learn from orders joined with the state just before them](0015-learn-from-orders-joined-with-the-state-before-them.md)
 - [0016. Evaluate on held-out games, split by match, one step per decision](0016-evaluate-on-held-out-games.md)
 - [0017. Ship the model as generated tables in a BARb variant](0017-ship-the-model-as-tables-in-a-barb-variant.md)
-- [0018. Start with team-game openings per start position](0018-start-with-team-game-openings.md)

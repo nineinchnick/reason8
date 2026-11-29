@@ -22,8 +22,8 @@ routes past it ([`in-game.md`](../reference/in-game.md)):
 
 For the first milestone the model's output is small and known before the game
 starts: one opening per map, side and start position
-([ADR 0018](0018-start-with-team-game-openings.md)). The next pieces of work
-need more, and the scripts cannot give it:
+([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)). The next
+pieces of work need more, and the scripts cannot give it:
 
 - Models that decide from the game state
   ([ADR 0011](0011-parse-replays-into-tables.md)). Scripts see own resources,
