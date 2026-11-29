@@ -615,10 +615,10 @@ The mask and the choice
 : The library removes the answers the idle builder can never carry out, by its
   unit definition as the game loaded it: units outside its build list, jobs
   its definition does not allow, and every job for a factory. It also holds
-  back, for 30 s of game time, every answer this builder could not carry out
-  (below). It rescales the rest to sum to one and draws among those of at
-  least 10%, in proportion to their probabilities. What the team cannot afford
-  stays possible.
+  back every answer this builder could not carry out lately (below). It
+  rescales the rest to sum to one and draws among those of at least 10%, in
+  proportion to their probabilities. What the team cannot afford stays
+  possible.
 
 Carrying it out
 
@@ -753,7 +753,8 @@ Carried out
 Drawn again
 
 : An order that cannot be given (no target for the job, no free metal spot or
-  site) is held back for the builder for 30 s, and the choice is drawn again
+  site) sent no command; it is held back for the builder until its next
+  decision, 5 s on, when a target may have come, and the choice is drawn again
   at once from the same answers without it, rescaled, as if the mask had
   removed it: the model is not consulted again. This goes on until an order
   can be given or no answer of 10% is left, at most 10 times.
@@ -771,7 +772,7 @@ flowchart TD
     model -->|"no answer of 10%"| wait["waits 5 s"]
     wait --> idle
     model --> place["place or target<br/>(PlacesAndTargets)"]
-    place -->|"none"| again["held back 30 s,<br/>drawn again without it"]
+    place -->|"none"| again["held back 5 s,<br/>drawn again without it"]
     again --> place
     again -->|"none left"| wait
     place --> order["the bot's commands"]

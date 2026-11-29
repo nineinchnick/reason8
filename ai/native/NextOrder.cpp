@@ -475,7 +475,7 @@ public:
 		}
 		const int frame = circuit->GetLastFrame();
 		const bool isSameDecision = last.builder.unitId == unit->GetId() && last.builder.frame == frame;
-		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "waits");
+		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "waits", NOT_GIVEN_FRAMES);
 		return isSameDecision ? Choose(unit->GetCircuitDef(), "drawn again: ") : "";
 	}
 
@@ -2006,10 +2006,11 @@ private:
 		return Describe(builder);
 	}
 
-	void Fail(int unitId, const std::string& order, const std::string& reason, const std::string& then)
+	void Fail(int unitId, const std::string& order, const std::string& reason, const std::string& then,
+		int holdFrames = COOL_DOWN_FRAMES)
 	{
 		const int frame = circuit->GetLastFrame();
-		if (book.Failed(unitId, order, frame)) {
+		if (book.Failed(unitId, order, frame, holdFrames)) {
 			const auto unit = idle.find(unitId);
 			if (unit != idle.end() && unit->second.busyFrom == frame) {
 				unit->second.busyFrom = -1;  // never given: it stayed idle
