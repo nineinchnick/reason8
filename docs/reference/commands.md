@@ -97,13 +97,13 @@ order and what each one talks to.
   from the policy's own earlier orders, as the library does, and set them
   beside the players' ([workflow](workflows.md#training-the-neural-policy)).
 
-`bot export-reactions`, `bot export-next-order`, `bot build`
-: Export the bot's reaction delays, and what it needs besides the model to
-  decide builders' next orders, into `ai/Reason8`; build the Reason8 AI from
-  BARb, our build of BARb's library, `ai/Reason8` and the learned trees, or
-  with `--policy` the neural policy (`--limits-only` builds `BARbLimited`,
-  stock BARb under the bot's limits)
-  ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
+`bot export-reactions`, `bot export-factory-counts`, `bot export-next-order`, `bot build`
+: Export the bot's reaction delays, how many units a player's factory order
+  makes, and what it needs besides the model to decide builders' next orders,
+  into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
+  library, `ai/Reason8` and the learned trees, or with `--policy` the neural
+  policy (`--limits-only` builds `BARbLimited`, stock BARb under the bot's
+  limits) ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
 `bot game`, `bot check`

@@ -17,6 +17,7 @@ from reason8.analysis import (
     reactions,
 )
 from reason8.bot import build, check, game, next_order
+from reason8.bot import factory_counts as bot_factory_counts
 from reason8.bot import reactions as bot_reactions
 from reason8.cloud import content as cloud_content
 from reason8.cloud import down as cloud_down
@@ -116,6 +117,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "export-reactions",
                 bot_reactions,
                 "export the bot's reaction delays and batches (ADR 0004)",
+            ),
+            (
+                "export-factory-counts",
+                bot_factory_counts,
+                "export how many units a player's factory order makes",
             ),
             ("game", game, "write the start script of an 8v8 AI game"),
             ("check", check, "check from a replay and its log that the model decided"),

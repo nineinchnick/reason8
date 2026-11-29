@@ -403,6 +403,7 @@ headless engine or a BAR install ([`in-game.md`](in-game.md#what-we-built)).
 sequenceDiagram
     actor Person
     participant Reactions as reason8 bot export-reactions
+    participant Counts as reason8 bot export-factory-counts
     participant NextOrder as reason8 bot export-next-order
     participant Repo as ai/Reason8
     participant Models as data/models
@@ -411,6 +412,8 @@ sequenceDiagram
     participant Engine as engine folder
     Person->>Reactions: no arguments
     Reactions->>Repo: reactions.json, from reactions/idle.parquet
+    Person->>Counts: no arguments
+    Counts->>Repo: factory_counts.json, from context_v3 and state-v7
     Person->>NextOrder: --data-dir data/bar --game GAME
     NextOrder->>Repo: next_order.json from openings_v2, stand_in.json from context_v3
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR
@@ -425,10 +428,13 @@ sequenceDiagram
 `reason8 bot export-reactions` writes the bot's reaction delays and batches
 ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)) from the
 reaction times of `reason8 analysis reactions`
-(`data/reactions/idle.parquet`). `reason8 bot export-next-order` writes the
-usual metal spots of each position, from the openings, and the stand-in. The
-learned model decides every builder's next order for the whole game.
-`bot build` copies it from the data directory's `models/` (`--model`:
+(`data/reactions/idle.parquet`). `reason8 bot export-factory-counts` writes
+how many units a player's factory order makes, by unit type and phase of the
+game, from the factory orders of the decision table and the units those
+factories started in the re-simulated games. `reason8 bot export-next-order`
+writes the usual metal spots of each position, from the openings, and the
+stand-in. The learned model decides every builder's next order for the whole
+game. `bot build` copies it from the data directory's `models/` (`--model`:
 `whole_game/builder_v2` by default, another name there or a path, `none` for
 none; `--policy NAME` plays the neural policy instead); it is built from
 players' data and is never committed. Without it the AI plays `stand_in.json`,
@@ -439,6 +445,7 @@ until `ai/native` changes.
 
 ```sh
 uv run reason8 bot export-reactions
+uv run reason8 bot export-factory-counts
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
