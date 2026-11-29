@@ -22,13 +22,14 @@ of learning, not the goal.
 
 Copying players is not enough on its own. A model that predicts the next order
 of held-out games better did not play better: the whole-game model got 61.8%
-of orders right against 56.9%, and the bot playing it had built 39% of BARb's
-metal value at 20:00
+of orders right against 56.9% for the model of the openings, and the bot
+playing it built less, 83% of stock BARb's metal value at 10:00 against 91%
+for the openings' model with BARb taking over at first contact
 ([`whole-game-model.md`](../research/whole-game-model.md),
-[`evaluation.md`](../reference/evaluation.md)). The player's rating as an
-input changed nothing measurable. A copy of an average player also has no
-reason to prefer what wins, and each choice no player made leads to states no
-player was in.
+[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
+The player's rating as an input changed nothing measurable. A copy of an
+average player also has no reason to prefer what wins, and each choice no
+player made leads to states no player was in.
 
 ## Decision
 
