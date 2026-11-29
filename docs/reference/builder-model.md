@@ -2,7 +2,7 @@
 
 The builders' model decides, during the game, the next order for an idle
 builder, any unit with build power: a unit to build or a job
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 It is gradient-boosted trees trained on the decision table `context_v3`, every
 order of the first 20 minutes ([`context-dataset.md`](context-dataset.md)),
 and written to a plain JSON file that the game library evaluates with its own
@@ -26,7 +26,7 @@ uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 
 `reason8 model train` trains two models with the same settings, one with the
 player's skill as an input (`builder_v2`) and one without
-(`builder_v2_no_skill`); the in-game measures choose between them (ADR 0019).
+(`builder_v2_no_skill`); the in-game measures choose between them (ADR 0007).
 For each it writes:
 
 `<name>.json`
@@ -185,7 +185,7 @@ this version cannot evaluate gets a new format name. Abridged:
   the table (`training.mask_game_version`), as written.
 
 `choice`
-: The threshold of ADR 0019's choice and the name of the unknown answer.
+: The threshold of ADR 0007's choice and the name of the unknown answer.
 
 `training`
 : When, from which code and with which XGBoost the model was trained, its
@@ -372,7 +372,7 @@ and whether that is exactly what the model was trained on.
 `step_idx`
 : *Table:* how many steps the player had made before this one: their build
   orders and jobs, a run of orders of one answer at most 6 frames apart being
-  one step ([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md)).
+  one step ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
 : *Library:* the number of steps of the bot's earlier orders by the same rule:
   the model's orders that were carried out (their task lasted a second, or
   finished a build sooner; [`in-game.md`](in-game.md#when-the-model-decides)),
@@ -506,7 +506,7 @@ and whether that is exactly what the model was trained on.
 : *Table:* the player's rating before the game.
 : *Library:* the AI option `skill`; when it is empty, the 0.9 quantile of
   `training.skill_quantiles` (43.9 for `builder_v1`): high, but inside the
-  range seen in training, as ADR 0019 asks. Absent from `builder_v1_no_skill`.
+  range seen in training, as ADR 0007 asks. Absent from `builder_v1_no_skill`.
 : *Exact:* not a measurement; chosen.
 
 ### Inputs the library cannot compute exactly
@@ -524,7 +524,7 @@ cannot give the value the model learned from:
 They are inputs of the first version only: `builder_v1` and
 `builder_v1_no_skill` have them, and the library gives its best approximation
 of each as described above. `builder_v2` leaves them out
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 On the openings leaving all three out cost 0.1 point of top-1 (0.0 to 0.2) and
 0.006 nats on validation
 ([`context.md`](../research/context.md#inputs-the-game-cannot-give-exactly)).

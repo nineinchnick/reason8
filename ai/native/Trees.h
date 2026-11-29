@@ -1,4 +1,4 @@
-/* Reason8 builder model: the trees of ADR 0019, read from their file
+/* Reason8 builder model: the trees of ADR 0007, read from their file
  * (format reason8.builder-trees/1, docs/reference/builder-model.md) and
  * evaluated without XGBoost. GPL-2.0-or-later.
  *

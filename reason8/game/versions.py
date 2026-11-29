@@ -1,6 +1,6 @@
 """Game versions, balance patches and the version policy.
 
-Evidence in docs/research/game-versions.md, decision in ADR 0015 (docs/decisions/).
+Evidence in docs/research/game-versions.md, decision in ADR 0020 (docs/decisions/).
 
 A game version looks like ``Beyond All Reason test-32018-ad135b9``. Games are released from
 the `stable` branch of Beyond-All-Reason: the number is the commit count of that branch at

@@ -13,7 +13,7 @@ BAR's map metadata recommends start positions per map, each with a role, and the
 them before the start. A player's *position* is the nearest recommended start position of
 their team's side, taken from the game's own ``mapmetadata_startpos`` lobby option or, when
 the game has none, from the pinned map list (`reason8.game.maps`). See
-docs/decisions/0011-take-positions-from-the-map-metadata.md and docs/research/maps/.
+docs/decisions/0014-take-positions-from-the-map-metadata.md and docs/research/maps/.
 
 `replay_positions()` is the one definition of a player's position, and `start_setup()` says
 whether the game showed the recommended positions and used the map's default start boxes.

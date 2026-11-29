@@ -1,7 +1,7 @@
 /* Reason8 command budget: counts a team's unit commands as actions, the way
  * docs/research/apm.md counts a player's (one action for each kind of order in
- * a frame, ADR 0008), and holds back the commands that
- * would take more actions than the budget of ADR 0008 allows, to send them
+ * a frame, ADR 0004), and holds back the commands that
+ * would take more actions than the budget of ADR 0004 allows, to send them
  * later in order. Knows nothing of the engine, so test_budget.cpp can run it
  * alone. GPL-2.0-or-later. */
 
@@ -38,7 +38,7 @@ struct Window {
 	int untilFrame;  // the window applies while it ends before this frame; 0 = always
 };
 
-/* ADR 0008, skill band 30-40: any 1 s, any 10 s, any 60 s (40 in the first two
+/* ADR 0004, skill band 30-40: any 1 s, any 10 s, any 60 s (40 in the first two
  * minutes, 90 after) and the game average of 50 a minute over any 5 minutes. */
 inline std::vector<Window> Band30To40()
 {

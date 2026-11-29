@@ -58,7 +58,7 @@ Columns that matter:
 ## The first slice
 
 The slice is recorded as
-[ADR 0014](../decisions/0014-first-training-slice.md).
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md).
 
 Defaults of `reason8.data.matches.select_matches()`:
 
@@ -150,7 +150,7 @@ evaluation set.
 have locally (`2026.09.03`). Re-simulating replays needs the exact engine and
 game version, so most of the slice needs other engines; reading the orders
 from the replay's commands needs none. How far back to go is settled in
-[ADR 0015](../decisions/0015-train-across-balance-patches.md): the whole
+[ADR 0020](../decisions/0020-train-across-balance-patches.md): the whole
 window, across balance patches. `select_matches(min_build=...)` cuts at a
 patch if that ever changes
 ([`game-versions.md`](../research/game-versions.md)).
@@ -169,12 +169,12 @@ version, and a `status`: `ok`, `missing` (404 or 410, not asked for again) or
 the run. `--limit N` stops once N replays of the download order are on disk,
 so rerunning it downloads nothing; missing replays are replaced by the next
 ones in the order. The order is recorded as
-[ADR 0016](../decisions/0016-download-and-store-the-data.md): pseudo-random
+[ADR 0010](../decisions/0010-download-and-store-the-data.md): pseudo-random
 within each map, with the maps taking turns.
 
 Downloaded replays are also kept in a private S3 bucket, the shared copy of
 the data directory
-([ADR 0016](../decisions/0016-download-and-store-the-data.md)). When it is
+([ADR 0010](../decisions/0010-download-and-store-the-data.md)). When it is
 configured (`REASON8_S3_URI` or `--s3-uri`), `download` looks for each missing
 replay in the bucket first and copies it from there without a request to BAR's
 servers, and uploads every replay it does get from BAR's servers to the
@@ -215,7 +215,7 @@ is theirs to set.
 Replays, the Parquet tables of the parsed replays and state files are kept in
 daily partitions by the day the match started, Hive style, the same in the
 data directory and in the bucket
-([ADR 0016](../decisions/0016-download-and-store-the-data.md)):
+([ADR 0010](../decisions/0010-download-and-store-the-data.md)):
 
 ```
 data/

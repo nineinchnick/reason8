@@ -1,14 +1,14 @@
-# 0016. Download in a fixed order, keep the data in a private S3 bucket by day, run locally first
+# 0010. Download in a fixed order, keep the data in a private S3 bucket by day, run locally first
 
 - **Status:** Accepted
 - **Date:** 2026-11-26
 
 ## Context
 
-The first slice ([ADR 0014](0014-first-training-slice.md)) holds about 43k
-games. Their replays come from BAR's community-funded object storage, which
-should be asked for each file once, and bulk downloads need the BAR
-infrastructure developers' agreement first
+The first slice ([ADR 0009](0009-choose-the-games-to-learn-from.md)) holds
+about 43k games. Their replays come from BAR's community-funded object
+storage, which should be asked for each file once, and bulk downloads need the
+BAR infrastructure developers' agreement first
 ([`dataset.md`](../reference/dataset.md)). Replays older than a year may
 expire there, so a replay we lose may be gone for good.
 
@@ -30,7 +30,7 @@ the tables of the parsed replays, the match dumps, re-simulated state,
 datasets and models. Parsing the whole slice takes 88.5 hours of compute
 ([`replay-format.md`](../reference/replay-format.md)), and re-simulating it
 much longer
-([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)). Work runs
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)). Work runs
 in several git worktrees and will run on more machines, each needing the same
 data without downloading it from BAR again. The whole slice is about 175 GB of
 replays in some 43k files and about 64 GB of tables, while much of the work
@@ -66,8 +66,8 @@ a local data directory is a working copy that can be rebuilt from it.
   of the replay's file name, which every derived file keeps; a name that
   doesn't start with a date goes to `date=unknown`.
 - The parsed replays are the Parquet tables
-  ([ADR 0005](0005-learn-decisions-with-their-context.md)) of the `tables`
-  area, with the same partitions and **one file per table and day**:
+  ([ADR 0011](0011-parse-replays-into-tables.md)) of the `tables` area, with
+  the same partitions and **one file per table and day**:
   `tables/date=YYYY-MM-DD/YYYY-MM-DD.commands.parquet`, and likewise for the
   other tables ([`replay-format.md`](../reference/replay-format.md#tables)). A
   file per replay would make about 43k small files per table, each with its
@@ -109,7 +109,7 @@ a local data directory is a working copy that can be rebuilt from it.
 
 **Compute.** Run everything locally first. Bulk re-simulation can run on spot
 instances in the bucket's region
-([ADR 0020](0020-re-simulate-in-bulk-on-spot-instances.md)).
+([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 ## Consequences
 

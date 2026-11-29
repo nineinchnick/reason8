@@ -1,4 +1,4 @@
-# 0008. Play under human-like limits
+# 0004. Play under human-like limits
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
@@ -112,8 +112,8 @@ uses it:
    to pay with), and a bot that waits blindly leaves a factory idle for most
    of the opening. Leaving a unit idle is a decision for the model that orders
    the builders
-   ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)), which
-   sees the economy.
+   ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)),
+   which sees the economy.
 2. **Queue ahead.** When the bot gives orders it queues as the player did: the
    whole drag for a builder, several units for a factory, so that a unit stays
    busy until it needs attention again. Changing a queue already given, in
@@ -130,7 +130,7 @@ The command-rate windows above cap all of it.
 A command over the budget is held, not dropped: dropping it leaves BARb
 believing the order was given, and a unit can stand idle until a task times
 out. The command governor in our build of BARb's library
-([ADR 0007](0007-ship-the-model-as-tables-in-a-barb-variant.md)) counts every
+([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)) counts every
 command the bot sends as above, holds the ones that would take an action the
 budget has no room for, and sends them later, in the order they were given.
 When an action fits, the held commands of its kind go with it; each other kind
@@ -151,7 +151,7 @@ The bot plays as the 30-40 band by default, a strong player, as the README's
 - Game state used for training has to be what the player could see, not the
   spectator's full view: the team's own and its allies' state, and enemy units
   only with line of sight per ally team
-  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)).
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - The in-game side needs explicit limits on command rate and reaction time:
   the windows above, enforced on every command the bot sends by the governor,
   and the reaction delays, which the scripts draw

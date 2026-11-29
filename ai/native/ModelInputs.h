@@ -26,7 +26,7 @@ inline const char* const START_ANSWER = "<start>";
 /* The type of the units of no listed type (reason8.context.table.OTHER). */
 inline const char* const OTHER_TYPE = "other";
 /* An order this many frames or fewer after an order of the same answer is part of its
- * step (reason8.openings.dataset.STEP_FRAMES, ADR 0013). */
+ * step (reason8.openings.dataset.STEP_FRAMES, ADR 0016). */
 constexpr int STEP_FRAMES = 6;
 
 /* A unit name without its faction prefix: armlab and corlab are both lab

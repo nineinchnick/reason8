@@ -1,4 +1,4 @@
-# 0009. Start with team-game openings per start position
+# 0018. Start with team-game openings per start position
 
 - **Status:** Accepted
 - **Date:** 2026-11-23
@@ -23,13 +23,13 @@ Whole-game macro is learned from 1v1 games in milestone 2. PvE modes
 ## Consequences
 
 - Start positions need one definition, per map
-  ([ADR 0011](0011-take-positions-from-the-map-metadata.md)), and so does
-  where an opening ends ([ADR 0012](0012-end-openings-at-first-contact.md)).
+  ([ADR 0014](0014-take-positions-from-the-map-metadata.md)), and so does
+  where an opening ends ([ADR 0019](0019-end-openings-at-first-contact.md)).
 - The opening is learned with its context
-  ([ADR 0005](0005-learn-decisions-with-their-context.md)), so even the first
-  milestone re-simulates a sample of games.
+  ([ADR 0011](0011-parse-replays-into-tables.md)), so even the first milestone
+  re-simulates a sample of games.
 - Success is measured on one map, Supreme Isthmus
-  ([ADR 0003](0003-define-success-as-in-game-measures.md)); the other maps of
-  the slice test how far the models carry.
+  ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)); the other maps
+  of the slice test how far the models carry.
 - Team play (help requests, raids, captain requests) becomes part of the goal
   for later milestones.

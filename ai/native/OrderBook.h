@@ -1,5 +1,5 @@
 /* Reason8 order book: what became of the model's orders for idle builders
- * (ADR 0019), without the engine. GPL-2.0-or-later.
+ * (ADR 0007), without the engine. GPL-2.0-or-later.
  *
  * An order the model chose is carried out once its task has lasted
  * CARRIED_OUT_FRAMES, or once the builder is idle again after a task that

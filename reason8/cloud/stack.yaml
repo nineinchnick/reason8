@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Reason8 cloud workers: spot instances that re-simulate the replays of a
-  queue and write their state to the bucket (`reason8 cloud up`, ADR 0020).
+  queue and write their state to the bucket (`reason8 cloud up`, ADR 0013).
   Nothing runs until `reason8 cloud run` raises the group's desired capacity,
   and the workers terminate themselves when the queue is empty.
 

@@ -1,7 +1,7 @@
 # Actions per minute of human players
 
 The bot plays under human-like limits
-([ADR 0008](../decisions/0008-play-under-human-like-limits.md)), and the
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and the
 command rate is one of them. This document measures how many actions people
 take per minute in the games of the slice, how that changes over a game and
 with skill, and how fast they act in bursts. Code: `reason8/analysis/apm.py`.
@@ -20,7 +20,7 @@ from the tables of the whole slice, counting each kind of order in a frame
 ([below](#what-counts-as-an-action)): about 3.5 hours with 3 processes on a
 machine that was also playing games, within 8 GB.
 
-The limits recommended for the bot are in ADR 0008; this document holds the
+The limits recommended for the bot are in ADR 0004; this document holds the
 measurements.
 
 ## Summary
@@ -44,7 +44,7 @@ second goes from 11 to 13, in any 10 seconds from 47 to 56
 ([The count by kind of order](#the-count-by-kind-of-order)). The counts are
 not yet checked against BAR's own in-game number.
 
-Used in [ADR 0008](../decisions/0008-play-under-human-like-limits.md): the
+Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the
 bot's action budget per skill band is rounded from these measurements.
 
 ## What counts as an action
@@ -72,7 +72,7 @@ and widgets alike, and it counts:
   unit gets in the frame it is finished (`UnitFinished`, so the settings a
   widget gives a new unit at once).
 
-We count per player as ADR 0008 says: a `COMMAND` packet goes to the player's
+We count per player as ADR 0004 says: a `COMMAND` packet goes to the player's
 current selection (the last `select` event, pregame ones included), an
 `AICOMMAND`/`AICOMMANDS` packet to the units it lists, and
 
@@ -91,7 +91,7 @@ current selection (the last `select` event, pregame ones included), an
 
 With these rules a dragged line of buildings is one action, and so are a
 formation move and a held right button (each repeat comes within 7 frames of
-the one before), which is what ADR 0008 asks for: an action is a step, however
+the one before), which is what ADR 0004 asks for: an action is a step, however
 many orders of one kind it holds.
 
 Gex (`Varunda/gex`), which shows APM per player on its match pages, takes it
@@ -321,7 +321,7 @@ and a p99 of 13.
 
 Until 2026-11-28 this document counted at most one action a frame, as BAR's
 gadget does, and every command to a unit as the gadget would but for the frame
-a unit is finished. ADR 0008 now counts each kind of order in a frame and
+a unit is finished. ADR 0004 now counts each kind of order in a frame and
 leaves out a new unit's first commands
 ([What counts as an action](#what-counts-as-an-action)). The same games,
 counted both ways:
@@ -351,7 +351,7 @@ counted both ways:
   11 in the five bands to 11, 12, 13, 14 and 14, in any 10 seconds from 35,
   42, 50, 49 and 48 to 38, 49, 59, 59 and 60.
 
-ADR 0008's bands are rounded from these figures. With the count by kind their
+ADR 0004's bands are rounded from these figures. With the count by kind their
 1-second and 10-second caps rise (the 30-40 band's from 11 and 50 to 14 and
 60), the 40-and-up band's cap on a minute of the first two falls from 50 to 45
 (its p90 from 48 to 46), and the other caps stay within rounding.

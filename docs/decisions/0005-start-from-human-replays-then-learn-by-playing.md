@@ -1,4 +1,4 @@
-# 0004. Start from human replays, then learn to win by playing
+# 0005. Start from human replays, then learn to win by playing
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -6,7 +6,7 @@
 ## Context
 
 The bot is meant to challenge human players while playing under the
-constraints they have ([ADR 0008](0008-play-under-human-like-limits.md)): it
+constraints they have ([ADR 0004](0004-play-under-human-like-limits.md)): it
 should try to win, and what makes it interesting is the strategies it uses.
 BAR's own AI, BARb, plays from hand-written rules and tables and has no
 strategy to speak of.
@@ -45,7 +45,7 @@ Learn in two stages:
 
 The second stage starts as soon as the imitation policy plays whole games with
 its own orders
-([ADR 0021](0021-one-policy-decides-what-where-and-on-what.md)), not only
+([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)), not only
 after imitation "works" by a prediction score.
 
 ## Consequences
@@ -53,16 +53,16 @@ after imitation "works" by a prediction score.
 - We need a replay pipeline: selection, polite download, parsing, and
   re-simulation for game state.
 - Prediction of held-out games stays a development measure
-  ([ADR 0013](0013-evaluate-on-held-out-games.md)); whether the bot succeeds
+  ([ADR 0016](0016-evaluate-on-held-out-games.md)); whether the bot succeeds
   is measured in the game
-  ([ADR 0003](0003-define-success-as-in-game-measures.md)).
+  ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 - The second stage needs many games. A 20-minute game of 8 against 8 costs
   about six minutes of a core and about $0.006 on spot instances
-  ([ADR 0020](0020-re-simulate-in-bulk-on-spot-instances.md)), so thousands of
+  ([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)), so thousands of
   games are affordable and millions are not: the method has to learn from few
   games, and how is open (ranking candidate orders with a model of who wins,
   weighting imitation by outcome, reinforcement learning on top).
-- Winning must not cost the constraints: the limits of ADR 0008 are part of
+- Winning must not cost the constraints: the limits of ADR 0004 are part of
   the game the bot learns to win.
 - Strategies have to stay distinct and coherent through a game, so the policy
-  is told which one it plays (ADR 0021).
+  is told which one it plays (ADR 0006).

@@ -6,11 +6,11 @@
 --   profile     = hard   The only profile the variant is built with.
 --
 -- Three are Reason8's own, read by our BARb library:
---   command_budget       How the AI keeps to the action budget of ADR 0008.
+--   command_budget       How the AI keeps to the action budget of ADR 0004.
 --   builder_orders       Who decides the builders' orders: the opening table
 --                        during the opening, or the model for the whole
---                        game (ADR 0019).
---   skill                The player's skill the model is told (ADR 0019);
+--                        game (ADR 0007).
+--   skill                The player's skill the model is told (ADR 0007);
 --                        empty: the 90th percentile of the players it was
 --                        trained on.
 

@@ -5,8 +5,8 @@ of the next step of an opening (a drag of buildings or a quick run of clicks
 on one unit is one step), from the steps before it and what is known before
 the game: the player's faction, the map and the start position. An opening
 ends at the player's first contact with the enemy
-([ADR 0012](decisions/0012-end-openings-at-first-contact.md)). The protocol is
-[ADR 0013](decisions/0013-evaluate-on-held-out-games.md), the data
+([ADR 0019](decisions/0019-end-openings-at-first-contact.md)). The protocol is
+[ADR 0016](decisions/0016-evaluate-on-held-out-games.md), the data
 [`openings-dataset.md`](reference/openings-dataset.md). Code:
 `reason8/models/`.
 
@@ -29,9 +29,9 @@ count jobs as answers and cannot be compared with the 48.1%; they are in
 
 The saved 4-gram is what the bot plays now: its openings are human openings
 chosen by how likely the model finds them ([below](#using-it-in-the-game),
-[ADR 0007](decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)). The
+[ADR 0017](decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)). The
 first learned model to replace it is trees asked by every builder
-([ADR 0019](decisions/0019-first-model-trees-asked-by-every-builder.md)).
+([ADR 0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ```sh
 uv run reason8 baseline                 # validation: compare and choose
@@ -278,7 +278,7 @@ carry most of it, the wind nothing.
 The builder model's table (`context_v2`) gives every order the builders it
 went to and adds the builders' jobs (assist, reclaim, repair, resurrect) as
 answers, with build power and skill
-([ADR 0019](decisions/0019-first-model-decides-each-builders-next-order.md)).
+([ADR 0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 Its steps are not those of the scores above: a fifth of them are jobs. On the
 whole context sample (2,996 games; 286 in test, 129,525 steps), with the mask
 of answers a builder cannot give:
@@ -287,7 +287,7 @@ of answers a builder cannot give:
 | ------------------------------------ | ----------------- | ----------------- | ----------------- | ------------------- |
 | trees: order history                 | 2,411 table games | 56.0% (55.6–56.4) | 85.5% (85.2–85.9) | 1.260 (1.247–1.272) |
 | trees: order history and the builder | 2,411 table games | 60.5% (60.1–60.9) | 88.2% (87.9–88.5) | 1.131 (1.118–1.145) |
-| trees: the inputs of ADR 0019        | 2,411 table games | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) |
+| trees: the inputs of ADR 0007        | 2,411 table games | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) |
 
 What each group adds per kind of builder, how well a job is told from a build,
 skill, the mask and the two ways of scoring an order to several builders:
@@ -296,8 +296,8 @@ skill, the mask and the two ways of scoring an order to several builders:
 ### The first model
 
 The model of
-[ADR 0019](decisions/0019-first-model-decides-each-builders-next-order.md), as
-the game library evaluates it
+[ADR 0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+as the game library evaluates it
 ([`builder-model.md`](reference/builder-model.md)): trees with the history of
 one step, the builder, time, economy, own units, build power and skill,
 trained on the order view of `context_v2` for 100 rounds, with and without
@@ -335,7 +335,7 @@ and the inputs the game cannot give exactly:
 - **Merging quick runs of clicks lowers the scores of the history models.** A
   run of clicks on one unit within 0.2 s used to be several steps, the later
   ones nearly free to predict. Merged into one step, as drags are
-  ([ADR 0013](decisions/0013-evaluate-on-held-out-games.md)), they take 13% of
+  ([ADR 0016](decisions/0016-evaluate-on-held-out-games.md)), they take 13% of
   the steps away, and the models that predict repeats lose the most: the
   repeat baseline 8 points of top-1, the n-grams 3 to 5.
 - **More games help the longer history most.** With 8 times the training games
@@ -371,7 +371,7 @@ and the inputs the game cannot give exactly:
   points after step 10. The first step is right 97% of the time, 5.7 points
   more than without the position.
 - **No era stands out.** Top-1 is 47.4 to 48.5% in every opening era, as ADR
-  0015 expected.
+  0020 expected.
 - **Raw orders flatter.** On raw orders, where a drag counts each building and
   a run of clicks each click, the faction trigram scores 60.4% top-1, the
   number the earlier measurements in [`maps/`](research/maps/README.md)
@@ -388,7 +388,7 @@ and the inputs the game cannot give exactly:
 trained on (`TrainedOn`: the first and last build and every unit it can order)
 and the dataset's manifest. `load_model()` reads it back and `check_model()`
 runs `check_game_version()`
-([ADR 0015](decisions/0015-train-across-balance-patches.md)): it warns when
+([ADR 0020](decisions/0020-train-across-balance-patches.md)): it warns when
 the game is a month or an opening-changing patch ahead of the training data
 and refuses when the model can order a unit the game does not have.
 

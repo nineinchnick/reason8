@@ -1,7 +1,7 @@
 # Where players really start
 
 A player's position
-([ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md)) is
+([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)) is
 taken from the start point a replay records. That point is not always where
 the player's commander started. This document measures how often, why, and
 what it does to the openings; the decision is in the ADR.
@@ -9,7 +9,7 @@ what it does to the openings; the decision is in the ADR.
 Data: the opening dataset `openings_v2` (670,814 openings of 42,095 games on
 the three maps of the first training slice, built on 2026-11-24) and the 2,996
 of its games that were re-simulated by 2026-11-28
-([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md)),
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)),
 47,617 players. The game's rules are those of `game_initial_spawn.lua` and
 `game_draft_spawn_order.lua` in BAR's `luarules/gadgets/` (read in game
 version test-32096).

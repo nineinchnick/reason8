@@ -3,8 +3,8 @@
 On the popular team maps every start position has a role and an expected
 opening: the **meta**. This directory describes it for the three maps of the
 first training slice
-([ADR 0014](../../decisions/0014-first-training-slice.md)), with numbers from
-replays:
+([ADR 0009](../../decisions/0009-choose-the-games-to-learn-from.md)), with
+numbers from replays:
 
 - [Supreme Isthmus v2.1](supreme-isthmus.md)
 - [All That Glitters v2.2.3](all-that-glitters.md)
@@ -14,7 +14,7 @@ Each document lists the map's positions with the community sources for them,
 says how the games were set up, measures how alike the openings of each
 position are, and tests whether a position can be recognised from the builds.
 How positions are defined is
-[ADR 0011](../../decisions/0011-take-positions-from-the-map-metadata.md).
+[ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md).
 Code: `reason8/game/maps.py` (BAR's map list), `reason8/game/positions.py`
 (positions and start setup), `reason8/openings/extract.py` (what an opening
 is) and `reason8/analysis/map_meta.py` (the measurement).
@@ -36,12 +36,12 @@ The samples are small: 81 to 148 games per map, 73 to 151 openings per
 position.
 
 Used in
-[ADR 0011](../../decisions/0011-take-positions-from-the-map-metadata.md) (a
+[ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md) (a
 player's position is the nearest recommended start position) and
-[ADR 0009](../../decisions/0009-start-with-team-game-openings.md) (openings
+[ADR 0018](../../decisions/0018-start-with-team-game-openings.md) (openings
 per start position); the first model takes the position as one input and
 shares everything else
-([ADR 0019](../../decisions/0019-first-model-trees-asked-by-every-builder.md)).
+([ADR 0007](../../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 The detail is in [Findings](#findings) and in the three map documents.
 
 Replays parsed on 2026-11-22. To reproduce the tables:

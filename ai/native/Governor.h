@@ -1,5 +1,5 @@
 /* Reason8 command governor: keeps every unit command a CircuitAI (BARb) build
- * sends within the action budget of ADR 0008, holding back what does not fit
+ * sends within the action budget of ADR 0004, holding back what does not fit
  * and sending it later in order (Budget.h). GPL-2.0-or-later. */
 
 #ifndef REASON8_GOVERNOR_H

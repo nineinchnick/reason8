@@ -1,7 +1,7 @@
 # Holding commands under the action budget
 
 The bot has to stay within a strong player's action budget
-([ADR 0008](../decisions/0008-play-under-human-like-limits.md)), and BARb's
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and BARb's
 library sends far more: 400 to 3,000 commands a minute
 ([`in-game.md`](../reference/in-game.md#command-rate)). A first governor in
 our build of the library dropped the commands over the budget, 45% of them,
@@ -20,7 +20,7 @@ counting the commands of a frame as one action let one action hold far more
 than a player's: in games played in real time a counted action of the bot held
 4.8 kinds of order and 9.9 different orders on average, where 99.4% of a
 player's clicked actions give one kind of order (89.6% with their widgets). So
-ADR 0008 now counts each kind of order in a frame as one action, and the
+ADR 0004 now counts each kind of order in a frame as one action, and the
 governor counts that way. Under that rule the budget still holds and nothing
 is lost, but the bot's commands wait longer: in paired games a third of them
 are replaced by a newer order while they wait (a tenth before), and the
@@ -47,7 +47,7 @@ Library
   `Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1.
 
 Budget
-: The 30-40 band of ADR 0008: at most 11 actions in any second, 50 in any 10
+: The 30-40 band of ADR 0004: at most 11 actions in any second, 50 in any 10
   s, 40 in any minute of the first two and 90 in any later minute, and 250 in
   any 5 minutes.
 
@@ -156,7 +156,7 @@ The governor's own log, summed over the 160 team-games of our library:
 - **The commands are about as many; the actions are a third.** BARb gives
   about as many commands as before: the governor replaces 8% of them while
   held, and sends most of the rest in batches, a frame at a time, which by the
-  counting rule of ADR 0008 is one action. Three quarters of the commands were
+  counting rule of ADR 0004 is one action. Three quarters of the commands were
   held at least a frame.
 - **The engine's library is far over the budget.** Without the governor a
   Reason8 team took 94 actions a minute at the median, up to 689 in a minute
@@ -217,7 +217,7 @@ Medians over the teams of the per-team median difference:
 
 ## What one action holds
 
-ADR 0008 counts the commands of one frame as at most one action, which fits a
+ADR 0004 counts the commands of one frame as at most one action, which fits a
 player: one click on 20 selected units is 20 commands in one frame. The
 governor uses the same rule: when one action fits the budget it sends every
 command it holds in that frame, to any number of units, with any mix of
@@ -246,7 +246,7 @@ Kind
   shift-queued `MOVE` are two, as they are two clicks.
 
 Action
-: A frame that counts as an action under the rule ADR 0008 had then, one
+: A frame that counts as an action under the rule ADR 0004 had then, one
   action a frame (`reason8.analysis.apm.ActionCounter` without kinds),
   counting either only the player's clicked commands (`COMMAND` packets, to
   the current selection) or all of their commands, widgets' included (`all` in
@@ -413,7 +413,7 @@ action is 2.1 to 18.4 (2.1, 2.5, 6.3, 6.6 and 8.7 in the first game; 10.8,
   action of the bot is what several actions of a player would be.
 - **Distinct orders alone are the wrong bound.** One kind can hold many orders
   in a human action: a dragged line (13 buildings on average, p99 of clicked
-  actions 14) and formation moves (11.6 orders); ADR 0008 counts these as one
+  actions 14) and formation moves (11.6 orders); ADR 0004 counts these as one
   action, and they are what players do.
 - **A human-like bound is one kind per action,** with any number of targets:
   clicked actions hold more in 0.6%, actions with widgets in 10.4%, nearly all
@@ -423,7 +423,7 @@ action is 2.1 to 18.4 (2.1, 2.5, 6.3, 6.6 and 8.7 in the first game; 10.8,
 
 ## Under the count by kind of order
 
-ADR 0008 now counts each kind of order in a frame as an action, and leaves out
+ADR 0004 now counts each kind of order in a frame as an action, and leaves out
 the commands a unit gets in the frame it is finished, as BAR's gadget does;
 the bands were rounded again from players' actions counted the same way
 ([`apm.md`](apm.md#the-count-by-kind-of-order)), the 30-40 band's to 14
@@ -434,7 +434,7 @@ kind waits for an action of its own.
 
 One game, to see that it works: 8v8 on Supreme Isthmus, seed 1, 10 game
 minutes, headless at 5.3 times real time, eight Reason8 teams (with the model
-deciding idle builders' next orders, ADR 0019: 319 decisions logged) against
+deciding idle builders' next orders, ADR 0007: 319 decisions logged) against
 eight `BARbLimited`, both on this library.
 
 | per team-game, median (range)  | Reason8            | `BARbLimited`      |

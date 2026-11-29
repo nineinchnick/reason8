@@ -38,9 +38,9 @@ What can be used:
   whole game, and a file three times the size.
 
 Recorded in
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 and
-[ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md).
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
 
 ## The table
 
@@ -67,7 +67,7 @@ span: 161 and `other`.
 
 ## The model
 
-`builder_v2` has the inputs of `builder_v1` without the three ADR 0019 drops
+`builder_v2` has the inputs of `builder_v1` without the three ADR 0007 drops
 at the retrain, with the new table's unit types: the order history of one
 step, the builder, the game time, the economy, its own units, build power and
 skill, 510 inputs. It is trained like `builder_v1` (XGBoost, depth 6, 100
@@ -85,8 +85,8 @@ uv run reason8 model score data/models/builder_v1.json data/models/whole_game/bu
 
 Every step of every player is scored, not only the first 30 of each opening,
 with the protocol of
-[ADR 0013](../decisions/0013-evaluate-on-held-out-games.md) and the mask of
-ADR 0019, against n-grams trained on the steps of the training games. The
+[ADR 0016](../decisions/0016-evaluate-on-held-out-games.md) and the mask of
+ADR 0007, against n-grams trained on the steps of the training games. The
 probabilities are XGBoost's, from the model saved next to each file, which the
 file matches to within 3.2 × 10⁻⁶. `builder_v1` reads the new table with its
 own 79 unit types, the others counted as `other`, as its table counted them:
@@ -204,7 +204,7 @@ validation (order view):
   on clicked orders: what they hold is how many orders the player's widgets
   sent, which tells when a widget sends the next one. The bot gives one order
   per decision and has no widgets, so it could not give the values they were
-  learned from (ADR 0019). They stay out.
+  learned from (ADR 0007). They stay out.
 - **`step_idx` is kept**: it is worth 0.1 point, 0.3 on the openings, and the
   library computes it already. Over the whole game it counts a player's steps,
   widgets' included, up to 1,250 in 20 minutes; the bot counts its own orders

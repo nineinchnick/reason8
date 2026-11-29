@@ -1,5 +1,5 @@
 /* Reason8 model interface: the next order for a builder with nothing to do
- * (ADR 0019). GPL-2.0-or-later.
+ * (ADR 0007). GPL-2.0-or-later.
  *
  * For the first 20 minutes the bot, as one player, consults one model, which
  * sees the team's whole state, about each idle builder, and passes its answer

@@ -2,9 +2,9 @@
 
 The commands that play a batch of replays on EC2 spot instances instead of the
 local machines, and where their data goes. Why it is built this way:
-[ADR 0020](../decisions/0020-re-simulate-in-bulk-on-spot-instances.md). The
+[ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md). The
 replays come from the private bucket of
-[ADR 0016](../decisions/0016-download-and-store-the-data.md), and the results
+[ADR 0010](../decisions/0010-download-and-store-the-data.md), and the results
 go back to it.
 
 ## Before the first run

@@ -1,4 +1,4 @@
-# 0011. Take positions from BAR's map metadata
+# 0014. Take positions from BAR's map metadata
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
@@ -6,7 +6,7 @@
 ## Context
 
 The first milestone learns openings per start position
-([ADR 0009](0009-start-with-team-game-openings.md)), so "position" needs one
+([ADR 0018](0018-start-with-team-game-openings.md)), so "position" needs one
 definition that the dataset, the measurements and later the bot all share.
 
 BAR already defines start positions. Its

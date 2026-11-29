@@ -1,4 +1,4 @@
-# 0012. End openings at first contact and split games by match id
+# 0019. End openings at first contact and split games by match id
 
 - **Status:** Accepted
 - **Date:** 2026-11-23
@@ -6,10 +6,10 @@
 ## Context
 
 The first milestone learns openings per start position
-([ADR 0009](0009-start-with-team-game-openings.md)) from the build orders in
-replay commands ([ADR 0005](0005-learn-decisions-with-their-context.md)). The
-dataset, the baselines and later models need one definition of what an opening
-is and one way to hold games out.
+([ADR 0018](0018-start-with-team-game-openings.md)) from the build orders in
+replay commands ([ADR 0011](0011-parse-replays-into-tables.md)). The dataset,
+the baselines and later models need one definition of what an opening is and
+one way to hold games out.
 
 What we know about the orders
 ([`openings-dataset.md`](../reference/openings-dataset.md),
@@ -29,7 +29,7 @@ An opening can only be told apart from the rest of the game until the player
 meets the enemy. After that, orders answer raids, losses and what teammates
 ask for, and none of those causes is in the commands. We played the first 12
 minutes of 72 slice games again headlessly
-([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)) and wrote
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)) and wrote
 down every first hit between two enemy units
 ([`first-contact.md`](../research/first-contact.md)):
 
@@ -49,7 +49,7 @@ down every first hit between two enemy units
 The 16 openings of a game are not independent: the players share a game
 version and a lobby and react to each other. Replays are downloaded in a fixed
 random order and parsed over days
-([ADR 0016](0016-download-and-store-the-data.md)), so the dataset is built
+([ADR 0010](0010-download-and-store-the-data.md)), so the dataset is built
 many times from a growing part of the slice.
 
 ## Decision
@@ -98,7 +98,7 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
   predict: 66% of the orders of the 8-minute window. An opening has a median
   of 28 to 34 steps once drags and quick runs of clicks are merged, and 56% of
   the openings reach the 30 scored steps of
-  [ADR 0013](0013-evaluate-on-held-out-games.md), so the later steps are
+  [ADR 0016](0016-evaluate-on-held-out-games.md), so the later steps are
   scored mostly on back positions.
 - A cutoff by position is an estimate: 8 to 11% of the orders it keeps were
   given after the player's own contact, and 8 to 16% of the orders given
@@ -112,7 +112,7 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
   split never changes as more replays are parsed: later models are compared on
   the same held-out games. The split is not by time, so validation and test
   have the same mix of game versions as training; accuracy after a new patch
-  is measured separately ([ADR 0015](0015-train-across-balance-patches.md)).
+  is measured separately ([ADR 0020](0020-train-across-balance-patches.md)).
 - Rosetta has about 1,100 games in the slice, so its validation and test
   splits have about 110 games each; results there have wide intervals.
 - The bot in the game ends the opening it plays at its team's own first
@@ -126,7 +126,7 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
   an opening ([`in-game.md`](../reference/in-game.md#when-the-opening-ends)).
   This is the opening table's end; when the model decides builders' next
   orders, it goes on past first contact for the first 20 minutes
-  ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)).
+  ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)).
 - The measurements of the opening meta and of balance patches
   ([`maps/`](../research/maps/README.md),
   [`game-versions.md`](../research/game-versions.md)) were made on the

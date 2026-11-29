@@ -1,7 +1,7 @@
 """Our build of BARb's library (CircuitAI with the files in ai/native), for `reason8 bot build`.
 
 The library holds the command governor, which keeps the AI within the action budget of
-ADR 0008, and the live state the scripts read (``Reason8CurrentWind`` and the others in
+ADR 0004, and the live state the scripts read (``Reason8CurrentWind`` and the others in
 ``ai/native/LiveState.h``). ``ai/native/build.sh`` builds it from the engine's source at the
 tag of the engine it will run in, for the platform of that engine: Linux x86-64
 (``libSkirmishAI.so``) or Windows x86-64 (``SkirmishAI.dll``, cross-compiled in BAR's build

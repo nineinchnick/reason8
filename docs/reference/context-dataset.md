@@ -4,12 +4,12 @@ The orders players gave their builders in the first 20 minutes of their games,
 build orders and jobs, with the builders that got them and the game state just
 before each. It is built from the games of the context sample that have been
 re-simulated
-([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md)),
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)),
 and it is what the builders' model, which decides the next order for an idle
 builder
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)),
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
 learns from and is scored on
-([ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)).
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 What the builders, the jobs and the context add to prediction is measured in
 [`context.md`](../research/context.md), the model trained on this table in
 [`whole-game-model.md`](../research/whole-game-model.md). Code:
@@ -190,7 +190,7 @@ count for whether a builder is idle (below).
 Which orders start a step is not a column: `reason8 context measure` and
 `reason8 context check` number the steps of each player when they load the
 rows, by the rule of the opening models
-([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md),
+([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md),
 `reason8.openings.dataset.step_index`) with the answer in place of the unit:
 an order with the answer of the decision before it at most 6 frames later is
 part of its step. A job between two orders of one unit breaks their run, and a
@@ -218,7 +218,7 @@ columns of a build order: `order_index`, `seq_idx`, `unit`, `count`), and:
   the re-simulated game, and the position of that point on the side of the
   player's recorded position. The replay's start is the player's last start
   pick, which the game may have refused
-  ([ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md)); in
+  ([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)); in
   1.9% of the players the two give different positions.
 
 `replay`
@@ -306,7 +306,7 @@ skill
 Nothing about the enemy and nothing about what any team could see is in the
 table: everything in it is the player's own team or its allies, which the bot
 can read through the engine's AI interface
-([ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)).
+([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
 
 ## What state format 7 would add
 
@@ -345,7 +345,7 @@ In `data/datasets/context_v3/`:
   `builder_moves`, `build_power`, `can_assist`, `can_reclaim`, `can_repair`,
   `can_resurrect` and `build_options` (today's names). The answers a builder
   can give, which the models' mask keeps
-  ([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)),
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
   are its build options and its jobs.
 
 `games.parquet`

@@ -1,4 +1,4 @@
-# 0019. First model: trees that decide each builder's next order, played live
+# 0007. First model: trees that decide each builder's next order, played live
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -6,7 +6,7 @@
 ## Context
 
 The bot plays whole human openings chosen before the game and compiled into a
-table ([ADR 0007](0007-ship-the-model-as-tables-in-a-barb-variant.md)). It
+table ([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)). It
 plays them from top to bottom whatever happens in the game.
 
 What we measured and built since:
@@ -17,7 +17,7 @@ What we measured and built since:
   builder the order is for, and 63.8% with the inputs of this record
   ([`results.md`](../results.md), [`context.md`](../research/context.md)).
 - Our build of BARb's library gives the scripts the live state and holds the
-  bot to the action budget ([ADR 0008](0008-play-under-human-like-limits.md)),
+  bot to the action budget ([ADR 0004](0004-play-under-human-like-limits.md)),
   so a model can be consulted during the game.
 - The commands say which units each order went to, and the re-simulated games
   say what those units are, so an order can be given to the builder that got
@@ -25,7 +25,7 @@ What we measured and built since:
 - The decision table holds every order players gave their builders in the
   first 20 minutes of the re-simulated games, with the builder, and nothing
   about the enemy or what a player could see
-  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)). A
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)). A
   model trained on the openings only gets 62.3% of the openings' first steps
   right but 56.9% of the steps of the first 20 minutes, and from minute 12 no
   more than the n-grams; trained on the whole 20 minutes it gets 61.8% of
@@ -105,9 +105,9 @@ who makes it.
   games the predictions must change between low and high skill and the fit per
   skill band must improve; a model that passes is then played with and without
   skill, and skill stays when the in-game measures
-  ([ADR 0003](0003-define-success-as-in-game-measures.md)) are better with it.
-  The replay test alone does not decide, because it passes only narrowly and
-  the rating is a weak label. In the game skill is set high but inside the
+  ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)) are better with
+  it. The replay test alone does not decide, because it passes only narrowly
+  and the rating is a weak label. In the game skill is set high but inside the
   range seen in training, because trees answer the same for every value above
   it.
 - **Where:** metal extractors go to the metal spots in the order players
@@ -123,7 +123,7 @@ who makes it.
   re-simulated games show; past them it decides with what it learned from
   them, until games re-simulated for longer give it more. The first version,
   trained on the openings only, ended at first contact
-  ([ADR 0012](0012-end-openings-at-first-contact.md)).
+  ([ADR 0019](0019-end-openings-at-first-contact.md)).
 
 ## Consequences
 
@@ -134,7 +134,7 @@ who makes it.
   back to BARb by game minute, how likely the model finds the bot's own
   choices compared with held-out human games, how far the bot's state is from
   human states at fixed minutes, and the classifier of
-  [ADR 0003](0003-define-success-as-in-game-measures.md).
+  [ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md).
 - In the game the order history is the model's own earlier answers that were
   carried out (their task lasted a second), with BARb's orders to the builders
   left to it, and a model can learn to repeat them: repeating the last order

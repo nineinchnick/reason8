@@ -36,12 +36,13 @@ idea, and Reason8 re-simulates replays the same way with its own code
 ([`state-extraction.md`](state-extraction.md)). The repository has no licence,
 so we take ideas and copy no code.
 
-Used in [ADR 0004](../decisions/0004-learn-from-human-replays-by-imitation.md)
+Used in
+[ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md)
 (imitate human replays, which label every decision),
-[ADR 0006](../decisions/0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md)
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
 (army control stays with BARb) and
-[ADR 0003](../decisions/0003-define-success-as-in-game-measures.md) (win rate
-is too noisy to judge a model by). What else we take or do differently is
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) (win
+rate is too noisy to judge a model by). What else we take or do differently is
 [below](#what-we-reuse-what-we-do-differently).
 
 ## What Apex is
@@ -526,7 +527,7 @@ are not measured here.**
 : *From Apex:* Own short name, copy of the stock BARb folder, config and
   script next to the library
 : *Reason8:* Done the same way, with our own build tool
-  ([ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md))
+  ([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md))
 : *Why:* No C++ build, works in hosted games
 
 **Replay state extraction**

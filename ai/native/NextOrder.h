@@ -1,6 +1,6 @@
 /* Reason8 next order: the bot, as one player, decides the next order for a
  * builder that has nothing to do, as a person notices an idle builder and
- * gives it something to do (ADR 0019). For BARb's AngelScript scripts.
+ * gives it something to do (ADR 0007). For BARb's AngelScript scripts.
  * GPL-2.0-or-later. */
 
 #ifndef REASON8_NEXT_ORDER_H

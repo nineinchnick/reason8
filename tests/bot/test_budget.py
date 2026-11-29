@@ -1,4 +1,4 @@
-"""Tests for the action budget of ADR 0008 and the governor's log."""
+"""Tests for the action budget of ADR 0004 and the governor's log."""
 
 import re
 
@@ -8,8 +8,8 @@ from reason8.bot import budget
 from reason8.paths import REPO_ROOT
 
 
-def test_bands_are_adr_0008s_table():
-    adr = (REPO_ROOT / "docs" / "decisions" / "0008-play-under-human-like-limits.md").read_text(
+def test_bands_are_adr_0004s_table():
+    adr = (REPO_ROOT / "docs" / "decisions" / "0004-play-under-human-like-limits.md").read_text(
         encoding="utf-8"
     )
     for band, windows in budget.BANDS.items():

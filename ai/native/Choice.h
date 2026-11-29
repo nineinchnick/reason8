@@ -1,5 +1,5 @@
 /* Reason8 choice: what the bot does with a model's answer for the next order
- * of an idle builder (ADR 0019), without the engine. GPL-2.0-or-later.
+ * of an idle builder (ADR 0007), without the engine. GPL-2.0-or-later.
  *
  * The model gives a probability per answer: a unit to build, or a job without
  * a target (assist, reclaim, repair, resurrect). The answers the builder can
@@ -38,7 +38,7 @@ struct Answer {
 };
 using Answers = std::vector<Answer>;
 
-/* ADR 0019: the bot samples only among answers at least this likely. */
+/* ADR 0007: the bot samples only among answers at least this likely. */
 constexpr float CHOICE_THRESHOLD = 0.10f;
 
 enum class Outcome {

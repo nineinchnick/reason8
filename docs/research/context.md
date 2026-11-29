@@ -1,15 +1,14 @@
 # Context: what the game state adds to predicting the next order
 
 Models of the opening are to decide from the game state as well as from the
-orders before
-([ADR 0005](../decisions/0005-learn-decisions-with-their-context.md)). Before
-the whole slice is re-simulated, this document measures on a sample how much
-each kind of state improves the prediction of the next order over the orders
-alone. The first learned model is asked by every builder what it does next, a
-unit to build or a job
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+orders before ([ADR 0011](../decisions/0011-parse-replays-into-tables.md)).
+Before the whole slice is re-simulated, this document measures on a sample how
+much each kind of state improves the prediction of the next order over the
+orders alone. The first learned model is asked by every builder what it does
+next, a unit to build or a job
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 The table it is measured on is decided in
-[ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)
 and described in [`context-dataset.md`](../reference/context-dataset.md).
 Code: `reason8/context/`.
 
@@ -35,8 +34,8 @@ points; knowing which builder asks helps more. On the builder model's table
 order history predict the next answer right 56.0% of the time. Told what kind
 of builder asks and what it did last, they reach 60.5%; adding the game time,
 the team's economy, its own units, build power and skill (the inputs of ADR
-0019\) gives 63.8%, another 3.3 points. Economy and own units add the most;
-allies and wind add little. Skill passes ADR 0019's test, but only narrowly.
+0007\) gives 63.8%, another 3.3 points. Economy and own units add the most;
+allies and wind add little. Skill passes ADR 0007's test, but only narrowly.
 The commander gains the most from the state, factories the least. Two points
 matter for play: the trees repeat their previous answer more often than
 players do (36.5% of steps against 30.7%), and a history of one step instead
@@ -48,7 +47,7 @@ is preliminary; for what the state adds, the first part's numbers replace it.
 Its finding that trees on 411 games match the n-gram trained on the whole
 dataset was not measured again.
 
-The first model of ADR 0019, trained on this table and written as the game
+The first model of ADR 0007, trained on this table and written as the game
 library plays it, beats the best n-gram over the same answers clearly: 62.2%
 against 52.8% of the test steps right, +9.4 points, and +8.1 on the orders
 players clicked. It is a quarter of the size the boosting reaches by itself,
@@ -57,7 +56,7 @@ something else for the bot than for a player, and leaving them out costs 0.1
 point.
 
 Used in
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md):
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md):
 the model's inputs, the mask, the test that keeps skill, the shorter history
 played next to the full one, and the inputs dropped at the next training. The
 model's size and file: [`builder-model.md`](../reference/builder-model.md).
@@ -85,7 +84,7 @@ in test. The numbers are on the test split: 286 games, 129,525 scored steps.
 - **The builder is the biggest input.** Told what kind of builder asks, its
   type and the answer it got before, the trees predict 4.5 points of top-1
   better than with the order history alone (56.0% to 60.5%), 13.7 points for
-  construction units. With the inputs of ADR 0019 (time, economy, own units,
+  construction units. With the inputs of ADR 0007 (time, economy, own units,
   build power, skill) they reach 63.8%, another +3.3 points (3.1 to 3.5) and
   0.092 nats; economy and own units add the most, +1.9 each, build power and
   time +0.9 each.
@@ -97,7 +96,7 @@ in test. The numbers are on the test split: 286 games, 129,525 scored steps.
   90th percentile, the predictions for the same rows differ by a total
   variation of 0.096. Against the same model without skill the fit improves by
   0.009 and 0.013 nats in the lowest and highest skill bands and not in the
-  middle one; top-1 by +0.3 points in the highest band only. ADR 0019's test
+  middle one; top-1 by +0.3 points in the highest band only. ADR 0007's test
   is met, narrowly.
 - **The mask removes little.** The answers a builder cannot give hold 0.06% to
   0.6% of the probability, and no true answer of the test steps is one its
@@ -208,7 +207,7 @@ order
   player's decision.
 
 The trees are trained on the ask view of the training games, stopped on that
-of the validation games, and scored with the mask of ADR 0019: the answers the
+of the validation games, and scored with the mask of ADR 0007: the answers the
 asking builder can never give (not in its build list, a job it cannot do) are
 removed and the rest rescaled. Their history is that of the first table, with
 jobs among the previous answers and counted like units. The reference for the
@@ -236,11 +235,11 @@ columns; on 500,000 rows it did not.
 | + allies                             | 61.2% (60.7–61.6) | 88.7% (88.4–89.0) | 1.109 (1.097–1.122) | +0.7 (+0.5 to +0.8) | -0.022 (-0.024 to -0.020) |
 | + wind                               | 60.8% (60.4–61.2) | 88.4% (88.1–88.7) | 1.123 (1.110–1.136) | +0.3 (+0.1 to +0.4) | -0.009 (-0.010 to -0.007) |
 | + pace (not context)                 | 62.9% (62.4–63.3) | 89.1% (88.8–89.4) | 1.051 (1.039–1.064) | +2.4 (+2.2 to +2.5) | -0.080 (-0.083 to -0.078) |
-| ADR 0019 inputs                      | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) | +3.3 (+3.1 to +3.5) | -0.092 (-0.095 to -0.089) |
-| ADR 0019 inputs without skill        | 63.6% (63.2–64.1) | 89.7% (89.4–90.0) | 1.047 (1.034–1.061) | +3.1 (+3.0 to +3.3) | -0.085 (-0.087 to -0.082) |
-| ADR 0019 inputs, one step of history | 63.6% (63.1–64.0) | 89.9% (89.6–90.2) | 1.036 (1.024–1.051) | +3.1 (+2.8 to +3.3) | -0.095 (-0.099 to -0.091) |
+| ADR 0007 inputs                      | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) | +3.3 (+3.1 to +3.5) | -0.092 (-0.095 to -0.089) |
+| ADR 0007 inputs without skill        | 63.6% (63.2–64.1) | 89.7% (89.4–90.0) | 1.047 (1.034–1.061) | +3.1 (+3.0 to +3.3) | -0.085 (-0.087 to -0.082) |
+| ADR 0007 inputs, one step of history | 63.6% (63.1–64.0) | 89.9% (89.6–90.2) | 1.036 (1.024–1.051) | +3.1 (+2.8 to +3.3) | -0.095 (-0.099 to -0.091) |
 
-The ADR 0019 inputs are the history, the builder, time, economy, own units,
+The ADR 0007 inputs are the history, the builder, time, economy, own units,
 build power and skill. The pace of the orders still adds the most of any
 single group, as in the first table, and stays out of the models.
 
@@ -261,11 +260,11 @@ intervals), per kind of the asking builder:
 | + allies                             | +1.1 (+0.9 to +1.4) | +0.2 (-0.1 to +0.6) | +0.4 (+0.1 to +0.8)    | +0.0 (-0.1 to +0.2) | +0.0 (-0.1 to +0.1) |
 | + wind                               | +0.5 (+0.3 to +0.7) | +0.1 (-0.2 to +0.4) | +0.1 (-0.2 to +0.4)    | +0.0 (-0.1 to +0.2) | -0.0 (-0.1 to -0.0) |
 | + pace (not context)                 | +2.9 (+2.6 to +3.2) | +2.2 (+1.8 to +2.5) | +2.4 (+2.0 to +2.8)    | +0.1 (-0.1 to +0.4) | -0.0 (-0.1 to +0.0) |
-| ADR 0019 inputs                      | +5.5 (+5.1 to +5.8) | +1.0 (+0.6 to +1.4) | +2.5 (+2.1 to +2.9)    | +1.2 (+0.5 to +2.0) | -0.0 (-0.2 to +0.1) |
-| ADR 0019 inputs, one step of history | +5.5 (+5.1 to +5.9) | +0.3 (-0.2 to +0.8) | +2.5 (+2.1 to +2.9)    | +1.2 (+0.6 to +1.9) | +0.0 (-0.1 to +0.1) |
+| ADR 0007 inputs                      | +5.5 (+5.1 to +5.8) | +1.0 (+0.6 to +1.4) | +2.5 (+2.1 to +2.9)    | +1.2 (+0.5 to +2.0) | -0.0 (-0.2 to +0.1) |
+| ADR 0007 inputs, one step of history | +5.5 (+5.1 to +5.9) | +0.3 (-0.2 to +0.8) | +2.5 (+2.1 to +2.9)    | +1.2 (+0.6 to +1.9) | +0.0 (-0.1 to +0.1) |
 
 - **The commander gains the most from the state**: +5.5 points with the ADR
-  0019 inputs, the economy and own units most.
+  0007 inputs, the economy and own units most.
 - **Factories gain the least**, a point at most from any group of state. What
   a factory builds next follows its own previous unit (the builder's previous
   answer) and the history; 51% top-1 is the lowest of the kinds. Skill helps
@@ -287,7 +286,7 @@ together, a job at one half or more:
 | always the more common | 79.2%     | 85.7%        | 79.1% |          |
 | history                | 83.0%     | 76.3%        | 87.5% | 0.259    |
 | history + builder      | 84.0%     | 86.1%        | 90.0% | 0.215    |
-| ADR 0019 inputs        | 88.3%     | 86.7%        | 92.0% | 0.181    |
+| ADR 0007 inputs        | 88.3%     | 86.7%        | 92.0% | 0.181    |
 
 Factories never get a job; turrets and resurrection bots get nothing else, so
 both are right by construction. For construction units, the trees hardly beat
@@ -297,7 +296,7 @@ is being built nearby).
 
 #### The mask
 
-For the ADR 0019 inputs, per kind of builder:
+For the ADR 0007 inputs, per kind of builder:
 
 | kind         | rows   | probability removed, mean | p90   | true answers removed | log-loss masked vs unmasked |
 | ------------ | ------ | ------------------------- | ----- | -------------------- | --------------------------- |
@@ -316,10 +315,10 @@ stays cheap insurance, and it is what the bot plays with.
 
 | model                              | scored on | top-1             | top-3             | log-loss            |
 | ---------------------------------- | --------- | ----------------- | ----------------- | ------------------- |
-| ADR 0019 inputs, trained on asks   | asks      | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) |
-| ADR 0019 inputs, trained on asks   | orders    | 63.8% (63.4–64.2) | 90.0% (89.7–90.2) | 1.036 (1.023–1.049) |
-| ADR 0019 inputs, trained on orders | asks      | 64.0% (63.5–64.4) | 89.8% (89.6–90.1) | 1.036 (1.023–1.050) |
-| ADR 0019 inputs, trained on orders | orders    | 64.0% (63.6–64.5) | 89.9% (89.7–90.2) | 1.032 (1.019–1.046) |
+| ADR 0007 inputs, trained on asks   | asks      | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) |
+| ADR 0007 inputs, trained on asks   | orders    | 63.8% (63.4–64.2) | 90.0% (89.7–90.2) | 1.036 (1.023–1.049) |
+| ADR 0007 inputs, trained on orders | asks      | 64.0% (63.5–64.4) | 89.8% (89.6–90.1) | 1.036 (1.023–1.050) |
+| ADR 0007 inputs, trained on orders | orders    | 64.0% (63.6–64.5) | 89.9% (89.7–90.2) | 1.032 (1.019–1.046) |
 
 1.2% of the scored steps went to more than one builder, so the two views
 differ by 1.4% of their rows and the scores by less than their intervals.
@@ -328,7 +327,7 @@ the edge of the intervals.
 
 #### Skill
 
-ADR 0019 keeps skill as an input only if the predictions change between low
+ADR 0007 keeps skill as an input only if the predictions change between low
 and high skill and the fit per skill band improves. With skill set to the 10th
 and the 90th percentile of the training rows (18.0 and 44.1) for every test
 row, the masked predictions differ by a total variation of 0.096 on average
@@ -358,19 +357,19 @@ builder:
 |                                      | same as the previous step | same as the builder's previous | top-1             |
 | ------------------------------------ | ------------------------- | ------------------------------ | ----------------- |
 | the players                          | 30.7%                     | 32.7%                          |                   |
-| ADR 0019 inputs, top answer          | 36.5%                     | 39.1%                          | 63.8% (63.3–64.2) |
-| ADR 0019 inputs, one step of history | 35.9%                     | 38.4%                          | 63.6% (63.1–64.0) |
+| ADR 0007 inputs, top answer          | 36.5%                     | 39.1%                          | 63.8% (63.3–64.2) |
+| ADR 0007 inputs, one step of history | 35.9%                     | 38.4%                          | 63.6% (63.1–64.0) |
 
 The trees' most likely answer repeats a fifth more often than players do. The
 bot samples among likely answers rather than taking the top one, which brings
 the rate closer to the players'; whether its games drift is measured from its
-games (ADR 0019). A history of one step loses nothing measurable on replays
+games (ADR 0007). A history of one step loses nothing measurable on replays
 (-0.2 points, -0.4 to +0.0; 0.002 nats better) and repeats slightly less, so
 it is the safer of the two to play.
 
 #### What the trees use
 
-The builder group has 51% of the gain of the model with the ADR 0019 inputs:
+The builder group has 51% of the gain of the model with the ADR 0007 inputs:
 the builder's previous answer 28% and its type 19%. The history has 37% (the
 previous step 12%), build power 5.0% (the builder's own 3.1%), economy 3.0%,
 own units 2.3%, time 0.9% and skill 0.5%.
@@ -381,25 +380,25 @@ about as well as all (62.7%).
 
 ### The first model
 
-The model of ADR 0019 as it is shipped predicts the next order better than any
+The model of ADR 0007 as it is shipped predicts the next order better than any
 n-gram, by 9.4 points of top-1 on test, and by more for construction units and
 the commander than for factories. Its 100 rounds, chosen for the size of the
 file, cost 1.3 points against the 400 the measurement allows; fewer classes or
 shallower trees would cost more for the same size. Of its inputs, the three
 the bot cannot give as players did can be left out for 0.1 point; the first
-version keeps them, the next training drops them (ADR 0019).
+version keeps them, the next training drops them (ADR 0007).
 
-`reason8 model train` trains the model of ADR 0019 on this table and writes it
+`reason8 model train` trains the model of ADR 0007 on this table and writes it
 in the file the game library evaluates
-([`builder-model.md`](../reference/builder-model.md)): the inputs of ADR 0019
+([`builder-model.md`](../reference/builder-model.md)): the inputs of ADR 0007
 with a history of one step, trained on the order view, 100 rounds. It trains
 it with skill (`builder_v1`) and without (`builder_v1_no_skill`), because the
 in-game measures choose between them
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 `reason8 model score` scores the files themselves, through the reference
 evaluator, with the protocol of
-[ADR 0013](../decisions/0013-evaluate-on-held-out-games.md) and the mask of
-ADR 0019, against n-grams over the same answers trained on the table's
+[ADR 0016](../decisions/0016-evaluate-on-held-out-games.md) and the mask of
+ADR 0007, against n-grams over the same answers trained on the table's
 training games.
 
 ```sh
@@ -551,7 +550,7 @@ What a job is done to
   has to reclaim, or where. Format 6 records every reclaimable feature with
   its metal and energy and what each team took from it: an input for when to
   reclaim, which the trees cannot predict well for construction units now, and
-  for the reclaim and resurrection targets ADR 0019 leaves to later.
+  for the reclaim and resurrection targets ADR 0007 leaves to later.
 
 What the game made of the unit files
 : Build lists, build power and job flags come from the unit files as written.
@@ -653,7 +652,7 @@ built.
 
 ### How it is measured
 
-The protocol is [ADR 0013](../decisions/0013-evaluate-on-held-out-games.md) on
+The protocol is [ADR 0016](../decisions/0016-evaluate-on-held-out-games.md) on
 the table's rows: every model predicts the unit of the next step of an
 opening, the first 30 steps of every opening of the held-out games are scored,
 and the intervals are 95% from resampling whole games. Differences are paired:
@@ -710,7 +709,7 @@ together. It does not come from the game:
 
 - Orders of one frame are given at once, and an order that repeats the unit of
   the order before it at most 0.2 s (6 frames) later is part of its step
-  ([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md)). So a step
+  ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)). So a step
   that follows an order within that time is a different unit, and the time
   since the order before gives that away. The table takes the time since the
   player's last order in an earlier frame, which hides the orders of one
@@ -828,17 +827,17 @@ For the first learned model (the next step after the n-gram tables):
   +2.3 and +3.0 points and overlapping (all context together +3.2), and both
   are close to what BARb's scripts already see: the team's resources and its
   unit counts
-  ([ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
   Neither needs the current wind or the allies, which only our build of the
   library can read.
 - **Leave the wind out**, and the allies until the bigger sample says they
   matter.
 - These are development numbers
-  ([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md)). A model earns
+  ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)). A model earns
   its place by the in-game measures
-  ([ADR 0003](../decisions/0003-define-success-as-in-game-measures.md)), and a
-  couple of points of next-step accuracy may not change which openings the bot
-  plays.
+  ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)),
+  and a couple of points of next-step accuracy may not change which openings
+  the bot plays.
 
 ### Reproducing
 
