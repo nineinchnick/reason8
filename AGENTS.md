@@ -20,7 +20,11 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   have to read the diff or the PR description to learn the motivation.
 - Keep a commit to one change. When a message needs "and" to join two
   unrelated things, split the commit.
-- One branch and one PR per issue; link it with `Closes #N` (or `Part of #N`).
+- One branch and one PR per issue; link it with `Closes #N` (or `Part of #N`)
+  in the PR description only.
+- Don't reference issues or pull requests (`#N`, links) in commit messages. A
+  commit message stands on its own: it says why without pointing at the
+  tracker.
 - Push and open the PR without asking. The maintainer reviews and merges on
   GitHub; never merge, and never push to `main`.
 - A PR can have several commits, each one a self-contained step.
@@ -44,8 +48,8 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 
 - Don't reference issues (`#N`, issue links) in any committed file: docs,
   notebooks, code comments. The repo is independent of the issue tracker and
-  always describes the current state. Issue references belong in commit
-  messages and PR descriptions.
+  always describes the current state. Issue references belong in PR
+  descriptions only.
 - Record each decision that shapes further development as an architecture
   decision record in `docs/decisions/` (see its README). When a decision
   changes, rewrite its record so it states what holds now. Research docs keep
