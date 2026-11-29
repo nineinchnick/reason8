@@ -45,8 +45,8 @@ What can be used:
 - The design points ADR 0006 left open, as the record now states them: a place
   as an anchor and a cell, the network's shape, the strategy summary, and one
   decision per step for the orders of its batch.
-- What to improve next: the place of the first structure of a step, factory
-  answers, and a strategy summary that does help.
+- Where it is weak: the place of the first structure of a step, factory
+  answers, and a strategy summary that adds nothing.
 
 ## What was built
 
@@ -300,8 +300,8 @@ how a batch goes on.
   ms, choosing and encoding them the rest); about 30 minutes for the 8 million
   steps with 6 processes on a quiet machine, plus 2 minutes to write the
   trees' steps and 5 to score the trees on the held-out steps. 54 GB on disk,
-  7 KB a step, most of it the features. The run was resumed after two crashes
-  of the machine; `prepare --steps` keeps the finished chunks.
+  7 KB a step, most of it the features. `prepare --steps` resumes, keeping the
+  finished chunks.
 - **Training**: 52 minutes for 10 epochs of the full policy (about 21,000
   steps a second, held back by reading the samples from disk; the GPU was
   under half busy, with 5 GB of its memory and 5.5 GB of RAM), 32 minutes
@@ -310,12 +310,11 @@ how a batch goes on.
 - **Scoring** all three models on a split: about 5 minutes.
 - **In the bot**: about 3.3 million multiply-adds a decision with every slot
   full, mostly the per-entity networks over 128 units, 256 features and up to
-  160 spots. That is an estimate of a few tenths of a millisecond on one core
-  in plain C++ with vectorised loops; measured in the library, 0.65 ms on
-  validation steps and 0.86 ms in 8v8 games, plus 0.8 ms to read the game
+  160 spots: 0.65 ms on validation steps and 0.86 ms in 8v8 games on one core,
+  plus 0.8 ms to read the game
   ([`policy-file.md`](../reference/policy-file.md)).
 
-## What it does not do yet
+## What it does not do
 
 - Better targets and the same answers did not make a better player in the
   paired games of ADR 0003
