@@ -7,8 +7,8 @@ order and what each one talks to.
 
 `download`
 : Download the match dumps and the replays of the training slice, politely
-  (`--limit N --since YYYY-MM-DD --until YYYY-MM-DD`, `--dry-run`;
-  [workflow](workflows.md#getting-replays-and-match-data)).
+  (`--limit N --since YYYY-MM-DD --until YYYY-MM-DD`, `--retry-missing`,
+  `--dry-run`; [workflow](workflows.md#getting-replays-and-match-data)).
 
 `sync push|pull [replays|tables|matches|state|state-NAME]`
 : Copy the data directory to or from the private S3 bucket
@@ -41,22 +41,27 @@ order and what each one talks to.
   files to Parquet tables
   ([workflow](workflows.md#re-simulating-replays-for-game-state)).
 
-`cloud up|run|status|down`
+`cloud up|content|run|status|down|worker`
 : Re-simulate a batch of replays on EC2 spot instances: deploy the stack of
-  the workers; queue the games of a list and start instances; see how far it
-  is and what it cost so far; stop it ([reference](cloud.md),
+  the workers; pack the engines, game versions and maps into the bucket; queue
+  the games of a list and start instances; see how far it is and what it cost
+  so far; stop it. `worker` is what runs on each instance, not by hand
+  ([reference](cloud.md),
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 `contact`
-: Measure first contact in re-simulated replays (`--report` prints the
-  tables).
+: Measure first contact in re-simulated replays, where the opening dataset
+  ends each opening (`--report` prints the tables).
 
 `dataset`
-: Build the opening dataset from the tables of the parsed replays (`--stats`
-  prints the tables; [workflow](workflows.md#building-the-opening-dataset)).
+: Build the opening dataset `openings_v2`, which gives the decision table its
+  players and splits, from the tables of the parsed replays (`--stats` prints
+  the tables of [`openings-dataset.md`](openings-dataset.md);
+  [workflow](workflows.md#building-the-opening-dataset)).
 
 `baseline`
-: Fit, score and save the counting baselines for the next build.
+: Fit, score and save the counting baselines of the next build order on the
+  opening dataset.
 
 `context sample|build|check|measure`
 : Draw the games the decision table is built from; build it from the orders of
@@ -76,7 +81,7 @@ order and what each one talks to.
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   [`builder-model.md`](builder-model.md)).
 
-`policy prepare|train|score|export|vectors`
+`policy prepare|train|score|export|vectors|rollout`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, and the
   trees' scores of the held-out steps, into `data/cache/policy_samples_v1`);
@@ -88,13 +93,17 @@ order and what each one talks to.
   to the file the bot's library reads (`.r8policy` next to it), and the test
   vectors the library is checked with (`tests/models/policy_vectors.json`;
   with `--model`, a trained policy's, next to it)
-  ([`policy-file.md`](policy-file.md)).
+  ([`policy-file.md`](policy-file.md)); decide the batches of held-out steps
+  from the policy's own earlier orders, as the library does, and set them
+  beside the players' ([workflow](workflows.md#training-the-neural-policy)).
 
 `bot export-reactions`, `bot export-next-order`, `bot build`
 : Export the bot's reaction delays, and what it needs besides the model to
   decide builders' next orders, into `ai/Reason8`; build the Reason8 AI from
-  BARb, `ai/Reason8` and the learned trees, or with `--policy` the neural
-  policy ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
+  BARb, our build of BARb's library, `ai/Reason8` and the learned trees, or
+  with `--policy` the neural policy (`--limits-only` builds `BARbLimited`,
+  stock BARb under the bot's limits)
+  ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
 `bot game`, `bot check`
@@ -105,19 +114,20 @@ order and what each one talks to.
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings|breakdown`
-: Play paired 8v8 games against stock BARb; compare their economy; tell the
-  bot's builds until first contact from human openings; break every team's
-  game down by minute (made, lost and where, killed, standing, army, stalls,
-  idle build power), for the bot's games or for human games on a map
+: Play paired 8v8 games against stock BARb; compare their economy at fixed
+  minutes (`--at-seconds`); tell the bot's builds until first contact from
+  human openings with a classifier; break every team's game down by minute
+  (made, lost and where, killed, standing, army, stalls, idle build power),
+  for the bot's games or for human games on a map
   ([workflow](workflows.md#paired-evaluation-games)).
 
-`analysis opening-shift|map-meta|apm|reactions|play-quality|orders|player-objectives`
+`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders`
 : The measurements behind the research on balance patches, on the opening meta
   of each start position, on how many actions per minute people take, on how
   long they take to give an idle unit new orders, on scores of how well a
-  player played the opening, on how many orders one action holds and on
-  objectives per player: the game's milestones and strikes, and measures by
-  role, against the team's result.
+  player played the opening, on objectives per player (the game's milestones
+  and strikes, and measures by role, against the team's result) and on how
+  many orders one action holds.
 
 ## Using the S3 bucket
 
