@@ -1,0 +1,395 @@
+"""Read the army table for training: decision points and army steps with what the team
+knew of both armies just before them.
+
+    from reason8.context.army_loader import ArmyDataset, pad
+    dataset = ArmyDataset("data/datasets/army_v1", "validation")
+    for match_id in dataset.match_ids:
+        rows = dataset.decisions(match_id)          # the decision points of the game
+        game = dataset.game(match_id)               # its army over time (ArmyGame)
+        views = [game.at(frame, team) for frame, team in
+                 rows.select("state_frame", "player_slot").iter_rows()]
+        batch = pad(views, centres=list(zip(rows["x"], rows["z"])))
+        threat = threat_features(rows)              # (decisions, len(THREAT_FEATURES))
+
+`ArmyGame.at` gives five groups of entities as NumPy arrays (`ArmyView`): the team's own
+army with each unit's current order, the allies' army, the enemy units in sight or radar,
+own units and structures hurt in the last 30 s, and the enemy the team remembers from
+earlier sightings. `pad` makes them arrays of shape (rows, entities) with a ``*_mask`` per
+group. The entity timelines are the policy table's (`reason8.context.policy_loader`); the
+manifest names it, and it is looked for next to the army table.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from reason8.analysis import unit_classes as classes
+from reason8.context.army import RECENT_HURT, SECOND
+from reason8.context.entities import ALLY, ENEMY, OWN, TIMELINES, GameEntities
+from reason8.context.policy_loader import _pad_group
+
+#: The classes, numbered as in `classes.CLASSES`; -1 for an enemy on radar only.
+CLASS_INDEX = {name: index for index, name in enumerate(classes.CLASSES)}
+ARMY_CLASSES = np.array([CLASS_INDEX[name] for name in classes.ARMY])
+#: A unit's current order: the command of the last step that went to it, numbered so.
+ORDER_COMMANDS = ("MOVE", "FIGHT", "PATROL", "ATTACK", "UNIT_SET_TARGET", "GUARD", "STOP")
+OTHER_ORDER = len(ORDER_COMMANDS)
+#: A mobile enemy unit is remembered this long after it left sight and radar; a structure
+#: as long as the game lasts.
+REMEMBER_MOBILE = 120 * SECOND
+#: The features of a threat at a decision point (`threat_features`), in this order.
+THREAT_KINDS = ("sighted", "massing", "economy", "front", "away", "commander")
+THREAT_FEATURES = (
+    "open",
+    *[f"kind_{kind}" for kind in THREAT_KINDS],
+    "since_threat_s",
+    "events_known",
+    "since_last_event_s",
+    "enemy_metal",
+    "enemy_units",
+    "enemy_radar",
+    "own_army_units",
+    "own_army_metal",
+)
+LIMITS = {"army": 256, "allies": 256, "enemies": 256, "hurt": 64, "remembered": 128}
+
+
+@dataclass
+class ArmyView:
+    """What a team knew at a frame, one entry per entity in every array of a group.
+
+    ``army``: the team's own finished army units: ``unit_id``, ``type``, ``class`` (index
+    in `classes.CLASSES`), ``x``, ``z``, ``health`` (0..1, NaN unknown), ``place_age``
+    (frames), and its current order, the last step that went to it: ``order`` (index in
+    `ORDER_COMMANDS`, `OTHER_ORDER` for another, -1 for none), ``order_x``, ``order_z``
+    (NaN without a place), ``order_age`` (frames since it, -1 for none), ``group`` (the
+    step's group, -1).
+    ``allies``: the allies' finished army units: ``unit_id``, ``type``, ``class``, ``x``,
+    ``z``, ``health``.
+    ``enemies``: the enemy units in the ally team's sight or radar: ``unit_id``, ``type``
+    and ``class`` (the radar blip's type and -1 on radar only), ``x``, ``z``, ``health``,
+    ``in_sight``, ``moves``.
+    ``hurt``: the team's own units and structures hurt in the last 30 s, one entry per time
+    (`reason8.analysis.army.hurt_events`): ``unit_id``, ``class``, ``x``, ``z``, ``age``
+    (frames), ``lost``, ``moves``.
+    ``remembered``: enemy units the ally team saw before and does not see now, at the last
+    place it saw them (structures always, mobile units for `REMEMBER_MOBILE`): ``unit_id``,
+    ``type`` and ``class`` (unknown, as on radar, unless once in sight), ``x``, ``z``,
+    ``age`` (frames since last seen), ``moves``.
+    """
+
+    army: dict[str, np.ndarray]
+    allies: dict[str, np.ndarray]
+    enemies: dict[str, np.ndarray]
+    hurt: dict[str, np.ndarray]
+    remembered: dict[str, np.ndarray]
+
+
+class ArmyGame:
+    """One game's entities, army steps and hurt events, ready to give an `ArmyView`."""
+
+    def __init__(
+        self,
+        entities: GameEntities,
+        steps: pl.DataFrame,
+        hurt: pl.DataFrame,
+        type_class: np.ndarray,
+    ) -> None:
+        self.entities = entities
+        self.type_class = type_class
+        self.radar_type = entities.unknown_type
+        self.life_order = np.lexsort((entities.from_frame, entities.unit_id))
+        self.life_key = (
+            entities.unit_id[self.life_order].astype(np.int64) << 32
+        ) | entities.from_frame[self.life_order].astype(np.int64)
+        orders = (
+            steps.select(
+                "unit_ids",
+                "frame",
+                "command",
+                "point_x",
+                "point_z",
+                pl.col("group_id").fill_null(-1),
+            )
+            .explode("unit_ids")
+            .drop_nulls("unit_ids")
+            .sort("unit_ids", "frame", maintain_order=True)
+        )
+        index = {name: position for position, name in enumerate(ORDER_COMMANDS)}
+        self.order_key = (orders["unit_ids"].to_numpy().astype(np.int64) << 32) | orders[
+            "frame"
+        ].to_numpy().astype(np.int64)
+        self.order_command = np.array(
+            [index.get(name, OTHER_ORDER) for name in orders["command"].to_list()], np.int8
+        )
+        self.order_frame = orders["frame"].to_numpy().astype(np.int64)
+        self.order_x = orders["point_x"].fill_null(np.nan).to_numpy().astype(np.float32)
+        self.order_z = orders["point_z"].fill_null(np.nan).to_numpy().astype(np.float32)
+        self.order_group = orders["group_id"].to_numpy().astype(np.int32)
+        hurt = hurt.sort("frame")
+        self.hurt = {
+            "team": hurt["team"].to_numpy().astype(np.int32),
+            "frame": hurt["frame"].to_numpy().astype(np.int64),
+            "unit_id": hurt["unit_id"].to_numpy().astype(np.int32),
+            "class": np.array(
+                [CLASS_INDEX.get(name, CLASS_INDEX[classes.OTHER]) for name in hurt["class"]],
+                np.int16,
+            ),
+            "x": hurt["x"].to_numpy().astype(np.float32),
+            "z": hurt["z"].to_numpy().astype(np.float32),
+            "lost": (hurt["how"] == "lost").to_numpy(),
+            "moves": hurt["moves"].to_numpy().astype(bool),
+        }
+
+    def _classes(self, types: np.ndarray) -> np.ndarray:
+        found = np.full(types.size, -1, np.int16)
+        known = (types >= 0) & (types < self.type_class.size) & (types != self.radar_type)
+        found[known] = self.type_class[types[known]]
+        return found
+
+    def _orders(self, unit_ids: np.ndarray, frame: int) -> dict[str, np.ndarray]:
+        """The last step up to `frame` that went to each unit."""
+        wanted = (unit_ids.astype(np.int64) << 32) | np.int64(frame)
+        found = np.searchsorted(self.order_key, wanted, side="right") - 1
+        valid = found >= 0
+        valid[valid] = (self.order_key[found[valid]] >> 32) == unit_ids[valid]
+        at = np.maximum(found, 0)
+        return {
+            "order": np.where(valid, self.order_command[at], -1).astype(np.int8),
+            "order_x": np.where(valid, self.order_x[at], np.nan).astype(np.float32),
+            "order_z": np.where(valid, self.order_z[at], np.nan).astype(np.float32),
+            "order_age": np.where(valid, frame - self.order_frame[at], -1).astype(np.int32),
+            "group": np.where(valid, self.order_group[at], -1).astype(np.int32),
+        }
+
+    def remembered(self, frame: int, team: int) -> dict[str, np.ndarray]:
+        """The enemy units the team's ally team saw before `frame` and does not see then
+        (`ArmyView.remembered`)."""
+        game = self.entities
+        ally_team = game.teams[team]
+        seen = (game.sight_ally == ally_team) & (game.sight_from <= frame)
+        now = seen & (game.sight_until > frame)
+        ended = seen & ~now & ~np.isin(game.sight_unit, game.sight_unit[now])
+        unit_ids = game.sight_unit[ended]
+        until = game.sight_until[ended]
+        empty = {
+            "unit_id": np.zeros(0, np.int32),
+            "type": np.zeros(0, np.int32),
+            "class": np.zeros(0, np.int16),
+            "x": np.zeros(0, np.float32),
+            "z": np.zeros(0, np.float32),
+            "age": np.zeros(0, np.int32),
+            "moves": np.zeros(0, bool),
+        }
+        if unit_ids.size == 0:
+            return empty
+        order = np.lexsort((-until, unit_ids))
+        unit_ids, until = unit_ids[order], until[order]
+        first = np.r_[True, unit_ids[1:] != unit_ids[:-1]]
+        unit_ids, until = unit_ids[first], until[first]
+        # the life of each unit when it was last seen: its last row created before then
+        wanted = (unit_ids.astype(np.int64) << 32) | (until.astype(np.int64) - 1)
+        found = np.searchsorted(self.life_key, wanted, side="right") - 1
+        keep = found >= 0
+        life = self.life_order[np.maximum(found, 0)]
+        keep &= game.unit_id[life] == unit_ids
+        keep &= game.until_frame[life] >= until
+        keep[keep] = game.ally_team[life[keep]] != ally_team
+        unit_ids, until, life = unit_ids[keep], until[keep], life[keep]
+        moves = game.moves[life]
+        age = frame - until
+        keep = ~moves | (age <= REMEMBER_MOBILE)
+        unit_ids, until, life, moves, age = (
+            unit_ids[keep],
+            until[keep],
+            life[keep],
+            moves[keep],
+            age[keep],
+        )
+        in_sight = np.isin(unit_ids, game.sight_unit[seen & game.sight_los])
+        types = np.where(in_sight, game.unit_type[life], self.radar_type).astype(np.int32)
+        x, z = game.unit_x[life].copy(), game.unit_z[life].copy()
+        if moves.any():
+            wanted = (unit_ids[moves].astype(np.int64) << 32) | until[moves].astype(np.int64)
+            place = np.searchsorted(game.place_key, wanted, side="right") - 1
+            valid = place >= 0
+            valid[valid] = (game.place_key[place[valid]] >> 32) == unit_ids[moves][valid]
+            mx, mz = x[moves], z[moves]
+            mx[valid], mz[valid] = game.place_x[place[valid]], game.place_z[place[valid]]
+            x[moves], z[moves] = mx, mz
+        return {
+            "unit_id": unit_ids.astype(np.int32),
+            "type": types,
+            "class": self._classes(types),
+            "x": x.astype(np.float32),
+            "z": z.astype(np.float32),
+            "age": age.astype(np.int32),
+            "moves": moves,
+        }
+
+    def at(self, frame: int, team: int) -> ArmyView:
+        """What `team` knew at `frame` (`ArmyView`)."""
+        view = self.entities.at(frame, team).units
+        unit_class = self._classes(view["type"])
+        army = np.isin(unit_class, ARMY_CLASSES) & view["finished"]
+        own = army & (view["side"] == OWN)
+        allied = army & (view["side"] == ALLY)
+        enemy = view["side"] == ENEMY
+        game = self.entities
+        moves_of = dict(zip(game.unit_id.tolist(), game.moves.tolist(), strict=False))
+
+        def pick(mask: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
+            found = {name: view[name][mask] for name in names}
+            found["class"] = unit_class[mask]
+            return found
+
+        own_units = pick(own, ("unit_id", "type", "x", "z", "health", "place_age"))
+        own_units.update(self._orders(own_units["unit_id"], frame))
+        enemies = pick(enemy, ("unit_id", "type", "x", "z", "health", "in_sight"))
+        enemies["moves"] = np.array(
+            [moves_of.get(int(unit), True) for unit in enemies["unit_id"]], bool
+        )
+        hurt = self.hurt
+        lo = np.searchsorted(hurt["frame"], frame - RECENT_HURT, side="right")
+        hi = np.searchsorted(hurt["frame"], frame, side="right")
+        mine = np.arange(lo, hi)[hurt["team"][lo:hi] == team]
+        return ArmyView(
+            army=own_units,
+            allies=pick(allied, ("unit_id", "type", "x", "z", "health")),
+            enemies=enemies,
+            hurt={
+                "unit_id": hurt["unit_id"][mine],
+                "class": hurt["class"][mine],
+                "x": hurt["x"][mine],
+                "z": hurt["z"][mine],
+                "age": (frame - hurt["frame"][mine]).astype(np.int32),
+                "lost": hurt["lost"][mine],
+                "moves": hurt["moves"][mine],
+            },
+            remembered=self.remembered(frame, team),
+        )
+
+
+class ArmyDataset:
+    """One split of the army table (`reason8.context.army`)."""
+
+    def __init__(
+        self,
+        directory: str | Path,
+        split: str,
+        policy_directory: str | Path | None = None,
+    ) -> None:
+        self.directory = Path(directory)
+        self.split = split
+        manifest = json.loads((self.directory / "manifest.json").read_text())
+        self.policy_directory = Path(
+            policy_directory or self.directory.parent / manifest["policy_table"]["name"]
+        )
+        self.step_rows = pl.read_parquet(self.directory / "steps" / f"{split}.parquet")
+        self.decision_rows = pl.read_parquet(self.directory / "decisions" / f"{split}.parquet")
+        self.threat_rows = pl.read_parquet(self.directory / "threats" / f"{split}.parquet")
+        self.answer_rows = pl.read_parquet(self.directory / "answers" / f"{split}.parquet")
+        self.hurt_rows = pl.read_parquet(self.directory / "hurt" / f"{split}.parquet")
+        self.players = pl.read_parquet(self.directory / "players.parquet")
+        self.match_ids = sorted(self.decision_rows["match_id"].unique().to_list())
+        policy = self.policy_directory
+        games = pl.read_parquet(policy / "games.parquet")
+        self.maps = dict(zip(games["match_id"].to_list(), games["map"].to_list(), strict=True))
+        self.teams: dict[int, dict[int, int]] = {}
+        for match_id, team, ally_team in (
+            pl.read_parquet(policy / "teams.parquet")
+            .select("match_id", "team", "ally_team")
+            .iter_rows()
+        ):
+            self.teams.setdefault(match_id, {})[team] = ally_team
+        self.spots = pl.read_parquet(policy / "metal_spots.parquet")
+        types = pl.read_parquet(policy / "unit_types.parquet").sort("type")
+        self.vocabulary = types["unit_def"].to_list()
+        self.extractors = types.filter("extractor")["unit_def"].to_list()
+        unit_class = dict(
+            pl.read_parquet(self.directory / "unit_classes.parquet")
+            .select("unit_def", "class")
+            .iter_rows()
+        )
+        self.type_class = np.array(
+            [CLASS_INDEX[unit_class.get(name, classes.OTHER)] for name in self.vocabulary],
+            np.int16,
+        )
+        self.game = lru_cache(maxsize=4)(self._game)
+
+    def steps(self, match_id: int) -> pl.DataFrame:
+        """The army steps of one game, by player and step."""
+        return self.step_rows.filter(pl.col("match_id") == match_id)
+
+    def decisions(self, match_id: int) -> pl.DataFrame:
+        """The decision points of one game, by player and decision."""
+        return self.decision_rows.filter(pl.col("match_id") == match_id)
+
+    def threats(self, match_id: int) -> pl.DataFrame:
+        return self.threat_rows.filter(pl.col("match_id") == match_id)
+
+    def answers(self, match_id: int) -> pl.DataFrame:
+        return self.answer_rows.filter(pl.col("match_id") == match_id)
+
+    def _game(self, match_id: int) -> ArmyGame:
+        timelines = {
+            name: pl.scan_parquet(
+                self.policy_directory / "timelines" / name / f"{self.split}.parquet"
+            )
+            .filter(pl.col("match_id") == match_id)
+            .collect()
+            for name in TIMELINES
+        }
+        entities = GameEntities(
+            timelines,
+            self.teams[match_id],
+            self.spots.filter(pl.col("map") == self.maps[match_id]),
+            self.vocabulary,
+            self.extractors,
+        )
+        return ArmyGame(
+            entities,
+            self.steps(match_id),
+            self.hurt_rows.filter(pl.col("match_id") == match_id),
+            self.type_class,
+        )
+
+
+def threat_features(rows: pl.DataFrame) -> np.ndarray:
+    """The features of the threat of each decision point (`THREAT_FEATURES`), as float32;
+    all zero but ``open`` at a quiet moment, where no threat is open."""
+    open_threat = (rows["moment"] == "threat").to_numpy()
+    columns = [open_threat.astype(np.float32)]
+    kinds = rows["kind"].to_numpy().astype(str)
+    columns += [(open_threat & (kinds == kind)).astype(np.float32) for kind in THREAT_KINDS]
+    for name in THREAT_FEATURES[1 + len(THREAT_KINDS) :]:
+        values = rows[name].cast(pl.Float32).fill_null(0).to_numpy()
+        columns.append(np.where(open_threat, values, 0).astype(np.float32))
+    return np.stack(columns, axis=1)
+
+
+def pad(
+    views: Sequence[ArmyView],
+    centres: Sequence[tuple[float, float] | None] | None = None,
+    limits: dict[str, int | None] | None = None,
+) -> dict[str, np.ndarray]:
+    """The groups of `views` as arrays of shape (rows, entities), padded with zeros, with a
+    boolean ``<group>_mask``. A group longer than its limit (`LIMITS`, None: no limit)
+    keeps the entities nearest to the row's centre (e.g. the threat's place)."""
+    if not views:
+        raise ValueError("no views to pad")
+    limits = {**LIMITS, **(limits or {})}
+    centres = list(centres) if centres is not None else [None] * len(views)
+    found: dict[str, np.ndarray] = {}
+    for group in ("army", "allies", "enemies", "hurt", "remembered"):
+        found.update(
+            _pad_group([getattr(view, group) for view in views], centres, limits[group], group)
+        )
+    return found
