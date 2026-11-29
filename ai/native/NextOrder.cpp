@@ -12,6 +12,7 @@
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "Policy.h"
+#include "SiteSearch.h"
 #include "StandIn.h"
 #include "Trees.h"
 
@@ -26,6 +27,7 @@
 #include "task/UnitTask.h"
 #include "task/builder/BuilderTask.h"
 #include "module/TaskModule.h"
+#include "terrain/TerrainData.h"
 #include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
@@ -1165,8 +1167,7 @@ private:
 		springai::AIFloat3 site = terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
 		std::string what = "a free site";
 		if (!geom::is_valid(site)) {
-			site = SiteWhereItCanStand(built, center, facing, predicate);
-			what = "a free site where it can stand nearest the builder";
+			site = SiteWhereItCanStand(built, center, facing, predicate, what);
 		}
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
@@ -1269,8 +1270,7 @@ private:
 		if (!geom::is_valid(site)) {
 			// nothing near it: a structure that floats or needs water, or ground
 			// the builder cannot reach safely; the nearest site where it can stand
-			site = SiteWhereItCanStand(built, center, order.facing, predicate);
-			where = "where it can stand nearest the policy's place";
+			site = SiteWhereItCanStand(built, center, order.facing, predicate, where);
 		}
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
@@ -1285,21 +1285,72 @@ private:
 		return true;
 	}
 
-	/* A site for `built` that BARb's site finder gives within SITE_SEARCH_RADIUS
-	 * of the place nearest `near` where the structure can stand (BARb's terrain
-	 * sectors: water for one that floats or needs water, the ground for the
-	 * rest), as BARb places the structures of its own plans
-	 * (CTerrainManager::GetBuildPosition); invalid when there is none. */
-	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& near, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate)
+	/* The centre of the sector of BARb's terrain nearest `near` where a
+	 * structure `built` can stand (water for one that floats or needs water,
+	 * the ground for the rest), with its distance; invalid when the map has
+	 * none, or when `near` is in one: the searches around it have run. Read
+	 * from the structure's own sectors, as CTerrainManager::GetClosestSector
+	 * reads them, but never past an empty list, which BARb's GetBuildPosition
+	 * dereferences. */
+	springai::AIFloat3 NearestSectorToStand(CCircuitDef* built, const springai::AIFloat3& near, float& distance) const
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
-		springai::AIFloat3 center = terrain->GetBuildPosition(built, near);
-		if (!geom::is_valid(center)) {
-			return center;
+		const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
+		if (type == nullptr) {
+			return -RgtVector;
 		}
+		const auto* nearest = NearestSector(type->sector, terrain->GetSectorIndex(near), near, distance);
+		if (nearest == nullptr) {
+			return -RgtVector;
+		}
+		return nearest->position;
+	}
+
+	/* A site for `built` where it can stand when no site was found near `near`
+	 * (a shipyard's place on land): when the nearest sector where it can stand
+	 * is within SITE_SEARCH_RADIUS, the site BARb's site finder gives nearest
+	 * `near` itself, within that sector's reach; otherwise the site nearest
+	 * that sector's centre. `what` says which. Invalid when there is none. */
+	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& near, int facing,
+		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what)
+	{
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		float distance = 0.f;
+		const springai::AIFloat3 sector = NearestSectorToStand(built, near, distance);
+		if (!geom::is_valid(sector)) {
+			return sector;
+		}
+		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
+			what = "the nearest site where it can stand, the place cannot hold it";
+			return terrain->FindBuildSite(built, near, distance + POLICY_SITE_RADIUS, facing, predicate);
+		}
+		springai::AIFloat3 center = sector;
 		circuit::CTerrainManager::CorrectPosition(center);
-		return terrain->FindBuildSite(built, center, SITE_SEARCH_RADIUS, facing, predicate);
+		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
+			+ " from the place";
+		return terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, facing, predicate);
+	}
+
+	/* Whether a structure `built` can stand anywhere on this map: a tidal
+	 * generator, a floating converter or a shipyard cannot on a map without
+	 * water. Read once per type. */
+	bool CanStandOnMap(const CCircuitDef* built) const
+	{
+		if (built->IsMobile()) {
+			return true;
+		}
+		const auto known = standsOnMap.find(built->GetId());
+		if (known != standsOnMap.end()) {
+			return known->second;
+		}
+		const auto* type =
+			circuit->GetTerrainManager()->GetImmobileTypeById(built->GetImmobileId());
+		const bool stands = type == nullptr || !type->sector.empty();
+		standsOnMap.emplace(built->GetId(), stands);
+		if (!stands) {
+			Log(std::string(built->GetDef()->GetName()) + " can stand nowhere on this map: never given");
+		}
+		return stands;
 	}
 
 	/* Facing towards the middle of the map, as BARb faces its buildings
@@ -2722,7 +2773,7 @@ private:
 			return def->IsAbleToResurrect();
 		}
 		CCircuitDef* built = circuit->GetCircuitDef(answer.c_str());
-		return built != nullptr && def->CanBuild(built);
+		return built != nullptr && def->CanBuild(built) && CanStandOnMap(built);
 	}
 
 	struct Idle {
@@ -2791,6 +2842,7 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
 	std::vector<double> decisionTimes;  // milliseconds of every decision
 	std::vector<double> frameTimes;  // milliseconds of every frame's decisions, but the current frame's

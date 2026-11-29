@@ -614,11 +614,12 @@ The mask and the choice
 
 : The library removes the answers the idle builder can never carry out, by its
   unit definition as the game loaded it: units outside its build list, jobs
-  its definition does not allow, and every job for a factory. It also holds
-  back every answer this builder could not carry out lately (below). It
-  rescales the rest to sum to one and draws among those of at least 10%, in
-  proportion to their probabilities. What the team cannot afford stays
-  possible.
+  its definition does not allow, every job for a factory, and a structure that
+  can stand nowhere on the map (a tidal generator or a shipyard on a map
+  without water: BARb's terrain has no sector for it). It also holds back
+  every answer this builder could not carry out lately (below). It rescales
+  the rest to sum to one and draws among those of at least 10%, in proportion
+  to their probabilities. What the team cannot afford stays possible.
 
 Carrying it out
 
@@ -661,10 +662,7 @@ Carrying it out
   - any other structure: build it on the site BARb's site finder gives near
     the builder (within 1,600, facing the middle of the map, not overlapping a
     site another order of the bot plans, reachable safely); when there is
-    none, the site it gives within 1,600 of the nearest place where the
-    structure can stand (BARb's terrain sectors: water for a shipyard or
-    anything else that floats, as BARb places the structures of its own
-    plans);
+    none, a site where the structure can stand (below);
   - a job, on the nearest target within 1,500 that the builder can reach, or
     within its build range for a construction turret. To repair, a damaged
     finished unit of the team or an ally; to assist, a unit under construction
@@ -672,6 +670,14 @@ Carrying it out
     it for a minute); to reclaim, a feature with metal or energy in it (a
     rock, a wreck or a tree); to resurrect, a wreck. A feature is reclaimed or
     resurrected by one order at a time.
+
+  A site where the structure can stand, when none is near the place or the
+  builder: the sector of BARb's terrain nearest the place where that kind of
+  structure can stand (water for a shipyard or anything else that floats).
+  When it is within 1,200 of the place, the site BARb's site finder gives
+  nearest the place itself, reaching that sector; when it is further, the site
+  nearest the sector's centre, and the log says how far it is. When the place
+  is in such a sector already, its searches have run and there is none.
 
   A structure's site, while it is planned, is marked on BARb's blocking map,
   as BARb's builder tasks mark theirs, so that BARb's block masks keep their
@@ -703,14 +709,14 @@ Places and targets from the policy
     with the gap BARb's block masks keep around it, not overlapping a site
     another order of the bot plans, reachable safely), at most 64 tried; when
     none can, the site BARb's site finder gives within 400 of the most likely
-    one, and when there is none, the site it gives within 1,600 of the nearest
-    place where the structure can stand: a shipyard's cells around a builder
-    on land are all on land, which is where every one of the policy's shipyard
-    orders failed before. A place the engine refuses is not tried again for
-    the order, and placing again goes on down the same list; an order without
-    such a list (a geothermal plant, an extractor whose spots the policy did
-    not see) is placed again as with the trees, since the policy's last
-    decision is by then usually another builder's;
+    one, and when there is none, a site where the structure can stand (below):
+    a shipyard's cells around a builder on land are all on land, which is
+    where every one of the policy's shipyard orders failed before. A place the
+    engine refuses is not tried again for the order, and placing again goes on
+    down the same list; an order without such a list (a geothermal plant, an
+    extractor whose spots the policy did not see) is placed again as with the
+    trees, since the policy's last decision is by then usually another
+    builder's;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build

@@ -8,10 +8,12 @@
 #include "FactoryCounts.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
+#include "SiteSearch.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -163,6 +165,28 @@ void AFactoryOrderMakesAsManyAsAPlayersOrder()
 	EXPECT(std::abs(total / 1000.0 - 1.37) < 1e-9);
 }
 
+struct FakePosition {
+	float x, z;
+	float SqDistance2D(const FakePosition& other) const { return (x - other.x) * (x - other.x) + (z - other.z) * (z - other.z); }
+};
+struct FakeSector {
+	FakePosition position;
+};
+
+void TheNearestSectorWhereItCanStandIsFound()
+{
+	FakeSector water1{{1000.f, 0.f}}, water2{{300.f, 400.f}};
+	std::map<int, FakeSector*> water = {{7, &water1}, {9, &water2}};
+	float distance = 0.f;
+	EXPECT(reason8::NearestSector(water, 3, FakePosition{0.f, 0.f}, distance) == &water2);
+	EXPECT(std::abs(distance - 500.f) < 1e-3f);
+	// standing in one already: the searches around the place have run
+	EXPECT(reason8::NearestSector(water, 9, FakePosition{300.f, 400.f}, distance) == nullptr);
+	// a map without water: no sector, never a dereference of none
+	const std::map<int, FakeSector*> none;
+	EXPECT(reason8::NearestSector(none, 3, FakePosition{0.f, 0.f}, distance) == nullptr);
+}
+
 void ADamagedTableMakesNoHugeOrder()
 {
 	std::istringstream table("phases 300\narmpw 1e9\narmck nan\narmflea -5\n");
@@ -195,6 +219,7 @@ int main()
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
+	TheNearestSectorWhereItCanStandIsFound();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	if (failures != 0) {
