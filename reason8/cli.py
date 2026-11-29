@@ -15,6 +15,7 @@ from reason8.analysis import (
     play_quality,
     player_objectives,
     reactions,
+    state_trial,
 )
 from reason8.bot import build, check, game, next_order
 from reason8.bot import reactions as bot_reactions
@@ -147,6 +148,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ),
             ("orders", orders, "how many commands and distinct orders one action holds"),
             ("army", army, "army orders, threats and the answers to them, and fights"),
+            (
+                "state-trial",
+                state_trial,
+                "what whole games in a new state format cost and what they add",
+            ),
         ],
     ),
 ]
