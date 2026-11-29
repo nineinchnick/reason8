@@ -55,12 +55,54 @@ by name, not by the game version's numbers, and every table is zstd-compressed. 
     frame, like ``units``. A unit is seen until its ``leave`` row, its death, or its being
     given to that ally team.
 
+``unit_damage`` (from format 8)
+    every second, the damage each unit did to each unit it damaged (hits, damage,
+    paralysis), with both units' types and teams as they were; attacker -1 when the engine
+    no longer knew it (it died before its shot landed). Friendly damage too;
+``health`` (from format 8)
+    the health of a finished unit that cannot move, each second in which it changed:
+    written after a hit while below full, until full again or destroyed. A structure
+    without a row is at full health. Sorted by unit and frame;
+``positions`` (from format 8)
+    every second but on snapshot frames, the position and health of every finished unit
+    that can move (``position_units`` ``all``), or only of those engaged (``engaged``: in
+    an enemy ally team's sight, or hurt or shooting in the last ``engaged_frames``). Sorted
+    by unit and frame;
+``queues`` (from format 8)
+    a builder's command queue each time it changed: the whole queue (``set``), the queue
+    before without its first ``dropped`` orders and with ``orders`` added at its end
+    (``drop``), or the queue before with ``orders`` as its first order (``head``).
+    `expand_queues()` gives the whole queue of every row;
+``army_queues`` (from format 8)
+    the queue of a finished unit that can move and does not build, each time it changed,
+    as ``queues``;
+``unit_states`` (from format 8)
+    each second, the units whose fire state, move state, cloak, being switched on, being
+    paralysed or the unit carrying them changed;
+``targets`` (from format 8)
+    each second, the units whose first weapon's target changed: nothing, a unit (which),
+    the ground or a projectile, and whether the player chose it;
+``coverage`` (from format 8)
+    every 5 s per ally team, which squares of a 64-square grid over the map it has in
+    sight and on radar, as hex bit strings;
+``stockpiles`` (from format 8)
+    the stockpiled and queued missiles of nuke and anti-nuke silos and the like, when they
+    changed;
+``team_stats`` (from format 8)
+    each team's statistics as the engine kept them, every 15 s: resources produced, used,
+    wasted, sent and received, damage dealt and received, units made, lost, given, taken
+    and killed.
+
 From format 7 the ``game`` row also has each unit type as the game loaded it: build power,
-build options and what it can do (move, assist, repair, reclaim, resurrect).
+build options and what it can do (move, assist, repair, reclaim, resurrect). From format 8
+the ``resources`` rows also have what each team sent and received (by hand and by overflow)
+and wasted in the last second, what its spending asked for (``pull``), its share levels and
+what its metal makers can convert and convert.
 
 Games written before format 6 have no ``features``, ``reclaim`` and ``work`` files, those
-before format 7 no ``visibility`` file, and their ``events`` and ``game`` lack the later
-columns: `scan()` and `read_game()` give them empty tables and empty columns.
+before format 7 no ``visibility`` file, those before format 8 none of its ten tables, and
+their ``events``, ``resources`` and ``game`` lack the later columns: `scan()` and
+`read_game()` give them empty tables and empty columns.
 
 `scan()` reads one table of many games as a lazy Polars frame; `read_records()` in
 `reason8.headless.state` reads a game's tables as if they were its JSON lines.
@@ -93,6 +135,37 @@ SENSES = ("los", "radar")
 FEATURES_FORMAT = 6
 #: The format that added the unit types as loaded, and sight and radar.
 LOADED_FORMAT = 7
+#: The format that added damage per unit pair, the health of structures, the positions of
+#: engaged units, builders' queues, resources sent and received, and the team statistics.
+ARMY_FORMAT = 8
+#: The newest format the tables are written from. A state file of a newer one is rejected:
+#: its lines would be read with a meaning they may no longer have.
+NEWEST_FORMAT = ARMY_FORMAT
+QUEUE_CHANGES = ("set", "drop", "head")
+#: What a unit's first weapon aims at (``targets``), by the engine's numbers 0 to 3.
+TARGET_KINDS = ("none", "unit", "ground", "projectile")
+#: The team statistics fields, in the order of the widget's ``stats`` rows (after the frame).
+TEAM_STAT_FIELDS = (
+    "metal_used",
+    "metal_produced",
+    "metal_excess",
+    "metal_received",
+    "metal_sent",
+    "energy_used",
+    "energy_produced",
+    "energy_excess",
+    "energy_received",
+    "energy_sent",
+    "damage_dealt",
+    "damage_received",
+    "units_produced",
+    "units_died",
+    "units_received",
+    "units_sent",
+    "units_captured",
+    "units_out_captured",
+    "units_killed",
+)
 #: What a unit type can do, in the widget's letters ("can"), as columns of ``unit_defs``.
 JOB_FLAGS = {
     "m": "can_move",
@@ -135,6 +208,9 @@ _FEATURE_DEF = pl.Struct(
     }
 )
 _TEAM_RECLAIMED = pl.Struct({"team": pl.Int16, "metal": pl.Float32, "energy": pl.Float32})
+#: An order of a builder's queue: the engine's command id (a build order: minus the unit
+#: type's id) and its parameters, rounded.
+_ORDER = pl.Struct({"command": pl.Int32, "params": pl.List(pl.Int32)})
 
 TABLE_SCHEMAS: dict[str, dict[str, pl.DataType]] = {
     "game": {
@@ -170,6 +246,24 @@ TABLE_SCHEMAS: dict[str, dict[str, pl.DataType]] = {
         # unit changed, or more than one: 0 when the ally teams are exact (format 7)
         "visibility_unmatched": pl.Int32,
         "visibility_multiple": pl.Int32,
+        # format 8: how often damage per unit pair, the health of structures and the
+        # positions were written, which units the positions are of (engaged or all), how
+        # long a unit counts as engaged after a hit, whether builders' queues were written,
+        # and the game's rule of which features every team sees (3: all of them, always)
+        "damage_frames": pl.Int32,
+        "health_frames": pl.Int32,
+        "position_frames": pl.Int32,
+        "position_units": pl.String,
+        "engaged_frames": pl.Int32,
+        "queues": pl.Boolean,
+        "feature_visibility": pl.Int16,
+        # whether army units' queues were written, and how often unit states, weapon
+        # targets, sight and radar coverage and stockpiles were
+        "army_queues": pl.Boolean,
+        "unit_state_frames": pl.Int32,
+        "target_frames": pl.Int32,
+        "coverage_frames": pl.Int32,
+        "stockpile_frames": pl.Int32,
     },
     "resources": {
         "replay": pl.Categorical,
@@ -184,6 +278,23 @@ TABLE_SCHEMAS: dict[str, dict[str, pl.DataType]] = {
         "energy_income": pl.Float32,
         "energy_expense": pl.Float32,
         "wind": pl.Float32,
+        # format 8: in the last second, sent to and received from other teams (by hand or by
+        # overflow into allies' storage), and wasted with full storage
+        "metal_sent": pl.Float32,
+        "metal_received": pl.Float32,
+        "metal_excess": pl.Float32,
+        "energy_sent": pl.Float32,
+        "energy_received": pl.Float32,
+        "energy_excess": pl.Float32,
+        # what the team's spending asked for (more than the expense: it is stalling), the
+        # share levels above which storage overflows to allies, and the game's energy
+        # conversion: what its metal makers can convert and convert now, energy per second
+        "metal_pull": pl.Float32,
+        "energy_pull": pl.Float32,
+        "metal_share": pl.Float32,
+        "energy_share": pl.Float32,
+        "convert_capacity": pl.Float32,
+        "convert_use": pl.Float32,
     },
     "events": {
         "replay": pl.Categorical,
@@ -280,11 +391,100 @@ TABLE_SCHEMAS: dict[str, dict[str, pl.DataType]] = {
         "x": pl.Int32,
         "z": pl.Int32,
     },
+    "unit_damage": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,  # the end of the second the damage is summed over
+        "unit_id": pl.Int32,
+        "unit_def": pl.Categorical,
+        "team": pl.Int16,
+        "attacker": pl.Int32,  # -1: not known
+        "attacker_def": pl.Categorical,
+        "attacker_team": pl.Int16,
+        "hits": pl.Int32,
+        "damage": pl.Float32,
+        "paralysis": pl.Float32,  # paralysing damage, not in ``damage``
+    },
+    "health": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "health_pct": pl.Int16,
+    },
+    "positions": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "x": pl.Int32,
+        "z": pl.Int32,
+        "health_pct": pl.Int16,
+    },
+    "queues": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "team": pl.Int16,
+        "change": pl.Enum(QUEUE_CHANGES),
+        "dropped": pl.Int16,  # drop: the orders taken off the front
+        "orders": pl.List(_ORDER),  # set: the queue; drop: the orders added; head: the first
+    },
+    "army_queues": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "team": pl.Int16,
+        "change": pl.Enum(QUEUE_CHANGES),
+        "dropped": pl.Int16,
+        "orders": pl.List(_ORDER),
+    },
+    "unit_states": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "fire_state": pl.Int8,  # 0 hold fire, 1 return fire, 2 fire at will
+        "move_state": pl.Int8,  # 0 hold position, 1 manoeuvre, 2 roam
+        "cloaked": pl.Boolean,
+        "active": pl.Boolean,  # switched on (metal makers, radars, shields)
+        "stunned": pl.Boolean,  # paralysed
+        "transporter": pl.Int32,  # the unit carrying it
+    },
+    "targets": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "target_kind": pl.Enum(TARGET_KINDS),
+        "target_unit": pl.Int32,
+        "user_target": pl.Boolean,  # the player chose it
+    },
+    "coverage": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "ally_team": pl.Int16,
+        "cell": pl.Int32,  # the size of a square, in map units
+        "columns": pl.Int16,
+        # one bit per square, row by row, four to a hex digit: in sight, on radar
+        "los": pl.String,
+        "radar": pl.String,
+    },
+    "stockpiles": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "unit_id": pl.Int32,
+        "stockpiled": pl.Int16,
+        "queued": pl.Int16,
+    },
+    "team_stats": {
+        "replay": pl.Categorical,
+        "frame": pl.Int32,
+        "team": pl.Int16,
+        **dict.fromkeys(TEAM_STAT_FIELDS, pl.Float32),
+    },
 }
 TABLES = tuple(TABLE_SCHEMAS)
 #: Written last, so that a game whose ``game`` table is there is converted completely.
 LAST_TABLE = "game"
 RESOURCE_FIELDS = tuple(TABLE_SCHEMAS["resources"])[3:11]
+#: The resource fields of format 8, after the wind.
+FLOW_FIELDS = tuple(TABLE_SCHEMAS["resources"])[12:]
 UNIT_FIELDS = ("unit_id", "unit_def", "team", "x", "z", "health_pct", "build_pct")
 
 
@@ -397,6 +597,23 @@ def _game_row(
         "visibility": header.get("visibility"),
         "visibility_unmatched": end.get("visibility_unmatched") if end else None,
         "visibility_multiple": end.get("visibility_multiple") if end else None,
+        **{
+            column: header.get(column)
+            for column in (
+                "damage_frames",
+                "health_frames",
+                "position_frames",
+                "position_units",
+                "engaged_frames",
+                "queues",
+                "feature_visibility",
+                "army_queues",
+                "unit_state_frames",
+                "target_frames",
+                "coverage_frames",
+                "stockpile_frames",
+            )
+        },
     }
 
 
@@ -437,6 +654,11 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
             last_frame = max(last_frame, frame)
         if kind == "header":
             header = record
+            if header.get("v", 1) > NEWEST_FORMAT:
+                raise ValueError(
+                    f"state format {header['v']} is newer than this code reads "
+                    f"({NEWEST_FORMAT}): update reason8"
+                )
             names = record.get("unitdefs", {})
         elif kind in UNIT_EVENT_KINDS:
             rows["events"].append(
@@ -544,12 +766,62 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
             # the last one of a frame counts
             if "teams" in record:  # every "r" line, and the snapshots up to format 4
                 wind = record.get("wind")
-                resources[frame] = [(frame, *team, wind) for team in record["teams"]]
+                resources[frame] = [
+                    (frame, *team[:9], wind, *_flows(team)) for team in record["teams"]
+                ]
             if kind == "s":
                 units[frame] = [
                     (frame, unit_id, name(unit_def_id), team, x, z, health, build)
                     for unit_id, unit_def_id, team, x, z, health, build in record["units"]
                 ]
+        elif kind == "dmg":
+            rows["unit_damage"] += [
+                (frame, row[0], name(row[1]), row[2], row[3], name(row[4]), *row[5:])
+                for row in record["rows"]
+            ]
+        elif kind == "hp":
+            rows["health"] += [(frame, unit_id, health) for unit_id, health in record["units"]]
+        elif kind == "p":
+            rows["positions"] += [(frame, *unit) for unit in record["units"]]
+        elif kind in ("q", "aq"):
+            table = "queues" if kind == "q" else "army_queues"
+            rows[table].append((frame, record["u"], record["team"], *_queue_change(record)))
+        elif kind == "us":
+            rows["unit_states"] += [
+                (
+                    frame,
+                    unit,
+                    fire,
+                    move,
+                    cloak == 1,
+                    active == 1,
+                    stun == 1,
+                    None if by < 0 else by,
+                )
+                for unit, fire, move, cloak, active, stun, by in record["units"]
+            ]
+        elif kind == "tgt":
+            rows["targets"] += [
+                (frame, unit, TARGET_KINDS[aim], None if target < 0 else target, user == 1)
+                for unit, aim, target, user in record["units"]
+            ]
+        elif kind == "cov":
+            rows["coverage"].append(
+                (
+                    frame,
+                    record["ally"],
+                    record["cell"],
+                    record["nx"],
+                    record["los"],
+                    record["radar"],
+                )
+            )
+        elif kind == "stock":
+            rows["stockpiles"] += [(frame, *unit) for unit in record["units"]]
+        elif kind == "stats":
+            rows["team_stats"] += [
+                (stats_row[0], record["team"], *stats_row[1:]) for stats_row in record["rows"]
+            ]
         elif kind == "end":
             end = record
 
@@ -571,6 +843,11 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     tables["units"] = tables["units"].sort("unit_id", "frame", maintain_order=True)
     tables["work"] = tables["work"].sort("unit_id", "frame", maintain_order=True)
     tables["visibility"] = tables["visibility"].sort("unit_id", "frame", maintain_order=True)
+    tables["health"] = tables["health"].sort("unit_id", "frame", maintain_order=True)
+    tables["positions"] = tables["positions"].sort("unit_id", "frame", maintain_order=True)
+    for table in ("queues", "army_queues", "unit_states", "targets", "stockpiles"):
+        tables[table] = tables[table].sort("unit_id", "frame", maintain_order=True)
+    tables["team_stats"] = tables["team_stats"].sort("team", "frame", maintain_order=True)
     # events, hits, damage, features and reclaim stay in the order they were written: by
     # frame, and in a frame in the order the engine reported them
     return {
@@ -579,6 +856,48 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
         )
         for table, frame in tables.items()
     }
+
+
+def _flows(team: list) -> tuple:
+    """The fields of a team's resource row after the first nine (format 8: sent, received,
+    wasted, pull, share, conversion), nulls for those the row does not have; -1 is what the
+    widget writes when the engine or the game does not give one."""
+    flows = list(team[9 : 9 + len(FLOW_FIELDS)])
+    flows += [None] * (len(FLOW_FIELDS) - len(flows))
+    return tuple(None if value == -1 else value for value in flows)
+
+
+def _queue_change(record: dict) -> tuple:
+    """(change, dropped, orders) of a ``q`` line."""
+
+    def orders(lines: list[list]) -> list[dict]:
+        return [{"command": order[0], "params": order[1:]} for order in lines]
+
+    if "q" in record:
+        return "set", None, orders(record["q"])
+    if "head" in record:
+        return "head", None, orders([record["head"]])
+    return "drop", record["drop"], orders(record.get("add", []))
+
+
+def expand_queues(queues: pl.DataFrame) -> pl.DataFrame:
+    """`queues` (rows of the ``queues`` table, of any games, in table order: by unit and
+    frame) with ``queue``, the whole queue after each change, a list of orders."""
+    whole: list[list[dict]] = []
+    last: dict[tuple, list[dict]] = {}
+    for replay, unit_id, change, dropped, orders in queues.select(
+        pl.col("replay").cast(pl.String), "unit_id", "change", "dropped", "orders"
+    ).iter_rows():
+        before = last.get((replay, unit_id), [])
+        if change == "set":
+            queue = list(orders)
+        elif change == "head":
+            queue = list(orders) + before[1:]
+        else:
+            queue = before[dropped:] + list(orders)
+        last[(replay, unit_id)] = queue
+        whole.append(queue)
+    return queues.with_columns(pl.Series("queue", whole, dtype=pl.List(_ORDER)))
 
 
 def _feature_end(row: list, resurrected: set[tuple[int, int]]) -> str | None:
@@ -720,6 +1039,23 @@ def read_table_records(path: str | Path, snapshots: bool = False) -> Iterator[di
     if version >= FEATURES_FORMAT:
         header["work_frames"] = game["work_frames"]
         header["builders"] = [ids[name] for name in game["builder_types"] or [] if name in ids]
+    if version >= ARMY_FORMAT:
+        for column in (
+            "damage_frames",
+            "health_frames",
+            "position_frames",
+            "position_units",
+            "engaged_frames",
+            "queues",
+            "feature_visibility",
+            "army_queues",
+            "unit_state_frames",
+            "target_frames",
+            "coverage_frames",
+            "stockpile_frames",
+        ):
+            if game[column] is not None:
+                header[column] = game[column]
     if version >= LOADED_FORMAT:
         header["visibility"] = game["visibility"]
         header["loaded"] = {
@@ -818,12 +1154,19 @@ def read_table_records(path: str | Path, snapshots: bool = False) -> Iterator[di
         if row["target_feature"] is not None:
             record["feature"] = row["target_feature"]
         work.setdefault(row["frame"], []).append(record)
+    later = army_lines(tables, unit_def_id, snapshots)
     if snapshots:
         resources: dict[int, list[list]] = {}
         wind: dict[int, float | None] = {}
         for row in tables["resources"].iter_rows(named=True):
+            flows = []
+            if version >= ARMY_FORMAT:
+                flows = [_resource(row, field) for field in FLOW_FIELDS]
+                while flows and flows[-1] is None:
+                    flows.pop()  # an earlier run of format 8 wrote fewer
+                flows = [-1 if value is None else value for value in flows]
             resources.setdefault(row["frame"], []).append(
-                [row["team"]] + [_resource(row, field) for field in RESOURCE_FIELDS]
+                [row["team"]] + [_resource(row, field) for field in RESOURCE_FIELDS] + flows
             )
             wind[row["frame"]] = _round(row["wind"], 2)
         units: dict[int, list[list]] = {}
@@ -853,11 +1196,14 @@ def read_table_records(path: str | Path, snapshots: bool = False) -> Iterator[di
                     snapshot["teams"] = resources.get(frame, [])
                 snapshot["units"] = units.get(frame, [])
                 lines.append(snapshot)
-    for frame in work:
+    for frame in [*work, *later]:
         by_frame.setdefault(frame, [])
     for frame in sorted(by_frame):
         yield from by_frame[frame]
         yield from work.get(frame, ())
+        yield from later.get(frame, ())
+    for team, rows in _team_stats_rows(tables["team_stats"]).items():
+        yield {"t": "stats", "team": team, "rows": rows}
     if game["complete"]:
         end = {
             "t": "end",
@@ -876,6 +1222,104 @@ def read_table_records(path: str | Path, snapshots: bool = False) -> Iterator[di
             end["visibility_unmatched"] = game["visibility_unmatched"]
             end["visibility_multiple"] = game["visibility_multiple"]
         yield end
+
+
+def army_lines(tables: dict[str, pl.DataFrame], unit_def_id, snapshots: bool) -> dict:
+    """Frame -> the lines of format 8 that come after the builders' work, in the widget's
+    order: damage per unit pair, health of structures, positions (only with `snapshots`, as
+    `read_lines` skips them otherwise), builders' and army units' queues, stockpiles, unit
+    states, weapon targets and sight and radar coverage."""
+    lines: dict[int, list[dict]] = {}
+    damage: dict[int, list[list]] = {}
+    for row in tables["unit_damage"].iter_rows(named=True):
+        damage.setdefault(row["frame"], []).append(
+            [
+                row["unit_id"],
+                unit_def_id(row["unit_def"]),
+                row["team"],
+                row["attacker"],
+                unit_def_id(row["attacker_def"]),
+                row["attacker_team"],
+                row["hits"],
+                _round(row["damage"], 1),
+                _round(row["paralysis"], 1),
+            ]
+        )
+    health: dict[int, list[list]] = {}
+    for row in tables["health"].sort("frame", "unit_id", maintain_order=True).iter_rows():
+        health.setdefault(row[1], []).append([row[2], row[3]])
+    positions: dict[int, list[list]] = {}
+    if snapshots:
+        for row in tables["positions"].sort("frame", "unit_id", maintain_order=True).iter_rows():
+            positions.setdefault(row[1], []).append(list(row[2:]))
+    queues: dict[int, list[dict]] = {}
+    for table, kind in (("queues", "q"), ("army_queues", "aq")):
+        rows = tables[table].sort("frame", "unit_id", maintain_order=True)
+        for row in rows.iter_rows(named=True):
+            orders = [[order["command"], *order["params"]] for order in row["orders"]]
+            record = {"t": kind, "f": row["frame"], "u": row["unit_id"], "team": row["team"]}
+            if row["change"] == "set":
+                record["q"] = orders
+            elif row["change"] == "head":
+                record["head"] = orders[0]
+            else:
+                record["drop"] = row["dropped"]
+                if orders:
+                    record["add"] = orders
+            queues.setdefault(row["frame"], []).append(record)
+    by_unit: dict[str, dict[int, list[list]]] = {"stock": {}, "us": {}, "tgt": {}}
+    for row in tables["stockpiles"].sort("frame", "unit_id", maintain_order=True).iter_rows():
+        by_unit["stock"].setdefault(row[1], []).append(list(row[2:]))
+    for row in tables["unit_states"].sort("frame", "unit_id", maintain_order=True).iter_rows():
+        _, frame, unit, fire, move, cloaked, active, stunned, transporter = row
+        by_unit["us"].setdefault(frame, []).append(
+            [unit, fire, move, int(cloaked), int(active), int(stunned), transporter or -1]
+        )
+    for row in tables["targets"].sort("frame", "unit_id", maintain_order=True).iter_rows():
+        _, frame, unit, kind, target, user = row
+        by_unit["tgt"].setdefault(frame, []).append(
+            [unit, TARGET_KINDS.index(kind), -1 if target is None else target, int(user)]
+        )
+    coverage: dict[int, list[dict]] = {}
+    for row in tables["coverage"].iter_rows(named=True):
+        coverage.setdefault(row["frame"], []).append(
+            {
+                "t": "cov",
+                "f": row["frame"],
+                "ally": row["ally_team"],
+                "cell": row["cell"],
+                "nx": row["columns"],
+                "los": row["los"],
+                "radar": row["radar"],
+            }
+        )
+    frames = set(damage) | set(health) | set(positions) | set(queues) | set(coverage)
+    for per_frame in by_unit.values():
+        frames |= set(per_frame)
+    for frame in sorted(frames):
+        frame_lines = lines.setdefault(frame, [])
+        if frame in damage:
+            frame_lines.append({"t": "dmg", "f": frame, "rows": damage[frame]})
+        if frame in health:
+            frame_lines.append({"t": "hp", "f": frame, "units": health[frame]})
+        if frame in positions:
+            frame_lines.append({"t": "p", "f": frame, "units": positions[frame]})
+        frame_lines += queues.get(frame, [])
+        for kind, per_frame in by_unit.items():
+            if frame in per_frame:
+                frame_lines.append({"t": kind, "f": frame, "units": per_frame[frame]})
+        frame_lines += coverage.get(frame, [])
+    return lines
+
+
+def _team_stats_rows(team_stats: pl.DataFrame) -> dict[int, list[list]]:
+    """Team -> its ``stats`` rows as the widget writes them."""
+    rows: dict[int, list[list]] = {}
+    for row in team_stats.iter_rows(named=True):
+        rows.setdefault(row["team"], []).append(
+            [row["frame"], *(_round(row[field], 1) for field in TEAM_STAT_FIELDS)]
+        )
+    return rows
 
 
 def feature_lines(
@@ -960,7 +1404,24 @@ def _short(value: float) -> float | int:
     return int(rounded) if rounded == int(rounded) else rounded
 
 
-_RESOURCE_DIGITS = {"metal_income": 1, "metal_expense": 1, "energy_income": 0, "energy_expense": 0}
+_RESOURCE_DIGITS = {
+    "metal_income": 1,
+    "metal_expense": 1,
+    "energy_income": 0,
+    "energy_expense": 0,
+    "metal_sent": 1,
+    "metal_received": 1,
+    "metal_excess": 1,
+    "energy_sent": 0,
+    "energy_received": 0,
+    "energy_excess": 0,
+    "metal_pull": 1,
+    "energy_pull": 0,
+    "metal_share": 2,
+    "energy_share": 2,
+    "convert_capacity": 0,
+    "convert_use": 0,
+}
 
 
 def _resource(row: dict, field: str) -> float | int | None:
@@ -1004,9 +1465,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def check_file(path: str | Path) -> dict:
     """The checks of a state file, converted in memory (nothing is written): the units
     rebuilt from the events against the snapshots (`reason8.headless.standing`), from
-    format 6 the features, reclaim and builders' work (`reason8.headless.features`), and
-    from format 7 sight and radar (`reason8.headless.visibility`)."""
-    from reason8.headless import features, standing, visibility
+    format 6 the features, reclaim and builders' work (`reason8.headless.features`), from
+    format 7 sight and radar (`reason8.headless.visibility`), and from format 8 damage,
+    health, positions, queues and the team statistics (`reason8.headless.army`)."""
+    from reason8.headless import army, features, standing, visibility
 
     game_tables = to_tables(read_lines(path, snapshots=True), replay_name(path))
     result = {"state_file": str(path), **standing.check(game_tables)}
@@ -1016,6 +1478,9 @@ def check_file(path: str | Path) -> dict:
     visibility_checks = visibility.check(game_tables)
     if visibility_checks:
         result["visibility"] = visibility_checks
+    army_checks = army.check(game_tables)
+    if army_checks:
+        result["army"] = army_checks
     return result
 
 
