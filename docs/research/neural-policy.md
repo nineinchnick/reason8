@@ -262,6 +262,38 @@ Its log-loss is 0.211 nats against 0.427. The batches the bot gives could so
 be as long as players' drags; how long they should be under the action budget
 of ADR 0004 is for the game to show.
 
+### Batches from its own orders
+
+In training and scoring the later orders of a batch see the player's earlier
+orders (teacher forcing); in the game they see the policy's own. Decided as
+the library decides them (`reason8 policy rollout`: the answer drawn among
+those of 10%, the most likely target, spot or anchor and cell given to the
+next order as its place, the stop drawn, up to 16), on 60,000 validation
+steps, the policy's batches are the players':
+
+| batches                              | players | policy, own orders |
+| ------------------------------------ | ------- | ------------------ |
+| steps with a second order            | 16.3%   | 16.0%              |
+| … with an eighth                     | 8.3%    | 7.8%               |
+| … with a sixteenth                   | 5.0%    | 4.6%               |
+| orders a step                        | 2.29    | 2.22               |
+| a later order repeats the one before | 88.8%   | 93.0%              |
+
+| order of the batch | players' last | stop, teacher forcing | stop, own orders |
+| ------------------ | ------------- | --------------------- | ---------------- |
+| 1                  | 83.7%         | 84.0%                 | 84.2%            |
+| 2                  | 12.4%         | 13.1%                 | 14.6%            |
+| 3                  | 12.0%         | 12.6%                 | 13.4%            |
+| 4                  | 14.8%         | 14.5%                 | 15.5%            |
+| 8                  | 10.7%         | 10.6%                 | 11.0%            |
+
+The later orders are wind turbines 42% (players 37%), Cortex wind 18% (16%),
+reclaims 11% (13%) and metal makers 8% (9%). Teacher forcing hides no mismatch
+here: fed its own orders, the stop head ends batches as players do, and the
+drags the bot builds in the game come from the states it gets into (below and
+in [`evaluation.md`](../reference/evaluation.md#the-neural-policy)), not from
+how a batch goes on.
+
 ## Cost
 
 - **Preparing the samples**: about 1.5 ms a step on one core (the entities 0.5
@@ -308,4 +340,5 @@ uv run reason8 policy train --epochs 10 --no-entities --name neural_policy_v1_no
 uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v1_no_strategy
 uv run reason8 policy score data/models/neural_policy_v1*.pt --split validation
 uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
+uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
 ```
