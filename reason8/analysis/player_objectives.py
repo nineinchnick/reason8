@@ -867,7 +867,7 @@ def game_measures(
 
 
 def _chunk(arguments: tuple) -> dict[str, pl.DataFrame]:
-    stems, types_path, shares, messages = arguments
+    stems, types_path, shares, messages, minutes = arguments
     all_types = pl.read_parquet(types_path)
     out: dict[str, list[pl.DataFrame]] = {"milestones": [], "minutes": [], "teams": []}
     for stem, game, replay in stems:
@@ -876,6 +876,7 @@ def _chunk(arguments: tuple) -> dict[str, pl.DataFrame]:
             all_types.filter(pl.col("game") == game),
             shares.filter(pl.col("replay") == replay),
             messages.filter(pl.col("replay") == replay),
+            minutes,
         )
         for name, frame in result.items():
             if not frame.is_empty():
@@ -957,6 +958,7 @@ def build(
     content_dir: Path,
     tables: Path | None = None,
     workers: int = WORKERS,
+    minutes: Sequence[int] = MINUTES,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Path]:
     """Compute the milestones and measures of every game of `states` that the opening dataset
@@ -998,6 +1000,7 @@ def build(
                 types_path,
                 shares.filter(pl.col("replay").is_in([replay for _, _, replay in chunk])),
                 messages.filter(pl.col("replay").is_in([replay for _, _, replay in chunk])),
+                tuple(minutes),
             )
             for chunk in chunks
         ]
@@ -1066,6 +1069,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--workers", type=int, default=WORKERS, help=f"processes (default: {WORKERS})"
     )
+    parser.add_argument(
+        "--last-minute",
+        type=int,
+        default=MINUTES[-1],
+        help=f"measure every minute up to this one (default {MINUTES[-1]}; whole games need more)",
+    )
     parser.add_argument("--report", action="store_true", help="print the tables of a run")
 
 
@@ -1083,6 +1092,7 @@ def run(args: argparse.Namespace) -> int:
         content_dir=args.content_dir or data_dir() / "bar",
         tables=args.tables,
         workers=args.workers,
+        minutes=tuple(range(1, args.last_minute + 1)),
     )
     print(json.dumps({name: str(path) for name, path in paths.items()}))
     return 0
