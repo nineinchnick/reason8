@@ -1,0 +1,86 @@
+# Commands
+
+Everything runs as `uv run reason8 <command>`; `--help` on any of them says
+more. [`workflows.md`](workflows.md) shows, for each usual task, the commands
+in order and what each one talks to.
+
+`download`
+: Download the match dumps and the replays of the training slice, politely
+  (`--limit N --since YYYY-MM-DD --until YYYY-MM-DD`, `--dry-run`;
+  [workflow](workflows.md#getting-replays-and-match-data)).
+
+`sync push|pull [replays|tables|matches|state|state-NAME]`
+: Copy the data directory to or from the private S3 bucket
+  (`--since YYYY-MM-DD --until YYYY-MM-DD` for some days, `--match`,
+  `--dry-run`).
+
+`parse [paths] --jobs N --out DIR --since D --until D --force`
+: Parse replays into the Parquet tables (commands, selections, events, chat,
+  map drawings, start picks, shares, statistics, players, games), the replays
+  not parsed yet or all of them
+  ([workflow](workflows.md#parsing-replays-into-tables)).
+
+`header REPLAY`
+: Print which engine, game version and map a replay needs.
+
+`widgets`
+: Read the user widgets each player had installed from the replays.
+
+`make-fixture REPLAY DEST`
+: Make the anonymised test fixture from a parsed replay in the tables.
+
+`maps fetch`, `maps check`
+: Fetch BAR's pinned map list; measure how far real starts are from the
+  recommended start positions.
+
+`headless setup|run|batch|list|state|tables`
+: Fetch an engine, game and map; run a game or play back a replay headlessly;
+  play many replays and keep their state; write a batch's replay list from a
+  sample, in parts for several machines; summarise a state file; convert state
+  files to Parquet tables
+  ([workflow](workflows.md#re-simulating-replays-for-game-state)).
+
+`cloud up|run|status|down`
+: Re-simulate a batch of replays on EC2 spot instances: deploy the stack of
+  the workers; queue the games of a list and start instances; see how far it
+  is and what it cost so far; stop it ([reference](cloud.md),
+  [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
+
+`contact`
+: Measure first contact in re-simulated replays (`--report` prints the
+  tables).
+
+`dataset`
+: Build the opening dataset from the tables of the parsed replays (`--stats`
+  prints the tables; [workflow](workflows.md#building-the-opening-dataset)).
+
+`baseline`
+: Fit, score and save the counting baselines for the next build.
+
+`context sample|build|check|measure`
+: Draw the games the decision table is built from; build it from the orders of
+  re-simulated games and their state; check the join; measure what the state
+  adds
+  ([workflow](workflows.md#building-the-decision-table-and-measuring-models-on-it)).
+
+`bot export`, `bot export-next-order`, `bot build`
+: Export the model's openings, and what the bot needs when the model decides
+  builders' next orders, into `ai/Reason8`; build the Reason8 AI from BARb and
+  `ai/Reason8`
+  ([workflow](workflows.md#exporting-for-the-bot-and-building-it)).
+
+`bot game`, `bot check`
+: Write the start script of an 8v8 AI game; check from a replay and its log
+  what the AI played
+  ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
+
+`eval games|report|openings`
+: Play paired 8v8 games against stock BARb; compare their economy; tell the
+  bot's openings from human ones
+  ([workflow](workflows.md#paired-evaluation-games)).
+
+`analysis opening-shift|map-meta|apm|reactions|play-quality|orders`
+: The measurements behind the research on balance patches, on the opening meta
+  of each start position, on how many actions per minute people take, on how
+  long they take to give an idle unit new orders, on scores of how well a
+  player played the opening and on how many orders one action holds.
