@@ -302,6 +302,9 @@ public:
 	void Finished(int unitId, int frame) { counter.Finished(unitId, frame); }
 
 	std::size_t Held() const { return held.size(); }
+
+	/* Whether a command to `unitId` is held. */
+	bool Holds(int unitId) const { return heldByUnit.count(unitId) != 0; }
 	const Tally& Total() const { return total; }
 
 	/* The tally since the last call (or the start), and starts a new one. */

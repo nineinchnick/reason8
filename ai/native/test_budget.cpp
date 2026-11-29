@@ -122,6 +122,7 @@ void HoldsAndSendsInOrder()
 	throttle.Submit(frame, 2, MOVE, false, false, 103);  // behind the held one of its unit
 	throttle.Submit(frame, 3, MOVE, false, false, 104);
 	EXPECT(throttle.Held() == 3);
+	EXPECT(throttle.Holds(2) && throttle.Holds(3) && !throttle.Holds(1));
 	EXPECT(sent.ids.size() == 1);
 	for (frame = 11; frame < 30; ++frame) {
 		throttle.Update(frame);
@@ -130,6 +131,7 @@ void HoldsAndSendsInOrder()
 	frame = 30;
 	throttle.Update(frame);  // room for one action: it and everything else this frame go
 	EXPECT(throttle.Held() == 0);
+	EXPECT(!throttle.Holds(2) && !throttle.Holds(3));
 	EXPECT((sent.ids == std::vector<int>{101, 102, 103, 104}));
 	EXPECT(sent.frames.back() == 30);
 	const reason8::Tally& total = throttle.Total();

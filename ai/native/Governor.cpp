@@ -355,6 +355,12 @@ void GovernorUnitFinished(int skirmishAIId, int unitId)
 	governor.throttle->Finished(unitId, governor.inner->Game_getCurrentFrame(skirmishAIId));
 }
 
+bool GovernorHolds(int skirmishAIId, int unitId)
+{
+	const auto found = governors.find(skirmishAIId);
+	return found != governors.end() && found->second->throttle && found->second->throttle->Holds(unitId);
+}
+
 void ReleaseGovernor(int skirmishAIId)
 {
 	const auto found = governors.find(skirmishAIId);
