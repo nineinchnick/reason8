@@ -1,6 +1,8 @@
 """Tests for `reason8 cloud up|run|status|down` with stubbed AWS clients (no AWS access)."""
 
 import json
+import os
+import subprocess
 from datetime import UTC, datetime, timedelta
 
 import boto3
@@ -36,6 +38,27 @@ def stubbed_client(service):
 )
 def test_instances_clone_over_https_without_credentials(remote, expected):
     assert up.https_url(remote) == expected
+
+
+def test_a_commit_whose_branch_origin_deleted_is_refused(tmp_path, monkeypatch):
+    def run_git(directory, *arguments):
+        subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True)
+
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)  # a git hook running the tests names its own repository
+    origin, clone = tmp_path / "origin.git", tmp_path / "clone"
+    subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True, capture_output=True)
+    for setting in ("user.name=Test", "user.email=test@example.com", "commit.gpgsign=false"):
+        run_git(clone, "config", *setting.split("="))
+    run_git(clone, "commit", "--allow-empty", "-m", "first")
+    run_git(clone, "push", "origin", "HEAD:refs/heads/work")
+    monkeypatch.setattr(up, "REPO_ROOT", clone)
+    assert len(up.pushed_commit(None)) == 40
+    # merged elsewhere and deleted: the clone still has origin/work until it asks origin
+    run_git(origin, "update-ref", "-d", "refs/heads/work")
+    with pytest.raises(SystemExit, match="not on any branch of origin"):
+        up.pushed_commit(None)
 
 
 def test_the_default_vpc_and_its_subnets():
