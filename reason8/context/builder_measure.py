@@ -1,5 +1,5 @@
-"""Measure the builder model's decision table (``context_v2``): what each group adds, per
-kind of builder, with the answers a builder cannot give masked.
+"""Measure the builder model's decision table of the openings (``context_v2``): what each
+group adds, per kind of builder, with the answers a builder cannot give masked.
 
 Usage::
 
@@ -117,12 +117,18 @@ def load_builder_steps(
     groups: Sequence[str] | None = None,
     splits: Sequence[str] | None = None,
     games_per_chunk: int = GAMES_PER_CHUNK,
+    order_view: bool = False,
+    parts_dir: Path | None = None,
 ) -> BuilderSteps:
-    """The steps of a ``context_v2`` table, one row per builder an order went to, with the
+    """The steps of a decision table, one row per builder an order went to, with the
     columns of the context `groups` (default: all of them) and the rows of the `splits`
     (default: all); the order history is always there. The games are read a chunk at a
     time: joining all their decisions with the context columns at once took 13 GB, for 3 GB
-    of steps."""
+    of steps.
+
+    With `order_view` only the row of each step's first builder is kept. With `parts_dir`
+    each chunk is written there as a Parquet file instead of kept, and the returned steps
+    have no rows: the whole-game table's steps do not fit in memory."""
     manifest = json.loads((directory / "manifest.json").read_text())
     roles = manifest["unit_roles"]["roles"]
     loaded = {
@@ -139,10 +145,22 @@ def load_builder_steps(
         games = scan.select(pl.col("match_id").unique().sort()).collect()["match_id"].to_list()
         for start in range(0, len(games), games_per_chunk):
             chunk = scan.filter(pl.col("match_id").is_in(games[start : start + games_per_chunk]))
-            frames.append(
-                _steps_of(chunk.with_columns(pl.lit(split).alias("split")), roles, loaded)
+            if order_view:
+                chunk = chunk.filter(pl.col("builder_index") == 0)
+            steps = _steps_of(chunk.with_columns(pl.lit(split).alias("split")), roles, loaded)
+            if parts_dir is None:
+                frames.append(steps)
+                continue
+            parts_dir.mkdir(parents=True, exist_ok=True)
+            steps.sort(*PLAYER, "step_idx", "builder_index").write_parquet(
+                parts_dir / f"part-{split}-{start:06d}.parquet"
             )
-    frame = pl.concat(frames, how="diagonal_relaxed").sort(*PLAYER, "step_idx", "builder_index")
+            del steps
+    frame = (
+        pl.concat(frames, how="diagonal_relaxed").sort(*PLAYER, "step_idx", "builder_index")
+        if frames
+        else pl.DataFrame()
+    )
     del frames
     categorical = tuple(dict.fromkeys([*HISTORY_CATEGORICAL, *manifest.get("categorical", [])]))
     types = pl.read_parquet(directory / "builder_types.parquet")
@@ -205,6 +223,9 @@ def _steps_of(
         "builder_idle",
         "builders",
         "via",
+        "frame",
+        "cutoff_frame",
+        "in_opening",
         *[
             column
             for name, columns in loaded.items()
@@ -213,6 +234,9 @@ def _steps_of(
         ],
     ]
     schema = rows.collect_schema()
+    if "in_opening" not in schema:  # a table of openings only
+        rows = rows.with_columns(pl.lit(True).alias("in_opening"))
+        schema = rows.collect_schema()
     wanted = list(dict.fromkeys(name for name in wanted if name in schema))
     narrow = [
         pl.col(name).cast(pl.Float32)
