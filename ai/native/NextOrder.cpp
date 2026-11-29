@@ -614,13 +614,15 @@ public:
 	 * the stop answer, drawn with the policy's probability that the order before
 	 * is the last (as the answer is drawn: a threshold of one half would almost
 	 * never end a drag, whose every order the policy finds about one in seven to
-	 * be the last), BATCH_CAP orders in all, or an order that cannot be given. */
+	 * be the last), BATCH_CAP orders in all, an order that cannot be given, or
+	 * a guard (EndsBatch): none follows a guard, and a later one ends the batch
+	 * before it. */
 	std::vector<OwnOrder> Batch(CCircuitUnit* unit, const OwnOrder& first)
 	{
 		std::vector<OwnOrder> batch;
 		CCircuitDef* def = unit->GetCircuitDef();
 		OwnOrder before = first;
-		for (int position = 1; position < batchCap; ++position) {
+		for (int position = 1; position < batchCap && !EndsBatch(before); ++position) {
 			const PolicyModel::Heads* heads = policyModel->HeadsFor(before.answer);
 			const PreviousOrder previous = PreviousOf(unit, before);
 			const bool ends = heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop;
@@ -646,6 +648,11 @@ public:
 			if (!following) {
 				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
 					+ ", cannot be given: " + reason + "; the batch ends");
+				break;
+			}
+			if (!BatchTakes(*following)) {
+				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
+					+ ", is a guard, which would never end once queued; the batch ends before it");
 				break;
 			}
 			batch.push_back(*following);

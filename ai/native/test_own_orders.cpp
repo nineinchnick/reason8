@@ -133,6 +133,17 @@ void ARefusedPlaceIsLeftOutForAWhile()
 	EXPECT(!claims.IsRefused(Pick::TARGET, 4, 1000));
 }
 
+void AGuardIsTheLastOrderOfItsBatch()
+{
+	OwnOrder build;
+	build.command = reason8::Command::BUILD;
+	OwnOrder guard;
+	guard.command = reason8::Command::GUARD;
+	EXPECT(!reason8::EndsBatch(build) && reason8::BatchTakes(build));
+	EXPECT(reason8::EndsBatch(guard));  // nothing is queued after a guard
+	EXPECT(!reason8::BatchTakes(guard));  // nor is a guard queued after another order
+}
+
 void AFactoryOrderMakesAsManyAsAPlayersOrder()
 {
 	std::istringstream table("# a comment\nphases 300 600\narmpw 2.0 6.04\narmck 1.0 1.37\n");
@@ -182,6 +193,7 @@ int main()
 	ASpotOrFeatureGoesToOneOrder();
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();
+	AGuardIsTheLastOrderOfItsBatch();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();

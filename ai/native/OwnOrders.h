@@ -140,6 +140,22 @@ struct OwnOrder {
 	bool IsStructure() const { return command == Command::BUILD && pick != Pick::TARGET; }
 };
 
+/* Whether no order of a batch may come after `order`: a guard never finishes
+ * by itself, so an order queued after it would never be carried out, and it
+ * only ends by its time (GUARD_FRAMES), which the library follows for the
+ * order the builder is on first. A guard is therefore the first and only
+ * order of its batch, never a later one (BatchTakes). */
+inline bool EndsBatch(const OwnOrder& order)
+{
+	return order.command == Command::GUARD || order.command == Command::WAIT;
+}
+
+/* Whether `order` may be queued as a later order of a batch. */
+inline bool BatchTakes(const OwnOrder& order)
+{
+	return !EndsBatch(order);
+}
+
 /* Whether (x, z) is within `radius` of a place the engine refused for `order`. */
 inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
 {
