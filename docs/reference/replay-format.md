@@ -5,9 +5,10 @@ that keep it, and the parts of it we rely on. Code: `tools/fetch-parser.sh`,
 `reason8/replays/parse.py` (replay to document), `reason8/replays/tables.py`
 (document to rows and back), `reason8/replays/replay.py` (reading a document).
 
-Why orders are read from the commands, why the tables are the only copy, and
-the game state from re-simulated replays:
-[ADR 0011](../decisions/0011-parse-replays-into-tables.md).
+Why orders are read from the commands and why the tables are the only copy:
+[ADR 0011](../decisions/0011-parse-replays-into-tables.md); the game state
+from re-simulated replays:
+[ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md).
 
 ## Pipeline
 
