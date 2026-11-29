@@ -4,11 +4,11 @@ Opening build orders of the training slice as a dataset: one row per build
 order of every player's opening, split by game into train, validation and
 test. An opening ends at the player's first contact with the enemy, and games
 are split by match id
-([ADR 0019](../decisions/0019-end-openings-at-first-contact.md); the
-measurements are in [`first-contact.md`](../research/first-contact.md)); what
-is left out follows
-[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md) (balance
-patches) and
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md),
+[ADR 0016](../decisions/0016-evaluate-on-held-out-games.md); the measurements
+are in [`first-contact.md`](../research/first-contact.md)); what is left out
+follows [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)
+(balance patches) and
 [ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)
 (positions). Code: `reason8/openings/extract.py` (the orders),
 `reason8/openings/contact.py` (where an opening ends) and

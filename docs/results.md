@@ -5,9 +5,9 @@ of the next step of an opening (a drag of buildings or a quick run of clicks
 on one unit is one step), from the steps before it and what is known before
 the game: the player's faction, the map and the start position. An opening
 ends at the player's first contact with the enemy
-([ADR 0019](decisions/0019-end-openings-at-first-contact.md)). The protocol is
-[ADR 0016](decisions/0016-evaluate-on-held-out-games.md), the data
-[`openings-dataset.md`](reference/openings-dataset.md). Code:
+([ADR 0015](decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
+The protocol is [ADR 0016](decisions/0016-evaluate-on-held-out-games.md), the
+data [`openings-dataset.md`](reference/openings-dataset.md). Code:
 `reason8/models/`.
 
 ## Summary

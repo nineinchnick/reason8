@@ -9,7 +9,7 @@ ADR 0003's first measure: the openings the Reason8 bot plays are human-like when
 classifier trained on them and on human openings of the same start positions cannot tell
 them apart on games it has not seen. An opening is what gets built, in order, until first
 contact: the units each team finished, from the state files of the games, with first contact
-measured the same way for both (`reason8.openings.contact`, ADR 0019) and at most the
+measured the same way for both (`reason8.openings.contact`, ADR 0015) and at most the
 8-minute opening window. The bot's builds come from the games of `reason8 eval games`, the
 human ones from the re-simulated games of the dataset's test split (`reason8 headless
 batch`, ADR 0012) on the same map, at the positions and with the factions the bot played,
@@ -21,7 +21,7 @@ how orders are given, and needs no re-simulated human games:
 Bot openings
     The build orders of every team of the evaluated AI in the games of `reason8 eval
     games`, read from each game's replay, up to that team's first contact (or the 8-minute
-    opening window), as the dataset cuts human openings (ADR 0019).
+    opening window), as the dataset cuts human openings (ADR 0015).
 
 Human openings
     The openings of the dataset's test split (``openings_v2``) on the same map, at the

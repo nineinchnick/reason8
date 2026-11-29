@@ -29,4 +29,3 @@ number and add it to the list below, which is in the same order.
 - [0016. Evaluate on held-out games, split by match, one step per decision](0016-evaluate-on-held-out-games.md)
 - [0017. Ship the model as generated tables in a BARb variant](0017-ship-the-model-as-tables-in-a-barb-variant.md)
 - [0018. Start with team-game openings per start position](0018-start-with-team-game-openings.md)
-- [0019. End openings at first contact](0019-end-openings-at-first-contact.md)

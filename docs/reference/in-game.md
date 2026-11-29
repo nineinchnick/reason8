@@ -460,11 +460,11 @@ The live state
   counts when the attacker is an enemy unit, or a weapon whose unit the AI
   cannot see (an ally's it always sees); damage with no unit behind it
   (debris, falling) does not. The scouts are those of
-  [ADR 0019](../decisions/0019-end-openings-at-first-contact.md). The scripts
-  call them through `live_state.as`, which `reason8 bot build` generates for
-  the library it installs: with the stock library they return -1 and an empty
-  string, so the same scripts compile with either. The opening script logs
-  them at every commander step and every 30 s:
+  [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
+  The scripts call them through `live_state.as`, which `reason8 bot build`
+  generates for the library it installs: with the stock library they return -1
+  and an empty string, so the same scripts compile with either. The opening
+  script logs them at every commander step and every 30 s:
 
   ```
   Reason8 opening: team 0: state at frame 1761: wind 17.1668, metal 349.494 of 1150 +4.30268 -6.96429, energy 23.3591 of 1101 +64.4555 -78, standing armcom 1, armflea 2, armlab 1, armmex 1, armwin 2
@@ -1172,7 +1172,8 @@ was given up after five tries.
 ### When the opening ends
 
 An opening is what a player builds until first contact, and at most the first
-8 minutes ([ADR 0019](../decisions/0019-end-openings-at-first-contact.md)).
+8 minutes
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 The bot plays it one step at a time, and ends it early, handing the commander
 and the factory to BARb, when it no longer applies:
 
@@ -1181,7 +1182,7 @@ and the factory to BARb, when it no longer applies:
   retries included.
 
 `time`
-: The game is 8 minutes old, the opening window of ADR 0019, which no human
+: The game is 8 minutes old, the opening window of ADR 0015, which no human
   opening goes past. The bot builds one structure at a time where players
   queue several, so it is slower than the human it follows: at the median
   first contact of its position, which ends the human openings of the dataset,
@@ -1192,7 +1193,7 @@ and the factory to BARb, when it no longer applies:
 `contact`
 : A unit of the team other than a scout is damaged by an enemy unit, as our
   BARb library reports it ([Our BARb library](#our-barb-library), the live
-  state): the definition of first contact of ADR 0019. With the engine's own
+  state): the definition of first contact of ADR 0015. With the engine's own
   library (`--library stock`) the scripts cannot see it, and only the step
   limit and the window end an opening.
 

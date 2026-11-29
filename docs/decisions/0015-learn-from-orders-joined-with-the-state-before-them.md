@@ -5,41 +5,30 @@
 
 ## Context
 
-Models are to decide from the game state as well as from the orders before
-([ADR 0011](0011-parse-replays-into-tables.md)). The state comes from
-re-simulating replays
-([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)): every
-second each team's resources and the wind, and a line for every unit created,
-finished, given and destroyed and every builder that runs out of orders.
-Before re-simulating the whole slice, a sample of a few thousand games
-measures what the state adds over the order-only baselines
-([`results.md`](../results.md)). The sample is re-simulated for its first 20
-minutes in state format 7.
+A replay records the orders players gave
+([ADR 0011](0011-parse-replays-into-tables.md)); re-simulating it gives the
+game they were playing: every second each team's resources and the wind, and a
+line for every unit created, finished, given, destroyed and gone idle, and,
+from state format 7, what each ally team could see
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)). The
+commands also say which units each order went to, and the re-simulated game
+says what those units were.
 
-The builders' model decides the next order for an idle builder, a unit to
-build or a job, for the whole game, and takes that builder and the team's
-build power and the player's skill as inputs
-([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). The
-commands of a replay say which units each order went to: a clicked command
-goes to the player's selection, a widget's command lists its units. The
-re-simulated game says what those units were, and the game's unit files what
-each type can build and do.
+A model only helps the bot if the bot can read the same inputs while it plays,
+and the bot plays only on what its side could see
+([ADR 0004](0004-play-under-human-like-limits.md)).
 
-A model only helps the bot if the bot can read the same inputs while it plays.
-Our own build of BARb's library reads, through the engine's AI interface, the
-team's resources, the current wind, the team's and its allies' units, and
-enemy units in line of sight or radar
-([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)). The bot
-plays only on what a player could see
-([ADR 0004](0004-play-under-human-like-limits.md)), and only the games
-re-simulated in state format 7 record what each team could see. An opening, as
-the dataset defines it, ends at first contact
-([ADR 0019](0019-end-openings-at-first-contact.md)), before the enemy matters
-much; after it, the enemy matters.
+Until a player meets the enemy, orders follow a plan; after it they answer
+raids and losses. On 72 re-simulated slice games a player's units other than
+scouts were first hit at a median of 3:20 to 4:40 depending on the map, 2 to
+4.5 minutes at front positions, and most tech positions not within 8 minutes
+([`first-contact.md`](../research/first-contact.md)). Other definitions of
+contact moved the median by about a minute.
 
-The join was checked against the state tables and against the units that built
-what was ordered, and the measurement of what each kind of state adds is in
-[`context.md`](../research/context.md).
+The state predicts the next order better than the order history alone: trees
+on the history get 56.0% of held-out steps right, 60.5% when told which
+builder the order is for, and 63.8% with the economy, own units, build power
+and skill ([`context.md`](../research/context.md)).
 
 ## Decision
 
@@ -48,91 +37,56 @@ Models of builders' orders learn from and are scored on the **decision table**
 [`context-dataset.md`](../reference/context-dataset.md)):
 
 - **The rows are the orders players gave their builders** in the first 20
-  minutes of the re-simulated games, or until the game ended: the build orders
-  and the job orders (guard, repair, reclaim, resurrect), with the unit or the
-  job as the answer. The players, their columns and the split of each game are
-  those of `openings_v2`, and the build orders up to the end of each opening
-  are its rows; those after it are taken from the commands by the same rule.
-  Each row says whether it is in the opening. Steps are formed from both kinds
-  by the one rule of the opening models
-  ([ADR 0016](0016-evaluate-on-held-out-games.md)), with the answer in place
-  of the unit. Other commands, such as moves, are not answers. A table of the
-  openings only is built the same way (`--span opening`).
+  minutes of the re-simulated games, or until the game ended: build orders and
+  jobs (guard, repair, reclaim, resurrect), with the unit or the job as the
+  answer. Other commands, such as moves, are not answers.
 - **Every order has the builders it went to**: the units the command reached
-  that were the player's and alive and can carry it out (the unit is in their
-  build list, or they can do the job). The table has one row per order and
-  builder, so that an order to several builders can be scored once, as the
-  player's decision, or once per builder, as the bot asks.
+  that were the player's, alive and able to carry it out, one row per order
+  and builder.
 - **The state of an order is the one just before it**: what the game wrote at
   the end of the frame before the order's, so nothing the order caused is in
   its context.
-- **Only the player's own team and its allies**: game time, the team's metal
-  and energy (stored, storage, income, expense), the current wind and the
-  map's wind range, the team's units by type, finished and under construction,
-  the allies' resources and units summed, the builder the order is for (its
-  kind, type, whether it moves, the answer it got before), the build power of
-  the builder and of the team's finished and idle builders by kind, and the
-  player's skill. No enemy units and no visibility data yet. A player sees
-  their own and their allies' units and resources, so this needs no line of
-  sight.
-- **Unit types are names without the faction prefix**: those that make up 99%
-  of the opening orders of the training split, then those that make up 99% of
-  the orders of the table's training games over the whole span, with the
-  commander, and every other type counted together. The opening's types come
-  first so that a model of the openings can be scored on the whole table.
+- **Only the player's own side**: game time, the team's economy, the wind and
+  the map's wind range, the team's units by type, finished and under
+  construction, the allies' resources and units summed, the builder the order
+  is for, build power, and the player's skill. No enemy units yet.
 - **The context comes in named groups**, so that what each group adds is
-  measured on its own against the same model with the order history alone.
-- **The time since the player's previous order is not context.** The table
-  keeps it (the `pace` group), but it says how the order being predicted was
-  clicked, not what the game looked like: a step within 0.2 s of the order
-  before has a different answer by the rule that forms steps, and a step a few
-  seconds after it is much likelier to repeat the answer than one after a long
-  pause. Models are judged without it. Whether the builder was idle when it
-  got the order is kept for the same reason and is not an input either: the
-  bot decides for a builder when it is idle.
+  measured against the same model with the order history alone.
+- **The time since the previous order is not an input**: it says how the order
+  was clicked, not what the game looked like, and in the game the bot decides
+  when a builder is idle.
+
+The table takes its players, their columns and the split of each game from the
+opening dataset `openings_v2` (`reason8 dataset`), and marks the rows in the
+opening (`in_opening`). There an **opening** is a player's build orders up to
+their **first contact**, and at most those of the first 8 minutes. First
+contact is the first frame in which a unit of the player, other than a scout,
+is damaged by an enemy player's unit (`reason8.openings.contact`): measured
+where the game was re-simulated, else the median measured for the map and
+start position (`POSITION_CUTOFF_SECONDS`), else the 8-minute window. The
+openings are used as data: for the counting baselines, for the players and
+splits of the decision table, and for the usual order of metal spots per
+position.
 
 ## Consequences
 
-- The table holds the orders after first contact without what the player saw
-  of the enemy then, so a model learns those orders from its own side's state
-  only. The games re-simulated in state format 7 record each ally team's sight
-  and radar, which is what adding the enemy needs; they also record what each
-  builder worked on and the reclaimable features
-  ([`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add)).
-- The bot must read the same inputs at decision time: the allies' resources
-  and units through the AI interface, which has to be checked in our build of
-  the library before a model that uses the allies group is played, and the
-  build power and idle state of its builders.
-- A row knows when the player gave the order, so a model trained on the table
-  predicts what comes next given that the player acts now. In the game the bot
-  decides when to act (the reaction delays of
-  [ADR 0004](0004-play-under-human-like-limits.md)), and the state is what the
-  bot reads at that moment.
-- Quick runs of clicks of one unit or job are one step, as drags are
-  ([ADR 0016](0016-evaluate-on-held-out-games.md)), and the table numbers its
-  steps when it is loaded, by the same rule as the opening models, so a change
-  of what a step is needs no new build.
-- What a builder type can do is read from the unit files as written, not as
-  the game changes them when it loads; a builder that built something its file
-  does not list loses that order's builder, and the mask of
-  [ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md) would
-  remove that answer. Both are rare ([`context.md`](../research/context.md)).
-  Games re-simulated in state format 7 carry the unit types as loaded
-  ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)).
-- Whether a builder is idle is known only from the idle lines of the state
-  export and the commands it got after them; a new builder counts as busy
-  until it first runs out of orders. The work each builder does, which state
-  format 6 records, would tell it exactly.
-- The openings end where `openings_v2` ends them, mostly at the usual contact
-  of the position, not at the re-simulated game's own contact. A dataset that
-  ends them at the measured contact is a new version of both datasets. In the
-  whole-game table this only moves where rows are marked `in_opening`.
-- The whole-game table has four times the rows of the openings' table: 35
-  million rows of 735 columns for 2,991 games, about 100 GB as 32-bit numbers.
-  It is built, written and read for training a chunk of games at a time, and a
-  model is trained on part of it (ADR 0007).
-- Every newly re-simulated game makes the table bigger without changing the
-  rows of the others, so the measurement is repeated as the sample grows.
-- Revisit when the enemy units a player saw are added, or when the measurement
-  shows that a kind of state the table leaves out (placement, metal spots,
-  reclaimable features, queues) is what models need.
+- The amount of training data is the number of games played again: 2,991 so
+  far. The whole-game table has 35 million rows of 735 columns, about 100 GB
+  as 32-bit numbers, so it is built and read a chunk of games at a time.
+- Past first contact a model learns players' orders from its own side's state
+  only. Adding the enemy as a player saw it needs the visibility of state
+  format 7 as inputs.
+- The bot must compute the same inputs from the live game; our library does,
+  and checks them against the state export
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
+- The table holds totals, not single units, places or targets. The policy of
+  [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md) needs, for
+  every order, its target or place and the units, features and metal spots
+  that existed then.
+- Openings mostly end at the usual contact of the position, not at the game's
+  own: a cutoff by position keeps 8 to 11% of orders given after the player's
+  contact. Every re-simulated game replaces the estimate with a measurement. A
+  different definition is a new dataset version.
+- What a builder type can do is read from the unit files as written; games of
+  state format 7 carry the unit types as the game loaded them, which the table
+  can switch to.

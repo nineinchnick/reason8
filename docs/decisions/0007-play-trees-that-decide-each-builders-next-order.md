@@ -123,7 +123,7 @@ who makes it.
   re-simulated games show; past them it decides with what it learned from
   them, until games re-simulated for longer give it more. The first version,
   trained on the openings only, ended at first contact
-  ([ADR 0019](0019-end-openings-at-first-contact.md)).
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 
 ## Consequences
 

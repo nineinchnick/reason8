@@ -22,7 +22,7 @@ numbers.
 The host spectates with the state export widget (`reason8 headless run --snapshots`): a
 snapshot of every team's resources and units every 5 game seconds, and every hit between
 the sides. Each team's opening ends at its first contact (`reason8.openings.contact`,
-ADR 0019), or with the 8-minute opening window when it has none. At the last snapshot
+ADR 0015), or with the 8-minute opening window when it has none. At the last snapshot
 before that, the team's measures are:
 
 ``metal_income``, ``energy_income``
