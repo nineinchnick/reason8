@@ -101,6 +101,9 @@ The data:
   with its rows, columns and statistics.
 - [`context-dataset.md`](reference/context-dataset.md): the decision table and
   the policy table: rows, inputs and size.
+- [`army-dataset.md`](reference/army-dataset.md): the army table: army steps,
+  threats, players' answers and the points where a model decides, with its
+  loader.
 
 The models and the bot:
 
@@ -149,6 +152,9 @@ How people play, and the limits the bot keeps:
 - [`answering-the-enemy.md`](research/answering-the-enemy.md): how players
   command their army and answer threats, what fights look like, and the rules
   a model has to beat.
+- [`army-baselines.md`](research/army-baselines.md): how far simple rules get
+  at answering a threat: whether to send army, which units, where, and when to
+  pull back.
 
 The models:
 

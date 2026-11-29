@@ -74,6 +74,15 @@ order and what each one talks to.
   target, and each game's units, features and metal spots over time
   ([reference](context-dataset.md#the-policy-table-policy_v1)).
 
+`context army`, `context army-baselines`
+: Build the army table: every army step of the policy table's games with its
+  units, place or target and what the place lies at, every threat with what
+  the player did after it and at a quiet moment, and the decision points of a
+  model that answers threats (`--limit`, `--workers`; a stopped build goes on
+  where it stopped); score on its validation games the rules such a model has
+  to beat, and print what the table holds ([reference](army-dataset.md),
+  [research](../research/army-baselines.md)).
+
 `model train|score|vectors`
 : Train the builders' model on the decision table and write the file the bot
   evaluates; score saved models on a split; write the test vectors the bot's
