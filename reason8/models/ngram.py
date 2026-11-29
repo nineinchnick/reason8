@@ -331,7 +331,7 @@ def load_model(path: Path) -> NgramModel:
 def check_model(
     model: NgramModel, game_version: str | None, unit_definitions: Iterable[str] | None = None
 ) -> Compatibility:
-    """Whether the model may be used with a game version (ADR 0020)."""
+    """Whether the model may be used with a game version (ADR 0009)."""
     if model.trained_on is None:
         raise ValueError(f"model {model.name!r} does not record what it was trained on")
     return check_game_version(model.trained_on, game_version, unit_definitions)

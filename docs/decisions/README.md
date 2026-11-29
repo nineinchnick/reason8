@@ -19,7 +19,7 @@ number and add it to the list below, which is in the same order.
 - [0006. Next model: one neural policy that decides what, where and on what](0006-one-policy-decides-what-where-and-on-what.md)
 - [0007. First model: trees that decide each builder's next order, played live](0007-play-trees-that-decide-each-builders-next-order.md)
 - [0008. Build on BARb's library, give our own orders, replace it layer by layer](0008-build-on-barbs-library-and-give-our-own-orders.md)
-- [0009. Learn from recent ranked 8v8 games on three maps](0009-choose-the-games-to-learn-from.md)
+- [0009. Learn from recent ranked 8v8 games on three maps, across patches](0009-choose-the-games-to-learn-from.md)
 - [0010. Download in a fixed order, keep the data in a private S3 bucket by day, run locally first](0010-download-and-store-the-data.md)
 - [0011. Learn decisions with their context](0011-parse-replays-into-tables.md)
 - [0012. Re-simulate replays headlessly for game state](0012-re-simulate-replays-headlessly-for-game-state.md)
@@ -30,4 +30,3 @@ number and add it to the list below, which is in the same order.
 - [0017. Ship the model as generated tables in a BARb variant](0017-ship-the-model-as-tables-in-a-barb-variant.md)
 - [0018. Start with team-game openings per start position](0018-start-with-team-game-openings.md)
 - [0019. End openings at first contact and split games by match id](0019-end-openings-at-first-contact.md)
-- [0020. Train across balance patches](0020-train-across-balance-patches.md)

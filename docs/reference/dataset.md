@@ -150,7 +150,7 @@ evaluation set.
 have locally (`2026.09.03`). Re-simulating replays needs the exact engine and
 game version, so most of the slice needs other engines; reading the orders
 from the replay's commands needs none. How far back to go is settled in
-[ADR 0020](../decisions/0020-train-across-balance-patches.md): the whole
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): the whole
 window, across balance patches. `select_matches(min_build=...)` cuts at a
 patch if that ever changes
 ([`game-versions.md`](../research/game-versions.md)).

@@ -21,7 +21,7 @@ An opening is a player's build orders until their first contact with the enemy, 
 most the first 8 minutes (`reason8.openings.contact`): the measured contact when the game
 was re-simulated, and otherwise the usual one of the map and start position. Where an
 opening ends and how the games are split is ADR 0019; which games and openings are left
-out follows ADR 0020 (balance patches) and ADR 0014 (positions). The output, in
+out follows ADR 0009 (balance patches) and ADR 0014 (positions). The output, in
 ``<data dir>/datasets/openings_v2/``:
 
 ``train.parquet``, ``validation.parquet``, ``test.parquet``
@@ -456,7 +456,7 @@ def removed_units(units: Iterable[str], reference: Iterable[str]) -> list[str]:
     """The units that are not among the reference unit names.
 
     The reference is the unit names of the newest game in the dataset that has the same
-    factions loaded as the opening's game (ADR 0020).
+    factions loaded as the opening's game (ADR 0009).
     """
     known = set(reference)
     return sorted(unit for unit in set(units) if unit not in known)
@@ -688,7 +688,7 @@ def build_dataset(
     )
     included = game_frame.filter(pl.col("status") == INCLUDED)
 
-    # The vocabulary is the unit names of the newest build in the dataset (ADR 0020), taken
+    # The vocabulary is the unit names of the newest build in the dataset (ADR 0009), taken
     # from a game with the same factions loaded: a game with Legion has 244 more names.
     unit_names = dict(stored_games.select("replay", "unitdefs").iter_rows())
     references: dict[str, dict[str, Any]] = {}

@@ -112,7 +112,7 @@ parameters of the builder; `--cutoff window` builds the 8-minute openings
   split never changes as more replays are parsed: later models are compared on
   the same held-out games. The split is not by time, so validation and test
   have the same mix of game versions as training; accuracy after a new patch
-  is measured separately ([ADR 0020](0020-train-across-balance-patches.md)).
+  is measured separately ([ADR 0009](0009-choose-the-games-to-learn-from.md)).
 - Rosetta has about 1,100 games in the slice, so its validation and test
   splits have about 110 games each; results there have wide intervals.
 - The bot in the game ends the opening it plays at its team's own first

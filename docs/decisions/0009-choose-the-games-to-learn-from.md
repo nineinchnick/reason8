@@ -1,4 +1,4 @@
-# 0009. Learn from recent ranked 8v8 games on three maps
+# 0009. Learn from recent ranked 8v8 games on three maps, across patches
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -10,6 +10,16 @@ BAR's public match dumps hold over 1.5 million games
 Team, and a third is far ahead of the rest. Lobbies are mixed in skill:
 requiring a top-500-level lobby average leaves under 4k games, and skill
 levels differ between maps. Replays older than about 2023 no longer download.
+
+BAR ships a new game version about every day and a balance patch every few
+weeks: 13 in 12 months, 5 of which touch what players order in the first
+minutes ([`game-versions.md`](../research/game-versions.md)). On 94 Supreme
+Isthmus games from 12 months, no shift in first factory, opening shape or
+first orders stood clear of sampling noise; a frequency model trained on
+12-month-old games predicted today's orders 0.3 points worse (interval −0.9 to
++0.4), and adding them to current games gained 0.9 points. A cutoff at the
+last opening-changing patch would keep 30% of the Isthmus slice. The sample
+would miss a shift of a few points.
 
 Some BAR widgets give orders for the player, and the replay records them like
 the player's own. On the slice, 1.2% of openings come from players with a user
@@ -34,6 +44,21 @@ constructor's queue to its guards; widgets that decide what to build are under
 Strong players are picked out per player, by rating, for weighting or an
 evaluation set, rather than by filtering whole lobbies.
 
+**Across balance patches.** The data keeps the whole window: no cutoff at a
+patch, no recency weights and no version input. Each game records what would
+be needed to change that: the game version and its build number, the opening
+era (the first build of the last patch that changes openings,
+`BALANCE_PATCHES` in `reason8.game.versions`) and the balance-changing lobby
+options that are on. Versions are ordered by build number, never by date;
+games whose version is not a release, or that have custom unit tweaks or stat
+multipliers, are left out. A unit is identified by its name, with renamed
+units mapped (`UNIT_RENAMES`) and openings that order a removed unit dropped.
+Models are retrained monthly on the moved window. After a patch that changes
+openings, the current model is measured on games after it, and the data is cut
+at the patch (`select_matches(min_build=...)`) only if accuracy there is 2
+points or more lower
+([`game-versions.md`](../research/game-versions.md#routine-after-a-patch)).
+
 **Automation widgets** are kept and flagged: the opening dataset records each
 player's enabled user widgets, those that automate build orders
 (`reason8.replays.widgets.AUTOMATION_WIDGETS`) and whether the player sent a
@@ -48,9 +73,14 @@ orders. Models train on every player; the flag is for evaluation.
   Rosetta, with about 1.1k games, tests how far models carry.
 - Selections are reproducible only with explicit `since` and `until`; the
   default window moves with each dump rebuild.
-- The list of automation widgets is kept by hand.
+- `BALANCE_PATCHES` and the list of automation widgets are kept by hand.
+- Because the era is a column, a cutoff, weights or a version input can be
+  tried later without rebuilding the data. The counting baselines are saved
+  with the builds and units they were trained on (`TrainedOn`) and checked
+  against the game when loaded; the builders' model is not yet.
 - The widget flag is a lower bound: it misses players who turned off BAR's
   analytics widget and widgets not known by name. Built-in widgets are not
   flagged; the replay marks their orders (`via`).
-- Revisit when 1v1 or other maps are needed, or when a widget that decides
-  openings by itself spreads.
+- Revisit when 1v1 or other maps are needed, when older eras turn out to cost
+  more than a point or two, or when a widget that decides openings by itself
+  spreads.

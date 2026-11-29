@@ -364,7 +364,7 @@ across patches, records the version and patch era of every game, and models
 record the versions they were trained on and check them when loaded. See
 [`game-versions.md`](docs/research/game-versions.md) for the patches, the
 measurement and the routine after a patch, and
-[ADR 0020](docs/decisions/0020-train-across-balance-patches.md) for the
+[ADR 0009](docs/decisions/0009-choose-the-games-to-learn-from.md) for the
 policy.
 
 ### Map meta

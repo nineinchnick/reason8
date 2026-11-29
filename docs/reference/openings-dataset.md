@@ -7,7 +7,7 @@ are split by match id
 ([ADR 0019](../decisions/0019-end-openings-at-first-contact.md); the
 measurements are in [`first-contact.md`](../research/first-contact.md)); what
 is left out follows
-[ADR 0020](../decisions/0020-train-across-balance-patches.md) (balance
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md) (balance
 patches) and
 [ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)
 (positions). Code: `reason8/openings/extract.py` (the orders),
@@ -84,7 +84,7 @@ not a released game version
 
 custom unit tweaks or stat multipliers
 : a `tweakdefs*` or `tweakunits*` option or a `multiplier_*` other than 1
-  ([ADR 0020](../decisions/0020-train-across-balance-patches.md)); other
+  ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)); other
   balance options are kept and recorded
 
 changed water level
@@ -98,9 +98,10 @@ Openings left out (`openings.parquet`, column `status`):
 orders a removed unit
 : the opening, up to where it ends, orders a unit that the newest game in the
   dataset with the same factions loaded does not have
-  ([ADR 0020](../decisions/0020-train-across-balance-patches.md)). Games with
-  Legion are compared with the newest game with Legion, the others with the
-  newest game without it, because a game with Legion defines 244 more units.
+  ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)). Games
+  with Legion are compared with the newest game with Legion, the others with
+  the newest game without it, because a game with Legion defines 244 more
+  units.
 
 first buildings away from the start
 : the nearest of the opening's first three structures is more than 700 map
