@@ -37,10 +37,8 @@ position.
 
 Used in
 [ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md) (a
-player's position is the nearest recommended start position) and
-[ADR 0018](../../decisions/0018-start-with-team-game-openings.md) (openings
-per start position); the first model takes the position as one input and
-shares everything else
+player's position is the nearest recommended start position); the model the
+bot plays takes the position as one input and shares everything else
 ([ADR 0007](../../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 The detail is in [Findings](#findings) and in the three map documents.
 
