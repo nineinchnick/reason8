@@ -1014,6 +1014,14 @@ Metal spots
   an ally, or an enemy, once the team has seen it and while BARb's enemy
   manager knows it.
 
+Larger maps
+: The library reads at most 30,000 features (the buffer of `getFeatures`)
+  before it takes the 256 nearest, and the first 160 metal spots in BARb's
+  order (the samples' most; their maps have 90 to 152). On a map with more of
+  either, features beyond the first 30,000 the engine lists are never among
+  the nearest, and spots past the 160th are neither seen nor chosen, so the
+  inputs differ from training's there. Supreme Isthmus has 90 spots.
+
 Checked against training
 : `reason8 bot check --state` (`reason8/bot/policy_inputs.py`) makes the
   team's entities at every logged decision's state frame from the state export
