@@ -707,7 +707,10 @@ Places and targets from the policy
     place where the structure can stand: a shipyard's cells around a builder
     on land are all on land, which is where every one of the policy's shipyard
     orders failed before. A place the engine refuses is not tried again for
-    the order, and placing again goes on down the same list;
+    the order, and placing again goes on down the same list; an order without
+    such a list (a geothermal plant, an extractor whose spots the policy did
+    not see) is placed again as with the trees, since the policy's last
+    decision is by then usually another builder's;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build

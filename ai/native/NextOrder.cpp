@@ -851,7 +851,7 @@ private:
 	{
 		std::string how;
 		int chosen = -1;
-		if (!candidates.empty() && policyModel != nullptr) {
+		if (!candidates.empty() && policyModel != nullptr && !placingAgain) {
 			chosen = PolicyChoice(order, request, pick, candidates, how);
 		} else if (!candidates.empty()) {
 			chosen = places->Choose(request, pick, candidates);
@@ -1098,7 +1098,7 @@ private:
 		if (built->GetDef()->IsNeedGeo()) {
 			return Take(order, request, Pick::SITE, FreeVents(unit, built), reason, "no free geothermal vent for it");
 		}
-		if (policyModel != nullptr) {
+		if (policyModel != nullptr && !placingAgain) {
 			return PolicyPlace(unit, built, order, reason);
 		}
 		springai::AIFloat3 center = unit->GetPos(circuit->GetLastFrame());
@@ -1648,9 +1648,17 @@ private:
 			placed.refused.push_back({order.x, order.z});
 			std::string reason;
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
-			const bool placedAgain = built != nullptr
-				&& (policyModel != nullptr && !order.ranked.empty() ? PlaceFromRanked(unit, built, placed, reason)
-				                                                    : PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason));
+			// with the places the policy ranked for this order; without them (a
+			// geothermal plant, an extractor whose spots it did not see) by the
+			// stand-in, not by the policy's last decision, which is another builder's
+			bool placedAgain = false;
+			if (built != nullptr && policyModel != nullptr && !order.ranked.empty()) {
+				placedAgain = PlaceFromRanked(unit, built, placed, reason);
+			} else if (built != nullptr) {
+				placingAgain = true;
+				placedAgain = PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason);
+				placingAgain = false;
+			}
 			if (!placedAgain) {
 				Log(Who(order.unitId) + ": " + order.answer + " not placed again: " + reason);
 				return false;
@@ -2737,6 +2745,7 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
 };
 
 std::unordered_map<int, std::unique_ptr<NextOrders>> nextOrders;
