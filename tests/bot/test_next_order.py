@@ -16,7 +16,7 @@ def test_stand_in_shares_per_builder_and_minute(monkeypatch):
     monkeypatch.setattr(next_order, "MIN_ROWS", 4)
     rows = [("armcom", "armmex", 10.0)] * 3 + [("armcom", "armwin", 20.0)]
     rows += [("armcom", "armwin", 70.0)] * 2  # minute 1 has too few rows: the whole window
-    rows += [("armcom", "assist", 600.0)] * 4  # past the window: its last minute
+    rows += [("armcom", "assist", 1500.0)] * 4  # past the last minute: in it
     rows += [("armck", "armmex", 5.0)] * 3  # too few rows in all: no answers
     rows += [("armcom", None, 5.0)]
     table = {
@@ -28,6 +28,7 @@ def test_stand_in_shares_per_builder_and_minute(monkeypatch):
     assert not table[("armcom", 0)]["whole_window"] and table[("armcom", 0)]["rows"] == 4
     assert table[("armcom", 1)]["whole_window"] and table[("armcom", 1)]["rows"] == 10
     assert list(table[("armcom", 1)]["answers"]) == ["assist", "armmex", "armwin"]
+    assert next_order.MINUTES == 20  # the minutes the model decides for
     assert table[("armcom", next_order.MINUTES - 1)]["answers"] == {"assist": 1.0}
 
 
