@@ -437,7 +437,8 @@ public:
 		if (policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
-		if (policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0) {
+		entitiesLogged = policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0;
+		if (entitiesLogged) {
 			LogEntities(builder);
 		}
 		++decisions;
@@ -559,11 +560,21 @@ public:
 		OwnOrder before = first;
 		for (int position = 1; position < BATCH_CAP; ++position) {
 			const PolicyModel::Heads* heads = policyModel->HeadsFor(before.answer);
-			if (heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop) {
+			const PreviousOrder previous = PreviousOf(unit, before);
+			const bool ends = heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop;
+			if (heads != nullptr && entitiesLogged) {
+				// what the next order is decided from, for `reason8 bot check` to compute again
+				char text[160];
+				std::snprintf(text, sizeof(text), ": order %d of the batch follows %s at %d %d (%s), whose stop is %.4f%s",
+					position + 1, before.answer.c_str(), previous.dx, previous.dz, previous.hasPlace ? "placed" : "no place",
+					heads->stop, ends ? "; the batch ends" : "");
+				Log(Who(unit->GetId()) + text);
+			}
+			if (ends) {
 				break;
 			}
 			TakeForBatch(unit, before);  // what it took, no later order of the batch takes
-			last.answers = policyModel->Next(position, PreviousOf(unit, before), before.x, before.z);
+			last.answers = policyModel->Next(position, previous, before.x, before.z);
 			const std::string answer = Choose(def, "", position + 1);
 			if (answer.empty()) {
 				break;
@@ -2467,6 +2478,7 @@ private:
 	std::unordered_map<int, FeatureFacts> featureFacts;
 	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
 	BatchTaken batchTaken;  // what the orders of the batch being decided took
+	bool entitiesLogged = false;  // the last decision's entities were logged
 	std::unordered_map<int, std::pair<int, std::vector<std::string>>> batchAnswers;  // by unit: frame, answers queued
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 

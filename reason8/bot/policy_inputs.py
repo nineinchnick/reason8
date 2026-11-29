@@ -35,6 +35,12 @@ from reason8.headless import tables
 from reason8.policy import samples
 
 ENTITIES_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): entities at (\S+) (\S+); (.*)$")
+INPUTS_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): inputs (.*)$")
+#: What an order of a batch was decided from, for a decision whose entities were logged.
+FOLLOWS_LINE = re.compile(
+    r"frame (\d+): (\w+) (\d+) (\w+): order (\d+) of the batch follows (\S+) at (-?\d+) (-?\d+) "
+    r"\((placed|no place)\), whose stop is ([\d.]+)"
+)
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
 #: A place within this many map units of the export's is the same: units that move are
@@ -271,4 +277,95 @@ def compare_game(
         team: compare(lines, game, team, type_moves)
         for team, lines in sorted(lines_by_team.items())
         if any(ENTITIES_LINE.search(line) for line in lines)
+    }
+
+
+def decision_arrays(
+    inputs_text: str, entities_text: str, header: Mapping[str, Any]
+) -> dict[str, np.ndarray]:
+    """One sample's arrays from a decision's logged inputs and entities, encoded as the
+    samples are (`header`: a policy file's, `reason8.policy.export.read_header`)."""
+    from reason8.bot.model_inputs import parse_inputs
+
+    values = parse_inputs(inputs_text)
+    names = header["inputs"]["numeric"]
+    numbers = np.array(
+        [[value if isinstance(value := values.get(name), float) else 0.0 for name in names]],
+        np.float32,
+    )
+    arrays = samples._empty(1)
+    arrays["numeric"] = samples.signed_log(numbers).astype(np.float16)
+    codes = []
+    for name, categories in header["inputs"]["categorical"]:
+        value = values.get(name)
+        codes.append(categories.index(value) if value in categories else len(categories))
+    arrays["categorical"] = np.array([codes], np.int16)
+    logged = parse_entities(entities_text)
+    for slot, fields in enumerate(logged["units"].values()):
+        for name in UNIT_FIELDS:
+            arrays[f"units_{name}"][0, slot] = fields[name]
+    for slot, fields in enumerate(logged["features"].values()):
+        for name in FEATURE_FIELDS:
+            arrays[f"features_{name}"][0, slot] = fields[name]
+        arrays["features_present"][0, slot] = 1
+    for slot, spot in enumerate(logged["spots"]):
+        for name in ("dx", "dz", "metal", "state"):
+            arrays[f"spots_{name}"][0, slot] = spot[name]
+    return arrays
+
+
+def compare_stops(lines: Iterable[str], policy_file: Path) -> dict[str, Any]:
+    """The stop probabilities the library computed for the orders of the batches of the
+    decisions whose entities it logged, against the policy computed again in PyTorch from
+    the same inputs and the same earlier orders of the batch: how many there were, at which
+    orders, and how far apart the two are."""
+    import torch
+
+    from reason8.policy import export
+
+    header = export.read_header(policy_file)
+    model = export.read_file(policy_file)
+    answers = {name: index for index, name in enumerate(header["inputs"]["answers"])}
+    by_decision: dict[tuple[str, str], dict[str, Any]] = {}
+    for line in lines:
+        if found := INPUTS_LINE.search(line):
+            by_decision.setdefault(found.group(1, 3), {})["inputs"] = found.group(5)
+        elif found := ENTITIES_LINE.search(line):
+            text = f"{found.group(5)} {found.group(6)}; {found.group(7)}"
+            by_decision.setdefault(found.group(1, 3), {})["entities"] = text
+        elif found := FOLLOWS_LINE.search(line):
+            decision = by_decision.setdefault(found.group(1, 3), {})
+            decision.setdefault("orders", []).append(
+                (
+                    int(found.group(5)) - 1,  # the order whose stop it is, from 1
+                    answers[found.group(6)],
+                    int(found.group(7)),
+                    int(found.group(8)),
+                    found.group(9) == "placed",
+                    float(found.group(10)),
+                )
+            )
+    differences: list[float] = []
+    by_order: dict[int, int] = {}
+    for decision in by_decision.values():
+        if "orders" not in decision or "inputs" not in decision or "entities" not in decision:
+            continue
+        arrays = decision_arrays(decision["inputs"], decision["entities"], header)
+        for order, answer, dx, dz, placed, _ in decision["orders"]:
+            arrays["orders_what"][0, order - 1] = answer
+            arrays["orders_dx"][0, order - 1] = dx
+            arrays["orders_dz"][0, order - 1] = dz
+            arrays["orders_has_place"][0, order - 1] = int(placed)
+        with torch.no_grad():
+            out = model({name: torch.from_numpy(array) for name, array in arrays.items()})
+        stops = torch.sigmoid(out["stop"][0]).numpy()
+        for order, _, _, _, _, logged in decision["orders"]:
+            differences.append(abs(float(stops[order - 1]) - logged))
+            by_order[order] = by_order.get(order, 0) + 1
+    found = np.array(differences)
+    return {
+        "orders": int(found.size),
+        "by_order": dict(sorted(by_order.items())),
+        "largest_difference": round(float(found.max()), 5) if found.size else None,
+        "within_0.001": round(float((found <= 1e-3).mean()), 4) if found.size else None,
     }

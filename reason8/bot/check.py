@@ -249,6 +249,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the builder model the AI played (with --state: compare the "
         "inputs the library logged with the state export)",
     )
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        help="the policy file the AI played (.r8policy): compute again the stop answers of "
+        "the batches of the decisions whose inputs the library logged",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -273,6 +279,12 @@ def run(args: argparse.Namespace) -> int:
             )
             for team, lines in sorted(order_lines.items())
             if any(model_inputs.INPUTS_LINE.match(line) for line in lines)
+        }
+    if args.policy:
+        log["policy_stops_by_team"] = {
+            team: policy_inputs.compare_stops(lines, args.policy)
+            for team, lines in sorted(order_lines.items())
+            if any(policy_inputs.FOLLOWS_LINE.search(line) for line in lines)
         }
     if args.state:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(

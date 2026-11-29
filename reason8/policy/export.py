@@ -365,6 +365,16 @@ def check_vectors(path: Path) -> bool:
     return True
 
 
+def read_header(path: Path) -> dict[str, Any]:
+    """The header of a policy file written by `write_file`."""
+    with path.open("rb") as file:
+        data = file.read(len(MAGIC) + 4)
+        if data[: len(MAGIC)] != MAGIC:
+            raise ValueError(f"{path}: not a policy file")
+        (length,) = struct.unpack_from("<I", data, len(MAGIC))
+        return json.loads(file.read(length))
+
+
 def read_file(path: Path) -> network.Policy:
     """The network of a policy file written by `write_file`."""
     data = path.read_bytes()
