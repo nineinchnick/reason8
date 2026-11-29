@@ -104,9 +104,11 @@ order and what each one talks to.
   the same game, the policy's entities among them
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
-`eval games|report|openings`
+`eval games|report|openings|breakdown`
 : Play paired 8v8 games against stock BARb; compare their economy; tell the
-  bot's builds until first contact from human openings
+  bot's builds until first contact from human openings; break every team's
+  game down by minute (made, lost and where, killed, standing, army, stalls,
+  idle build power), for the bot's games or for human games on a map
   ([workflow](workflows.md#paired-evaluation-games)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|orders|player-objectives`
