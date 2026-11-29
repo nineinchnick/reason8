@@ -1,9 +1,9 @@
 /* Reason8 model interface: the next order for a builder with nothing to do
  * (ADR 0019). GPL-2.0-or-later.
  *
- * During the opening the bot, as one player, consults one model, which sees
- * the team's whole state, about each idle builder, and passes its answer to
- * the choice (Choice.h). Any model fits behind this interface: the learned
+ * For the first 20 minutes the bot, as one player, consults one model, which
+ * sees the team's whole state, about each idle builder, and passes its answer
+ * to the choice (Choice.h). Any model fits behind this interface: the learned
  * trees of Trees.h, with the inputs of ModelInputs.h and NextOrder.cpp, or the
  * stand-in of StandIn.h when the AI has no model file. */
 
