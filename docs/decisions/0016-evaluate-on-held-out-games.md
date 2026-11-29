@@ -23,28 +23,9 @@ What shapes the protocol:
 
 - Quick runs of clicks are the same thing spread over a few frames: five
   clicks on a factory's unit icon a tenth of a second apart are five orders.
-  On the training split of `openings_v2`, of the orders that do not repeat the
-  order before them in the same frame, the share that repeat the unit of the
-  order before them, by the frames between the two:
-
-  | frames after the order before | factory orders | structure orders |
-  | ----------------------------- | -------------- | ---------------- |
-  | 3                             | 95%            | 97%              |
-  | 4                             | 97%            | 99%              |
-  | 5                             | 94%            | 99%              |
-  | 6                             | 82%            | 99%              |
-  | 7                             | 52%            | 98%              |
-  | 8 to 9                        | 24 to 32%      | 97 to 98%        |
-  | 10 to 30                      | 19 to 23%      | 86 to 95%        |
-  | 46 to 60                      | 17%            | 63%              |
-
   Factory orders have a sharp edge after 6 frames (0.2 s): up to it the next
-  order is nearly always another click on the same icon, after it the share
-  falls within three frames to the fifth it keeps at any later time. Structure
-  orders have no edge: a player who placed a wind turbine places another one
-  most of the time, however long they wait, so only the run of clicks itself
-  can be told from a decision. (1 and 2 frames are rare and mixed: 55 and 73%
-  for factories.)
+  order is nearly always another click on the same icon
+  ([`openings-dataset.md`](../reference/openings-dataset.md#quick-runs-of-clicks)).
 
 - An opening has a median of 28 to 34 steps once drags and runs of clicks are
   merged, and some have hundreds of orders. Scoring every step lets the

@@ -336,6 +336,35 @@ Games per opening era:
 | Rosetta 1.4.4            | 16964    | 24         | 40     | 74  | 18        | 28     | 50  |
 | Supreme Isthmus v2.1     | 344470   | 23         | 65     | 212 | 15        | 29     | 51  |
 
+### Quick runs of clicks
+
+Why a step merges orders of one unit at most 6 frames apart
+([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)). Quick runs of
+clicks are the same thing spread over a few frames: five clicks on a factory's
+unit icon a tenth of a second apart are five orders. On the training split of
+`openings_v2`, of the orders that do not repeat the order before them in the
+same frame, the share that repeat the unit of the order before them, by the
+frames between the two:
+
+| frames after the order before | factory orders | structure orders |
+| ----------------------------- | -------------- | ---------------- |
+| 3                             | 95%            | 97%              |
+| 4                             | 97%            | 99%              |
+| 5                             | 94%            | 99%              |
+| 6                             | 82%            | 99%              |
+| 7                             | 52%            | 98%              |
+| 8 to 9                        | 24 to 32%      | 97 to 98%        |
+| 10 to 30                      | 19 to 23%      | 86 to 95%        |
+| 46 to 60                      | 17%            | 63%              |
+
+Factory orders have a sharp edge after 6 frames (0.2 s): up to it the next
+order is nearly always another click on the same icon, after it the share
+falls within three frames to the fifth it keeps at any later time. Structure
+orders have no edge: a player who placed a wind turbine places another one
+most of the time, however long they wait, so only the run of clicks itself can
+be told from a decision. (1 and 2 frames are rare and mixed: 55 and 73% for
+factories.)
+
 ### Where openings end
 
 Openings end at the player's first contact with the enemy, at the latest after
