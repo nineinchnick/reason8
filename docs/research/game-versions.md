@@ -65,9 +65,10 @@ that release. A patch merged without a changelog entry would be missing here.
 power of what players order in the first minutes: first-tier economy,
 factories, constructors, construction turrets and the main first-tier combat
 units. It is our reading of the patch notes, not a measurement. The list is
-`BALANCE_PATCHES` in `reason8/game/versions.py`.
+`BALANCE_PATCHES` in `reason8/game/versions.py`. Versions are given without
+their `Beyond All Reason` prefix.
 
-**Season 3** — `Beyond All Reason test-29241-5b8d492`, 2026-01-08
+**Season 3** — `test-29241-5b8d492`, 2026-01-08
 : *Source:*
   [pull request 6583](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6583)
 : *Changes:* T1 aircraft plants 60 metal cheaper, hovercraft platforms
@@ -76,52 +77,52 @@ units. It is our reading of the patch notes, not a measurement. The list is
   smaller and cheaper fusions
 : *Changes openings:* yes
 
-**Shield rework** — `Beyond All Reason test-29251-74281f6`, 2026-01-10
+**Shield rework** — `test-29251-74281f6`, 2026-01-10
 : *Source:*
   [pull request 6625](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6625)
 : *Changes:* shields block projectiles instead of bouncing them (a lobby
   option before that)
 : *Changes openings:* no
 
-**February balance patch** — `Beyond All Reason test-29466-a701d9c`,
-2026-02-16 : *Source:*
-[pull request 6801](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6801)
-\: *Changes:* radar health, mines, T2 units, idle auto-heal : *Changes
-openings:* no
+**February balance patch** — `test-29466-a701d9c`, 2026-02-16
+: *Source:*
+  [pull request 6801](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6801)
+: *Changes:* radar health, mines, T2 units, idle auto-heal
+: *Changes openings:* no
 
-**Brake rate and sight distance** — `Beyond All Reason test-30051-5a2ce0d`,
-2026-05-04 : *Source:*
-[pull request 7542](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7542)
-\: *Changes:* minimum brake rate and sight distance for vehicles and bots :
-*Changes openings:* no
+**Brake rate and sight distance** — `test-30051-5a2ce0d`, 2026-05-04
+: *Source:*
+  [pull request 7542](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7542)
+: *Changes:* minimum brake rate and sight distance for vehicles and bots
+: *Changes openings:* no
 
-**May balance patch** — `Beyond All Reason test-30236-cdfd0a0`, 2026-05-29
+**May balance patch** — `test-30236-cdfd0a0`, 2026-05-29
 : *Source:*
   [pull request 7620](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7620)
 : *Changes:* T1 bot constructors +70 health, Stout, Brute, Pounder and Rover
   take longer to build, Pawn and Blitz weaker against aircraft
 : *Changes openings:* yes
 
-**Commando patch** — `Beyond All Reason test-30299-e09aa5c`, 2026-06-05
+**Commando patch** — `test-30299-e09aa5c`, 2026-06-05
 : *Source:*
   [pull request 7853](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7853)
 : *Changes:* Commando
 : *Changes openings:* no
 
-**July balance patch** — `Beyond All Reason test-30755-148afa8`, 2026-07-23
+**July balance patch** — `test-30755-148afa8`, 2026-07-23
 : *Source:*
   [pull request 8333](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8333)
 : *Changes:* Stout and Brute +10% build time, Rover 1000 → 1100 build time,
   Grunt 42 → 43 metal, stronger anti-air turrets, dearer T2 fighters
 : *Changes openings:* yes
 
-**Naval anti-air** — `Beyond All Reason test-30874-203ff94`, 2026-08-05
+**Naval anti-air** — `test-30874-203ff94`, 2026-08-05
 : *Source:*
   [pull request 8621](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8621)
 : *Changes:* floating anti-air turrets match the land ones
 : *Changes openings:* no
 
-**August balance patch** — `Beyond All Reason test-31075-1913fe9`, 2026-08-25
+**August balance patch** — `test-31075-1913fe9`, 2026-08-25
 : *Source:*
   [pull request 8726](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8726)
 : *Changes:* T1 and seaplane air constructors 35% cheaper in energy, 35%
@@ -129,31 +130,33 @@ openings:* no
   extractor brought in line with the others and its T1.5 extractor removed
 : *Changes openings:* yes
 
-**Air constructors and mobile jammers** —
-`Beyond All Reason test-31357-b06bb1a`, 2026-09-19 : *Source:*
-[pull request 9218](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9218)
-\: *Changes:* T1 air constructors lose 10 build power; mobile jammer speeds and
-costs : *Changes openings:* yes
+**Air constructors and mobile jammers** — `test-31357-b06bb1a`, 2026-09-19
+: *Source:*
+  [pull request 9218](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9218)
+: *Changes:* T1 air constructors lose 10 build power; mobile jammer speeds and
+  costs
+: *Changes openings:* yes
 
-**Vertical missile launchers** — `Beyond All Reason test-31479-433a460`,
-2026-10-01 : *Source:*
-[pull request 9415](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9415),
-follow-up
-[9489](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9489) in
-`test-31510-18d8f9a` : *Changes:* flight paths, damage and costs of missile
-units and buildings : *Changes openings:* no
+**Vertical missile launchers** — `test-31479-433a460`, 2026-10-01
+: *Source:*
+  [pull request 9415](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9415),
+  follow-up
+  [9489](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9489) in
+  `test-31510-18d8f9a`
+: *Changes:* flight paths, damage and costs of missile units and buildings
+: *Changes openings:* no
 
-**Turrets, anti-air and missile flight** —
-`Beyond All Reason test-31720-0f97aa5`, 2026-10-23 : *Source:* pull requests
-[9752](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9752),
-[9731](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9731),
-[9505](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9505),
-[9496](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9496) :
-*Changes:* light laser turrets aim before the enemy is in range, anti-air
-missiles retarget, mobile missile flight reverted, minelayers brake faster :
-*Changes openings:* no
+**Turrets, anti-air and missile flight** — `test-31720-0f97aa5`, 2026-10-23
+: *Source:* pull requests
+  [9752](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9752),
+  [9731](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9731),
+  [9505](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9505),
+  [9496](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9496)
+: *Changes:* light laser turrets aim before the enemy is in range, anti-air
+  missiles retarget, mobile missile flight reverted, minelayers brake faster
+: *Changes openings:* no
 
-**Navy standardisation** — `Beyond All Reason test-31891-0460365`, 2026-11-08
+**Navy standardisation** — `test-31891-0460365`, 2026-11-08
 : *Source:*
   [pull request 10016](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/10016)
 : *Changes:* naval mines, radars and nuclear submarines match the land ones
