@@ -112,6 +112,18 @@ public:
 		return true;
 	}
 
+	/* The builder's pending order `answer` was chosen but never tried: it
+	 * leaves the book without being held back. Returns whether it was pending. */
+	bool Dropped(int unitId, const std::string& answer)
+	{
+		const auto found = pending.find(unitId);
+		if (found == pending.end() || found->second.answer != answer) {
+			return false;
+		}
+		pending.erase(found);
+		return true;
+	}
+
 	/* Whether `answer` is held back for the builder at `frame`. */
 	bool HeldBack(int unitId, const std::string& answer, int frame) const
 	{

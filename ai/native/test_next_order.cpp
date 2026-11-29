@@ -289,6 +289,16 @@ void AnOrderNotGivenIsHeldBackUntilTheNextDecision()
 	EXPECT(book.HeldBack(5, "assist", 100 + reason8::COOL_DOWN_FRAMES - 1));
 }
 
+void AnAnswerNeverTriedIsNotHeldBack()
+{
+	reason8::OrderBook book;
+	book.Chosen(5, "armwin", 100);
+	EXPECT(book.Dropped(5, "armwin"));
+	EXPECT(!book.HeldBack(5, "armwin", 100));  // the fallback may still try it
+	EXPECT(!book.TakePending(5));
+	EXPECT(!book.Dropped(5, "armwin"));
+}
+
 void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 {
 	reason8::OrderBook book;
@@ -330,6 +340,7 @@ int main()
 	AnOrderNotCarriedOutIsHeldBack();
 	HeldBackAnswersAreNotChosen();
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
+	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);

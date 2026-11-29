@@ -577,8 +577,15 @@ public:
 			answer = DecideWithout(unit, answer, reason);
 		}
 		if (!order && !answer.empty()) {
-			Fail(unit->GetId(), answer, "not tried after " + std::to_string(MAX_DRAWS) + " answers that could not be given",
-				"falls back", NOT_GIVEN_FRAMES);
+			// drawn but never tried: not held back, so the fallback can still try it
+			if (book.Dropped(unit->GetId(), answer)) {
+				const auto idleUnit = idle.find(unit->GetId());
+				if (idleUnit != idle.end() && idleUnit->second.busyFrom == circuit->GetLastFrame()) {
+					idleUnit->second.busyFrom = -1;
+				}
+			}
+			Log(Who(unit->GetId()) + ": " + answer + " not tried after " + std::to_string(MAX_DRAWS)
+				+ " answers that could not be given; falls back");
 		}
 		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
 			order = FallBack(unit);
