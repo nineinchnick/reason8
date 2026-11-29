@@ -720,12 +720,14 @@ Batches
   batch, masked and drawn as the first, and its place or target), up to 8
   orders; the AI option `batch_cap` sets another most, 1 for one order a
   decision. A later order that cannot be given ends the batch, and one does
-  not take a spot, target or site an earlier one took. The batch's orders are
-  sent in one frame, the later ones queued with shift (a factory queues
-  without it), so the governor counts one action per kind of order, as for a
-  drag. The order ends when the builder is idle after the last; it is stuck
-  only when it is far from every place of the batch. All orders of a batch
-  enter the order history when the first is carried out.
+  not take a spot, target or site an earlier one took. A guard ends it too: it
+  never finishes by itself, so nothing is queued after one, and one is not
+  queued after another order, where its minute could not be followed. The
+  batch's orders are sent in one frame, the later ones queued with shift (a
+  factory queues without it), so the governor counts one action per kind of
+  order, as for a drag. The order ends when the builder is idle after the
+  last; it is stuck only when it is far from every place of the batch. All
+  orders of a batch enter the order history when the first is carried out.
 
 Following it
 
