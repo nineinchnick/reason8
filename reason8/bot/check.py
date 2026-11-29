@@ -34,11 +34,12 @@ Model (--infolog): a team whose builders' next orders the model decided (the
   and what came of it (`reason8.bot.next_order.summary`): an order the model
   chose and that was carried out, chosen but not carried out, no answer of at
   least 10%, nothing the builder could carry out, or no answer at all; how
-  often the order was left to BARb, by kind of builder and by game minute;
-  how many orders ended at once (the builder idle again, or decided for again,
-  within a second), by kind of answer; where extractors went; and when and why
-  the model's orders ended. The team passes when the model decided orders for
-  it.
+  many orders ended at once (the builder idle again, or decided for again,
+  within a second); by kind of answer, of builder and by game minute, how
+  many orders the model chose, carried out, ended at once and left to BARb;
+  where extractors went; how long the first AI of the process took to read
+  the model; when the team's first contact was and when and why the model's
+  orders ended. The team passes when the model decided orders for it.
 
 The AI is found in the replay by its short name (--ai), and in the log by its
 short name or, for an AI built under another short name before the log said

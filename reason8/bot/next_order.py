@@ -398,13 +398,15 @@ ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)
 MODEL = re.compile(r"model (\S+) \((.*)")
 MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
 MODEL_TREES = re.compile(r": (\d+) trees, (\d+) nodes, (\d+) inputs")
+MODEL_READ = re.compile(r", read in ([\d.e+-]+) s, ([\d.e+-]+) MB")
 MODEL_SKILL = re.compile(r"; (skill .*)$")
 POSITION = re.compile(r"position (\S+) \(start .*?\), (?:role (\S+), )?(\d+) usual metal spots")
 INPUTS = re.compile(r"frame \d+: \w+ \d+ \w+: inputs ")
 BARB_ORDERED = re.compile(r"frame \d+: \w+ \d+ \w+: BARb ordered (\S+)$")
-CARRIED_OUT = re.compile(r"frame \d+: \w+ \d+ \w+: carried out (\S+), chosen at frame \d+$")
+CARRIED_OUT = re.compile(r"frame \d+: \w+ (\d+) \w+: carried out (\S+), chosen at frame (\d+)$")
 HELPS_BUILD = re.compile(r"frame \d+: \w+ \d+: \w+: helps build ")
 ENDED = re.compile(r"model orders ended at frame (\d+), (\w+): (.*); BARb takes over")
+CONTACT = re.compile(r"first contact at frame (\d+), (.*); the model goes on$")
 UNFINISHED = "its task ended unfinished"
 #: The reason the library gives for an order whose task ended within a second (OrderBook.h).
 AT_ONCE = "its task ended at once"
@@ -447,6 +449,8 @@ def new_team() -> dict:
         "model": None,
         "model_rows": None,  # the stand-in's
         "model_trees": None,  # the learned model's
+        "model_read_seconds": None,  # the first AI of the process reads the file
+        "model_megabytes": None,  # its arrays
         "skill": None,
         "position": None,
         "role": None,
@@ -456,18 +460,19 @@ def new_team() -> dict:
         "not_given": 0,  # chosen, but no task could be made for it
         "unfinished": 0,  # chosen and given, but its task ended unfinished
         "not_given_reasons": {},
-        "by_kind": {},
-        "by_minute": [],
         "orders_chosen": {},
         "extractors": {"usual spot": 0, "BARb's metal spot": 0},
         "barb_orders": 0,  # orders BARb gave the builders left to it, while the model decided
         "carried_out": 0,  # the model's orders that entered its order history
         "helped_build": 0,  # orders carried out by helping build one the team was building
         "inputs_logged": 0,  # decisions whose inputs the library logged
+        "contact_frame": None,  # the team's first contact, when the model went on past it
         "ended": None,
         # (frame, builder, builder kind, outcome or "failed", answer, reason) in log order,
         # for the orders that ended at once; `summary` drops them
         "events": [],
+        # (builder, the frame its order was chosen) of the orders carried out
+        "carried": set(),
     }
 
 
@@ -478,8 +483,9 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         counts["inputs_logged"] += 1
     elif BARB_ORDERED.match(text):
         counts["barb_orders"] += 1
-    elif CARRIED_OUT.match(text):
+    elif carried := CARRIED_OUT.match(text):
         counts["carried_out"] += 1
+        counts["carried"].add((int(carried.group(1)), int(carried.group(3))))
     elif HELPS_BUILD.match(text):
         counts["helped_build"] += 1
     elif decided := DECIDED.match(text):
@@ -492,17 +498,8 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         counts["idle_builders"] += 1
         counts["outcomes"][outcome] += 1
         counts["events"].append((frame, int(decided.group(3)), kind, outcome, order, None))
-        by_kind = counts["by_kind"].setdefault(kind, {"idle_builders": 0, "model_chose": 0})
-        by_kind["idle_builders"] += 1
-        minute = frame // FRAMES_PER_MINUTE
-        while len(counts["by_minute"]) <= minute:
-            counts["by_minute"].append({"idle_builders": 0, "left_to_barb": 0})
-        counts["by_minute"][minute]["idle_builders"] += 1
         if outcome == "model chose":
-            by_kind["model_chose"] += 1
             counts["orders_chosen"][order] = counts["orders_chosen"].get(order, 0) + 1
-        else:
-            counts["by_minute"][minute]["left_to_barb"] += 1
     elif failed := NOT_CARRIED_OUT.match(text):
         reason = failed.group(6)
         frame, unit, kind, answer = failed.group(1, 3, 4, 5)
@@ -512,9 +509,6 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
             return
         counts["not_given"] += 1
         counts["not_given_reasons"][reason] = counts["not_given_reasons"].get(reason, 0) + 1
-        minute = int(failed.group(1)) // FRAMES_PER_MINUTE
-        if minute < len(counts["by_minute"]):
-            counts["by_minute"][minute]["left_to_barb"] += 1
     elif spot := ON_SPOT.match(text):
         counts["extractors"][spot.group(1)] += 1
     elif model := MODEL.match(text):
@@ -523,11 +517,16 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
             counts["model_rows"] = int(rows.group(1))
         if trees := MODEL_TREES.search(text):
             counts["model_trees"] = int(trees.group(1))
+        if read := MODEL_READ.search(text):
+            counts["model_read_seconds"] = float(read.group(1))
+            counts["model_megabytes"] = float(read.group(2))
         if skill := MODEL_SKILL.search(text):
             counts["skill"] = skill.group(1)
     elif position := POSITION.search(text):
         counts["position"], counts["role"] = position.group(1), position.group(2)
         counts["usual_spots"] = int(position.group(3))
+    elif contact := CONTACT.match(text):
+        counts["contact_frame"] = int(contact.group(1))
     elif ended := ENDED.match(text):
         counts["ended"] = {
             "frame": int(ended.group(1)),
@@ -536,24 +535,30 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         }
 
 
-def at_once(events: list[tuple]) -> dict[str, dict[str, int]]:
-    """Per kind of answer (`ANSWER_KINDS`), the model's orders (``chosen``), those that could
-    not be given (``not_given``: a failure of the same builder and answer in the decision's
-    frame) and those that ended at once (``ended_at_once``: given, and the builder's next
-    decision or failure came within `AT_ONCE_FRAMES`), from a team's events of `count_line`.
-    Works for logs of every version: older libraries logged no task ends, but a builder idle
-    again within a second is decided for again within a second."""
+#: What came of a decision (`decisions`): the model's order carried out, not given, ended
+#: at once, or neither by the end of the log; or left to BARb before a choice.
+STATUSES = ("carried_out", "not_given", "ended_at_once", "pending", "no_choice")
+
+
+def decisions(events: list[tuple], carried: set[tuple[int, int]]) -> list[tuple]:
+    """(frame, builder kind, answer, status) of every decision of a team's events of
+    `count_line`, the status one of `STATUSES`. A chosen order was not given when a failure
+    of the same builder and answer that is not the end of its task follows in the decision's
+    frame; it ended at once when the builder's next decision or failure came within
+    `AT_ONCE_FRAMES`; it was carried out when the log says so (`carried`, by builder and the
+    frame it was chosen). Works for logs of every version: older libraries logged no task
+    ends, but a builder idle again within a second is decided for again within a second."""
     by_unit: dict[int, list[tuple]] = {}
     for event in events:
         by_unit.setdefault(event[1], []).append(event)
-    kinds = {kind: {"chosen": 0, "not_given": 0, "ended_at_once": 0} for kind in ANSWER_KINDS}
-    tasks = default_tasks()
-    for unit_events in by_unit.values():
+    result = []
+    for unit, unit_events in by_unit.items():
         for index, (frame, _, builder_kind, outcome, answer, _) in enumerate(unit_events):
-            if outcome != "model chose":
+            if outcome == "failed":
                 continue
-            counts = kinds[answer_kind(answer, builder_kind, tasks)]
-            counts["chosen"] += 1
+            if outcome != "model chose":
+                result.append((frame, builder_kind, answer, "no_choice"))
+                continue
             later = unit_events[index + 1 :]
             if any(
                 event[3] == "failed"
@@ -563,27 +568,70 @@ def at_once(events: list[tuple]) -> dict[str, dict[str, int]]:
                 and not event[5].startswith(AT_ONCE)
                 for event in later
             ):
-                counts["not_given"] += 1
+                status = "not_given"
             elif later and later[0][0] - frame <= AT_ONCE_FRAMES:
-                counts["ended_at_once"] += 1
+                status = "ended_at_once"
+            elif (unit, frame) in carried:
+                status = "carried_out"
+            else:
+                status = "pending"
+            result.append((frame, builder_kind, answer, status))
+    return sorted(result, key=lambda decision: decision[0])
+
+
+def _tally(statuses: Iterable[str]) -> dict[str, int]:
+    """The counts of a group of decisions: how many there were (``idle_builders``), how many
+    the model chose an order for (``model_chose``), what came of those, and how many were left
+    to BARb: before a choice, or because the order could not be given."""
+    counts = dict.fromkeys(STATUSES, 0)
+    for status in statuses:
+        counts[status] += 1
+    return {
+        "idle_builders": sum(counts.values()),
+        "model_chose": sum(counts.values()) - counts["no_choice"],
+        "carried_out": counts["carried_out"],
+        "ended_at_once": counts["ended_at_once"],
+        "left_to_barb": counts["no_choice"] + counts["not_given"],
+    }
+
+
+def at_once(decided: list[tuple]) -> dict[str, dict[str, int]]:
+    """Per kind of answer (`ANSWER_KINDS`), the model's orders (``chosen``), those that could
+    not be given (``not_given``), those that ended at once (``ended_at_once``) and those
+    carried out (``carried_out``), from a team's `decisions`."""
+    kinds = {
+        kind: {"chosen": 0, "not_given": 0, "ended_at_once": 0, "carried_out": 0}
+        for kind in ANSWER_KINDS
+    }
+    tasks = default_tasks()
+    for _, builder_kind, answer, status in decided:
+        if status == "no_choice":
+            continue
+        counts = kinds[answer_kind(answer, builder_kind, tasks)]
+        counts["chosen"] += 1
+        if status != "pending":
+            counts[status] += 1
     return kinds
 
 
 def summary(counts: Mapping) -> dict:
     """One team's counts with the shares a reader looks for: of the idle builders, how many
     got an order the model decided and that was carried out, how many orders ended at once,
-    by kind of answer, and how many were left to BARb."""
+    by kind of answer, and how many were left to BARb; and the same by kind of builder and by
+    game minute."""
     idle = counts["idle_builders"]
     chosen = counts["outcomes"]["model chose"]
     left = idle - chosen + counts["not_given"]
-    by_answer = at_once(counts["events"])
+    decided = decisions(counts["events"], counts["carried"])
+    by_answer = at_once(decided)
     ended_at_once = sum(kind["ended_at_once"] for kind in by_answer.values())
+    minutes = max((frame // FRAMES_PER_MINUTE for frame, *_ in decided), default=-1) + 1
 
     def share(part: int) -> float | None:
         return round(part / idle, 3) if idle else None
 
     return {
-        **{name: value for name, value in counts.items() if name != "events"},
+        **{name: value for name, value in counts.items() if name not in ("events", "carried")},
         "orders_chosen": dict(
             sorted(counts["orders_chosen"].items(), key=lambda item: (-item[1], item[0]))
         ),
@@ -594,4 +642,14 @@ def summary(counts: Mapping) -> dict:
         "ended_at_once": ended_at_once,
         "ended_at_once_share": share(ended_at_once),
         "by_answer": {kind: counts for kind, counts in by_answer.items() if counts["chosen"]},
+        "by_kind": {
+            kind: _tally(status for _, builder_kind, _, status in decided if builder_kind == kind)
+            for kind in sorted({builder_kind for _, builder_kind, _, _ in decided})
+        },
+        "by_minute": [
+            _tally(
+                status for frame, _, _, status in decided if frame // FRAMES_PER_MINUTE == minute
+            )
+            for minute in range(minutes)
+        ],
     }
