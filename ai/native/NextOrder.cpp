@@ -795,7 +795,7 @@ public:
 		}
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
-			batchAnswers.erase(unit->GetId());  // and does not enter the history unless it already has
+			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
 			if (order.attempts < PLACE_ATTEMPTS && PlaceAgain(unit, order)) {
 				return;
 			}
@@ -1611,14 +1611,11 @@ private:
 		auto* task = new OwnOrderTask(unit->GetManager(), this);  // its first reference is ours
 		Given& given = orders[order.unitId];
 		given = {order, task, -1, batch};
-		batchAnswers.erase(order.unitId);
-		if (!batch.empty()) {
-			auto& answers = batchAnswers[order.unitId];
-			answers.first = order.givenFrame;
-			for (const OwnOrder& queued : batch) {
-				answers.second.push_back(queued.answer);
-			}
+		std::vector<std::string> answers;
+		for (const OwnOrder& queued : batch) {
+			answers.push_back(queued.answer);
 		}
+		queuedAnswers.Set(order.unitId, order.givenFrame, std::move(answers));
 		ClaimFor(order);
 		for (const OwnOrder& queued : batch) {
 			ClaimFor(queued);
@@ -1654,15 +1651,11 @@ private:
 		}
 		const springai::AIFloat3 place = circuit::CTerrainManager::Pos2BuildPos(built,
 			springai::AIFloat3(order.x, 0.f, order.z), order.facing);
-		std::vector<PlannedSite>& planned = plannedSites[order.unitId];
-		for (const PlannedSite& site : planned) {
-			if (site.built == built && site.place.x == place.x && site.place.z == place.z) {
-				return;  // taken already, as an order of its batch
-			}
+		if (!plannedSites.Take(order.unitId, {built, place.x, place.z, order.facing})) {
+			return;  // taken already, as an order of its batch
 		}
 		claims.TakeSite(order.x, order.z, built->GetRadius(), order.unitId);
 		circuit->GetTerrainManager()->AddBlocker(built, place, order.facing);
-		planned.push_back({built, place, order.facing});
 	}
 
 	/* Everything the order of `unitId` took is free again, its planned sites'
@@ -1670,14 +1663,9 @@ private:
 	void FreeClaims(int unitId)
 	{
 		claims.Free(unitId);
-		const auto planned = plannedSites.find(unitId);
-		if (planned == plannedSites.end()) {
-			return;
+		for (const auto& site : plannedSites.Free(unitId)) {
+			circuit->GetTerrainManager()->DelBlocker(site.built, springai::AIFloat3(site.x, 0.f, site.z), site.facing);
 		}
-		for (const PlannedSite& site : planned->second) {
-			circuit->GetTerrainManager()->DelBlocker(site.built, site.place, site.facing);
-		}
-		plannedSites.erase(planned);
 	}
 
 	void ClaimFor(const OwnOrder& order)
@@ -1796,9 +1784,8 @@ private:
 			if (built != nullptr && policyModel != nullptr && !order.ranked.empty()) {
 				placedAgain = PlaceFromRanked(unit, built, placed, reason);
 			} else if (built != nullptr) {
-				placingAgain = true;
+				const ScopedFlag byStandIn(placingAgain);
 				placedAgain = PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason);
-				placingAgain = false;
 			}
 			if (!placedAgain) {
 				Log(Who(order.unitId) + ": " + order.answer + " not placed again: " + reason);
@@ -2231,15 +2218,7 @@ private:
 	 * not get it when the batch's first order is carried out. */
 	void ForgetQueued(int unitId, const std::string& answer)
 	{
-		const auto queued = batchAnswers.find(unitId);
-		if (queued == batchAnswers.end()) {
-			return;
-		}
-		std::vector<std::string>& answers = queued->second.second;
-		const auto found = std::find(answers.begin(), answers.end(), answer);
-		if (found != answers.end()) {
-			answers.erase(found);
-		}
+		queuedAnswers.Forget(unitId, answer);
 	}
 
 	/* The model's order was carried out: an order of the history from now on. */
@@ -2247,15 +2226,10 @@ private:
 	{
 		history.Record(order.unitId, order.answer, frame);
 		Log(Who(order.unitId) + ": carried out " + order.answer + ", chosen at frame " + std::to_string(order.frame));
-		const auto queued = batchAnswers.find(order.unitId);
-		if (queued == batchAnswers.end() || queued->second.first != order.frame) {
-			return;
-		}
-		for (const std::string& answer : queued->second.second) {  // a player's drag counts each order
+		for (const std::string& answer : queuedAnswers.Take(order.unitId, order.frame)) {  // a drag counts each order
 			history.Record(order.unitId, answer, frame);
 			Log(Who(order.unitId) + ": carried out " + answer + ", queued at frame " + std::to_string(order.frame));
 		}
-		batchAnswers.erase(queued);
 	}
 
 	/* The unit got an order at `frame`: no longer idle for the inputs. */
@@ -2841,7 +2815,7 @@ private:
 	BatchTaken batchTaken;  // what the orders of the batch being decided took
 	bool entitiesLogged = false;  // the last decision's entities were logged
 	int batchCap = BATCH_CAP;
-	std::unordered_map<int, std::pair<int, std::vector<std::string>>> batchAnswers;  // by unit: frame, answers queued
+	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
 	// the learned trees, when they are the ones that answer
@@ -2871,12 +2845,7 @@ private:
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestStandIn>();
 	FactoryCounts factoryCounts;  // how many units a factory order makes
-	struct PlannedSite {
-		CCircuitDef* built;
-		springai::AIFloat3 place;
-		int facing;
-	};
-	std::unordered_map<int, std::vector<PlannedSite>> plannedSites;  // by unit: blockers of its orders' sites
+	PlannedSites<CCircuitDef*> plannedSites;  // by unit: the sites its orders marked on BARb's blocking map
 	IUnitTask* endedTask = nullptr;  // the task of the order that ended last, and its units
 	int endedUnits = 1;
 	Claims claims;  // metal spots, sites and features taken or refused

@@ -15,8 +15,10 @@
 
 #include "PlacesAndTargets.h"
 
+#include <algorithm>
 #include <iterator>
 #include <map>
+#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -191,6 +193,113 @@ inline int PriorityOrder(const OwnOrder& first, const std::vector<OwnOrder>& bat
 	}
 	return -1;
 }
+
+/* The answers queued after the first order of each builder's batch, kept
+ * until the first is carried out: then each enters the order history, as a
+ * player's drag counts each order. One that was never sent (its target went,
+ * or the batch was dropped) is forgotten and does not. */
+class QueuedAnswers {
+public:
+	/* The builder's batch, its first chosen at `frame`, queued `answers`. */
+	void Set(int unitId, int frame, std::vector<std::string> answers)
+	{
+		queued.erase(unitId);
+		if (!answers.empty()) {
+			queued[unitId] = {frame, std::move(answers)};
+		}
+	}
+
+	/* `answer`, queued in the builder's batch, was not sent. */
+	void Forget(int unitId, const std::string& answer)
+	{
+		const auto found = queued.find(unitId);
+		if (found == queued.end()) {
+			return;
+		}
+		std::vector<std::string>& answers = found->second.second;
+		const auto position = std::find(answers.begin(), answers.end(), answer);
+		if (position != answers.end()) {
+			answers.erase(position);
+		}
+	}
+
+	/* The builder's batch was dropped: none of it was sent. */
+	void Drop(int unitId) { queued.erase(unitId); }
+
+	/* The answers queued with the builder's order chosen at `frame`, taken
+	 * out; none when its batch is another's. */
+	std::vector<std::string> Take(int unitId, int frame)
+	{
+		const auto found = queued.find(unitId);
+		if (found == queued.end() || found->second.first != frame) {
+			return {};
+		}
+		std::vector<std::string> answers = std::move(found->second.second);
+		queued.erase(found);
+		return answers;
+	}
+
+private:
+	std::unordered_map<int, std::pair<int, std::vector<std::string>>> queued;  // by unit: frame, answers
+};
+
+/* The sites the orders of each builder plan for structures, marked on BARb's
+ * blocking map while planned: each marked once, however many orders of a
+ * batch take it, and every one unmarked when the builder's order ends.
+ * `Def` is the structure's type. */
+template <typename Def>
+class PlannedSites {
+public:
+	struct Site {
+		Def built;
+		float x = 0.f;
+		float z = 0.f;
+		int facing = 0;
+	};
+
+	/* The builder's order plans `site`: true when it is new and is to be
+	 * marked, false when the builder has it already. */
+	bool Take(int unitId, const Site& site)
+	{
+		std::vector<Site>& planned = sites[unitId];
+		for (const Site& other : planned) {
+			if (other.built == site.built && other.x == site.x && other.z == site.z) {
+				return false;
+			}
+		}
+		planned.push_back(site);
+		return true;
+	}
+
+	/* The builder's order ended: its sites, to unmark. */
+	std::vector<Site> Free(int unitId)
+	{
+		const auto found = sites.find(unitId);
+		if (found == sites.end()) {
+			return {};
+		}
+		std::vector<Site> freed = std::move(found->second);
+		sites.erase(found);
+		return freed;
+	}
+
+private:
+	std::unordered_map<int, std::vector<Site>> sites;
+};
+
+/* Sets a flag for as long as it lives and clears it after, on every way out:
+ * placing an order again by the stand-in (NextOrder.cpp, placingAgain) must
+ * not leave the policy's later decisions placed by the stand-in. */
+class ScopedFlag {
+public:
+	explicit ScopedFlag(bool& flag) : flag(flag) { flag = true; }
+	~ScopedFlag() { flag = false; }
+	ScopedFlag(const ScopedFlag&) = delete;
+	ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+	bool& flag;
+};
 
 /* Whether (x, z) is within `radius` of a place the engine refused for `order`. */
 inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
