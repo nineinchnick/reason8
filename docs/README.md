@@ -86,6 +86,8 @@ The [index](decisions/README.md) lists every record under its subject.
   rows, inputs and size.
 - [`builder-model.md`](reference/builder-model.md): the builders' model's
   inputs and the file the bot reads.
+- [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
+  the library evaluates it and its test vectors.
 - [`in-game.md`](reference/in-game.md): how a model gets into a running game,
   how the bot is built and what it does in the game.
 - [`evaluation.md`](reference/evaluation.md): how the bot is measured against

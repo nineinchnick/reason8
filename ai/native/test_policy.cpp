@@ -1,0 +1,197 @@
+/* Tests of Policy.h against the test vectors of the neural policy
+ * (tests/models/policy_vectors.json, docs/reference/policy-file.md): for
+ * every decision and every order of it, the logits of every head as PyTorch
+ * computed them. ai/native/build.sh compiles and runs it before it builds the
+ * library, with BARb's jsoncpp:
+ *
+ *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_policy.cpp \
+ *       <BARb>/src/lib/json/jsoncpp.cpp -o test_policy
+ *   ./test_policy tests/models/policy_vectors.json
+ *
+ * The vectors name the policy file, read from their folder. The test also
+ * reports what loading it and deciding take: a decision is the encoding of
+ * its inputs and one order with every head, the cells around one anchor.
+ *
+ * GPL-2.0-or-later. */
+
+#include "Policy.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using reason8::PolicyInputs;
+using reason8::PolicyNetwork;
+using reason8::PreviousOrder;
+
+namespace {
+
+int failures = 0;
+
+void Fail(const std::string& what)
+{
+	if (failures < 20) {
+		std::fprintf(stderr, "test_policy: %s\n", what.c_str());
+	}
+	++failures;
+}
+
+double Seconds(std::chrono::steady_clock::time_point since)
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+}
+
+template <typename Array>
+void Fill(Array& array, const Json::Value& values)
+{
+	for (Json::ArrayIndex index = 0; index < values.size() && index < array.size(); ++index) {
+		array[index] = static_cast<typename Array::value_type>(values[index].asDouble());
+	}
+}
+
+PolicyInputs ReadInputs(const Json::Value& values)
+{
+	PolicyInputs inputs;
+	for (const Json::Value& value : values["numeric"]) {
+		inputs.numeric.push_back(value.asFloat());  // stored as the samples store them
+	}
+	for (const Json::Value& value : values["categorical"]) {
+		inputs.categorical.push_back(value.asInt());
+	}
+	Fill(inputs.unitsType, values["units_type"]);
+	Fill(inputs.unitsSide, values["units_side"]);
+	Fill(inputs.unitsTask, values["units_task"]);
+	Fill(inputs.unitsDx, values["units_dx"]);
+	Fill(inputs.unitsDz, values["units_dz"]);
+	Fill(inputs.unitsHealth, values["units_health"]);
+	Fill(inputs.unitsBuild, values["units_build"]);
+	Fill(inputs.unitsAge, values["units_age"]);
+	Fill(inputs.unitsFlags, values["units_flags"]);
+	Fill(inputs.featuresDx, values["features_dx"]);
+	Fill(inputs.featuresDz, values["features_dz"]);
+	Fill(inputs.featuresMetal, values["features_metal"]);
+	Fill(inputs.featuresEnergy, values["features_energy"]);
+	Fill(inputs.featuresWreck, values["features_wreck"]);
+	Fill(inputs.featuresPresent, values["features_present"]);
+	Fill(inputs.spotsDx, values["spots_dx"]);
+	Fill(inputs.spotsDz, values["spots_dz"]);
+	Fill(inputs.spotsMetal, values["spots_metal"]);
+	Fill(inputs.spotsState, values["spots_state"]);
+	return inputs;
+}
+
+void Compare(const std::string& what, const std::vector<float>& found, const Json::Value& expected, double tolerance)
+{
+	if (found.size() != expected.size()) {
+		Fail(what + ": " + std::to_string(found.size()) + " values, expected " + std::to_string(expected.size()));
+		return;
+	}
+	for (Json::ArrayIndex index = 0; index < expected.size(); ++index) {
+		const double wanted = expected[index].asDouble();
+		if (std::fabs(found[index] - wanted) > tolerance * std::max(1.0, std::fabs(wanted))) {
+			Fail(what + "[" + std::to_string(index) + "]: " + std::to_string(found[index]) + ", expected "
+				+ std::to_string(wanted));
+			return;
+		}
+	}
+}
+
+/* Every head of one order, compared with the vectors' `order`; the order it
+ * makes the previous one of the next. */
+PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Encoded& encoded, int position,
+	const PreviousOrder& previous, const Json::Value& order, double tolerance, const std::string& where)
+{
+	const std::vector<float> state = network.Order(encoded, position, previous);
+	Compare(where + " what", network.What(state), order["what"], tolerance);
+	const int answer = order["answer"].asInt();
+	const std::vector<float> given = network.Given(state, answer);
+	Compare(where + " stop", {network.Stop(given)}, order["stop"], tolerance);
+	Compare(where + " facing", network.Facing(given), order["facing"], tolerance);
+	Compare(where + " target", network.Targets(encoded, given, previous), order["target"], tolerance);
+	Compare(where + " spot", network.Spots(encoded, given), order["spot"], tolerance);
+	Compare(where + " anchors", network.Anchors(encoded, given, previous.hasPlace), order["anchors"], tolerance);
+	Compare(where + " cell", network.Cells(encoded, given, order["anchor"].asInt()), order["cell"], tolerance);
+	PreviousOrder next;
+	next.answer = answer;
+	next.dx = static_cast<std::int16_t>(order["dx"].asInt());
+	next.dz = static_cast<std::int16_t>(order["dz"].asInt());
+	next.hasPlace = order["has_place"].asInt() != 0;
+	return next;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+	if (argc != 2) {
+		std::fprintf(stderr, "usage: test_policy <vectors.json>\n");
+		return 2;
+	}
+	const std::string vectorsPath = argv[1];
+	std::ifstream file(vectorsPath, std::ios::binary);
+	Json::CharReaderBuilder builder;
+	Json::Value vectors;
+	std::string errors;
+	if (!Json::parseFromStream(builder, file, &vectors, &errors)) {
+		std::fprintf(stderr, "test_policy: cannot read %s: %s\n", vectorsPath.c_str(), errors.c_str());
+		return 2;
+	}
+	const std::size_t slash = vectorsPath.find_last_of("/\\");
+	const std::string folder = slash == std::string::npos ? "." : vectorsPath.substr(0, slash);
+	const std::string path = folder + "/" + vectors["model_file"].asString();
+	std::string error;
+	const auto loadStart = std::chrono::steady_clock::now();
+	const std::shared_ptr<const PolicyNetwork> network = PolicyNetwork::Load(path, error);
+	const double loadSeconds = Seconds(loadStart);
+	if (!network) {
+		std::fprintf(stderr, "test_policy: %s\n", error.c_str());
+		return 1;
+	}
+	const double tolerance = vectors["tolerance"].asDouble();
+	const Json::Value& decisions = vectors["decisions"];
+	int orders = 0;
+	for (Json::ArrayIndex number = 0; number < decisions.size(); ++number) {
+		const PolicyInputs inputs = ReadInputs(decisions[number]["inputs"]);
+		const PolicyNetwork::Encoded encoded = network->Encode(inputs);
+		PreviousOrder previous;
+		const Json::Value& given = decisions[number]["orders"];
+		for (Json::ArrayIndex position = 0; position < given.size(); ++position) {
+			const std::string where = "decision " + std::to_string(number) + ", order " + std::to_string(position);
+			previous = CheckOrder(*network, encoded, static_cast<int>(position), previous, given[position], tolerance, where);
+			++orders;
+		}
+	}
+
+	// what a decision takes: the inputs encoded and one order with every head
+	const int rounds = std::max(20, static_cast<int>(400 / std::max<Json::ArrayIndex>(decisions.size(), 1)));
+	std::vector<PolicyInputs> all;
+	for (const Json::Value& decision : decisions) {
+		all.push_back(ReadInputs(decision["inputs"]));
+	}
+	float sink = 0.f;
+	const auto timeStart = std::chrono::steady_clock::now();
+	for (int round = 0; round < rounds; ++round) {
+		for (const PolicyInputs& inputs : all) {
+			const PolicyNetwork::Encoded encoded = network->Encode(inputs);
+			const std::vector<float> state = network->Order(encoded, 0, PreviousOrder());
+			const std::vector<float> given = network->Given(state, 0);
+			sink += network->What(state)[0] + network->Stop(given) + network->Facing(given)[0]
+				+ network->Targets(encoded, given, PreviousOrder())[0] + network->Spots(encoded, given)[0]
+				+ network->Anchors(encoded, given, false)[0] + network->Cells(encoded, given, 0)[0];
+		}
+	}
+	const double milliseconds = 1000.0 * Seconds(timeStart) / (rounds * std::max<std::size_t>(all.size(), 1));
+	std::printf("test_policy: %s: %zu weights, %.2f MB; loaded in %.3f s; %.3f ms per decision%s\n",
+		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, loadSeconds, milliseconds,
+		sink == 12345.f ? "!" : "");
+	if (failures > 0) {
+		std::fprintf(stderr, "test_policy: %d of the checks of %d orders failed\n", failures, orders);
+		return 1;
+	}
+	std::printf("test_policy: all %d orders of %u decisions of %s reproduced\n", orders, decisions.size(),
+		network->Name().c_str());
+	return 0;
+}
