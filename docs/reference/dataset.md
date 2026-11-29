@@ -4,6 +4,30 @@ Findings from [`notebooks/01_matches.ipynb`](../../notebooks/01_matches.ipynb)
 , on the dump of 2026-11-21. The selection is reproducible with
 `reason8.data.matches.select_matches()`.
 
+## Sources
+
+Where the data comes from.
+
+[`data-processing`](https://github.com/beyond-all-reason/data-processing) public dumps — e.g. `https://data-marts.beyondallreason.dev/matches.parquet`
+: Match metadata, rebuilt twice a week: map, game type, winner, duration, game
+  version, player skill (OpenSkill), and `replay_file_name`.
+
+BAR public object storage — `https://storage.uk.cloud.ovh.net/v1/AUTH_10286efc0d334efd917d476d7183232e/BAR/demos/<replay_file_name>`
+: The replay files themselves. The replay site notes downloads *may be expired
+  if older than a year*.
+
+[`sdfz-demo-parser`](https://github.com/beyond-all-reason/demo-parser) (used by [bar-lobby](https://github.com/beyond-all-reason/bar-lobby))
+: Parses `.sdfz` into JSON: header, players, end-of-game stats and the packet
+  stream, including **build commands resolved to unit names**.
+
+`https://api.bar-rts.com/replays`
+: The replay search API bar-lobby uses (`?players=…&limit=…&page=…`,
+  `/replays/<id>`).
+
+Tournaments, leagues and casts
+: A smaller hand-picked set of expert games (Alpha Cup, weekly leagues,
+  YouTube casts), used for evaluation and extra weight.
+
 ## The dumps
 
 [`data-processing`](https://github.com/beyond-all-reason/data-processing)
