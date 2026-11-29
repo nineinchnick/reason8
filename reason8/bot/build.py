@@ -13,7 +13,7 @@ The AI folder <shortName>/<version>/ is put together from four sources:
   1. the engine's own BARb (AI/Skirmish/BARb/stable): its library and the
      files that come with it;
   2. our build of BARb's library in place of the engine's (--library,
-     `reason8.bot.library`): BARb with the command governor of ADR 0008 and
+     `reason8.bot.library`): BARb with the command governor of ADR 0004 and
      the live state the scripts read. It is built for the engine's tag and
      platform (Linux, or Windows when the engine's BARb has SkirmishAI.dll)
      with ai/native/build.sh, which runs on Linux x86-64; `--library stock`
@@ -416,7 +416,7 @@ def assemble(
     """(files of the AI folder by relative path, facts about the build).
 
     With `limits_only` the AI is stock BARb's decisions under Reason8's human-like limits
-    (ADR 0008) and no openings, installed under the short name `LIMITS_ONLY_NAME`: the fair
+    (ADR 0004) and no openings, installed under the short name `LIMITS_ONLY_NAME`: the fair
     opponent for Reason8 (ADR 0003). `library` replaces the engine's library (None keeps
     it); `short_name` installs the AI under another name. `roles` are the start positions'
     roles (`position_roles`), for the model's inputs; `model` the learned builder model's

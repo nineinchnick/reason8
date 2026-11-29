@@ -5,7 +5,7 @@ Usage::
     uv run reason8 baseline                  # train on train, score validation
     uv run reason8 baseline --split test     # the final numbers (docs/results.md)
 
-The protocol is ADR 0013: a model predicts the unit of the next step of an opening, the
+The protocol is ADR 0016: a model predicts the unit of the next step of an opening, the
 first `SCORED_STEPS` steps of every held-out opening are scored by top-1, top-3 and
 log-loss, and the intervals come from resampling whole games. `reason8 baseline` fits the
 candidate models of `reason8.models.ngram` on the training split, chooses the n-gram with
@@ -234,7 +234,7 @@ def fit_models(
 
 
 def choose_model(fitted: Mapping[str, Model], validation: Sequence[OpeningSteps]) -> str:
-    """The n-gram with the lowest log-loss on the validation openings (ADR 0013)."""
+    """The n-gram with the lowest log-loss on the validation openings (ADR 0016)."""
     losses = {
         name: float(score(model, validation).log_loss.mean())
         for name, model in fitted.items()

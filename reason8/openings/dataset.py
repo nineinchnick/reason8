@@ -20,8 +20,8 @@ the opening window, as Polars frames.
 An opening is a player's build orders until their first contact with the enemy, and at
 most the first 8 minutes (`reason8.openings.contact`): the measured contact when the game
 was re-simulated, and otherwise the usual one of the map and start position. Where an
-opening ends and how the games are split is ADR 0012; which games and openings are left
-out follows ADR 0015 (balance patches) and ADR 0011 (positions). The output, in
+opening ends and how the games are split is ADR 0019; which games and openings are left
+out follows ADR 0020 (balance patches) and ADR 0014 (positions). The output, in
 ``<data dir>/datasets/openings_v2/``:
 
 ``train.parquet``, ``validation.parquet``, ``test.parquet``
@@ -87,7 +87,7 @@ from reason8.replays.replay import GAME_SPEED, Replay
 
 NAME = "openings_v2"
 FORMAT = "reason8.openings/2"
-# Where an opening ends: at the player's first contact with the enemy (ADR 0012), or only
+# Where an opening ends: at the player's first contact with the enemy (ADR 0019), or only
 # at the end of the opening window, as in openings_v1.
 UNTIL_CONTACT = "contact"
 WHOLE_WINDOW = "window"
@@ -456,7 +456,7 @@ def removed_units(units: Iterable[str], reference: Iterable[str]) -> list[str]:
     """The units that are not among the reference unit names.
 
     The reference is the unit names of the newest game in the dataset that has the same
-    factions loaded as the opening's game (ADR 0015).
+    factions loaded as the opening's game (ADR 0020).
     """
     known = set(reference)
     return sorted(unit for unit in set(units) if unit not in known)
@@ -688,7 +688,7 @@ def build_dataset(
     )
     included = game_frame.filter(pl.col("status") == INCLUDED)
 
-    # The vocabulary is the unit names of the newest build in the dataset (ADR 0015), taken
+    # The vocabulary is the unit names of the newest build in the dataset (ADR 0020), taken
     # from a game with the same factions loaded: a game with Legion has 244 more names.
     unit_names = dict(stored_games.select("replay", "unitdefs").iter_rows())
     references: dict[str, dict[str, Any]] = {}
@@ -785,7 +785,7 @@ def build_dataset(
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code": _code_version(),
         "opening": {
-            "definition": "docs/decisions/0012-end-openings-at-first-contact.md",
+            "definition": "docs/decisions/0019-end-openings-at-first-contact.md",
             "window_seconds": seconds,
             "cutoff": cutoff,
             "contact": contact.MEASURES[contact.CONTACT] if until_contact else None,
@@ -956,7 +956,7 @@ def _quantiles(values: Sequence[int]) -> tuple[int, int, int]:
 
 PLAYER = ("match_id", "player_slot")
 # An order this many frames (0.2 s) or fewer after an order of the same unit is part of its
-# step: quick runs of clicks on one unit (ADR 0013).
+# step: quick runs of clicks on one unit (ADR 0016).
 STEP_FRAMES = 6
 
 
@@ -964,7 +964,7 @@ def step_starts(
     player: Sequence[str] = PLAYER, answer: str = "unit", decides: pl.Expr | None = None
 ) -> pl.Expr:
     """Whether an order starts a step of its opening, the answer a model predicts next (ADR
-    0013); null for orders that are not decisions (by default those that add no units).
+    0016); null for orders that are not decisions (by default those that add no units).
 
     An order that gives the same answer (`answer`, by default the unit added) as the order
     before it (the player's last decision) at most `STEP_FRAMES` frames later is part of

@@ -6,7 +6,7 @@ Usage::
     uv run reason8 context measure                  # validation
     uv run reason8 context measure --split test     # the numbers of docs/research/context.md
 
-The protocol is ADR 0013 on the rows of the table (`reason8.context.table`): a decision is
+The protocol is ADR 0016 on the rows of the table (`reason8.context.table`): a decision is
 a build order or a job given to builders, the steps are formed from the decisions of each
 player by the rule of the opening models (`reason8.openings.dataset.step_index`, with the
 answer: the unit or the job), and the first `SCORED_STEPS` steps of each opening of the
@@ -23,15 +23,15 @@ A step is scored in two views:
 
 The trees (`reason8.context.measure.TreeModel`) are trained on the ask view of the
 training games and stopped on that of the validation games. Every model is scored with
-the mask of ADR 0019 (`mask_matrix`): the answers the asking builder can never give are
+the mask of ADR 0007 (`mask_matrix`): the answers the asking builder can never give are
 removed and the rest rescaled; the unmasked scores and the probability the mask removes
 are reported next to them.
 
 The models (`variants`): the order history alone; with the builder (its kind, its type,
 whether it moves, the answer it got before), the reference for the groups; the reference
-with each context group added; the inputs of ADR 0019 (`MODEL_GROUPS`), the same without
+with each context group added; the inputs of ADR 0007 (`MODEL_GROUPS`), the same without
 skill, and the same with a history of one step instead of three. Skill is checked as ADR
-0019 asks (`skill_report`), and the risk of repeating the model's own answers by the
+0007 asks (`skill_report`), and the risk of repeating the model's own answers by the
 model with the shorter history.
 """
 
@@ -68,14 +68,14 @@ HISTORY = 3
 GAMES_PER_CHUNK = 300
 HISTORY_GROUP = "history"
 REFERENCE_GROUPS = ("builder",)
-#: The inputs of the first model (ADR 0019) besides the order history and the builder.
+#: The inputs of the first model (ADR 0007) besides the order history and the builder.
 MODEL_GROUPS = ("time", "economy", "own_units", "build_power", "skill")
 #: The groups added one at a time to the reference.
 ADDED_GROUPS = ("time", "economy", "own_units", "build_power", "skill", "allies", "wind", "pace")
 VIEWS = ("ask", "order")
 SKILL_QUANTILES = (0.1, 0.9)
 SKILL_BANDS = 3
-TOP_ANSWER_SHARE = 0.10  # ADR 0019: the bot samples among answers of at least 10%
+TOP_ANSWER_SHARE = 0.10  # ADR 0007: the bot samples among answers of at least 10%
 #: The trees' settings that differ from the first table's measurement: on the 1.9 million
 #: training rows of the whole sample, leaves of a few rows on splits of the categorical
 #: history columns made the boosting diverge from the second round (the training loss
@@ -263,7 +263,7 @@ def mask_matrix(
     frame: pl.DataFrame, vocabulary: Sequence[str], answers: pl.DataFrame
 ) -> np.ndarray:
     """One row per row of `frame`: which entries of `vocabulary` its builder can give
-    (ADR 0019). Rows without a builder, and the entry for unknown answers, are not masked."""
+    (ADR 0007). Rows without a builder, and the entry for unknown answers, are not masked."""
     index = {answer: position for position, answer in enumerate(vocabulary)}
     allowed: dict[tuple[str, str], np.ndarray] = {}
     for game, unit, options in answers.iter_rows():
@@ -362,17 +362,17 @@ def variants(
         if name in groups
     ]
     model = reference + [column for name in MODEL_GROUPS for column in groups[name]]
-    found.append(("ADR 0019 inputs", model))
-    found.append(("ADR 0019 inputs without skill", [c for c in model if c not in groups["skill"]]))
+    found.append(("ADR 0007 inputs", model))
+    found.append(("ADR 0007 inputs without skill", [c for c in model if c not in groups["skill"]]))
     short = [c for c in model if c not in history] + history_features(roles, history=1)
-    found.append(("ADR 0019 inputs, history of one step", short))
+    found.append(("ADR 0007 inputs, history of one step", short))
     return found
 
 
 REFERENCE = "history + builder"
-MODEL = "ADR 0019 inputs"
-WITHOUT_SKILL = "ADR 0019 inputs without skill"
-SHORT_HISTORY = "ADR 0019 inputs, history of one step"
+MODEL = "ADR 0007 inputs"
+WITHOUT_SKILL = "ADR 0007 inputs without skill"
+SHORT_HISTORY = "ADR 0007 inputs, history of one step"
 
 
 def _difference(first: Scores, second: Scores, mask: np.ndarray, rounds: int, metric: str) -> str:
@@ -420,7 +420,7 @@ def measure_builders(
         trees[name] = tree
         scored[name] = score_tree(tree, held_out, steps.answers, keep=name == MODEL)
         log(f"{name}: {tree.rounds} rounds, {tree.seconds:.0f} s")
-    # the model of ADR 0019 trained on the order view, for the comparison of the views
+    # the model of ADR 0007 trained on the order view, for the comparison of the views
     order_name = f"{MODEL}, trained on the order view"
     model_features = dict(variants(steps.groups, roles))[MODEL]
     tree = TreeModel(
@@ -449,7 +449,7 @@ def skill_report(
     scored: Mapping[str, Scored],
     rounds: int,
 ) -> list[str]:
-    """ADR 0019's test of skill: do the predictions change between low and high skill, and
+    """ADR 0007's test of skill: do the predictions change between low and high skill, and
     does the fit per skill band improve over the same model without skill?"""
     low, high = (float(train["skill"].quantile(q)) for q in SKILL_QUANTILES)
     at_low = score_tree(

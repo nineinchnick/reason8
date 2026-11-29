@@ -13,7 +13,7 @@ in lobby options (``mapmetadata_startpos``, ``mapmetadata_startboxes_set``,
 
 The list is not kept in this repository: it is fetched at a pinned commit into
 ``<data dir>/maps-metadata/`` and read from there, which keeps it current and every run
-reproducible. See docs/decisions/0011-take-positions-from-the-map-metadata.md.
+reproducible. See docs/decisions/0014-take-positions-from-the-map-metadata.md.
 """
 
 from __future__ import annotations

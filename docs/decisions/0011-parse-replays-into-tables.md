@@ -1,4 +1,4 @@
-# 0005. Learn decisions with their context
+# 0011. Learn decisions with their context
 
 - **Status:** Accepted
 - **Date:** 2026-11-26
@@ -23,7 +23,7 @@ Players don't decide from their previous orders alone:
   expendable; buildings that explode when destroyed are kept apart from each
   other and from the rest of the base.
 - After first contact, orders react to raids and losses that the commands
-  don't show ([ADR 0012](0012-end-openings-at-first-contact.md)).
+  don't show ([ADR 0019](0019-end-openings-at-first-contact.md)).
 - A command is an intention: orders are cancelled, replaced or never finished,
   so "ordered" and "built" differ.
 
@@ -35,7 +35,7 @@ Most of that context is available:
 - The game's unit definitions give cost, build time, energy output and
   explosion damage and radius.
 - Re-simulating a replay
-  ([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)) gives
+  ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)) gives
   the actual wind, each team's income, expense and storage, what was finished,
   lost or destroyed, and who was hit by whom, over time.
 
@@ -105,8 +105,8 @@ resources and the buildings already standing.
   vents and other buildings), unit properties and per-snapshot state.
 - The in-game side has to pass positions to BARb, which today chooses where to
   build itself
-  ([ADR 0007](0007-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)).
 - The order-only models stay as baselines to beat.
 - Batching orders by dragging, which players use to save actions, is learned
   later, with the action budget of
-  [ADR 0008](0008-play-under-human-like-limits.md).
+  [ADR 0004](0004-play-under-human-like-limits.md).

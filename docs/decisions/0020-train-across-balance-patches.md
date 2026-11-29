@@ -1,4 +1,4 @@
-# 0015. Train across balance patches
+# 0020. Train across balance patches
 
 - **Status:** Accepted
 - **Date:** 2026-11-22
@@ -34,8 +34,8 @@ under a point in accuracy.
 ## Decision
 
 Train across balance patches. The dataset keeps the whole time window of the
-slice ([ADR 0014](0014-first-training-slice.md)): no cutoff at a patch, no
-recency weights and no version input for the first models.
+slice ([ADR 0009](0009-choose-the-games-to-learn-from.md)): no cutoff at a
+patch, no recency weights and no version input for the first models.
 
 Record what would be needed to change that, per game: the game version, its
 build number, the opening era (the first build of the last patch that changes

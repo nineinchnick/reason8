@@ -2,7 +2,7 @@
 
 The first learned model is gradient-boosted trees that every unit with build
 power asks, during the game, what to do next
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)).
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 This document collects what prior work says about five questions that decision
 raises, and what Reason8 should do about each:
 
@@ -47,7 +47,7 @@ transfers is cheap:
   trees, on what hand-written AIs use: value, distance, danger and builders
   already sent.
 
-[ADR 0019](../decisions/0019-first-model-trees-asked-by-every-builder.md)
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 records the mask, the skill check, the drift measures and the test with a
 shorter history. A wider skill filter and ranked candidates for the target
 model are still proposals ([below](#what-the-records-took-from-this)).
@@ -139,7 +139,7 @@ Rules on critical states
   on a small set of states "considered to be critical by human experts", in
   its RL stage ([arXiv:2011.13729](https://arxiv.org/abs/2011.13729)). No
   source found mixes a scripted fallback into an imitation policy at play
-  time, as ADR 0019 does with BARb.
+  time, as ADR 0007 does with BARb.
 
 **The league.** AlphaStar's league and its later RL stages improve on
 imitation by playing; they need the simulator at a scale far beyond ours
@@ -166,13 +166,13 @@ measure: the distribution of states the agent visits against the humans'.
   learns; with trees that cannot be updated by gradient, and with our
   throughput, it is not a first step (our reading).
 - The remedies that need neither transfer directly:
-  - ADR 0019 already samples only among answers of at least 10%, which, like a
+  - ADR 0007 already samples only among answers of at least 10%, which, like a
     temperature below 1, cuts the unlikely tail where drift starts.
   - The order history is the copycat risk: the model's inputs include the
     units of the three previous steps and the counts ordered so far, and in
     the game those are the model's own earlier answers. The repeat baseline
     alone scores 32% top-1
-    ([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md)), so the
+    ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)), so the
     trees can lean on it. Held-out accuracy does not show this; play does.
   - A plan in the style of z fits our data: from each training game, take a
     few facts about the player's opening (the first factory, the number of
@@ -188,7 +188,7 @@ measure: the distribution of states the agent visits against the humans'.
 ### Recommendation
 
 1. **Measure first**, from the games the bot plays anyway
-   ([ADR 0003](../decisions/0003-define-success-as-in-game-measures.md)):
+   ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)):
    - the share of asks where no answer reaches 10% and BARb decides, by game
      minute: it rises as the bot drifts;
    - the log-likelihood, under the model, of the states-and-choices of the
@@ -271,7 +271,7 @@ Lux AI 2021
   above it.
 - Consider widening the skill filter once skill is an input, since the model
   can then tell the bands apart; Unplugged's numbers favour more data plus
-  conditioning over fewer, better games. This touches ADR 0004 ("the data is
+  conditioning over fewer, better games. This touches ADR 0005 ("the data is
   filtered by skill") and the slice's filter.
 
 ## 3. Action masking
@@ -332,7 +332,7 @@ that do nothing. In imitation the case differs (our reading):
 - What goes wrong when masking is applied only at play time is the
   bookkeeping: the probabilities the bot samples from are not the ones scored
   on replays, so a model chosen by log-loss
-  ([ADR 0013](../decisions/0013-evaluate-on-held-out-games.md)) is not quite
+  ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)) is not quite
   the model played, and the 10% threshold applies to different numbers. Both
   are fixed by applying the same mask when scoring.
 - One model or one per builder type: XGBoost's multi-class objective builds
@@ -360,7 +360,7 @@ that do nothing. In imitation the case differs (our reading):
   its own model.
 - Mask impossibility (build list, builder kind, unit limits, no target), not
   cost.
-- [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
+- [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
   records the rule.
 
 ## 4. What the model sees of the map
@@ -518,7 +518,7 @@ is below half and the team has more than two fusion reactors
 - The AIs that choose a reclaim target do so mainly by **distance**, filtered
   by a **minimum value**, **reachability** and **danger**, and two of them
   (M28AI, RNGAI) by how many builders are **already there**. None models where
-  the fight will be, which is what ADR 0019 says matters on maps like Supreme
+  the fight will be, which is what ADR 0007 says matters on maps like Supreme
   Isthmus.
 - BARb reclaims late: only when no other task fits. A model that answers
   "reclaim" often will hand BARb a job it handles with its simplest rule, the
@@ -536,7 +536,7 @@ and builders already assigned as the first candidate features.
 
 ## What the records took from this
 
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 states the mask, the check that keeps skill as an input, the measures of drift
 and the test with a shorter order history. This doc keeps the evidence for
 them.

@@ -7,7 +7,7 @@ that keep it, and the parts of it we rely on. Code: `tools/fetch-parser.sh`,
 
 Why orders are read from the commands, why the tables are the only copy, and
 the game state from re-simulated replays:
-[ADR 0005](../decisions/0005-learn-decisions-with-their-context.md).
+[ADR 0011](../decisions/0011-parse-replays-into-tables.md).
 
 ## Pipeline
 
@@ -328,8 +328,8 @@ re-running the replay headlessly. The only outcome data in the replay is in
 The parsed replays are kept only as Parquet tables, one row per command,
 selection, event, player, statistics sample and game, so that a pass over many
 games reads only the columns it needs. Code: `reason8/replays/tables.py`. Why:
-[ADR 0005](../decisions/0005-learn-decisions-with-their-context.md); layout:
-[ADR 0016](../decisions/0016-download-and-store-the-data.md).
+[ADR 0011](../decisions/0011-parse-replays-into-tables.md); layout:
+[ADR 0010](../decisions/0010-download-and-store-the-data.md).
 
 ### What the tables hold
 
@@ -506,7 +506,7 @@ check them against the documents of the fixture and of synthetic replays.
 ### First sample of the slice
 
 The first 100 replays of the first slice in download order
-([ADR 0016](../decisions/0016-download-and-store-the-data.md)): 8v8 games on
+([ADR 0010](../decisions/0010-download-and-store-the-data.md)): 8v8 games on
 the three slice maps (34 All That Glitters, 33 Supreme Isthmus, 33 Rosetta)
 played between 2026-05-23 and 2026-11-20, on **68 game versions and 6
 engines**. They were parsed one at a time (`--jobs 1`) on a WSL2 machine with

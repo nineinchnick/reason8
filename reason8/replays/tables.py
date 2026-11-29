@@ -4,7 +4,7 @@
 writes them, a file per table and day, into the ``tables`` area of the data directory:
 ``tables/date=YYYY-MM-DD/YYYY-MM-DD.<table>.parquet``. The tables, their rows and how they join
 are described in docs/reference/replay-format.md#tables; the decision to keep only them is
-ADR 0005. Player and spectator names are left out; nothing else the parser keeps is.
+ADR 0011. Player and spectator names are left out; nothing else the parser keeps is.
 
 `replay_tables` turns one parsed document (`reason8.replays.replay.Replay`) into its rows, and
 refuses a document with a field it has no column for, so that nothing is dropped unnoticed.

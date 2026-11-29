@@ -4,7 +4,7 @@
  * (by unit name) and minute of the game with how often players' builders of
  * that unit got each answer in that minute, measured on the decision table by
  * `reason8 bot export-next-order`. It knows nothing of the game state. It
- * stands in for the trees of ADR 0019 so that the next orders, the mask and
+ * stands in for the trees of ADR 0007 so that the next orders, the mask and
  * the choice can be played and checked before the learned model is in.
  *
  * The table is text, one row per builder unit and minute:

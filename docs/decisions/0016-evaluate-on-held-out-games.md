@@ -1,4 +1,4 @@
-# 0013. Evaluate on held-out games, one step per decision
+# 0016. Evaluate on held-out games, one step per decision
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
@@ -10,11 +10,11 @@ first, learned models later. The comparison only means something if every
 model is scored the same way, on the same games, with the noise known. It is a
 development metric that picks which models are worth playing in the game;
 whether the bot succeeds is measured there
-([ADR 0003](0003-define-success-as-in-game-measures.md)).
+([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 What shapes the protocol:
 
-- The dataset ([ADR 0012](0012-end-openings-at-first-contact.md)) keeps every
+- The dataset ([ADR 0019](0019-end-openings-at-first-contact.md)) keeps every
   build order of an opening. About half of them repeat the order before them
   in the same frame: one drag of the mouse places a line of buildings.
   Predicting the 20th wind turbine of a drag from the 19th is free and says
@@ -58,7 +58,7 @@ What shapes the protocol:
   position, but a model that later samples, or a mixture of models, needs
   calibrated probabilities.
 
-- [ADR 0015](0015-train-across-balance-patches.md) asks for accuracy per
+- [ADR 0020](0020-train-across-balance-patches.md) asks for accuracy per
   opening era; the milestone asks for it per map and position.
 
 ## Decision
@@ -113,7 +113,7 @@ is `reason8.models.evaluate`, run by `reason8 baseline`.
   before, still learns part of the rule: an order a few frames after another
   that starts a step is a different unit. The decision table keeps that time
   out of the context
-  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)).
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - The counting baselines set the bar: the repeat baseline already scores 32%
   top-1 and the chosen n-gram (4-gram, faction, map and position) 48.1% on
   test ([`results.md`](../results.md)).
@@ -122,6 +122,6 @@ is `reason8.models.evaluate`, run by `reason8 baseline`.
 - Choosing on validation and reporting test keeps the test numbers unbiased,
   as long as nobody tunes on test.
 - Models that see the game state
-  ([ADR 0005](0005-learn-decisions-with-their-context.md)) are scored the same
-  way on the same games, so the gain from each kind of context is measured
-  against these baselines.
+  ([ADR 0011](0011-parse-replays-into-tables.md)) are scored the same way on
+  the same games, so the gain from each kind of context is measured against
+  these baselines.

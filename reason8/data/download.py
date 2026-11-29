@@ -358,7 +358,7 @@ def download_replays(
 
 
 def select_for_download(since: datetime | None, until: datetime | None) -> pl.DataFrame:
-    """The default training slice (ADR 0014), using the cached match dumps."""
+    """The default training slice (ADR 0009), using the cached match dumps."""
     matches.download_dumps(["matches", "match_players"])
     return matches.select_matches(
         matches.scan_dump("matches"),

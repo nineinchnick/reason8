@@ -1,4 +1,4 @@
-# 0020. Re-simulate replays in bulk on spot instances fed by a queue
+# 0013. Re-simulate replays in bulk on spot instances fed by a queue
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
@@ -6,7 +6,7 @@
 ## Context
 
 Re-simulating replays for their game state
-([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)) is the
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)) is the
 slowest step of building the training data. The local machines take about 13
 hours for 3,000 games, and each new state format means playing the games
 again. A headless engine needs about 6 GB of RAM and 1.5 cores
@@ -15,7 +15,7 @@ again. A headless engine needs about 6 GB of RAM and 1.5 cores
 engine, game version and map named in the replay's header, and a place for its
 results, so games can be played anywhere, in any order.
 
-[ADR 0016](0016-download-and-store-the-data.md) keeps the data in a private S3
+[ADR 0010](0010-download-and-store-the-data.md) keeps the data in a private S3
 bucket that mirrors the data directory. Replays hold player names, which are
 personal data and must stay in that bucket. The jobs are batches that run for
 hours and then nothing for days: nothing should keep running, or costing,

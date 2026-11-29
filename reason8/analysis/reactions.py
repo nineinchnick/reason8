@@ -7,7 +7,7 @@ Usage::
 
 A factory that finished its queue, or a builder that finished its last task, goes idle; BAR's
 interface lists idle units, and a player who notices gives it new orders. The time from going
-idle to the next order is the player's reaction, and the bot waits as long (ADR 0008).
+idle to the next order is the player's reaction, and the bot waits as long (ADR 0004).
 
 Going idle is only known from a re-simulated game: the state export writes an ``idle`` line
 when a factory or builder runs out of orders (format 4 and later, `reason8 headless batch`).

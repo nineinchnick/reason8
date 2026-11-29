@@ -25,12 +25,12 @@ output, so the cheapest way in is to replace them with numbers learned from
 replays and let BARb play the rest of the game.
 
 Used in
-[ADR 0006](../decisions/0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md)
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
 (Reason8 is a BARb variant that replaces its decisions layer by layer) and
-[ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)
+[ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)
 (the opening is shipped as tables in that variant). The first learned model
 goes one hook deeper, to the task an idle builder takes (hook 5 below,
-[ADR 0019](../decisions/0019-first-model-trees-asked-by-every-builder.md)).
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 BARb's military layer, and how its openings compare with human ones, are not
 studied yet.
 
@@ -217,7 +217,7 @@ human replays and write them into a custom profile, e.g. `config/reason8/` +
 writing a bot from scratch.* A custom variant does load without changing the
 game archive: [`in-game.md`](../reference/in-game.md) has the measurements,
 and
-[ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)
+[ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)
 the decision.
 
 **A mismatch that turned out not to matter:** BARb's openers are in **roles**

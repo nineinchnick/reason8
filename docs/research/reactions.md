@@ -4,7 +4,7 @@ A factory that finishes its queue, or a builder that finishes its last task,
 goes idle. BAR's interface lists idle factories and builders, and players use
 the list to give them new orders. How long that takes is how long the bot
 waits before giving an idle unit orders
-([ADR 0008](../decisions/0008-play-under-human-like-limits.md)): attention,
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)): attention,
 not reflexes, sets the pace of a real player. Code:
 `reason8/analysis/reactions.py`.
 
@@ -20,7 +20,7 @@ factory median falls only from 13.7 s to 11.0 s. Widgets answer at once; their
 orders are automation, not attention, and are left out. Measured on one map,
 in the first 10 minutes of 300 games.
 
-Used in [ADR 0008](../decisions/0008-play-under-human-like-limits.md): the bot
+Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the bot
 waits a delay drawn from these, by kind of unit, game phase and skill band
 ([below](#what-the-bot-does-with-it)).
 
@@ -204,7 +204,7 @@ answered: an order within 60 s.
 
 ## What the bot does with it
 
-Decided in [ADR 0008](../decisions/0008-play-under-human-like-limits.md): the
+Decided in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the
 bot waits the clicked delays of its band (30-40) and of the game phase, by
 kind of unit. It does not copy the share of idle units players leave without
 an order for a minute: drawn blindly, that left a bot's first factory idle for

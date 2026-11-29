@@ -8,7 +8,7 @@ Usage::
     uv run reason8 sync pull replays --since 2026-11-01 --until 2026-11-08 --dry-run
     uv run reason8 sync pull replays --match '*Rosetta*'
 
-The bucket is the shared copy and the local data directory a working copy (ADR 0016), with the
+The bucket is the shared copy and the local data directory a working copy (ADR 0010), with the
 same relative paths on both sides. Each area is a directory of the data directory with the same
 name in the bucket:
 

@@ -1,4 +1,4 @@
-# 0010. Re-simulate replays headlessly for game state
+# 0012. Re-simulate replays headlessly for game state
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
@@ -6,13 +6,13 @@
 ## Context
 
 Replays record player commands, not the game state. Learning decisions with
-their context ([ADR 0005](0005-learn-decisions-with-their-context.md)),
-finding where an opening ends
-([ADR 0012](0012-end-openings-at-first-contact.md)) and measuring the bot in
-the game ([ADR 0003](0003-define-success-as-in-game-measures.md)) all need to
-know what the game looked like: units, positions, resources, wind, who hit
-whom. The only source of that is the engine itself: play the replay again and
-write the state down while it runs.
+their context ([ADR 0011](0011-parse-replays-into-tables.md)), finding where
+an opening ends ([ADR 0019](0019-end-openings-at-first-contact.md)) and
+measuring the bot in the game
+([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)) all need to know
+what the game looked like: units, positions, resources, wind, who hit whom.
+The only source of that is the engine itself: play the replay again and write
+the state down while it runs.
 
 [`state-extraction.md`](../research/state-extraction.md) measured this on
 engine 2026.09.03 and on older engines:
@@ -35,16 +35,17 @@ games but for units still dying and a few made between two frames
 resources and the wind. A Lua widget can only write text.
 
 The models after the first one choose what to reclaim, resurrect and assist,
-and where ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)).
-Reclaim and resurrection are among the decisions that set experienced players
-apart, and a game played again without what they need would have to be played
-once more. A spectator widget gets a call-in when a feature (a wreck, heap,
-rock or tree) appears or goes and can read its metal and energy, but no
-call-in tells what a builder works on: it has to ask each builder
-(`state-extraction.md`, section 4).
+and where
+([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). Reclaim
+and resurrection are among the decisions that set experienced players apart,
+and a game played again without what they need would have to be played once
+more. A spectator widget gets a call-in when a feature (a wreck, heap, rock or
+tree) appears or goes and can read its metal and energy, but no call-in tells
+what a builder works on: it has to ask each builder (`state-extraction.md`,
+section 4).
 
 The bot plays only on what a player could see
-([ADR 0008](0008-play-under-human-like-limits.md)), and scouting and contact
+([ADR 0004](0004-play-under-human-like-limits.md)), and scouting and contact
 need when each team saw which enemy unit. Scouting contacts are often shorter
 than a 5-second snapshot. The engine calls a full-view spectator's widget each
 time a unit enters or leaves an ally team's sight or radar, once per ally
@@ -94,7 +95,7 @@ of frame F shows the world after the unit lines up to F.
 ten Parquet tables next to it (`game`, `resources`, `events`, `units`, `hits`,
 `damage`, `features`, `reclaim`, `work`, `visibility`;
 `reason8/headless/tables.py`): one file per game and table, in the date
-partition of the replay ([ADR 0016](0016-download-and-store-the-data.md)),
+partition of the replay ([ADR 0010](0010-download-and-store-the-data.md)),
 zstd-compressed, with 16-bit and 32-bit integers, 32-bit floats and
 dictionary-encoded unit types. `reason8 headless tables` converts state files
 written before; their resources come at the snapshot interval (5 s), games
@@ -126,17 +127,17 @@ timeout.
 - Throughput is bounded by RAM, not cores. The first 12 minutes of the 43k
   games of the slice would take about two weeks on one machine, so games are
   re-simulated as a growing sample, and whole games in bulk wait for a cloud
-  cluster ([ADR 0016](0016-download-and-store-the-data.md)).
+  cluster ([ADR 0010](0010-download-and-store-the-data.md)).
 - Ten small files per game: tens of thousands of files for a sample of
   thousands of games. If that gets slow to list or sync, the tables of a day
   can be merged into one file per table later, without touching the widget.
 - The state is the spectator's full view. Training on the openings uses only
   the state of the player's own team and its allies, which a player sees
   anyway
-  ([ADR 0018](0018-learn-from-orders-joined-with-the-state-before-them.md)).
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
   From format 7 the `visibility` table says which enemy units each ally team
   had in sight or on radar at any frame, so enemy units can be used as a
-  player saw them ([ADR 0008](0008-play-under-human-like-limits.md)). The
+  player saw them ([ADR 0004](0004-play-under-human-like-limits.md)). The
   games played in formats 5 and 6 do not have it: they have to be played again
   for it, and nothing else in their state can stand in for it.
 - `reason8 headless tables --check` checks the sight and radar lines. On five

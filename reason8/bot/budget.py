@@ -1,4 +1,4 @@
-"""The action budget of ADR 0008, and how a run kept to it.
+"""The action budget of ADR 0004, and how a run kept to it.
 
 The bot's actions are counted the way a player's are (`reason8.analysis.apm.ActionCounter`):
 one for each kind of order in a frame, and a command counts only if one of its units got no
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
 FIRST_MINUTES_FRAMES = 2 * FRAMES_PER_MINUTE
-#: The band the bot plays (ADR 0008).
+#: The band the bot plays (ADR 0004).
 DEFAULT_BAND = "30-40"
 
 
@@ -44,7 +44,7 @@ def band_windows(
     )
 
 
-#: ADR 0008's table: any 1 s, any 10 s, any 60 s, any 60 s in the first 2 minutes, and the
+#: ADR 0004's table: any 1 s, any 10 s, any 60 s, any 60 s in the first 2 minutes, and the
 #: game average per minute, kept over any 5 minutes.
 BANDS = {
     "below 10": band_windows(11, 40, 50, 25, 25),

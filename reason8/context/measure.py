@@ -10,7 +10,7 @@ This module measures a table of the first format (``context_v1``: build orders o
 without builders); a table with builders and jobs (``context_v2``) is measured by
 `reason8.context.builder_measure`, which uses the trees of this module.
 
-The protocol is ADR 0013, on the rows of the decision table (`reason8.context.table`):
+The protocol is ADR 0016, on the rows of the decision table (`reason8.context.table`):
 each model predicts the unit of the next step of an opening, the first `SCORED_STEPS`
 steps of every opening of the held-out split are scored by top-1, top-3 and log-loss, and
 the intervals come from resampling whole games. The models:

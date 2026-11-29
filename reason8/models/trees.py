@@ -1,6 +1,6 @@
 """The builder model's file and its reference evaluator, in plain Python and NumPy.
 
-The game library evaluates the model of ADR 0019 with its own code, without XGBoost, from
+The game library evaluates the model of ADR 0007 with its own code, without XGBoost, from
 the file this module reads (``reason8.builder-trees/1``, described in
 ``docs/reference/builder-model.md``). This module is the reference the library is tested
 against. It does not import XGBoost; `reason8.models.builder` writes the file from a

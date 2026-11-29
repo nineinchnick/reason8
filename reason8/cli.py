@@ -63,7 +63,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     ),
     (
         "cloud",
-        "re-simulate replays on spot instances in AWS (ADR 0020)",
+        "re-simulate replays on spot instances in AWS (ADR 0013)",
         [
             ("up", cloud_up, "create or update the stack of the workers"),
             ("run", cloud_run, "queue the games of a replay list and start the workers"),
@@ -86,7 +86,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("measure", context_measure, "measure what each kind of context adds"),
         ],
     ),
-    ("model", builder_model, "train, export and score the builder model (ADR 0019)"),
+    ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
     (
         "bot",
         "the Reason8 AI, a BARb variant",

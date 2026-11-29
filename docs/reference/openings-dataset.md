@@ -4,12 +4,12 @@ Opening build orders of the training slice as a dataset: one row per build
 order of every player's opening, split by game into train, validation and
 test. An opening ends at the player's first contact with the enemy, and games
 are split by match id
-([ADR 0012](../decisions/0012-end-openings-at-first-contact.md); the
+([ADR 0019](../decisions/0019-end-openings-at-first-contact.md); the
 measurements are in [`first-contact.md`](../research/first-contact.md)); what
 is left out follows
-[ADR 0015](../decisions/0015-train-across-balance-patches.md) (balance
+[ADR 0020](../decisions/0020-train-across-balance-patches.md) (balance
 patches) and
-[ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md)
+[ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)
 (positions). Code: `reason8/openings/extract.py` (the orders),
 `reason8/openings/contact.py` (where an opening ends) and
 `reason8/openings/dataset.py` (the builder).
@@ -84,7 +84,7 @@ not a released game version
 
 custom unit tweaks or stat multipliers
 : a `tweakdefs*` or `tweakunits*` option or a `multiplier_*` other than 1
-  ([ADR 0015](../decisions/0015-train-across-balance-patches.md)); other
+  ([ADR 0020](../decisions/0020-train-across-balance-patches.md)); other
   balance options are kept and recorded
 
 changed water level
@@ -98,7 +98,7 @@ Openings left out (`openings.parquet`, column `status`):
 orders a removed unit
 : the opening, up to where it ends, orders a unit that the newest game in the
   dataset with the same factions loaded does not have
-  ([ADR 0015](../decisions/0015-train-across-balance-patches.md)). Games with
+  ([ADR 0020](../decisions/0020-train-across-balance-patches.md)). Games with
   Legion are compared with the newest game with Legion, the others with the
   newest game without it, because a game with Legion defines 244 more units.
 
@@ -107,18 +107,18 @@ first buildings away from the start
   units from the start (`first_places_distance`). The start in a replay is the
   player's last start pick, which the game may have refused; the commander
   then started somewhere else, often at another position
-  ([ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md),
+  ([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md),
   [`start-positions.md`](../research/start-positions.md)).
 
 Kept and flagged instead
-([ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md)):
+([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)):
 starts that are not on the spot of their position (`on_spot`), games that did
 not show the recommended positions (`positions_shown`) and games whose start
 boxes are not the map's default (`default_boxes`: false, or empty when it
 cannot be told).
 
 Also kept and flagged
-([ADR 0017](../decisions/0017-keep-openings-with-automation-widgets-flagged.md)):
+([ADR 0021](../decisions/0021-keep-openings-with-automation-widgets-flagged.md)):
 openings of players with a user widget that automates build orders
 (`automation_widgets`), see
 [`automation-widgets.md`](../research/automation-widgets.md).
@@ -477,7 +477,7 @@ position.
 
 - **Orders, not builds.** The dataset says what players asked for. Replaced
   and never-finished orders stay in; finishing needs re-simulated replays
-  ([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md)).
+  ([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)).
 - **Most ends are estimates.** 1,128 of the 670,814 openings end at a measured
   first contact. The others end at the median of their map and position, which
   is after the player's own contact for about half of them and before it for

@@ -8,7 +8,7 @@ Usage::
 
 Only the command packets of the parsed replays are used, no re-simulation. They are read
 from the commands, selections and events tables (`reason8.replays.tables`), a day per
-process, and put back in stream order (`event_stream`). An action is counted as ADR 0008
+process, and put back in stream order (`event_stream`). An action is counted as ADR 0004
 says, from the commands a player's units receive, on the rules of BAR's own APM gadget
 (``luarules/gadgets/game_apm_broadcast.lua``):
 
@@ -114,7 +114,7 @@ QUANTILES = (0.25, 0.5, 0.75, 0.9, 0.99)
 
 
 class ActionCounter:
-    """Counts the actions of one player (or AI team) as ADR 0008 does.
+    """Counts the actions of one player (or AI team) as ADR 0004 does.
 
     A command counts when no command of its kind has counted in its frame yet and one of
     its units got no command in the 7 frames before that frame. The commands of a frame

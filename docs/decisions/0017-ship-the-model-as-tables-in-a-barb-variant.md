@@ -1,4 +1,4 @@
-# 0007. Ship the model as generated tables in a BARb variant
+# 0017. Ship the model as generated tables in a BARb variant
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
@@ -22,14 +22,14 @@ routes past it ([`in-game.md`](../reference/in-game.md)):
 
 For the first milestone the model's output is small and known before the game
 starts: one opening per map, side and start position
-([ADR 0009](0009-start-with-team-game-openings.md)). The next pieces of work
+([ADR 0018](0018-start-with-team-game-openings.md)). The next pieces of work
 need more, and the scripts cannot give it:
 
 - Models that decide from the game state
-  ([ADR 0005](0005-learn-decisions-with-their-context.md)). Scripts see own
-  resources, unit counts, the frame and game rules parameters, but not the
-  current wind, line of sight or a list of enemy units.
-- The action budget of [ADR 0008](0008-play-under-human-like-limits.md).
+  ([ADR 0011](0011-parse-replays-into-tables.md)). Scripts see own resources,
+  unit counts, the frame and game rules parameters, but not the current wind,
+  line of sight or a list of enemy units.
+- The action budget of [ADR 0004](0004-play-under-human-like-limits.md).
   BARb's library sends 400 to 3,000 commands a minute, and scripts cannot
   touch them.
 - Placement and anything else the scripts cannot see.
@@ -72,7 +72,7 @@ factory scripts play. When there is no opening, or it is over, BARb decides as
 before.
 
 A model that decides from the state of the game is consulted inside it, by our
-library ([ADR 0019](0019-first-model-decides-each-builders-next-order.md)).
+library ([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)).
 With the AI option `builder_orders=model`, the bot decides the next order of
 every idle builder for the first 20 minutes by consulting the model, instead
 of playing the opening table; the default, `opening`, plays the table. The
@@ -92,13 +92,13 @@ it, or reuses the build for that tag, and the library checks at start that it
 runs in the engine it was built for. Our changes are:
 
 - the command governor, which keeps every command the AI sends within the
-  action budget of [ADR 0008](0008-play-under-human-like-limits.md) by holding
+  action budget of [ADR 0004](0004-play-under-human-like-limits.md) by holding
   what does not fit and sending it later, in order;
 - the live state for the scripts: the current wind, the team's stored metal
   and energy with storage, income and expense, and its finished units by name,
   read from the engine when a script asks, and the frame of the team's first
   contact, kept from the engine's unit-damaged events;
-- the next orders of ADR 0019: for an idle builder the library consults a
+- the next orders of ADR 0007: for an idle builder the library consults a
   model, behind one interface that gives a probability per answer for the
   builder the order is for, masks the answers, chooses one and hands BARb's
   own tasks for extractors and jobs to the scripts.

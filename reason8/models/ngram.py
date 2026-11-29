@@ -5,9 +5,9 @@ the unit of the next step of an opening from the steps before it and what is kno
 the game: the player's faction, the map and the start position. A step is one decision:
 one drag of buildings or one quick run of clicks on a unit (the same unit at most 0.2 s
 after the order before, `reason8.openings.dataset.step_starts`) is one step. The
-dataset is `reason8.openings.dataset` (ADR 0012: an opening ends at the player's first
+dataset is `reason8.openings.dataset` (ADR 0019: an opening ends at the player's first
 contact with the enemy); how the models are scored is
-`reason8.models.evaluate` (ADR 0013).
+`reason8.models.evaluate` (ADR 0016).
 
 The n-gram models interpolate from specific contexts to general ones with Witten-Bell
 smoothing: a context's counts are trusted as much as it has seen different next units,
@@ -331,7 +331,7 @@ def load_model(path: Path) -> NgramModel:
 def check_model(
     model: NgramModel, game_version: str | None, unit_definitions: Iterable[str] | None = None
 ) -> Compatibility:
-    """Whether the model may be used with a game version (ADR 0015)."""
+    """Whether the model may be used with a game version (ADR 0020)."""
     if model.trained_on is None:
         raise ValueError(f"model {model.name!r} does not record what it was trained on")
     return check_game_version(model.trained_on, game_version, unit_definitions)

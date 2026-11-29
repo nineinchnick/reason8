@@ -2,9 +2,9 @@
 
 The skill we have for a player is the rating of their account (OpenSkill). It
 chooses the training games
-([ADR 0014](../decisions/0014-first-training-slice.md)) and is an input of the
-first model
-([ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)),
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
+input of the first model
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
 but many things move it besides how a person plays, it can be gamed, and an
 experienced player on a new account starts low. This document looks for a
 score of how well someone played a game, computed from what they did in it:
@@ -30,8 +30,8 @@ what one game shows is not the player. What can be used from it:
 - **Compare economy only within a map and start position.** The position sets
   a third to three quarters of an economic score, so the in-game measures of
   the bot
-  ([ADR 0003](../decisions/0003-define-success-as-in-game-measures.md)) have
-  to be compared with players at the same position, as percentiles.
+  ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md))
+  have to be compared with players at the same position, as percentiles.
 - **Treat new accounts with care.** Their rating has not settled and on
   average they play below it; the composite, averaged over a player's games,
   is the one place a score adds to the rating.
@@ -88,7 +88,7 @@ The findings in detail:
   floating, overflow and stalling of metal and energy (they barely repeat or
   relate to the rating), the spend ratio, and any score taken past first
   contact as a per-game label (it measures the fight). Reclaim and
-  resurrection, which set experienced players apart (ADR 0019), are only
+  resurrection, which set experienced players apart (ADR 0007), are only
   orders here: the state of format 5 does not record what was reclaimed.
 
 ## 1. Prior work
@@ -238,7 +238,7 @@ PlayeRank (football)
 
 - An RTS has no engine to measure a move against, so the chess method does not
   carry over directly; the nearest thing we have is the model of
-  [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md),
+  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   which could score how likely each of a player's orders is (our reading).
 - What the RTS sources measure is economy management (SQ, idle town centre,
   worker production) and attention (APM, action latency). Both are features
@@ -262,7 +262,7 @@ tables are parsed: the context sample of the decision table
 Isthmus, 1,350 All That Glitters and 299 Rosetta games, re-simulated for their
 first 10 minutes in state format 5 (resources every second, unit events, idle
 lines; no features, reclaim or builders' work). Every game is ranked 8v8 with
-a lobby above its map's median rating (ADR 0014). The players come from the
+a lobby above its map's median rating (ADR 0009). The players come from the
 opening dataset (`openings_v2`): position, faction, rating and uncertainty
 before the game, and the result. The account is the replay's user id.
 
@@ -534,7 +534,7 @@ at all.
 What adopting a score would take:
 
 - **Re-simulated games for every game it scores**, since every candidate needs
-  the state; ADR 0019 already needs them for the decision table.
+  the state; ADR 0007 already needs them for the decision table.
 - **Normalising per map and position** from enough games of each, and a rule
   for positions with few (the 48 here have 294 or more).
 - **The reclaim and resurrection that experienced players are known for:**
@@ -542,7 +542,7 @@ What adopting a score would take:
   format 5 cannot give (`state-extraction.md`). The scores here should be
   measured again on those games, with reclaimed metal in place of reclaim
   orders.
-- **A test with the model**, as ADR 0019 asks of the rating: train on the
+- **A test with the model**, as ADR 0007 asks of the rating: train on the
   slice chosen or weighted by the per-player composite and by the rating, and
   with the composite and the rating as inputs, and compare on held-out games
   and then in the game.

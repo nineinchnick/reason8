@@ -159,7 +159,7 @@ uv run reason8 baseline --split test    # the numbers of results.md
 A replay does not hold the state of the game: units, resources, what each team
 saw. Playing it again in the headless engine with the state export widget
 recovers it
-([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md),
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md),
 [`state-extraction.md`](../research/state-extraction.md)). Do it for one
 replay to look at a game, and in a batch for first contact, reaction times and
 the decision table. Only the exact engine and game version of the replay play
@@ -258,7 +258,7 @@ The same batch can run on EC2 spot instances: the games of a list go to a
 queue, each instance plays five at a time and writes their state to the bucket
 with the layout above, and the instances terminate themselves when the queue
 is empty ([`cloud.md`](cloud.md),
-[ADR 0020](../decisions/0020-re-simulate-in-bulk-on-spot-instances.md)).
+[ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 ```mermaid
 flowchart LR
@@ -293,7 +293,7 @@ again.
 After a batch of the context sample has played. The decision table joins every
 order players gave their builders in the first 20 minutes with the state of
 the game just before it ([`context-dataset.md`](context-dataset.md),
-[ADR 0018](../decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)).
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 It grows as more games of the sample are re-simulated, so build it again after
 a batch. Its manifest says which sample it was built from and how that was
 drawn.
@@ -325,7 +325,7 @@ uv run reason8 context measure --split test   # the numbers of context.md
 ```
 
 The learned model of
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 is trained on this table and written as a file the bot reads
 ([`builder-model.md`](builder-model.md)):
 
@@ -460,7 +460,7 @@ model.
 
 To judge a change of the bot where it counts: its economy at 4:00 and at first
 contact against stock BARb on the same spots
-([ADR 0003](../decisions/0003-define-success-as-in-game-measures.md),
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
 [`evaluation.md`](evaluation.md)). Each seed is played twice with the sides
 swapped. The A/A test, stock BARb against itself, sets how many seeds a
 comparison needs.

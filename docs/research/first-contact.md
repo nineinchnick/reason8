@@ -5,7 +5,7 @@ meets the enemy. After that, build orders answer raids and losses, and the
 replay's commands do not show what they answer. This document measures when
 players meet the enemy, per map and start position, on replays played again
 headlessly. The decision that follows from it is
-[ADR 0012](../decisions/0012-end-openings-at-first-contact.md): an opening
+[ADR 0019](../decisions/0019-end-openings-at-first-contact.md): an opening
 ends at the player's first contact. Code: `reason8/openings/contact.py`,
 `reason8 headless batch` and the state export widget
 ([`state-extraction.md`](state-extraction.md)).
@@ -39,7 +39,7 @@ definitions of contact move the median by about a minute either way. The
 sample is small (72 games, 45 to 51 players per position): enough to tell a
 position hit after 2 minutes from one hit after 4, not for half a minute.
 
-Used in [ADR 0012](../decisions/0012-end-openings-at-first-contact.md): an
+Used in [ADR 0019](../decisions/0019-end-openings-at-first-contact.md): an
 opening ends at the player's first contact by this definition, and in games
 not played again at the median of their map and position, which keeps 8 to 11%
 of orders given after contact and drops 8 to 16% of those given before.
@@ -87,7 +87,7 @@ re-running those 20 games with it removes the guess.
 **A player** is one of the 16 players of a game (a team, to the engine); a
 **side** is one of the two ally teams. A player's **position** is the
 recommended start position they took
-([ADR 0011](../decisions/0011-take-positions-from-the-map-metadata.md)). The
+([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md)). The
 two sides of a map mirror each other, so a position is taken together with the
 position at the same place in the other side's list (`P1` with `P9`, and so
 on), which doubles the players per row.

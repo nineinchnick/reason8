@@ -4,7 +4,7 @@
     uv run reason8 cloud up
     uv run reason8 cloud up --max-instances 20 --engines 5 --commit <sha>
 
-Deploys ``reason8/cloud/stack.yaml`` (ADR 0020) as the stack ``--stack`` in the region of the
+Deploys ``reason8/cloud/stack.yaml`` (ADR 0013) as the stack ``--stack`` in the region of the
 AWS configuration, waits until it is done and prints its outputs. The instances start in the
 default VPC's subnets. They check out ``--commit`` of the repository's ``origin``: by default
 the current HEAD, which must have been pushed, since the instances clone it from there.

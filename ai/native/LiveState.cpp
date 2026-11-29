@@ -25,7 +25,7 @@ namespace {
 constexpr int MAX_TEAM_UNITS = 10000;
 
 /* Units built to look, whose hits are not contact: the same list as SCOUTS in
- * reason8/openings/contact.py, which defines first contact (ADR 0012). */
+ * reason8/openings/contact.py, which defines first contact (ADR 0019). */
 const std::set<std::string> SCOUTS = {
 	"armfav", "armflea", "armpeep", "corfav", "corfink", "legfig", "legnavyscout", "legscout",
 };

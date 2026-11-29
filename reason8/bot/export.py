@@ -5,7 +5,7 @@ Usage::
     uv run reason8 bot export --data-dir data/bar \\
         --game "Beyond All Reason test-32018-ad135b9"
 
-The model (`reason8 baseline`, ADR 0013) gives the probability of the next step of an
+The model (`reason8 baseline`, ADR 0016) gives the probability of the next step of an
 opening; the AI needs fixed build orders per map, start position and faction. Taking the
 most likely step again and again does not give one: after a few wind generators another one
 is always the most likely step, so the decoded opening never ends. Instead, for every map,
@@ -65,7 +65,7 @@ MAX_CANDIDATES = 2000
 # Openings per map, position and faction. Humans at one position rarely play the same
 # opening twice; one opening per position made the bot easy to tell from them.
 VARIANTS = 5
-# The bot's reaction delays (ADR 0008): the 30-40 skill band, quantiles of the measured
+# The bot's reaction delays (ADR 0004): the 30-40 skill band, quantiles of the measured
 # delays, and the least events of the band a phase needs before every band's are used.
 SKILL_LOW, SKILL_HIGH = 30.0, 40.0
 REACTION_QUANTILES = 19
@@ -374,7 +374,7 @@ def export(
 
 
 def reaction_table(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKILL_HIGH) -> dict:
-    """The bot's reaction delays (ADR 0008): per kind of unit and phase of the game, the share
+    """The bot's reaction delays (ADR 0004): per kind of unit and phase of the game, the share
     of idle events players of the skill band answered with a click within the horizon, and
     `REACTION_QUANTILES` quantiles of those delays in seconds (`reason8 analysis reactions`).
     A phase with fewer than `MIN_REACTIONS` events of the band takes every band's."""
@@ -414,7 +414,7 @@ def reaction_table(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKI
 
 def batch_sizes(idle: pl.DataFrame, low: float = SKILL_LOW, high: float = SKILL_HIGH) -> dict:
     """Per kind of unit, how many units a player's idle unit started between two idle
-    events, on average: how much one look at it keeps it busy (ADR 0008, queue ahead)."""
+    events, on average: how much one look at it keeps it busy (ADR 0004, queue ahead)."""
     from reason8.analysis.reactions import KINDS
 
     sizes = {}

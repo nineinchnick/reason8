@@ -4,7 +4,7 @@ A model that predicts what a good player does next is only useful if its
 predictions reach a running game. This document compares the ways to do that,
 describes the one we built, and gives the measurements behind the choice. The
 decision itself is
-[ADR 0007](../decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md).
+[ADR 0017](../decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md).
 
 Read [`barb.md`](../research/barb.md) first: it explains BARb, the AI that
 ships with BAR, and the scripts mentioned here.
@@ -35,7 +35,7 @@ ships with BAR, and the scripts mentioned here.
   state, and extractors go to the metal spots players usually take
   ([When the model decides](#when-the-model-decides)). The model is the
   learned one of
-  [ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md),
+  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   `builder_v2`, trained on the first 20 minutes: our library evaluates its
   trees and computes its inputs from the live game, the same inputs the
   decision table has, checked against the state export. It reads the 221 MB
@@ -60,7 +60,7 @@ ships with BAR, and the scripts mentioned here.
 - **Our build of BARb's library keeps the bot within a strong player's action
   budget and lets the scripts read the game as it is.** A command governor
   holds the commands that do not fit the budget of
-  [ADR 0008](../decisions/0008-play-under-human-like-limits.md) and sends them
+  [ADR 0004](../decisions/0004-play-under-human-like-limits.md) and sends them
   later in order, so nothing is lost and BARb keeps playing; the scripts read
   the current wind, the team's economy and its standing units. See
   [Our BARb library](#our-barb-library).
@@ -175,7 +175,7 @@ Headless test
 Limits
 : Everything BARb does (pathing, placement, threat maps, army control) has to
   be written again or done without. That is against
-  [ADR 0006](../decisions/0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md).
+  [ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
   The library has to be built for each platform and engine version.
 
 ### 4. Lua AI (a gadget in the game)
@@ -192,7 +192,7 @@ Latency
 
 What it sees
 : Everything. Synced code is not limited to a team's line of sight, so the
-  limits of [ADR 0008](../decisions/0008-play-under-human-like-limits.md)
+  limits of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
   would be self-imposed.
 
 Install and lobbies
@@ -411,7 +411,7 @@ The command governor
 : Every command the library sends goes through one engine callback
   (`Engine_handleCommand`, see [A command governor](#a-command-governor)). The
   governor counts each unit command as an action the way a player's is counted
-  ([ADR 0008](../decisions/0008-play-under-human-like-limits.md)), and holds a
+  ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and holds a
   command that would take an action the 30-40 band's budget has no room for.
   On every frame, before the AI's own commands, it sends what fits, oldest
   first: once an action of one kind of order fits, every held command of that
@@ -460,7 +460,7 @@ The live state
   counts when the attacker is an enemy unit, or a weapon whose unit the AI
   cannot see (an ally's it always sees); damage with no unit behind it
   (debris, falling) does not. The scouts are those of
-  [ADR 0012](../decisions/0012-end-openings-at-first-contact.md). The scripts
+  [ADR 0019](../decisions/0019-end-openings-at-first-contact.md). The scripts
   call them through `live_state.as`, which `reason8 bot build` generates for
   the library it installs: with the stock library they return -1 and an empty
   string, so the same scripts compile with either. The opening script logs
@@ -562,7 +562,7 @@ Placement
 Reaction delays
 : Every factory and builder of the AI, the opening's and BARb's, waits before
   its next task as long as a player of the 30-40 band takes to notice it
-  ([ADR 0008](../decisions/0008-play-under-human-like-limits.md),
+  ([ADR 0004](../decisions/0004-play-under-human-like-limits.md),
   [`reactions.md`](../research/reactions.md)). The hooks in `builder.as` and
   `factory.as` ask `opening.as` first: when a unit's batch of tasks is used
   up, it draws a delay for its kind (factory, builder, construction turret)
@@ -620,7 +620,7 @@ Instead, for the whole game, the bot decides the next order for every unit
 with build power that has nothing to do (the commander, factories,
 construction units, construction turrets and the others) by consulting one
 model of the team's state, as
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 decides. The bot is one player: it notices an idle builder and gives it
 something to do, as a person does; the builder is what the decision is about,
 not who makes it. The default, `opening`, plays the opening table as before.
@@ -629,7 +629,7 @@ effect.
 
 The model
 
-: The learned trees of ADR 0019, `reason8/builder_model.json` in the AI folder
+: The learned trees of ADR 0007, `reason8/builder_model.json` in the AI folder
   ([`builder-model.md`](builder-model.md)): `builder_v2`, trained on every
   order of the first 20 minutes, by default. The library reads it when the AI
   starts, once per process for all its AIs: 6.4 to 8.1 s and 28.5 MB of arrays
@@ -648,7 +648,7 @@ The inputs
   defines them ([The model's inputs](#the-models-inputs)). The AI option
   `skill` sets the skill the model is told; empty, it is the 90th percentile
   of the training players' skill (45.5 for `builder_v2`, 43.9 for
-  `builder_v1`), high but inside the range seen in training, as ADR 0019 asks.
+  `builder_v1`), high but inside the range seen in training, as ADR 0007 asks.
 
 The answer
 
@@ -1118,7 +1118,7 @@ teams, each team on its recommended position (`reason8 bot game`), with the
 openings of `reason8 bot export`: Reason8 as Armada on Supreme Isthmus with
 seed 1, and as Cortex on All That Glitters with seed 2. The AI is the current
 one: one of five openings per position picked at random, the reaction delays
-of [ADR 0008](../decisions/0008-play-under-human-like-limits.md) and our BARb
+of [ADR 0004](../decisions/0004-play-under-human-like-limits.md) and our BARb
 library. Counted from each team's log lines (`reason8 bot check --infolog`,
 `opening_by_team`). "Built" is the commander steps finished; a skipped step
 was given up after five tries.
@@ -1172,7 +1172,7 @@ was given up after five tries.
 ### When the opening ends
 
 An opening is what a player builds until first contact, and at most the first
-8 minutes ([ADR 0012](../decisions/0012-end-openings-at-first-contact.md)).
+8 minutes ([ADR 0019](../decisions/0019-end-openings-at-first-contact.md)).
 The bot plays it one step at a time, and ends it early, handing the commander
 and the factory to BARb, when it no longer applies:
 
@@ -1181,7 +1181,7 @@ and the factory to BARb, when it no longer applies:
   retries included.
 
 `time`
-: The game is 8 minutes old, the opening window of ADR 0012, which no human
+: The game is 8 minutes old, the opening window of ADR 0019, which no human
   opening goes past. The bot builds one structure at a time where players
   queue several, so it is slower than the human it follows: at the median
   first contact of its position, which ends the human openings of the dataset,
@@ -1192,7 +1192,7 @@ and the factory to BARb, when it no longer applies:
 `contact`
 : A unit of the team other than a scout is damaged by an enemy unit, as our
   BARb library reports it ([Our BARb library](#our-barb-library), the live
-  state): the definition of first contact of ADR 0012. With the engine's own
+  state): the definition of first contact of ADR 0019. With the engine's own
   library (`--library stock`) the scripts cannot see it, and only the step
   limit and the window end an opening.
 
@@ -1643,7 +1643,7 @@ second. In a 5-minute game most commands were `MOVE`, `WAIT` and `REMOVE`.
 
 *This is far from a person's rate, and it comes from BARb's unit handling, not
 from the opening: the opening itself is 5 build orders in the first minute.
-The limits of [ADR 0008](../decisions/0008-play-under-human-like-limits.md)
+The limits of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
 cannot be met by scripts; they need a change in the library (see
 [the governor](#a-command-governor)) or have to be accepted for the layers
 BARb still plays.*
@@ -1657,10 +1657,10 @@ compared directly; compare when things are started or finished.*
 
 Three pieces of planned work need more than a table fixed before the game:
 models that decide from the game state
-([ADR 0005](../decisions/0005-learn-decisions-with-their-context.md)), the
-action budget of
-[ADR 0008](../decisions/0008-play-under-human-like-limits.md), and placement
-and other things the scripts cannot see. We compared three routes for them.
+([ADR 0011](../decisions/0011-parse-replays-into-tables.md)), the action
+budget of [ADR 0004](../decisions/0004-play-under-human-like-limits.md), and
+placement and other things the scripts cannot see. We compared three routes
+for them.
 
 Setup for everything measured here: engine `recoil_2026.09.03`, game
 `Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1, Reason8 (Armada)

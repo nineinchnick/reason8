@@ -1,4 +1,4 @@
-# 0017. Keep openings with automation widgets and flag them
+# 0021. Keep openings with automation widgets and flag them
 
 - **Status:** Proposed
 - **Date:** 2026-11-24
@@ -8,8 +8,9 @@
 Some BAR widgets give orders for the player, and the replay records those
 orders like the player's own. If many openings came from widgets that decide
 what to build, imitation would learn the widget instead of the human
-([ADR 0004](0004-learn-from-human-replays-by-imitation.md)). The options were
-to drop those openings, keep them with a flag, or keep them as they are.
+([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)). The
+options were to drop those openings, keep them with a flag, or keep them as
+they are.
 
 What we measured on the slice
 ([`automation-widgets.md`](../research/automation-widgets.md)):

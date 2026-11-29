@@ -1,4 +1,4 @@
-# 0018. Learn from orders joined with the state just before them
+# 0015. Learn from orders joined with the state just before them
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -6,9 +6,9 @@
 ## Context
 
 Models are to decide from the game state as well as from the orders before
-([ADR 0005](0005-learn-decisions-with-their-context.md)). The state comes from
+([ADR 0011](0011-parse-replays-into-tables.md)). The state comes from
 re-simulating replays
-([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)): every
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)): every
 second each team's resources and the wind, and a line for every unit created,
 finished, given and destroyed and every builder that runs out of orders.
 Before re-simulating the whole slice, a sample of a few thousand games
@@ -19,7 +19,7 @@ minutes in state format 7.
 The builders' model decides the next order for an idle builder, a unit to
 build or a job, for the whole game, and takes that builder and the team's
 build power and the player's skill as inputs
-([ADR 0019](0019-first-model-decides-each-builders-next-order.md)). The
+([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). The
 commands of a replay say which units each order went to: a clicked command
 goes to the player's selection, a widget's command lists its units. The
 re-simulated game says what those units were, and the game's unit files what
@@ -29,12 +29,12 @@ A model only helps the bot if the bot can read the same inputs while it plays.
 Our own build of BARb's library reads, through the engine's AI interface, the
 team's resources, the current wind, the team's and its allies' units, and
 enemy units in line of sight or radar
-([ADR 0007](0007-ship-the-model-as-tables-in-a-barb-variant.md)). The bot
+([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)). The bot
 plays only on what a player could see
-([ADR 0008](0008-play-under-human-like-limits.md)), and only the games
+([ADR 0004](0004-play-under-human-like-limits.md)), and only the games
 re-simulated in state format 7 record what each team could see. An opening, as
 the dataset defines it, ends at first contact
-([ADR 0012](0012-end-openings-at-first-contact.md)), before the enemy matters
+([ADR 0019](0019-end-openings-at-first-contact.md)), before the enemy matters
 much; after it, the enemy matters.
 
 The join was checked against the state tables and against the units that built
@@ -55,7 +55,7 @@ Models of builders' orders learn from and are scored on the **decision table**
   are its rows; those after it are taken from the commands by the same rule.
   Each row says whether it is in the opening. Steps are formed from both kinds
   by the one rule of the opening models
-  ([ADR 0013](0013-evaluate-on-held-out-games.md)), with the answer in place
+  ([ADR 0016](0016-evaluate-on-held-out-games.md)), with the answer in place
   of the unit. Other commands, such as moves, are not answers. A table of the
   openings only is built the same way (`--span opening`).
 - **Every order has the builders it went to**: the units the command reached
@@ -106,19 +106,19 @@ Models of builders' orders learn from and are scored on the **decision table**
 - A row knows when the player gave the order, so a model trained on the table
   predicts what comes next given that the player acts now. In the game the bot
   decides when to act (the reaction delays of
-  [ADR 0008](0008-play-under-human-like-limits.md)), and the state is what the
+  [ADR 0004](0004-play-under-human-like-limits.md)), and the state is what the
   bot reads at that moment.
 - Quick runs of clicks of one unit or job are one step, as drags are
-  ([ADR 0013](0013-evaluate-on-held-out-games.md)), and the table numbers its
+  ([ADR 0016](0016-evaluate-on-held-out-games.md)), and the table numbers its
   steps when it is loaded, by the same rule as the opening models, so a change
   of what a step is needs no new build.
 - What a builder type can do is read from the unit files as written, not as
   the game changes them when it loads; a builder that built something its file
   does not list loses that order's builder, and the mask of
-  [ADR 0019](0019-first-model-decides-each-builders-next-order.md) would
+  [ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md) would
   remove that answer. Both are rare ([`context.md`](../research/context.md)).
   Games re-simulated in state format 7 carry the unit types as loaded
-  ([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)).
+  ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)).
 - Whether a builder is idle is known only from the idle lines of the state
   export and the commands it got after them; a new builder counts as busy
   until it first runs out of orders. The work each builder does, which state
@@ -130,7 +130,7 @@ Models of builders' orders learn from and are scored on the **decision table**
 - The whole-game table has four times the rows of the openings' table: 35
   million rows of 735 columns for 2,991 games, about 100 GB as 32-bit numbers.
   It is built, written and read for training a chunk of games at a time, and a
-  model is trained on part of it (ADR 0019).
+  model is trained on part of it (ADR 0007).
 - Every newly re-simulated game makes the table bigger without changing the
   rows of the others, so the measurement is repeated as the sample grows.
 - Revisit when the enemy units a player saw are added, or when the measurement

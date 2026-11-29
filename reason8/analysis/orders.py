@@ -7,7 +7,7 @@ Usage::
         --bot lobby=data/runs/lobby-2026-11-27 --bot headless=data/eval/end-opening/after
     uv run reason8 analysis orders --out data/orders --report      # docs/research tables
 
-BAR's APM gadget counts the commands of one frame as at most one action, and ADR 0008 did
+BAR's APM gadget counts the commands of one frame as at most one action, and ADR 0004 did
 too until this measurement showed what such an action holds for the bot; it now counts
 each kind of order in a frame. This pass counts by frames, the earlier rule
 (`reason8.analysis.apm.ActionCounter` without kinds), and looks inside them: for every frame

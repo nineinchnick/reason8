@@ -70,7 +70,7 @@ constexpr int INPUTS_LOGGED_EVERY = 4;
  * the frame; the table takes the last line before the order's frame. */
 constexpr int ECONOMY_FRAMES = 30;
 /* The quantile of skill in training the bot plays with when the AI option skill
- * is not set (ADR 0019: high, but inside the range seen in training). */
+ * is not set (ADR 0007: high, but inside the range seen in training). */
 const char* const DEFAULT_SKILL_QUANTILE = "0.9";
 /* Most units a team can have, for the buffer of getTeamUnits. */
 constexpr int MAX_TEAM_UNITS = 10000;
@@ -203,7 +203,7 @@ public:
 	/* The order `order` that Decide chose for the unit cannot be given (`reason`):
 	 * it is held back as an order not carried out is, and the choice is drawn again
 	 * in the same decision, from the same answers without it and without the others
-	 * held back, rescaled, as if the mask had removed it (ADR 0019). Returns the
+	 * held back, rescaled, as if the mask had removed it (ADR 0007). Returns the
 	 * order drawn, or "" when none is left: the unit is then left to BARb. */
 	std::string DecideWithout(CCircuitUnit* unit, const std::string& order, const std::string& reason)
 	{
@@ -884,7 +884,7 @@ private:
 
 	/* Whether the builder can ever give `answer`: a unit of its build list, or a job
 	 * its unit definition allows. Factories take no jobs. What the team cannot afford
-	 * stays possible (ADR 0019). */
+	 * stays possible (ADR 0007). */
 	bool CanGive(const CCircuitDef* def, const std::string& kind, const std::string& answer) const
 	{
 		if (IsJob(answer)) {

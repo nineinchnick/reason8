@@ -1,4 +1,4 @@
-# 0021. Next model: one neural policy that decides what, where and on what
+# 0006. Next model: one neural policy that decides what, where and on what
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
@@ -7,8 +7,8 @@
 
 The first models answer what an idle builder does next: a unit to build or a
 job, one of 489 classes, from the team's totals
-([ADR 0019](0019-first-model-decides-each-builders-next-order.md)). Where to
-build and what to work on were left to BARb. Measured in the game, that gap
+([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). Where
+to build and what to work on were left to BARb. Measured in the game, that gap
 decides it: the model that predicts orders best left the bot at 39% of BARb's
 built metal at 20:00, with half its extractors and with most jobs of
 construction turrets and rezbots finding no target
@@ -40,7 +40,7 @@ It reads the game as a player's side has it: the team's economy and game time,
 the team's own and allied units and structures one by one with type, place and
 state, the map's metal spots and reclaimable features, and what the team can
 see of the enemy
-([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md) records
+([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md) records
 visibility). It is told which strategy it plays, a summary of a human game's
 choices such as its opening and what it had built by a given minute, so that
 the choices of one game belong together and different games differ; in a game
@@ -48,11 +48,11 @@ the bot draws a strategy players used on its map and position.
 
 It is trained first to predict players' orders with their targets and places
 from the re-simulated games, then improved by playing
-([ADR 0004](0004-learn-from-human-replays-by-imitation.md)). Our library
-evaluates it in the game and gives the commands itself
-([ADR 0006](0006-build-on-barb-and-replace-its-decisions-layer-by-layer.md)).
+([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)). Our
+library evaluates it in the game and gives the commands itself
+([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 
-The trees of ADR 0019 stay in the bot until this policy plays better than they
+The trees of ADR 0007 stay in the bot until this policy plays better than they
 do against stock BARb.
 
 ## Consequences
@@ -62,7 +62,7 @@ do against stock BARb.
 - More re-simulated games become useful again: the trees gained 0.4 points
   from the last doubling, a network that reads single units is not limited
   that way, and games can be re-simulated in bulk
-  ([ADR 0020](0020-re-simulate-in-bulk-on-spot-instances.md)).
+  ([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
 - The library needs to evaluate a network. The file will be a few megabytes
   instead of 221, and the format of the trees
   ([`builder-model.md`](../reference/builder-model.md)) is replaced.

@@ -87,7 +87,7 @@ task, the commands in order and what each one talks to.
 : Re-simulate a batch of replays on EC2 spot instances: deploy the stack of
   the workers; queue the games of a list and start instances; see how far it
   is and what it cost so far; stop it ([reference](docs/reference/cloud.md),
-  [ADR 0020](docs/decisions/0020-re-simulate-in-bulk-on-spot-instances.md)).
+  [ADR 0013](docs/decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 `contact`
 : Measure first contact in re-simulated replays (`--report` prints the
@@ -133,7 +133,7 @@ task, the commands in order and what each one talks to.
 
 The shared copy of the data directory lives in a private S3 bucket; a local
 `data/` is a working copy
-([ADR 0016](docs/decisions/0016-download-and-store-the-data.md)). Raw replays
+([ADR 0010](docs/decisions/0010-download-and-store-the-data.md)). Raw replays
 contain player names and are never published. Using the bucket is opt-in: ask
 the maintainer for access, configure AWS credentials as usual (`aws configure`
 or `aws login`), and name the bucket:
@@ -228,14 +228,14 @@ path are below, each linked to the record that decides it;
   units, build towers. The answer is a probability for every option: a unit or
   building to make, or a job (assist, reclaim, repair, resurrect). Where to
   build and how to fight stay with BARb
-  ([ADR 0019](docs/decisions/0019-first-model-decides-each-builders-next-order.md)).
+  ([ADR 0007](docs/decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 **Game state from replays**
 : A replay file (`.sdfz`) stores the players' commands, not the state of the
   game. Each replay is played again in the engine without graphics, and a
   widget records the state as the game runs: resources, units, what is under
   construction, what each team sees
-  ([ADR 0010](docs/decisions/0010-re-simulate-replays-headlessly-for-game-state.md)).
+  ([ADR 0012](docs/decisions/0012-re-simulate-replays-headlessly-for-game-state.md)).
 
 **Examples**
 : Every order a player gave to a builder becomes one row of a table: the
@@ -243,7 +243,7 @@ path are below, each linked to the record that decides it;
   situation is the model's input: the order before it, the map and start
   position, the game time, the team's economy, its units, the kind of builder
   the order is for, the team's build power and the player's rating
-  ([ADR 0018](docs/decisions/0018-learn-from-orders-joined-with-the-state-before-them.md)).
+  ([ADR 0015](docs/decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 
 **Model**
 : Gradient-boosted decision trees. A tree is a chain of yes/no questions about
@@ -255,15 +255,15 @@ path are below, each linked to the record that decides it;
 **Evaluation**
 : Some games are held out and never trained on. On those: how often is the
   model's top answer what the player did, compared with simpler baselines
-  ([ADR 0013](docs/decisions/0013-evaluate-on-held-out-games.md),
+  ([ADR 0016](docs/decisions/0016-evaluate-on-held-out-games.md),
   [results](docs/results.md))? That number only selects candidates. What
   counts is how the bot plays: its economy at first contact, and whether its
   openings can be told from human ones
-  ([ADR 0003](docs/decisions/0003-define-success-as-in-game-measures.md)).
+  ([ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 **In the game**
 : The trained trees are written to a data file that ships with the bot
-  ([ADR 0007](docs/decisions/0007-ship-the-model-as-tables-in-a-barb-variant.md)).
+  ([ADR 0017](docs/decisions/0017-ship-the-model-as-tables-in-a-barb-variant.md)).
   When a builder is idle, the bot computes the same inputs from the live game,
   evaluates the trees, removes the answers that builder can never carry out,
   and picks at random among the answers with a probability of at least 10%.
@@ -291,7 +291,7 @@ path are below, each linked to the record that decides it;
 The first milestone succeeds when, on Supreme Isthmus, a classifier cannot
 tell the bot's openings from human ones at the same position, and its economy
 at first contact is at least stock BARb's
-([ADR 0003](docs/decisions/0003-define-success-as-in-game-measures.md)).
+([ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 ## Roadmap
 
@@ -346,8 +346,7 @@ directly in the commands, but a command is an intention: builds can be
 cancelled or re-queued, and the replay does not say what the player had or
 what they answered. To know "what the map looked like" at minute 7 you have to
 re-run the replay through the engine; models learn each decision with that
-context
-([ADR 0005](docs/decisions/0005-learn-decisions-with-their-context.md)).
+context ([ADR 0011](docs/decisions/0011-parse-replays-into-tables.md)).
 [`state-extraction.md`](docs/research/state-extraction.md) shows how to
 recover the state with a headless engine and what it costs. The decision table
 joins the orders of the first 20 minutes with the state just before each, and
@@ -365,7 +364,7 @@ across patches, records the version and patch era of every game, and models
 record the versions they were trained on and check them when loaded. See
 [`game-versions.md`](docs/research/game-versions.md) for the patches, the
 measurement and the routine after a patch, and
-[ADR 0015](docs/decisions/0015-train-across-balance-patches.md) for the
+[ADR 0020](docs/decisions/0020-train-across-balance-patches.md) for the
 policy.
 
 ### Map meta
@@ -384,7 +383,7 @@ leaves out the 2.4% of openings whose first buildings are away from the start
 ([`start-positions.md`](docs/research/start-positions.md)). See
 [`maps/`](docs/research/maps/README.md) for the positions, the sources and the
 numbers per map, and
-[ADR 0011](docs/decisions/0011-take-positions-from-the-map-metadata.md) for
+[ADR 0014](docs/decisions/0014-take-positions-from-the-map-metadata.md) for
 how positions are defined.
 
 ### Opening dataset
@@ -399,10 +398,10 @@ when it happens is measured on re-simulated replays
 the game at front positions, and not within 8 minutes at most tech positions.
 See [`openings-dataset.md`](docs/reference/openings-dataset.md) for the
 columns and the numbers, and
-[ADR 0012](docs/decisions/0012-end-openings-at-first-contact.md) for where an
+[ADR 0019](docs/decisions/0019-end-openings-at-first-contact.md) for where an
 opening ends and how games are split. Counting baselines that predict the next
 build set the bar for every later model: [`results.md`](docs/results.md),
-measured as in [ADR 0013](docs/decisions/0013-evaluate-on-held-out-games.md).
+measured as in [ADR 0016](docs/decisions/0016-evaluate-on-held-out-games.md).
 
 ### Actions per minute
 
@@ -410,22 +409,22 @@ The bot acts no faster than people of the skill it plays at. Counted the way
 BAR counts APM, a typical player clicks 13 actions a minute, 36 with the
 commands their widgets send; skill doubles that, while short bursts hardly
 change with it. See [`apm.md`](docs/research/apm.md) for the measurements and
-[ADR 0008](docs/decisions/0008-play-under-human-like-limits.md) for the limits
+[ADR 0004](docs/decisions/0004-play-under-human-like-limits.md) for the limits
 per skill band.
 
 ## Compute
 
 Training and headless simulation run **locally first**
-([ADR 0016](docs/decisions/0016-download-and-store-the-data.md)). Batches of
+([ADR 0010](docs/decisions/0010-download-and-store-the-data.md)). Batches of
 thousands of replays can also run on EC2 **spot instances** that take the
 games from a queue and write their state to the bucket, and that terminate
 themselves when the queue is empty (`reason8 cloud`,
-[ADR 0020](docs/decisions/0020-re-simulate-in-bulk-on-spot-instances.md)).
+[ADR 0013](docs/decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 The bot is judged in games: `reason8 eval games` plays Reason8 and stock BARb
 in paired 8v8 games, many at a time, and `reason8 eval report` compares their
 economy at first contact
-([ADR 0003](docs/decisions/0003-define-success-as-in-game-measures.md)). A
+([ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md)). A
 comparison is 60 games and takes about 20 minutes here; memory, about 6 GB a
 game, decides how many run at once. See
 [`evaluation.md`](docs/reference/evaluation.md) for the harness, the A/A test,

@@ -21,7 +21,7 @@ reproduce a game, and a wrong game version gives no error, just wrong state.
 The answers per question, with the numbers, are in sections 1 to 6.
 
 Used in
-[ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md):
+[ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md):
 replays are re-simulated with the versions named in their header, any run with
 a desync warning is rejected, and 8v8 games are played only for the part being
 learned. [Section 7](#7-go--no-go-for-using-state-in-v2) has the budget.
@@ -743,7 +743,7 @@ The bot plays on what a player could see, so the state has to say which enemy
 units each ally team saw, and when. Format 7 records it as events, and also
 writes the unit types as the game loaded them, which the builders and the mask
 of the decision table need
-([ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md)).
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)).
 
 #### How the widget learns what each team sees
 
@@ -1059,7 +1059,7 @@ second, 23 MB of log for one 8v8 game, so clean up run dirs.
 ## 7. Go / no-go for using state in v2
 
 **Go.** The decision is recorded in
-[ADR 0010](../decisions/0010-re-simulate-replays-headlessly-for-game-state.md);
+[ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md);
 this section keeps the numbers behind it.
 
 - **1v1 (milestone 2, learned macro):** clear go. About 40 s and 90 KB per

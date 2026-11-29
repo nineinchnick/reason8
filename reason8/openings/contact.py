@@ -8,12 +8,12 @@ Usage::
 An opening can only be told apart from the rest of the game until the player meets the
 enemy: after that orders answer raids and losses, which the replay's commands do not show.
 A replay does not say when that is, so a sample of replays is played again headlessly
-(``reason8 headless batch``, ADR 0010) with the state export widget, which writes every
+(``reason8 headless batch``, ADR 0012) with the state export widget, which writes every
 first hit between two units of opposite sides. This module reads those state files, finds
 each player's first contact (with the game and the opening orders from the replays'
 tables, `reason8.replays.tables`), and gives the dataset builder the frame at which an
 opening ends: the measured one for a game that was re-simulated, and otherwise the usual
-one of its map and start position (`POSITION_CUTOFF_SECONDS`). The decision is ADR 0012; the
+one of its map and start position (`POSITION_CUTOFF_SECONDS`). The decision is ADR 0019; the
 measurements are in docs/research/first-contact.md.
 """
 

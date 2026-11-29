@@ -1,4 +1,4 @@
-# 0014. First training slice
+# 0009. First training slice
 
 - **Status:** Accepted
 - **Date:** 2026-11-22
@@ -33,7 +33,7 @@ or an evaluation set, rather than by filtering whole lobbies.
   big maps; Rosetta is small but tests generalisation.
 - The slice spans several engines and about 200 game versions, which matters
   once replays are re-simulated
-  ([ADR 0010](0010-re-simulate-replays-headlessly-for-game-state.md)).
+  ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)).
 - Selections are reproducible only with explicit `since`/`until`; the default
   window moves with each dump rebuild. The downloads and the opening dataset
   pin the window 2026-05-23 to 2026-11-22.

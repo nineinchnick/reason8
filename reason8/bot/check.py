@@ -29,7 +29,7 @@ Ended (--infolog): an opening that no longer applied was ended before its last
   compared in the ways above.
 
 Model (--infolog): a team whose builders' next orders the model decided (the
-  AI option builder_orders=model, ADR 0019) plays no opening, so none is
+  AI option builder_orders=model, ADR 0007) plays no opening, so none is
   compared. Its log says, per team, how often an idle builder needed an order
   and what came of it (`reason8.bot.next_order.summary`): an order the model
   chose and that was carried out, chosen but not carried out, no answer of at
@@ -46,7 +46,7 @@ short name or, for an AI built under another short name before the log said
 so, as Reason8; then only the lines about its teams in the replay count.
 
 Waits (--infolog): `reaction_waits_by_team` in the log part counts, per team,
-  the reaction delays its idle factories and builders waited out (ADR 0008):
+  the reaction delays its idle factories and builders waited out (ADR 0004):
   how many, the seconds in all and the longest. Units standing idle show here.
 
 Log (--infolog): whether the AI loaded, which version and scripts, and script
@@ -55,7 +55,7 @@ Log (--infolog): whether the AI loaded, which version and scripts, and script
   governor of each team (`reason8.bot.budget`): that the library was built for
   the engine it ran in, that every command the AI gave was sent, replaced by a
   newer order to the same unit, or still held at the end (none dropped), and
-  that the actions it sent kept every window of the budget of ADR 0008.
+  that the actions it sent kept every window of the budget of ADR 0004.
 
 Budget in the replay (always): each team's commands in the replay, counted as
   actions the way a player's are, and the most in each window of the budget.

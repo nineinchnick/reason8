@@ -2,9 +2,9 @@
 
 How the Reason8 AI is judged where it matters, in games: the harness that
 plays them, the measures of
-[ADR 0003](../decisions/0003-define-success-as-in-game-measures.md), the A/A
-test that sets how many games a comparison needs, the first comparison with
-stock BARb, and what the games cost. Code: `reason8/evaluation/`.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
+A/A test that sets how many games a comparison needs, the first comparison
+with stock BARb, and what the games cost. Code: `reason8/evaluation/`.
 
 ## Running it
 
@@ -66,7 +66,7 @@ Measures
   resources and units every 5 game seconds and every hit between the sides
   (`reason8 headless run --snapshots`). A team's opening ends at its first
   contact, the first time a unit of it other than a scout is hit by the enemy
-  ([ADR 0012](../decisions/0012-end-openings-at-first-contact.md)), or after
+  ([ADR 0019](../decisions/0019-end-openings-at-first-contact.md)), or after
   the 8-minute opening window. At the last snapshot before that the harness
   takes its metal and energy income, the metal and energy cost of its finished
   units (`built_metal`, `built_energy`: the value of what it has built) and
@@ -388,7 +388,7 @@ By position:
 
 ## Under human-like limits
 
-With reaction delays (ADR 0008, [`reactions.md`](../research/reactions.md))
+With reaction delays (ADR 0004, [`reactions.md`](../research/reactions.md))
 every idle factory and builder waits as long as a player takes to notice it.
 Against stock BARb, which reacts in the same frame, that measures the limits
 more than the decisions: so ADR 0003 compares the bot with `BARbLimited`, BARb
@@ -431,7 +431,7 @@ extractors, few advanced energy buildings, almost no second factory and a
 smaller army, and more rezbots and construction turrets.
 
 The bot whose builders the model orders (`builder_orders=model`,
-[ADR 0019](../decisions/0019-first-model-decides-each-builders-next-order.md))
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md))
 against stock BARb, 10 seeds each, 160 pairs of teams, Supreme Isthmus; the
 bot's totals as a share of BARb's, with 95% intervals:
 
@@ -521,7 +521,7 @@ options, reported at 10:00, and at 15:00 and 20:00 from 20.5-minute games.
 ## Our BARb library
 
 `reason8 bot build` installs our build of BARb's library, whose governor holds
-the commands over the action budget of ADR 0008 and sends them later
+the commands over the action budget of ADR 0004 and sends them later
 ([`in-game.md`](in-game.md#our-barb-library)). To see whether that costs
 anything, the same AI was built twice, on our library (`Reason8`) and on the
 engine's (`--library stock --short-name Reason8Stock`), and the two played

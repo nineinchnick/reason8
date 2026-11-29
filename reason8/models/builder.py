@@ -1,4 +1,4 @@
-"""Train, export and score the builder model of ADR 0019.
+"""Train, export and score the builder model of ADR 0007.
 
 Usage::
 
@@ -8,17 +8,17 @@ Usage::
 
 `train` fits gradient-boosted trees on the decision table (``context_v3``,
 `reason8.context.table`) that decide the next order for an idle builder, a unit to build
-or a job, from the inputs of ADR 0019 (`Config`), and writes each model in the file the
+or a job, from the inputs of ADR 0007 (`Config`), and writes each model in the file the
 game library evaluates (``reason8.builder-trees/1``, `reason8.models.trees`,
 ``docs/reference/builder-model.md``) with its config, seed and the table's manifest. It
 trains two models, with and without skill: the in-game measures choose between them
-(ADR 0019). Each file is checked against XGBoost's own predictions on held-out rows before
+(ADR 0007). Each file is checked against XGBoost's own predictions on held-out rows before
 it is kept. The steps it trains on are written to files a chunk of games at a time, and a
 model is trained on a draw of the training games (`SHIPPED_TRAINING_GAMES`): the
 whole-game table does not fit in memory, nor its gradients on the GPU.
 
-`score` scores model files with the protocol of ADR 0013 against the n-gram baselines,
-with the mask of ADR 0019: on a whole-game table every step, also by game minute and on
+`score` scores model files with the protocol of ADR 0016 against the n-gram baselines,
+with the mask of ADR 0007: on a whole-game table every step, also by game minute and on
 the openings' first steps. The probabilities come from XGBoost's model saved next to each
 file, which the file was checked against, or with ``--reference-evaluator`` from the file
 through the reference evaluator.
@@ -83,9 +83,9 @@ from reason8.openings.dataset import _code_version, step_index
 from reason8.paths import data_dir
 
 NAME = "builder_v2"
-#: The context groups of ADR 0019 besides the order history.
+#: The context groups of ADR 0007 besides the order history.
 GROUPS = ("builder", "time", "economy", "own_units", "build_power", "skill")
-#: Inputs that mean something else for the bot than for a player (ADR 0019): how many
+#: Inputs that mean something else for the bot than for a player (ADR 0007): how many
 #: orders the player gave before and of each job (a player's drag and widget count every
 #: building and every feature, the bot one order per decision), and the build power of the
 #: idle builders (the builder decided for is idle at every decision of the bot, at few of
@@ -101,14 +101,14 @@ NOT_IN_THE_GAME = (
 #: 23.6 GB of the GPU's 24, and the learning curve gains 0.4 points of top-1 from 600 to
 #: 1,200 games (docs/research/whole-game-model.md).
 SHIPPED_TRAINING_GAMES = 1200
-#: The game minutes the scores are given by (ADR 0013 on a whole-game table).
+#: The game minutes the scores are given by (ADR 0016 on a whole-game table).
 MINUTE_BUCKETS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20))
 #: The rounds of the shipped model. The boosting does not stop by itself within 400 rounds
 #: (2.1 million nodes, a 293 MB file); the first 100 rounds keep most of the fit at a
 #: quarter of the size, better than fewer classes or shallower trees of the same size
 #: (docs/reference/builder-model.md).
 SHIPPED_ROUNDS = 100
-CHOICE_THRESHOLD = 0.10  # ADR 0019: the bot samples among answers of at least 10%
+CHOICE_THRESHOLD = 0.10  # ADR 0007: the bot samples among answers of at least 10%
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "builder_vectors.json"
 
 
@@ -116,7 +116,7 @@ VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "builder_ve
 class Config:
     """What a builder model is trained on and how; recorded in its file.
 
-    The defaults are the model of ADR 0019 as measured in ``docs/research/context.md``:
+    The defaults are the model of ADR 0007 as measured in ``docs/research/context.md``:
     the history of one step (it repeats the previous answer less and predicts as well),
     trained on the order view, with the trees' settings that keep the boosting from
     diverging on the whole sample.
@@ -889,7 +889,7 @@ def score_report(
         f"steps ({scored_steps}), {held_out.height} rows in the "
         "builder view. "
         f"Intervals are 95%, from {rounds} draws of whole games; differences are paired. "
-        "Every model masked (ADR 0019). The n-grams are trained on the answers of the "
+        "Every model masked (ADR 0007). The n-grams are trained on the answers of the "
         "table's training games, in the order view.",
         "",
     ]
@@ -1308,7 +1308,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     trainer.add_argument("--threads", type=int, default=6)
     trainer.add_argument("--device", default=None)
-    scorer = commands.add_parser("score", help="score model files on the table (ADR 0013)")
+    scorer = commands.add_parser("score", help="score model files on the table (ADR 0016)")
     scorer.add_argument("models", type=Path, nargs="+")
     scorer.add_argument("--table", type=Path, default=dataset_dir())
     scorer.add_argument("--split", default="validation", choices=["validation", "test"])
