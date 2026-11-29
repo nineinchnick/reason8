@@ -22,6 +22,8 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <sstream>
 #include <limits>
 #include <set>
 #include <string>
@@ -217,6 +219,96 @@ PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Enco
 
 }  // namespace
 
+/* The policy file at `path` with its header changed by `change`, as bytes. */
+std::vector<char> Changed(const std::string& path, const std::function<void(Json::Value&)>& change)
+{
+	std::ifstream file(path, std::ios::binary);
+	std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	std::uint32_t length = 0;
+	for (int byte = 3; byte >= 0; --byte) {
+		length = (length << 8) | static_cast<unsigned char>(bytes[8 + byte]);
+	}
+	Json::Value header;
+	Json::CharReaderBuilder reader;
+	std::string errors;
+	std::istringstream text(std::string(bytes.data() + 12, length));
+	Json::parseFromStream(reader, text, &header, &errors);
+	change(header);
+	Json::StreamWriterBuilder writer;
+	writer["indentation"] = "";
+	const std::string written = Json::writeString(writer, header);
+	std::vector<char> result(bytes.begin(), bytes.begin() + 8);
+	const std::uint32_t size = static_cast<std::uint32_t>(written.size());
+	for (int byte = 0; byte < 4; ++byte) {
+		result.push_back(static_cast<char>((size >> (8 * byte)) & 0xff));
+	}
+	result.insert(result.end(), written.begin(), written.end());
+	result.insert(result.end(), bytes.begin() + 12 + length, bytes.end());
+	return result;
+}
+
+Json::Value& TensorNamed(Json::Value& header, const std::string& tensorName)
+{
+	for (Json::Value& tensor : header["tensors"]) {
+		if (tensor["name"].asString() == tensorName) {
+			return tensor;
+		}
+	}
+	static Json::Value none;
+	return none;
+}
+
+/* A complete policy file whose header is wrong in one way is refused when it
+ * is loaded, not read outside its numbers when it decides. */
+void TestMalformedFiles(const std::string& path)
+{
+	std::string error;
+	EXPECT(PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error) != nullptr);
+	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> changes = {
+		{"a tensor left out", [](Json::Value& header) {
+			Json::Value kept(Json::arrayValue);
+			for (const Json::Value& tensor : header["tensors"]) {
+				if (tensor["name"].asString() != "entities.side.weight") {
+					kept.append(tensor);
+				}
+			}
+			header["tensors"] = kept;
+		}},
+		{"a weight as wide as another input", [](Json::Value& header) {
+			Json::Value& shape = TensorNamed(header, "vector.weight")["shape"];
+			std::swap(shape[0], shape[1]);  // as many numbers, read the wrong way
+		}},
+		{"a bias shorter than its weight", [](Json::Value& header) {
+			TensorNamed(header, "torso.0.bias")["shape"][0] = 3;
+		}},
+		{"an answer embedding without the first order's row", [](Json::Value& header) {
+			Json::Value& shape = TensorNamed(header, "answer.weight")["shape"];
+			shape[0] = shape[0].asInt() - 1;
+		}},
+		{"a unit type embedding without the radar blip's row", [](Json::Value& header) {
+			// a radar blip that is no unit type of the file takes the row after them:
+			// an embedding with a row for each unit type but not that one is refused
+			header["inputs"]["radar_blip"] = "<not a unit type>";
+			TensorNamed(header, "entities.unit_type.weight")["shape"][0] = header["inputs"]["unit_types"].size();
+		}},
+		{"too few positions", [](Json::Value& header) {
+			TensorNamed(header, "position.weight")["shape"][0] = 15;
+		}},
+		{"no answers", [](Json::Value& header) { header["inputs"]["answers"] = Json::Value(Json::arrayValue); }},
+		{"a shape whose size overflows", [](Json::Value& header) {
+			Json::Value& shape = TensorNamed(header, "cell.2.weight")["shape"];
+			shape[0] = Json::Value::UInt64(1) << 32;
+			shape[1] = Json::Value::UInt64(1) << 32;
+		}},
+		{"a third dimension", [](Json::Value& header) { TensorNamed(header, "stop.weight")["shape"].append(1); }},
+	};
+	for (const auto& [what, change] : changes) {
+		error.clear();
+		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
+		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
+	}
+}
+
 int main(int argc, char** argv)
 {
 	if (argc != 2) {
@@ -244,6 +336,7 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "test_policy: %s\n", error.c_str());
 		return 1;
 	}
+	TestMalformedFiles(path);
 	const double tolerance = vectors["tolerance"].asDouble();
 	const Json::Value& decisions = vectors["decisions"];
 	int orders = 0;
