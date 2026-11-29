@@ -1,11 +1,12 @@
-# The opening dataset
+# The opening dataset (`openings_v2`)
 
-Opening build orders of the training slice as a dataset: one row per build
-order of every player's opening, split by game into train, validation and
-test. An opening ends at the player's first contact with the enemy, and games
-are split by match id
-([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md),
-[ADR 0016](../decisions/0016-evaluate-on-held-out-games.md); the measurements
+Every player of the slice's parsed games, with their build orders up to their
+first contact with the enemy, split by game into train, validation and test.
+The bot does not play openings: the dataset is data that the rest of the
+project builds on
+([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
+An opening ends at the player's first contact, and games are split by match id
+([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md); the measurements
 are in [`first-contact.md`](../research/first-contact.md)); what is left out
 follows [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)
 (balance patches) and
@@ -13,6 +14,37 @@ follows [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)
 (positions). Code: `reason8/openings/extract.py` (the orders),
 `reason8/openings/contact.py` (where an opening ends) and
 `reason8/openings/dataset.py` (the builder).
+
+## What it is used for
+
+The players and the splits
+: The decision table `context_v3` takes its players, their columns (map,
+  faction, position, skill, where their opening ends) and the split of each
+  game from here, and its rows up to each opening's end are this dataset's
+  rows; its orders after the opening are numbered by the same code
+  ([`context-dataset.md`](context-dataset.md)). The context sample is drawn
+  from the `ok` games (`reason8 context sample`).
+
+The counting baselines
+: `reason8 baseline` fits the counting models of the next build order on the
+  training split and scores them on the held-out ones
+  ([`results.md`](../results.md)).
+
+The usual metal spots
+: `reason8 bot export-next-order` finds, for each map and start position, the
+  metal spots its players usually take and in which order, from the extractor
+  orders of the training split, and writes them to
+  `ai/Reason8/next_order.json`, where the bot places the extractors its model
+  orders. Extractor orders within 64 map units are one spot; a spot is usual
+  for a position when at least 25% of its openings take it, positions with
+  fewer than 20 openings get none, and the spots are ordered by the median
+  rank at which openings took them. Openings whose first buildings are away
+  from their start (below) are left out (`reason8.bot.next_order`).
+
+Measurements
+: The human side of `reason8 eval openings` (the test split), and the players,
+  positions and ratings that `analysis play-quality` and `player-objectives`
+  start from.
 
 ## Building it
 
@@ -34,11 +66,8 @@ splits as more replays are parsed.
 The builder reads the Parquet tables of the parsed replays
 ([`replay-format.md`](replay-format.md#tables)): the games and players tables
 for the game and its players, and the build commands of the first 8 minutes
-from the commands table, turned into the rows of the dataset with Polars. On
-the two weeks of the tables sample (2,830 replays, 2026-10-14 to 2026-10-27)
-it takes 14 s in one process with 4 Polars threads, where reading the JSON
-documents of an earlier version took 288 s with 4 processes; both give the
-same files row for row.
+from the commands table, turned into the rows of the dataset with Polars (14 s
+for two weeks of replays in one process).
 
 `--cutoff window` builds the openings as they were before they ended at first
 contact (`openings_v1`: every order of the first 8 minutes),
@@ -491,11 +520,11 @@ position.
   first factory in 91 to 99% of openings on Isthmus and Glitters, and the
   exact first six orders are much less settled, as in
   [`maps/`](../research/maps/README.md).
-- **Legion loses fewer openings than with 8 minutes.** 2,577 of 19,397 Legion
-  openings (13%) are dropped whole, nearly all for ordering the T1.5 metal
-  extractor `legmext15`, which the August 2026 patch removed, before their
-  first contact; in the whole 8 minutes 4,320 are. Armada and Cortex lose 129
-  openings between them, mostly to the same unit in games with Legion.
+- **Legion loses an eighth of its openings.** 2,577 of 19,397 Legion openings
+  (13%) are dropped whole, nearly all for ordering the T1.5 metal extractor
+  `legmext15`, which the August 2026 patch removed, before their first
+  contact. Armada and Cortex lose 129 openings between them, mostly to the
+  same unit in games with Legion.
 - **Random is common enough to matter.** 10,364 players (1.5%) picked Random
   or have no faction in the replay; their faction comes from what they
   ordered.
