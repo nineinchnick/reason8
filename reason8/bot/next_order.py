@@ -393,12 +393,22 @@ DECIDED = re.compile(
     r"(model chose|below threshold|nothing possible|no answers)(?: (\w+) [\d.]+)?"
 )
 NOT_CARRIED_OUT = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); (?:left to BARb|drawn again)$"
+    r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); "
+    r"(?:left to BARb|drawn again|waits|decided again)$"
 )
 #: The library marks a choice drawn again, in the same decision, after the order chosen
 #: could not be given (ADR 0007).
 AGAIN = "drawn again"
 ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)")
+#: The bot gave an order's commands itself (ADR 0008): what, and where or on what.
+GAVE = re.compile(
+    r"frame (\d+): (\w+) (\d+) (\w+): gave (\w+): "
+    r"(build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*)$"
+)
+#: How one of the bot's own orders ended.
+ORDER_END = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) ended ([a-z ]+) after (\d+) frames$")
+WAITS = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): waits \d+ s, then the model decides again$")
+PLACED_AGAIN = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) placed again, ")
 MODEL = re.compile(r"model (\S+) \((.*)")
 MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
 MODEL_TREES = re.compile(r": (\d+) trees, (\d+) nodes, (\d+) inputs")
@@ -407,13 +417,14 @@ MODEL_SKILL = re.compile(r"; (skill .*)$")
 POSITION = re.compile(r"position (\S+) \(start .*?\), (?:role (\S+), )?(\d+) usual metal spots")
 INPUTS = re.compile(r"frame \d+: \w+ \d+ \w+: inputs ")
 BARB_ORDERED = re.compile(r"frame \d+: \w+ \d+ \w+: BARb ordered (\S+)$")
-CARRIED_OUT = re.compile(r"frame \d+: \w+ (\d+) \w+: carried out (\S+), chosen at frame (\d+)$")
+CARRIED_OUT = re.compile(r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), chosen at frame (\d+)$")
 HELPS_BUILD = re.compile(r"frame \d+: \w+ \d+: \w+: helps build ")
 ENDED = re.compile(r"model orders ended at frame (\d+), (\w+): (.*); BARb takes over")
 CONTACT = re.compile(r"first contact at frame (\d+), (.*); the model goes on$")
 UNFINISHED = "its task ended unfinished"
-#: The reason the library gives for an order whose task ended within a second (OrderBook.h).
-AT_ONCE = "its task ended at once"
+#: The reasons the library gives for an order that ended within a second (OrderBook.h): of a
+#: BARb task it was given as, or, since the bot gives the commands itself, of the order.
+AT_ONCE = ("its task ended at once", "its order ended at once")
 FRAMES_PER_MINUTE = 30 * 60
 #: An order whose builder is idle again, or decided for again, within this many frames
 #: (one second) ended at once: it did not turn into work (``CARRIED_OUT_FRAMES`` of
@@ -478,6 +489,10 @@ def new_team() -> dict:
         "events": [],
         # (builder, the frame its order was chosen) of the orders carried out
         "carried": set(),
+        # (frame, builder unit, what) of the bot's own orders (OWN_EVENTS); `summary` counts
+        # them per minute and per builder unit
+        "own": [],
+        "own_ends": {},  # how the bot's own orders ended, by end
     }
 
 
@@ -490,9 +505,28 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         counts["barb_orders"] += 1
     elif carried := CARRIED_OUT.match(text):
         counts["carried_out"] += 1
-        counts["carried"].add((int(carried.group(1)), int(carried.group(3))))
+        counts["carried"].add((int(carried.group(3)), int(carried.group(5))))
+        counts["own"].append((int(carried.group(1)), carried.group(2), "carried_out"))
     elif HELPS_BUILD.match(text):
         counts["helped_build"] += 1
+    elif gave := GAVE.match(text):
+        counts["own"].append((int(gave.group(1)), gave.group(2), "given"))
+        command, place = gave.group(6), gave.group(8)
+        if command == "help build":
+            counts["helped_build"] += 1
+        elif place.startswith("usual spot"):
+            counts["extractors"]["usual spot"] += 1
+        elif place.startswith("metal spot"):
+            counts["extractors"]["other free spot"] = (
+                counts["extractors"].get("other free spot", 0) + 1
+            )
+    elif end := ORDER_END.match(text):
+        how = end.group(6)
+        counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
+    elif waits := WAITS.match(text):
+        counts["own"].append((int(waits.group(1)), waits.group(2), "waits"))
+    elif placed := PLACED_AGAIN.match(text):
+        counts["own"].append((int(placed.group(1)), placed.group(2), "placed_again"))
     elif decided := DECIDED.match(text):
         frame, kind, again, outcome, order = (
             int(decided.group(1)),
@@ -503,6 +537,7 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         )
         if again:
             counts["drawn_again"] += 1
+            counts["own"].append((frame, decided.group(2), "redrawn"))
         else:
             counts["idle_builders"] += 1
             counts["outcomes"][outcome] += 1
@@ -517,7 +552,9 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         counts["events"].append((int(frame), int(unit), kind, "failed", answer, reason))
         if reason == UNFINISHED or reason.startswith(AT_ONCE):
             counts["unfinished"] += 1
+            counts["own"].append((int(frame), failed.group(2), "ended_at_once"))
             return
+        counts["own"].append((int(frame), failed.group(2), "refused"))
         counts["not_given"] += 1
         counts["not_given_reasons"][reason] = counts["not_given_reasons"].get(reason, 0) + 1
     elif spot := ON_SPOT.match(text):
@@ -632,41 +669,101 @@ def at_once(decided: list[tuple]) -> dict[str, dict[str, int]]:
     return kinds
 
 
+#: What happened to the bot's own orders (ADR 0008), counted per minute and per builder unit:
+#: given (its commands sent), carried out (it lasted a second or started what it builds),
+#: refused (it could not be given: no place or target), redrawn (the choice drawn again after
+#: that), ended at once (within a second, so not carried out), placed again (a build that
+#: started nothing, at another place) and waits (the model chose nothing).
+OWN_EVENTS = (
+    "given",
+    "carried_out",
+    "refused",
+    "redrawn",
+    "ended_at_once",
+    "placed_again",
+    "waits",
+)
+
+
+def own_orders(counts: Mapping) -> dict | None:
+    """The bot's own orders of a team's `count_line` counts: the totals of `OWN_EVENTS`, how
+    the orders ended, and the same per game minute and per builder unit. None for a log of a
+    library that gave its orders as BARb's tasks."""
+    events = counts["own"]
+    if not any(what == "given" for *_, what in events):
+        return None
+
+    def tally(selected: Iterable[str]) -> dict[str, int]:
+        result = dict.fromkeys(OWN_EVENTS, 0)
+        for what in selected:
+            result[what] += 1
+        return result
+
+    minutes = max(frame // FRAMES_PER_MINUTE for frame, *_ in events) + 1
+    return {
+        **tally(what for *_, what in events),
+        "ended": dict(sorted(counts["own_ends"].items(), key=lambda item: (-item[1], item[0]))),
+        "by_minute": [
+            tally(what for frame, _, what in events if frame // FRAMES_PER_MINUTE == minute)
+            for minute in range(minutes)
+        ],
+        "by_builder": {
+            builder: tally(what for _, unit, what in events if unit == builder)
+            for builder in sorted({unit for _, unit, _ in events})
+        },
+    }
+
+
 def summary(counts: Mapping) -> dict:
     """One team's counts with the shares a reader looks for: of the idle builders, how many
     got an order the model decided and that was carried out, how many orders ended at once,
     by kind of answer, and how many were left to BARb; and the same by kind of builder and by
-    game minute."""
+    game minute. When the bot gives its orders' commands itself (``own_orders``), a decision
+    without an order is not left to BARb but waits: those are counted as ``without_order``,
+    and only the decisions the model had no answers for are ``left_to_barb``."""
     idle = counts["idle_builders"]
     decided = decisions(counts["events"], counts["carried"])
     left = _tally(status for *_, status in decided)["left_to_barb"]
     by_answer = at_once(decided)
     ended_at_once = sum(kind["ended_at_once"] for kind in by_answer.values())
     minutes = max((frame // FRAMES_PER_MINUTE for frame, *_ in decided), default=-1) + 1
+    own = own_orders(counts)
 
     def share(part: int) -> float | None:
         return round(part / idle, 3) if idle else None
 
+    def tally(statuses: Iterable[str]) -> dict[str, int]:
+        counted = _tally(statuses)
+        if own is not None:
+            counted["without_order"] = counted.pop("left_to_barb")
+        return counted
+
+    to_barb = counts["outcomes"]["no answers"] if own is not None else left
+    without_order = {"without_order": left - to_barb} if own is not None else {}
     return {
-        **{name: value for name, value in counts.items() if name not in ("events", "carried")},
+        **{
+            name: value
+            for name, value in counts.items()
+            if name not in ("events", "carried", "own", "own_ends")
+        },
+        "own_orders": own,
         "orders_chosen": dict(
             sorted(counts["orders_chosen"].items(), key=lambda item: (-item[1], item[0]))
         ),
         "decided_by_model": idle - left,
         "decided_by_model_share": share(idle - left),
-        "left_to_barb": left,
-        "left_to_barb_share": share(left),
+        "left_to_barb": to_barb,
+        "left_to_barb_share": share(to_barb),
+        **without_order,
         "ended_at_once": ended_at_once,
         "ended_at_once_share": share(ended_at_once),
         "by_answer": {kind: counts for kind, counts in by_answer.items() if counts["chosen"]},
         "by_kind": {
-            kind: _tally(status for _, builder_kind, _, status in decided if builder_kind == kind)
+            kind: tally(status for _, builder_kind, _, status in decided if builder_kind == kind)
             for kind in sorted({builder_kind for _, builder_kind, _, _ in decided})
         },
         "by_minute": [
-            _tally(
-                status for frame, _, _, status in decided if frame // FRAMES_PER_MINUTE == minute
-            )
+            tally(status for frame, _, _, status in decided if frame // FRAMES_PER_MINUTE == minute)
             for minute in range(minutes)
         ],
     }
