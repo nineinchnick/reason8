@@ -316,9 +316,10 @@ sequenceDiagram
 ```
 
 ```sh
-uv run reason8 context build --state-dir data/state-v7   # -> data/datasets/context_v3/
+uv run reason8 context build                  # data/state-v7 -> data/datasets/context_v3/
 uv run reason8 context check --table data/datasets/context_v3   # the join, on 20 games
-uv run reason8 context build --span opening --out data/datasets/context_v2   # openings only
+uv run reason8 context build --span opening --state-dir data/state \
+    --out data/datasets/context_v2              # openings only, from the earlier state
 uv run reason8 context measure                # on context_v2, validation
 uv run reason8 context measure --split test   # the numbers of context.md
 ```
