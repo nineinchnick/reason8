@@ -130,3 +130,6 @@ The [index](decisions/README.md) lists every record under its subject.
 - [`replay-learning.md`](research/replay-learning.md): what AlphaStar and the
   work after it say about learning a policy from replays and improving it by
   play, and what the first neural policy should take from it.
+- [`player-objectives.md`](research/player-objectives.md): which objectives
+  per player, from the game's milestones and by role, tell the team's result
+  beyond its economy.
