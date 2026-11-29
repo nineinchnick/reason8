@@ -3,7 +3,7 @@
 The skill we have for a player is the rating of their account (OpenSkill). It
 chooses the training games
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
-input of the first model
+input of the trees the bot plays
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
 but many things move it besides how a person plays, it can be gamed, and an
 experienced player on a new account starts low. This document looks for a
@@ -36,7 +36,8 @@ what one game shows is not the player. What can be used from it:
   average they play below it; the composite, averaged over a player's games,
   is the one place a score adds to the rating.
 - **The promising score is a different kind:** how likely the builder model
-  finds a player's orders, as accuracy is to chess. It needs the model first.
+  finds a player's orders, as accuracy is to chess. The models of the next
+  order can give it; it has not been computed.
 
 The findings in detail:
 
@@ -88,8 +89,8 @@ The findings in detail:
   floating, overflow and stalling of metal and energy (they barely repeat or
   relate to the rating), the spend ratio, and any score taken past first
   contact as a per-game label (it measures the fight). Reclaim and
-  resurrection, which set experienced players apart (ADR 0007), are only
-  orders here: the state of format 5 does not record what was reclaimed.
+  resurrection are only orders here: the state of format 5 does not record
+  what was reclaimed.
 
 ## 1. Prior work
 
@@ -492,7 +493,7 @@ different things, each of them a little.
 | 4 to 6      |        4,037 |   2,837 |          19.3 |                           30 |                 0.25 |
 | 6 and up    |        1,512 |   1,328 |          23.2 |                           19 |                 0.09 |
 
-The issue asks for new accounts that play like veterans. In this sample the
+The question was whether new accounts play like veterans. In this sample the
 new accounts play worse than their rating says: at the 19th percentile with a
 median rating of 23.2, against the 53rd at 28.8 for established ones. Their
 composite hardly follows their rating (0.09), so for them the two disagree
@@ -534,7 +535,7 @@ at all.
 What adopting a score would take:
 
 - **Re-simulated games for every game it scores**, since every candidate needs
-  the state; ADR 0007 already needs them for the decision table.
+  the state; the decision table needs them too (ADR 0015).
 - **Normalising per map and position** from enough games of each, and a rule
   for positions with few (the 48 here have 294 or more).
 - **The reclaim and resurrection that experienced players are known for:**
@@ -546,8 +547,8 @@ What adopting a score would take:
   slice chosen or weighted by the per-player composite and by the rating, and
   with the composite and the rating as inputs, and compare on held-out games
   and then in the game.
-- **A score of the orders themselves**, as accuracy is to chess: once the
-  model predicts every builder's next order, how likely it finds a player's
+- **A score of the orders themselves**, as accuracy is to chess: the models
+  predict every builder's next order, and how likely they find a player's
   orders compared with those of strong players is a score that needs no
   hand-chosen measure. Lichess's caveats would apply: the position, not only
   the player, sets how hard the right move is.
