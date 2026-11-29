@@ -93,12 +93,15 @@ order and what each one talks to.
 `bot export-reactions`, `bot export-next-order`, `bot build`
 : Export the bot's reaction delays, and what it needs besides the model to
   decide builders' next orders, into `ai/Reason8`; build the Reason8 AI from
-  BARb, `ai/Reason8` and the learned model
-  ([workflow](workflows.md#exporting-for-the-bot-and-building-it)).
+  BARb, `ai/Reason8` and the learned trees, or with `--policy` the neural
+  policy ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
+  [`policy-file.md`](policy-file.md#in-the-bot)).
 
 `bot game`, `bot check`
 : Write the start script of an 8v8 AI game; check from a replay and its engine
-  log (`--infolog`, required) that the model decided the AI's orders
+  log (`--infolog`, required) that the model decided the AI's orders; with
+  `--state`, compare the inputs the library logged with the state export of
+  the same game, the policy's entities among them
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings`

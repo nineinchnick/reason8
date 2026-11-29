@@ -46,21 +46,26 @@ in `ai/native`, built for the engine the AI is installed into: for Linux with
 a pinned toolchain, for Windows (`SkirmishAI.dll`) in BAR's own build image.
 Our changes are the command governor of
 [ADR 0004](0004-play-under-human-like-limits.md), the live state the model
-reads (economy, wind, units, first contact), and the model itself.
+reads (economy, wind, units, first contact, and for the policy the units,
+features and metal spots the team has), and the model itself.
 
-The library's model decides whenever the AI's folder holds one: the learned
-model, or without it a stand-in that knows only the builder and the minute.
-There is no other mode. `reason8 bot build --limits-only` builds
-`BARbLimited`, stock BARb under the same limits, with no model in its folder,
-so BARb decides every order; it is the fair opponent with the limits on
+The library's model decides whenever the AI's folder holds one: the neural
+policy of [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md), or
+without it the trees of ADR 0007, or without either a stand-in that knows only
+the builder and the minute. There is no other mode.
+`reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
+same limits, with no model in its folder, so BARb decides every order; it is
+the fair opponent with the limits on
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). Where our library
 cannot be built, `--library stock` installs the engine's: then BARb decides
 every order, under the reaction delays but without the command budget, and the
 live state is unknown.
 
-**Models run inside the library**, consulted during the game: first as data
-files the library evaluates with its own code, a runtime such as ONNX only
-when a model needs it, and no second process.
+**Models run inside the library**, consulted during the game: as data files
+the library evaluates with its own code, a runtime such as ONNX only when a
+model needs it, and no second process. The policy is a file of 32-bit weights
+behind a JSON header that `Policy.h` evaluates in plain C++, checked against
+test vectors PyTorch writes ([`policy-file.md`](../reference/policy-file.md)).
 
 **For what our models decide, the bot gives the engine's commands itself**
 (build this at this place, repair this unit, reclaim this wreck) instead of
@@ -71,14 +76,17 @@ of BARb's player-controlled type, which BARb's managers leave alone, and the
 library sends the commands and follows the order to its end. The library's
 helpers stay in use where they only answer questions: whether a site can be
 built on, whether a builder can reach a place, the map's metal spots, what is
-visible. Until a policy decides places and targets, a stand-in chooses them
-behind one interface, `PlacesAndTargets`: the metal spot players of the
-position usually take first, otherwise the nearest candidate the game allows.
-Whatever no model decides yet stays with BARb's manager for it, the army and
-unit micro at first, and is replaced the same way when a model for it exists.
-The bot never hands a layer back to BARb during a game: a builder for which
-the model chooses nothing waits and is decided for again; only a unit the
-model has no answers for at all is left to BARb.
+visible. The policy chooses the place or target among the candidates the game
+allows: the target or metal spot it scores highest, the first buildable cell
+it scores for any other structure, and it queues the later orders of a batch
+in one frame, as a player's drag. With the trees a stand-in chooses behind one
+interface, `PlacesAndTargets`: the metal spot players of the position usually
+take first, otherwise the nearest candidate the game allows. Whatever no model
+decides yet stays with BARb's manager for it, the army and unit micro at
+first, and is replaced the same way when a model for it exists. The bot never
+hands a layer back to BARb during a game: a builder for which the model
+chooses nothing waits and is decided for again; only a unit the model has no
+answers for at all is left to BARb.
 
 **Every game a result is taken from** is checked from its engine log and
 recorded replay with `reason8 bot check` first: that the AI loaded cleanly
@@ -106,7 +114,9 @@ that the model decided its builders' orders.
   before
   ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)). The
   gap is in what the model orders; the stand-in for places and targets is not
-  what holds the bot back.
+  what holds the bot back. The neural policy, which chooses places and targets
+  itself, finds targets for more jobs but plays worse past the opening
+  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
 - A model can read more of what the AI interface gives a team (line of sight
   and radar, enemy units in them, unit queues) by adding a binding in
   `ai/native`.

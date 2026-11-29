@@ -113,3 +113,16 @@ are reproduced. Reading the file takes 5 ms; a decision (the encoding and one
 order with every head) 0.65 ms on one core of the development machine, built
 with `-O2`, against 1.7 ms for the trees of `builder_v2`, whose file takes 7.3
 s to read.
+
+## In the bot
+
+`reason8 bot build --policy neural_policy_v1_no_strategy` copies the file to
+`reason8/policy.r8policy` in the AI folder (without `--policy` the trees play,
+as ADR 0007 decides). The library then reads it instead of the trees, gathers
+its inputs from the game as the samples hold them, masks and draws its
+answers, takes the target, metal spot or place it scores highest among those
+the game allows, and queues the later orders of a batch until its stop answer
+([`in-game.md`](in-game.md#when-the-model-decides)). In an 8v8 game a decision
+took about 0.8 ms to gather the inputs and 0.9 ms in the network on one core,
+against the 0.65 ms of the test, because the game's decisions have more
+entities than the first validation steps.

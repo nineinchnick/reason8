@@ -25,9 +25,12 @@ nothing measurable: a network trained without it scores the same, and one
 trained with it scores 0.4 points less when told another player's strategy, as
 the bot would be.
 
-None of this has been played. The scores are offline, the heads after the
-answer are given the player's answer, and the network does not run in the
-bot's library yet.
+Played by the bot's library against stock BARb, it is worse than the trees
+past the opening: 16% of BARb's built metal at 20:00 against 37%, with long
+drags of wind turbines, metal makers and dragon's teeth and few extractors
+([`evaluation.md`](../reference/evaluation.md#the-neural-policy)). The scores
+here are offline, and the heads after the answer are given the player's
+answer; in the game they follow the policy's own.
 
 What can be used:
 
@@ -36,8 +39,9 @@ What can be used:
   with its vector, strategy, entities and the orders of its batch, read fast
   enough that a run of 10 epochs takes 52 minutes on the RTX 4090.
 - `data/models/neural_policy_v1.pt` and the two ablations: the first policy of
-  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
-  ready to be evaluated in the library.
+  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md);
+  the one without the strategy runs in the bot's library
+  ([`policy-file.md`](../reference/policy-file.md)).
 - The design points ADR 0006 left open, as the record now states them: a place
   as an anchor and a cell, the network's shape, the strategy summary, and one
   decision per step for the orders of its batch.
@@ -275,13 +279,15 @@ of ADR 0004 is for the game to show.
 - **In the bot**: about 3.3 million multiply-adds a decision with every slot
   full, mostly the per-entity networks over 128 units, 256 features and up to
   160 spots. That is an estimate of a few tenths of a millisecond on one core
-  in plain C++ with vectorised loops, not measured; keeping 64 features would
-  cut it by about a third.
+  in plain C++ with vectorised loops; measured in the library, 0.65 ms on
+  validation steps and 0.86 ms in 8v8 games, plus 0.8 ms to read the game
+  ([`policy-file.md`](../reference/policy-file.md)).
 
 ## What it does not do yet
 
-- It is not played: whether better targets and the same answers make a better
-  player is for the paired games of ADR 0003, after the library evaluates it.
+- Better targets and the same answers did not make a better player in the
+  paired games of ADR 0003
+  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
 - No "wait" answer: the table has no rows where a player left a builder idle.
 - Jobs on an area (a reclaim or repair of a circle, 4% of jobs) are trained
   for the answer and the stop answer only, not for their centre or radius.
