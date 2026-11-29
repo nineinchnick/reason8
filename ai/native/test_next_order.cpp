@@ -277,6 +277,18 @@ void HeldBackAnswersAreNotChosen()
 /* What the library does when the order chosen cannot be given: it is held back
  * and the choice drawn again from the same answers without it, as if the mask had
  * removed it (NextOrders::DecideWithout). */
+void AnOrderNotGivenIsHeldBackUntilTheNextDecision()
+{
+	reason8::OrderBook book;
+	book.Failed(5, "reclaim", 100, reason8::NOT_GIVEN_FRAMES);  // no target: nothing was sent
+	EXPECT(book.HeldBack(5, "reclaim", 100 + reason8::NOT_GIVEN_FRAMES - 1));
+	EXPECT(!book.HeldBack(5, "reclaim", 100 + reason8::NOT_GIVEN_FRAMES));
+	// an order given that ended at once keeps its longer hold
+	book.Failed(5, "assist", 100);
+	book.Failed(5, "assist", 110, reason8::NOT_GIVEN_FRAMES);
+	EXPECT(book.HeldBack(5, "assist", 100 + reason8::COOL_DOWN_FRAMES - 1));
+}
+
 void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 {
 	reason8::OrderBook book;
@@ -317,6 +329,7 @@ int main()
 	OrdersEnterTheHistoryOnceCarriedOut();
 	AnOrderNotCarriedOutIsHeldBack();
 	HeldBackAnswersAreNotChosen();
+	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);

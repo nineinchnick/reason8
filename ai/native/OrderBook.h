@@ -28,11 +28,16 @@ namespace reason8 {
  * once. A builder idle again within a second was given nothing to do. */
 constexpr int CARRIED_OUT_FRAMES = 30;
 
-/* After an order could not be carried out, the same answer is held back for
- * the same builder for this long: 30 s of game time, long enough to stop the
- * loops of a builder given the same order again and again, short against an
- * opening of minutes. */
+/* After an order was given and ended at once, the same answer is held back
+ * for the same builder for this long: 30 s of game time, long enough to stop
+ * the loops of a builder given the same order again and again, short against
+ * an opening of minutes. */
 constexpr int COOL_DOWN_FRAMES = 30 * 30;
+/* An order that could not be given at all (no target for the job, no site)
+ * sent nothing, so trying it again costs no command: it is held back only
+ * until the builder's next decision, 5 s later, by which time a target may
+ * have come (a structure started, a unit damaged, a wreck). */
+constexpr int NOT_GIVEN_FRAMES = 5 * 30;
 
 /* Whether an order's task that ended after `lastedFrames` was not carried
  * out. A task that ended unfinished within a second did nothing; a job that
@@ -93,11 +98,12 @@ public:
 	}
 
 	/* The builder's order `answer` could not be carried out at `frame`: it is
-	 * held back for the builder, and dropped if it is still pending. Returns
-	 * whether it was pending (never entered the history). */
-	bool Failed(int unitId, const std::string& answer, int frame)
+	 * held back for the builder for `holdFrames`, and dropped if it is still
+	 * pending. Returns whether it was pending (never entered the history). */
+	bool Failed(int unitId, const std::string& answer, int frame, int holdFrames = COOL_DOWN_FRAMES)
 	{
-		heldBack[unitId][answer] = frame + COOL_DOWN_FRAMES;
+		int& until = heldBack[unitId][answer];
+		until = std::max(until, frame + holdFrames);
 		const auto found = pending.find(unitId);
 		if (found == pending.end() || found->second.answer != answer) {
 			return false;
