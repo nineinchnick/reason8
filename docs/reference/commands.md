@@ -76,6 +76,16 @@ order and what each one talks to.
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   [`builder-model.md`](builder-model.md)).
 
+`policy prepare|train|score`
+: Write the samples the neural policy learns from (every step of the decision
+  table with its entities, its strategy and the orders of its batch, and the
+  trees' scores of the held-out steps, into `data/cache/policy_samples_v1`);
+  train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`
+  for the ablations, `--epochs`, `--training-games`); score saved policies on
+  a split against the trees and the nearest-candidate baselines
+  ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  [`neural-policy.md`](../research/neural-policy.md)).
+
 `bot export-reactions`, `bot export-next-order`, `bot build`
 : Export the bot's reaction delays, and what it needs besides the model to
   decide builders' next orders, into `ai/Reason8`; build the Reason8 AI from
