@@ -232,7 +232,7 @@ def test_live_state_scripts_declare_the_same_functions():
     ours = build.live_state_script(True)
     stock = build.live_state_script(False)
     assert ours.count("{") == ours.count("}") and stock.count("{") == stock.count("}")
-    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 20
+    assert declarations(ours) == declarations(stock) and len(declarations(ours)) == 12
 
 
 def test_library_bindings_are_those_the_scripts_call():
@@ -241,7 +241,7 @@ def test_library_bindings_are_those_the_scripts_call():
         source = (REPO_ROOT / "ai" / "native" / name).read_text(encoding="utf-8")
         registered |= set(re.findall(r'RegisterGlobalFunction\("[\w@+]+ (Reason8\w+)\(', source))
     called = set(re.findall(r"(Reason8\w+)\(", build.live_state_script(True)))
-    assert called == registered and "Reason8NextOrder" in called
+    assert called == registered and "Reason8GiveOrder" in called
 
 
 NEXT_ORDER = {
@@ -269,16 +269,11 @@ def test_next_order_table():
     assert '\t"Some Map v1|P1|100 200|1 2|"\n};' in table
     with_role = build.next_order_table(NEXT_ORDER, {("Some Map v1", "P1"): "front/tech"})
     assert '\t"Some Map v1|P1|100 200|1 2|front/tech"\n};' in with_role
-    assert '\t"armmex MEX",\n\t"armwin ENERGY"\n};' in table
-    empty = build.next_order_table({})
-    assert (
-        "const array<string> USUAL_SPOTS;" in empty and "const array<string> BUILD_TASKS;" in empty
-    )
+    assert "BUILD_TASKS" not in table  # the library tells structures apart itself
+    assert "const array<string> USUAL_SPOTS;" in build.next_order_table({})
 
 
 def test_next_order_table_rejects_bad_input():
-    with pytest.raises(SystemExit, match="bad task"):
-        build.next_order_table({"tasks": {"armmex": "nothing"}})
     bad_map = {"metal_spots": [{**NEXT_ORDER["metal_spots"][0], "map": 'a"b'}]}
     with pytest.raises(SystemExit, match="bad map"):
         build.next_order_table(bad_map)
@@ -323,7 +318,7 @@ def test_assemble_with_next_order_files(tmp_path):
     files, facts = build.assemble(**inputs)
     assert "next_order.json" not in files and "stand_in.json" not in files
     assert "reactions.json" not in files
-    assert b"armmex MEX" in files["script/hard/reason8/next_order_table.as"]
+    assert b"Some Map v1|P1" in files["script/hard/reason8/next_order_table.as"]
     assert files["reason8/stand_in.txt"].endswith(b"armcom 0 armmex 0.6 assist 0.4\n")
     assert facts["stand_in_rows"] == 2 and facts["usual_metal_spot_positions"] == 1
     _, without = build.assemble(**make_inputs(tmp_path / "other", stock_hash))

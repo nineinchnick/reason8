@@ -131,18 +131,19 @@ if [ "$platform" = linux ]; then
 	verify_commit spring-static-libs "$static_libs_commit"
 fi
 
-# 3. our changes: the governor, the live state and the next orders (new
-#    files), the engine tag the library is built for, and the patches to
-#    BARb's own files
+# 3. our changes: the governor, the live state, the next orders and the
+#    bot's own orders (new files), the engine tag the library is built for,
+#    and the patches to BARb's own files
 barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
-	"$here/StandIn.h" "$here/Trees.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/NextOrder.h" "$here/NextOrder.cpp" "$barb/src/"
+	"$here/StandIn.h" "$here/Trees.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
+	"$here/PlacesAndTargets.h" "$here/NextOrder.h" "$here/NextOrder.cpp" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::NextOrderUnitIdle' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::NextOrderUnitCreated' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi
@@ -151,10 +152,10 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
 fi
 
-# 4. the tests of the command budget, of the choice and of the trees, with
-#    the same compiler (the trees' test with BARb's jsoncpp, against the
-#    builder model's test vectors); then the engine tree configured for the
-#    AI only, the one target built and stripped
+# 4. the tests of the command budget, of the choice, of the bot's own orders
+#    and of the trees, with the same compiler (the trees' test with BARb's
+#    jsoncpp, against the builder model's test vectors); then the engine tree
+#    configured for the AI only, the one target built and stripped
 cmake_options=(-G Ninja -Wno-dev
 	-DCMAKE_BUILD_TYPE=RELWITHDEBINFO
 	"-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O3 -g -DNDEBUG"
@@ -163,7 +164,7 @@ cmake_options=(-G Ninja -Wno-dev
 	-DBUILD_TESTING=OFF -DBUILD_spring-legacy=OFF -DBUILD_spring-headless=OFF
 	-DBUILD_spring-dedicated=OFF)
 test_options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
-tests=(test_budget test_next_order)
+tests=(test_budget test_next_order test_own_orders)
 vectors=$(realpath "$here/../../tests/models/builder_vectors.json")
 json_lib=$barb/src/lib
 if [ "$platform" = linux ]; then

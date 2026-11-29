@@ -82,7 +82,6 @@ void AiTaskAdded(IUnitTask@ task)
 
 void AiTaskRemoved(IUnitTask@ task, bool done)
 {
-	Reason8::OrderTaskEnded(task, done);  // Reason8:
 	Reason8::TaskEnded(task, done);  // Reason8:
 }
 

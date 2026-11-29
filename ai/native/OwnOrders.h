@@ -1,0 +1,212 @@
+/* Reason8 own orders: the commands the bot gives its builders and factories
+ * itself (ADR 0008), and what it has to keep track of to give them, without
+ * the engine. GPL-2.0-or-later.
+ *
+ * BARb's builder and factory managers used to do this silently: retry a site
+ * the engine refused, notice a dead target, keep two builders off one job,
+ * free a builder that got stuck. With the commands our own, each is handled
+ * here: an order ends when its builder is idle again, when it makes no
+ * progress for STUCK_FRAMES, or when a guard has lasted GUARD_FRAMES; a build
+ * that started nothing is placed again up to PLACE_ATTEMPTS times; a metal
+ * spot, a site or a feature belongs to one builder's order at a time. */
+
+#ifndef REASON8_OWN_ORDERS_H
+#define REASON8_OWN_ORDERS_H
+
+#include "PlacesAndTargets.h"
+
+#include <iterator>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace reason8 {
+
+/* The engine command an order is given as. */
+enum class Command {
+	BUILD,       // a unit by a factory, or a structure at a place
+	HELP_BUILD,  // repair a structure under construction: help build it
+	REPAIR,      // repair a damaged unit
+	RECLAIM,     // reclaim a feature
+	RESURRECT,   // resurrect a wreck
+	GUARD,       // guard a factory or builder, which assists it
+	WAIT,        // no command: the model chose nothing, decide again later
+};
+
+inline const char* CommandName(Command command)
+{
+	switch (command) {
+		case Command::BUILD: return "build";
+		case Command::HELP_BUILD: return "help build";
+		case Command::REPAIR: return "repair";
+		case Command::RECLAIM: return "reclaim";
+		case Command::RESURRECT: return "resurrect";
+		case Command::GUARD: return "guard";
+		case Command::WAIT: return "wait";
+	}
+	return "?";
+}
+
+/* How an order ended. */
+enum class End {
+	DONE,             // built, or the job's target is repaired, reclaimed, resurrected or gone
+	UNFINISHED,       // the builder is idle and what it started is still under construction
+	NOTHING_STARTED,  // a build that started nothing: the engine refused the site
+	STUCK,            // no progress for STUCK_FRAMES: stopped
+	TIMED_OUT,        // a guard that lasted GUARD_FRAMES, a wait that was waited out
+	DESTROYED,        // the builder is gone
+};
+
+inline const char* EndName(End end)
+{
+	switch (end) {
+		case End::DONE: return "done";
+		case End::UNFINISHED: return "unfinished";
+		case End::NOTHING_STARTED: return "nothing started";
+		case End::STUCK: return "stuck";
+		case End::TIMED_OUT: return "timed out";
+		case End::DESTROYED: return "destroyed";
+	}
+	return "?";
+}
+
+/* A builder that has neither moved STUCK_DISTANCE nor worked for this long is
+ * stuck: 20 s of game time, longer than a builder takes to turn and start. */
+constexpr int STUCK_FRAMES = 20 * 30;
+constexpr float STUCK_DISTANCE = 32.f;
+/* A guard ends after a minute, as BARb's did, so that the bot decides again
+ * for the builder instead of leaving it on one factory for the game. */
+constexpr int GUARD_FRAMES = 60 * 30;
+/* A builder for which the model chose nothing waits this long and is decided
+ * for again: 5 s of game time. */
+constexpr int NOTHING_WAIT_FRAMES = 5 * 30;
+/* A build that started nothing is given at most this many times, the place
+ * chosen again each time without the ones refused: the engine drops a build
+ * order now and then (BARb gives it twice) and a site can be blocked. */
+constexpr int PLACE_ATTEMPTS = 3;
+/* The engine can deliver a unit's idle event a few frames late, after the
+ * next order was given (BARb's idle units wait 20 frames for it): an idle
+ * event this soon after the commands were sent is not taken for the end of
+ * the order. A builder that really has nothing to do is found by LOST_FRAMES. */
+constexpr int IDLE_GRACE_FRAMES = 15;
+/* An order whose builder has no command this long after its commands were
+ * sent, the governor holding none, is over although no idle event said so: 1 s
+ * of game time. */
+constexpr int LOST_FRAMES = 30;
+/* A place or target the engine refused is not offered to the same order
+ * again, and to no order for this long: 30 s of game time. */
+constexpr int REFUSED_FRAMES = 30 * 30;
+
+/* One order the bot gave a builder or factory. */
+struct OwnOrder {
+	int unitId = -1;
+	std::string answer;  // the model's answer
+	Command command = Command::WAIT;
+	std::string built;   // BUILD: the unit or structure built
+	int targetId = -1;   // a unit or feature
+	int spot = -1;       // an extractor's metal spot
+	float x = 0.f;       // the place, or the target's position
+	float z = 0.f;
+	int facing = -1;
+	Pick pick = Pick::TARGET;
+	std::string place;   // how the place or target was chosen, for the log
+	int givenFrame = 0;
+	int sentFrame = 0;     // when its commands were last sent
+	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
+	int attempts = 1;
+	int startedUnit = -1;  // BUILD: what it started, once the engine created it
+
+	// progress, for STUCK_FRAMES
+	float lastX = 0.f;
+	float lastZ = 0.f;
+	int progressFrame = 0;
+
+	bool IsBuild() const { return command == Command::BUILD; }
+	bool IsStructure() const { return command == Command::BUILD && pick != Pick::TARGET; }
+};
+
+/* Whether `order`'s builder has made no progress for STUCK_FRAMES at `frame`:
+ * it is at (x, z) and `working` tells whether it uses or makes resources (it
+ * builds, repairs or reclaims). Moving or working is progress. */
+inline bool Stuck(OwnOrder& order, int frame, float x, float z, bool working)
+{
+	const float dx = x - order.lastX;
+	const float dz = z - order.lastZ;
+	if (working || dx * dx + dz * dz > STUCK_DISTANCE * STUCK_DISTANCE) {
+		order.lastX = x;
+		order.lastZ = z;
+		order.progressFrame = frame;
+		return false;
+	}
+	return frame - order.progressFrame >= STUCK_FRAMES;
+}
+
+/* Metal spots, features and sites taken by the orders of the bot's builders,
+ * so that one goes to one order at a time, and those the engine refused
+ * lately. A spot or feature is known by its id, a site by its place. */
+class Claims {
+public:
+	/* `unitId`'s order takes the spot or feature `id` of `pick`. */
+	void Take(Pick pick, int id, int unitId) { taken[{pick, id}] = unitId; }
+
+	/* `unitId`'s order plans a structure at (x, z) that covers `radius`. */
+	void TakeSite(float x, float z, float radius, int unitId) { sites.push_back({x, z, radius, unitId}); }
+
+	/* Whether another builder's order has the spot or feature. */
+	bool TakenByOther(Pick pick, int id, int unitId) const
+	{
+		const auto found = taken.find({pick, id});
+		return found != taken.end() && found->second != unitId;
+	}
+
+	/* Whether a structure of `radius` at (x, z) overlaps a site another
+	 * builder's order plans. */
+	bool SiteTakenByOther(float x, float z, float radius, int unitId) const
+	{
+		for (const Site& site : sites) {
+			const float reach = radius + site.radius;
+			const float dx = site.x - x;
+			const float dz = site.z - z;
+			if (site.unitId != unitId && dx * dx + dz * dz < reach * reach) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/* Everything `unitId`'s order took is free again. */
+	void Free(int unitId)
+	{
+		for (auto entry = taken.begin(); entry != taken.end();) {
+			entry = entry->second == unitId ? taken.erase(entry) : std::next(entry);
+		}
+		for (auto site = sites.begin(); site != sites.end();) {
+			site = site->unitId == unitId ? sites.erase(site) : std::next(site);
+		}
+	}
+
+	/* The engine refused the spot or feature `id` at `frame`. */
+	void Refused(Pick pick, int id, int frame) { refused[{pick, id}] = frame + REFUSED_FRAMES; }
+
+	bool IsRefused(Pick pick, int id, int frame) const
+	{
+		const auto found = refused.find({pick, id});
+		return found != refused.end() && frame < found->second;
+	}
+
+private:
+	struct Site {
+		float x;
+		float z;
+		float radius;
+		int unitId;
+	};
+	std::map<std::pair<Pick, int>, int> taken;    // -> the builder whose order has it
+	std::map<std::pair<Pick, int>, int> refused;  // -> until when
+	std::vector<Site> sites;
+};
+
+}  // namespace reason8
+
+#endif  // REASON8_OWN_ORDERS_H
