@@ -1,7 +1,13 @@
-# Public matches dataset and the first training slice
+# The match data, the slice and the data directory
 
-Findings from [`notebooks/01_matches.ipynb`](../../notebooks/01_matches.ipynb)
-, on the dump of 2026-11-21. The selection is reproducible with
+Where the data comes from, which games the training slice holds, how its
+replays are downloaded, and how the data directory is laid out. The numbers of
+the dumps are from
+[`notebooks/01_matches.ipynb`](../../notebooks/01_matches.ipynb), on the dump
+of 2026-11-21. Which games are learned from is decided in
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md), how they are
+downloaded and stored in
+[ADR 0010](../decisions/0010-download-and-store-the-data.md); the selection is
 `reason8.data.matches.select_matches()`.
 
 ## Sources
@@ -79,12 +85,10 @@ Columns that matter:
   (`Beyond All Reason test-<build>-<sha>`). A new engine ships every 1–3
   months; the game version changes every few days.
 
-## The first slice
+## The slice
 
-The slice is recorded as
-[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md).
-
-Defaults of `reason8.data.matches.select_matches()`:
+Defaults of `reason8.data.matches.select_matches()`
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)):
 
 maps
 : `Supreme Isthmus v2.1`, `All That Glitters v2.2.3`, `Rosetta 1.4.4`: the
@@ -123,15 +127,12 @@ at or above their map's median skill**.
 
 No other map has more than ~400 games after the same filters.
 
-**Openings:** 42,913 games × 16 = **687k player-openings**: ~22k per start
-position on Isthmus, ~20k on Glitters, ~1.1k on Rosetta: each of the 16
+42,913 games × 16 players = 687k players' games: about 22k per start position
+on Isthmus, 20k on Glitters and 1.1k on Rosetta, since each of the 16
 recommended start positions of a map ([`maps/`](../research/maps/README.md))
-is played once per game. Isthmus and Glitters are plenty for an opening model;
-Rosetta is small but enough for a frequency baseline and a check that the
-approach works beyond one map. Rosetta lobbies are much stronger than on the
-other maps, so the median is taken per map; one global median would keep fewer
-Glitters games and more Rosetta ones. Replay download and parsing time is the
-real constraint.
+is played once per game. Rosetta lobbies are much stronger than on the other
+maps, so the median is taken per map; one global median would keep fewer
+Glitters games and more Rosetta ones.
 
 ### Skill cutoff vs. the leaderboard
 
@@ -151,12 +152,12 @@ published, so it is estimated by ranking players active in the window by mu −
 | top 500 (estimated)      | 30.8             | 38.4      | 3,625                              |
 | Season 3 Large Team #100 | 40.5             | 49        | 132                                |
 
-**Decision:** keep the median lobby cutoff (per map). A top-500 lobby average
-leaves under 4k games and a top-100 one almost none, because even strong
-lobbies are mixed. Use the leaderboard levels *per player* instead: the slice
-already holds 101k openings by top-500-level players (mu ≥ 38.4, 783 distinct
-players) and 29k by top-100-level players, for weighting or a "strong players"
-evaluation set.
+A top-500 lobby average leaves under 4k games and a top-100 one almost none,
+because even strong lobbies are mixed, so the slice keeps the median lobby
+cutoff per map and picks strong players out per player
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)): it holds
+101k players' games by top-500-level players (mu ≥ 38.4, 783 distinct players)
+and 29k by top-100-level players.
 
 ### Engine and game versions in the slice
 
@@ -170,13 +171,12 @@ evaluation set.
 | 2026.09.02     | 65      | 0.2%     | 2             | 2026-11-16          |
 | **2026.09.03** | **814** | **1.9%** | 4             | 2026-11-16 .. 11-21 |
 
-199 distinct game versions in total. Only 814 slice games match the engine we
-have locally (`2026.09.03`). Re-simulating replays needs the exact engine and
-game version, so most of the slice needs other engines; reading the orders
-from the replay's commands needs none. How far back to go is settled in
-[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md): the whole
-window, across balance patches. `select_matches(min_build=...)` cuts at a
-patch if that ever changes
+199 distinct game versions in total. Re-simulating a replay needs its exact
+engine and game version, which `reason8 headless setup` fetches; reading the
+orders from the replay's commands needs neither. The data keeps the whole
+window, across balance patches
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md));
+`select_matches(min_build=...)` cuts at a patch if that ever changes
 ([`game-versions.md`](../research/game-versions.md)).
 
 ## Downloading the replays
@@ -209,30 +209,16 @@ before the column existed). The bucket's manifest is updated by
 (`sync pull replays`) also tells `download` which replays BAR's servers
 answered 404 for, so they aren't asked for again.
 
-The first sample, on 2026-11-22:
-
 ```sh
 uv run reason8 download --limit 100 --since 2026-05-23 --until 2026-11-22
 ```
 
-- 100 requests, **100 downloaded, none missing**: 408.9 MB in 102 s, so the
-  one-request-per-second limit, not bandwidth, sets the pace.
-- 34 All That Glitters, 33 Supreme Isthmus and 33 Rosetta games, from
-  2026-05-23 to 2026-11-20, on 68 game versions and 6 engines.
-- Replays average 4.09 MB (Glitters 3.41, Isthmus 4.07, Rosetta 4.80 MB; the
-  largest is 17.2 MB for a 78-minute game). The whole slice would be about 175
-  GB and 12 hours at this rate.
-
-The same command with `--limit 250`, run later that day for the per-position
-measurements of [`maps/`](../research/maps/README.md), asked for the next 150
-replays of the order: 150 downloaded, none missing, 689.2 MB in 151 s. The 250
-are 84 All That Glitters, 83 Supreme Isthmus and 83 Rosetta games.
-
-Parse times and failures for the first 100 replays are in
-[`replay-format.md`](replay-format.md#first-sample-of-the-slice). **Ask BAR's
-infrastructure developers before downloading more than this:** the storage is
-community-funded, and the acceptable rate and volume for thousands of replays
-is theirs to set.
+At one request a second the limit, not bandwidth, sets the pace: the first 100
+replays took 102 s. Replays average about 4 MB (Glitters 3.4, Isthmus 4.1,
+Rosetta 4.8 MB; the largest 17 MB, a 78-minute game), so the whole slice is
+about 175 GB and 12 hours of downloading. **Ask BAR's infrastructure
+developers before bulk downloads:** the storage is community-funded, and the
+acceptable rate and volume are theirs to set.
 
 ## Data layout
 
@@ -250,15 +236,51 @@ data/
     _index.jsonl      # every replay parsed, failures included
     date=2026-11-01/2026-11-01.commands.parquet
     date=2026-11-01/2026-11-01.games.parquet
-  state/              # re-simulated games: a state file and its tables per game
+  state/              # re-simulated games, 10 minutes, state format 5
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.jsonl.gz
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.game.parquet
-  state-v7/           # the same, for a batch in a state format of its own
+  state-v7/           # the same for 20 minutes in format 7: what the decision table reads
   matches/            # the match dumps, not partitioned
 ```
 
-In the bucket, `cloud/` also holds the failure records, logs and batch records
-of the cloud workers ([`cloud.md`](cloud.md)); it is not synced.
+These four areas are what `reason8 sync` copies to and from the bucket
+(`state-<name>` for any state area). In the bucket, `cloud/` also holds the
+failure records, logs and batch records of the cloud workers
+([`cloud.md`](cloud.md)); it is not synced.
+
+The rest of the data directory is local and made by the commands:
+
+`datasets/`
+: `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the decision
+  table `context_v3` and the policy table `policy_v1`
+  ([`context-dataset.md`](context-dataset.md)).
+
+`models/`
+: The counting baselines, the builders' trees (`whole_game/builder_v2.json`,
+  [`builder-model.md`](builder-model.md)) and the neural policies
+  ([`policy-file.md`](policy-file.md)).
+
+`cache/`, `scratch/`
+: The neural policy's samples (`cache/policy_samples_v1`), and temporary files
+  of training.
+
+`contact/`, `widgets/`, `logs/`
+: First contact of the re-simulated games, the players' user widgets, and the
+  context sample (`logs/context-sample.parquet`).
+
+`bar/`
+: The content folder of the headless engine: engines, game versions and maps
+  (`reason8 headless setup`).
+
+`native/`, `tools/`
+: The cached builds of our BARb library, and the pinned replay parser.
+
+`eval/`, `runs/`
+: Evaluation games (`reason8 eval games`) and single headless runs, by
+  convention.
+
+`apm/`, `reactions/`, `orders/`, `play-quality/`, `player-objectives/`
+: The outputs of the `analysis` commands.
 
 The day is the first ten characters of the replay's file name; a file whose
 name doesn't start with a date (our own test games) goes to `date=unknown`.
@@ -292,4 +314,4 @@ Without `since`/`until` the window is the last 182 days of whatever dump is
 cached, so it moves with each rebuild.
 
 The parsed replays of the slice become the opening dataset with
-`reason8 dataset`; see [`openings-dataset.md`](openings-dataset.md).
+`reason8 dataset` ([`openings-dataset.md`](openings-dataset.md)).
