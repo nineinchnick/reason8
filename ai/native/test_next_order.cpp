@@ -274,6 +274,30 @@ void HeldBackAnswersAreNotChosen()
 	EXPECT(Near(choice.possible.front().probability, 1.f));  // rescaled without it
 }
 
+/* What the library does when the order chosen cannot be given: it is held back
+ * and the choice drawn again from the same answers without it, as if the mask had
+ * removed it (NextOrders::DecideWithout). */
+void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
+{
+	reason8::OrderBook book;
+	const Answers answers = {{"repair", 0.5f}, {"resurrect", 0.4f}, {"reclaim", 0.1f}};
+	const auto possible = [&](const std::string& answer) { return !book.HeldBack(5, answer, 100); };
+	const auto first = Choose(answers, possible, 0.f);
+	EXPECT(first.outcome == Outcome::CHOSEN && first.chosen.name == "repair");
+	book.Chosen(5, first.chosen.name, 100);
+	EXPECT(book.Failed(5, "repair", 100));  // no target: never given
+	const auto again = Choose(answers, possible, 0.f);
+	EXPECT(again.outcome == Outcome::CHOSEN && again.chosen.name == "resurrect");
+	EXPECT(Near(again.possible.front().probability, 0.8f));  // rescaled without repair
+	EXPECT(again.candidates == 2);  // reclaim reaches the threshold once repair is out
+
+	// nothing is left once the only answer cannot be given: left to BARb
+	const Answers one = {{"assist", 1.f}};
+	book.Failed(6, "assist", 200);
+	const auto none = Choose(one, [&](const std::string& answer) { return !book.HeldBack(6, answer, 200); }, 0.f);
+	EXPECT(none.outcome == Outcome::NOTHING_POSSIBLE);
+}
+
 }  // namespace
 
 int main()
@@ -293,6 +317,7 @@ int main()
 	OrdersEnterTheHistoryOnceCarriedOut();
 	AnOrderNotCarriedOutIsHeldBack();
 	HeldBackAnswersAreNotChosen();
+	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

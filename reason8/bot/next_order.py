@@ -390,12 +390,15 @@ def run(args: argparse.Namespace) -> int:
 # --- the log of a game in which the model decided builders' orders (`reason8 bot check`)
 
 DECIDED = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): "
+    r"frame (\d+): (\w+) (\d+) (\w+): (drawn again: )?"
     r"(model chose|below threshold|nothing possible|no answers)(?: (\w+) [\d.]+)?"
 )
 NOT_CARRIED_OUT = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); left to BARb"
+    r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); (?:left to BARb|drawn again)$"
 )
+#: The library marks a choice drawn again, in the same decision, after the order chosen
+#: could not be given (ADR 0019).
+AGAIN = "drawn again"
 ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)")
 MODEL = re.compile(r"model (\S+) \((.*)")
 MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
@@ -460,6 +463,7 @@ def new_team() -> dict:
         "idle_builders": 0,  # times an idle builder needed an order and the model was consulted
         "outcomes": dict.fromkeys(OUTCOMES, 0),
         "not_given": 0,  # chosen, but no task could be made for it
+        "drawn_again": 0,  # choices drawn again after an order that could not be given
         "unfinished": 0,  # chosen and given, but its task ended unfinished
         "not_given_reasons": {},
         "orders_chosen": {},
@@ -471,7 +475,7 @@ def new_team() -> dict:
         "contact_frame": None,  # the team's first contact, when the model went on past it
         "ended": None,
         # (frame, builder, builder kind, outcome or "failed", answer, reason) in log order,
-        # for the orders that ended at once; `summary` drops them
+        # the reason of a choice drawn again `AGAIN`; `summary` drops them
         "events": [],
         # (builder, the frame its order was chosen) of the orders carried out
         "carried": set(),
@@ -491,15 +495,21 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     elif HELPS_BUILD.match(text):
         counts["helped_build"] += 1
     elif decided := DECIDED.match(text):
-        frame, kind, outcome, order = (
+        frame, kind, again, outcome, order = (
             int(decided.group(1)),
             decided.group(4),
             decided.group(5),
             decided.group(6),
+            decided.group(7),
         )
-        counts["idle_builders"] += 1
-        counts["outcomes"][outcome] += 1
-        counts["events"].append((frame, int(decided.group(3)), kind, outcome, order, None))
+        if again:
+            counts["drawn_again"] += 1
+        else:
+            counts["idle_builders"] += 1
+            counts["outcomes"][outcome] += 1
+        counts["events"].append(
+            (frame, int(decided.group(3)), kind, outcome, order, AGAIN if again else None)
+        )
         if outcome == "model chose":
             counts["orders_chosen"][order] = counts["orders_chosen"].get(order, 0) + 1
     elif failed := NOT_CARRIED_OUT.match(text):
@@ -537,19 +547,21 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
         }
 
 
-#: What came of a decision (`decisions`): the model's order carried out, not given, ended
-#: at once, or neither by the end of the log; or left to BARb before a choice.
-STATUSES = ("carried_out", "not_given", "ended_at_once", "pending", "no_choice")
+#: What came of a choice (`decisions`): the model's order carried out, not given, ended at
+#: once, or neither by the end of the log; left to BARb before a choice; or not given and
+#: drawn again, when the decision's status is that of the choice drawn again.
+STATUSES = ("carried_out", "not_given", "ended_at_once", "pending", "no_choice", "drawn_again")
 
 
 def decisions(events: list[tuple], carried: set[tuple[int, int]]) -> list[tuple]:
-    """(frame, builder kind, answer, status) of every decision of a team's events of
+    """(frame, builder kind, answer, status) of every choice of a team's events of
     `count_line`, the status one of `STATUSES`. A chosen order was not given when a failure
     of the same builder and answer that is not the end of its task follows in the decision's
-    frame; it ended at once when the builder's next decision or failure came within
-    `AT_ONCE_FRAMES`; it was carried out when the log says so (`carried`, by builder and the
-    frame it was chosen). Works for logs of every version: older libraries logged no task
-    ends, but a builder idle again within a second is decided for again within a second."""
+    frame, and drawn again when a choice drawn again follows that; it ended at once when the
+    builder's next decision or failure came within `AT_ONCE_FRAMES`; it was carried out when
+    the log says so (`carried`, by builder and the frame it was chosen). Works for logs of
+    every version: older libraries logged no task ends, but a builder idle again within a
+    second is decided for again within a second."""
     by_unit: dict[int, list[tuple]] = {}
     for event in events:
         by_unit.setdefault(event[1], []).append(event)
@@ -570,7 +582,9 @@ def decisions(events: list[tuple], carried: set[tuple[int, int]]) -> list[tuple]
                 and not event[5].startswith(AT_ONCE)
                 for event in later
             ):
-                status = "not_given"
+                drawn = [event for event in later if event[3] != "failed"]
+                again = drawn and drawn[0][0] == frame and drawn[0][5] == AGAIN
+                status = "drawn_again" if again else "not_given"
             elif later and later[0][0] - frame <= AT_ONCE_FRAMES:
                 status = "ended_at_once"
             elif (unit, frame) in carried:
@@ -588,9 +602,10 @@ def _tally(statuses: Iterable[str]) -> dict[str, int]:
     counts = dict.fromkeys(STATUSES, 0)
     for status in statuses:
         counts[status] += 1
+    decided = sum(counts.values()) - counts["drawn_again"]  # one per decision: its last choice
     return {
-        "idle_builders": sum(counts.values()),
-        "model_chose": sum(counts.values()) - counts["no_choice"],
+        "idle_builders": decided,
+        "model_chose": decided - counts["no_choice"],
         "carried_out": counts["carried_out"],
         "ended_at_once": counts["ended_at_once"],
         "left_to_barb": counts["no_choice"] + counts["not_given"],
@@ -611,7 +626,9 @@ def at_once(decided: list[tuple]) -> dict[str, dict[str, int]]:
             continue
         counts = kinds[answer_kind(answer, builder_kind, tasks)]
         counts["chosen"] += 1
-        if status != "pending":
+        if status == "drawn_again":
+            counts["not_given"] += 1
+        elif status != "pending":
             counts[status] += 1
     return kinds
 
@@ -622,9 +639,8 @@ def summary(counts: Mapping) -> dict:
     by kind of answer, and how many were left to BARb; and the same by kind of builder and by
     game minute."""
     idle = counts["idle_builders"]
-    chosen = counts["outcomes"]["model chose"]
-    left = idle - chosen + counts["not_given"]
     decided = decisions(counts["events"], counts["carried"])
+    left = _tally(status for *_, status in decided)["left_to_barb"]
     by_answer = at_once(decided)
     ended_at_once = sum(kind["ended_at_once"] for kind in by_answer.values())
     minutes = max((frame // FRAMES_PER_MINUTE for frame, *_ in decided), default=-1) + 1
@@ -637,8 +653,8 @@ def summary(counts: Mapping) -> dict:
         "orders_chosen": dict(
             sorted(counts["orders_chosen"].items(), key=lambda item: (-item[1], item[0]))
         ),
-        "decided_by_model": chosen - counts["not_given"],
-        "decided_by_model_share": share(chosen - counts["not_given"]),
+        "decided_by_model": idle - left,
+        "decided_by_model_share": share(idle - left),
         "left_to_barb": left,
         "left_to_barb_share": share(left),
         "ended_at_once": ended_at_once,

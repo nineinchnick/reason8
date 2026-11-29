@@ -283,3 +283,48 @@ def test_learned_model_log_counts():
     assert team["contact_frame"] == 6433 and team["ended"] is None
     assert (team["position"], team["role"], team["usual_spots"]) == ("P1", "sea", 10)
     assert team["idle_builders"] == 1 and team["inputs_logged"] == 1 and team["barb_orders"] == 1
+
+
+def test_a_choice_drawn_again_is_part_of_its_decision():
+    lines = [
+        # a rezbot's repair has no target: drawn again, resurrect, carried out
+        "frame 100: armrectr 5 other: model chose repair 0.50; 2 of 3 possible of 9 at 10% or "
+        "more: repair 0.50 resurrect 0.40 reclaim 0.10",
+        "frame 100: armrectr 5 other: cannot carry out repair: no target for repair; drawn again",
+        "frame 100: armrectr 5 other: drawn again: model chose resurrect 0.80; 2 of 2 possible "
+        "of 9 at 10% or more: resurrect 0.80 reclaim 0.20; held back after it could not carry "
+        "them out: repair",
+        "frame 130: armrectr 5 other: carried out resurrect, chosen at frame 100",
+        # a turret: nothing is left after its only job: left to BARb
+        "frame 4000: armnanotc 6 tower: model chose assist 1.00; 1 of 1 possible of 9 at 10% or "
+        "more: assist 1.00",
+        "frame 4000: armnanotc 6 tower: cannot carry out assist: no target for assist; drawn again",
+        "frame 4000: armnanotc 6 tower: drawn again: nothing possible; 0 of 0 possible of 9 at "
+        "10% or more; held back after it could not carry them out: assist; left to BARb",
+    ]
+    teams: dict[int, dict] = {}
+    for line in lines:
+        next_order.count_line(teams, 2, line)
+    team = next_order.summary(teams[2])
+    assert team["idle_builders"] == 2 and team["drawn_again"] == 2
+    assert team["not_given"] == 2 and team["not_given_reasons"] == {
+        "no target for repair": 1,
+        "no target for assist": 1,
+    }
+    assert team["decided_by_model"] == 1 and team["left_to_barb"] == 1
+    assert team["by_answer"]["repair"] == {
+        "chosen": 1,
+        "not_given": 1,
+        "ended_at_once": 0,
+        "carried_out": 0,
+    }
+    assert team["by_answer"]["resurrect"]["carried_out"] == 1
+    assert team["by_kind"]["other"] == {
+        "idle_builders": 1,
+        "model_chose": 1,
+        "carried_out": 1,
+        "ended_at_once": 0,
+        "left_to_barb": 0,
+    }
+    assert team["by_kind"]["tower"]["left_to_barb"] == 1
+    assert team["orders_chosen"] == {"assist": 1, "repair": 1, "resurrect": 1}

@@ -28,7 +28,10 @@
  * own reevaluation goes on for the rest. An order is carried out when its task lasts a
  * second (the library's OrderBook.h); one whose task ends sooner, or that cannot be given,
  * was not: the builder is left to BARb until BARb gives it something to do, and at the
- * builder's next idle the model decides again, without that answer for 30 s. Only orders
+ * builder's next idle the model decides again, without that answer for 30 s. An order that
+ * cannot be given (a job with no target, no free metal spot, a unit not available) is
+ * also held back, and the choice is drawn again at once from the same answers without it,
+ * as if the mask had removed it; the builder is left to BARb when none is left. Only orders
  * carried out enter the model's order history. The model's orders go on past the team's
  * first contact, which is logged, and end after the 20 minutes of game the model was
  * trained on (MODEL_ORDERS_SECONDS); then BARb decides for every unit.
@@ -60,6 +63,8 @@ AIFloat3 ownStart;
 float usualReach = 0.f;
 // a usual spot is the game's metal spot nearest to it, if one is this close
 const float USUAL_SPOT_RADIUS = 200.f;
+// The most answers one decision tries: at most ten reach the choice's threshold of 10%.
+const uint MAX_DRAWS = 10;
 
 // BARb's task type for each unit that a task builds (BUILD_TASKS)
 bool areBuildTasksRead = false;
@@ -358,17 +363,22 @@ IUnitTask@ NextOrderFor(CCircuitUnit@ unit, bool isFactory)
 	}
 	if (!areUsualSpotsChosen)
 		ChooseUsualSpots(unit.GetPos(ai.frame));
-	const string answer = NextOrder(unit);
-	if (answer.length() == 0) {
-		LeaveToBarb(unit.id);
-		return null;
-	}
-	string reason;
+	string answer = NextOrder(unit);
+	IUnitTask@ task = null;
 	int spot = -1;
-	IUnitTask@ task = isFactory ? FactoryTaskFor(unit, answer, reason)
-		: BuilderTaskFor(unit, answer, reason, spot);
+	// an order that cannot be given is removed from the decision, which is drawn again
+	// from the rest (docs/decisions/0019), until one can be given or none is left
+	for (uint drawn = 0; answer.length() > 0 && drawn < MAX_DRAWS; ++drawn) {
+		string reason;
+		@task = isFactory ? FactoryTaskFor(unit, answer, reason)
+			: BuilderTaskFor(unit, answer, reason, spot);
+		if (task !is null)
+			break;
+		answer = NextOrderWithout(unit, answer, reason);
+	}
+	if (task is null && answer.length() > 0)
+		OrderFailed(unit, answer, "not tried after " + MAX_DRAWS + " answers that could not be given");
 	if (task is null) {
-		OrderFailed(unit, answer, reason);
 		LeaveToBarb(unit.id);
 		return null;
 	}

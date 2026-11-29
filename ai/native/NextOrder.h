@@ -30,6 +30,12 @@ namespace reason8 {
  *                           const string& in reason)
  *       logs that the order chosen cannot be given: it is left to BARb, and
  *       held back for the builder for a while
+ *   string Reason8NextOrderWithout(CCircuitUnit@ builder,
+ *                                  const string& in order,
+ *                                  const string& in reason)
+ *       logs that the order chosen cannot be given, holds it back for the
+ *       builder for a while, and draws the choice again from the same
+ *       answers without it: the order drawn, "" when none is left
  *   bool Reason8OrderEnded(int builder, const string& in order, bool done,
  *                          int lastedFrames)
  *       logs the end of a model order's task; true when it ended at once:
