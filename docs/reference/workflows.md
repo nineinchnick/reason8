@@ -1,7 +1,10 @@
 # Workflows
 
-The usual tasks, one section each: when you do it, what happens between the
-parts, and the commands. The overview of how they fit together is in the
+The usual tasks, one section each, in the order the data flows: getting and
+parsing replays, the opening dataset, re-simulating replays for their state,
+the decision table and the models trained on it, building the bot, and playing
+it. Each says when you do it, what happens between the parts, and the
+commands. The overview of how they fit together is in the
 [README](../../README.md#how-it-works); every command is listed in
 [`commands.md`](commands.md), and has more in
 `uv run reason8 <command> --help`.
@@ -121,12 +124,15 @@ with build-automation widgets from it.
 
 ## Building the opening dataset
 
-After parsing, and again whenever more replays are parsed or the definition of
-an opening changes. Every build order of a player's opening becomes a row,
-split by game into train, validation and test
-([`openings-dataset.md`](openings-dataset.md)). Where an opening ends comes
-from first contact, measured on re-simulated games (next section) where there
-are some. The counting baselines are trained and scored on it.
+After parsing, and again whenever more replays are parsed or more games are
+re-simulated. The opening dataset `openings_v2` holds every player's build
+orders up to their first contact, split by game into train, validation and
+test ([`openings-dataset.md`](openings-dataset.md),
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
+It is used as data: the decision table takes its players and splits from it,
+the counting baselines are trained and scored on it, and the bot's usual metal
+spots per position come from it. First contact is measured on re-simulated
+games (next section) where there are some, and taken per position elsewhere.
 
 ```mermaid
 sequenceDiagram
@@ -235,11 +241,12 @@ sequenceDiagram
 
 ```sh
 uv run reason8 context sample          # once: -> data/logs/context-sample.parquet
-uv run reason8 headless list --out data/workers/context.txt --weights 6,4,3
-# on each machine, its part: the first 10 game minutes, 6 engines at once
-uv run reason8 headless batch --data-dir data/bar --out-dir data/state \
-    --jobs 6 --max-frame 18000 --list data/workers/context.1.txt
-uv run reason8 headless tables --state-dir data/state --check
+uv run reason8 headless list --state-dir data/state-v7 \
+    --out data/workers/context.txt --weights 6,4,3
+# on each machine, its part: the first 20 game minutes, 6 engines at once
+uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v7 \
+    --jobs 6 --max-frame 36000 --list data/workers/context.1.txt
+uv run reason8 headless tables --state-dir data/state-v7 --check
 ```
 
 `context sample` writes, next to the sample, how it was drawn: the rule, the
@@ -247,7 +254,10 @@ seed, the counts per map and the source dataset; it does not overwrite a
 sample without `--force`. Each list starts with `#` lines naming the sample it
 came from, which the batch skips. An engine needs 5 to 6 GB of memory, which
 decides `--jobs`. A batch can be stopped and run again: replays with a state
-file are skipped. To share out what is left, write the lists again.
+file are skipped. To share out what is left, write the lists again. The
+decision table reads `data/state-v7`, the games re-simulated for 20 minutes in
+state format 7; a new state format gets an area of its own (`state-<name>`),
+so two formats never mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
@@ -266,27 +276,28 @@ flowchart LR
     list["list of replays"]
     queue[("SQS queue<br/>one game each")]
     workers["spot instances<br/>reason8 cloud worker"]
-    bucket[("bucket<br/>replays/, state/")]
-    local[("data/state/")]
+    bucket[("bucket<br/>replays/, state-v7/")]
+    local[("data/state-v7/")]
     list -- "cloud run" --> queue
     queue --> workers
     bucket -- "replays" --> workers
     workers -- "state files, tables" --> bucket
-    bucket -- "sync pull state" --> local
+    bucket -- "sync pull state-v7" --> local
 ```
 
 ```sh
 uv run reason8 sync push replays            # the replays of the list, if not there yet
 uv run reason8 cloud up                     # the stack, at the pushed HEAD
+uv run reason8 cloud content --data-dir data/bar   # engines, games, maps
 uv run reason8 cloud run --list data/workers/context.txt --instances 10 \
-    --max-frame 18000
+    --max-frame 36000 --out-area state-v7
 uv run reason8 cloud status
-uv run reason8 sync pull state              # -> data/state
+uv run reason8 sync pull state-v7           # -> data/state-v7
 ```
 
 A list written for local machines works unchanged: only the replays' names
 count. Games whose state is already in the bucket are left out, so pushing the
-local state first (`reason8 sync push state`) keeps them from being played
+local state first (`reason8 sync push state-v7`) keeps them from being played
 again.
 
 ## Building the decision table and measuring models on it
@@ -318,11 +329,11 @@ sequenceDiagram
 
 ```sh
 uv run reason8 context build                  # data/state-v7 -> data/datasets/context_v3/
-uv run reason8 context check --table data/datasets/context_v3   # the join, on 20 games
+uv run reason8 context check                  # the join, on 20 games
+# what the state adds, on the openings-only table context.md measured
 uv run reason8 context build --span opening --state-dir data/state \
-    --out data/datasets/context_v2              # openings only, from the earlier state
-uv run reason8 context measure                # on context_v2, validation
-uv run reason8 context measure --split test   # the numbers of context.md
+    --out data/datasets/context_v2
+uv run reason8 context measure --split test   # reads context_v2 by default
 ```
 
 The learned model of
@@ -332,10 +343,54 @@ is trained on this table and written as a file the bot reads
 
 ```sh
 uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
-uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
-    --split test --reference builder_v1   # whole-game-model.md
+uv run reason8 model score data/models/whole_game/builder_v2.json --split test
 uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ```
+
+## Training the neural policy
+
+After the decision table, to train the policy of
+[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+which decides places and targets too. The policy table adds to the decision
+table's orders where each went and what it was done on, and the game's
+entities over time
+([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v1)). The
+samples hold both with the trees' scores of the held-out steps, so the trees
+are trained first. Training runs on the GPU. The network and its scores are in
+[`neural-policy.md`](../research/neural-policy.md), the file the bot reads in
+[`policy-file.md`](policy-file.md).
+
+```mermaid
+flowchart LR
+    decisions[("context_v3")]
+    trees[("whole_game/builder_v2")]
+    policy_table[("policy_v1")]
+    samples[("cache/policy_samples_v1")]
+    model[("neural_policy_v1*.pt")]
+    file[(".r8policy")]
+    bot["Reason8 AI"]
+    decisions -- "context policy" --> policy_table
+    decisions & policy_table & trees -- "policy prepare" --> samples
+    samples -- "policy train" --> model
+    model -- "policy export" --> file
+    file -- "bot build --policy" --> bot
+```
+
+```sh
+uv run reason8 context policy    # context_v3 + data/state-v7 -> data/datasets/policy_v1/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v1/
+uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v1_no_strategy
+uv run reason8 policy score data/models/neural_policy_v1_no_strategy.pt --split test
+# the batches it gives when it decides them from its own orders, as in the game
+uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
+# the file the library reads (.r8policy next to it) and the test vectors
+uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
+```
+
+The bot plays it when built with `--policy neural_policy_v1_no_strategy` (next
+section); without `--policy` the trees play
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ## Exporting for the bot and building it
 
@@ -357,28 +412,30 @@ sequenceDiagram
     Person->>Reactions: no arguments
     Reactions->>Repo: reactions.json, from reactions/idle.parquet
     Person->>NextOrder: --data-dir data/bar --game GAME
-    NextOrder->>Repo: next_order.json, stand_in.json, from context_v3
+    NextOrder->>Repo: next_order.json from openings_v2, stand_in.json from context_v3
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR
     Build->>Engine: BARb's own files
     Build->>Native: our library for the engine's tag and platform
     Native-->>Build: libSkirmishAI.so or SkirmishAI.dll, cached
     Build->>Repo: our scripts and data files
-    Build->>Models: --model whole_game/builder_v2, when it is there
-    Build->>Engine: AI/Skirmish/Reason8/VERSION/, with reason8/builder_model.json
+    Build->>Models: --model whole_game/builder_v2, or --policy NAME
+    Build->>Engine: AI/Skirmish/Reason8/VERSION/, with the model's file
 ```
 
 `reason8 bot export-reactions` writes the bot's reaction delays and batches
-(ADR 0004) from the reaction times of `reason8 analysis reactions`
-(`data/reactions/idle.parquet`). The learned model decides every builder's
-next order for the whole game. `bot build` copies it from the data directory's
-`models/` (`--model`: `whole_game/builder_v2` by default, the model of the
-first 20 minutes; another name there such as `builder_v1`, the openings'
-model, or a path; `none` for none); it is built from players' data and is
-never committed. Without it the AI plays `stand_in.json`, a stand-in that
-knows only the builder and the minute, and its log says which one plays. The
-game's BARb scripts come from the game package in the content folder. The
-first library build takes 5 to 7 minutes; later builds reuse it until
-`ai/native` changes.
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)) from the
+reaction times of `reason8 analysis reactions`
+(`data/reactions/idle.parquet`). `reason8 bot export-next-order` writes the
+usual metal spots of each position, from the openings, and the stand-in. The
+learned model decides every builder's next order for the whole game.
+`bot build` copies it from the data directory's `models/` (`--model`:
+`whole_game/builder_v2` by default, another name there or a path, `none` for
+none; `--policy NAME` plays the neural policy instead); it is built from
+players' data and is never committed. Without it the AI plays `stand_in.json`,
+a stand-in that knows only the builder and the minute, and its log says which
+one plays. The game's BARb scripts come from the game package in the content
+folder. The first library build takes 5 to 7 minutes; later builds reuse it
+until `ai/native` changes.
 
 ```sh
 uv run reason8 bot export-reactions
@@ -447,6 +504,8 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --state data/runs/team-isthmus.state.jsonl
 # with the learned model: also compare its logged inputs with the state
 #   --model data/models/whole_game/builder_v2.json
+# with the neural policy: compute its decisions again from the logged inputs
+#   --policy data/models/neural_policy_v1_no_strategy.r8policy
 ```
 
 With `--model` (the file the AI was built with) and the learned model playing,
@@ -458,12 +517,13 @@ budget and the model decided orders for every team.
 
 ## Paired evaluation games
 
-To judge a change of the bot where it counts: its economy at 4:00 and at first
-contact against stock BARb on the same spots
-([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
-[`evaluation.md`](evaluation.md)). Each seed is played twice with the sides
-swapped. The A/A test, stock BARb against itself, sets how many seeds a
-comparison needs.
+To judge a change of the bot where it counts: its economy at fixed minutes
+against stock BARb on the same spots
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md);
+[`evaluation.md`](evaluation.md) has the commands of every comparison so far).
+Each seed is played twice with the sides swapped. The A/A test, stock BARb
+against itself, sets how many seeds a comparison needs. `eval breakdown` says
+where the economy went, minute by minute, and does the same for human games.
 
 ```mermaid
 sequenceDiagram
@@ -472,7 +532,7 @@ sequenceDiagram
     participant Engines as headless engines
     participant Out as eval folder
     participant Report as reason8 eval report
-    participant Openings as reason8 eval openings
+    participant Breakdown as reason8 eval breakdown
     Person->>Games: --seeds 30 --jobs 7 --out DIR
     loop each seed, games a and b, --jobs at once
         Games->>Engines: 8v8, Reason8 against BARb, host with the widget
@@ -481,8 +541,8 @@ sequenceDiagram
     Games->>Out: teams.parquet
     Person->>Report: DIR
     Report-->>Person: Reason8's share of BARb's economy, with intervals
-    Person->>Openings: DIR
-    Openings-->>Person: can a classifier tell its openings from human ones
+    Person->>Breakdown: DIR --out DIR/breakdown
+    Breakdown-->>Person: made, lost, killed, stalls, idle, by minute
 ```
 
 ```sh
@@ -490,21 +550,27 @@ sequenceDiagram
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --seeds 30 --jobs 7 --out data/eval/reason8-vs-barb
-uv run reason8 eval report data/eval/reason8-vs-barb
-uv run reason8 eval openings data/eval/reason8-vs-barb
+    --minutes 20.5 --timeout 1800 --seeds 30 --jobs 7 \
+    --out data/eval/reason8-vs-barb
+uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
+uv run reason8 eval breakdown data/eval/reason8-vs-barb \
+    --out data/eval/reason8-vs-barb/breakdown
+# human players on the same map, for comparison
+uv run reason8 eval breakdown --humans "Supreme Isthmus" --games 300 \
+    --out data/eval/humans-supreme-isthmus/breakdown
 # the A/A test
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 ```
 
 A game with a `result.json` is not played again, so an interrupted run goes on
-with the same command. A game needs about 6 GB of memory; 60 games take about
-20 minutes on one machine.
+with the same command. A game needs about 6 GB of memory, which decides
+`--jobs`; what the games cost in time is in
+[`evaluation.md`](evaluation.md#what-the-games-cost).
 
 ## Playing a lobby game with the bot
 
 To play with the bot yourself, in the BAR client, and look at the game
-afterwards. Reason8 has played real-time 4v4 lobby games in the Windows client
+afterwards, for example in the Windows client
 ([`in-game.md`](in-game.md#installing-it-in-a-real-game)). Our tools never
 write into the real install: the bot is built into a test copy of the game's
 data with the same engine and game version, and copied into the install by
