@@ -1561,8 +1561,11 @@ private:
 				if (built == nullptr) {
 					return false;
 				}
-				if (Kind(unit->GetCircuitDef()) != FACTORY) {
-					// economy first: while the team stalls, what is not economy builds at low priority
+				if (Kind(unit->GetCircuitDef()) != FACTORY && (options & SHIFT_OPTION) == 0) {
+					// economy first: while the team stalls, what is not economy builds at low
+					// priority. BAR's priority is one state of the builder (the gadget
+					// unit_builder_priority), not part of an order, so the batch's first order
+					// sets it; a queued one would override it for the whole batch
 					const bool economy = built->IsMex() || built->GetDef()->IsNeedGeo()
 						|| circuit->GetEconomyManager()->GetEnergyMake(built) > 0.f;
 					unit->CmdBARPriority(economy || !Stalling() ? 1.f : 0.f);
