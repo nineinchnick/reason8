@@ -1,6 +1,6 @@
 """The army model of ADR 0017, trained by imitation on the army table.
 
 `samples` turns the decision points of the army table into arrays (the threat, the team's
-vector, the entities near the threat, and what the player answered); `command` is
-``reason8 army``.
+vector, the entities near the threat, and what the player answered); `network` is the
+model; `training` fits it; `command` is ``reason8 army``.
 """
