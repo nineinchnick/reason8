@@ -16,7 +16,8 @@ How well a model predicts what players did in held-out replays is quick to
 measure, but it is not how well the bot plays. The whole-game model predicts
 61.8% of players' next orders against 56.9% for the model of the openings, and
 the bot playing it built less, not more: 83% of stock BARb's metal value at
-10:00 against 91% ([`whole-game-model.md`](../research/whole-game-model.md),
+10:00 against 91% for the openings' model with BARb taking over at first
+contact ([`whole-game-model.md`](../research/whole-game-model.md),
 [`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
 
 Measures in the game are noisy and games are costly. Apex, a BARb fork, found
