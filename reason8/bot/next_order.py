@@ -403,6 +403,10 @@ AGAIN = "drawn again"
 #: answer that can be, in the same decision.
 FALLBACK = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): falls back to (\w+) [\d.]+, ")
 FELL_BACK = "fell back"
+#: Why an order could not be given when the library's budget of site search refused a
+#: search for it (ai/native/NextOrder.cpp): not that there is no site.
+SEARCH_REFUSED = "the site search budget of this decision or frame is used up"
+NOT_PLACED_AGAIN = re.compile(r"frame (\d+): \w+ \d+ \w+: \w+ not placed again: (.*)$")
 ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)")
 #: The bot gave an order's commands itself (ADR 0008): what, and where or on what.
 GAVE = re.compile(
@@ -509,6 +513,8 @@ def new_team() -> dict:
         "not_given": 0,  # chosen, but no task could be made for it
         "drawn_again": 0,  # choices drawn again after an order that could not be given
         "fell_back": 0,  # decisions given the most likely answer that could be given
+        # site searches the budget refused, for an order drawn or placed again, by minute
+        "search_refused_by_minute": {},
         "unfinished": 0,  # chosen and given, but its task ended unfinished
         "not_given_reasons": {},
         "orders_chosen": {},
@@ -570,6 +576,13 @@ def count_place(counts: dict, place: str) -> None:
         policy["places"]["cells_rank"].append(int(cell.group(1)))
     elif SITE_NEAR_POLICY.search(place):
         policy["places"]["site_finder"] += 1
+
+
+def count_refused(counts: dict, frame: int) -> None:
+    """A site search the budget refused at `frame`, counted by game minute."""
+    minute = str(frame // FRAMES_PER_MINUTE)
+    refused = counts["search_refused_by_minute"]
+    refused[minute] = refused.get(minute, 0) + 1
 
 
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
@@ -636,6 +649,9 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     elif end := ORDER_END.match(text):
         how = end.group(6)
         counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
+    elif placed := NOT_PLACED_AGAIN.match(text):
+        if placed.group(2) == SEARCH_REFUSED:
+            count_refused(counts, int(placed.group(1)))
     elif fallback := FALLBACK.match(text):
         counts["fell_back"] += 1
         counts["events"].append(
@@ -680,6 +696,8 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
             counts["own"].append((int(frame), failed.group(2), "ended_at_once"))
             return
         counts["own"].append((int(frame), failed.group(2), "refused"))
+        if reason == SEARCH_REFUSED:
+            count_refused(counts, int(frame))
         counts["not_given"] += 1
         counts["not_given_reasons"][reason] = counts["not_given_reasons"].get(reason, 0) + 1
     elif spot := ON_SPOT.match(text):
