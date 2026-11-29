@@ -13,15 +13,8 @@ uv run reason8 analysis apm --report    # every table this is drawn from
 
 The pass reads the commands, selections and events tables of the parsed
 replays ([`replay-format.md`](../reference/replay-format.md#tables)), a day
-per process (`--jobs`, 4 by default), 20 replays at a time. On the two weeks
-of the tables sample (2,830 replays) it took 325 s with 3 processes, where
-reading the JSON documents took 383 s with 4. The numbers below were measured
-from the tables of the whole slice, counting each kind of order in a frame
-([below](#what-counts-as-an-action)): about 3.5 hours with 3 processes on a
-machine that was also playing games, within 8 GB.
-
-The limits recommended for the bot are in ADR 0004; this document holds the
-measurements.
+per process (`--jobs`, 4 by default), 20 replays at a time. On the whole slice
+it took about 3.5 hours with 3 processes, within 8 GB.
 
 ## Summary
 
@@ -42,10 +35,11 @@ BAR's own counter does, changes the rates per minute by a few percent and
 raises the short bursts: the p90 of the most actions with widgets in any
 second goes from 11 to 13, in any 10 seconds from 47 to 56
 ([The count by kind of order](#the-count-by-kind-of-order)). The counts are
-not yet checked against BAR's own in-game number.
+not checked against BAR's own in-game number.
 
-Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the
-bot's action budget per skill band is rounded from these measurements.
+Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md), which
+owns the limits: the bot's action budget per skill band is rounded from these
+measurements, counted each kind of order in a frame.
 
 ## What counts as an action
 
@@ -319,12 +313,11 @@ and a p99 of 13.
 
 ## The count by kind of order
 
-Until 2026-11-28 this document counted at most one action a frame, as BAR's
-gadget does, and every command to a unit as the gadget would but for the frame
-a unit is finished. ADR 0004 now counts each kind of order in a frame and
-leaves out a new unit's first commands
-([What counts as an action](#what-counts-as-an-action)). The same games,
-counted both ways:
+How much the counting rule matters: the same games counted at most one action
+a frame, as BAR's gadget does, with every command to a unit counted (*each
+frame*), and as above, each kind of order in a frame and a new unit's first
+commands left out (*each kind*,
+[What counts as an action](#what-counts-as-an-action)):
 
 | per player-minute or player-game, all bands |   each frame |    each kind |
 | ------------------------------------------- | -----------: | -----------: |
@@ -351,10 +344,9 @@ counted both ways:
   11 in the five bands to 11, 12, 13, 14 and 14, in any 10 seconds from 35,
   42, 50, 49 and 48 to 38, 49, 59, 59 and 60.
 
-ADR 0004's bands are rounded from these figures. With the count by kind their
-1-second and 10-second caps rise (the 30-40 band's from 11 and 50 to 14 and
-60), the 40-and-up band's cap on a minute of the first two falls from 50 to 45
-(its p90 from 48 to 46), and the other caps stay within rounding.
+A budget rounded from one count does not fit the other: by kind, the 1-second
+and 10-second caps of the 30-40 band are 14 and 60, where by frame they would
+be 11 and 50.
 
 ## What is left open
 
