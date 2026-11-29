@@ -5,13 +5,15 @@
 --                        only copy; the game archive has none for this AI.
 --   profile     = hard   The only profile the variant is built with.
 --
--- Three are Reason8's own, read by our BARb library:
+-- Four are Reason8's own, read by our BARb library:
 --   command_budget       How the AI keeps to the action budget of ADR 0004.
 --   reaction_delays      Whether idle units wait as long as a player takes
 --                        to notice them (ADR 0004).
 --   skill                The player's skill the model is told (ADR 0007);
 --                        empty: the 90th percentile of the players it was
 --                        trained on.
+--   batch_cap            The most orders of a batch the neural policy gives
+--                        (ADR 0006); 1: one order a decision.
 
 local options = {
 	{
@@ -121,6 +123,16 @@ local options = {
 		desc = 'The rating of the player the model plays as, when it decides builders\' orders; empty: the 90th percentile of its training players.\nkey: skill',
 		type = 'string',
 		def = '',
+	},
+	{
+		key = 'batch_cap',
+		name = 'Batch cap',
+		desc = 'The most orders of one batch the neural policy queues for a builder; 1: one order a decision.\nkey: batch_cap',
+		type = 'number',
+		def = 8,
+		min = 1,
+		max = 16,
+		step = 1,
 	},
 }
 

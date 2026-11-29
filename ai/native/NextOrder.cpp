@@ -118,10 +118,10 @@ const char* const AT_ONCE_REASON = "its order ended at once";
 /* The policy's entities of every this many decisions of a team are logged,
  * from the first, for `reason8 bot check` to compare with the state export. */
 constexpr int ENTITIES_LOGGED_EVERY = 32;
-/* The most orders of one batch the bot gives (the policy was trained on at
- * most 16): later orders follow from the policy's own earlier ones, whose
- * mistakes carry on, and the builder is not decided for again until the
- * batch is done. */
+/* The most orders of one batch the bot gives unless the AI option batch_cap
+ * says otherwise (the policy was trained on at most 16): later orders follow
+ * from the policy's own earlier ones, whose mistakes carry on, and the
+ * builder is not decided for again until the batch is done. */
 constexpr int BATCH_CAP = 8;
 /* A structure's place: the cells around the policy's most likely anchors are
  * tried in the order of their joint probability, at most this many of each. */
@@ -558,7 +558,7 @@ public:
 		std::vector<OwnOrder> batch;
 		CCircuitDef* def = unit->GetCircuitDef();
 		OwnOrder before = first;
-		for (int position = 1; position < BATCH_CAP; ++position) {
+		for (int position = 1; position < batchCap; ++position) {
 			const PolicyModel::Heads* heads = policyModel->HeadsFor(before.answer);
 			const PreviousOrder previous = PreviousOf(unit, before);
 			const bool ends = heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop;
@@ -1747,7 +1747,7 @@ private:
 					          : "shared with an AI of this process")
 					+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 					+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
-					+ "; batches of at most " + std::to_string(BATCH_CAP));
+					+ "; batches of at most " + std::to_string(batchCap));
 				return;
 			}
 			whyNoPolicy = std::string("cannot read ") + POLICY_FILE + ": " + error;
@@ -1806,6 +1806,10 @@ private:
 	void UsePolicy(const std::shared_ptr<const PolicyNetwork>& loaded)
 	{
 		policyNetwork = loaded;
+		const char* cap = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), "batch_cap");
+		if (cap != nullptr && *cap != '\0') {
+			batchCap = std::clamp(std::atoi(cap), 1, policy::SEQUENCE);
+		}
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -2479,6 +2483,7 @@ private:
 	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
 	BatchTaken batchTaken;  // what the orders of the batch being decided took
 	bool entitiesLogged = false;  // the last decision's entities were logged
+	int batchCap = BATCH_CAP;
 	std::unordered_map<int, std::pair<int, std::vector<std::string>>> batchAnswers;  // by unit: frame, answers queued
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
