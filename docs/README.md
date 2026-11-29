@@ -127,3 +127,6 @@ The [index](decisions/README.md) lists every record under its subject.
   for the whole game, and how it compares with the openings' model.
 - [`policy-table.md`](research/policy-table.md): what the re-simulated games
   give a policy that decides places and targets, and the rules it has to beat.
+- [`replay-learning.md`](research/replay-learning.md): what AlphaStar and the
+  work after it say about learning a policy from replays and improving it by
+  play, and what the first neural policy should take from it.
