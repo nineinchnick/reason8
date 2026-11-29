@@ -371,7 +371,7 @@ def test_build_dataset(tmp_path):
         "parsed": 11,
     }
     assert manifest["opening"] == {
-        "definition": "docs/decisions/0019-end-openings-at-first-contact.md",
+        "definition": "docs/decisions/0015-learn-from-orders-joined-with-the-state-before-them.md",
         "window_seconds": 480,
         "cutoff": UNTIL_CONTACT,
         "contact": "a unit of the player other than a scout is hit by an enemy unit",

@@ -398,10 +398,11 @@ when it happens is measured on re-simulated replays
 the game at front positions, and not within 8 minutes at most tech positions.
 See [`openings-dataset.md`](docs/reference/openings-dataset.md) for the
 columns and the numbers, and
-[ADR 0019](docs/decisions/0019-end-openings-at-first-contact.md) for where an
-opening ends and how games are split. Counting baselines that predict the next
-build set the bar for every later model: [`results.md`](docs/results.md),
-measured as in [ADR 0016](docs/decisions/0016-evaluate-on-held-out-games.md).
+[ADR 0015](docs/decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)
+for where an opening ends and how games are split. Counting baselines that
+predict the next build set the bar for every later model:
+[`results.md`](docs/results.md), measured as in
+[ADR 0016](docs/decisions/0016-evaluate-on-held-out-games.md).
 
 ### Actions per minute
 

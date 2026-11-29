@@ -5,10 +5,10 @@ meets the enemy. After that, build orders answer raids and losses, and the
 replay's commands do not show what they answer. This document measures when
 players meet the enemy, per map and start position, on replays played again
 headlessly. The decision that follows from it is
-[ADR 0019](../decisions/0019-end-openings-at-first-contact.md): an opening
-ends at the player's first contact. Code: `reason8/openings/contact.py`,
-`reason8 headless batch` and the state export widget
-([`state-extraction.md`](state-extraction.md)).
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md):
+an opening ends at the player's first contact. Code:
+`reason8/openings/contact.py`, `reason8 headless batch` and the state export
+widget ([`state-extraction.md`](state-extraction.md)).
 
 ```sh
 # play the first 12 game minutes of a list of replays, 4 engines at once
@@ -39,8 +39,9 @@ definitions of contact move the median by about a minute either way. The
 sample is small (72 games, 45 to 51 players per position): enough to tell a
 position hit after 2 minutes from one hit after 4, not for half a minute.
 
-Used in [ADR 0019](../decisions/0019-end-openings-at-first-contact.md): an
-opening ends at the player's first contact by this definition, and in games
+Used in
+[ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md):
+an opening ends at the player's first contact by this definition, and in games
 not played again at the median of their map and position, which keeps 8 to 11%
 of orders given after contact and drops 8 to 16% of those given before.
 

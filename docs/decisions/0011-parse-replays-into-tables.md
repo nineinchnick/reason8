@@ -23,7 +23,8 @@ Players don't decide from their previous orders alone:
   expendable; buildings that explode when destroyed are kept apart from each
   other and from the rest of the base.
 - After first contact, orders react to raids and losses that the commands
-  don't show ([ADR 0019](0019-end-openings-at-first-contact.md)).
+  don't show
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - A command is an intention: orders are cancelled, replaced or never finished,
   so "ordered" and "built" differ.
 

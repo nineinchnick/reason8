@@ -5,7 +5,7 @@ the unit of the next step of an opening from the steps before it and what is kno
 the game: the player's faction, the map and the start position. A step is one decision:
 one drag of buildings or one quick run of clicks on a unit (the same unit at most 0.2 s
 after the order before, `reason8.openings.dataset.step_starts`) is one step. The
-dataset is `reason8.openings.dataset` (ADR 0019: an opening ends at the player's first
+dataset is `reason8.openings.dataset` (ADR 0015: an opening ends at the player's first
 contact with the enemy); how the models are scored is
 `reason8.models.evaluate` (ADR 0016).
 

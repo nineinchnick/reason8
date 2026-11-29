@@ -66,11 +66,11 @@ Measures
   resources and units every 5 game seconds and every hit between the sides
   (`reason8 headless run --snapshots`). A team's opening ends at its first
   contact, the first time a unit of it other than a scout is hit by the enemy
-  ([ADR 0019](../decisions/0019-end-openings-at-first-contact.md)), or after
-  the 8-minute opening window. At the last snapshot before that the harness
-  takes its metal and energy income, the metal and energy cost of its finished
-  units (`built_metal`, `built_energy`: the value of what it has built) and
-  the number of finished units.
+  ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)),
+  or after the 8-minute opening window. At the last snapshot before that the
+  harness takes its metal and energy income, the metal and energy cost of its
+  finished units (`built_metal`, `built_energy`: the value of what it has
+  built) and the number of finished units.
 
 Report
 : For each measure, the evaluated AI's total over the pairs as a share of the

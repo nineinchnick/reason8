@@ -7,7 +7,8 @@
 
 Replays record player commands, not the game state. Learning decisions with
 their context ([ADR 0011](0011-parse-replays-into-tables.md)), finding where
-an opening ends ([ADR 0019](0019-end-openings-at-first-contact.md)) and
+an opening ends
+([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)) and
 measuring the bot in the game
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)) all need to know
 what the game looked like: units, positions, resources, wind, who hit whom.

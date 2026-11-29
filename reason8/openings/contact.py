@@ -13,7 +13,7 @@ first hit between two units of opposite sides. This module reads those state fil
 each player's first contact (with the game and the opening orders from the replays'
 tables, `reason8.replays.tables`), and gives the dataset builder the frame at which an
 opening ends: the measured one for a game that was re-simulated, and otherwise the usual
-one of its map and start position (`POSITION_CUTOFF_SECONDS`). The decision is ADR 0019; the
+one of its map and start position (`POSITION_CUTOFF_SECONDS`). The decision is ADR 0015; the
 measurements are in docs/research/first-contact.md.
 """
 

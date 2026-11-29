@@ -24,7 +24,8 @@ Whole-game macro is learned from 1v1 games in milestone 2. PvE modes
 
 - Start positions need one definition, per map
   ([ADR 0014](0014-take-positions-from-the-map-metadata.md)), and so does
-  where an opening ends ([ADR 0019](0019-end-openings-at-first-contact.md)).
+  where an opening ends
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
 - The opening is learned with its context
   ([ADR 0011](0011-parse-replays-into-tables.md)), so even the first milestone
   re-simulates a sample of games.

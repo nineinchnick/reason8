@@ -20,7 +20,7 @@ the opening window, as Polars frames.
 An opening is a player's build orders until their first contact with the enemy, and at
 most the first 8 minutes (`reason8.openings.contact`): the measured contact when the game
 was re-simulated, and otherwise the usual one of the map and start position. Where an
-opening ends and how the games are split is ADR 0019; which games and openings are left
+opening ends is ADR 0015 and how the games are split ADR 0016; which games and openings are left
 out follows ADR 0009 (balance patches) and ADR 0014 (positions). The output, in
 ``<data dir>/datasets/openings_v2/``:
 
@@ -87,7 +87,7 @@ from reason8.replays.replay import GAME_SPEED, Replay
 
 NAME = "openings_v2"
 FORMAT = "reason8.openings/2"
-# Where an opening ends: at the player's first contact with the enemy (ADR 0019), or only
+# Where an opening ends: at the player's first contact with the enemy (ADR 0015), or only
 # at the end of the opening window, as in openings_v1.
 UNTIL_CONTACT = "contact"
 WHOLE_WINDOW = "window"
@@ -785,7 +785,8 @@ def build_dataset(
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code": _code_version(),
         "opening": {
-            "definition": "docs/decisions/0019-end-openings-at-first-contact.md",
+            "definition": "docs/decisions/"
+            "0015-learn-from-orders-joined-with-the-state-before-them.md",
             "window_seconds": seconds,
             "cutoff": cutoff,
             "contact": contact.MEASURES[contact.CONTACT] if until_contact else None,
