@@ -5,11 +5,14 @@ Usage::
     uv run reason8 army prepare                  # -> data/cache/army_samples_v1/
     uv run reason8 army train                    # -> data/models/army_v1.pt
     uv run reason8 army train --without enemies --name army_v1_no_enemies
+    uv run reason8 army score data/models/army_v1.pt ... --split validation
 
 `prepare` turns every decision point of the army table into fixed-size arrays
 (`reason8.army.samples`), with the team's vector from the decision table; a stopped run
 goes on where it stopped. `train` fits the network (`reason8.army.network`) by imitation
-on the training split (`reason8.army.training`).
+on the training split (`reason8.army.training`). `score` scores model files on a split
+with the protocol of ADR 0016, on the rows and with the measures of the rules in
+docs/research/army-baselines.md (`reason8.army.scoring`).
 """
 
 from __future__ import annotations
@@ -48,6 +51,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--without", action="append", choices=LEAVE_OUT, default=[])
     trainer.add_argument("--seed", type=int, default=None)
 
+    scorer = commands.add_parser("score", help="score army models on held-out games")
+    scorer.add_argument("models", type=Path, nargs="+")
+    scorer.add_argument("--samples", type=Path, default=samples.cache_dir())
+    scorer.add_argument("--table", type=Path, default=army.dataset_dir())
+    scorer.add_argument("--split", default="validation", choices=["validation", "test"])
+    scorer.add_argument("--rounds", type=int, default=1000)
+    scorer.add_argument("--send-threshold", type=float, default=None)
+    scorer.add_argument("--pull-back-threshold", type=float, default=None)
+    scorer.add_argument("--out", type=Path, default=None)
+
+
+def _write(text: str, out: Path | None) -> None:
+    print(text)
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n")
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -73,4 +93,16 @@ def run(args: argparse.Namespace) -> int:
             setattr(config, f"use_{group}", False)
         print(training.train(args.samples, args.out, config))
         return 0
-    raise ValueError(args.action)
+    from reason8.army import scoring
+
+    text = scoring.score(
+        args.samples,
+        args.table,
+        args.models,
+        args.split,
+        args.rounds,
+        args.send_threshold,
+        args.pull_back_threshold,
+    )
+    _write(text, args.out)
+    return 0
