@@ -1,8 +1,9 @@
 # Commands
 
-Everything runs as `uv run reason8 <command>`; `--help` on any of them says
-more. [`workflows.md`](workflows.md) shows, for each usual task, the commands
-in order and what each one talks to.
+Every `reason8` command, with its main options. Everything runs as
+`uv run reason8 <command>`; `--help` on any of them says more.
+[`workflows.md`](workflows.md) shows, for each usual task, the commands in
+order and what each one talks to.
 
 `download`
 : Download the match dumps and the replays of the training slice, politely
@@ -63,6 +64,13 @@ in order and what each one talks to.
   adds
   ([workflow](workflows.md#building-the-decision-table-and-measuring-models-on-it)).
 
+`model train|score|vectors`
+: Train the builders' model on the decision table and write the file the bot
+  evaluates; score saved models on a split; write the test vectors the bot's
+  evaluator is checked against
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+  [`builder-model.md`](builder-model.md)).
+
 `bot export`, `bot export-next-order`, `bot build`
 : Export the model's openings, and what the bot needs when the model decides
   builders' next orders, into `ai/Reason8`; build the Reason8 AI from BARb and
@@ -84,3 +92,22 @@ in order and what each one talks to.
   of each start position, on how many actions per minute people take, on how
   long they take to give an idle unit new orders, on scores of how well a
   player played the opening and on how many orders one action holds.
+
+## Using the S3 bucket
+
+The shared copy of the data directory lives in a private S3 bucket
+([ADR 0010](../decisions/0010-download-and-store-the-data.md)). Using it is
+opt-in: ask the maintainer for access, configure AWS credentials as usual
+(`aws configure` or `aws login`), and name the bucket:
+
+```sh
+export REASON8_S3_URI=s3://<bucket>       # or pass --s3-uri to each command
+uv run reason8 sync pull replays tables   # bucket -> data/
+uv run reason8 sync pull tables --since 2026-11-01 --until 2026-11-08  # a week
+uv run reason8 sync push                  # data/ -> bucket: every area
+```
+
+`sync` copies files that are missing or differ in size, merges the manifest
+and the parse index, and never deletes anything. With the bucket configured,
+`reason8 download` looks there before asking BAR's servers and uploads what it
+downloads from them.
