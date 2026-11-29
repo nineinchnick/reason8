@@ -26,7 +26,7 @@ BAR public object storage — `https://storage.uk.cloud.ovh.net/v1/AUTH_10286efc
 
 Tournaments, leagues and casts
 : A smaller hand-picked set of expert games (Alpha Cup, weekly leagues,
-  YouTube casts), used for evaluation and extra weight.
+  YouTube casts), meant for evaluation and extra weight; not used yet.
 
 ## The dumps
 
