@@ -60,7 +60,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from reason8.analysis.apm import ActionCounter
-from reason8.bot import budget, live_state, model_inputs, next_order
+from reason8.bot import budget, live_state, model_inputs, next_order, policy_inputs
 from reason8.game.maps import load_map_list
 from reason8.headless.state import read_records
 from reason8.models import trees
@@ -274,6 +274,10 @@ def run(args: argparse.Namespace) -> int:
             for team, lines in sorted(order_lines.items())
             if any(model_inputs.INPUTS_LINE.match(line) for line in lines)
         }
+    if args.state:
+        log["policy_inputs_by_team"] = policy_inputs.compare_game(
+            order_lines, args.state, Replay(document).meta.get("map")
+        )
     state_lines = log.pop("live_state_by_team")
     if args.state:
         log["live_state_by_team"] = {
