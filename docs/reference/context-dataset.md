@@ -141,8 +141,8 @@ no jobs.
 ## Rows
 
 One row per order and builder that got it. An order given to several builders
-at once is one decision of the player, and in the bot each of those builders
-asks the model on its own; the table keeps both views:
+at once is one decision of the player, while in the bot the model decides for
+each of those builders on its own; the table keeps both views:
 
 - `decision_index` numbers a player's orders, build orders and jobs together,
   in the order of the replay's stream. Every row of one order has the same
@@ -273,8 +273,8 @@ own_units
   then those that make up 99% of the added orders of the table's training
   games over the whole span (80 more), plus `com` (the commander): 161 in all.
   Every other type is counted as `other`. Keeping the opening's types first
-  lets a model of the opening table be scored on this one, its other types
-  folded into `other`.
+  lets a model trained on the opening dataset be scored on this one, its other
+  types folded into `other`.
 
 allies
 : `allies_<economy column>` and `allies_done_<type>`,
