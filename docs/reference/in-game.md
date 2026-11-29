@@ -762,19 +762,24 @@ Drawn again
 Waiting, and BARb
 
 : When no possible answer reaches 10%, or none is left after those that cannot
-  be given, the builder waits 5 s and the model decides again. Only a unit the
-  model has no answers for at all is left to BARb, until BARb gives it
-  something to do; BARb's orders to it enter the model's order history.
+  be given, the most likely answers the mask leaves, below 10% too, are tried
+  in their order, at most five: the first that can be given is the order, as a
+  player whose first idea does not work does the next best thing that does.
+  When none can, the builder waits 5 s and the model decides again. Only a
+  unit the model has no answers for at all is left to BARb, until BARb gives
+  it something to do; BARb's orders to it enter the model's order history.
 
 ```mermaid
 flowchart TD
     idle["a builder is idle"] --> model["the model decides,<br/>without the answers held back"]
-    model -->|"no answer of 10%"| wait["waits 5 s"]
+    model -->|"no answer of 10%"| fallback
     wait --> idle
     model --> place["place or target<br/>(PlacesAndTargets)"]
     place -->|"none"| again["held back 5 s,<br/>drawn again without it"]
     again --> place
-    again -->|"none left"| wait
+    again -->|"none left"| fallback["the most likely<br/>that can be given"]
+    fallback --> order
+    fallback -->|"none"| wait["waits 5 s"]
     place --> order["the bot's commands"]
     order -->|"nothing started"| placed["placed again,<br/>up to 3 times"]
     placed --> order

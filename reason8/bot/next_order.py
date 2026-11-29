@@ -394,11 +394,15 @@ DECIDED = re.compile(
 )
 NOT_CARRIED_OUT = re.compile(
     r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); "
-    r"(?:left to BARb|drawn again|waits|decided again)$"
+    r"(?:left to BARb|drawn again|waits|decided again|falls back|the next one falls back)$"
 )
 #: The library marks a choice drawn again, in the same decision, after the order chosen
 #: could not be given (ADR 0007).
 AGAIN = "drawn again"
+#: When nothing the decision drew can be given, the library falls back to the most likely
+#: answer that can be, in the same decision.
+FALLBACK = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): falls back to (\w+) [\d.]+, ")
+FELL_BACK = "fell back"
 ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)")
 #: The bot gave an order's commands itself (ADR 0008): what, and where or on what.
 GAVE = re.compile(
@@ -504,6 +508,7 @@ def new_team() -> dict:
         "outcomes": dict.fromkeys(OUTCOMES, 0),
         "not_given": 0,  # chosen, but no task could be made for it
         "drawn_again": 0,  # choices drawn again after an order that could not be given
+        "fell_back": 0,  # decisions given the most likely answer that could be given
         "unfinished": 0,  # chosen and given, but its task ended unfinished
         "not_given_reasons": {},
         "orders_chosen": {},
@@ -631,6 +636,18 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     elif end := ORDER_END.match(text):
         how = end.group(6)
         counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
+    elif fallback := FALLBACK.match(text):
+        counts["fell_back"] += 1
+        counts["events"].append(
+            (
+                int(fallback.group(1)),
+                int(fallback.group(3)),
+                fallback.group(4),
+                "model chose",
+                fallback.group(5),
+                FELL_BACK,
+            )
+        )
     elif waits := WAITS.match(text):
         counts["own"].append((int(waits.group(1)), waits.group(2), "waits"))
     elif placed := PLACED_AGAIN.match(text):
@@ -714,10 +731,20 @@ def decisions(events: list[tuple], carried: set[tuple[int, int]]) -> list[tuple]
         for index, (frame, _, builder_kind, outcome, answer, _) in enumerate(unit_events):
             if outcome == "failed":
                 continue
-            if outcome != "model chose":
-                result.append((frame, builder_kind, answer, "no_choice"))
-                continue
             later = unit_events[index + 1 :]
+            chosen_later = [event for event in later if event[3] != "failed"]
+            # the decision went on in the same frame, with an answer drawn again or the
+            # one it fell back to: this choice is part of it, not a decision of its own
+            superseded = (
+                bool(chosen_later)
+                and chosen_later[0][0] == frame
+                and chosen_later[0][5] in (AGAIN, FELL_BACK)
+            )
+            if outcome != "model chose":
+                result.append(
+                    (frame, builder_kind, answer, "drawn_again" if superseded else "no_choice")
+                )
+                continue
             if any(
                 event[3] == "failed"
                 and event[0] == frame
@@ -726,9 +753,7 @@ def decisions(events: list[tuple], carried: set[tuple[int, int]]) -> list[tuple]
                 and not event[5].startswith(AT_ONCE)
                 for event in later
             ):
-                drawn = [event for event in later if event[3] != "failed"]
-                again = drawn and drawn[0][0] == frame and drawn[0][5] == AGAIN
-                status = "drawn_again" if again else "not_given"
+                status = "drawn_again" if superseded else "not_given"
             elif later and later[0][0] - frame <= AT_ONCE_FRAMES:
                 status = "ended_at_once"
             elif (unit, frame) in carried:

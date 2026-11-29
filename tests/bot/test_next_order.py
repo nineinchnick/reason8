@@ -330,6 +330,32 @@ def test_a_choice_drawn_again_is_part_of_its_decision():
     assert team["orders_chosen"] == {"assist": 1, "repair": 1, "resurrect": 1}
 
 
+def test_a_fallback_is_part_of_its_decision():
+    lines = [
+        # nothing reaches 10% but what cannot be given: the library falls back to the next
+        "frame 200: armck 7 construction: model chose reclaim 0.60; 1 of 9 possible of 561 at "
+        "10% or more: reclaim 0.60 armwin 0.05",
+        "frame 200: armck 7 construction: cannot carry out reclaim: no target for reclaim; "
+        "drawn again",
+        "frame 200: armck 7 construction: drawn again: below threshold, best armwin 0.13; 0 of "
+        "8 possible of 561 at 10% or more: armwin 0.13; held back after it could not carry "
+        "them out: reclaim",
+        "frame 200: armck 7 construction: cannot carry out repair: no target for repair; the "
+        "next one falls back",
+        "frame 200: armck 7 construction: falls back to armwin 0.13, the most likely answer "
+        "that can be given, 2 of 8 possible",
+        "frame 230: armck 7 construction: carried out armwin, chosen at frame 200",
+    ]
+    teams: dict[int, dict] = {}
+    for line in lines:
+        next_order.count_line(teams, 2, line)
+    team = next_order.summary(teams[2])
+    assert team["idle_builders"] == 1 and team["fell_back"] == 1
+    assert team["not_given"] == 2
+    assert team["by_kind"]["construction"]["carried_out"] == 1
+    assert team["by_kind"]["construction"]["idle_builders"] == 1
+
+
 OWN_ORDER_LINES = [
     # an extractor on a usual spot, carried out and built
     "frame 25: armcom 1 commander: model chose armmex 0.98; 1 of 29 possible of 561 at 10% or "
