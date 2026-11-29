@@ -13,7 +13,7 @@ number and add it to the list below, which is in the same order.
 
 - [0001. Record decisions as ADRs](0001-record-decisions-as-adrs.md)
 - [0002. License the project GPL-2.0-or-later](0002-license-the-project-gpl-2-0-or-later.md)
-- [0003. Define success as in-game measures](0003-set-the-goal-and-judge-it-in-the-game.md)
+- [0003. Set the goal: a challenging player of its own, judged in the game](0003-set-the-goal-and-judge-it-in-the-game.md)
 - [0004. Play under human-like limits](0004-play-under-human-like-limits.md)
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
 - [0006. Next model: one neural policy that decides what, where and on what](0006-one-policy-decides-what-where-and-on-what.md)

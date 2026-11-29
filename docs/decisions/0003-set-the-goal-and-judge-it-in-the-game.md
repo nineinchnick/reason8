@@ -1,80 +1,84 @@
-# 0003. Define success as in-game measures
+# 0003. Set the goal: a challenging player of its own, judged in the game
 
 - **Status:** Accepted
-- **Date:** 2026-11-26
+- **Date:** 2026-11-29
 
 ## Context
 
-Reason8 is meant to play like a strong human teammate
-([README](../../README.md)). Models are trained to predict what players did
-([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)), and the
-first ones are scored on how often they predict the next build of held-out
-openings ([ADR 0016](0016-evaluate-on-held-out-games.md)). That says how well
-a model imitates the replays, not whether the bot plays well: a model can be
-right about most steps and still play an opening that falls apart in the game,
-and BARb decides much of what happens after a table says what to build
-([ADR 0017](0017-ship-the-model-as-tables-in-a-barb-variant.md)).
+Beyond All Reason ships an AI, BARb, that plays from hand-written rules and
+tables ([`barb.md`](../research/barb.md)). It is a useful opponent for
+practice, but it has no strategy to speak of, and it acts faster and on more
+information than a person can. Hundreds of thousands of public replays of
+human games exist, with every decision of every player in them
+([`dataset.md`](../reference/dataset.md)).
 
-Win rate is the obvious in-game measure, but it is too noisy for the number of
-games one machine can run. Apex, a BARb fork, ran an A/A test (the same AI on
-both sides) and found that telling a 10% change in game score apart takes
-about 1,100 paired games, against 28 pairs for "metal produced by minute 16"
-([`related-work.md`](../research/related-work.md)). An 8v8 game takes minutes
-of a core and gigabytes of RAM to simulate headlessly
-([`state-extraction.md`](../research/state-extraction.md)).
+How well a model predicts what players did in held-out replays is quick to
+measure, but it is not how well the bot plays. The whole-game model predicts
+61.8% of players' next orders against 56.9% for the model of the openings, and
+the bot playing it built less, not more: 83% of stock BARb's metal value at
+10:00 against 91% ([`whole-game-model.md`](../research/whole-game-model.md),
+[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
+
+Measures in the game are noisy and games are costly. Apex, a BARb fork, found
+that telling a 10% change in game score apart takes about 1,100 paired games,
+against 28 pairs for the metal produced by minute 16
+([`related-work.md`](../research/related-work.md)). Our A/A test, stock BARb
+against itself in paired 8v8 games, found that 3 seeds find a 10% difference
+in built metal and up to 11 in energy income and units
+([`evaluation.md`](../reference/evaluation.md#the-aa-test)). An 8v8 game of 20
+minutes takes about six minutes of a core and 6 GB of RAM
+([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
 
 ## Decision
 
-The first milestone succeeds when, on Supreme Isthmus 8v8:
+Reason8 is a bot for Beyond All Reason team games that challenges human
+players while playing under the constraints they have
+([ADR 0004](0004-play-under-human-like-limits.md)), tries to win, and is
+interesting for the strategies it uses. It is a player of its own, not BARb
+with a learned start. Team games come first; PvE modes and free-for-all games
+are out of scope for now
+([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)).
 
-1. **Human-like openings:** a classifier cannot tell the openings the Reason8
-   bot plays from human openings at the same start position. An opening here
-   is what gets built, in order, until first contact
-   ([ADR 0019](0019-end-openings-at-first-contact.md)), not the orders given:
-   people queue orders ahead because attention is scarce
-   ([ADR 0004](0004-play-under-human-like-limits.md)), so orders say more
-   about how a player spends attention than about the opening. Human builds
-   come from re-simulated games
-   ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)). The
-   classifier is trained on the openings of both and tested on games it has
-   not seen; the bot passes when it does no better than chance within its
-   interval.
-2. **Economy at least BARb's:** at 4:00 of game time, the bot's economy (metal
-   and energy income, and the value of what it has built) is at least that of
-   BARb at the same position, BARb playing under the same human-like limits as
-   the bot ([ADR 0004](0004-play-under-human-like-limits.md): reaction delays
-   and the work one look gives a unit), built as `BARbLimited` by
-   `reason8 bot build --limits-only`. Stock BARb reacts to every idle unit in
-   the same frame; against it the comparison would measure the limits, not the
-   decisions. A fixed minute, not each team's first contact: measured at its
-   own contact, a bot that meets the enemy later is measured later and looks
-   stronger than it is ([`evaluation.md`](../reference/evaluation.md)). It is
-   measured over N headless games, each played twice with the sides swapped,
-   on the same seeds; N is set by an A/A test of stock BARb against itself.
-   That test found 3 to 11 seeds enough to see a 10% difference, so N is 30
-   seeds, 60 games
-   ([`evaluation.md`](../reference/evaluation.md#the-aa-test)).
+Whether it succeeds is judged in the game, against stock BARb, in paired
+headless games: every seed played twice with the sides swapped, so that each
+team is compared with the opponent's team on the same start position.
 
-Prediction accuracy on held-out replays is a development metric: it compares
-models quickly and picks which ones are worth playing, but it is not the goal.
-Win rate is reported when there are enough games, not used to decide.
+- **Economy at fixed minutes** decides between versions of the bot: the value
+  of what each team has built and its metal and energy income, at the same
+  game time for both, today at 10:00, 15:00 and 20:00. Measured at each team's
+  first contact instead, a bot that meets the enemy later is measured later
+  and looks stronger than it is. A comparison is 10 to 30 seeds, which the A/A
+  test shows to be enough for a 10% difference.
+- **Win rate** is the goal measure. It needs whole games and many more of
+  them, so it is reported when the bot plays games to the end, and it is what
+  learning by playing optimises
+  ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
+- **Human-likeness**: a classifier trained on what the bot builds and on what
+  players at the same position build should do no better than chance on games
+  it has not seen. It compares what gets built, not the orders given, because
+  people queue orders ahead to save attention.
+
+With the human-like limits on, the fair opponent is BARb under the same limits
+(`BARbLimited`); with the limits off, stock BARb shows what the decisions
+alone are worth.
+
+Prediction of players' orders on held-out replays is a development measure
+([ADR 0016](0016-evaluate-on-held-out-games.md)): it compares models quickly
+and picks those worth playing, but it is not the goal.
 
 ## Consequences
 
 - Every model that is a candidate for the bot is played in the game, not only
-  scored on replays. The headless runs, the state export and the opening check
-  ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md),
-  [`in-game.md`](../reference/in-game.md)) become the evaluation harness.
-- The state export records each team's economy over the game, and an A/A run
-  of stock BARb comes before the first comparison.
-- The opening classifier needs what human players built, per position, from
-  the dataset's test split
-  ([ADR 0019](0019-end-openings-at-first-contact.md)): those games have to be
-  re-simulated. Until they are, the classifier on orders
-  (`reason8 eval openings`) is a stricter stand-in that also counts how orders
-  are given.
-- Economy at first contact is still reported, for information.
-- Later milestones add their own in-game measures (economy at later minutes,
-  team play), in the same style: a measure that a few dozen games can settle.
-- Revisit when Supreme Isthmus stops being a main map, or when the bot plays
-  beyond the opening and economy at 4:00 no longer says enough.
+  scored on replays; the paired games and their report
+  ([`evaluation.md`](../reference/evaluation.md)) are the harness.
+- Each game is checked from its engine log and replay before its result is
+  used, because a broken AI leaves its team standing still while the game runs
+  on.
+- Today the bot does not meet the measures: it has built 83% of stock BARb's
+  metal value at 10:00 and 39% at 20:00 with the limits off, and when it
+  played human openings a classifier still told its builds from human ones 84
+  to 92% of the time; the model's games have not been classified yet.
+- Games are only played on Supreme Isthmus so far; other maps test how far the
+  bot carries.
+- Revisit when win rate can be measured cheaply enough to decide on, or when
+  economy at fixed minutes stops telling better bots from worse.
