@@ -343,6 +343,77 @@ def _clip16(values: np.ndarray) -> np.ndarray:
     return np.clip(np.round(values), -32000, 32000).astype(np.int16)
 
 
+@dataclass
+class EntitySlots:
+    """Which entities of a team's view the slots of a sample hold: the indices of the units
+    chosen, nearest first, and each unit's, feature's and metal spot's slot by its id."""
+
+    units: np.ndarray
+    unit_slot: dict[int, int]
+    feature_slot: dict[int, int]
+    spot_slot: dict[int, int]
+    spots: int
+
+
+def entity_arrays(
+    view,
+    centre: tuple[float, float],
+    type_moves: np.ndarray,
+    arrays: dict[str, np.ndarray],
+    sample: int,
+) -> EntitySlots:
+    """Fill the entity arrays of row `sample` of `arrays` from a team's `view`
+    (`reason8.context.entities.TeamView`) around `centre`: the `MAX_UNITS` units and
+    `MAX_FEATURES` features nearest to it and every metal spot."""
+    units, features, spots = view.units, view.features, view.spots
+    chosen_units = _nearest(units["x"], units["z"], centre, MAX_UNITS)
+    count = chosen_units.size
+    arrays["units_type"][sample, :count] = units["type"][chosen_units]
+    arrays["units_side"][sample, :count] = units["side"][chosen_units]
+    arrays["units_task"][sample, :count] = units["task"][chosen_units]
+    arrays["units_dx"][sample, :count] = _clip16(units["x"][chosen_units] - centre[0])
+    arrays["units_dz"][sample, :count] = _clip16(units["z"][chosen_units] - centre[1])
+    health = units["health"][chosen_units]
+    arrays["units_health"][sample, :count] = np.where(
+        np.isnan(health), HEALTH_UNKNOWN, np.round(np.nan_to_num(health) * 100)
+    ).astype(np.uint8)
+    arrays["units_build"][sample, :count] = np.round(
+        np.clip(units["build"][chosen_units], 0, 1) * 100
+    ).astype(np.uint8)
+    arrays["units_age"][sample, :count] = np.clip(
+        units["place_age"][chosen_units] // 2, 0, 255
+    ).astype(np.uint8)
+    unit_types = units["type"][chosen_units]
+    moves = type_moves[np.clip(unit_types, 0, type_moves.size - 1)]
+    arrays["units_flags"][sample, :count] = (
+        UNIT_PRESENT
+        | np.where(units["finished"][chosen_units], UNIT_FINISHED, 0)
+        | np.where(units["in_sight"][chosen_units], UNIT_IN_SIGHT, 0)
+        | np.where(moves, UNIT_MOVES, 0)
+    ).astype(np.uint8)
+    unit_slot = {int(unit): k for k, unit in enumerate(units["unit_id"][chosen_units])}
+
+    chosen_features = _nearest(features["x"], features["z"], centre, MAX_FEATURES)
+    count = chosen_features.size
+    arrays["features_dx"][sample, :count] = _clip16(features["x"][chosen_features] - centre[0])
+    arrays["features_dz"][sample, :count] = _clip16(features["z"][chosen_features] - centre[1])
+    arrays["features_metal"][sample, :count] = features["metal"][chosen_features]
+    arrays["features_energy"][sample, :count] = features["energy"][chosen_features]
+    arrays["features_wreck"][sample, :count] = features["wreck_of"][chosen_features]
+    arrays["features_present"][sample, :count] = 1
+    feature_slot = {
+        int(feature): k for k, feature in enumerate(features["feature_id"][chosen_features])
+    }
+
+    count = min(spots["x"].size, MAX_SPOTS)
+    arrays["spots_dx"][sample, :count] = _clip16(spots["x"][:count] - centre[0])
+    arrays["spots_dz"][sample, :count] = _clip16(spots["z"][:count] - centre[1])
+    arrays["spots_metal"][sample, :count] = spots["metal"][:count]
+    arrays["spots_state"][sample, :count] = spots["state"][:count]
+    spot_slot = {int(spot): k for k, spot in enumerate(spots["spot"][:count])}
+    return EntitySlots(chosen_units, unit_slot, feature_slot, spot_slot, count)
+
+
 def game_samples(
     steps: pl.DataFrame,
     orders: pl.DataFrame,
@@ -383,51 +454,9 @@ def game_samples(
                 else (0.0, 0.0)
             )
 
-        chosen_units = _nearest(units["x"], units["z"], centre, MAX_UNITS)
-        count = chosen_units.size
-        arrays["units_type"][sample, :count] = units["type"][chosen_units]
-        arrays["units_side"][sample, :count] = units["side"][chosen_units]
-        arrays["units_task"][sample, :count] = units["task"][chosen_units]
-        arrays["units_dx"][sample, :count] = _clip16(units["x"][chosen_units] - centre[0])
-        arrays["units_dz"][sample, :count] = _clip16(units["z"][chosen_units] - centre[1])
-        health = units["health"][chosen_units]
-        arrays["units_health"][sample, :count] = np.where(
-            np.isnan(health), HEALTH_UNKNOWN, np.round(np.nan_to_num(health) * 100)
-        ).astype(np.uint8)
-        arrays["units_build"][sample, :count] = np.round(
-            np.clip(units["build"][chosen_units], 0, 1) * 100
-        ).astype(np.uint8)
-        arrays["units_age"][sample, :count] = np.clip(
-            units["place_age"][chosen_units] // 2, 0, 255
-        ).astype(np.uint8)
-        unit_types = units["type"][chosen_units]
-        moves = type_moves[np.clip(unit_types, 0, type_moves.size - 1)]
-        arrays["units_flags"][sample, :count] = (
-            UNIT_PRESENT
-            | np.where(units["finished"][chosen_units], UNIT_FINISHED, 0)
-            | np.where(units["in_sight"][chosen_units], UNIT_IN_SIGHT, 0)
-            | np.where(moves, UNIT_MOVES, 0)
-        ).astype(np.uint8)
-        unit_slot = {int(unit): k for k, unit in enumerate(units["unit_id"][chosen_units])}
-
-        chosen_features = _nearest(features["x"], features["z"], centre, MAX_FEATURES)
-        count = chosen_features.size
-        arrays["features_dx"][sample, :count] = _clip16(features["x"][chosen_features] - centre[0])
-        arrays["features_dz"][sample, :count] = _clip16(features["z"][chosen_features] - centre[1])
-        arrays["features_metal"][sample, :count] = features["metal"][chosen_features]
-        arrays["features_energy"][sample, :count] = features["energy"][chosen_features]
-        arrays["features_wreck"][sample, :count] = features["wreck_of"][chosen_features]
-        arrays["features_present"][sample, :count] = 1
-        feature_slot = {
-            int(feature): k for k, feature in enumerate(features["feature_id"][chosen_features])
-        }
-
-        count = min(spots["x"].size, MAX_SPOTS)
-        arrays["spots_dx"][sample, :count] = _clip16(spots["x"][:count] - centre[0])
-        arrays["spots_dz"][sample, :count] = _clip16(spots["z"][:count] - centre[1])
-        arrays["spots_metal"][sample, :count] = spots["metal"][:count]
-        arrays["spots_state"][sample, :count] = spots["state"][:count]
-        spot_slot = {int(spot): k for k, spot in enumerate(spots["spot"][:count])}
+        slots = entity_arrays(view, centre, type_moves, arrays, sample)
+        chosen_units, count = slots.units, slots.spots
+        unit_slot, feature_slot, spot_slot = slots.unit_slot, slots.feature_slot, slots.spot_slot
 
         # the anchors of a place: the builder, the previous order, friendly units, spots
         anchors_x = np.zeros(ANCHORS, np.float32)
