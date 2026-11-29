@@ -392,8 +392,9 @@ public:
 		for (const OrderBook::Order& order : book.Due(frame)) {
 			CarriedOut(order, frame);
 		}
-		for (auto unit = idle.begin(); unit != idle.end();) {  // busy since before this frame
-			unit = unit->second.busyFrom >= 0 && unit->second.busyFrom < frame ? idle.erase(unit) : std::next(unit);
+		for (auto unit = idle.begin(); unit != idle.end();) {  // busy since before this frame, or gone
+			const bool busy = unit->second.busyFrom >= 0 && unit->second.busyFrom < frame;
+			unit = busy || circuit->GetTeamUnit(unit->first) == nullptr ? idle.erase(unit) : std::next(unit);
 		}
 		if (frame % ECONOMY_FRAMES == 1) {
 			// what the AI reads at the start of a frame is the state at the end of the
