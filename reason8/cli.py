@@ -99,7 +99,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         ],
     ),
     ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
-    ("policy", policy_command, "prepare the samples of the neural policy (ADR 0006)"),
+    ("policy", policy_command, "prepare, train and score the neural policy (ADR 0006)"),
     (
         "bot",
         "the Reason8 AI, a BARb variant",

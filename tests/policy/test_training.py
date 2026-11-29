@@ -1,0 +1,153 @@
+"""Tests for training and scoring the neural policy, on synthetic samples."""
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from reason8.policy import network, samples, scoring, training
+
+ANSWERS = ["armck", "armmex", "armsolar", "assist", "reclaim", "<unknown>"]
+
+
+def inputs() -> samples.Inputs:
+    return samples.Inputs(
+        answers=ANSWERS,
+        numeric=["time_s", "metal"],
+        categorical={"faction": ["Armada", "Cortex"], "position": ["P1", "P2"]},
+        roles=["mex", "solar", "other"],
+        unit_types=["armck", "armmex", "<radar>"],
+        masks=[list(range(len(ANSWERS))), [1, 2, 3, 4, 5]],
+        mask_index={},
+        extractors=["armmex"],
+        maps=["Map"],
+    )
+
+
+def synthetic_part(count: int, match_id: int, generator: np.random.Generator) -> dict:
+    arrays = samples._empty(count)
+    arrays["numeric"] = generator.random((count, 2)).astype(np.float16)
+    arrays["categorical"] = generator.integers(0, 3, (count, 2)).astype(np.int16)
+    arrays["mask"] = generator.integers(0, 2, count).astype(np.int16)
+    units = 20
+    arrays["units_type"][:, :units] = generator.integers(0, 3, (count, units))
+    arrays["units_side"][:, :units] = generator.integers(0, 3, (count, units))
+    arrays["units_dx"][:, :units] = generator.integers(-500, 500, (count, units))
+    arrays["units_flags"][:, :units] = samples.UNIT_PRESENT | samples.UNIT_FINISHED
+    arrays["features_present"][:, :30] = 1
+    arrays["features_metal"][:, :30] = 50
+    arrays["spots_state"][:, :10] = generator.integers(0, 4, (count, 10))
+    arrays["spots_dx"][:, :10] = generator.integers(-900, 900, (count, 10))
+    arrays["orders_what"][:, :3] = generator.integers(0, 5, (count, 3))
+    arrays["orders_kind"][:, 0] = samples.EXTRACTOR
+    arrays["orders_spot"][:, 0] = generator.integers(0, 10, count)
+    arrays["orders_kind"][:, 1] = samples.STRUCTURE
+    arrays["orders_anchor"][:, 1] = 0
+    arrays["orders_cell"][:, 1] = generator.integers(0, samples.GRID**2, count)
+    arrays["orders_facing"][:, :2] = generator.integers(0, 4, (count, 2))
+    arrays["orders_has_place"][:, :2] = 1
+    arrays["orders_dx"][:, :2] = generator.integers(-300, 300, (count, 2))
+    arrays["orders_kind"][:, 2] = samples.RECLAIM_FEATURE
+    arrays["orders_target"][:, 2] = samples.MAX_UNITS + generator.integers(0, 30, count)
+    arrays["orders_stop"][:, :3] = [0, 0, 1]
+    arrays["orders_baseline"][:, [0, 2]] = generator.integers(0, 2, (count, 2))
+    arrays["match_id"] = np.full(count, match_id, np.int64)
+    arrays["player_slot"] = generator.integers(0, 3, count).astype(np.int16)
+    arrays["step_idx"] = np.arange(count, dtype=np.int32)
+    arrays["frame"] = generator.integers(0, 36000, count).astype(np.int32)
+    arrays["what"] = arrays["orders_what"][:, 0].copy()
+    arrays["builder_kind"] = generator.integers(0, 5, count).astype(np.int8)
+    arrays["map"] = np.zeros(count, np.int8)
+    arrays["in_opening"] = generator.integers(0, 2, count).astype(np.uint8)
+    arrays["clicked"] = generator.integers(0, 2, count).astype(np.uint8)
+    arrays["strategy_opening"] = generator.integers(-1, 3, (count, samples.OPENING))
+    arrays["strategy_opening"] = arrays["strategy_opening"].astype(np.int16)
+    arrays["strategy_factories"] = np.full((count, samples.FACTORIES), -1, np.int16)
+    arrays["strategy_roles"] = generator.integers(0, 2, (count, 2, 3)).astype(np.uint8)
+    arrays["strategy_known"] = np.ones((count, 2), np.uint8)
+    arrays["trees_top1"] = generator.integers(0, 2, count).astype(np.uint8)
+    arrays["trees_top3"] = np.maximum(arrays["trees_top1"], generator.integers(0, 2, count))
+    arrays["trees_log_loss"] = generator.random(count).astype(np.float32)
+    return arrays
+
+
+@pytest.fixture
+def directory(tmp_path):
+    generator = np.random.default_rng(0)
+    for split, games in (("train", 3), ("validation", 2)):
+        for game in range(games):
+            out = tmp_path / split / f"part-{split}-{game:06d}"
+            out.mkdir(parents=True)
+            for name, array in synthetic_part(40, 100 + game, generator).items():
+                np.save(out / f"{name}.npy", array)
+    manifest = {"built_at": "now", "inputs": inputs().to_json()}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    return tmp_path
+
+
+def test_the_network_stays_small():
+    shape = network.Shape(
+        answers=561, unit_types=598, roles=161, numeric=502, categories=(4, 4, 17, 6, 561)
+    )
+    assert network.weights(network.Policy(shape)) < 700_000
+    assert network.multiply_adds(shape) < 4_000_000
+
+
+def test_every_loss_is_finite(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = training.make_model(manifest, training.Config())
+    names = training.array_names(True, True)
+    batch = next(
+        training.batches(
+            training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
+        )
+    )
+    batch = training.with_strategy_kept(batch, 0.8, 0.5)
+    found = training.losses(model, batch, training.mask_table(manifest, torch.device("cpu")))
+    assert set(found) == set(training.HEADS)
+    for value, count in found.values():
+        assert torch.isfinite(value) and count > 0
+
+
+@pytest.mark.parametrize("entities", [True, False])
+def test_train_and_score(directory, tmp_path, entities):
+    config = training.Config(name="tiny", epochs=2, batch=16, warmup_steps=2, use_entities=entities)
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    document = torch.load(path, weights_only=False)
+    assert document["training"]["history"]
+    text = scoring.score(directory, [path], "validation", rounds=20)
+    assert "## The answer of the step" in text
+    assert "tiny, strategy not shown" in text
+    assert "tiny, strategy of another player" in text
+    assert ("### Places of structures" in text) == entities
+
+
+def test_training_resumes_from_its_checkpoint(directory, tmp_path):
+    config = training.Config(name="tiny", epochs=2, batch=16, warmup_steps=2, seed=1)
+    out = tmp_path / "models"
+    messages = []
+    training.train(directory, out, config, log=messages.append)
+    assert not (out / "tiny.checkpoint.pt").exists()
+    # a run that stopped after its first evaluation leaves its checkpoint
+    model = training.make_model(json.loads((directory / "manifest.json").read_text()), config)
+    state = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    optimiser = torch.optim.AdamW(model.parameters())
+    torch.save(
+        {
+            "config": config.to_json(),
+            "model": state,
+            "optimiser": optimiser.state_dict(),
+            "scheduler": torch.optim.lr_scheduler.LambdaLR(optimiser, lambda _: 1.0).state_dict(),
+            "step": 3,
+            "history": [],
+            "best": None,
+            "best_state": None,
+            "minutes": 1.0,
+        },
+        out / "tiny.checkpoint.pt",
+    )
+    messages.clear()
+    path = training.train(directory, out, config, log=messages.append)
+    assert any("resumed" in message for message in messages)
+    assert torch.load(path, weights_only=False)["training"]["steps"] > 3
