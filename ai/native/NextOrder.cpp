@@ -4,17 +4,20 @@
 
 #include "Choice.h"
 #include "Governor.h"
+#include "LiveEntities.h"
 #include "Model.h"
 #include "ModelInputs.h"
 #include "OrderBook.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
+#include "Policy.h"
 #include "StandIn.h"
 #include "Trees.h"
 
 #include "CircuitAI.h"
 #include "module/BuilderManager.h"
 #include "module/EconomyManager.h"
+#include "unit/enemy/EnemyManager.h"
 #include "resource/EnergyManager.h"
 #include "resource/MetalManager.h"
 #include "spring/SpringCallback.h"
@@ -46,10 +49,12 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <iterator>
 #include <utility>
 #include <vector>
@@ -64,8 +69,12 @@ using circuit::CCircuitUnit;
 using circuit::IBuilderTask;
 using circuit::IUnitTask;
 
-/* The learned model in the AI's folder (format reason8.builder-trees/1), copied
- * there by `reason8 bot build` when the data directory has one. */
+/* The neural policy in the AI's folder (format reason8.neural-policy/1), copied
+ * there by `reason8 bot build`: it decides when it is there (ADR 0006). */
+const char* const POLICY_FILE = "reason8/policy.r8policy";
+/* The learned trees in the AI's folder (format reason8.builder-trees/1), copied
+ * there by `reason8 bot build` when the data directory has one and no policy is
+ * installed. */
 const char* const MODEL_FILE = "reason8/builder_model.json";
 /* The stand-in's table in the AI's folder, written by `reason8 bot build`: the
  * model when there is no learned one. */
@@ -106,6 +115,35 @@ constexpr float JOB_RADIUS = 1500.f;
 constexpr float REACH_MARGIN = 64.f;
 /* The reason logged for an order that ended within a second. */
 const char* const AT_ONCE_REASON = "its order ended at once";
+/* The policy's entities of every this many decisions of a team are logged,
+ * from the first, for `reason8 bot check` to compare with the state export. */
+constexpr int ENTITIES_LOGGED_EVERY = 32;
+/* The most orders of one batch the bot gives (the policy was trained on at
+ * most 16): later orders follow from the policy's own earlier ones, whose
+ * mistakes carry on, and the builder is not decided for again until the
+ * batch is done. */
+constexpr int BATCH_CAP = 8;
+/* A structure's place: the cells around the policy's most likely anchors are
+ * tried in the order of their joint probability, at most this many of each. */
+constexpr int ANCHORS_TRIED = 3;
+constexpr int PLACES_TRIED = 64;
+/* A place whose build the engine refused is not tried again within this. */
+constexpr float REFUSED_PLACE_RADIUS = 48.f;
+/* When no cell the policy scores can be built on, BARb's site finder searches
+ * this far around its most likely place. */
+constexpr float POLICY_SITE_RADIUS = 400.f;
+/* Most features a team can see, for the buffer of getFeatures. */
+constexpr int MAX_FEATURES_SEEN = 30000;
+/* The engine's command ids a builder's work is read from (the state export's
+ * work lines read the engine's worker task). */
+constexpr int CMD_GUARD_ID = 25;
+constexpr int CMD_REPAIR_ID = 40;
+constexpr int CMD_RECLAIM_ID = 90;
+constexpr int CMD_RESTORE_ID = 110;
+constexpr int CMD_RESURRECT_ID = 125;
+constexpr int CMD_CAPTURE_ID = 130;
+/* The option of a command queued after the unit's others (shift). */
+constexpr short SHIFT_OPTION = 32;
 
 std::string Rounded(float probability)
 {
@@ -144,26 +182,186 @@ private:
 	Inputs lastInputs;
 };
 
+/* The neural policy behind the model interface (ADR 0006): the answers of
+ * the first order of a batch, and those of each later one, from the inputs
+ * the library gathers from the game (NextOrders::GatherPolicy); then, once an
+ * answer is chosen, the heads that point at its target, spot or place, and
+ * the stop answer. */
+class PolicyModel final : public AnswerModel {
+public:
+	using Gather = std::function<void(const IdleBuilder&, Inputs&, PolicyInputs&, EntitySlots&)>;
+
+	/* The heads of one order given its answer. */
+	struct Heads {
+		int answer = -1;
+		std::vector<float> given;
+		float stop = 0.f;  // the probability that this is the last order of the batch
+		std::vector<float> facing, targets, spots, anchors;
+	};
+
+	/* One decision: its inputs, and the order of the batch it is at. */
+	struct Decision {
+		IdleBuilder builder;
+		Inputs vector;
+		PolicyInputs inputs;
+		EntitySlots slots;
+		PolicyNetwork::Encoded encoded;
+		int position = 0;
+		PreviousOrder previous;
+		float previousX = 0.f;  // the previous order's place, on the map
+		float previousZ = 0.f;
+		std::vector<float> state;
+		std::vector<Heads> heads;  // of the answers tried for this order
+	};
+
+	PolicyModel(std::shared_ptr<const PolicyNetwork> network, Gather gather)
+		: network(std::move(network)), gather(std::move(gather)) {}
+
+	std::string Name() const override { return network->Name(); }
+
+	Answers Predict(const IdleBuilder& builder) override
+	{
+		const auto start = std::chrono::steady_clock::now();
+		decision = Decision();
+		decision.builder = builder;
+		gather(builder, decision.vector, decision.inputs, decision.slots);
+		const auto gathered = std::chrono::steady_clock::now();
+		decision.encoded = network->Encode(decision.inputs);
+		Answers answers = Next(0, PreviousOrder(), builder.x, builder.z);
+		const auto end = std::chrono::steady_clock::now();
+		gatherSeconds += std::chrono::duration<double>(gathered - start).count();
+		networkSeconds += std::chrono::duration<double>(end - gathered).count();
+		++decisions;
+		return answers;
+	}
+
+	/* The answers of order `position` of the batch, after `previous`, which is
+	 * at (x, z) on the map. */
+	Answers Next(int position, const PreviousOrder& previous, float x, float z)
+	{
+		decision.position = position;
+		decision.previous = previous;
+		decision.previousX = x;
+		decision.previousZ = z;
+		decision.state = network->Order(decision.encoded, position, previous);
+		decision.heads.clear();
+		const std::vector<float> logits = network->What(decision.state);
+		const float largest = *std::max_element(logits.begin(), logits.end());
+		Answers answers;
+		answers.reserve(logits.size());
+		double total = 0.0;
+		for (float logit : logits) {
+			total += std::exp(static_cast<double>(logit - largest));
+		}
+		const std::vector<std::string>& names = network->Answers();
+		for (std::size_t index = 0; index < logits.size(); ++index) {
+			const double probability = std::exp(static_cast<double>(logits[index] - largest)) / total;
+			answers.push_back({names[index], static_cast<float>(probability)});
+		}
+		return answers;
+	}
+
+	/* The heads of the current order given `answer`; null for an answer the policy does not have. */
+	const Heads* HeadsFor(const std::string& answer)
+	{
+		const int index = network->AnswerIndex(answer);
+		if (index < 0) {
+			return nullptr;
+		}
+		for (const Heads& heads : decision.heads) {
+			if (heads.answer == index) {
+				return &heads;
+			}
+		}
+		Heads heads;
+		heads.answer = index;
+		heads.given = network->Given(decision.state, index);
+		heads.stop = 1.f / (1.f + std::exp(-network->Stop(heads.given)));
+		heads.facing = network->Facing(heads.given);
+		heads.targets = network->Targets(decision.encoded, heads.given, decision.previous);
+		heads.spots = network->Spots(decision.encoded, heads.given);
+		heads.anchors = network->Anchors(decision.encoded, heads.given, decision.previous.hasPlace);
+		decision.heads.push_back(std::move(heads));
+		return &decision.heads.back();
+	}
+
+	std::vector<float> Cells(const Heads& heads, int anchor) const
+	{
+		return network->Cells(decision.encoded, heads.given, anchor);
+	}
+
+	const Decision& Current() const { return decision; }
+	const PolicyNetwork& Network() const { return *network; }
+
+	/* Mean milliseconds of a decision: gathering its inputs, and the network. */
+	double GatherMilliseconds() const { return decisions == 0 ? 0.0 : 1000.0 * gatherSeconds / decisions; }
+	double NetworkMilliseconds() const { return decisions == 0 ? 0.0 : 1000.0 * networkSeconds / decisions; }
+	int Decisions() const { return decisions; }
+
+private:
+	std::shared_ptr<const PolicyNetwork> network;
+	Gather gather;
+	Decision decision;
+	double gatherSeconds = 0.0;
+	double networkSeconds = 0.0;
+	int decisions = 0;
+};
+
+/* The log-softmax of `logits` over the entries that are not masked
+ * (policy::NEGATIVE); minus infinity for those that are. */
+std::vector<float> LogSoftmax(const std::vector<float>& logits)
+{
+	float largest = -std::numeric_limits<float>::infinity();
+	for (float logit : logits) {
+		if (logit > policy::NEGATIVE / 2) {
+			largest = std::max(largest, logit);
+		}
+	}
+	double total = 0.0;
+	for (float logit : logits) {
+		if (logit > policy::NEGATIVE / 2) {
+			total += std::exp(static_cast<double>(logit - largest));
+		}
+	}
+	std::vector<float> found(logits.size(), -std::numeric_limits<float>::infinity());
+	for (std::size_t index = 0; index < logits.size(); ++index) {
+		if (logits[index] > policy::NEGATIVE / 2) {
+			found[index] = static_cast<float>(logits[index] - largest - std::log(total));
+		}
+	}
+	return found;
+}
+
 /* What the library knows of a unit type for the inputs. */
 struct UnitFacts {
 	std::string name;
 	std::string kind;  // a builder kind of Model.h
 	bool moves = false;
 	float buildPower = 0.f;
+	int policyType = -1;      // its index among the policy's unit types
+	bool isExtractor = false;  // among the policy's extractors
+};
+
+/* A feature that does not move: read once. */
+struct FeatureFacts {
+	float x = 0.f;
+	float z = 0.f;
+	int defId = -1;
+	int wreck = -1;  // the policy's type index of what it is resurrected as, -1 for none
 };
 
 class NextOrders {
 public:
 	explicit NextOrders(CCircuitAI* circuit) : circuit(circuit), random(std::random_device()())
 	{
-		// the model decides whenever the AI's folder has one, the learned model or the
-		// stand-in; `reason8 bot build --limits-only` installs neither, and BARb decides
-		on = HasFile(MODEL_FILE) || HasFile(STAND_IN_FILE);
+		// the model decides whenever the AI's folder has one, the policy, the trees or
+		// the stand-in; `reason8 bot build --limits-only` installs none, and BARb decides
+		on = HasFile(POLICY_FILE) || HasFile(MODEL_FILE) || HasFile(STAND_IN_FILE);
 		if (on) {
 			LoadModel();  // at the start, while the game loads: reading the trees takes seconds
 		} else {
-			Log(std::string("no model in the AI's folder (") + MODEL_FILE + " or " + STAND_IN_FILE
-				+ "): BARb decides every order");
+			Log(std::string("no model in the AI's folder (") + POLICY_FILE + ", " + MODEL_FILE + " or "
+				+ STAND_IN_FILE + "): BARb decides every order");
 		}
 	}
 
@@ -187,13 +385,20 @@ public:
 			// frame before, the one the export writes a resource line for
 			lastSecond = ReadEconomy(frame - 1);
 		}
+		if (policyModel != nullptr && frame % SNAPSHOT_FRAMES == 1) {
+			Snapshot(frame - 1);  // likewise, the export's snapshot of the frame before
+		}
 	}
 
 	/* An idle event of one of the team's units: it is idle until it gets an order. */
 	void UnitIdle(int unitId)
 	{
 		if (on) {
-			idle[unitId] = {Engine()->Game_getCurrentFrame(Id()), -1};
+			const int frame = Engine()->Game_getCurrentFrame(Id());
+			idle[unitId] = {frame, -1};
+			if (policyModel != nullptr) {
+				SeenLine(unitId, frame);  // the export's idle line has the unit's place
+			}
 		}
 	}
 
@@ -226,9 +431,16 @@ public:
 
 		last = {builder, model->Predict(builder)};
 		const std::string chosen = Choose(def, "");
-		if (trees != nullptr && decisions++ % INPUTS_LOGGED_EVERY == 0) {
+		if (trees != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, trees->LastInputs());
 		}
+		if (policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
+			LogInputs(builder, policyModel->Current().vector);
+		}
+		if (policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0) {
+			LogEntities(builder);
+		}
+		++decisions;
 		return chosen;
 	}
 
@@ -327,7 +539,61 @@ public:
 			wait.untilFrame = wait.givenFrame + NOTHING_WAIT_FRAMES;
 			order = wait;
 		}
-		return Give(unit, *order);
+		std::vector<OwnOrder> batch;
+		if (policyModel != nullptr && order->command != Command::WAIT) {
+			batch = Batch(unit, *order);
+		}
+		batchTaken = BatchTaken();
+		return Give(unit, *order, batch);
+	}
+
+	/* The orders of the batch after `first`, decided one after the other until
+	 * the stop answer, drawn with the policy's probability that the order before
+	 * is the last (as the answer is drawn: a threshold of one half would almost
+	 * never end a drag, whose every order the policy finds about one in seven to
+	 * be the last), BATCH_CAP orders in all, or an order that cannot be given. */
+	std::vector<OwnOrder> Batch(CCircuitUnit* unit, const OwnOrder& first)
+	{
+		std::vector<OwnOrder> batch;
+		CCircuitDef* def = unit->GetCircuitDef();
+		OwnOrder before = first;
+		for (int position = 1; position < BATCH_CAP; ++position) {
+			const PolicyModel::Heads* heads = policyModel->HeadsFor(before.answer);
+			if (heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop) {
+				break;
+			}
+			TakeForBatch(unit, before);  // what it took, no later order of the batch takes
+			last.answers = policyModel->Next(position, PreviousOf(unit, before), before.x, before.z);
+			const std::string answer = Choose(def, "", position + 1);
+			if (answer.empty()) {
+				break;
+			}
+			std::string reason;
+			std::optional<OwnOrder> following = Prepare(unit, answer, reason);
+			if (!following) {
+				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
+					+ ", cannot be given: " + reason + "; the batch ends");
+				break;
+			}
+			batch.push_back(*following);
+			before = *following;
+		}
+		return batch;
+	}
+
+	/* `order` as the order before the next one of its batch, as the samples hold
+	 * it: its answer, and its place or target from the builder. */
+	PreviousOrder PreviousOf(CCircuitUnit* unit, const OwnOrder& order) const
+	{
+		PreviousOrder previous;
+		previous.answer = policyModel->Network().AnswerIndex(order.answer);
+		const EntitySlots& slots = policyModel->Current().slots;
+		previous.hasPlace = !(order.command == Command::BUILD && Kind(unit->GetCircuitDef()) == FACTORY);
+		if (previous.hasPlace) {
+			previous.dx = policy::Offset(order.x - slots.centreX);
+			previous.dz = policy::Offset(order.z - slots.centreZ);
+		}
+		return previous;
 	}
 
 	/* The task of an order starts: its commands go to the engine, through the
@@ -341,6 +607,24 @@ public:
 		OwnOrder& order = found->second.order;
 		if (order.command != Command::WAIT && !Send(unit, order)) {
 			found->second.endAt = circuit->GetLastFrame();  // its target went away since it was chosen
+			return;
+		}
+		SendBatch(unit, found->second.batch);
+	}
+
+	/* The orders of the batch, queued after the first in the same frame: one
+	 * action for each kind of order, as a player's drag (Budget.h). An order
+	 * whose target went away is left out. */
+	void SendBatch(CCircuitUnit* unit, std::vector<OwnOrder>& batch)
+	{
+		const bool factory = Kind(unit->GetCircuitDef()) == FACTORY;  // a factory queues without shift
+		for (auto queued = batch.begin(); queued != batch.end();) {
+			if (Send(unit, *queued, factory ? 0 : SHIFT_OPTION)) {
+				++queued;
+				continue;
+			}
+			Log(Who(unit->GetId()) + ": queued " + queued->answer + " left out: its target is gone");
+			queued = batch.erase(queued);
 		}
 	}
 
@@ -362,6 +646,7 @@ public:
 			return;
 		}
 		if (order.startedUnit < 0) {
+			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
 			if (order.attempts < PLACE_ATTEMPTS && PlaceAgain(unit, order)) {
 				return;
 			}
@@ -385,6 +670,9 @@ public:
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
 	{
+		if (policyModel != nullptr) {
+			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
+		}
 		const auto found = orders.find(builderId);
 		if (found != orders.end() && found->second.order.IsBuild() && found->second.order.startedUnit < 0) {
 			found->second.order.startedUnit = unitId;
@@ -397,6 +685,27 @@ private:
 		OwnOrder order;
 		IUnitTask* task = nullptr;
 		int endAt = -1;  // a frame at which it ends at once: its commands could not be sent
+		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
+	};
+
+	/* What the orders of a batch decided so far took: no later order of the
+	 * batch takes it again. */
+	struct BatchTaken {
+		std::set<std::pair<Pick, int>> ids;
+		std::vector<std::pair<std::pair<float, float>, float>> sites;  // place, radius
+
+		bool Has(Pick pick, int id) const { return ids.count({pick, id}) > 0; }
+		bool Overlaps(float x, float z, float radius) const
+		{
+			for (const auto& [place, other] : sites) {
+				const float dx = place.first - x;
+				const float dz = place.second - z;
+				if (dx * dx + dz * dz < (radius + other) * (radius + other)) {
+					return true;
+				}
+			}
+			return false;
+		}
 	};
 
 	/* The task of one of our orders: BARb's player-controlled type, so that BARb's
@@ -453,7 +762,15 @@ private:
 	bool Take(OwnOrder& order, const PlaceRequest& request, Pick pick, const std::vector<Candidate>& candidates,
 		std::string& reason, const char* none)
 	{
-		const int chosen = candidates.empty() ? -1 : places->Choose(request, pick, candidates);
+		std::string how;
+		int chosen = -1;
+		if (!candidates.empty() && policyModel != nullptr) {
+			chosen = PolicyChoice(order, request, pick, candidates, how);
+		} else if (!candidates.empty()) {
+			chosen = places->Choose(request, pick, candidates);
+			how = "the " + places->Name() + " of " + std::to_string(candidates.size()) + " " + PickName(pick)
+				+ (candidates.size() == 1 ? "" : "s");
+		}
 		if (chosen < 0 || chosen >= static_cast<int>(candidates.size())) {
 			reason = none;
 			return false;
@@ -468,9 +785,157 @@ private:
 			order.targetId = -1;
 		}
 		order.place = candidate.what + " at " + std::to_string(static_cast<int>(candidate.x)) + " "
-			+ std::to_string(static_cast<int>(candidate.z)) + ", the " + places->Name() + " of "
-			+ std::to_string(candidates.size()) + " " + PickName(pick) + (candidates.size() == 1 ? "" : "s");
+			+ std::to_string(static_cast<int>(candidate.z)) + ", " + how;
 		return true;
+	}
+
+	/* The candidate the policy finds most likely for the current order (its
+	 * target or metal spot, a geothermal vent nearest its place), with how it
+	 * was chosen in `how`; the nearest when the policy sees none of them. The
+	 * metal spots the order was ranked on keep their scores for placing it
+	 * again. */
+	int PolicyChoice(OwnOrder& order, const PlaceRequest& request, Pick pick, const std::vector<Candidate>& candidates,
+		std::string& how)
+	{
+		const std::string count = std::to_string(candidates.size()) + " " + PickName(pick)
+			+ (candidates.size() == 1 ? "" : "s");
+		const PolicyModel::Heads* heads = policyModel->HeadsFor(request.answer);
+		const EntitySlots& slots = policyModel->Current().slots;
+		if (heads != nullptr && pick != Pick::SITE) {
+			const bool spot = pick == Pick::SPOT;
+			const bool feature = request.answer == "reclaim" || request.answer == "resurrect";
+			// the logits of the group the order points into, as training masks them
+			std::vector<float> logits = spot ? heads->spots : heads->targets;
+			if (!spot) {
+				for (int slot = 0; slot < policy::TARGETS; ++slot) {
+					if ((slot >= policy::MAX_UNITS) != feature) {
+						logits[slot] = policy::NEGATIVE;
+					}
+				}
+			}
+			const std::vector<float> logProbabilities = LogSoftmax(logits);
+			int chosen = -1;
+			int seen = 0;
+			float best = 0.f;
+			for (std::size_t index = 0; index < candidates.size(); ++index) {
+				const int slot = spot ? slots.SpotSlot(candidates[index].id) : slots.TargetSlot(candidates[index].id, feature);
+				if (slot < 0 || !std::isfinite(logProbabilities[slot])) {
+					continue;
+				}
+				++seen;
+				if (chosen < 0 || logProbabilities[slot] > best) {
+					chosen = static_cast<int>(index);
+					best = logProbabilities[slot];
+				}
+			}
+			if (spot) {
+				order.ranked.clear();
+				for (int slot = 0; slot < slots.spots; ++slot) {
+					if (std::isfinite(logProbabilities[slot])) {
+						RankedPlace place;
+						place.spot = slots.spotIndices[slot];
+						place.x = slots.spotPlaces[2 * slot];
+						place.z = slots.spotPlaces[2 * slot + 1];
+						place.logProbability = logProbabilities[slot];
+						order.ranked.push_back(place);
+					}
+				}
+				std::stable_sort(order.ranked.begin(), order.ranked.end(),
+					[](const RankedPlace& a, const RankedPlace& b) { return a.logProbability > b.logProbability; });
+			}
+			if (chosen >= 0) {
+				int rank = 1;
+				for (float other : logProbabilities) {
+					rank += std::isfinite(other) && other > best ? 1 : 0;
+				}
+				how = "the policy's choice " + std::to_string(rank) + ", p " + Rounded(std::exp(best)) + ", of "
+					+ std::to_string(seen) + " it sees of " + count;
+				return chosen;
+			}
+			how = "the nearest of " + count + ", none of which the policy sees";
+		} else if (heads != nullptr) {
+			const std::vector<RankedPlace> ranked = RankPlaces(*heads);
+			if (!ranked.empty()) {
+				PlaceRequest atPlace = request;
+				atPlace.x = ranked.front().x;
+				atPlace.z = ranked.front().z;
+				how = "the nearest to the policy's place of " + count;
+				return NearestStandIn().Choose(atPlace, pick, candidates);
+			}
+			how = "the nearest of " + count;
+		} else {
+			how = "the nearest of " + count + ", an answer the policy does not have";
+		}
+		return NearestStandIn().Choose(request, Pick::TARGET, candidates);  // the nearest, without usual spots
+	}
+
+	/* The places of a structure the policy scores, most likely first: the cells
+	 * around each of its ANCHORS_TRIED most likely anchors, by the joint
+	 * probability of anchor and cell. */
+	std::vector<RankedPlace> RankPlaces(const PolicyModel::Heads& heads) const
+	{
+		const PolicyModel::Decision& decision = policyModel->Current();
+		const EntitySlots& slots = decision.slots;
+		const std::vector<float> anchors = LogSoftmax(heads.anchors);
+		std::vector<int> order(anchors.size());
+		std::iota(order.begin(), order.end(), 0);
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return anchors[a] > anchors[b]; });
+		std::vector<RankedPlace> ranked;
+		for (int tried = 0; tried < ANCHORS_TRIED && tried < static_cast<int>(order.size()); ++tried) {
+			const int anchor = order[tried];
+			if (!std::isfinite(anchors[anchor])) {
+				break;
+			}
+			float x = slots.centreX, z = slots.centreZ;
+			std::string what = "the builder";
+			if (anchor == policy::ANCHOR_PREVIOUS) {
+				x = decision.previousX;
+				z = decision.previousZ;
+				what = "the order before";
+			} else if (anchor >= policy::ANCHOR_SPOTS) {
+				const int slot = anchor - policy::ANCHOR_SPOTS;
+				x = slots.spotPlaces[2 * slot];
+				z = slots.spotPlaces[2 * slot + 1];
+				what = "metal spot " + std::to_string(slots.spotIndices[slot]);
+			} else if (anchor >= policy::ANCHOR_UNITS) {
+				const int slot = anchor - policy::ANCHOR_UNITS;
+				x = slots.unitPlaces[2 * slot];
+				z = slots.unitPlaces[2 * slot + 1];
+				what = "unit " + std::to_string(slots.unitIds[slot]);
+			}
+			const std::vector<float> cells = LogSoftmax(policyModel->Cells(heads, anchor));
+			for (int cell = 0; cell < policy::CELLS; ++cell) {
+				const auto [dx, dz] = policy::CellCentre(cell);
+				RankedPlace place;
+				place.x = x + dx;
+				place.z = z + dz;
+				place.logProbability = anchors[anchor] + cells[cell];
+				place.what = what;
+				ranked.push_back(place);
+			}
+		}
+		std::stable_sort(ranked.begin(), ranked.end(),
+			[](const RankedPlace& a, const RankedPlace& b) { return a.logProbability > b.logProbability; });
+		if (static_cast<int>(ranked.size()) > PLACES_TRIED * ANCHORS_TRIED) {
+			ranked.resize(PLACES_TRIED * ANCHORS_TRIED);
+		}
+		return ranked;
+	}
+
+	/* What an order of the batch took, for the orders after it. */
+	void TakeForBatch(CCircuitUnit* unit, const OwnOrder& order)
+	{
+		if (order.spot >= 0) {
+			batchTaken.ids.insert({Pick::SPOT, order.spot});
+		} else if (order.IsStructure() && order.targetId >= 0) {
+			batchTaken.ids.insert({Pick::SITE, order.targetId});
+		} else if (order.IsStructure()) {
+			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
+			batchTaken.sites.push_back({{order.x, order.z}, built == nullptr ? 0.f : built->GetRadius()});
+		} else if (order.targetId >= 0 && order.command != Command::BUILD) {
+			batchTaken.ids.insert({Pick::TARGET, order.targetId});
+		}
+		(void)unit;
 	}
 
 	/* The order that carries out `answer` for the unit, with its place or target;
@@ -509,8 +974,13 @@ private:
 			order.place = "in the factory";
 			return order;
 		}
-		std::vector<Candidate> helped = UnderConstruction(unit, built);
-		if (!helped.empty()) {  // a structure of this type the team is building: help build it
+		// a structure of this type the team is building: help build it. The policy
+		// points at a place itself, and at a structure to help build with the
+		// answer assist; a second factory is never what is meant
+		const bool isFactory = !built->GetBuildOptions().empty() && !built->IsMobile();
+		std::vector<Candidate> helped =
+			policyModel == nullptr || isFactory ? UnderConstruction(unit, built) : std::vector<Candidate>();
+		if (!helped.empty()) {
 			order.command = Command::HELP_BUILD;
 			Take(order, request, Pick::TARGET, helped, reason, "");
 			order.place = "helps build " + order.place;
@@ -536,6 +1006,9 @@ private:
 		}
 		if (built->GetDef()->IsNeedGeo()) {
 			return Take(order, request, Pick::SITE, FreeVents(unit, built), reason, "no free geothermal vent for it");
+		}
+		if (policyModel != nullptr) {
+			return PolicyPlace(unit, built, order, reason);
 		}
 		springai::AIFloat3 center = unit->GetPos(circuit->GetLastFrame());
 		if (order.attempts > 1) {  // placed again: search from elsewhere near the builder
@@ -568,6 +1041,95 @@ private:
 		return true;
 	}
 
+	/* Whether a structure `built` facing `facing` can go at `place` for the
+	 * builder: inside the map, free for BARb and the engine, not overlapping a
+	 * site another order of the bot or an earlier order of the batch plans,
+	 * not refused lately for this order, and reachable safely. */
+	bool CanPlace(CCircuitUnit* unit, CCircuitDef* built, const OwnOrder& order, const springai::AIFloat3& place,
+		int facing)
+	{
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		const float radius = built->GetRadius();
+		if (place.x < 0.f || place.z < 0.f || place.x > terrain->GetTerrainWidth() || place.z > terrain->GetTerrainHeight()) {
+			return false;
+		}
+		return !RefusedNear(order, place.x, place.z, REFUSED_PLACE_RADIUS)
+			&& !claims.SiteTakenByOther(place.x, place.z, radius, unit->GetId())
+			&& !batchTaken.Overlaps(place.x, place.z, radius)
+			&& terrain->CanBeBuiltAt(built, place)
+			&& circuit->GetMap()->IsPossibleToBuildAt(built->GetDef(), place, facing)
+			&& terrain->CanReachAtSafe(unit, place, unit->GetCircuitDef()->GetBuildDistance());
+	}
+
+	/* The place of a structure the policy decides: its facing, then the cells it
+	 * finds most likely around its most likely anchors, the first that can be
+	 * built on; when none can, the site BARb's site finder gives near the most
+	 * likely one. The places stay with the order, to place it again. */
+	bool PolicyPlace(CCircuitUnit* unit, CCircuitDef* built, OwnOrder& order, std::string& reason)
+	{
+		const PolicyModel::Heads* heads = policyModel->HeadsFor(order.answer);
+		if (heads == nullptr) {
+			reason = "an answer the policy does not have";
+			return false;
+		}
+		order.facing = static_cast<int>(std::max_element(heads->facing.begin(), heads->facing.end()) - heads->facing.begin());
+		order.ranked = RankPlaces(*heads);
+		return PlaceRanked(unit, built, order, reason);
+	}
+
+	/* The first of the order's ranked places that can be built on, or a site
+	 * near the first; false when there is none. */
+	bool PlaceRanked(CCircuitUnit* unit, CCircuitDef* built, OwnOrder& order, std::string& reason)
+	{
+		if (order.ranked.empty()) {
+			reason = "the policy has no place for it";
+			return false;
+		}
+		int tried = 0;
+		for (std::size_t rank = 0; rank < order.ranked.size() && tried < PLACES_TRIED; ++rank) {
+			const RankedPlace& place = order.ranked[rank];
+			springai::AIFloat3 at(place.x, 0.f, place.z);
+			if (RefusedNear(order, place.x, place.z, REFUSED_PLACE_RADIUS)) {
+				continue;
+			}
+			++tried;
+			if (!CanPlace(unit, built, order, at, order.facing)) {
+				continue;
+			}
+			order.pick = Pick::SITE;
+			order.x = place.x;
+			order.z = place.z;
+			order.place = "a cell near " + place.what + " at " + std::to_string(static_cast<int>(place.x)) + " "
+				+ std::to_string(static_cast<int>(place.z)) + ", the policy's place " + std::to_string(rank + 1)
+				+ ", p " + Rounded(std::exp(place.logProbability));
+			return true;
+		}
+		const RankedPlace& best = order.ranked.front();
+		springai::AIFloat3 center(best.x, 0.f, best.z);
+		circuit::CTerrainManager::CorrectPosition(center);
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		const float radius = built->GetRadius();
+		const int unitId = unit->GetId();
+		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
+			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
+				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
+				&& !batchTaken.Overlaps(position.x, position.z, radius)
+				&& !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS);
+		};
+		const springai::AIFloat3 site = terrain->FindBuildSite(built, center, POLICY_SITE_RADIUS, order.facing, predicate);
+		if (!geom::is_valid(site)) {
+			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
+			return false;
+		}
+		order.pick = Pick::SITE;
+		order.x = site.x;
+		order.z = site.z;
+		order.place = "a free site at " + std::to_string(static_cast<int>(site.x)) + " "
+			+ std::to_string(static_cast<int>(site.z)) + " near the policy's place, after " + std::to_string(tried)
+			+ " cells that cannot be built on";
+		return true;
+	}
+
 	/* Facing towards the middle of the map, as BARb faces its buildings
 	 * (IBuilderTask::FindFacing). */
 	int Facing(const springai::AIFloat3& position) const
@@ -595,6 +1157,7 @@ private:
 		for (int index = 0; index < static_cast<int>(spots.size()); ++index) {
 			const springai::AIFloat3& position = spots[index].position;
 			if (!metal->IsOpenSpot(index) || claims.TakenByOther(Pick::SPOT, index, unit->GetId())
+				|| batchTaken.Has(Pick::SPOT, index)
 				|| claims.IsRefused(Pick::SPOT, index, frame)
 				|| (circuit->IsAllyAware() && terrain->IsZoneAlly(position))
 				|| !terrain->CanBeBuiltAt(built, position)
@@ -633,6 +1196,7 @@ private:
 		for (int index = 0; index < static_cast<int>(vents.size()); ++index) {
 			const springai::AIFloat3& position = vents[index];
 			if (claims.TakenByOther(Pick::SITE, index, unit->GetId()) || claims.IsRefused(Pick::SITE, index, frame)
+				|| batchTaken.Has(Pick::SITE, index)
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
 				continue;
@@ -697,6 +1261,9 @@ private:
 		const float radius = mobile ? JOB_RADIUS : buildDistance * 0.9f;
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		auto add = [&](int id, const springai::AIFloat3& at, const std::string& name, Command command) {
+			if (batchTaken.Has(Pick::TARGET, id)) {
+				return;  // an earlier order of the batch works on it
+			}
 			Candidate candidate;
 			candidate.id = id;
 			candidate.x = at.x;
@@ -765,12 +1332,46 @@ private:
 		utils::free_clear(features);
 	}
 
-	/* The order becomes ours: its task, its place or target taken, the log line. */
-	IUnitTask* Give(CCircuitUnit* unit, const OwnOrder& order)
+	/* The order becomes ours, with the orders of its batch queued after it: its
+	 * task, their places and targets taken, the log lines. */
+	IUnitTask* Give(CCircuitUnit* unit, const OwnOrder& order, const std::vector<OwnOrder>& batch = {})
 	{
 		auto* task = new OwnOrderTask(unit->GetManager(), this);  // its first reference is ours
 		Given& given = orders[order.unitId];
-		given = {order, task, -1};
+		given = {order, task, -1, batch};
+		batchAnswers.erase(order.unitId);
+		if (!batch.empty()) {
+			auto& answers = batchAnswers[order.unitId];
+			answers.first = order.givenFrame;
+			for (const OwnOrder& queued : batch) {
+				answers.second.push_back(queued.answer);
+			}
+		}
+		ClaimFor(order);
+		for (const OwnOrder& queued : batch) {
+			ClaimFor(queued);
+		}
+		if (order.command == Command::WAIT) {
+			Log(Who(order.unitId) + ": waits " + std::to_string(NOTHING_WAIT_FRAMES / FRAMES_PER_SEC)
+				+ " s, then the model decides again");
+		} else {
+			Log(Who(order.unitId) + ": gave " + order.answer + ": " + Described(order));
+		}
+		for (std::size_t index = 0; index < batch.size(); ++index) {
+			Log(Who(order.unitId) + ": queued " + batch[index].answer + ": " + Described(batch[index]) + "; order "
+				+ std::to_string(index + 2) + " of the batch");
+		}
+		return task;
+	}
+
+	static std::string Described(const OwnOrder& order)
+	{
+		return CommandName(order.command)
+			+ (order.built.empty() || order.command != Command::BUILD ? "" : " " + order.built) + ", " + order.place;
+	}
+
+	void ClaimFor(const OwnOrder& order)
+	{
 		if (order.spot >= 0) {
 			claims.Take(Pick::SPOT, order.spot, order.unitId);
 		} else if (order.IsStructure() && order.targetId >= 0) {
@@ -781,18 +1382,11 @@ private:
 		} else if (order.command == Command::RECLAIM || order.command == Command::RESURRECT) {
 			claims.Take(Pick::TARGET, order.targetId, order.unitId);
 		}
-		if (order.command == Command::WAIT) {
-			Log(Who(order.unitId) + ": waits " + std::to_string(NOTHING_WAIT_FRAMES / FRAMES_PER_SEC)
-				+ " s, then the model decides again");
-		} else {
-			Log(Who(order.unitId) + ": gave " + order.answer + ": " + CommandName(order.command)
-				+ (order.built.empty() || order.command != Command::BUILD ? "" : " " + order.built) + ", " + order.place);
-		}
-		return task;
 	}
 
-	/* Sends the order's commands; false when its target is gone. */
-	bool Send(CCircuitUnit* unit, OwnOrder& order)
+	/* Sends the order's commands, with the command options `options`; false when
+	 * its target is gone. */
+	bool Send(CCircuitUnit* unit, OwnOrder& order, short options = 0)
 	{
 		order.sentFrame = circuit->GetLastFrame();
 		springai::Unit* engineUnit = unit->GetUnit();
@@ -810,7 +1404,7 @@ private:
 					unit->CmdBARPriority(economy || !Stalling() ? 1.f : 0.f);
 				}
 				const springai::AIFloat3 place = Kind(unit->GetCircuitDef()) == FACTORY ? unit->GetPos(order.givenFrame) : at;
-				engineUnit->Build(built->GetDef(), place, order.facing, 0, INT_MAX);
+				engineUnit->Build(built->GetDef(), place, order.facing, options, INT_MAX);
 				return true;
 			}
 			case Command::HELP_BUILD:
@@ -821,9 +1415,9 @@ private:
 					return false;
 				}
 				if (order.command == Command::GUARD) {
-					engineUnit->Guard(target->GetUnit(), 0, INT_MAX);
+					engineUnit->Guard(target->GetUnit(), options, INT_MAX);
 				} else {
-					engineUnit->Repair(target->GetUnit(), 0, INT_MAX);
+					engineUnit->Repair(target->GetUnit(), options, INT_MAX);
 				}
 				return true;
 			}
@@ -834,9 +1428,9 @@ private:
 					return false;
 				}
 				if (order.command == Command::RECLAIM) {
-					engineUnit->ReclaimFeature(feature.get(), 0, INT_MAX);
+					engineUnit->ReclaimFeature(feature.get(), options, INT_MAX);
 				} else {
-					engineUnit->Resurrect(feature.get(), 0, INT_MAX);
+					engineUnit->Resurrect(feature.get(), options, INT_MAX);
 				}
 				return true;
 			}
@@ -872,9 +1466,13 @@ private:
 			OwnOrder placed = order;
 			placed.spot = -1;
 			placed.targetId = -1;
+			placed.refused.push_back({order.x, order.z});
 			std::string reason;
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
-			if (built == nullptr || !PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason)) {
+			const bool placedAgain = built != nullptr
+				&& (policyModel != nullptr && !order.ranked.empty() ? PlaceFromRanked(unit, built, placed, reason)
+				                                                    : PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason));
+			if (!placedAgain) {
 				Log(Who(order.unitId) + ": " + order.answer + " not placed again: " + reason);
 				return false;
 			}
@@ -894,6 +1492,47 @@ private:
 			return false;
 		}
 		return true;
+	}
+
+	/* A structure placed again by the places the policy ranked when it was
+	 * decided: the free metal spot it ranked highest, or the first of its places
+	 * that can be built on. */
+	bool PlaceFromRanked(CCircuitUnit* unit, CCircuitDef* built, OwnOrder& order, std::string& reason)
+	{
+		if (order.ranked.front().spot < 0) {
+			return PlaceRanked(unit, built, order, reason);
+		}
+		const std::vector<Candidate> candidates = FreeSpots(unit, built);
+		for (std::size_t rank = 0; rank < order.ranked.size(); ++rank) {
+			for (const Candidate& candidate : candidates) {
+				if (candidate.id != order.ranked[rank].spot) {
+					continue;
+				}
+				order.pick = Pick::SPOT;
+				order.spot = candidate.id;
+				order.x = candidate.x;
+				order.z = candidate.z;
+				order.place = candidate.what + " at " + std::to_string(static_cast<int>(candidate.x)) + " "
+					+ std::to_string(static_cast<int>(candidate.z)) + ", the policy's choice " + std::to_string(rank + 1)
+					+ ", p " + Rounded(std::exp(order.ranked[rank].logProbability)) + ", of "
+					+ std::to_string(candidates.size()) + " free spots";
+				return true;
+			}
+		}
+		reason = "no free metal spot for it";
+		return false;
+	}
+
+	/* Whether (x, z) is within `reach` of the place of the order or of an order
+	 * of its batch. */
+	static bool AtWork(const Given& given, float x, float z, float reach)
+	{
+		auto near = [&](const OwnOrder& order) {
+			const float dx = x - order.x;
+			const float dz = z - order.z;
+			return dx * dx + dz * dz <= reach * reach;
+		};
+		return near(given.order) || std::any_of(given.batch.begin(), given.batch.end(), near);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end
@@ -972,10 +1611,8 @@ private:
 				continue;
 			}
 			const springai::AIFloat3& position = unit->GetPos(frame);
-			const float dx = position.x - order.x;
-			const float dz = position.z - order.z;
 			const float reach = unit->GetCircuitDef()->GetBuildDistance() + REACH_MARGIN;
-			if (Stuck(order, frame, position.x, position.z, dx * dx + dz * dz <= reach * reach)) {
+			if (Stuck(order, frame, position.x, position.z, AtWork(given, position.x, position.z, reach))) {
 				ending.emplace_back(unit, End::STUCK);
 			}
 		}
@@ -994,9 +1631,11 @@ private:
 	}
 	/* The choice from the last decision's answers, without what the builder can
 	 * never carry out and what it could not carry out lately; logged, with `again`
-	 * before the outcome when it is drawn again. Returns the order chosen, "" for
-	 * none. */
-	std::string Choose(CCircuitDef* def, const std::string& again)
+	 * before the outcome when it is drawn again. `position` > 1 is a later order
+	 * of a batch, logged as such: it is part of the decision, not one of its
+	 * own, and enters the order book with the batch's first. Returns the order
+	 * chosen, "" for none. */
+	std::string Choose(CCircuitDef* def, const std::string& again, int position = 1)
 	{
 		const IdleBuilder& builder = last.builder;
 		const Answers& answers = last.answers;
@@ -1004,6 +1643,14 @@ private:
 				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
 			},
 			std::uniform_real_distribution<float>(0.f, 1.f)(random));
+		if (position > 1) {
+			std::string line = Describe(builder) + ": order " + std::to_string(position) + " of the batch: ";
+			line += choice.outcome == Outcome::CHOSEN
+				? "then " + choice.chosen.name + " " + Rounded(choice.chosen.probability)
+				: std::string("none, ") + OutcomeName(choice.outcome);
+			Log(line);
+			return choice.outcome == Outcome::CHOSEN ? choice.chosen.name : "";
+		}
 		std::string line = Describe(builder) + ": " + again + OutcomeName(choice.outcome);
 		if (choice.outcome == Outcome::CHOSEN) {
 			line += " " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
@@ -1071,6 +1718,30 @@ private:
 	void LoadModel()
 	{
 		const std::string folder = Folder();
+		const std::string policyPath = folder + "/" + POLICY_FILE;
+		std::string whyNoPolicy = std::string("no policy in ") + POLICY_FILE;
+		if (std::ifstream(policyPath).is_open()) {
+			std::string error;
+			bool loaded = false;
+			const auto start = std::chrono::steady_clock::now();
+			std::shared_ptr<const PolicyNetwork> found = PolicyNetwork::Shared(policyPath, error, loaded);
+			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			if (found) {
+				UsePolicy(found);
+				const auto& spots = circuit->GetMetalManager()->GetSpots();
+				Log("model " + found->Name() + " (the neural policy) from " + POLICY_FILE + ": "
+					+ std::to_string(found->Weights()) + " weights, " + std::to_string(found->Answers().size()) + " answers, "
+					+ std::to_string(found->NumericNames().size() + found->Categorical().size()) + " inputs and the entities, "
+					+ (loaded ? "read in " + Number(seconds) + " s, " + Number(found->Bytes() / 1e6) + " MB"
+					          : "shared with an AI of this process")
+					+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
+					+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
+					+ "; batches of at most " + std::to_string(BATCH_CAP));
+				return;
+			}
+			whyNoPolicy = std::string("cannot read ") + POLICY_FILE + ": " + error;
+			Log(whyNoPolicy);
+		}
 		const std::string modelPath = folder + "/" + MODEL_FILE;
 		std::string why = std::string("no learned model in ") + MODEL_FILE;
 		if (std::ifstream(modelPath).is_open()) {
@@ -1112,6 +1783,47 @@ private:
 			}
 		}
 		hasSkill = loaded->HasFeature("skill");
+		for (const TreeModel::Feature& feature : loaded->Features()) {
+			inputNames.emplace_back(feature.name, feature.categorical);
+		}
+		SetSkill(loaded->SkillQuantiles());
+		auto learned = std::make_unique<TreesModel>(loaded, [this](const IdleBuilder& builder) { return GatherInputs(builder); });
+		trees = learned.get();
+		model = std::move(learned);
+	}
+
+	void UsePolicy(const std::shared_ptr<const PolicyNetwork>& loaded)
+	{
+		policyNetwork = loaded;
+		const std::string prefix = "own_done_";
+		for (const std::string& name : loaded->NumericNames()) {
+			if (name.compare(0, prefix.size(), prefix) == 0) {
+				types.insert(name.substr(prefix.size()));
+			}
+			hasSkill = hasSkill || name == "skill";
+			inputNames.emplace_back(name, false);
+		}
+		for (const auto& [name, values] : loaded->Categorical()) {
+			inputNames.emplace_back(name, true);
+		}
+		extractorNames.insert(loaded->Extractors().begin(), loaded->Extractors().end());
+		const std::vector<std::string>& tasks = loaded->WorkTasks();
+		for (std::size_t index = 0; index < tasks.size(); ++index) {
+			taskIndex[tasks[index]] = static_cast<int>(index);
+		}
+		SetSkill(loaded->SkillQuantiles());
+		auto learned = std::make_unique<PolicyModel>(loaded,
+			[this](const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots) {
+				GatherPolicy(builder, vector, inputs, slots);
+			});
+		policyModel = learned.get();
+		model = std::move(learned);
+	}
+
+	/* The skill the model is told: the AI option skill, else the
+	 * DEFAULT_SKILL_QUANTILE of training. */
+	void SetSkill(const std::map<std::string, double>& quantiles)
+	{
 		const char* option = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), "skill");
 		char* end = nullptr;
 		const double chosen = option == nullptr ? 0.0 : std::strtod(option, &end);
@@ -1119,15 +1831,12 @@ private:
 			skill = chosen;
 			skillSource = "the AI option skill";
 		} else {
-			const auto quantile = loaded->SkillQuantiles().find(DEFAULT_SKILL_QUANTILE);
-			if (quantile != loaded->SkillQuantiles().end()) {
+			const auto quantile = quantiles.find(DEFAULT_SKILL_QUANTILE);
+			if (quantile != quantiles.end()) {
 				skill = quantile->second;
 				skillSource = std::string("the ") + DEFAULT_SKILL_QUANTILE + " quantile of training";
 			}
 		}
-		auto learned = std::make_unique<TreesModel>(loaded, [this](const IdleBuilder& builder) { return GatherInputs(builder); });
-		trees = learned.get();
-		model = std::move(learned);
 	}
 
 	std::string SkillText() const
@@ -1174,6 +1883,15 @@ private:
 	{
 		history.Record(order.unitId, order.answer, frame);
 		Log(Who(order.unitId) + ": carried out " + order.answer + ", chosen at frame " + std::to_string(order.frame));
+		const auto queued = batchAnswers.find(order.unitId);
+		if (queued == batchAnswers.end() || queued->second.first != order.frame) {
+			return;
+		}
+		for (const std::string& answer : queued->second.second) {  // a player's drag counts each order
+			history.Record(order.unitId, answer, frame);
+			Log(Who(order.unitId) + ": carried out " + answer + ", queued at frame " + std::to_string(order.frame));
+		}
+		batchAnswers.erase(queued);
 	}
 
 	/* The unit got an order at `frame`: no longer idle for the inputs. */
@@ -1267,6 +1985,10 @@ private:
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
+		if (policyNetwork) {
+			facts.policyType = policyNetwork->TypeIndex(facts.name);
+			facts.isExtractor = extractorNames.count(facts.name) > 0;
+		}
 		return unitFacts.emplace(defId, facts).first->second;
 	}
 
@@ -1370,25 +2092,324 @@ private:
 		return inputs;
 	}
 
+	/* The policy's inputs for the builder the order is for: the vector of the
+	 * trees' inputs (GatherInputs), and the units, features and metal spots the
+	 * team has, as the samples encode them (LiveEntities.h). The state is the
+	 * frame before the decision's, as the table reads it. */
+	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots)
+	{
+		vector = GatherInputs(builder);
+		std::vector<double> numbers;
+		for (const std::string& name : policyNetwork->NumericNames()) {
+			const double* number = vector.Number(name);
+			numbers.push_back(number == nullptr ? std::numeric_limits<double>::quiet_NaN() : *number);
+		}
+		inputs.SetNumbers(numbers);
+		const auto& categorical = policyNetwork->Categorical();
+		for (std::size_t column = 0; column < categorical.size(); ++column) {
+			const std::string* name = vector.Name(categorical[column].first);
+			// a missing category has the code of one not among them, as the samples encode it
+			inputs.categorical.push_back(name == nullptr ? static_cast<int>(categorical[column].second.size())
+			                                             : policyNetwork->CategoryCode(column, *name));
+		}
+		const int stateFrame = builder.frame - 1;
+		std::vector<LiveUnit> units;
+		std::vector<Extractor> extractors;
+		ReadFriendly(units, extractors, stateFrame);
+		ReadEnemies(units, extractors, stateFrame);
+		std::vector<LiveSpot> spots = ReadSpots();
+		MarkSpots(spots, extractors);
+		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
+	}
+
+	/* The team's and its allies' units, and their extractors. */
+	void ReadFriendly(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_TEAM_UNITS);
+		const int count = std::min(engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const int team = circuit->GetTeamId();
+		for (int index = 0; index < count; ++index) {
+			const int id = ids[index];
+			const int defId = engine->Unit_getDef(Id(), id);
+			if (defId < 0) {
+				continue;
+			}
+			const UnitFacts& facts = FactsOf(defId);
+			LiveUnit unit;
+			unit.id = id;
+			unit.type = facts.policyType;
+			unit.side = engine->Unit_getTeam(Id(), id) == team ? policy::OWN : policy::ALLY;
+			float position[3];
+			engine->Unit_getPos(Id(), id, position);
+			unit.x = position[0];
+			unit.z = position[2];
+			unit.finished = !engine->Unit_isBeingBuilt(Id(), id);
+			unit.moves = facts.moves;
+			unit.inSight = true;
+			unit.task = TaskOf(id, facts);
+			if (facts.isExtractor) {
+				extractors.push_back({unit.x, unit.z, unit.side == policy::OWN ? policy::SPOT_OWN : policy::SPOT_ALLY});
+			}
+			PlaceAsSeen(unit, stateFrame, seen.Find(id));
+			units.push_back(unit);
+		}
+	}
+
+	/* The enemy units in the team's sight or on its radar, and the enemy
+	 * extractors it has seen that are still there as far as BARb knows. A unit
+	 * on radar only has the radar blip's type. */
+	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_TEAM_UNITS);
+		const int count = std::min(engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		for (int index = 0; index < count; ++index) {
+			const int id = ids[index];
+			const int defId = engine->Unit_getDef(Id(), id);
+			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;  // the engine tells health in sight only
+			LiveUnit unit;
+			unit.id = id;
+			unit.side = policy::ENEMY;
+			unit.inSight = inSight;
+			float position[3];
+			engine->Unit_getPos(Id(), id, position);
+			unit.x = position[0];
+			unit.z = position[2];
+			unit.finished = !(inSight && engine->Unit_isBeingBuilt(Id(), id));
+			if (inSight && defId >= 0) {
+				const UnitFacts& facts = FactsOf(defId);
+				unit.type = facts.policyType;
+				unit.moves = facts.moves;
+				if (facts.isExtractor) {
+					enemyExtractors[id] = {unit.x, unit.z};
+				}
+			} else {
+				unit.type = policyNetwork->RadarBlip();
+				unit.moves = true;  // as the samples have a blip's type
+			}
+			PlaceAsSeen(unit, stateFrame, seen.Find(id));
+			units.push_back(unit);
+		}
+		circuit::CEnemyManager* enemies = circuit->GetEnemyManager();
+		for (auto extractor = enemyExtractors.begin(); extractor != enemyExtractors.end();) {
+			if (enemies->GetEnemyUnit(extractor->first) == nullptr) {
+				extractor = enemyExtractors.erase(extractor);  // destroyed, as far as the team knows
+				continue;
+			}
+			extractors.push_back({extractor->second.first, extractor->second.second, policy::SPOT_ENEMY});
+			++extractor;
+		}
+	}
+
+	/* What a builder of the team works on, as the export's work lines name it
+	 * (WORK_TASKS), from its first command: -1 for a unit that is no builder or
+	 * has never worked, `none` for one that worked before. */
+	int TaskOf(int unitId, const UnitFacts& facts)
+	{
+		if (facts.buildPower <= 0.f) {
+			return -1;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		std::string task = "none";
+		if (engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
+			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
+			if (command < 0 || command == CMD_GUARD_ID) {
+				task = "build";  // building, or helping what it guards build
+			} else if (command == CMD_REPAIR_ID) {
+				task = "repair";
+			} else if (command == CMD_RECLAIM_ID) {
+				task = "reclaim";
+			} else if (command == CMD_RESURRECT_ID) {
+				task = "resurrect";
+			} else if (command == CMD_CAPTURE_ID) {
+				task = "capture";
+			} else if (command == CMD_RESTORE_ID) {
+				task = "restore";
+			}
+		}
+		if (task != "none") {
+			worked.insert(unitId);
+		} else if (worked.count(unitId) == 0) {
+			return -1;
+		}
+		const auto found = taskIndex.find(task);
+		return found == taskIndex.end() ? -1 : found->second;
+	}
+
+	/* The features the team sees, with the metal and energy left in them. */
+	std::vector<LiveFeature> ReadFeatures()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_FEATURES_SEEN);
+		const int count = std::min(engine->getFeatures(Id(), ids.data(), MAX_FEATURES_SEEN), MAX_FEATURES_SEEN);
+		const int resources[2] = {engine->getResourceByName(Id(), "Metal"), engine->getResourceByName(Id(), "Energy")};
+		std::vector<LiveFeature> features;
+		features.reserve(count);
+		for (int index = 0; index < count; ++index) {
+			const int id = ids[index];
+			auto known = featureFacts.find(id);
+			if (known == featureFacts.end()) {
+				FeatureFacts facts;
+				facts.defId = engine->Feature_getDef(Id(), id);
+				float position[3];
+				engine->Feature_getPosition(Id(), id, position);
+				facts.x = position[0];
+				facts.z = position[2];
+				const int wreckDef = engine->Feature_getResurrectDef(Id(), id);
+				if (wreckDef >= 0) {
+					const char* wreckName = engine->UnitDef_getName(Id(), wreckDef);
+					facts.wreck = wreckName == nullptr ? -1 : policyNetwork->TypeIndex(wreckName);
+				}
+				known = featureFacts.emplace(id, facts).first;
+			}
+			const FeatureFacts& facts = known->second;
+			if (facts.defId < 0) {
+				continue;
+			}
+			auto contained = featureContents.find(facts.defId);
+			if (contained == featureContents.end()) {
+				const float metal = resources[0] < 0 ? 0.f : engine->FeatureDef_getContainedResource(Id(), facts.defId, resources[0]);
+				const float energy = resources[1] < 0 ? 0.f : engine->FeatureDef_getContainedResource(Id(), facts.defId, resources[1]);
+				contained = featureContents.emplace(facts.defId, std::make_pair(metal, energy)).first;
+			}
+			const float left = std::clamp(engine->Feature_getReclaimLeft(Id(), id), 0.f, 1.f);
+			LiveFeature feature;
+			feature.id = id;
+			feature.x = facts.x;
+			feature.z = facts.z;
+			feature.metal = contained->second.first * left;
+			feature.energy = contained->second.second * left;
+			feature.wreck = facts.wreck;
+			features.push_back(feature);
+		}
+		return features;
+	}
+
+	/* The map's metal spots in BARb's order, with what each is worth as the
+	 * samples have it (reason8.game.metal_spots, which scales a square's byte of
+	 * 255 to 1): the game's spot finder, which BARb reads, sums the squares'
+	 * bytes, 255 times as much (2299.9 against 9.02 for the first spot of
+	 * Supreme Isthmus). */
+	std::vector<LiveSpot> ReadSpots() const
+	{
+		std::vector<LiveSpot> spots;
+		const auto& found = circuit->GetMetalManager()->GetSpots();
+		const float scale = 1.f / 255.f;
+		for (int index = 0; index < static_cast<int>(found.size()); ++index) {
+			LiveSpot spot;
+			spot.index = index;
+			spot.x = found[index].position.x;
+			spot.z = found[index].position.z;
+			spot.metal = found[index].income * scale;
+			spots.push_back(spot);
+		}
+		return spots;
+	}
+
+	/* The export's snapshot at the end of `frame`: where every unit that moves or
+	 * is being built is, with its health and build progress, of the team, its
+	 * allies and the enemies in sight; an enemy on radar only, where it is. */
+	void Snapshot(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_TEAM_UNITS);
+		std::unordered_set<int> present;
+		for (const bool enemy : {false, true}) {
+			const int count = std::min(enemy ? engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS)
+			                                 : engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS),
+				MAX_TEAM_UNITS);
+			for (int index = 0; index < count; ++index) {
+				const int id = ids[index];
+				const int defId = engine->Unit_getDef(Id(), id);
+				const float health = engine->Unit_getHealth(Id(), id);
+				const bool inSight = health >= 0.f;
+				float position[3];
+				engine->Unit_getPos(Id(), id, position);
+				present.insert(id);
+				if (!inSight || defId < 0) {
+					seen.Line(id, frame, position[0], position[2]);  // on radar only: where, no health
+					continue;
+				}
+				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
+				if (!FactsOf(defId).moves && !beingBuilt) {
+					continue;  // finished structures are in no snapshot
+				}
+				const float maxHealth = engine->Unit_getMaxHealth(Id(), id);
+				const int healthPercent = maxHealth > 0.f ? static_cast<int>(std::floor(100.f * health / maxHealth)) : 0;
+				const float progress = beingBuilt ? engine->Unit_getBuildProgress(Id(), id) : 1.f;
+				seen.Snapshot(id, frame, position[0], position[2], std::max(healthPercent, 0),
+					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
+			}
+		}
+		seen.Retain(present);
+	}
+
+	/* A unit line of the export with the unit's place: created, idle. */
+	void SeenLine(int unitId, int frame)
+	{
+		float position[3];
+		Engine()->Unit_getPos(Id(), unitId, position);
+		seen.Line(unitId, frame, position[0], position[2]);
+	}
+
+	/* One line with the policy's entities for a decision, for `reason8 bot check`
+	 * to compare with the state export: the builder's place, then every unit
+	 * (id:type:side:task:dx:dz:health:build:age:flags), feature
+	 * (id:dx:dz:metal:energy:wreck) and metal spot (index:dx:dz:metal:state) in
+	 * the order of their slots. */
+	void LogEntities(const IdleBuilder& builder)
+	{
+		const PolicyInputs& inputs = policyModel->Current().inputs;
+		const EntitySlots& slots = policyModel->Current().slots;
+		std::string line = Describe(builder) + ": entities at " + Number(slots.centreX) + " " + Number(slots.centreZ)
+			+ "; units";
+		char text[96];
+		for (int slot = 0; slot < slots.units; ++slot) {
+			std::snprintf(text, sizeof(text), " %d:%d:%d:%d:%d:%d:%d:%d:%d:%d", slots.unitIds[slot], inputs.unitsType[slot],
+				inputs.unitsSide[slot], inputs.unitsTask[slot], inputs.unitsDx[slot], inputs.unitsDz[slot],
+				inputs.unitsHealth[slot], inputs.unitsBuild[slot], inputs.unitsAge[slot], inputs.unitsFlags[slot]);
+			line += text;
+		}
+		line += "; features";
+		for (int slot = 0; slot < slots.features; ++slot) {
+			std::snprintf(text, sizeof(text), " %d:%d:%d:%.6g:%.6g:%d", slots.featureIds[slot], inputs.featuresDx[slot],
+				inputs.featuresDz[slot], inputs.featuresMetal[slot], inputs.featuresEnergy[slot], inputs.featuresWreck[slot]);
+			line += text;
+		}
+		line += "; spots";
+		for (int slot = 0; slot < slots.spots; ++slot) {
+			std::snprintf(text, sizeof(text), " %d:%d:%d:%.6g:%d", slots.spotIndices[slot], inputs.spotsDx[slot],
+				inputs.spotsDz[slot], inputs.spotsMetal[slot], inputs.spotsState[slot]);
+			line += text;
+		}
+		Log(line);
+		if (policyModel->Decisions() % (ENTITIES_LOGGED_EVERY * 8) == 1) {
+			Log("the policy's decisions take " + Number(policyModel->GatherMilliseconds()) + " ms to gather the inputs and "
+				+ Number(policyModel->NetworkMilliseconds()) + " ms in the network, a mean of "
+				+ std::to_string(policyModel->Decisions()));
+		}
+	}
+
 	/* One line with the inputs of a decision as the model got them: every name, and
 	 * every number but zero, by the model's inputs; "?" for a missing one. */
 	void LogInputs(const IdleBuilder& builder, const Inputs& inputs)
 	{
 		std::string line = Describe(builder) + ": inputs";
 		const char* separator = " ";
-		for (const TreeModel::Feature& feature : treeModel->Features()) {
+		for (const auto& [inputName, categorical] : inputNames) {
 			std::string value;
-			if (feature.categorical) {
-				const std::string* name = inputs.Name(feature.name);
+			if (categorical) {
+				const std::string* name = inputs.Name(inputName);
 				value = name == nullptr ? "?" : *name;
 			} else {
-				const double* number = inputs.Number(feature.name);
+				const double* number = inputs.Number(inputName);
 				if (number != nullptr && *number == 0.0) {
 					continue;
 				}
 				value = number == nullptr ? "?" : Number(*number);
 			}
-			line += separator + feature.name + "=" + value;
+			line += separator + inputName + "=" + value;
 			separator = "; ";
 		}
 		Log(line);
@@ -1435,7 +2456,21 @@ private:
 	std::unique_ptr<AnswerModel> model;
 	std::mt19937 random;
 
-	// the learned model, when it is the one that answers
+	// the neural policy, when it is the one that answers
+	std::shared_ptr<const PolicyNetwork> policyNetwork;
+	PolicyModel* policyModel = nullptr;  // owned by `model`
+	std::set<std::string> extractorNames;
+	std::unordered_map<std::string, int> taskIndex;  // WORK_TASKS
+	SeenPlaces seen;  // where the state export would have seen each unit
+	std::unordered_map<int, std::pair<float, float>> enemyExtractors;  // seen, by unit id
+	std::unordered_set<int> worked;  // builders that have had work
+	std::unordered_map<int, FeatureFacts> featureFacts;
+	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
+	BatchTaken batchTaken;  // what the orders of the batch being decided took
+	std::unordered_map<int, std::pair<int, std::vector<std::string>>> batchAnswers;  // by unit: frame, answers queued
+	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
+
+	// the learned trees, when they are the ones that answer
 	std::shared_ptr<const TreeModel> treeModel;
 	TreesModel* trees = nullptr;  // owned by `model`
 	std::set<std::string> types;  // the unit types of own_done_<type>

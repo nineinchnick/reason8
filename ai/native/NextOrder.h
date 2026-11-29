@@ -41,11 +41,15 @@ namespace reason8 {
  *   void Reason8SetStart(const string& in position, const string& in role)
  *       the team's start position and its role, for the model's inputs
  *
- * The model is the learned one (Trees.h), read from reason8/builder_model.json
- * in the AI's folder when the AI starts, its inputs computed from the game as
- * the decision table defines them; without that file, the stand-in of
- * StandIn.h, read from reason8/stand_in.txt. Every line goes to the engine log
- * with the prefix "Reason8 next order: team <id>: ". */
+ * The model is the neural policy (Policy.h, ADR 0006), read from
+ * reason8/policy.r8policy in the AI's folder when the AI starts: it decides
+ * the answer, its target, metal spot or place and facing, and whether another
+ * order of the batch follows, from the inputs of the trees and the units,
+ * features and metal spots the team has (LiveEntities.h). Without it the
+ * learned trees (Trees.h) from reason8/builder_model.json decide the answer,
+ * the nearest candidate the rest; without either, the stand-in of StandIn.h,
+ * read from reason8/stand_in.txt. Every line goes to the engine log with the
+ * prefix "Reason8 next order: team <id>: ". */
 void RegisterNextOrder(asIScriptEngine* engine, circuit::CCircuitAI* circuit);
 
 /* Called on every frame of an AI before it handles it: the economy the model's

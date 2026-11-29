@@ -1,0 +1,307 @@
+/* Reason8 live entities: the units, features and metal spots the neural
+ * policy reads, from the game as the team has them, encoded as
+ * reason8.policy.samples encodes them from the re-simulated replays.
+ * GPL-2.0-or-later.
+ *
+ * The samples take the entities from the state export
+ * (reason8.context.entities.GameEntities.at), so a unit that moves is where
+ * the last snapshot (every SNAPSHOT_FRAMES) or unit line saw it, with its
+ * health and build progress from the last snapshot, and a finished structure
+ * is where it was created, its health unknown. SeenPlaces keeps the same in
+ * the game, so that the network sees what it was trained on. This file needs
+ * no engine: NextOrder.cpp reads the game and test_next_order.cpp tests the
+ * rest. */
+
+#ifndef REASON8_LIVE_ENTITIES_H
+#define REASON8_LIVE_ENTITIES_H
+
+#include "Policy.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iterator>
+#include <numeric>
+#include <unordered_map>
+#include <vector>
+
+namespace reason8 {
+
+/* Frames between two snapshots of the state export (Reason8SnapshotFrames). */
+constexpr int SNAPSHOT_FRAMES = 150;
+/* An extractor this close to a metal spot's middle is on it
+ * (reason8.context.entities.SPOT_RADIUS: 5 squares of 16). */
+constexpr float SPOT_RADIUS = 80.f;
+
+/* A unit as the team has it at the decision's state frame. */
+struct LiveUnit {
+	int id = -1;
+	int type = -1;        // index among the policy's unit types; the radar blip's for an enemy on radar only
+	int side = policy::OWN;
+	int task = -1;        // index of WORK_TASKS, -1 for a unit that never had work
+	float x = 0.f;        // where the samples would have it
+	float z = 0.f;
+	int health = policy::HEALTH_UNKNOWN;  // percent, or unknown
+	int build = 0;        // percent
+	int ageFrames = 0;    // since its place was seen
+	bool finished = true;
+	bool inSight = true;  // an enemy in sight, not on radar only; true for the team's own and allies'
+	bool moves = false;
+};
+
+struct LiveFeature {
+	int id = -1;
+	float x = 0.f;
+	float z = 0.f;
+	float metal = 0.f;   // left in it
+	float energy = 0.f;
+	int wreck = -1;      // the unit type it can be resurrected as, -1 for none
+};
+
+struct LiveSpot {
+	int index = -1;  // the metal spot's index in BARb's list
+	float x = 0.f;
+	float z = 0.f;
+	float metal = 0.f;
+	int state = policy::SPOT_FREE;
+};
+
+/* Which unit, feature or metal spot each slot of a decision's inputs holds,
+ * and where: what the heads' pointers point at. */
+struct EntitySlots {
+	float centreX = 0.f;  // the builder, every offset's origin
+	float centreZ = 0.f;
+	int units = 0;
+	int features = 0;
+	int spots = 0;
+	std::array<int, policy::MAX_UNITS> unitIds{};
+	std::array<float, policy::MAX_UNITS * 2> unitPlaces{};
+	std::array<int, policy::MAX_FEATURES> featureIds{};
+	std::array<float, policy::MAX_FEATURES * 2> featurePlaces{};
+	std::array<int, policy::MAX_SPOTS> spotIndices{};
+	std::array<float, policy::MAX_SPOTS * 2> spotPlaces{};
+
+	/* The slot of a unit or feature among the targets, -1 when the policy does not see it. */
+	int TargetSlot(int id, bool isFeature) const
+	{
+		if (isFeature) {
+			for (int slot = 0; slot < features; ++slot) {
+				if (featureIds[slot] == id) {
+					return policy::MAX_UNITS + slot;
+				}
+			}
+			return -1;
+		}
+		for (int slot = 0; slot < units; ++slot) {
+			if (unitIds[slot] == id) {
+				return slot;
+			}
+		}
+		return -1;
+	}
+
+	int SpotSlot(int index) const
+	{
+		for (int slot = 0; slot < spots; ++slot) {
+			if (spotIndices[slot] == index) {
+				return slot;
+			}
+		}
+		return -1;
+	}
+};
+
+/* The indices of the `limit` places nearest to (x, z), nearest first, ties in
+ * their order (reason8.policy.samples._nearest): distances in 32 bits. */
+template <typename Entity>
+std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, int limit)
+{
+	std::vector<float> squared(entities.size());
+	for (std::size_t index = 0; index < entities.size(); ++index) {
+		const float dx = entities[index].x - x;
+		const float dz = entities[index].z - z;
+		squared[index] = dx * dx + dz * dz;
+	}
+	std::vector<int> order(entities.size());
+	std::iota(order.begin(), order.end(), 0);
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+	if (static_cast<int>(order.size()) > limit) {
+		order.resize(limit);
+	}
+	return order;
+}
+
+/* The entities of a decision into `inputs` and `slots`, around the builder at
+ * (centreX, centreZ), as reason8.policy.samples.game_samples encodes them. */
+inline void FillEntities(PolicyInputs& inputs, EntitySlots& slots, float centreX, float centreZ,
+	const std::vector<LiveUnit>& units, const std::vector<LiveFeature>& features, const std::vector<LiveSpot>& spots)
+{
+	slots.centreX = centreX;
+	slots.centreZ = centreZ;
+	const std::vector<int> nearestUnits = Nearest(units, centreX, centreZ, policy::MAX_UNITS);
+	slots.units = static_cast<int>(nearestUnits.size());
+	for (int slot = 0; slot < slots.units; ++slot) {
+		const LiveUnit& unit = units[nearestUnits[slot]];
+		slots.unitIds[slot] = unit.id;
+		slots.unitPlaces[2 * slot] = unit.x;
+		slots.unitPlaces[2 * slot + 1] = unit.z;
+		inputs.unitsType[slot] = static_cast<std::int16_t>(unit.type);
+		inputs.unitsSide[slot] = static_cast<std::int8_t>(unit.side);
+		inputs.unitsTask[slot] = static_cast<std::int8_t>(unit.task);
+		inputs.unitsDx[slot] = policy::Offset(unit.x - centreX);
+		inputs.unitsDz[slot] = policy::Offset(unit.z - centreZ);
+		inputs.unitsHealth[slot] = static_cast<std::uint8_t>(unit.health);
+		inputs.unitsBuild[slot] = static_cast<std::uint8_t>(std::clamp(unit.finished ? 100 : unit.build, 0, 100));
+		inputs.unitsAge[slot] = static_cast<std::uint8_t>(std::clamp(unit.ageFrames / 2, 0, 255));
+		inputs.unitsFlags[slot] = static_cast<std::uint8_t>(policy::UNIT_PRESENT
+			| (unit.finished ? policy::UNIT_FINISHED : 0) | (unit.inSight ? policy::UNIT_IN_SIGHT : 0)
+			| (unit.moves ? policy::UNIT_MOVES : 0));
+	}
+	const std::vector<int> nearestFeatures = Nearest(features, centreX, centreZ, policy::MAX_FEATURES);
+	slots.features = static_cast<int>(nearestFeatures.size());
+	for (int slot = 0; slot < slots.features; ++slot) {
+		const LiveFeature& feature = features[nearestFeatures[slot]];
+		slots.featureIds[slot] = feature.id;
+		slots.featurePlaces[2 * slot] = feature.x;
+		slots.featurePlaces[2 * slot + 1] = feature.z;
+		inputs.featuresDx[slot] = policy::Offset(feature.x - centreX);
+		inputs.featuresDz[slot] = policy::Offset(feature.z - centreZ);
+		inputs.featuresMetal[slot] = policy::ToHalf(std::max(feature.metal, 0.f));
+		inputs.featuresEnergy[slot] = policy::ToHalf(std::max(feature.energy, 0.f));
+		inputs.featuresWreck[slot] = static_cast<std::int16_t>(feature.wreck);
+		inputs.featuresPresent[slot] = 1;
+	}
+	slots.spots = std::min(static_cast<int>(spots.size()), policy::MAX_SPOTS);
+	for (int slot = 0; slot < slots.spots; ++slot) {
+		const LiveSpot& spot = spots[slot];
+		slots.spotIndices[slot] = spot.index;
+		slots.spotPlaces[2 * slot] = spot.x;
+		slots.spotPlaces[2 * slot + 1] = spot.z;
+		inputs.spotsDx[slot] = policy::Offset(spot.x - centreX);
+		inputs.spotsDz[slot] = policy::Offset(spot.z - centreZ);
+		inputs.spotsMetal[slot] = policy::ToHalf(spot.metal);
+		inputs.spotsState[slot] = static_cast<std::int8_t>(spot.state);
+	}
+}
+
+/* Where the state export last saw each unit: the snapshots, every
+ * SNAPSHOT_FRAMES, of the units that move or are being built, with health
+ * and build progress; and the unit lines with a place (created, idle), which
+ * have none. */
+class SeenPlaces {
+public:
+	struct Seen {
+		int frame = -1;
+		float x = 0.f;
+		float z = 0.f;
+		int healthFrame = -1;  // the last snapshot, -1 for none
+		int health = policy::HEALTH_UNKNOWN;
+		int build = 0;
+	};
+
+	/* A snapshot at `frame`: the export writes floor(100 * health / max) and
+	 * floor(100 * build progress). */
+	void Snapshot(int unitId, int frame, float x, float z, int health, int build)
+	{
+		Seen& seen = places[unitId];
+		seen.frame = frame;
+		seen.x = x;
+		seen.z = z;
+		seen.healthFrame = frame;
+		seen.health = health;
+		seen.build = build;
+	}
+
+	/* A unit line with a place: where, but no health. */
+	void Line(int unitId, int frame, float x, float z)
+	{
+		Seen& seen = places[unitId];
+		if (frame >= seen.frame) {
+			seen.frame = frame;
+			seen.x = x;
+			seen.z = z;
+		}
+	}
+
+	const Seen* Find(int unitId) const
+	{
+		const auto found = places.find(unitId);
+		return found == places.end() ? nullptr : &found->second;
+	}
+
+	void Forget(int unitId) { places.erase(unitId); }
+
+	/* Forgets the units not in `present`: gone, or out of the team's sight and radar. */
+	template <typename Set>
+	void Retain(const Set& present)
+	{
+		for (auto place = places.begin(); place != places.end();) {
+			place = present.count(place->first) > 0 ? std::next(place) : places.erase(place);
+		}
+	}
+
+	std::size_t Size() const { return places.size(); }
+
+private:
+	std::unordered_map<int, Seen> places;
+};
+
+/* A unit as the samples have it at `stateFrame`, from what the game says now
+ * (`x`, `z`, health and build in percent) and what the export would have seen
+ * (`seen`, null for nothing): a unit that moves or is being built is where it
+ * was last seen, with the health and build progress of the last snapshot (0
+ * and unknown before the first); a finished structure is where it stands, its
+ * health unknown (reason8.context.entities.GameEntities.at). */
+inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* seen)
+{
+	unit.health = policy::HEALTH_UNKNOWN;
+	unit.ageFrames = 0;
+	const bool timed = unit.moves || !unit.finished;
+	if (!unit.finished) {
+		unit.build = 0;
+	}
+	if (!timed || seen == nullptr || seen->frame < 0) {
+		return;
+	}
+	unit.x = seen->x;
+	unit.z = seen->z;
+	unit.ageFrames = std::max(stateFrame - seen->frame, 0);
+	if (seen->healthFrame >= 0) {
+		unit.health = std::clamp(seen->health, 0, 100);
+		if (!unit.finished) {
+			unit.build = seen->build;
+		}
+	}
+}
+
+/* An extractor on the map: whose it is, for the spots' states. */
+struct Extractor {
+	float x = 0.f;
+	float z = 0.f;
+	int state = policy::SPOT_OWN;  // SPOT_OWN, SPOT_ALLY or SPOT_ENEMY
+};
+
+/* Each spot's state from the extractors within SPOT_RADIUS of it: the team's
+ * own over an ally's over an enemy's, as the samples mark them. */
+inline void MarkSpots(std::vector<LiveSpot>& spots, const std::vector<Extractor>& extractors)
+{
+	for (const int state : {policy::SPOT_ENEMY, policy::SPOT_ALLY, policy::SPOT_OWN}) {
+		for (const Extractor& extractor : extractors) {
+			if (extractor.state != state) {
+				continue;
+			}
+			for (LiveSpot& spot : spots) {
+				const float dx = extractor.x - spot.x;
+				const float dz = extractor.z - spot.z;
+				if (dx * dx + dz * dz <= SPOT_RADIUS * SPOT_RADIUS) {
+					spot.state = state;
+				}
+			}
+		}
+	}
+}
+
+}  // namespace reason8
+
+#endif  // REASON8_LIVE_ENTITIES_H
