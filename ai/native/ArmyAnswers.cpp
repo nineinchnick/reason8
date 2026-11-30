@@ -755,7 +755,8 @@ private:
 				enemy.x = snapshot->second.first;
 				enemy.z = snapshot->second.second;
 			}
-			enemy.health = unit.health;
+			// on radar only the team knows neither its health nor whether it moves
+			enemy.health = unit.inSight ? unit.health : army::HEALTH_UNKNOWN;
 			enemy.inSight = unit.inSight;
 			const DefFacts* facts = unit.inSight && unit.defId >= 0 ? &FactsOf(unit.defId) : nullptr;
 			enemy.type = facts != nullptr ? facts->type : network->RadarType();
