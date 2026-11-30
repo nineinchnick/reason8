@@ -2071,10 +2071,11 @@ private:
 	{
 		const IdleBuilder& builder = last.builder;
 		const Answers& answers = last.answers;
+		const bool opening = InOpening();
 		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
 				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
 			},
-			std::uniform_real_distribution<float>(0.f, 1.f)(random));
+			std::uniform_real_distribution<float>(0.f, 1.f)(random), CHOICE_THRESHOLD, opening ? OPENING_SHARE : 0.f);
 		if (position > 1) {
 			std::string line = Describe(builder) + ": order " + std::to_string(position) + " of the batch: ";
 			line += choice.outcome == Outcome::CHOSEN
@@ -2090,7 +2091,8 @@ private:
 			line += ", best " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
 		}
 		line += "; " + std::to_string(choice.candidates) + " of " + std::to_string(choice.possible.size())
-			+ " possible of " + std::to_string(answers.size()) + " at 10% or more";
+			+ " possible of " + std::to_string(answers.size()) + " at 10% or more"
+			+ (opening ? " and half the most likely (the opening)" : "");
 		if (!choice.possible.empty()) {
 			line += ":";
 			for (std::size_t index = 0; index < choice.possible.size() && index < LOGGED_ANSWERS; ++index) {
@@ -2117,6 +2119,38 @@ private:
 		book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
 		Busy(builder.unitId, builder.frame);
 		return choice.chosen.name;
+	}
+
+	/* Whether the team is in its opening: until it has OPENING_FACTORIES
+	 * factories and OPENING_EXTRACTORS extractors, finished or under
+	 * construction, for the first time, or until OPENING_FRAMES (ADR 0007).
+	 * The choice is then drawn only among answers close to the most likely
+	 * one. */
+	bool InOpening()
+	{
+		if (openingInPlace) {
+			return false;
+		}
+		const int frame = circuit->GetLastFrame();
+		if (frame == openingCheckedFrame) {
+			return true;  // counted this frame already
+		}
+		openingCheckedFrame = frame;
+		int factories = 0;
+		int extractors = 0;
+		for (const auto& [id, teamUnit] : circuit->GetTeamUnits()) {
+			CCircuitDef* def = teamUnit->GetCircuitDef();
+			extractors += def->IsMex();
+			factories += !def->GetBuildOptions().empty() && !def->IsMobile();
+		}
+		if (!OpeningOver(frame, factories, extractors)) {
+			return true;
+		}
+		openingInPlace = true;
+		Log("the opening is over at frame " + std::to_string(frame) + ": " + std::to_string(factories)
+			+ " factories and " + std::to_string(extractors)
+			+ " extractors; choices are drawn among every answer of 10% or more from now on");
+		return false;
 	}
 
 	int Id() const { return circuit->GetSkirmishAIId(); }
@@ -2979,6 +3013,8 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	bool openingInPlace = false;  // the team had its opening's factory and extractors (InOpening)
+	int openingCheckedFrame = -1;  // the frame InOpening last counted them
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again

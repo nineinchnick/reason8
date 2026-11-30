@@ -171,6 +171,8 @@ The models:
   give a policy that decides places and targets, and the rules it has to beat.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
   by imitation, against the trees and the nearest-candidate rules.
+- [`opening-draws.md`](research/opening-draws.md): which answers the opening's
+  orders are drawn among, and when the opening ends.
 - [`army-model.md`](research/army-model.md): the first army model, trained by
   imitation to answer threats one at a time, against the army table's rules.
 - [`answering-threats-together.md`](research/answering-threats-together.md):
