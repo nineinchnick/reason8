@@ -18,10 +18,10 @@ namespace reason8 {
 /* The sector of `sectors` (a map from a sector's index to a pointer to it, the
  * sectors where a structure can stand, as BARb's terrain keeps them for each
  * kind of structure; each has a `position` with SqDistance2D) nearest
- * `near`, with its distance; null when there is none, or when `ownIndex`, the
- * index of the sector `near` is in, is one of them. */
+ * `place`, with its distance; null when there is none, or when `ownIndex`, the
+ * index of the sector `place` is in, is one of them. */
 template <typename Sectors, typename Position>
-auto NearestSector(const Sectors& sectors, int ownIndex, const Position& near, float& distance)
+auto NearestSector(const Sectors& sectors, int ownIndex, const Position& place, float& distance)
 	-> decltype(sectors.begin()->second)
 {
 	if (sectors.empty() || sectors.count(ownIndex) > 0) {
@@ -30,7 +30,7 @@ auto NearestSector(const Sectors& sectors, int ownIndex, const Position& near, f
 	decltype(sectors.begin()->second) nearest = nullptr;
 	float best = std::numeric_limits<float>::max();
 	for (const auto& [index, sector] : sectors) {
-		const float squared = sector->position.SqDistance2D(near);
+		const float squared = sector->position.SqDistance2D(place);
 		if (squared < best) {
 			best = squared;
 			nearest = sector;
@@ -123,7 +123,7 @@ private:
  * looked, remembered for a while: the same builder asking again a few
  * seconds later, near enemies where nothing can be reached safely, finds none
  * either within that distance of about the same place. A search from further
- * than `near` away, or a wider one (water beyond the first search for a
+ * than `reach` away, or a wider one (water beyond the first search for a
  * shipyard), still runs, the wider one only beyond the distance searched. Only
  * searches whose result does not depend on one order (places refused for it,
  * sites an earlier order of its batch took) are remembered. Entries are kept
@@ -131,7 +131,7 @@ private:
  * are dropped. */
 class Unplaceable {
 public:
-	Unplaceable(float cellSize, int frames, float near) : cellSize(cellSize), frames(frames), near(near) {}
+	Unplaceable(float cellSize, int frames, float reach) : cellSize(cellSize), frames(frames), reach(reach) {}
 
 	void Remember(int type, float x, float z, int frame, float radius)
 	{
@@ -149,7 +149,7 @@ public:
 		failures.push_back({x, z, radius, frame + frames});
 	}
 
-	/* How far a search from within `near` of (x, z) found nothing lately; 0
+	/* How far a search from within `reach` of (x, z) found nothing lately; 0
 	 * for none. */
 	float SearchedWithout(int type, float x, float z, int frame) const
 	{
@@ -191,7 +191,7 @@ private:
 
 	bool Near(const Failed& failed, float x, float z) const
 	{
-		return (failed.x - x) * (failed.x - x) + (failed.z - z) * (failed.z - z) <= near * near;
+		return (failed.x - x) * (failed.x - x) + (failed.z - z) * (failed.z - z) <= reach * reach;
 	}
 
 	std::tuple<int, int, int> Key(int type, float x, float z) const
@@ -201,7 +201,7 @@ private:
 
 	float cellSize;
 	int frames;
-	float near;
+	float reach;
 	int remembered = 0;
 	std::map<std::tuple<int, int, int>, std::vector<Failed>> entries;
 };

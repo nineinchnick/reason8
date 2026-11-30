@@ -1370,44 +1370,44 @@ private:
 		return true;
 	}
 
-	/* The centre of the sector of BARb's terrain nearest `near` where a
+	/* The centre of the sector of BARb's terrain nearest `place` where a
 	 * structure `built` can stand (water for one that floats or needs water,
 	 * the ground for the rest), with its distance; invalid when the map has
-	 * none, or when `near` is in one: the searches around it have run. Read
+	 * none, or when `place` is in one: the searches around it have run. Read
 	 * from the structure's own sectors, as CTerrainManager::GetClosestSector
 	 * reads them, but never past an empty list, which BARb's GetBuildPosition
 	 * dereferences. */
-	springai::AIFloat3 NearestSectorToStand(CCircuitDef* built, const springai::AIFloat3& near, float& distance) const
+	springai::AIFloat3 NearestSectorToStand(CCircuitDef* built, const springai::AIFloat3& place, float& distance) const
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
 		if (type == nullptr) {
 			return -RgtVector;
 		}
-		const auto* nearest = NearestSector(type->sector, terrain->GetSectorIndex(near), near, distance);
+		const auto* nearest = NearestSector(type->sector, terrain->GetSectorIndex(place), place, distance);
 		if (nearest == nullptr) {
 			return -RgtVector;
 		}
 		return nearest->position;
 	}
 
-	/* A site for `built` where it can stand when no site was found near `near`
+	/* A site for `built` where it can stand when no site was found near `place`
 	 * (a shipyard's place on land): when the nearest sector where it can stand
 	 * is within SITE_SEARCH_RADIUS, the site BARb's site finder gives nearest
-	 * `near` itself, within that sector's reach; otherwise the site nearest
+	 * `place` itself, within that sector's reach; otherwise the site nearest
 	 * that sector's centre. `what` says which. Invalid when there is none. */
-	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& near, int facing,
+	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& place, int facing,
 		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		float distance = 0.f;
-		const springai::AIFloat3 sector = NearestSectorToStand(built, near, distance);
+		const springai::AIFloat3 sector = NearestSectorToStand(built, place, distance);
 		if (!geom::is_valid(sector)) {
 			return sector;
 		}
 		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
 			what = "the nearest site where it can stand, the place cannot hold it";
-			return SiteSearch(built, near, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
+			return SiteSearch(built, place, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
 		}
 		springai::AIFloat3 center = sector;
 		circuit::CTerrainManager::CorrectPosition(center);
@@ -1927,12 +1927,12 @@ private:
 	 * of its batch. */
 	static bool AtWork(const Given& given, float x, float z, float reach)
 	{
-		auto near = [&](const OwnOrder& order) {
+		auto isNear = [&](const OwnOrder& order) {
 			const float dx = x - order.x;
 			const float dz = z - order.z;
 			return dx * dx + dz * dz <= reach * reach;
 		};
-		return near(given.order) || std::any_of(given.batch.begin(), given.batch.end(), near);
+		return isNear(given.order) || std::any_of(given.batch.begin(), given.batch.end(), isNear);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end

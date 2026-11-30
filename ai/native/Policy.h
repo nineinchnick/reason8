@@ -434,8 +434,8 @@ public:
 				const float dx = encoded.targetOffsets[2 * slot] - previous.dx;
 				const float dz = encoded.targetOffsets[2 * slot + 1] - previous.dz;
 				const float apart = std::sqrt(dx * dx + dz * dz);
-				const float near[2] = {std::log1p(apart / 100.f), has};
-				LinearInto(nearWeight, nearBias, near, hidden.data());
+				const float nearness[2] = {std::log1p(apart / 100.f), has};
+				LinearInto(nearWeight, nearBias, nearness, hidden.data());
 				for (float& value : hidden) {
 					value = std::max(value, 0.f);
 				}
