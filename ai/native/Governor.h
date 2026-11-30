@@ -5,6 +5,8 @@
 #ifndef REASON8_GOVERNOR_H
 #define REASON8_GOVERNOR_H
 
+#include <functional>
+
 struct SSkirmishAICallback;
 
 namespace reason8 {
@@ -13,8 +15,8 @@ namespace reason8 {
  * Engine_handleCommand goes through the governor. The AI option
  * `command_budget` sets the mode: "defer" (the default: hold commands over
  * the 30-40 band's budget and send them later), "count" (log only) or "off"
- * (returns `inner`). Also logs the engine the library was built for and the
- * one it runs in. */
+ * (every command passes at once). Also logs the engine the library was built
+ * for and the one it runs in. */
 const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICallback* inner);
 
 /* Sends the held commands that fit at `frame`. Called on every update event,
@@ -31,6 +33,13 @@ bool GovernorHolds(int skirmishAIId, int unitId);
 
 /* Logs the last minute and the totals, and frees the governor's state. */
 void ReleaseGovernor(int skirmishAIId);
+
+/* Told of every unit command of an AI when it goes to the engine (held ones
+ * when they are sent): the frame, the command's topic and its struct. */
+using CommandObserver = std::function<void(int frame, int topic, const void* data)>;
+
+/* Sets the observer of an AI's commands, in every mode of the governor. */
+void SetCommandObserver(int skirmishAIId, CommandObserver observer);
 
 /* The engine's own callback of an AI, without the governor; nullptr before
  * InstallGovernor. */
