@@ -43,8 +43,15 @@ state.
   cannot be given now (no target for a job, no free metal spot) is removed
   when drawn, and the choice drawn again.
 - **Choosing:** the bot samples among the answers with a probability of at
-  least 10%. When none is left, the builder waits a few seconds and the model
-  decides again; only a unit the model has no answers for is left to BARb.
+  least 10%, in proportion to their probabilities. In the opening, until the
+  team has a factory and three extractors, finished or under construction, or
+  for its first 2 minutes, it samples only among those that are also at least
+  half as likely as the most likely one, so that an unlikely answer cannot be
+  the team's first orders
+  ([`opening-draws.md`](../research/opening-draws.md)). When none is left, the
+  builder waits a few seconds and the model decides again; only a unit the
+  model has no answers for is left to BARb. The neural policy of ADR 0006
+  draws its answers by the same rule.
 - **Where and on what:** the trees do not decide it; a stand-in does, behind
   the interface a policy will take over
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)):

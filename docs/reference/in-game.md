@@ -622,6 +622,22 @@ The mask and the choice
   to one and draws among those of at least 10%, in proportion to their
   probabilities. What the team cannot afford stays possible.
 
+  In the opening it draws only among those that are also at least half as
+  likely as the most likely one (`OPENING_SHARE` in `Choice.h`), so that an
+  answer the model finds unlikely, such as a factory before any extractor or
+  energy, cannot be one of the team's first orders. The opening lasts until
+  the team has a factory and three extractors, finished or under construction,
+  for the first time, or for 2 minutes, whichever comes first: without the
+  time a team whose model never finds a factory half as likely as its most
+  likely answer would never build one. Then the line
+  `the opening is over at frame ...` is logged, and the opening does not come
+  back when they are lost. The rule and the window are chosen from players'
+  openings in [`opening-draws.md`](../research/opening-draws.md). It applies
+  to the trees and the policy alike, to a choice drawn again and to the later
+  orders of a batch; the most likely answers tried when nothing drawn can be
+  given (Waiting, and BARb, below) are tried as before. A decision's line ends
+  with `at 10% or more and half the most likely (the opening)` while it holds.
+
 Carrying it out
 
 : The bot gives the engine's commands itself
