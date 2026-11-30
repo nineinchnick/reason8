@@ -6,9 +6,14 @@
 the army table's rules on every measure, scored offline on held-out games. But
 it scores the player's orders as given: when it decides from its own orders,
 its most likely answer sends to nine threats in a hundred where players send
-to forty-six, and only drawing its answers from its probabilities makes it
-send about as often as players do. Leaving out the enemy seen, the remembered
-enemy or the hurt units changes nothing measurable.**
+to forty-six, and a threshold on the probability of a send, even one tuned to
+send as often as players, sends to only a fifth of threats, again and again.
+Drawing the answer from its probabilities comes closest to players: it sends
+to as many threats, a few seconds later, and pulls back a little less often.
+The enemy seen, the remembered enemy and the hurt units add nothing offline
+once the threat's own features are there, and a model without all three sends
+about 3% less when it decides from its own orders. Training four times longer
+moves the scores by a few tenths.**
 
 On the 285 test games (ADR 0016), against the best rule on the same rows:
 
@@ -30,10 +35,10 @@ after that.
 Deciding 11,617 held-out threats from its own earlier orders (the rollout),
 drawing its answers, it sends to 48% of threats (players: 46%), first after a
 median of 15 s (players: 10 s), and pulls back 47% of those it sent to after a
-median of 20 s (players: 52% after 20 s). Taking the most likely answer
-instead, it sends at 2.5% of decision points, against 10.9% when the same
-answer is scored offline: much of the offline "whether" comes from the army's
-current orders, which offline are the player's.
+median of 20 s (players: 52% after 20 s). Taking the most likely answer, or a
+send above a threshold, it sends to 9% to 22% of threats, from their first
+point, and pulls back less than a third: much of the offline "whether" comes
+from the army's current orders, which offline are the player's.
 
 What can be used:
 
@@ -42,13 +47,16 @@ What can be used:
   `data/cache/army_samples_v1` (12.3 GB): every decision point of the army
   table with the threat, the team's vector, the entities near the threat and
   the player's answer.
-- `data/models/army_v1.pt` and its three ablations: 414,776 weights and 1.34
-  million multiply-adds a decision, from the building blocks of the builders'
-  policy, so the bot's library can evaluate it with the same code; in PyTorch
-  on one CPU thread a decision takes 1.7 ms with every entity slot it uses.
+- `data/models/army_v1.pt`: 414,776 weights and 1.34 million multiply-adds a
+  decision, from the building blocks of the builders' policy, so the bot's
+  library can evaluate it with the same code; in PyTorch on one CPU thread a
+  decision takes 1.7 ms with every entity slot it uses. Without the enemy
+  seen, the remembered enemy and the hurt units (`army_v1_own_army.pt`) it has
+  325,528 weights and 0.86 million multiply-adds.
 - The design points ADR 0017 left open, as the record now states them: the
   anchors and grid of "where", and the answer drawn from the model's
-  probabilities in the game rather than the most likely one.
+  probabilities in the game, chosen over the most likely answer and over a
+  threshold by the rollout.
 - Where it is weak: deciding from its own orders, pull backs after a threat
   closes, air positions and late minutes.
 
@@ -264,58 +272,109 @@ when the player's run of overlapping threats began, so the player's orders in
 it are taken out. The units' places, the hurt events, the threat's features
 and the team vector stay the player's.
 
-| over 11,617 threats           | players | model, drawn | model, most likely |
-| ----------------------------- | ------- | ------------ | ------------------ |
-| threats with a send           | 45.8%   | 48.0%        | 8.8%               |
-| first send after (median, s)  | 10      | 15           | 0                  |
-| sends per threat              | 1.74    | 1.58         | 0.37               |
-| of those, pulled back         | 52.3%   | 47.2%        | 31.9%              |
-| pulled back after (median, s) | 20      | 20           | 20                 |
-| points: send                  | 11.8%   | 10.7%        | 2.5%               |
-| points: pull back             | 9.4%    | 8.9%         | 3.5%               |
-| points: in place              | 10.3%   | 9.8%         | 4.6%               |
-| points: other                 | 20.7%   | 15.2%        | 3.1%               |
-| points: nothing               | 47.8%   | 55.5%        | 86.2%              |
+The answer is decided in four ways: drawn from the model's probabilities, the
+most likely one, and a send whenever its probability passes a threshold (the
+most likely other answer otherwise): 0.29, the best F1 offline on validation,
+and 0.213, at which the model sends at as many points as players, found by
+bisection on 10 games of another validation chunk. Intervals are 95% from
+resampling whole games (the thresholds' runs were not resampled).
 
-Drawn, the model answers about as often and as soon as players. Its most
-likely answer, which offline is a send at 10.9% of points, is a send at only
-2.5% once the orders are its own: the offline "whether" leans on seeing that
-the player has just started to answer. How much better than the rules the
-model decides in a game is not known from these scores.
+| over 11,617 threats           | players           | drawn             | most likely       | p > 0.29 | p > 0.213 |
+| ----------------------------- | ----------------- | ----------------- | ----------------- | -------- | --------- |
+| threats with a send           | 45.8% (43.3–47.9) | 48.0% (45.9–49.8) | 8.8% (7.4–10.1)   | 13.1%    | 21.8%     |
+| first send after (median, s)  | 10 (10–15)        | 15 (15–15)        | 0 (0–0)           | 0        | 0         |
+| sends per threat              | 1.74 (1.60–1.89)  | 1.58 (1.47–1.68)  | 0.37 (0.30–0.46)  | 0.70     | 1.48      |
+| of those, pulled back         | 52.3% (50.3–53.9) | 47.2% (45.3–48.7) | 31.9% (28.6–34.2) | 28.7%    | 28.3%     |
+| pulled back after (median, s) | 20 (15–20)        | 20 (20–20)        | 20 (15–25)        | 20       | 25        |
+| points: send                  | 11.8% (11.0–12.7) | 10.7% (10.1–11.3) | 2.5% (2.0–3.1)    | 4.7%     | 10.0%     |
+| points: pull back             | 9.4%              | 8.9%              | 3.5%              | 3.9%     | 4.4%      |
+| points: in place              | 10.3%             | 9.8%              | 4.6%              | 4.4%     | 3.8%      |
+| points: other                 | 20.7%             | 15.2%             | 3.1%              | 3.6%     | 4.3%      |
+| points: nothing               | 47.8%             | 55.5%             | 86.2%             | 83.4%    | 77.5%     |
+
+Drawn, the model answers about as often and as soon as players, and pulls back
+a little less often. The most likely answer, which offline is a send at 10.9%
+of points, is a send at only 2.5% once the orders are its own: the offline
+"whether" leans on seeing that the player has just started to answer. A
+threshold does not mend it: at 0.213 the model sends at as many points as
+players, but to half as many threats, sending again and again from the first
+point to those it is surest of, and pulls back fewer than a third of them. How
+much better than the rules the model decides in a game is not known from these
+scores.
 
 ## Ablations
 
-Three models trained the same way without one group of entities each, on the
-validation split:
+Models trained the same way (4 epochs) without some inputs, each less the full
+model on the same validation rows, with intervals from resampling whole games:
 
-| model                  | whether: log-loss | AUC   | which: Jaccard | where: within 400 | pull back within 10 s |
-| ---------------------- | ----------------- | ----- | -------------- | ----------------- | --------------------- |
-| every input            | 0.2349            | 0.897 | 72.2%          | 78.0%             | 38.3%                 |
-| without the enemy seen | 0.2352            | 0.897 | 72.1%          | 77.5%             | 38.4%                 |
-| without the remembered | 0.2344            | 0.898 | 72.1%          | 77.6%             | 38.4%                 |
-| without the hurt units | 0.2348            | 0.897 | 72.1%          | 78.4%             | 38.3%                 |
+| model                                     | whether: log-loss            | which: Jaccard      | where: within 400   | pull back within 10 s |
+| ----------------------------------------- | ---------------------------- | ------------------- | ------------------- | --------------------- |
+| without the enemy seen                    | +0.0003 (+0.0000 to +0.0005) | −0.0 (−0.1 to +0.1) | −0.5 (−0.6 to −0.3) | +0.0 (−0.2 to +0.3)   |
+| without the remembered enemy              | −0.0005 (−0.0008 to −0.0003) | −0.0 (−0.1 to +0.1) | −0.4 (−0.5 to −0.2) | +0.0 (−0.2 to +0.3)   |
+| without the hurt units                    | −0.0000 (−0.0003 to +0.0002) | −0.1 (−0.2 to +0.0) | +0.4 (+0.2 to +0.6) | −0.0 (−0.3 to +0.3)   |
+| without all three                         | +0.0001 (−0.0001 to +0.0004) | +0.2 (+0.1 to +0.3) | +0.8 (+0.6 to +0.9) | −0.2 (−0.5 to +0.2)   |
+| without the threat's events               | +0.0000 (−0.0002 to +0.0003) | −0.1 (−0.2 to −0.0) | −0.2 (−0.4 to −0.1) | +0.0 (−0.3 to +0.3)   |
+| without all three and the threat's events | +0.0018 (+0.0015 to +0.0021) | +0.0 (−0.1 to +0.2) | +0.3 (+0.1 to +0.5) | −0.6 (−1.0 to −0.3)   |
 
-Every difference is within the intervals (about ±0.005 in log-loss and ±0.8
-points elsewhere). Each group's information is held elsewhere: the threat's
-features count the enemy seen near it and its events, the own army's places
-and orders show where the fight is. Without hurt units the model has fewer
-anchors and still places sends as well. A model without all three groups at
-once was not trained.
+The full model's validation scores are a log-loss of 0.2349, a Jaccard of
+72.2%, 78.0% within 400 and 38.3% within 10 s. The threat's events are its
+features that tell how many events the threat has had, how long since the last
+one, and the enemy army seen near it (metal, units, radar blips); the threat's
+kind and age and the own army near it stay. The intervals cover the games
+drawn, not the spread between training runs: differences of half a point in
+where, in either direction, are about what retraining gives.
+
+So each group of entities, and the threat's events, can be left out alone at
+no cost, and the entities and the threat's events stand in for each other:
+leaving out both costs 0.0018 nats in whether and 0.6 points in pull backs,
+small beside the model's lead of 0.116 nats over the rules. What the model
+decides from is its own army (places, current orders, kept groups), the
+allies' army, the team vector, the threat's kind, age and place against the
+base, and either the entities near the threat or the threat's events.
+
+In the rollout, the model without all three groups sends to as many threats
+but a little less often within them, drawn and taken as the most likely; on
+the same threats, it less the full model:
+
+| measure                     | drawn                  | most likely            |
+| --------------------------- | ---------------------- | ---------------------- |
+| threats with a send, points | +0.1 (−0.5 to +0.7)    | −0.6 (−1.1 to −0.1)    |
+| sends per threat            | −0.05 (−0.08 to −0.02) | −0.04 (−0.07 to −0.01) |
+| points with a send, points  | −0.3 (−0.6 to −0.1)    | −0.2 (−0.4 to −0.1)    |
+
+Drawn, it sends to 48.1% of threats (45.8–50.1), first after a median of 15 s,
+1.53 sends a threat, and pulls back 49.2% (46.9–50.9) of those it sent to
+after a median of 20 s. So it matches the full model offline and in when it
+sends and pulls back, and sends about 3% less, an amount the rollout can just
+tell apart and smaller than its distance from players.
+
+## Training to convergence
+
+The same model trained for up to 16 epochs, stopping once the answer's loss on
+4 validation chunks had not fallen for 2 epochs, ran all 16 (100 minutes) and
+kept the weights of epoch 15: the loss fell by about 0.001 nats an epoch at
+the end. Against the 4-epoch model on the same validation rows it is a little
+better at whether (log-loss −0.0022, −0.0025 to −0.0019; 0.2327 against
+0.2349, AUC 0.899 against 0.897) and which units (Jaccard +0.3, +0.1 to +0.4),
+and the same at where (−0.0, −0.2 to +0.1) and pull backs (+0.2, −0.1 to
++0.5). The 4-epoch model's scores stand, within a few tenths.
 
 ## Run times
 
 On the machine shared with game simulations (6 processes, the RTX 4090):
 
-| step                             | time                                                      |
-| -------------------------------- | --------------------------------------------------------- |
-| `army prepare`                   | 93 min (1.5 ms a point to rebuild, 2 ms with the sample)  |
-| `army train`                     | about 25 min for 4 epochs alone (27,000 samples a second) |
-| `army score`, one model, a split | about 2 min                                               |
-| `army rollout`, 50 games         | 26 min                                                    |
+| step                                    | time                                                      |
+| --------------------------------------- | --------------------------------------------------------- |
+| `army prepare`                          | 93 min (1.5 ms a point to rebuild, 2 ms with the sample)  |
+| `army train`                            | 22 to 27 min for 4 epochs alone (30,000 samples a second) |
+| `army train`, to convergence            | 100 min for 16 epochs                                     |
+| `army score`, one model, a split        | about 2 min                                               |
+| `army rollout`, 50 games, two ways      | 22 to 26 min                                              |
+| the same with two thresholds and tuning | 56 to 70 min                                              |
 
-The four models were trained side by side for a while, and the load of other
-work then cut each to 3,500 samples a second; their files record about 2 hours
-each.
+The first four models were trained side by side for a while, and the load of
+other work then cut each to 3,500 samples a second; their files record about 2
+hours each.
 
 ## What this does not show
 
@@ -324,10 +383,10 @@ The game
   the model sends them. Whether the bot keeps what it builds is the record's
   measure and needs the model in the library.
 
-The answer drawn or the most likely
-: The rollout shows the most likely answer does not send enough once the
-  orders are the model's own; drawing does. A threshold on the probability of
-  a send was not rolled out.
+Training noise
+: Each model was trained once, with the same seed. How far two trainings of
+  the same model differ was not measured; the ablations' differences in where
+  suggest about half a point.
 
 Pull backs after a threat closes
 : The model is consulted only while a threat is open; BARb's military manager
