@@ -28,6 +28,12 @@ Waits: `reaction_waits_by_team` in the log part counts, per team,
   the reaction delays its idle factories and builders waited out (ADR 0004):
   how many, the seconds in all and the longest. Units standing idle show here.
 
+Army: with an army model (ADR 0017), per team and in all, the threats seen by kind,
+  the model's decisions and the answers given by kind, units sent, the time from a
+  threat's first event to the first answer, the share of threats sent to and of those
+  pulled back, units handed back to BARb's manager, and any unit never returned
+  (`reason8.bot.army_answers`); a team whose army model could not be read is an error.
+
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
   (`reason8.bot.live_state`).
@@ -60,7 +66,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from reason8.analysis.apm import ActionCounter
-from reason8.bot import budget, live_state, model_inputs, next_order, policy_inputs
+from reason8.bot import army_answers, budget, live_state, model_inputs, next_order, policy_inputs
 from reason8.game.maps import load_map_list
 from reason8.headless.state import read_records
 from reason8.models import trees
@@ -178,6 +184,8 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     state_lines: dict[int, list[dict]] = {}
     model_teams: dict[int, dict] = {}
     next_order_lines: dict[int, list[str]] = {}
+    army_teams: dict[int, dict] = {}
+    army_lines: dict[int, list[str]] = {}
     waits: dict[int, dict] = {}
     with infolog.open(encoding="utf-8", errors="replace") as file:
         for line in file:
@@ -206,6 +214,15 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
                     next_order_lines.setdefault(int(team_line.group(1)), []).append(
                         team_line.group(2)
                     )
+            if message.startswith("Reason8 army:"):
+                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 army: "))
+                if team_line:
+                    army_answers.count_line(army_teams, int(team_line.group(1)), team_line.group(2))
+                    army_lines.setdefault(int(team_line.group(1)), []).append(team_line.group(2))
+                    if team_line.group(2).startswith("cannot read"):
+                        errors.append(
+                            f"army of team {team_line.group(1)}: {team_line.group(2)}"[:300]
+                        )
             if message.startswith("Reason8 bot:"):
                 team_line = TEAM_TEXT.match(message.removeprefix("Reason8 bot: "))
                 if team_line and (state := live_state.parse_line(team_line.group(2))):
@@ -216,6 +233,10 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
                 errors.append(message[:300])
     if not scripts:
         errors.append(f"the log has no script loaded by {ai_short_name}")
+    army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
+    for team, found in army.items():
+        if found["never_returned"]:
+            errors.append(f"army of team {team}: {found['never_returned']} units never returned")
     governor = budget.governor_log(governor_messages)
     for team, checked in governor.items():
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
@@ -229,6 +250,9 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
             team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
         },
         "next_order_lines": next_order_lines,
+        "army_by_team": army,
+        "army": army_answers.total(army) if army else None,
+        "army_lines": army_lines,
         "errors": errors,
     }
 
@@ -263,6 +287,7 @@ def run(args: argparse.Namespace) -> int:
     log = check_infolog(args.infolog, args.ai, played)
     teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
     order_lines = log.pop("next_order_lines")
+    log.pop("army_lines")
     if args.model and args.state:
         model = trees.load(args.model)
         records = list(read_records(args.state, snapshots=True))
