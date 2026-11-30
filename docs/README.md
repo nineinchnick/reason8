@@ -111,6 +111,8 @@ The models and the bot:
   bot plays by default, their inputs and their file.
 - [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
   the library evaluates it and its test vectors.
+- [`army-model-file.md`](reference/army-model-file.md): the army model's file,
+  how the library evaluates it and its test vectors.
 - [`in-game.md`](reference/in-game.md): how the bot is built on BARb's library
   and what it does in the game.
 - [`evaluation.md`](reference/evaluation.md): how the bot is measured against

@@ -106,7 +106,7 @@ order and what each one talks to.
   from the policy's own earlier orders, as the library does, and set them
   beside the players' ([workflow](workflows.md#training-the-neural-policy)).
 
-`army prepare|train|score|rollout`
+`army prepare|train|score|rollout|export|vectors|reactions`
 : Write the samples the army model learns from (every decision point of the
   army table with the threat, the team's vector from the decision table, the
   entities near the threat and the player's answer, into
@@ -121,7 +121,11 @@ order and what each one talks to.
   the model's own earlier orders, drawn, most likely and above thresholds
   (`--threshold`, `--tune-chunk` for the one that sends as often as players),
   set them beside the players' and, with `--against`, beside another model's
-  rollout
+  rollout; write a model to the file the bot's library reads and the test
+  vectors the library is checked with
+  ([`army-model-file.md`](army-model-file.md)); export the players' times to
+  their first answer to a threat, the bot's reaction delays
+  (`ai/Reason8/army_reactions.json`)
   ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
   [`army-model.md`](../research/army-model.md)).
 
@@ -130,15 +134,17 @@ order and what each one talks to.
   makes, and what it needs besides the model to decide builders' next orders,
   into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
   library, `ai/Reason8` and the learned trees, or with `--policy` the neural
-  policy (`--limits-only` builds `BARbLimited`, stock BARb under the bot's
-  limits) ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
+  policy, and with `--army-model` the army model (`--limits-only` builds
+  `BARbLimited`, stock BARb under the bot's limits)
+  ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
 `bot game`, `bot check`
 : Write the start script of an 8v8 AI game; check from a replay and its engine
   log (`--infolog`, required) that the model decided the AI's orders; with
   `--state`, compare the inputs the library logged with the state export of
-  the same game, the policy's entities among them
+  the same game, the policy's entities and the army's threats and inputs among
+  them; with an army model, what it answered and every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings|breakdown`
@@ -146,7 +152,8 @@ order and what each one talks to.
   minutes (`--at-seconds`); tell the bot's builds until first contact from
   human openings with a classifier; break every team's game down by minute
   (made, lost and where, killed, standing, army, stalls, idle build power),
-  for the bot's games or for human games on a map
+  for the bot's games or for human games on a map, with `--summary` the army's
+  measures per AI (extractors, losses at home and at the front, fighters)
   ([workflow](workflows.md#paired-evaluation-games)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|state-trial`
