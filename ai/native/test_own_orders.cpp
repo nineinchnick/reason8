@@ -1,4 +1,4 @@
-/* Tests of PlacesAndTargets.h, OwnOrders.h and FactoryCounts.h without the engine. ai/native/build.sh
+/* Tests of PlacesAndTargets.h, OwnOrders.h, FactoryCounts.h and FactoryHelp.h without the engine. ai/native/build.sh
  * compiles and runs it before it builds the library:
  *
  *   g++ -std=c++20 -I ai/native ai/native/test_own_orders.cpp -o test_own_orders && ./test_own_orders
@@ -6,6 +6,7 @@
  * GPL-2.0-or-later. */
 
 #include "FactoryCounts.h"
+#include "FactoryHelp.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
@@ -381,6 +382,45 @@ void UnitsAreQueuedAsAPlayerClicksThem()
 		== std::vector<short>({reason8::FACTORY_BY_TWENTY, reason8::FACTORY_BY_FIVE, 0, 0}));
 }
 
+void AFactoryIsHelpedOnlyWhenItIsTheBottleneck()
+{
+	using reason8::Buildee;
+	using reason8::FactoryNeedsHelp;
+	using reason8::Stock;
+	// a bot lab building a construction bot: 110 metal, 1600 energy, build time 3450;
+	// a commander's build power 300 spends 9.6 metal and 139 energy a second on it
+	const Buildee bot = {true, 110.f, 1600.f, 3450.f};
+	EXPECT(std::fabs(reason8::HelperDraw(110.f, 3450.f, 300.f) - 9.565f) < 0.01f);
+	const Stock plenty = {800.f, 1000.f, 20.f, 10.f};
+	const Stock energy = {3000.f, 4000.f, 300.f, 200.f};
+	EXPECT(FactoryNeedsHelp(bot, plenty, energy, 300.f, false));
+	// the factory builds nothing
+	EXPECT(!FactoryNeedsHelp({}, plenty, energy, 300.f, false));
+	// the team stalls on metal: nearly gone, and it pulls more than it earns
+	const Stock stalled = {50.f, 1000.f, 5.f, 12.f};
+	EXPECT(reason8::Stalls(stalled));
+	EXPECT(!FactoryNeedsHelp(bot, stalled, energy, 300.f, false));
+	// on energy
+	EXPECT(!FactoryNeedsHelp(bot, plenty, {100.f, 1000.f, 20.f, 60.f}, 300.f, false));
+	// nearly gone but earning more than it pulls is no stall
+	EXPECT(!reason8::Stalls({50.f, 1000.f, 15.f, 12.f}));
+	// no stall yet, but the helper's draw would empty the store within 10 s:
+	// 60 + (15 - 12 - 9.6) * 10 < 0
+	const Stock thin = {300.f, 1000.f, 15.f, 12.f};
+	EXPECT(!reason8::Stalls(thin));
+	EXPECT(FactoryNeedsHelp(bot, thin, energy, 300.f, false));
+	const Stock thinner = {60.f, 200.f, 15.f, 12.f};
+	EXPECT(!reason8::Stalls(thinner));
+	EXPECT(!FactoryNeedsHelp(bot, thinner, energy, 300.f, false));
+	// a helper already guarding goes on while the factory builds and the team does not stall
+	EXPECT(FactoryNeedsHelp(bot, thinner, energy, 300.f, true));
+	EXPECT(FactoryNeedsHelp(bot, {10.f, 1000.f, 15.f, 14.f}, energy, 300.f, true));
+	EXPECT(!FactoryNeedsHelp(bot, stalled, energy, 300.f, true));
+	EXPECT(!FactoryNeedsHelp({}, plenty, energy, 300.f, true));
+	// no build time: no draw
+	EXPECT(reason8::HelperDraw(100.f, 0.f, 300.f) == 0.f);
+}
+
 }  // namespace
 
 int main()
@@ -404,6 +444,7 @@ int main()
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
+	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

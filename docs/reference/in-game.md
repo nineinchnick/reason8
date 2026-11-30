@@ -683,10 +683,41 @@ Carrying it out
   - a job, on the nearest target within 1,500 that the builder can reach, or
     within its build range for a construction turret. To repair, a damaged
     finished unit of the team or an ally; to assist, a unit under construction
-    (help build it) or a factory of the team that is making something (guard
-    it for a minute); to reclaim, a feature with metal or energy in it (a
-    rock, a wreck or a tree); to resurrect, a wreck. A feature is reclaimed or
-    resurrected by one order at a time.
+    (help build it) or a factory of the team that is the bottleneck (guard it,
+    below); to reclaim, a feature with metal or energy in it (a rock, a wreck
+    or a tree); to resurrect, a wreck. A feature is reclaimed or resurrected
+    by one order at a time.
+
+  Guarding a factory makes sense, as a player judges it, only when there is
+  too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
+  is so when
+
+  - it is building something: the last unit it started is still under
+    construction;
+  - the team stalls on neither metal nor energy. It stalls on a resource when
+    less than a fifth of its storage is left (BARb's own "empty") and it pulls
+    more than it earns;
+  - and both resources last with the helper: what is stored, plus 10 s of
+    income less the team's pull and less what the helper would spend on that
+    unit (its cost times the helper's build power over the unit's build time),
+    stays above zero. The time is BARb's own when it sends a builder to assist
+    a factory (8 to 10 s).
+
+  The engine gives each number at once: a resource's stored amount, storage,
+  income and pull. A factory that is not the bottleneck is no target for
+  `assist`; when it was the only one, the order cannot be given with the
+  reason `no factory needs help and nothing is under construction`, and the
+  choice is drawn again. A running guard is checked every 3 s and ends
+  `not needed` once two checks in a row find the factory building nothing or
+  the team stalling (not between two of its units, nor for one second's
+  income), so that the builder is decided for again. That the stores last is
+  asked only to start one: a guard is meant to spend them down, and ending it
+  when they would not last 10 s more starts and ends guards over and over. A
+  factory whose guard ended `not needed` is no target for a guard for 30 s, so
+  that an economy that dips and recovers does not start and end guards on it
+  every few seconds; otherwise it ends after a minute, as before. Helping
+  build a structure under construction is not checked: it ends when the
+  structure is done.
 
   A site where the structure can stand, when none is near the place or the
   builder: the sector of BARb's terrain nearest the place where that kind of
@@ -781,14 +812,15 @@ Following it
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again
   (built, the target repaired, reclaimed, resurrected or gone), when a guard
-  has lasted a minute, or when the builder has neither moved 32 nor been
-  within reach of its place or target for 20 s: stuck, it is stopped. A build
-  that started nothing (a site or spot the engine refused, or an order it
-  dropped) is placed again without that place, up to three times. The engine
-  can deliver an idle event a few frames late, after the next order was given,
-  so an idle event within half a second of the commands is not taken for the
-  end of the order; a builder that has no command a second after its commands
-  were sent, the governor holding none, is idle all the same.
+  has lasted a minute or its factory is no longer the bottleneck, or when the
+  builder has neither moved 32 nor been within reach of its place or target
+  for 20 s: stuck, it is stopped. A build that started nothing (a site or spot
+  the engine refused, or an order it dropped) is placed again without that
+  place, up to three times. The engine can deliver an idle event a few frames
+  late, after the next order was given, so an idle event within half a second
+  of the commands is not taken for the end of the order; a builder that has no
+  command a second after its commands were sent, the governor holding none, is
+  idle all the same.
 
 Carried out
 
@@ -928,7 +960,8 @@ Log
 
   An order ends with `ended done`, `unfinished` (the builder is idle and what
   it started is still under construction), `nothing started`, `stuck`,
-  `timed out` (a guard of a minute) or `destroyed`.
+  `timed out` (a guard of a minute), `not needed` (a guard of a factory that
+  is no longer the bottleneck) or `destroyed`.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model

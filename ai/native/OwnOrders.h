@@ -6,7 +6,8 @@
  * the engine refused, notice a dead target, keep two builders off one job,
  * free a builder that got stuck. With the commands our own, each is handled
  * here: an order ends when its builder is idle again, when it makes no
- * progress for STUCK_FRAMES, or when a guard has lasted GUARD_FRAMES; a build
+ * progress for STUCK_FRAMES, or when a guard has lasted GUARD_FRAMES or its
+ * factory is no longer the bottleneck (FactoryHelp.h); a build
  * that started nothing is placed again up to PLACE_ATTEMPTS times; a metal
  * spot, a site or a feature belongs to one builder's order at a time. */
 
@@ -57,6 +58,7 @@ enum class End {
 	NOTHING_STARTED,  // a build that started nothing: the engine refused the site
 	STUCK,            // no progress for STUCK_FRAMES: stopped
 	TIMED_OUT,        // a guard that lasted GUARD_FRAMES, a wait that was waited out
+	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
 	DESTROYED,        // the builder is gone
 };
 
@@ -68,6 +70,7 @@ inline const char* EndName(End end)
 		case End::NOTHING_STARTED: return "nothing started";
 		case End::STUCK: return "stuck";
 		case End::TIMED_OUT: return "timed out";
+		case End::NOT_NEEDED: return "not needed";
 		case End::DESTROYED: return "destroyed";
 	}
 	return "?";

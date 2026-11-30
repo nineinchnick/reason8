@@ -138,7 +138,7 @@ barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
-	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
+	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
