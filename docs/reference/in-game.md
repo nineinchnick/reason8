@@ -955,14 +955,17 @@ Log
   counts the bot's own orders per game minute (`by_minute`) and per builder
   unit (`by_builder`): given, carried out, refused (no place or target),
   redrawn, ended at once, placed again and waits, and how they ended
-  (`ended`). A choice drawn again belongs to its decision, whose outcome is
-  its last choice's. The share ended at once is read from the decisions alone,
-  so it works for the logs of earlier builds too; those, whose orders were
-  BARb's tasks, have no `own_orders` and count a decision without an order as
-  left to BARb. A team passes when the model decided some of its orders. An AI
-  built under another short name (`--short-name`) logs under that name; one
-  built before that logs as Reason8, and `reason8 bot check --ai NAME` reads
-  its lines for the teams the replay gives it.
+  (`ended`). `guards` counts, per kind of builder, the guards of a factory
+  that ended, the seconds they lasted, those of the first three minutes
+  (`early_seconds`) and how they ended. A choice drawn again belongs to its
+  decision, whose outcome is its last choice's. The share ended at once is
+  read from the decisions alone, so it works for the logs of earlier builds
+  too; those, whose orders were BARb's tasks, have no `own_orders` and count a
+  decision without an order as left to BARb. A team passes when the model
+  decided some of its orders. An AI built under another short name
+  (`--short-name`) logs under that name; one built before that logs as
+  Reason8, and `reason8 bot check --ai NAME` reads its lines for the teams the
+  replay gives it.
 
 ### The model's inputs
 

@@ -463,7 +463,8 @@ UNFINISHED = "its task ended unfinished"
 #: The reasons the library gives for an order that ended within a second (OrderBook.h): of a
 #: BARb task it was given as, or, since the bot gives the commands itself, of the order.
 AT_ONCE = ("its task ended at once", "its order ended at once")
-FRAMES_PER_MINUTE = 30 * 60
+FRAMES_PER_SECOND = 30
+FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
 #: An order whose builder is idle again, or decided for again, within this many frames
 #: (one second) ended at once: it did not turn into work (``CARRIED_OUT_FRAMES`` of
 #: ``ai/native/OrderBook.h``).
@@ -534,6 +535,10 @@ def new_team() -> dict:
         # them per minute and per builder unit
         "own": [],
         "own_ends": {},  # how the bot's own orders ended, by end
+        # guards of a factory by kind of builder: how many ended, how long they lasted, and
+        # how much of that fell in the first `EARLY_MINUTES`
+        "guards": {},
+        "open_guards": {},  # by builder unit: (frame, builder kind) of a guard not ended yet
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
     }
@@ -576,6 +581,26 @@ def count_place(counts: dict, place: str) -> None:
         policy["places"]["cells_rank"].append(int(cell.group(1)))
     elif SITE_NEAR_POLICY.search(place):
         policy["places"]["site_finder"] += 1
+
+
+#: Guards are also counted in the first minutes of the game, where a builder that guards
+#: a factory with nothing to build with holds the opening back.
+EARLY_MINUTES = 3
+
+
+def count_guard(guards: dict, start: int, builder_kind: str, end: int, how: str) -> None:
+    """A guard of a factory by a builder of `builder_kind` from frame `start` to `end`,
+    ended `how`."""
+    counts = guards.setdefault(
+        builder_kind, {"guards": 0, "seconds": 0.0, "early_seconds": 0.0, "ended": {}}
+    )
+    early_end = min(end, EARLY_MINUTES * FRAMES_PER_MINUTE)
+    counts["guards"] += 1
+    counts["seconds"] = round(counts["seconds"] + (end - start) / FRAMES_PER_SECOND, 1)
+    counts["early_seconds"] = round(
+        counts["early_seconds"] + max(early_end - start, 0) / FRAMES_PER_SECOND, 1
+    )
+    counts["ended"][how] = counts["ended"].get(how, 0) + 1
 
 
 def count_refused(counts: dict, frame: int) -> None:
@@ -636,6 +661,8 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     elif gave := GAVE.match(text):
         counts["own"].append((int(gave.group(1)), gave.group(2), "given"))
         command, place = gave.group(6), gave.group(8)
+        if command == "guard":
+            counts["open_guards"][int(gave.group(3))] = (int(gave.group(1)), gave.group(4))
         if "the policy's" in place or "none of which the policy sees" in place:
             count_place(counts, place)
         if command == "help build":
@@ -649,6 +676,8 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     elif end := ORDER_END.match(text):
         how = end.group(6)
         counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
+        if guard := counts["open_guards"].pop(int(end.group(3)), None):
+            count_guard(counts["guards"], *guard, int(end.group(1)), how)
     elif placed := NOT_PLACED_AGAIN.match(text):
         if placed.group(2) == SEARCH_REFUSED:
             count_refused(counts, int(placed.group(1)))
@@ -911,7 +940,7 @@ def summary(counts: Mapping) -> dict:
         **{
             name: value
             for name, value in counts.items()
-            if name not in ("events", "carried", "own", "own_ends")
+            if name not in ("events", "carried", "own", "own_ends", "open_guards")
         },
         "policy": policy,
         "own_orders": own,
