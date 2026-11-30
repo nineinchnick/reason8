@@ -603,11 +603,13 @@ def score(
     send_threshold: float | None = None,
     pull_back_threshold: float | None = None,
 ) -> str:
-    """The report of every model in `models` on `split`."""
+    """The report of every model in `models` on `split`; with more than one, the paired
+    differences of each from the first (`against_first`)."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     parts = samples.parts_of(samples_dir, split)
     players = pl.read_parquet(table_dir / "players.parquet")
     lines: list[str] = [f"{split} split of {samples_dir.name}."]
+    scored: list[tuple[str, pl.DataFrame, pl.DataFrame, pl.DataFrame]] = []
     for path in models:
         model, document = training.load(path, device)
         found = predict(model, parts, device)
@@ -639,9 +641,70 @@ def score(
             "can reach: none, or before the 5 s after the threat's last decision point",
         )
         breakdowns(rows, sends, threats, lines)
+        scored.append((path.stem, rows, sends, threats))
         lines += [
             "",
             f"Thresholds: send {thresholds['rate_threshold']:.3f} (the players' rate), "
             f"{thresholds['best_f1_threshold']:.2f} (best F1); pull back {threshold:.2f}.",
         ]
+    if len(scored) > 1:
+        against_first(scored, rounds, lines)
     return "\n".join(lines) + "\n"
+
+
+def against_first(
+    scored: Sequence[tuple[str, pl.DataFrame, pl.DataFrame, pl.DataFrame]],
+    rounds: int,
+    lines: list[str],
+) -> None:
+    """Each model's scores less the first model's, on the same rows, with intervals from
+    resampling whole games: the log-loss of a send, the Jaccard of the units, sends placed
+    within 400, and pull backs within 10 s at the model's threshold."""
+    first_name, first_rows, first_sends, first_threats = scored[0]
+
+    def pulled_within(threats: pl.DataFrame) -> np.ndarray:
+        column = next(c for c in threats.columns if c.startswith("guess|model: p >"))
+        return ((threats[column] - threats["truth"]).abs() <= 10).to_numpy()
+
+    truth = first_rows["sent"].to_numpy()
+    reference = {
+        "log-loss": binary_log_loss(truth, first_rows["p_send"].to_numpy()),
+        "Jaccard": first_sends["jaccard"].to_numpy(),
+        "within 400": first_sends.filter(pl.col("has_place") > 0)["where_own"].to_numpy()
+        <= army.AT,
+        "pull back within 10 s": pulled_within(first_threats),
+    }
+    match_ids = {
+        "log-loss": first_rows["match_id"].to_numpy(),
+        "Jaccard": first_sends["match_id"].to_numpy(),
+        "within 400": first_sends.filter(pl.col("has_place") > 0)["match_id"].to_numpy(),
+        "pull back within 10 s": first_threats["match_id"].to_numpy(),
+    }
+    found = []
+    for name, rows, sends, threats in scored[1:]:
+        values = {
+            "log-loss": binary_log_loss(rows["sent"].to_numpy(), rows["p_send"].to_numpy()),
+            "Jaccard": sends["jaccard"].to_numpy(),
+            "within 400": sends.filter(pl.col("has_place") > 0)["where_own"].to_numpy() <= army.AT,
+            "pull back within 10 s": pulled_within(threats),
+        }
+        row = [name]
+        for measure, value in values.items():
+            percent = measure != "log-loss"
+            row.append(
+                difference(
+                    match_ids[measure],
+                    value,
+                    reference[measure],
+                    rounds,
+                    percent=percent,
+                    digits=1 if percent else 4,
+                )
+            )
+        found.append(row)
+    show(
+        lines,
+        f"Against {first_name}: each model less it, on the same rows",
+        ["model", *reference],
+        found,
+    )
