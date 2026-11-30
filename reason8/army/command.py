@@ -5,17 +5,21 @@ Usage::
     uv run reason8 army prepare                  # -> data/cache/army_samples_v1/
     uv run reason8 army train                    # -> data/models/army_v1.pt
     uv run reason8 army train --without enemies --name army_v1_no_enemies
+    uv run reason8 army train --epochs 16 --patience 4 --name army_v1_converged
     uv run reason8 army score data/models/army_v1.pt ... --split validation
-    uv run reason8 army rollout data/models/army_v1.pt --split validation
+    uv run reason8 army rollout data/models/army_v1.pt --threshold 0.29 --tune-chunk 2
 
 `prepare` turns every decision point of the army table into fixed-size arrays
 (`reason8.army.samples`), with the team's vector from the decision table; a stopped run
 goes on where it stopped. `train` fits the network (`reason8.army.network`) by imitation
-on the training split (`reason8.army.training`). `score` scores model files on a split
-with the protocol of ADR 0016, on the rows and with the measures of the rules in
-docs/research/army-baselines.md (`reason8.army.scoring`). `rollout` decides held-out
-threats from start to end, feeding the model its own earlier orders, and sets how often
-and how soon it sends and pulls back beside the players (`reason8.army.rollout`).
+on the training split (`reason8.army.training`), optionally without some inputs or
+stopping early. `score` scores model files on a split with the protocol of ADR 0016, on
+the rows and with the measures of the rules in docs/research/army-baselines.md, and
+several models against the first (`reason8.army.scoring`). `rollout` decides held-out
+threats from start to end, feeding the model its own earlier orders, with the answer
+drawn, the most likely, or a send above thresholds (given, or tuned to the players' rate
+on a chunk apart), and sets how often and how soon it sends and pulls back beside the
+players (`reason8.army.rollout`).
 """
 
 from __future__ import annotations
@@ -55,6 +59,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--training-games", type=int, default=None)
     trainer.add_argument("--without", action="append", choices=LEAVE_OUT, default=[])
     trainer.add_argument("--seed", type=int, default=None)
+    trainer.add_argument(
+        "--patience",
+        type=int,
+        default=None,
+        help="stop after this many evaluations without a lower answer loss; keep the best",
+    )
+    trainer.add_argument("--validation-parts", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score army models on held-out games")
     scorer.add_argument("models", type=Path, nargs="+")
@@ -113,7 +124,15 @@ def run(args: argparse.Namespace) -> int:
         from reason8.army import training
 
         config = training.Config(name=args.name)
-        for option in ("epochs", "batch", "learning_rate", "training_games", "seed"):
+        for option in (
+            "epochs",
+            "batch",
+            "learning_rate",
+            "training_games",
+            "seed",
+            "patience",
+            "validation_parts",
+        ):
             value = getattr(args, option)
             if value is not None:
                 setattr(config, option, value)
