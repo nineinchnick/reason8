@@ -138,7 +138,8 @@ barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
-	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" "$barb/src/"
+	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
+	"$here/ArmyState.h" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	echo "$build_header" >"$barb/src/Reason8Build.h"
@@ -166,6 +167,7 @@ cmake_options=(-G Ninja -Wno-dev
 	-DBUILD_spring-dedicated=OFF)
 test_options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
 tests=(test_budget test_next_order test_own_orders)
+json_tests=(test_army_state)
 vectors=$(realpath "$here/../../tests/models/builder_vectors.json")
 policy_vectors=$(realpath "$here/../../tests/models/policy_vectors.json")
 army_vectors=$(realpath "$here/../../tests/models/army_vectors.json")
@@ -185,6 +187,10 @@ if [ "$platform" = linux ]; then
 	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_army.cpp" jsoncpp.o \
 		-o test_army
 	./test_army "$army_vectors"
+	for test in "${json_tests[@]}"; do
+		x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/$test.cpp" jsoncpp.o -o "$test"
+		"./$test"
+	done
 
 	export PKG_CONFIG_LIBDIR=$work_dir/spring-static-libs/lib/pkgconfig:$work_dir/tools/env/lib/pkgconfig
 	export CMAKE_PREFIX_PATH=$work_dir/spring-static-libs:$work_dir/tools/env
@@ -210,6 +216,10 @@ else
 		"$here/test_policy.cpp" jsoncpp.o -static -o test_policy.exe
 	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
 		"$here/test_army.cpp" jsoncpp.o -static -o test_army.exe
+	for test in "${json_tests[@]}"; do
+		"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
+			"$here/$test.cpp" jsoncpp.o -static -o "$test.exe"
+	done
 	if [ -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
 		for test in "${tests[@]}"; do
 			"./$test.exe"
@@ -217,6 +227,9 @@ else
 		./test_trees.exe "$(wslpath -w "$vectors")"
 		./test_policy.exe "$(wslpath -w "$policy_vectors")"
 		./test_army.exe "$(wslpath -w "$army_vectors")"
+		for test in "${json_tests[@]}"; do
+			"./$test.exe"
+		done
 	else
 		echo "the tests' .exe built but not run: this system runs no Windows programs" >&2
 	fi

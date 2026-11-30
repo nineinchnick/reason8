@@ -1,0 +1,340 @@
+/* Tests of ArmyState.h: the threats, the hurt units, the army's current orders
+ * and groups, the remembered enemy and the encoding of a decision point,
+ * against values worked out by hand from reason8.analysis.army,
+ * reason8.context.army and reason8.army.samples. ai/native/build.sh compiles
+ * and runs it before it builds the library, with BARb's jsoncpp:
+ *
+ *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_army_state.cpp \
+ *       <BARb>/src/lib/json/jsoncpp.cpp -o test_army_state
+ *
+ * GPL-2.0-or-later. */
+
+#include "ArmyState.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace reason8;
+
+namespace {
+
+int failures = 0;
+
+void Expect(bool condition, const std::string& what, int line)
+{
+	if (!condition) {
+		if (failures < 20) {
+			std::fprintf(stderr, "test_army_state.cpp:%d: %s\n", line, what.c_str());
+		}
+		++failures;
+	}
+}
+
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+void TestThreats()
+{
+	ThreatBook book;
+	const auto [first, began] = book.Add(army::FRONT, 300, 100.f, 200.f);
+	EXPECT(began && first->id == 0 && first->First() == 300);
+	const int id = first->id;
+	// within a minute of the last: the same threat; a minute and a frame: another
+	EXPECT(!book.Add(army::FRONT, 300 + army::EPISODE_GAP, 110.f, 200.f).second);
+	const auto later = book.Add(army::FRONT, 300 + 2 * army::EPISODE_GAP + 1, 0.f, 0.f);
+	EXPECT(later.second && later.first->id == 1);
+	// another kind is another threat
+	EXPECT(book.Add(army::ECONOMY, 400, 0.f, 0.f).second);
+	Threat* threat = book.Find(id);
+	EXPECT(threat->frames.size() == 2);
+	// a health drop known late goes where it happened
+	book.Add(army::ECONOMY, 390, 5.f, 5.f);
+	const Threat* economy = book.Find(2);
+	EXPECT(economy->frames.front() == 390 && economy->xs.front() == 5.f);
+
+	// open from its first event to 30 s after the latest known, at most 2 minutes
+	Threat open;
+	open.kind = army::FRONT;
+	open.frames = {1000, 1100};
+	open.xs = {0.f, 10.f};
+	open.zs = {0.f, 0.f};
+	EXPECT(!open.OpenAt(999) && open.OpenAt(1000) && open.OpenAt(1099));
+	EXPECT(open.OpenAt(1000 + army::OPEN_AFTER) && open.OpenAt(1001 + army::OPEN_AFTER));  // a later event keeps it open
+	EXPECT(open.OpenAt(1100 + army::OPEN_AFTER) && !open.OpenAt(1101 + army::OPEN_AFTER));
+	open.frames = {1000, 1000 + army::OPEN_LONGEST - 10};
+	EXPECT(open.OpenAt(1000 + army::OPEN_LONGEST) && !open.OpenAt(1001 + army::OPEN_LONGEST));
+	EXPECT(open.NextPoint(1000) == 1000 && open.NextPoint(1001) == 1150 && open.NextPoint(1150) == 1150);
+	EXPECT(open.KnownAt(999) == 0 && open.KnownAt(1000) == 1);
+
+	// the features at a point: 12 s after the first event, 2 known, the last 9 s before
+	Threat features;
+	features.kind = army::COMMANDER;
+	features.frames = {300, 390, 900};
+	features.xs = {0.f, 0.f, 0.f};
+	features.zs = {0.f, 0.f, 0.f};
+	ThreatSize size;
+	size.enemyMetal = 300.f;
+	size.enemyUnits = 2;
+	size.ownArmyUnits = 4;
+	const auto values = ThreatFeatures(features, 660, size);
+	EXPECT(values[0] == 1.f && values[1 + army::COMMANDER] == 1.f && values[1] == 0.f);
+	EXPECT(values[7] == 12.f && values[8] == 2.f && values[9] == 9.f && values[10] == 300.f);
+	EXPECT(values[11] == 2.f && values[12] == 0.f && values[13] == 4.f);
+
+	// over a minute after its last event and closed: forgotten
+	ThreatBook pruned;
+	pruned.Add(army::SIGHTED, 0, 0.f, 0.f);
+	EXPECT(pruned.Prune(army::EPISODE_GAP).empty());
+	EXPECT(pruned.Prune(army::EPISODE_GAP + 1).size() == 1 && pruned.All().empty());
+	EXPECT(pruned.Add(army::SIGHTED, army::EPISODE_GAP + 2, 0.f, 0.f).second);
+}
+
+void TestKinds()
+{
+	const army::Classes classes = army::Classes::From({"commander", "builder", "factory", "scout", "raider", "assault", "artillery",
+		"antiair", "support", "air", "naval", "defence", "structure", "other"});
+	EXPECT(army::HurtKind(classes, 0, 0.f) == army::COMMANDER);
+	EXPECT(army::HurtKind(classes, 1, 0.f) == army::ECONOMY && army::HurtKind(classes, 12, 0.f) == army::ECONOMY);
+	EXPECT(army::HurtKind(classes, 4, army::HOME) == army::FRONT && army::HurtKind(classes, 4, army::HOME + 1.f) == army::AWAY);
+	EXPECT(army::HurtKind(classes, 11, 0.f) == army::FRONT && army::HurtKind(classes, 3, 9000.f) == army::AWAY);
+	EXPECT(army::HurtKind(classes, 13, 0.f) == -1);
+	EXPECT(army::SightingClass(classes, 4) && army::SightingClass(classes, 0) && !army::SightingClass(classes, 3));
+	EXPECT(!army::SightingClass(classes, 11) && !army::SightingClass(classes, 1));
+}
+
+void TestHurt()
+{
+	HurtLog log;
+	EXPECT(log.FirstHit(5, 1) && !log.FirstHit(5, 1) && log.FirstHit(5, 2) && log.FirstHit(5, -1));
+	log.Forget(5);
+	EXPECT(log.FirstHit(5, 1));
+
+	// a drop of 3 percent between snapshots with the team damaged in between: an
+	// event at the first damage written after the earlier snapshot
+	EXPECT(log.Snapshot(150, {{7, 100}, {8, 100}}).empty());
+	log.TeamDamaged(140);  // written at 150, before the snapshot's frame is over: not after it
+	log.TeamDamaged(161);  // written at 180
+	log.TeamDamaged(200);  // written at 210
+	const auto dropped = log.Snapshot(300, {{7, 97}, {8, 98}});
+	EXPECT(dropped.size() == 1 && dropped[0].first == 7 && dropped[0].second == 180);
+	// no damage by an enemy since: no event
+	EXPECT(log.Snapshot(450, {{7, 50}}).empty());
+
+	HurtEvent event;
+	event.frame = 1000;
+	event.unitId = 7;
+	log.Add(event);
+	event.frame = 990;
+	event.unitId = 8;
+	log.Add(event);
+	const auto recent = log.Recent(1000);
+	EXPECT(recent.size() == 2 && recent[0].frame == 990);
+	EXPECT(log.Recent(990 + army::RECENT_HURT).size() == 1);
+	EXPECT(log.Recent(989).empty());
+}
+
+GivenCommand Move(int unitId, float x, float z)
+{
+	GivenCommand command;
+	command.unitId = unitId;
+	command.command = 10;  // CMD_MOVE
+	command.order = 0;
+	command.hasPlace = true;
+	command.placed = true;
+	command.x = x;
+	command.z = z;
+	return command;
+}
+
+void TestOrders()
+{
+	OrderLog log;
+	// one move to three units in a frame, one of them no army unit: one step to two
+	log.Command(100, Move(3, 100.f, 0.f), true);
+	log.Command(100, Move(1, 200.f, 0.f), false);
+	log.Command(100, Move(2, 300.f, 30.f), true);
+	log.Flush();
+	EXPECT(log.Steps() == 1);
+	const CurrentOrder order = log.Of(2, 100);
+	EXPECT(order.order == 0 && order.frame == 100 && order.x == 200.f && order.z == 10.f && order.group == 0);
+	EXPECT(log.Of(1, 100).order == -1 && log.Of(2, 99).order == -1);
+	// the same command to the same lead unit within 6 frames: the step repeated
+	log.Command(105, Move(1, 0.f, 0.f), false);
+	log.Command(105, Move(3, 0.f, 0.f), true);
+	log.Flush();
+	EXPECT(log.Steps() == 1 && log.Of(3, 200).frame == 100);
+	// later: a new step; half of the units or more shared: the same group
+	log.Command(200, Move(3, 50.f, 0.f), true);
+	log.Flush();
+	EXPECT(log.Steps() == 2 && log.Of(3, 200).group == 0 && log.Of(3, 200).frame == 200);
+	// a stop to another unit: no place, another group
+	GivenCommand stop;
+	stop.unitId = 9;
+	stop.command = 0;
+	stop.order = 6;
+	log.Command(300, stop, true);
+	log.Flush();
+	const CurrentOrder stopped = log.Of(9, 300);
+	EXPECT(stopped.order == 6 && std::isnan(stopped.x) && stopped.group == 1);
+	// a group unused for a minute is not joined again
+	log.Command(300 + army::GROUP_WINDOW + 1, Move(9, 0.f, 0.f), true);
+	log.Flush();
+	EXPECT(log.Of(9, 10000).group == 2);
+	// an attack on a unit points at the first command's target
+	GivenCommand attack;
+	attack.unitId = 4;
+	attack.command = 20;
+	attack.order = 3;
+	attack.hasPlace = true;
+	attack.x = 7.f;
+	attack.z = 8.f;
+	log.Command(5000, attack, true);
+	attack.unitId = 5;
+	attack.x = 70.f;
+	log.Command(5000, attack, true);
+	log.Flush();
+	EXPECT(log.Of(5, 5000).x == 7.f && log.Of(5, 5000).group == log.Of(4, 5000).group);
+	// many groups at once: joining one in the middle keeps every other
+	OrderLog crowded;
+	for (int unit = 0; unit < 50; ++unit) {
+		crowded.Command(10 + unit * 10, Move(1000 + unit, 0.f, 0.f), true);
+	}
+	crowded.Command(700, Move(1020, 0.f, 0.f), true);
+	crowded.Command(710, Move(1000, 0.f, 0.f), true);
+	crowded.Flush();
+	EXPECT(crowded.Steps() == 52 && crowded.Of(1020, 700).group == 20 && crowded.Of(1000, 710).group == 0);
+	EXPECT(crowded.Of(1049, 700).group == 49);
+	// two gestures in a frame become steps in the order they were sent: the later one
+	// is the units' current order, whatever its command's id
+	OrderLog ordered;
+	GivenCommand halt;
+	halt.unitId = 77;
+	halt.command = 0;
+	halt.order = 6;
+	ordered.Command(50, Move(77, 1.f, 1.f), true);
+	ordered.Command(50, halt, true);
+	ordered.Flush();
+	EXPECT(ordered.Of(77, 50).order == 6);
+	EXPECT(KeptGroups({5, -1, 5, 9, 2}) == (std::vector<int>{0, -1, 0, 1, 2}));
+	std::vector<int> many;
+	for (int group = 0; group < 20; ++group) {
+		many.push_back(group);
+	}
+	EXPECT(KeptGroups(many)[15] == 15 && KeptGroups(many)[16] == -1);
+}
+
+void TestMemory()
+{
+	EnemyMemory memory;
+	memory.Seen(1, 100, 10.f, 20.f, true, 7, true);
+	memory.Seen(2, 100, 50.f, 50.f, false, -1, true);
+	memory.Seen(3, 100, 500.f, 500.f, true, 9, false);
+	memory.Present(std::set<int>{1, 2, 3}, 100);
+	EXPECT(memory.At(100).empty());
+	memory.Present(std::set<int>{3}, 160);
+	memory.Destroyed(3, 170);
+	auto found = memory.At(200);
+	EXPECT(found.size() == 3);
+	for (const auto& enemy : found) {
+		if (enemy.unitId == 1) EXPECT(enemy.defId == 7 && enemy.until == 160 && enemy.x == 10.f);
+		if (enemy.unitId == 2) EXPECT(enemy.defId == -1 && enemy.moves);
+		if (enemy.unitId == 3) EXPECT(enemy.until == 170 && !enemy.moves);
+	}
+	// mobile units are forgotten after two minutes, structures are not
+	found = memory.At(160 + army::REMEMBER_MOBILE + 1);
+	EXPECT(found.size() == 1 && found[0].unitId == 3);
+	// seen again: no longer remembered
+	memory.Seen(3, 9000, 500.f, 500.f, true, 9, false);
+	EXPECT(memory.At(9000).empty());
+}
+
+void TestEntities()
+{
+	ArmyEntities entities;
+	ArmyEntities::ArmyUnit closest;
+	closest.id = 11;
+	closest.type = 3;
+	closest.x = 100.4f;
+	closest.z = -0.5f;
+	closest.health = 80;
+	closest.order.order = 0;
+	closest.order.x = 300.f;
+	closest.order.z = 0.f;
+	closest.order.frame = 1000 - 45;  // 1.5 s before: rounds to 2
+	closest.order.group = 42;
+	ArmyEntities::ArmyUnit distant = closest;
+	distant.id = 12;
+	distant.x = 900.f;
+	distant.order = CurrentOrder();
+	ArmyEntities::ArmyUnit other = closest;
+	other.id = 13;
+	other.x = 500.f;
+	other.order.group = 7;
+	entities.army = {distant, closest, other};
+	ArmyEntities::Enemy radar;
+	radar.id = 50;
+	radar.type = 99;
+	radar.x = 40.f;
+	entities.enemies = {radar};
+	ArmyEntities::Hurt hurt;
+	hurt.id = 60;
+	hurt.unitClass = 4;
+	hurt.ageFrames = 75;  // 2.5 s: rounds to 2
+	hurt.lost = true;
+	entities.hurt = {hurt};
+	ArmyEntities::Remembered remembered;
+	remembered.id = 70;
+	remembered.ageFrames = 600;  // 20 s, in units of 4 s
+	remembered.moves = false;
+	entities.remembered = {remembered};
+	ArmyInputs inputs;
+	ArmySlots slots;
+	FillArmyEntities(inputs, slots, entities.army[1].x - 100.4f, 0.f, entities, 1000);
+	EXPECT(inputs.counts[army::GROUP_ARMY] == 3 && slots.ids[army::GROUP_ARMY] == (std::vector<int>{11, 13, 12}));
+	EXPECT(inputs.armyDx[0] == 100 && inputs.armyDz[0] == 0 && inputs.armyHealth[0] == 80);
+	EXPECT(inputs.armyOrder[0] == 0 && inputs.armyOrderDx[0] == 300 && inputs.armyOrderAge[0] == 2);
+	EXPECT(inputs.armyGroup[0] == 0 && inputs.armyGroup[1] == 1 && inputs.armyGroup[2] == -1);
+	EXPECT(inputs.armyOrder[2] == -1 && inputs.armyOrderDx[2] == 0 && inputs.armyOrderAge[2] == 255);
+	EXPECT(inputs.enemiesFlags[0] == army::MOVES && inputs.enemiesHealth[0] == army::HEALTH_UNKNOWN);
+	EXPECT(inputs.hurtAge[0] == 2 && inputs.hurtFlags[0] == army::LOST && inputs.hurtClass[0] == 4);
+	EXPECT(inputs.rememberedAge[0] == 5 && inputs.rememberedFlags[0] == 0);
+	EXPECT(inputs.counts[army::GROUP_ALLIES] == 0);
+	EXPECT(army::Byte(2.5) == 2 && army::Byte(3.5) == 4 && army::Byte(300.0) == 255 && army::Byte(-1.0) == 0);
+}
+
+void TestReactions()
+{
+	ThreatReactions reactions;
+	std::string error;
+	const std::string text = R"({"reactions": {"front": {
+		"30-40": {"low": 30, "high": 40, "quantiles": [1.0, 2.0, 4.0, 8.0]},
+		"40 and up": {"low": 40, "high": null, "quantiles": [0.5]}},
+		"economy": {"30-40": {"low": 30, "high": 40, "quantiles": []}}}})";
+	EXPECT(reactions.Read(text, 35.0, error));
+	EXPECT(reactions.Band() == "30-40");
+	EXPECT(reactions.Draw(army::FRONT, 0.0) == 30 && reactions.Draw(army::FRONT, 0.99) == 240);
+	EXPECT(reactions.Draw(army::FRONT, 0.5) == 120);
+	EXPECT(reactions.Draw(army::ECONOMY, 0.5) == 0 && reactions.Draw(army::SIGHTED, 0.5) == 0);
+	ThreatReactions strong;
+	EXPECT(strong.Read(text, 45.0, error) && strong.Draw(army::FRONT, 0.9) == 15);
+	EXPECT(!strong.Read("{not json", 45.0, error) && !error.empty());
+}
+
+}  // namespace
+
+int main()
+{
+	TestThreats();
+	TestKinds();
+	TestHurt();
+	TestOrders();
+	TestMemory();
+	TestEntities();
+	TestReactions();
+	if (failures > 0) {
+		std::fprintf(stderr, "test_army_state: %d checks failed\n", failures);
+		return 1;
+	}
+	std::printf("test_army_state: all passed\n");
+	return 0;
+}
