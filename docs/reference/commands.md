@@ -111,12 +111,17 @@ order and what each one talks to.
   army table with the threat, the team's vector from the decision table, the
   entities near the threat and the player's answer, into
   `data/cache/army_samples_v1`; a stopped run goes on where it stopped); train
-  the model by imitation on the GPU (`--without enemies|remembered|hurt` for
-  the ablations, `--epochs`, `--training-games`); score saved models on a
-  split on the rows and with the measures of the army table's rules
-  (`--send-threshold` and `--pull-back-threshold` give the thresholds chosen
-  on validation when scoring test); decide whole held-out threats from the
-  model's own earlier orders and set them beside the players'
+  the model by imitation on the GPU
+  (`--without enemies|remembered|hurt|threat_events` for the ablations,
+  `--epochs`, `--patience` to stop once the answer's validation loss stops
+  falling, `--training-games`); score saved models on a split on the rows and
+  with the measures of the army table's rules, and several models against the
+  first (`--send-threshold` and `--pull-back-threshold` give the thresholds
+  chosen on validation when scoring test); decide whole held-out threats from
+  the model's own earlier orders, drawn, most likely and above thresholds
+  (`--threshold`, `--tune-chunk` for the one that sends as often as players),
+  set them beside the players' and, with `--against`, beside another model's
+  rollout
   ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
   [`army-model.md`](../research/army-model.md)).
 
