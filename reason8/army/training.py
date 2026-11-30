@@ -8,7 +8,9 @@ after the answer are given the player's answer and units, and the cell the ancho
 place is labelled with among the anchors the model has (`network.place_labels`).
 
 The weights at the end of the learning-rate schedule are kept, as for the builders'
-policy; the losses on a fixed part of the validation split are recorded on the way.
+policy; the losses on a fixed part of the validation split are recorded on the way. With
+`Config.patience`, training stops early once the answer's validation loss has not fallen
+for that many evaluations, and the weights with the lowest are kept.
 """
 
 from __future__ import annotations
@@ -68,6 +70,9 @@ class Config:
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 2  # chunks of the validation split the loss is watched on
     evaluations_per_epoch: int = 2
+    #: Evaluations without a lower validation loss of the answer before training stops,
+    #: keeping the weights with the lowest; None: train to the end of the schedule.
+    patience: int | None = None
     seed: int = 0
 
     def to_json(self) -> dict[str, Any]:
@@ -324,6 +329,7 @@ def train(
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimiser, learning_rate)
     evaluate_every = max(1, steps_per_epoch // config.evaluations_per_epoch)
     history: list[dict[str, Any]] = []
+    best: dict[str, Any] = {"loss": math.inf, "step": None, "state": None, "since": 0}
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
@@ -336,6 +342,7 @@ def train(
         optimiser.load_state_dict(saved["optimiser"])
         scheduler.load_state_dict(saved["scheduler"])
         step, history, earlier_minutes = saved["step"], saved["history"], saved["minutes"]
+        best = saved.get("best", best)
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
     running: dict[str, float] = {}
@@ -350,7 +357,9 @@ def train(
 
     model.train()
     for cpu in prefetched(stream()):
-        if step >= total_steps:
+        if step >= total_steps or (
+            config.patience is not None and best["since"] >= config.patience
+        ):
             break
         batch = to_device(cpu, device)
         with autocast(device):
@@ -376,6 +385,18 @@ def train(
                 "minutes": minutes(),
             }
             history.append(record)
+            if validation["what"] < best["loss"]:
+                best = {
+                    "loss": validation["what"],
+                    "step": step,
+                    "state": {
+                        name: tensor.detach().cpu().clone()
+                        for name, tensor in model.state_dict().items()
+                    },
+                    "since": 0,
+                }
+            else:
+                best["since"] += 1
             log(
                 f"step {step}/{total_steps} epoch {record['epoch']}: validation "
                 + ", ".join(f"{head} {value:.4f}" for head, value in validation.items())
@@ -389,6 +410,7 @@ def train(
                     "scheduler": scheduler.state_dict(),
                     "step": step,
                     "history": history,
+                    "best": best,
                     "minutes": minutes(),
                 },
                 checkpoint.with_suffix(".tmp"),
@@ -397,6 +419,11 @@ def train(
             running = {}
             window_started = time.monotonic()
 
+    kept_step = step
+    if config.patience is not None and best["state"] is not None:
+        model.load_state_dict(best["state"])
+        kept_step = best["step"]
+        log(f"{config.name}: keeping the weights of step {kept_step} (answer {best['loss']:.4f})")
     path = out / f"{config.name}.pt"
     torch.save(
         {
@@ -417,6 +444,7 @@ def train(
                 "torch": torch.__version__,
                 "minutes": minutes(),
                 "steps": step,
+                "kept_step": kept_step,
                 "history": history,
                 "weights": network.weights(model),
                 "multiply_adds": network.multiply_adds(model.shape),
