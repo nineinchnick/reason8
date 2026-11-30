@@ -98,6 +98,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="also roll out the threshold that sends as often as players, tuned on this chunk",
     )
     roller.add_argument("--tune-games", type=int, default=10)
+    roller.add_argument(
+        "--against",
+        type=Path,
+        default=None,
+        help="the threats of another model's rollout (.threats.parquet) to compare with",
+    )
     roller.add_argument("--out", type=Path, default=None)
 
 
@@ -154,6 +160,19 @@ def run(args: argparse.Namespace) -> int:
             args.tune_chunk,
             args.tune_games,
         )
+        rolled = found.pop("threats")
+        if args.out is not None:
+            rollout.save_threats(rolled, args.out.with_suffix(".threats.parquet"))
+        if args.against is not None:
+            other = rollout.load_threats(args.against)
+            found["against"] = {
+                "file": args.against.name,
+                **{
+                    mode: rollout.paired(other[mode], threats)
+                    for mode, threats in rolled.items()
+                    if mode in other
+                },
+            }
         _write(json.dumps(found, indent=1), args.out)
         return 0
     from reason8.army import scoring
