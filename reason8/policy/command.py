@@ -10,6 +10,7 @@ Usage::
     uv run reason8 policy vectors                 # tests/models/policy_vectors.json
     uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
     uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
+    uv run reason8 policy draws data/models/neural_policy_v1_no_strategy.pt
 
 `prepare` turns every decision step of the decision table (``context_v3``) and the policy
 table (``policy_v1``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
@@ -20,7 +21,9 @@ split with the protocol of ADR 0016 against the trees and the nearest-candidate 
 (`reason8.policy.scoring`). `export` writes a model file to the file the bot's library
 reads, `vectors` the test vectors the library is checked with (`reason8.policy.export`).
 `rollout` decides the batches of held-out steps as the library does, from the policy's own
-earlier orders, and sets them beside the players' (`reason8.policy.rollout`).
+earlier orders, and sets them beside the players' (`reason8.policy.rollout`). `draws` sets
+rules for which answers the library draws among beside each other on the steps of the first
+minutes, against what players did (`reason8.policy.draws`).
 """
 
 from __future__ import annotations
@@ -93,6 +96,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     roller.add_argument("--seed", type=int, default=0)
     roller.add_argument("--out", type=Path, default=None)
 
+    drawer = commands.add_parser("draws", help="rules of the draw in the opening")
+    drawer.add_argument("model", type=Path)
+    drawer.add_argument("--samples", type=Path, default=samples.cache_dir())
+    drawer.add_argument("--split", default="validation", choices=["validation", "test"])
+    drawer.add_argument("--minutes", type=float, default=8.0)
+    drawer.add_argument("--out", type=Path, default=None)
+
 
 def run(args: argparse.Namespace) -> int:
     if args.action == "prepare":
@@ -126,12 +136,19 @@ def run(args: argparse.Namespace) -> int:
         path = training.train(args.samples, args.out, config)
         print(path)
         return 0
-    if args.action == "rollout":
+    if args.action in ("rollout", "draws"):
         import json
 
-        from reason8.policy import rollout
+        if args.action == "rollout":
+            from reason8.policy import rollout
 
-        found = rollout.run(args.model, args.samples, args.split, args.parts, args.steps, args.seed)
+            found = rollout.run(
+                args.model, args.samples, args.split, args.parts, args.steps, args.seed
+            )
+        else:
+            from reason8.policy import draws
+
+            found = draws.run(args.model, args.samples, args.split, args.minutes)
         text = json.dumps(found, indent=1)
         print(text)
         if args.out is not None:
