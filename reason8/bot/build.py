@@ -8,7 +8,7 @@
     uv run reason8 bot build --data-dir data/bar --game "..." \\
         --skirmish-dir "<BAR install>/data/engine/<engine>/AI/Skirmish"
 
-The AI folder <shortName>/<version>/ is put together from five sources:
+The AI folder <shortName>/<version>/ is put together from six sources:
 
   1. the engine's own BARb (AI/Skirmish/BARb/stable): its library and the
      files that come with it;
@@ -34,7 +34,10 @@ The AI folder <shortName>/<version>/ is put together from five sources:
      when there is no learned model. Our library decides the builders' next
      orders whenever the AI folder has either model; `--limits-only` installs
      neither, so BARb decides.
-  5. with --policy, the neural policy (a file of `reason8 policy export`, or
+  5. with --army-model, the army model (a file of `reason8 army export`), copied
+     to reason8/army.r8army: our library answers threats with it (ADR 0017),
+     its reaction delays from army_reactions.json (`reason8 army reactions`).
+  6. with --policy, the neural policy (a file of `reason8 policy export`, or
      its name in the data directory's models/), copied to
      reason8/policy.r8policy: our library plays it (ADR 0006). Without it, the
      learned trees (--model: a file of `reason8 model train`, by default
@@ -94,6 +97,10 @@ POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library bef
 # policy measured is neural_policy_v1_no_strategy in <REASON8_DATA_DIR>/models/
 DEFAULT_POLICY = "none"
 POLICY_SUFFIX = ".r8policy"
+ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0017)
+# none by default: BARb's military manager keeps the army until the army model plays better
+DEFAULT_ARMY_MODEL = "none"
+ARMY_MODEL_SUFFIX = ".r8army"
 # in <REASON8_DATA_DIR>/models/: the model of the first 20 minutes, which the bot plays for
 DEFAULT_MODEL = "whole_game/builder_v2"
 NO_MODEL = "none"
@@ -339,6 +346,7 @@ def assemble(
     roles: Mapping[tuple[str, str], str] | None = None,
     model: Path | None = None,
     policy: Path | None = None,
+    army_model: Path | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -349,7 +357,8 @@ def assemble(
     it); `short_name` installs the AI under another name. `roles` are the start positions'
     roles (`position_roles`), for the model's inputs; `policy` the neural policy's file,
     which our library plays when it is there; else `model`, the learned trees' file (None:
-    the stand-in answers).
+    the stand-in answers). `army_model` is the army model's file, with which our library
+    answers threats (None: BARb's military manager keeps the army).
     """
     files: dict[str, bytes] = {}
 
@@ -433,6 +442,11 @@ def assemble(
             "bytes": len(content),
             "sha256": sha256(content),
         }
+    army_facts = None
+    if army_model is not None and not limits_only:
+        content = army_model.read_bytes()
+        files[ARMY_MODEL] = content
+        army_facts = {"name": army_model.stem, "bytes": len(content), "sha256": sha256(content)}
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -456,6 +470,8 @@ def assemble(
         "policy": policy_facts,
         # the learned trees, or None: the policy or the stand-in answers
         "builder_model": model_facts,
+        # the army model, or None: BARb's military manager keeps the army
+        "army_model": army_facts,
         "usual_metal_spot_positions": len(next_order.get("metal_spots", [])),
         "positions_with_role": sum(
             (row["map"], row["position"]) in (roles or {})
@@ -500,6 +516,21 @@ def find_policy(choice: str | None) -> Path | None:
     raise SystemExit(f"no policy at {path}")
 
 
+def find_army_model(choice: str | None) -> Path | None:
+    """The army model to install: a file, or a name in the data directory's models/
+    (``army_v1_converged`` finds ``models/army_v1_converged.r8army``). None when the choice is
+    `NO_MODEL`, the default."""
+    choice = choice or DEFAULT_ARMY_MODEL
+    if choice == NO_MODEL:
+        return None
+    path = Path(choice)
+    if path.suffix != ARMY_MODEL_SUFFIX:
+        path = data_dir() / "models" / f"{choice}{ARMY_MODEL_SUFFIX}"
+    if path.is_file():
+        return path.resolve()
+    raise SystemExit(f"no army model at {path}")
+
+
 def build(args: argparse.Namespace) -> dict:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = find_engine(data_dir, args.engine)
@@ -522,6 +553,7 @@ def build(args: argparse.Namespace) -> dict:
         roles=position_roles(load_map_list()),
         model=find_model(args.model),
         policy=find_policy(args.policy),
+        army_model=find_army_model(args.army_model),
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
@@ -586,6 +618,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the neural policy, played instead of the trees: a name in <data dir>/models/ "
         "(neural_policy_v1_no_strategy finds its .r8policy file) or a .r8policy file; "
         f"default '{NO_MODEL}': the trees (--model) play, as ADR 0007 decides",
+    )
+    parser.add_argument(
+        "--army-model",
+        default=DEFAULT_ARMY_MODEL,
+        help="the army model, which answers threats with the army (ADR 0017): a name in "
+        "<data dir>/models/ (army_v1_converged finds its .r8army file) or a .r8army file; "
+        f"default '{NO_MODEL}': BARb's military manager keeps the army",
     )
     parser.add_argument(
         "--allow-base-drift",
