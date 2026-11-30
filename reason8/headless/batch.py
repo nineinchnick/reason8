@@ -12,9 +12,10 @@ with the state export widget (`reason8 headless run`) and writes the state to
 <out-dir>/date=<date>/<replay name>.jsonl.gz, in the date partition of the replay
 (`reason8.paths`), with its Parquet tables next to it (`reason8 headless tables`). A
 replay whose state file is already there is not played again (only converted, when its
-tables are missing), so the command can be repeated after a failure. Content is fetched
-one replay at a time, because the downloads share one pool; the engines run --jobs at
-once. An engine needs 5 to 6 GB of RAM (docs/research/state-extraction.md).
+tables are missing), nor one whose tables are there without it (a trial deletes the state
+files once their tables are checked), so the command can be repeated after a failure.
+Content is fetched one replay at a time, because the downloads share one pool; the engines
+run --jobs at once. An engine needs 5 to 6 GB of RAM (docs/research/state-extraction.md).
 
 Prints one JSON object per replay as it finishes. A run that fails, times out or desyncs
 writes no state file, and the exit code is then non-zero.
@@ -166,8 +167,8 @@ def run(args: argparse.Namespace) -> int:
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         for replay in replays:
             target = state_path(args.out_dir, replay)
-            if target.exists():
-                needs_tables = not tables.converted(target)
+            if target.exists() or tables.converted(target):
+                needs_tables = target.exists() and not tables.converted(target)
                 if needs_tables:
                     tables.convert(target)
                 print(
