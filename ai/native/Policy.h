@@ -13,7 +13,7 @@
  *      Targets, Spots, Anchors and Cells.
  *
  * The mask of the answers, the choice and what the game allows come after
- * (NextOrder.cpp). The file is read with BARb's jsoncpp for its header; its
+ * (NextOrder.cpp). The file and the building blocks are Network.h's; its
  * numbers are 32-bit floats. One loaded file is shared by every AI of the
  * process. Nothing here needs the engine, so test_policy.cpp checks it against
  * the test vectors PyTorch wrote. */
@@ -21,7 +21,7 @@
 #ifndef REASON8_POLICY_H
 #define REASON8_POLICY_H
 
-#include "json/json.h"
+#include "Network.h"
 
 #include <algorithm>
 #include <array>
@@ -72,45 +72,13 @@ constexpr int SPOT_FREE = 0;
 constexpr int SPOT_OWN = 1;
 constexpr int SPOT_ALLY = 2;
 constexpr int SPOT_ENEMY = 3;
-/* Map units an offset is divided by (reason8.policy.network.DISTANCE_SCALE). */
-constexpr float DISTANCE_SCALE = 1000.f;
-/* What a masked logit is set to (reason8.policy.network.NEGATIVE). */
-constexpr float NEGATIVE = -1e9f;
-
-/* A float as NumPy's float16 keeps it: rounded to the nearest half, ties to
- * even; overflow to infinity. */
-inline float ToHalf(float value)
-{
-	if (std::isnan(value) || std::isinf(value)) {
-		return value;
-	}
-	const float magnitude = std::fabs(value);
-	if (magnitude >= 65520.f) {
-		return std::copysign(std::numeric_limits<float>::infinity(), value);
-	}
-	int exponent = 0;
-	std::frexp(magnitude, &exponent);  // magnitude = m * 2^exponent, m in [0.5, 1)
-	// a half has 11 significant bits; below 2^-14 its step is fixed at 2^-24
-	const int step = std::max(exponent - 11, -24);
-	const float unit = std::ldexp(1.f, step);
-	return std::copysign(std::nearbyint(magnitude / unit) * unit, value);
-}
-
-/* sign(x) * log(1 + |x|), as reason8.policy.samples.signed_log in 32 bits. */
-inline float SignedLog(float value)
-{
-	if (value == 0.f) {
-		return 0.f;
-	}
-	return std::copysign(std::log1p(std::fabs(value)), value);
-}
-
-/* A place relative to the builder as a sample keeps it: rounded and cut to 16 bits. */
-inline std::int16_t Offset(double value)
-{
-	const double rounded = std::nearbyint(value);
-	return static_cast<std::int16_t>(std::clamp<double>(rounded, -32000, 32000));
-}
+/* Map units an offset is divided by, and what a masked logit is set to
+ * (Network.h). */
+constexpr float DISTANCE_SCALE = network::DISTANCE_SCALE;
+constexpr float NEGATIVE = network::NEGATIVE;
+using network::Offset;
+using network::SignedLog;
+using network::ToHalf;
 
 /* The offset of a cell's centre from its anchor (reason8.policy.samples.cell_centre). */
 inline std::pair<float, float> CellCentre(int cell)
@@ -179,15 +147,8 @@ struct PreviousOrder {
 	bool hasPlace = false;
 };
 
-class PolicyNetwork {
+class PolicyNetwork : public NetworkFile {
 public:
-	struct Tensor {
-		std::vector<int> shape;
-		const float* data = nullptr;
-		int Rows() const { return shape.empty() ? 1 : shape[0]; }
-		int Columns() const { return shape.size() < 2 ? 1 : shape[1]; }
-	};
-
 	/* What a decision keeps between its heads. */
 	struct Encoded {
 		std::vector<float> torso;
@@ -204,12 +165,10 @@ public:
 	/* The policy of the file at `path`; null with `error` set when it is not one. */
 	static std::shared_ptr<const PolicyNetwork> Load(const std::string& path, std::string& error)
 	{
-		std::ifstream file(path, std::ios::binary);
-		if (!file) {
-			error = "cannot open " + path;
+		std::vector<char> bytes;
+		if (!ReadBytes(path, bytes, error)) {
 			return nullptr;
 		}
-		std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 		return FromBytes(bytes, error);
 	}
 
@@ -220,7 +179,6 @@ public:
 		if (!network->Read(bytes, error)) {
 			return nullptr;
 		}
-		network->bytes = bytes.size();
 		return network;
 	}
 
@@ -244,8 +202,6 @@ public:
 	}
 
 	const std::string& Name() const { return name; }
-	std::size_t Bytes() const { return bytes; }
-	std::size_t Weights() const { return floats.size(); }
 	const std::vector<std::string>& Answers() const { return answers; }
 	const std::vector<std::string>& NumericNames() const { return numericNames; }
 	const std::vector<std::pair<std::string, std::vector<std::string>>>& Categorical() const { return categorical; }
@@ -509,33 +465,11 @@ private:
 
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
-		const std::size_t magic = 8;
-		if (data.size() < magic + 4 || std::memcmp(data.data(), "R8POLICY", magic) != 0) {
-			error = "not a policy file (" + std::string(POLICY_FORMAT) + ")";
-			return false;
-		}
-		std::uint32_t length = 0;
-		for (int byte = 3; byte >= 0; --byte) {
-			length = (length << 8) | static_cast<unsigned char>(data[magic + byte]);
-		}
-		const std::size_t start = magic + 4;
-		if (data.size() < start + length) {
-			error = "the policy file is cut short";
-			return false;
-		}
 		Json::Value header;
-		Json::CharReaderBuilder builder;
-		std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
-		std::string errors;
-		if (!reader->parse(data.data() + start, data.data() + start + length, &header, &errors)) {
-			error = "cannot read the policy file's header: " + errors;
+		if (!ReadFile(data, "R8POLICY", POLICY_FORMAT, "policy", header, error)) {
 			return false;
 		}
 		try {
-			if (header["format"].asString() != POLICY_FORMAT) {
-				error = "a policy file of format " + header["format"].asString() + ", not " + POLICY_FORMAT;
-				return false;
-			}
 			if (header["shape"]["use_strategy"].asBool() || !header["shape"]["use_entities"].asBool()) {
 				error = "the library evaluates a policy with entities and without the strategy only";
 				return false;
@@ -582,41 +516,6 @@ private:
 			for (const std::string& key : quantiles.getMemberNames()) {
 				skillQuantiles[key] = quantiles[key].asDouble();
 			}
-			const std::size_t count = static_cast<std::size_t>(header["floats"].asUInt64());
-			if (data.size() != start + length + 4 * count) {
-				error = "the policy file has " + std::to_string(data.size() - start - length) + " bytes of numbers, not "
-					+ std::to_string(4 * count);
-				return false;
-			}
-			floats.resize(count);
-			for (std::size_t index = 0; index < count; ++index) {
-				const unsigned char* at = reinterpret_cast<const unsigned char*>(data.data() + start + length + 4 * index);
-				const std::uint32_t bits = static_cast<std::uint32_t>(at[0]) | (static_cast<std::uint32_t>(at[1]) << 8)
-					| (static_cast<std::uint32_t>(at[2]) << 16) | (static_cast<std::uint32_t>(at[3]) << 24);
-				std::memcpy(&floats[index], &bits, 4);
-			}
-			for (const Json::Value& tensor : header["tensors"]) {
-				Tensor found;
-				std::size_t size = 1;
-				for (const Json::Value& dimension : tensor["shape"]) {
-					const std::int64_t length = dimension.asInt64();
-					// no dimension of 0, none past what the file holds, and no product past it
-					if (length < 1 || static_cast<std::uint64_t>(length) > floats.size()
-						|| size > floats.size() / static_cast<std::size_t>(length) || found.shape.size() == 2) {
-						error = "tensor " + tensor["name"].asString() + " has a shape the file cannot hold";
-						return false;
-					}
-					found.shape.push_back(static_cast<int>(length));
-					size *= static_cast<std::size_t>(length);
-				}
-				const std::size_t offset = static_cast<std::size_t>(tensor["offset"].asUInt64());
-				if (found.shape.empty() || offset > floats.size() || size > floats.size() - offset) {
-					error = "tensor " + tensor["name"].asString() + " is outside the file";
-					return false;
-				}
-				found.data = floats.data() + offset;
-				tensors[tensor["name"].asString()] = found;
-			}
 		} catch (const std::exception& exception) {
 			error = std::string("malformed policy file: ") + exception.what();
 			return false;
@@ -631,46 +530,14 @@ private:
 	 * outside its numbers at decision time. */
 	bool Validate(std::string& error) const
 	{
-		constexpr int any = -1;
-		std::string problem;
-		// a tensor of `rows` (at least `minRows`) by `columns`; `any` for either
-		const auto need = [&](const std::string& tensorName, int rows, int columns, int minRows = 1) -> const Tensor* {
-			if (!problem.empty()) {
-				return nullptr;
-			}
-			const auto found = tensors.find(tensorName);
-			if (found == tensors.end()) {
-				problem = "the policy file has no tensor " + tensorName;
-				return nullptr;
-			}
-			const Tensor& tensor = found->second;
-			const bool matrix = tensor.shape.size() == 2;
-			if ((columns != any && (!matrix || tensor.Columns() != columns)) || (rows != any && tensor.Rows() != rows)
-				|| tensor.Rows() < minRows) {
-				std::string shape;
-				for (int dimension : tensor.shape) {
-					shape += (shape.empty() ? "" : " x ") + std::to_string(dimension);
-				}
-				problem = "tensor " + tensorName + " is " + shape + ", not " + (rows == any ? "at least " + std::to_string(minRows) : std::to_string(rows))
-					+ " x " + (columns == any ? "any" : std::to_string(columns));
-				return nullptr;
-			}
-			return &tensor;
+		constexpr int any = ShapeCheck::ANY;
+		ShapeCheck check(*this, "policy");
+		const auto need = [&](const std::string& tensorName, int rows, int columns, int minRows = 1) {
+			return check.Need(tensorName, rows, columns, minRows);
 		};
-		const auto vectorOf = [&](const std::string& tensorName, int length) {
-			const Tensor* tensor = need(tensorName, length, any);
-			if (tensor != nullptr && tensor->shape.size() != 1) {
-				problem = "tensor " + tensorName + " is not a vector";
-			}
-		};
-		// a layer y = W x + b with input `columns` wide; its rows, -1 when it is not right
+		const auto vectorOf = [&](const std::string& tensorName, int length) { check.VectorOf(tensorName, length); };
 		const auto layer = [&](const std::string& prefix, int columns, int rows = -1) {
-			const Tensor* weight = need(prefix + ".weight", rows, columns);
-			if (weight == nullptr) {
-				return -1;
-			}
-			vectorOf(prefix + ".bias", weight->Rows());
-			return problem.empty() ? weight->Rows() : -1;
+			return check.Layer(prefix, columns, rows);
 		};
 		const int answerCount = static_cast<int>(answers.size());
 		const int numberCount = static_cast<int>(numericNames.size());
@@ -690,8 +557,8 @@ private:
 		const Tensor* side = need("entities.side.weight", any, any, 3);
 		const Tensor* task = need("entities.task.weight", any, any, static_cast<int>(workTasks.size()) + 1);
 		const Tensor* spotState = need("entities.spot_state.weight", any, any, 4);
-		if (!problem.empty()) {
-			error = problem;
+		if (!check.Ok()) {
+			error = check.Problem();
 			return false;
 		}
 		const int offsets = 4;  // AppendOffsets
@@ -702,8 +569,8 @@ private:
 		const int torso = layer("torso.2", layer("torso.0", torsoInput + 6 * entity));
 		const Tensor* answer = need("answer.weight", any, any, answerCount + 1);
 		const Tensor* position = need("position.weight", any, any, policy::SEQUENCE);
-		if (!problem.empty()) {
-			error = problem;
+		if (!check.Ok()) {
+			error = check.Problem();
 			return false;
 		}
 		layer("previous", answer->Columns() + 3 + position->Columns(), torso);
@@ -719,129 +586,15 @@ private:
 		layer("special_key", entity, layer("anchor_query", given, query));
 		const Tensor* special = need("special_anchors", any, any);
 		if (special != nullptr && static_cast<std::size_t>(special->Rows()) * special->Columns() < 2u * entity) {
-			problem = "tensor special_anchors has fewer than two anchors";
+			check.Fail("tensor special_anchors has fewer than two anchors");
 		}
 		layer("near_previous.2", layer("near_previous.0", 2), 1);
 		layer("cell.2", layer("cell.0", given + entity), policy::CELLS);
-		error = problem;
-		return problem.empty();
-	}
-
-	const Tensor& Get(const std::string& tensorName) const { return tensors.at(tensorName); }
-
-	static float Dot(const float* first, const float* second, int size)
-	{
-		float sum = 0.f;
-		for (int index = 0; index < size; ++index) {
-			sum += first[index] * second[index];
-		}
-		return sum;
-	}
-
-	/* y = W x + b of the layer `layer` (its .weight and .bias). */
-	std::vector<float> Linear(const std::string& layer, const std::vector<float>& input) const
-	{
-		const Tensor& weight = Get(layer + ".weight");
-		const Tensor& bias = Get(layer + ".bias");
-		std::vector<float> output(weight.Rows());
-		LinearInto(weight, bias, input.data(), output.data());
-		return output;
-	}
-
-	static void LinearInto(const Tensor& weight, const Tensor& bias, const float* input, float* output)
-	{
-		const int columns = weight.Columns();
-		for (int row = 0; row < weight.Rows(); ++row) {
-			output[row] = bias.data[row] + Dot(weight.data + static_cast<std::size_t>(row) * columns, input, columns);
-		}
-	}
-
-	static std::vector<float> Relu(std::vector<float> values)
-	{
-		for (float& value : values) {
-			value = std::max(value, 0.f);
-		}
-		return values;
-	}
-
-	/* The two layers of a per-entity network, into `output`. */
-	void Mlp(const std::string& prefix, const std::vector<float>& input, float* output) const
-	{
-		const Tensor& first = Get(prefix + ".0.weight");
-		std::vector<float> hidden(first.Rows());
-		LinearInto(first, Get(prefix + ".0.bias"), input.data(), hidden.data());
-		for (float& value : hidden) {
-			value = std::max(value, 0.f);
-		}
-		LinearInto(Get(prefix + ".2.weight"), Get(prefix + ".2.bias"), hidden.data(), output);
-	}
-
-	void Keys(const std::string& layer, const std::vector<float>& encodedRows, const bool* present, int slots, int entity,
-		std::vector<float>& keys) const
-	{
-		const Tensor& weight = Get(layer + ".weight");
-		const Tensor& bias = Get(layer + ".bias");
-		keys.assign(static_cast<std::size_t>(slots) * weight.Rows(), 0.f);
-		for (int slot = 0; slot < slots; ++slot) {
-			if (present[slot]) {
-				LinearInto(weight, bias, &encodedRows[slot * entity], &keys[slot * weight.Rows()]);
-			}
-		}
-	}
-
-	static void Append(std::vector<float>& to, const std::vector<float>& values)
-	{
-		to.insert(to.end(), values.begin(), values.end());
-	}
-
-	static void AppendRow(std::vector<float>& to, const Tensor& embedding, int row)
-	{
-		const int columns = embedding.Columns();
-		const float* start = embedding.data + static_cast<std::size_t>(row) * columns;
-		to.insert(to.end(), start, start + columns);
-	}
-
-	/* An offset as reason8.policy.network._offsets reads it. */
-	static void AppendOffsets(std::vector<float>& to, std::int16_t dx, std::int16_t dz)
-	{
-		const float x = dx / policy::DISTANCE_SCALE;
-		const float z = dz / policy::DISTANCE_SCALE;
-		const float distance = std::sqrt(x * x + z * z);
-		to.push_back(x);
-		to.push_back(z);
-		to.push_back(distance);
-		to.push_back(std::log1p(distance * 10.f));
-	}
-
-	/* Mean and maximum over the entities present, zeros when none is. */
-	static void Pool(std::vector<float>& to, const std::vector<float>& encodedRows, const bool* present, int slots, int entity)
-	{
-		std::vector<float> sum(entity, 0.f);
-		std::vector<float> largest(entity, -std::numeric_limits<float>::infinity());
-		int count = 0;
-		for (int slot = 0; slot < slots; ++slot) {
-			if (!present[slot]) {
-				continue;
-			}
-			++count;
-			for (int index = 0; index < entity; ++index) {
-				const float value = encodedRows[slot * entity + index];
-				sum[index] += value;
-				largest[index] = std::max(largest[index], value);
-			}
-		}
-		for (int index = 0; index < entity; ++index) {
-			to.push_back(count > 0 ? sum[index] / count : 0.f);
-		}
-		for (int index = 0; index < entity; ++index) {
-			to.push_back(count > 0 ? largest[index] : 0.f);
-		}
+		error = check.Problem();
+		return check.Ok();
 	}
 
 	std::string name;
-	std::size_t bytes = 0;
-	std::vector<float> floats;
-	std::unordered_map<std::string, Tensor> tensors;
 	std::vector<std::string> answers;
 	std::unordered_map<std::string, int> answerIndex;
 	std::vector<std::string> numericNames;
