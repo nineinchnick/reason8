@@ -63,6 +63,7 @@ class Config:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
+    use_threat_events: bool = True
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 2  # chunks of the validation split the loss is watched on
@@ -199,6 +200,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel
         use_enemies=config.use_enemies,
         use_remembered=config.use_remembered,
         use_hurt=config.use_hurt,
+        use_threat_events=config.use_threat_events,
     )
     return network.ArmyModel(shape, type_classes(inputs))
 

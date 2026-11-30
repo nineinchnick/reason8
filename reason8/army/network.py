@@ -39,7 +39,7 @@ from torch import nn
 from torch.nn import functional
 
 from reason8.army import samples
-from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS
+from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_FEATURES
 from reason8.policy.network import _mlp, _pool
 
 DISTANCE_SCALE = 1000.0
@@ -56,6 +56,9 @@ HALF_GRID = GRID * CELL // 2
 #: chosen units' middle and the middle of their current orders.
 ANCHOR_THREAT, ANCHOR_BASE, ANCHOR_UNITS, ANCHOR_ORDERS = range(4)
 SPECIAL_ANCHORS = 4
+#: The threat's features that tell its events and the enemy seen near it; a model trained
+#: without them (`Shape.use_threat_events`) sees them as zeros.
+THREAT_EVENTS = ("events_known", "since_last_event_s", "enemy_metal", "enemy_units", "enemy_radar")
 #: The groups whose entities are anchors, in this order after the special ones.
 ANCHOR_GROUPS = ("hurt", "enemies", "remembered")
 
@@ -81,6 +84,7 @@ class Shape:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
+    use_threat_events: bool = True  # `THREAT_EVENTS` among the threat's features
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -306,6 +310,15 @@ class ArmyModel(nn.Module):
         self.numeric_mean.copy_(mean)
         self.numeric_scale.copy_(scale)
 
+    def threat_features(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        found = batch["threat"].float()
+        if self.shape.use_threat_events:
+            return found
+        keep = torch.ones(found.shape[-1], device=found.device)
+        for name in THREAT_EVENTS:
+            keep[THREAT_FEATURES.index(name)] = 0.0
+        return found * keep
+
     def base(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
         return torch.stack([batch["base_dx"], batch["base_dz"]], dim=-1).float() / DISTANCE_SCALE
 
@@ -324,7 +337,7 @@ class ArmyModel(nn.Module):
                 self.threat(
                     torch.cat(
                         [
-                            batch["threat"].float(),
+                            self.threat_features(batch),
                             (batch["frame"].float() / (60 * samples.SECOND) / 10).unsqueeze(-1),
                             base,
                             base_distance,

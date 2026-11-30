@@ -30,8 +30,9 @@ from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
 
 NAME = "army_v1"
-#: The groups of entities a model can be trained without.
-LEAVE_OUT = ("enemies", "remembered", "hurt")
+#: What a model can be trained without: groups of entities, and the threat's events and
+#: the enemy seen near it among the threat's features (`network.THREAT_EVENTS`).
+LEAVE_OUT = ("enemies", "remembered", "hurt", "threat_events")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
