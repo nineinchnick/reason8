@@ -73,6 +73,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     roller.add_argument("--split", default="validation", choices=["validation", "test"])
     roller.add_argument("--games", type=int, default=50)
     roller.add_argument("--seed", type=int, default=0)
+    roller.add_argument(
+        "--threshold",
+        type=float,
+        action="append",
+        default=[],
+        help="also decide a send whenever its probability passes this",
+    )
+    roller.add_argument(
+        "--tune-chunk",
+        type=int,
+        default=None,
+        help="also roll out the threshold that sends as often as players, tuned on this chunk",
+    )
+    roller.add_argument("--tune-games", type=int, default=10)
     roller.add_argument("--out", type=Path, default=None)
 
 
@@ -110,7 +124,17 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "rollout":
         from reason8.army import rollout
 
-        found = rollout.run(args.model, args.table, args.samples, args.split, args.games, args.seed)
+        found = rollout.run(
+            args.model,
+            args.table,
+            args.samples,
+            args.split,
+            args.games,
+            args.seed,
+            [*rollout.MODES, *args.threshold],
+            args.tune_chunk,
+            args.tune_games,
+        )
         _write(json.dumps(found, indent=1), args.out)
         return 0
     from reason8.army import scoring
