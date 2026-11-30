@@ -166,6 +166,8 @@ The models:
   give a policy that decides places and targets, and the rules it has to beat.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
   by imitation, against the trees and the nearest-candidate rules.
+- [`army-model.md`](research/army-model.md): the first army model, trained by
+  imitation to answer threats, against the army table's rules.
 
 Prior work:
 
