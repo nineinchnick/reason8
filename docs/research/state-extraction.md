@@ -15,6 +15,13 @@ RAM, which caps how many run at once. Only the exact engine and game version
 reproduce a game, and a wrong game version gives no error, just wrong state.
 The answers per question, with the numbers, are in sections 1 to 6.
 
+State format 8 adds the attacker of every damage, the health of structures,
+every unit's position each second, builders' queues and the overflow between
+allies, and plays games to their end. On a trial of 47 whole games it held
+every check, and a whole game cost 2.1 times its first 20 minutes and 5.2 MB
+of tables
+([format 8](#damage-health-positions-queues-and-whole-games-format-8)).
+
 What to use: re-simulate each replay with the engine and game version named in
 its header, reject any run with a desync warning, and play 8v8 games only for
 the part being learned
@@ -299,8 +306,11 @@ Format 8 (the `v` of the header) writes these lines:
 : *Content:* the wind strength at that moment; per team: metal and energy
   (stored, storage, income, expense), and from format 8 what the team sent to
   and received from other teams and wasted with full storage in the last
-  second, as the engine counts it (`Spring.GetTeamResources`): sent and
-  received count shares by hand and the overflow of full storage into allies'
+  second, as the engine counts it (`Spring.GetTeamResources`; sent and
+  received count shares by hand and the overflow of full storage into
+  allies'), what its spending asked for (pull: more than the expense when it
+  stalls), its share levels, and what its metal makers can convert and convert
+  now (the game's `mmCapacity` and `mmUse`)
 
 `s`
 : *When:* every 5 game seconds
@@ -393,6 +403,31 @@ Format 8 (the `v` of the header) writes these lines:
   orders were taken off its front and which were added at its end, or its
   first order alone when only that changed (the engine rewrites the order it
   carries out: a move's next point, the target of an area reclaim)
+
+`aq` (format 8)
+: *When:* as `q`, for finished units that can move and do not build
+: *Content:* as `q`
+
+`us` (format 8)
+: *When:* every second, for the finished units whose state changed
+: *Content:* unit, fire state, move state, cloaked, switched on, paralysed,
+  the unit carrying it
+
+`tgt` (format 8)
+: *When:* every second, for the armed finished units whose first weapon's
+  target changed
+: *Content:* unit, what it aims at (nothing, a unit, the ground, a
+  projectile), the unit aimed at, whether the player chose it
+
+`cov` (format 8)
+: *When:* every 5 seconds, once per ally team
+: *Content:* the squares of a grid of 64 over the map's longer side that the
+  ally team has in sight and on radar, sampled at their middles, as hex bit
+  strings
+
+`stock` (format 8)
+: *When:* every second, for the units that stockpile whose stock changed
+: *Content:* unit, missiles stockpiled and queued (nuke and anti-nuke silos)
 
 `stats` (format 8)
 : *When:* at the end, once per team
@@ -532,6 +567,23 @@ file `<name>.jsonl.gz` gets one file per table next to it,
   (`head`); `tables.expand_queues()` gives the whole queue of every row.
   Sorted by builder and frame
 
+`army_queues` (format 8)
+: the queues of army units, as `queues`. Sorted by unit and frame
+
+`unit_states` (format 8)
+: units' fire and move states, cloak, being on, being paralysed and carrier,
+  when changed. Sorted by unit and frame
+
+`targets` (format 8)
+: what each armed unit's first weapon aims at, when changed. Sorted by unit
+  and frame
+
+`coverage` (format 8)
+: per ally team every 5 s, the grid squares in sight and on radar
+
+`stockpiles` (format 8)
+: silos' stockpiled and queued missiles, when changed
+
 `team_stats` (format 8)
 : the engine's statistics per team, every 15 s
 
@@ -546,10 +598,10 @@ reads one table of many games as a lazy Polars frame, by date range;
 the units of a snapshot sorted by id). Games written before format 6 have no
 `features`, `reclaim` and `work` files and fewer `events` columns, those
 before format 7 no `visibility` file and fewer `game` columns and unit type
-fields, those before format 8 none of its five tables and fewer `resources`
-and `game` columns; `tables.scan()` and `tables.read_game()` read them with
-the full schema, as empty tables and null columns. A state file of a format
-newer than the code is rejected.
+fields, those before format 8 none of its ten tables and fewer `resources` and
+`game` columns; `tables.scan()` and `tables.read_game()` read them with the
+full schema, as empty tables and null columns. A state file of a format newer
+than the code is rejected.
 
 Format 5 made two changes for the tables: resources and wind, which change all
 the time and are small, come every second, and finished buildings, which do
@@ -906,11 +958,14 @@ are of formats 5 and 6.
 
 #### Builder and factory queues: what they would cost
 
-Not in the export. The replay has every order a player gave, but not what is
-left of a queue when its unit finished, failed or skipped an order. A probe
-copy of the format 7 widget wrote a builder's or factory's whole queue at the
-end of each frame in which it got an order or finished one (`UnitCommand`,
-`UnitCmdDone`, `UnitIdle`, `UnitFinished`), when it changed; two of the games:
+Measured before format 8, which writes the queues of builders (not factories)
+as changes
+([below](#damage-health-positions-queues-and-whole-games-format-8)). The
+replay has every order a player gave, but not what is left of a queue when its
+unit finished, failed or skipped an order. A probe copy of the format 7 widget
+wrote a builder's or factory's whole queue at the end of each frame in which
+it got an order or finished one (`UnitCommand`, `UnitCmdDone`, `UnitIdle`,
+`UnitFinished`), when it changed; two of the games:
 
 - 7,600 to 9,100 lines from 238 units, 2.1 to 2.4 MB raw and 165 to 171 KB
   gzipped: two thirds more JSON and a quarter more gzipped. Factories with
@@ -921,6 +976,400 @@ end of each frame in which it got an order or finished one (`UnitCommand`,
   of the simulation.
 - Written as changes (orders added and removed against the previous queue of
   the unit), the same queues are about 28,000 rows, a quarter of the above.
+
+### Damage, health, positions, queues and whole games (format 8)
+
+**Verdict: format 8 records what format 7 left out, at a cost that holds, and
+the late game can only be learned from whole games.** On a trial of the first
+47 games of the context sample played to their end, no game desynced or
+failed, and the new lines agree with format 7's own, with the replays' orders
+and with the engine's resource counts. 38 of the 47 games went past 20:00. A
+whole game cost 2.1 times the engine time of its first 20 minutes and made 5.2
+MB of tables (format 7: 1.1 MB for 20 minutes), about $0.012 in the cloud.
+What can be used: the attacking unit of 71% of all damage (format 7: 21%), the
+health of every structure, where every unit was each second, what every
+builder had queued, and how much allies got by overflow. Checked afterwards
+against what the next models need, it gained army units' queues, units'
+states, weapon targets, a sight and radar grid and stockpiles, for a quarter
+more tables and 0.4% more engine time
+([is the format complete?](#is-the-format-complete)). The longer a game runs,
+the less the team economy at 19:00 tells its winner, and the economy at the
+later minute tells it better, on few games so far.
+
+The army model needs who hits whom and where armies are between snapshots; the
+policy needs a builder's place at an order, its queue and the health of what
+it repairs; the late game needs the rest of the game. Format 8 adds the lines
+`dmg`, `hp`, `p`, `q` and `stats` and the resources sent, received and wasted
+([the lines](#4-state-snapshots)); games are played to their end
+(`--max-frame` still cuts them).
+
+#### What each line costs, and the choices
+
+Two probe games (Supreme Isthmus and All That Glitters, 29 to 30 minutes,
+engine 2025.06.24) were played with the widget writing the alternatives too
+(`Reason8DamageEvents=1`, `Reason8PositionUnits=3`):
+
+| per game                                   | Supreme Isthmus | All That Glitters |
+| ------------------------------------------ | --------------: | ----------------: |
+| damage events                              |          71,873 |            61,733 |
+| as a table                                 |          519 KB |            470 KB |
+| damage per unit pair and second            |          28,949 |            23,038 |
+| as a table                                 |          222 KB |            192 KB |
+| positions every second, engaged units only |         102,254 |            99,614 |
+| as a table                                 |          463 KB |            401 KB |
+| positions every second, every unit         |         713,279 |           502,732 |
+| as a table                                 |        2,256 KB |          1,431 KB |
+| engaged units' share of the movement       |             19% |               26% |
+
+- **Damage per unit pair and second**, not every event: the events are 2.3 to
+  2.4 times the table and add only the frame within the second and the size of
+  each shot. The sums agree to a hundredth of a hit point.
+- **Positions of every unit that can move**, not only of those engaged (in an
+  enemy's sight, or hurt or shooting in the last 10 s): the engaged units are
+  a fifth of the rows, but between two snapshots they move only 19 to 26% of
+  the distance all units move. Builders going to their next job and armies on
+  their way are the rest, and those are what the policy and the army model ask
+  about. Writing only the units that moved since their last row saves 15 to
+  20%, not worth a rule.
+- **Queues as changes**: a builder's queue changes several times a second in a
+  fight (the engine rewrites the first order of a move or an area reclaim), so
+  a line says only what changed: orders taken off the front and added at the
+  end, or the first order rewritten, and the whole queue otherwise. On the
+  trial about a third of the lines hold the whole queue.
+- **Health of structures** only after a hit, each second until full again:
+  most structures are never hit, so the table is the smallest of the new ones
+  (21 KB a game).
+- **Features in sight: nothing to record.** BAR sets `featureVisibility = 3`
+  in `gamedata/modrules.lua` (all 47 games of the trial): every team sees
+  every feature from the moment it appears, so the `features` table already is
+  what each team knew. The engine does not give the rule to a widget (the
+  header's `feature_visibility` is -1); `reason8 analysis state-trial` reads
+  it from each game version.
+- **Overflow**: the engine counts per team and second what it sent and
+  received and what it wasted (`Spring.GetTeamResources`), and sent includes
+  both shares by hand and the overflow of full storage into allies'.
+
+#### The trial
+
+`reason8 headless list --first 100` lists the first 100 games of the context
+sample, which is shuffled, so they are spread over the maps in its
+proportions; 47 of them were played, in that order, at most two engines at
+once next to other tasks' engines, as many as fit in a night (19 on All That
+Glitters, 24 on Supreme Isthmus, 4 on Rosetta). Commands:
+[`workflows.md`](../reference/workflows.md#a-trial-of-a-new-state-format).
+
+| per game, the trial's 47 games                   | median | mean | largest |
+| ------------------------------------------------ | -----: | ---: | ------: |
+| game length, minutes                             |   25.2 | 27.5 |    50.6 |
+| engine time, whole game (load and simulation), s |    688 |  885 |   2,327 |
+| engine time until 20:00 in the same run, s       |    410 |  429 |     700 |
+| peak memory, GB                                  |    5.4 |      |     6.8 |
+
+- **Length.** 38 of the 47 games went past 20:00 (81%; the sample's format 7
+  runs: 68%), a quarter past 32.6 minutes; of those past 20:00, a quarter
+  ended after 36.6 minutes and a tenth after 42.1. The longest lasted 50.6
+  minutes. The median was 25.1 minutes on Supreme Isthmus, 25.2 on All That
+  Glitters and 28.2 on Rosetta.
+- **Time.** The whole games took 2.06 times the engine time of their first 20
+  minutes in the same runs (11.6 against 5.6 engine hours): late minutes are
+  slow, so the 11 games of more than 35 minutes cost 28 minutes of an engine
+  each. The per-game ratio has a median of 1.48 and quartiles of 1.12 and
+  2.62. The CPU time is the wall time (1.02 cores), and the widget's own time
+  1.3% of the simulation.
+- **Memory** grows a little with the late game: a median peak of 5.4 GB, as in
+  the 20-minute runs, and 6.8 GB at most (three games above 6.2 GB), against
+  5.8 GB.
+- **Size.** A whole game is 52.1 MB of JSON lines (11.7 MB gzipped) and 5.2 MB
+  of tables, against 10.8 MB and 1.1 MB for the format 7 runs of the same
+  games' first 20 minutes. The positions are 37% of the tables (1.9 MB) and
+  the snapshots 14% (0.7 MB); the other new tables add 0.8 MB.
+- **Desyncs:** none; no game failed or timed out. Three games played twice by
+  mistake, under other load, gave identical tables both times.
+
+For all games, the cloud's $0.006 per 20-minute game
+([`cloud.md`](../reference/cloud.md)) scaled by the engine time:
+
+| games  | cost | engine hours | tables | JSON lines, gzipped |
+| ------ | ---: | -----------: | -----: | ------------------: |
+| 2,991  |  $37 |          735 |  16 GB |               35 GB |
+| 10,000 | $124 |        2,458 |  52 GB |              117 GB |
+
+That assumes five engines still fit an instance of 32 GiB. At 6.8 GB, five of
+the longest games at once would not; four engines an instance would cost a
+quarter more ($46 for the sample). The JSON lines are twice the tables, mostly
+the positions. The additions made after the trial
+([below](#is-the-format-complete)) bring the tables to about 6.6 MB a whole
+game: 20 GB for the sample and 66 GB for 10,000 games.
+
+#### Checks
+
+`reason8 headless tables --check` on every game of the trial:
+
+- **Damage against format 7's lines.** Summed per second and pair of enemy
+  teams, the damage per unit pair is the `damage` line of that second in
+  369,372 of 369,426 seconds (the rest differ by more than the line's rounding
+  to a whole hit point), and all 284,357 first hits of a unit by an enemy team
+  are among the pairs of their second.
+- **Damage against the engine.** The engine's team statistics count 36% of the
+  damage received that the widget sees (135 against 371 million) and 46% of
+  the damage dealt by known attackers. The widget gets the damage BAR's
+  gadgets let through, overkill included; what the engine counts is not known,
+  so the statistics do not check the damage totals.
+- **Resources sent and received** add up to the engine's statistics: 3,096,476
+  metal sent against the engine's 3,096,124 over all games; the largest
+  difference of a team is 592 metal, in games where a team left.
+- **Health** rows: 301,559, all of structures standing finished at the frame.
+- **Positions**: 31.6 million rows, all of units that can move, standing
+  finished at the frame, and none farther from its nearest snapshot than any
+  unit could move in between.
+- **Queues**: 4.1 million rows, all of builder types. Of the 453,518 build
+  orders the replays sent to units with a queue, 85.0% are in the unit's queue
+  within a second, at their place; on one game looked at closely, 6% changed
+  no queue at all (nearly all shift-queued: an order given again at the same
+  place takes it off the queue, and one on a blocked place is dropped), and
+  the rest changed it otherwise.
+- **Units against snapshots** as in format 7, plus 34 rows of units given to
+  another team on a snapshot frame after the snapshot was taken (a player
+  leaving or resigning hands over units between two frames), and 350 units
+  made between two frames. No other differences.
+- **Sight and radar** call-ins: none unmatched or matched to several ally
+  teams.
+- **Units made, lost and given** against the engine's statistics: deaths agree
+  within 2 a team; units made and received differ by up to 297 and 176 for a
+  team, which the events do not explain (the engine may count units made by
+  gadgets and given when a team dies differently).
+
+#### What it adds
+
+- **Who did the damage.** Format 7 named the attacking unit of a unit's first
+  hit by each enemy team only: 21% of all damage. Format 8 names it for 71%
+  (66% after 20:00). The rest has no attacker the engine still knows: on the
+  probe games mostly structures in chains of explosions (wind turbines, metal
+  makers, construction turrets) and shots that land after their unit died. 64%
+  of all damage is dealt after 20:00.
+- **Health at repair time.** Format 7 had no health for any finished
+  structure. Of 173,680 sampled repair jobs on finished structures, format 8
+  gives the health for all; 24% found the structure below full health (the
+  rest: repairing what had just been repaired, or a job that went on to the
+  next target).
+- **Positions between snapshots.** At each 1 s row, a unit was a median of 72
+  map units from where the last 5 s snapshot had it; 44% more than 100 and 21%
+  more than 300 away (the 90th percentile is 513). For engaged units alone, on
+  the probe games, the median was 99 to 177.
+- **Queues.** 20% of all orders, and 93% of build orders, entered a queue
+  behind at least one other order (a drag of structures queues all but the
+  first behind it), which only format 8 shows.
+- **Overflow against shares by hand.** Of the metal teams sent to each other,
+  74% was overflow and 26% shares by hand (from the replays' share messages);
+  of the energy, 99% was overflow. Teams also wasted 574,000 metal and 49
+  million energy with full storage over the 47 games.
+
+#### The late game
+
+`reason8 analysis player-objectives --last-minute 60` measures the trial's
+games every minute to their end. A logistic model of the winner on the team
+economy (log ratios of the two teams' finished unit value and metal and energy
+income, as in [`player-objectives.md`](player-objectives.md)) is fitted on the
+2,944 format 7 games not in the trial at 19:00, their last full minute, and
+scored on the trial's games:
+
+| games still running at | games | at 19:00, AUC / log-loss | at that minute |
+| ---------------------- | ----: | -----------------------: | -------------: |
+| 25:00                  |    24 |            0.825 / 0.524 |  0.867 / 0.465 |
+| 30:00                  |    14 |            0.796 / 0.588 |  0.837 / 0.471 |
+| 35:00                  |    11 |            0.700 / 0.667 |  0.767 / 0.554 |
+
+The longer a game runs, the less its economy at 19:00 says of its winner, and
+the economy at the later minute, through the same model, says more. On all 38
+games running at 19:00 the AUC was 0.869. The counts are small, so the numbers
+are a direction, not a measurement: a model of the late game needs whole
+games, and more of them.
+
+#### Is the format complete?
+
+Every new re-simulation of all games costs a night of engines, so after the
+trial each thing the next models are to learn was checked against what format
+8 records: the army model that answers threats
+([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)) and
+after it attacks, scouting and orders to single units; the builders' and
+factories' answers to the enemy; learning to win by playing
+([ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md));
+and the map and the team. What
+[`answering-the-enemy.md`](answering-the-enemy.md),
+[`policy-table.md`](policy-table.md) and
+[`player-objectives.md`](player-objectives.md) found missing was checked too.
+Format 8 then gained army units' queues, units' states, weapon targets, a
+sight and radar grid, stockpiles and more of the economy: 1.2 MB more tables
+on a game of 26 minutes (a quarter more), most of it the army's queues, and
+about 0.4% more engine time.
+
+Health of units that can move
+: *Verdict:* already recorded. `positions` has every unit's health each
+  second, the snapshots every 5 s; damage per pair gives the losses, and the
+  rows between them repairs and regeneration.
+
+The 29% of damage without an attacker
+: *Verdict:* no field to add. BAR's widget handler passes a widget five of the
+  arguments of `UnitDamaged` (no attacker type or team, weapon or projectile),
+  and the engine forgets a unit once it died, so a widget cannot get more. A
+  death explosion can be put down to the unit destroyed near the victim in the
+  same second, from `events` and `positions`; the weapon of a kill is in the
+  `destroyed` line, and a unit's weapons follow from its type.
+
+What a unit aims at, and its states
+: *Verdict:* added. The army model and fights need what a unit shoots at even
+  when it misses, and states the replay does not settle: a unit made by a
+  factory takes the factory's fire and move state, the game switches metal
+  makers on and off, cloak drops near enemies, paralysis comes from damage,
+  and transports carry units. `targets` (first weapon, every second) and
+  `unit_states` (every second, changes only). Experience is left out: it
+  changes a unit little in BAR. Build progress between snapshots is left out:
+  the 5 s snapshots and the exact `finished` line give it.
+
+Army units' queues
+: *Verdict:* added, as builders' are. The replay has the orders but not when a
+  unit finished one, dropped one, or what the engine and widgets made of them;
+  an army model choosing a group needs which units are busy. Half of the
+  army's orders are a held button repeating a move to a new point, and each
+  changes the queue: the army's queues are 0.9 MB of tables a game, as much as
+  the snapshots. The engine's own changes of a first order are only 2 to 6% of
+  that.
+
+Sight and radar as an area
+: *Verdict:* added. Scouting and "where has the team not looked" need the area
+  a team sees, not only the enemy units in it. Rebuilding it from the team's
+  units and their ranges ignores terrain, which blocks sight in the engine,
+  and radar jamming. A grid of 64 squares on the map's longer side (192 map
+  units on the slice's maps) every 5 s per ally team.
+
+Features over time
+: *Verdict:* no. What a feature has left between two reclaim lines follows
+  from them (reclaim is steady), and a feature's end is exact. Resurrection
+  progress is not given to a widget; the resurrected unit's `created` line is.
+
+Nukes and long-range shots
+: *Verdict:* added: `stockpiles`. A missile launched is a drop of the silo's
+  stock, one intercepted a drop of the anti-nuke's, and where it landed is its
+  damage, by the silo as attacker. Long-range cannon shots are damage by their
+  attacker's type already.
+
+The economy in detail
+: *Verdict:* added to `resources`: pull (what spending asked for, which tells
+  a stall), share levels (where overflow starts) and the game's energy
+  conversion (what metal makers can convert and convert). Build power used
+  against what stands follows from `work` and the build power of the types;
+  reclaim income from `reclaim`; what a factory or builder makes, and how far,
+  from `events` and the snapshots.
+
+Team play
+: *Verdict:* nothing for the widget. Shares by hand, map marks, pings and chat
+  are in the replay's tables; overflow is now in `resources`.
+
+Per map, not per game
+: *Verdict:* not in the export. The height map is in the same map file as the
+  metal map, which `reason8.game.metal_spots` reads already; slopes, and what
+  each kind of unit can pass, follow from it and the game's move types; start
+  boxes and positions are in BAR's map list. None of it is extracted yet; a
+  reader of the map file, not a run of the engine, is the cheap way.
+
+The engine's team statistics
+: *Verdict:* kept, 53 KB a game. They are what the replay records at the end
+  of the original game, so they check that a re-simulation is the recorded
+  game (below), and they are sampled over time. They count damage their own
+  way, so they do not check the damage table.
+
+The game's own team statistics and milestones
+: *Verdict:* maybe. BAR's team stats gadget
+  (`luarules/gadgets/api_teamstats.lua`) keeps a history every 15 s (build
+  power used and idle, energy converted, value made, lost by cause and killed,
+  actions a minute) and the milestones of its end-of-game charts, and hands
+  them to LuaUI. Only game versions from `test-31357` have it: 945 of the
+  2,991 games of the sample. Its hand-over to widgets changed between
+  versions, and most of it follows from the state
+  ([`player-objectives.md`](player-objectives.md) computes the milestones).
+  Recording it for the newer games would cost little: some 50 KB of tables a
+  game.
+
+Checking a re-simulation
+: *Verdict:* nothing to add. Some replays record the engine's team statistics
+  at the end of the original game; for the 10 trial games whose replays have
+  them, all 160 teams' metal and energy produced and used, damage dealt and
+  received, and units made, lost and killed agree with the re-simulation's to
+  within 0.1%; resources sent and wasted differ by up to 1.7% where the
+  original game ran a few seconds past the end. With no desync warnings, the
+  winner and the length, that is the check.
+
+The candidates judged "maybe", with what each would cost, for one decision
+each:
+
+| candidate                                              | tables a game |
+| ------------------------------------------------------ | ------------: |
+| every damage event, not per pair and second            |   +250–300 KB |
+| the game's statistics and milestones, newer games only |  about +50 KB |
+| a sight and radar grid twice as fine (estimated)       |   +150–250 KB |
+| army queues: first orders at most once a second        |       −285 KB |
+| army queues: re-orders rebuilt from the replay (est.)  |       −600 KB |
+| positions of engaged units only, not of all            |   −1.0–1.8 MB |
+| army queues: the engine's own rewrites left out        |     −15–40 KB |
+
+Each costs a fraction of a percent of engine time; the shield charge of shield
+units was not measured.
+
+#### What the additions cost and check
+
+The two probe games and four of the trial's, one more per map and engine,
+played again with the additions, 25.7 minutes on average:
+
+| per game, mean           | before | with the additions |
+| ------------------------ | -----: | -----------------: |
+| tables                   | 4.5 MB |             5.7 MB |
+| of which `army_queues`   |        |             924 KB |
+| `targets`                |        |             106 KB |
+| `coverage`               |        |              60 KB |
+| `unit_states`            |        |              28 KB |
+| `stockpiles`             |        |               4 KB |
+| more `resources` columns |        |              80 KB |
+| JSON lines, raw          |  44 MB |              57 MB |
+| widget's own time        |  9.4 s |             11.9 s |
+
+The widget's 2.5 s more is about 0.4% of the trial's simulation of the same
+games; the simulation itself ran faster on a quieter machine, so its wall time
+does not compare. No desync; peak memory as before (6.8 GB at most). The
+checks, summed over the six games:
+
+- **Army queues**: of the 671,673 move orders the replays gave finished army
+  units, 99.4% are at their place in the unit's queue as it stood at the order
+  or in a line within a second after it. All rows are of army units standing.
+- **Builders' queues** as before: 86.6% of the replays' build orders are in
+  the builder's queue within a second.
+- **Targets**: all 125,285 rows aiming at a unit aim at an enemy's; 2% at one
+  already destroyed and still dying.
+- **Unit states**: all rows of standing units; 815 rows of paralysed units,
+  306 cloaked, 1,423 carried, all by a standing transport.
+- **Coverage**: of the 128,966 times an enemy unit was in an ally team's sight
+  at a grid's frame, by the sight lines and placed by that frame's snapshot,
+  83% lie in a square the grid has in sight and 94% in or next to one; the
+  rest are at the edge of sight, which a square's middle misses, or aircraft,
+  which are seen farther.
+- **The rest** as on the trial: damage lines, first hits, units against
+  snapshots, health and positions.
+
+#### The price per minute
+
+From the time the engine log gives each game minute, on the trial's 47 games
+(format 8 before the additions, which add about a quarter to the tables and
+0.4% to the engine time):
+
+| played until | engine time a game | against 20:00 | tables a game | cloud cost a game | for 2,991 games |
+| ------------ | -----------------: | ------------: | ------------: | ----------------: | --------------: |
+| 20:00        |              429 s |          1.00 |        2.2 MB |           $0.0060 |             $18 |
+| 30:00        |              681 s |          1.59 |        3.7 MB |           $0.0095 |             $28 |
+| 40:00        |              828 s |          1.93 |        4.7 MB |           $0.0116 |             $35 |
+| the end      |              885 s |          2.06 |        5.2 MB |           $0.0124 |             $37 |
+
+Half of the games end before 25 minutes and a quarter run past 32.6, so a cut
+at 30:00 keeps most of the late minutes played, and one at 40:00 all but the
+longest tenth of games.
 
 ## 5. Per engine: RAM, CPU, throughput
 
@@ -1074,6 +1523,16 @@ What the pipeline must do, all of it in `reason8/headless/`:
 
 ## Limits
 
+- 30% of the damage in format 8 has no attacker: the engine forgets a unit
+  that died, and `Spring.GetUnitLastAttacker` names none for chains of
+  explosions and for shots that land after their unit died. Which weapon did a
+  damage is not given to a widget at all (BAR's handler passes five arguments
+  of `UnitDamaged`); only a death names the weapon.
+- The engine's team statistics count about a third of the damage the widget
+  sees; what they leave out (overkill, shields, damage changed by gadgets) is
+  not known.
+- The JSON lines of a whole game in format 8 are twice its tables, mostly the
+  positions; keeping them for every game costs 35 GB for the sample.
 - Reclaim between allies on the same feature is split by reclaim speed at the
   samples. Each builder's own income (`Spring.GetUnitResources`, which
   includes what it reclaims, summed over the engine's last 30 frames) would

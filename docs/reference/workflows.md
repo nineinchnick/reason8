@@ -262,8 +262,9 @@ so two formats never mix.
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
 `hits`, `damage`, `features`, `reclaim`, `work` and `visibility`, and from
-state format 8 `unit_damage`, `health`, `positions`, `queues` and
-`team_stats`. Without `--max-frame` a batch plays every game to its end.
+state format 8 `unit_damage`, `health`, `positions`, `queues`, `army_queues`,
+`unit_states`, `targets`, `coverage`, `stockpiles` and `team_stats`. Without
+`--max-frame` a batch plays every game to its end.
 
 ### A trial of a new state format
 

@@ -248,23 +248,25 @@ matter only if the loader, not the network, were the bottleneck.
 
 ## What state format 7 lacks
 
-The neural policy was trained without them; each needs a change of the export
-and a new re-simulation to be fixed.
+The neural policy was trained without them. State format 8 records all of them
+but the features, which need nothing
+([`state-extraction.md`](state-extraction.md#damage-health-positions-queues-and-whole-games-format-8));
+the policy table does not read its new tables yet.
 
 - **The health of finished structures.** Snapshots list only units that move
   or are being built, so a damaged building's health is unknown: 47% of the
-  repair targets. The widget would have to write the health of damaged
-  finished units, at least when it changes.
+  repair targets. Format 8 writes a structure's health while it is below full.
 - **Places between snapshots.** A builder can be a few hundred map units from
-  its last snapshot. Writing the place of every unit an order goes to, in the
-  order's frame, would make it exact.
+  its last snapshot. Format 8 writes every unit that can move every second.
 - **The builders' queues.** The `work` lines say what a builder works on now,
   not what is queued after it; with 59% of orders queued behind others, the
-  policy cannot see what a builder will do next. The widget would have to
-  write each builder's queue when it changes.
-- **What a team knew of the features.** A wreck left where the team had no
-  sight is not known to it; sight is written for units only. The loader gives
-  every feature.
-- **The rest of the game.** The re-simulations stop at 20 minutes.
+  policy cannot see what a builder will do next. Format 8 writes each
+  builder's queue when it changes.
+- **What a team knew of the features.** Nothing is missing: BAR's game rules
+  make every feature visible to every team from the moment it appears
+  (`featureVisibility = 3`), so the loader giving every feature is what the
+  player saw.
+- **The rest of the game.** The re-simulations stop at 20 minutes; format 8
+  games are played to their end.
 
 The commands and the other tables have the rest.
