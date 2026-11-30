@@ -280,6 +280,8 @@ def roll(
             found.append(
                 {
                     "match_id": match_id,
+                    "player_slot": int(slot),
+                    "threat_index": int(threat),
                     "seconds": ((frames - frames[0]) / samples.SECOND).tolist(),
                     "model": answers[(slot, threat)],
                     "player": arrays["answer"][part["row"].to_numpy()].astype(int).tolist(),
@@ -289,39 +291,125 @@ def roll(
     return found
 
 
-def summary(threats: Sequence[dict[str, Any]], who: str) -> dict[str, Any]:
-    """How often and how soon `who` sends and pulls back over `threats`."""
-    sent, first_send, pulled, after = 0, [], 0, []
-    shares = np.zeros(len(samples.ANSWERS))
-    points = 0
+def threat_measures(threats: Sequence[dict[str, Any]], who: str) -> pl.DataFrame:
+    """One row per threat: whether `who` sent army, after how long, how many sends, whether
+    a later point pulled back and how long after the first send, and the points and the
+    points with a send."""
+    rows = []
     for threat in threats:
         answers = np.asarray(threat[who])
         seconds = np.asarray(threat["seconds"])
-        shares += np.bincount(answers, minlength=len(samples.ANSWERS))
-        points += answers.size
         sends = np.nonzero(answers == samples.SEND)[0]
-        if not sends.size:
-            continue
-        sent += 1
-        first_send.append(seconds[sends[0]])
-        later = np.nonzero(answers[sends[0] + 1 :] == samples.PULL_BACK)[0]
-        if later.size:
-            pulled += 1
-            after.append(seconds[sends[0] + 1 + later[0]] - seconds[sends[0]])
+        row = {
+            "match_id": threat["match_id"],
+            "player_slot": threat.get("player_slot"),
+            "threat_index": threat.get("threat_index"),
+            "sent": bool(sends.size),
+            "first_send": None,
+            "sends": int(sends.size),
+            "pulled": None,
+            "pulled_after": None,
+            "points": int(answers.size),
+            **{
+                f"points_{answer}": int((answers == index).sum())
+                for index, answer in enumerate(samples.ANSWERS)
+            },
+        }
+        if sends.size:
+            row["first_send"] = float(seconds[sends[0]])
+            later = np.nonzero(answers[sends[0] + 1 :] == samples.PULL_BACK)[0]
+            row["pulled"] = bool(later.size)
+            if later.size:
+                row["pulled_after"] = float(seconds[sends[0] + 1 + later[0]] - seconds[sends[0]])
+        rows.append(row)
+    return pl.DataFrame(rows, infer_schema_length=None)
+
+
+def by_games(match_ids: np.ndarray, statistic, rounds: int, seed: int = 0) -> list[float]:
+    """`statistic` (of an array of row indices) on every row, and its 95% interval from
+    resampling whole games."""
+    games, game_of_row = np.unique(match_ids, return_inverse=True)
+    rows_of = [np.nonzero(game_of_row == game)[0] for game in range(len(games))]
+    generator = np.random.default_rng(seed)
+    drawn = []
+    for _ in range(rounds):
+        chosen = generator.integers(0, len(games), len(games))
+        drawn.append(statistic(np.concatenate([rows_of[game] for game in chosen])))
+    drawn = np.sort(np.asarray(drawn, np.float64))
+    value = statistic(np.arange(match_ids.size))
+    return [float(value), float(drawn[int(0.025 * rounds)]), float(drawn[int(0.975 * rounds) - 1])]
+
+
+def summary(threats: Sequence[dict[str, Any]], who: str, rounds: int = 200) -> dict[str, Any]:
+    """How often and how soon `who` sends and pulls back over `threats`, each with its 95%
+    interval from resampling whole games: [value, low, high]."""
+    found = threat_measures(threats, who)
+    match_ids = found["match_id"].to_numpy()
+    sent = found["sent"].to_numpy()
+    first = found["first_send"].fill_null(np.nan).to_numpy()
+    pulled = found["pulled"].fill_null(False).to_numpy()
+    after = found["pulled_after"].fill_null(np.nan).to_numpy()
+    sends = found["sends"].to_numpy()
+    points = found["points"].to_numpy()
+
+    def median(values: np.ndarray):
+        return lambda rows: (
+            float(np.nanmedian(values[rows])) if np.isfinite(values[rows]).any() else np.nan
+        )
+
+    def share(numerator: np.ndarray, denominator: np.ndarray):
+        return lambda rows: float(numerator[rows].sum() / max(denominator[rows].sum(), 1))
+
     return {
-        "threats": len(threats),
-        "with a send": sent / max(len(threats), 1),
-        "first send after (s, median)": float(np.median(first_send)) if first_send else None,
-        "sends per threat": float(
-            sum((np.asarray(t[who]) == samples.SEND).sum() for t in threats) / max(len(threats), 1)
-        ),
-        "pulled back after a send": pulled / max(sent, 1),
-        "pulled back after (s, median)": float(np.median(after)) if after else None,
+        "threats": int(found.height),
+        "with a send": by_games(match_ids, share(sent, np.ones_like(sends)), rounds),
+        "first send after (s, median)": by_games(match_ids, median(first), rounds),
+        "sends per threat": by_games(match_ids, share(sends, np.ones_like(sends)), rounds),
+        "pulled back after a send": by_games(match_ids, share(pulled, sent), rounds),
+        "pulled back after (s, median)": by_games(match_ids, median(after), rounds),
         "answers at the points": {
-            answer: float(share / max(points, 1))
-            for answer, share in zip(samples.ANSWERS, shares, strict=True)
+            answer: by_games(match_ids, share(found[f"points_{answer}"].to_numpy(), points), rounds)
+            for answer in samples.ANSWERS
         },
     }
+
+
+def paired(
+    first: Sequence[dict[str, Any]],
+    second: Sequence[dict[str, Any]],
+    rounds: int = 1000,
+) -> dict[str, list[float]]:
+    """The second rollout's measures less the first's, threat by threat on the threats
+    both decided, with 95% intervals from resampling whole games: the share of threats
+    with a send, sends per threat, and the share of points with a send."""
+    keys = ["match_id", "player_slot", "threat_index"]
+    joined = threat_measures(first, "model").join(
+        threat_measures(second, "model"), on=keys, suffix="_second"
+    )
+    match_ids = joined["match_id"].to_numpy()
+    found = {}
+    for name, column, denominator in (
+        ("with a send", "sent", None),
+        ("sends per threat", "sends", None),
+        ("points: send", "points_send", "points"),
+    ):
+        a = joined[column].cast(pl.Float64).to_numpy()
+        b = joined[f"{column}_second"].cast(pl.Float64).to_numpy()
+        if denominator is None:
+            found[name] = by_games(
+                match_ids, lambda rows, a=a, b=b: float((b[rows] - a[rows]).mean()), rounds
+            )
+        else:
+            da = joined[denominator].to_numpy()
+            db = joined[f"{denominator}_second"].to_numpy()
+            found[name] = by_games(
+                match_ids,
+                lambda rows, a=a, b=b, da=da, db=db: float(
+                    b[rows].sum() / max(db[rows].sum(), 1) - a[rows].sum() / max(da[rows].sum(), 1)
+                ),
+                rounds,
+            )
+    return found
 
 
 def tune(
@@ -400,4 +488,18 @@ def run(
     for name, threats in rolled.items():
         found[f"model, {name}"] = summary(threats, "model")
     found["seconds"] = time.monotonic() - started
+    found["threats"] = rolled
+    return found
+
+
+def save_threats(rolled: dict[str, list], path: Path) -> None:
+    """Every threat's answers of every mode, to compare rollouts of other models."""
+    rows = [{**threat, "mode": mode} for mode, threats in rolled.items() for threat in threats]
+    pl.DataFrame(rows, infer_schema_length=None).write_parquet(path)
+
+
+def load_threats(path: Path) -> dict[str, list]:
+    found: dict[str, list] = {}
+    for row in pl.read_parquet(path).iter_rows(named=True):
+        found.setdefault(row.pop("mode"), []).append(row)
     return found
