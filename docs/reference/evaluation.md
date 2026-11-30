@@ -11,7 +11,9 @@ them out as a player would
 ([Orders carried out as a player's](#orders-carried-out-as-a-players)); the
 neural policy, which decides places and targets too, plays as well as the
 trees or better with one order a decision and worse with batches
-([The neural policy](#the-neural-policy));
+([The neural policy](#the-neural-policy)); answering threats with the army
+model does not make it keep more of what it builds
+([The army model](#the-army-model));
 [The model's bot](#the-models-bot-with-and-without-the-limits) measured its
 orders given as BARb's tasks, and the sections before that one the retired
 opening table.
@@ -844,6 +846,85 @@ its land scouts in 73 to 89%; about half its army stands there at 16:00.
   shared the machine during these games, which slows every time measured.
   Games took 9 to 16 minutes.
 - `reason8 bot check` passed for all 20 games and the four on Rosetta.
+
+## The army model
+
+**Summary.** Answering threats with the army model of
+[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md) does
+not help the bot keep what it builds. With the neural policy deciding one
+order at a time and the limits off, the bot has built 101% of BARb's metal
+value at 4:00 with and without the army model, 90% and 92% at 10:00, 68% and
+71% at 15:00, and 37% and 44% at 20:00: the same within the intervals, a
+little lower with it late. It loses as many extractors and more at home, and
+its army still stays home. In the game the model answers more threats than
+players do, as soon as they do, and pulls back more often.
+
+The bot
+(`bot build --policy neural_policy_v1_no_strategy --army-model army_v1_converged`)
+against stock BARb, 20.5-minute games, seeds 1 to 5, 80 pairs of teams,
+Supreme Isthmus, `batch_cap=1`, the limits off (so no reaction delay before
+the first answer either); the AI option `army_model` on and off, from the same
+build:
+
+| built metal, limits off   | 4:00           | 10:00         | 15:00       | 20:00       |
+| ------------------------- | -------------- | ------------- | ----------- | ----------- |
+| policy, one order, before | 102% (101–103) | 100% (97–103) | 86% (82–89) | 56% (49–65) |
+| without the army model    | 101% (100–103) | 92% (85–97)   | 71% (60–77) | 44% (37–52) |
+| with the army model       | 101% (99–104)  | 90% (85–96)   | 68% (57–82) | 37% (28–47) |
+
+"Before" is
+[Orders carried out as a player's](#orders-carried-out-as-a-players) (a run
+before that ended at 43% at 20:00); the run without the army model has the
+build's other change too, idle lines kept for builders only, and runs of one
+setup differ by several points.
+
+Per team at 20:00, from `reason8 eval breakdown --summary`, the bot's against
+BARb's in the same games (value is metal plus a sixtieth of energy; home is
+the base and the team's side of the map):
+
+| per team, at 20:00                  | without (BARb) | with (BARb)   |
+| ----------------------------------- | -------------- | ------------- |
+| extractors standing                 | 1.9 (7.0)      | 2.0 (7.1)     |
+| extractors lost                     | 5.8 (1.3)      | 6.2 (1.5)     |
+| value lost at home                  | 8,203 (862)    | 9,524 (671)   |
+| value lost at the front             | 2,207 (4,287)  | 1,921 (4,424) |
+| fighters standing, value            | 2,807 (6,845)  | 2,583 (6,623) |
+| fighters lost, value                | 3,207 (3,622)  | 3,724 (3,779) |
+| enemy fighters killed, value        | 3,622 (3,207)  | 3,779 (3,724) |
+| land army on the enemy's side, time | 3.4% (38%)     | 3.5% (38%)    |
+
+What the model did over the 80 teams (`reason8 bot check`), against players'
+answers to the same kinds of threats deciding from their own orders
+([`army-model.md`](../research/army-model.md#deciding-from-its-own-orders)):
+
+| in the game                   | the bot | players |
+| ----------------------------- | ------: | ------: |
+| threats                       |   1,326 |         |
+| of them sent to               |     69% |     46% |
+| first send after (median, s)  |      10 |      10 |
+| of those sent to, pulled back |     64% |     52% |
+| units an answer moves (mean)  |     8.3 |         |
+
+- **It answers, and trades about even, but does not hold.** Its 6,527 answers
+  (2,912 sends, 2,495 pull backs, 1,120 moves in place; the model drew another
+  order or nothing at 13,441 of its 20,134 decisions) took 13,542 units from
+  BARb's manager; 9,816 went back when their threat closed and 3,726 died in
+  an answer, none left unreturned. Its fighters kill about what they lose; it
+  loses 16% more of them than without it and kills 4% more, and the bot loses
+  more at home (9,524 against 8,203) and as many extractors.
+- **Why it does not help, as far as the logs show.** Most threats are at home,
+  where BARb's manager already defends; an answer takes a group of 8 units on
+  average away from BARb's defending groups for up to two minutes and moves
+  them about the threat, sending and pulling back as players do, while BARb
+  would have kept them together. Threats overlap (a raid is an economy, a
+  front and a sighting threat at once), each decides on its own every 5 s, and
+  the same units go from one answer to the next. Nothing in it attacks or
+  scouts, so the army spends as little of its time on the enemy's side as
+  before.
+- **Its inputs are those of training**, mostly
+  ([`in-game.md`](in-game.md#the-army-models-answers)). A decision took 0.69
+  ms on average, 2.5 ms at most, inputs and network together.
+- `reason8 bot check` passed for all 20 games.
 
 ## Our BARb library
 

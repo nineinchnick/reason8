@@ -95,12 +95,25 @@ everything else:
   can tell how much of the offline lead remains.
 - It cannot pull back units after a threat closes (15% of pull backs come
   later): BARb's military manager has them again by then.
-- The library needs to take units from BARb's military manager for the time of
-  an answer and hand them back, as it does for builders, and to count these
-  commands in the action budget.
-- The army model's actions come out of the same budget as the builders': a
-  reaction delay for threats is drawn from players' times, by kind of threat
-  and skill.
+- In the game the library sees the threats and builds the inputs as the army
+  table does, from what the team sees
+  ([`in-game.md`](../reference/in-game.md#answering-threats)); it takes an
+  answer's units from BARb's military manager into a task BARb's managers
+  leave alone, gives them their order in one frame through the governor (one
+  action of the same budget as the builders'), and hands them back when the
+  threat closes, at most 2 minutes after it began. The first answer to a
+  threat waits for a reaction delay drawn from players' times, by kind of
+  threat and skill. The AI option `army_model` turns it off, and it is off by
+  default.
+- Measured in the game it does not help: against stock BARb, with the neural
+  policy deciding one order at a time and the limits off, the bot kept 37% of
+  BARb's built metal at 20:00 with the army model and 44% without (intervals
+  overlapping), lost as many extractors and more at home. It sends to 69% of
+  threats (players 46%), first after a median of 10 s (players 10 s), and
+  pulls back 64% of those (players 52%)
+  ([`evaluation.md`](../reference/evaluation.md#the-army-model)). Revisit with
+  the next army model, or once threats are answered together rather than one
+  by one.
 - The state of the re-simulated games limits what can be learned: hits are
   recorded once per unit and enemy team, structures' health not at all, and
   nothing after minute 20. A richer export is tried on a sample of games
