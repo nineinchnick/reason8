@@ -137,7 +137,7 @@ fi
 barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
-	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
+	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
 	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
@@ -153,9 +153,9 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 fi
 
 # 4. the tests of the command budget, of the choice, of the bot's own orders,
-#    of the trees and of the neural policy, with the same compiler (the last
-#    two with BARb's jsoncpp, against the test vectors of the builder model
-#    and of the policy); then the engine tree
+#    of the trees, of the neural policy and of the army model, with the same
+#    compiler (the last three with BARb's jsoncpp, against the test vectors of
+#    the builder model, the policy and the army model); then the engine tree
 #    configured for the AI only, the one target built and stripped
 cmake_options=(-G Ninja -Wno-dev
 	-DCMAKE_BUILD_TYPE=RELWITHDEBINFO
@@ -168,6 +168,7 @@ test_options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
 tests=(test_budget test_next_order test_own_orders)
 vectors=$(realpath "$here/../../tests/models/builder_vectors.json")
 policy_vectors=$(realpath "$here/../../tests/models/policy_vectors.json")
+army_vectors=$(realpath "$here/../../tests/models/army_vectors.json")
 json_lib=$barb/src/lib
 if [ "$platform" = linux ]; then
 	for test in "${tests[@]}"; do
@@ -181,6 +182,9 @@ if [ "$platform" = linux ]; then
 	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_policy.cpp" jsoncpp.o \
 		-o test_policy
 	./test_policy "$policy_vectors"
+	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_army.cpp" jsoncpp.o \
+		-o test_army
+	./test_army "$army_vectors"
 
 	export PKG_CONFIG_LIBDIR=$work_dir/spring-static-libs/lib/pkgconfig:$work_dir/tools/env/lib/pkgconfig
 	export CMAKE_PREFIX_PATH=$work_dir/spring-static-libs:$work_dir/tools/env
@@ -204,12 +208,15 @@ else
 		"$here/test_trees.cpp" jsoncpp.o -static -o test_trees.exe
 	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
 		"$here/test_policy.cpp" jsoncpp.o -static -o test_policy.exe
+	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
+		"$here/test_army.cpp" jsoncpp.o -static -o test_army.exe
 	if [ -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
 		for test in "${tests[@]}"; do
 			"./$test.exe"
 		done
 		./test_trees.exe "$(wslpath -w "$vectors")"
 		./test_policy.exe "$(wslpath -w "$policy_vectors")"
+		./test_army.exe "$(wslpath -w "$army_vectors")"
 	else
 		echo "the tests' .exe built but not run: this system runs no Windows programs" >&2
 	fi
