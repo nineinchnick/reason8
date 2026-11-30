@@ -11,6 +11,7 @@ Usage::
     uv run reason8 army export data/models/army_v1_converged.pt   # -> .r8army next to it
     uv run reason8 army vectors                  # tests/models/army_vectors.json
     uv run reason8 army vectors --model data/models/army_v1_converged.pt
+    uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
 
 `prepare` turns every decision point of the army table into fixed-size arrays
 (`reason8.army.samples`), with the team's vector from the decision table; a stopped run
@@ -23,7 +24,9 @@ threats from start to end, feeding the model its own earlier orders, with the an
 drawn, the most likely, or a send above thresholds (given, or tuned to the players' rate
 on a chunk apart), and sets how often and how soon it sends and pulls back beside the
 players (`reason8.army.rollout`). `export` writes a model to the file the bot's library
-reads, `vectors` the test vectors the library is checked with (`reason8.army.export`).
+reads, `vectors` the test vectors the library is checked with (`reason8.army.export`), and
+`reactions` the players' times to their first answer to a threat, which the bot draws its
+reaction delay from (`reason8.army.reactions`).
 """
 
 from __future__ import annotations
@@ -126,6 +129,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     vectors.add_argument("--out", type=Path, default=None)
     vectors.add_argument("--decisions", type=int, default=None)
 
+    reacter = commands.add_parser(
+        "reactions", help="players' times to their first answer to a threat, for the bot"
+    )
+    reacter.add_argument("--table", type=Path, default=army.dataset_dir())
+    reacter.add_argument("--out", type=Path, default=None)
+
 
 def _write(text: str, out: Path | None) -> None:
     print(text)
@@ -149,6 +158,12 @@ def run(args: argparse.Namespace) -> int:
         found = export.write_vectors(out, args.model, args.samples, args.trees, args.decisions)
         print(json.dumps(found, indent=1))
         return 0 if export.check_vectors(out) else 1
+    if args.action == "reactions":
+        from reason8.army import reactions
+
+        out = args.out or reactions.default_path()
+        print(json.dumps(reactions.write(args.table, out), indent=1))
+        return 0
     if args.action == "prepare":
         manifest = samples.prepare(
             args.table,
