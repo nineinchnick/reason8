@@ -47,7 +47,10 @@ What can be used:
   `data/cache/army_samples_v1` (12.3 GB): every decision point of the army
   table with the threat, the team's vector, the entities near the threat and
   the player's answer.
-- `data/models/army_v1.pt`: 414,776 weights and 1.34 million multiply-adds a
+- `data/models/army_v1_converged.pt`, trained to convergence, exported for the
+  bot's library as `army_v1_converged.r8army`
+  ([`army-model-file.md`](../reference/army-model-file.md)), and
+  `data/models/army_v1.pt`: 414,776 weights and 1.34 million multiply-adds a
   decision, from the building blocks of the builders' policy, so the bot's
   library can evaluate it with the same code; in PyTorch on one CPU thread a
   decision takes 1.7 ms with every entity slot it uses. Without the enemy
@@ -358,6 +361,13 @@ better at whether (log-loss −0.0022, −0.0025 to −0.0019; 0.2327 against
 0.2349, AUC 0.899 against 0.897) and which units (Jaccard +0.3, +0.1 to +0.4),
 and the same at where (−0.0, −0.2 to +0.1) and pull backs (+0.2, −0.1 to
 +0.5). The 4-epoch model's scores stand, within a few tenths.
+
+Scored once on the 285 test games, the converged model (the one the bot plays)
+has a log-loss of 0.2353 (0.2302–0.2400) at whether to send against 0.2374 for
+the 4-epoch model and 0.3554 for the best rule, an AUC of 0.899, a Jaccard of
+72.7% for which units, 77.9% within 400 for where, and 39.4% of pull backs
+within 10 s (p > 0.10, chosen on this split); its most likely answer is the
+player's at 67.2% of points.
 
 ## Run times
 
