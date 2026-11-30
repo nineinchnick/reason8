@@ -60,7 +60,9 @@ everything else:
   the simple rules, and in the game by whether the bot keeps what it builds.
 - **In the game its answer is drawn** from its probabilities, as the library
   draws the builders' answers; the units, the anchor and the cell are the most
-  likely ones.
+  likely ones. Of the three ways measured from its own orders (drawn, the most
+  likely, a send above a threshold), drawing is the one that sends to about as
+  many threats as players and pulls back about as often.
 - **The builders' and factories' policy answers too**, with the answers it
   has: defences where units were hurt and the enemy was seen, repairs, and
   moving the commander and builders out of danger.
@@ -77,14 +79,20 @@ everything else:
   Jaccard of 72% against 60% for every unit, where at 78% within 400 map units
   against 54% for the threat's latest event, and when to pull back at 39%
   within 10 s against 36% for the median by kind
-  ([`army-baselines.md`](../research/army-baselines.md)). The enemy seen, the
-  remembered enemy and the hurt units each add nothing measurable on top of
-  the rest.
+  ([`army-baselines.md`](../research/army-baselines.md)). Training it four
+  times longer moves these by a few tenths.
+- The enemy seen, the remembered enemy and the hurt units each add nothing
+  measurable, and together nothing offline either: the threat's own features
+  (its events and the enemy seen near it) carry the same, and only leaving out
+  both costs, a little. A model without the three groups (325,528 weights
+  against 414,776) sends about 3% less often when it decides from its own
+  orders.
 - Those scores show the player's own earlier orders. Deciding from its own,
-  its most likely answer sends to 9% of threats where players send to 46%;
-  drawn, it sends to 48%, first after a median of 15 s against 10 s. So the
-  library draws the answer, and only a game can tell how much of the offline
-  lead remains.
+  its most likely answer sends to 9% of threats where players send to 46%, and
+  a threshold tuned to send at as many points as players to 22%, sending again
+  and again to the same threats; drawn, it sends to 48%, first after a median
+  of 15 s against 10 s, and pulls back 47% of them against 52%. Only a game
+  can tell how much of the offline lead remains.
 - It cannot pull back units after a threat closes (15% of pull backs come
   later): BARb's military manager has them again by then.
 - The library needs to take units from BARb's military manager for the time of
