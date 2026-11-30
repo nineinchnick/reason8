@@ -38,14 +38,29 @@ everything else:
   units in a fight, and who to fight. Those stay with BARb's manager until
   they have a model.
 - **One decision is a player's gesture** with its held-button repeats folded
-  in, the action of [ADR 0004](0004-play-under-human-like-limits.md). The
-  group is a set of the player's own army units, and the place is pointed at
-  as something that exists (a hurt unit or structure, the enemy seen, the
-  previous order's place) plus an offset, as the builders' policy points at
-  places.
-- **It learns from players' answers** in the re-simulated games, scored on
-  held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md)) against the
-  simple rules, and in the game by whether the bot keeps what it builds.
+  in, the action of [ADR 0004](0004-play-under-human-like-limits.md): what to
+  do (send army to the threat, pull army back, move army already there,
+  another order, nothing; the bot treats "another order" as nothing), then
+  which of the player's own army units, one yes or no per unit, then where,
+  then move or attack-move. Where is a pointer at an anchor (the threat's
+  latest event, the player's base, the chosen units' middle, the middle of
+  their current orders, an own unit or structure hurt, an enemy seen or
+  remembered) plus a cell of a 16 × 16 grid of 64 map units around it, as the
+  builders' policy points at places.
+- **What it is shown:** the threat, the team's vector as the builders' policy
+  has it, skill among it, and as single entities the own army with each unit's
+  current order, the enemy in sight or radar, own units hurt in the last 30 s,
+  the remembered enemy and the allies' army, placed relative to the threat and
+  to the base. It has the builders' policy's building blocks (a network per
+  entity, pooling, pointer heads, no memory), so that the library's evaluator
+  serves both.
+- **It learns from players' answers** in the re-simulated games: what they did
+  by hand (clicks and formation moves), not what widgets ordered. It is scored
+  on held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md)) against
+  the simple rules, and in the game by whether the bot keeps what it builds.
+- **In the game its answer is drawn** from its probabilities, as the library
+  draws the builders' answers; the units, the anchor and the cell are the most
+  likely ones.
 - **The builders' and factories' policy answers too**, with the answers it
   has: defences where units were hurt and the enemy was seen, repairs, and
   moving the commander and builders out of danger.
@@ -56,11 +71,22 @@ everything else:
   ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)),
   and is consulted every 5 s while a threat is open. Players do nothing at 47%
   of those points and send army at 13%, twice the rate of a quiet moment.
-- The rules it has to beat are weak at whether to send (an AUC of 0.67, never
-  confident enough to send) and when to pull back, and fair at which units
-  (sending every army unit matches 60% of the players' choice) and where (the
-  threat's latest event is within 400 map units for 54% of sends)
-  ([`army-baselines.md`](../research/army-baselines.md)).
+- On held-out games it beats every rule
+  ([`army-model.md`](../research/army-model.md)): whether to send at a
+  log-loss of 0.237 against 0.355 (AUC 0.90 against 0.67), which units at a
+  Jaccard of 72% against 60% for every unit, where at 78% within 400 map units
+  against 54% for the threat's latest event, and when to pull back at 39%
+  within 10 s against 36% for the median by kind
+  ([`army-baselines.md`](../research/army-baselines.md)). The enemy seen, the
+  remembered enemy and the hurt units each add nothing measurable on top of
+  the rest.
+- Those scores show the player's own earlier orders. Deciding from its own,
+  its most likely answer sends to 9% of threats where players send to 46%;
+  drawn, it sends to 48%, first after a median of 15 s against 10 s. So the
+  library draws the answer, and only a game can tell how much of the offline
+  lead remains.
+- It cannot pull back units after a threat closes (15% of pull backs come
+  later): BARb's military manager has them again by then.
 - The library needs to take units from BARb's military manager for the time of
   an answer and hand them back, as it does for builders, and to count these
   commands in the action budget.
