@@ -39,6 +39,12 @@ Outputs, in ``--out``:
     unfinished, with the value put into them;
 ``teams.parquet``
     per game and team: the AI or player, faction, position and role, and its start.
+
+With ``--summary`` it also prints, per AI and team at the last minute played up to 20
+(`summary`): extractors standing and lost, the value lost to the enemy at home (its base
+and its side of the map) and at the front (the middle and the enemy's side), the fighters'
+value standing, lost and killed of the enemy's, and the share of the land army's value
+that stood on the enemy's side, over every minute's snapshot.
 """
 
 from __future__ import annotations
@@ -710,6 +716,61 @@ def build(
     return paths
 
 
+def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
+    """Per AI, the mean per team of what `--summary` prints (module docs), from the tables
+    `build` wrote to `out_dir`, at `minute` or each game's last minute before it."""
+    minutes = pl.read_parquet(out_dir / "minutes.parquet")
+    deaths = pl.read_parquet(out_dir / "deaths.parquet")
+    teams = pl.read_parquet(out_dir / "teams.parquet").select("run", "game", "team", "ai")
+    key = ["run", "game", "team"]
+    last = (
+        minutes.filter(pl.col("minute") <= minute)
+        .group_by(key)
+        .agg(pl.col("minute").max().alias("minute"))
+    )
+    at = minutes.join(last, on=[*key, "minute"])
+    home = pl.col("place").is_in(["base", "own"])
+    lost = deaths.join(last, on=key).filter(pl.col("frame") <= pl.col("minute") * 60 * GAME_SPEED)
+    lost = lost.group_by(key).agg(
+        pl.col("lost_value").filter(home).sum().alias("lost_at_home"),
+        pl.col("lost_value").filter(~home).sum().alias("lost_at_the_front"),
+    )
+    army = (
+        minutes.join(last.rename({"minute": "_last"}), on=key)
+        .filter(pl.col("minute") <= pl.col("_last"))
+        .group_by(key)
+        .agg(
+            pl.when(pl.col("army_value").sum() > 0)
+            .then(pl.col("army_enemy_value").sum() / pl.col("army_value").sum())
+            .alias("army_on_enemy_side")
+        )
+    )
+    rows = (
+        at.select(
+            *key,
+            "minute",
+            pl.col("standing_extractor_count").alias("extractors_standing"),
+            pl.col("lost_extractor_count").alias("extractors_lost"),
+            pl.col("standing_fighter_value").alias("fighters_standing"),
+            pl.col("lost_fighter_value").alias("fighters_lost"),
+            pl.col("killed_fighter_value").alias("enemy_fighters_killed"),
+        )
+        .join(lost, on=key, how="left")
+        .join(army, on=key, how="left")
+        .join(teams, on=key)
+        .fill_null(0)
+    )
+    measures = [name for name in rows.columns if name not in (*key, "ai", "minute")]
+    found = {}
+    for (ai,), part in rows.group_by("ai", maintain_order=True):
+        found[ai] = {
+            "teams": part.height,
+            "minute": float(part["minute"].mean()),
+            **{name: round(float(part[name].mean()), 3) for name in measures},
+        }
+    return found
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "runs", nargs="*", type=Path, help="evaluation runs (`reason8 eval games --out`)"
@@ -727,6 +788,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the game version whose unit files give the kinds",
     )
     parser.add_argument("--out", type=Path, required=True, help="where the tables go")
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="also print the army's measures per AI (extractors, losses, fighters)",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -741,4 +807,6 @@ def run(args: argparse.Namespace) -> int:
     paths = build(games, kinds, args.out, log=lambda message: print(message, file=sys.stderr))
     for path in paths.values():
         print(path)
+    if args.summary:
+        print(json.dumps(summary(args.out), indent=1))
     return 0
