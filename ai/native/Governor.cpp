@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -206,7 +207,16 @@ struct Governor {
 	std::unordered_map<int, bool> mobileDefs;  // unit def -> can move
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
+	CommandObserver observer;                  // told of every unit command sent to the engine
 };
+
+/* Tells the observer of a unit command that goes to the engine now. */
+void Observe(Governor& governor, int topic, const void* data)
+{
+	if (governor.observer && data != nullptr) {
+		governor.observer(governor.inner->Game_getCurrentFrame(governor.skirmishAIId), topic, data);
+	}
+}
 
 std::unordered_map<int, Governor*> governors;
 
@@ -261,8 +271,12 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 {
 	Governor& governor = *governors.at(skirmishAIId);
 	HeldCommand held;
-	if (data == nullptr || !Copy(topic, data, held)) {
-		return governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
+	if (governor.mode == Mode::OFF || data == nullptr || !Copy(topic, data, held)) {
+		const int result = governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
+		if (governor.mode == Mode::OFF) {
+			Observe(governor, topic, data);  // sent at once; the observer keeps the unit commands
+		}
+		return result;
 	}
 	// Every unit command struct starts with `int unitId; int groupId; short options;`.
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
@@ -318,8 +332,10 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 
 	static const char* MODES[] = {"off", "count", "defer"};
 	Log(*governor, std::string("mode ") + MODES[static_cast<int>(governor->mode)] + ", band 30-40");
+	std::memcpy(&governor->governed, inner, sizeof(SSkirmishAICallback));
+	governor->governed.Engine_handleCommand = GovernedHandleCommand;
 	if (governor->mode == Mode::OFF) {
-		return inner;
+		return &governor->governed;  // every command passes at once, seen by the observer
 	}
 	std::vector<Window> windows;
 	if (governor->mode == Mode::DEFER) {
@@ -327,11 +343,12 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	}
 	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
 		ActionCounter(windows), CAPACITY, [governor](HeldCommand& held) {
-			return governor->inner->Engine_handleCommand(
-				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, held.Data());
+			void* data = held.Data();
+			const int result = governor->inner->Engine_handleCommand(
+				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
+			Observe(*governor, held.topic, data);
+			return result;
 		});
-	std::memcpy(&governor->governed, inner, sizeof(SSkirmishAICallback));
-	governor->governed.Engine_handleCommand = GovernedHandleCommand;
 	return &governor->governed;
 }
 
@@ -382,6 +399,14 @@ void ReleaseGovernor(int skirmishAIId)
 	}
 	governors.erase(found);
 	delete governor;
+}
+
+void SetCommandObserver(int skirmishAIId, CommandObserver observer)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		found->second->observer = std::move(observer);
+	}
 }
 
 const SSkirmishAICallback* EngineCallback(int skirmishAIId)
