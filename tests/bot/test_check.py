@@ -209,3 +209,20 @@ def test_check_replay_of_a_team_whose_orders_the_model_decided():
     assert not silent["matches"]
     (absent,) = check.check_replay(replay, "Reason8")
     assert not absent["matches"] and absent["error"] == "the model decided no order for this team"
+
+
+def test_check_infolog_log_size_by_team(tmp_path):
+    lines = [
+        "Skirmish AI <Reason8-0.1>: Reason8 next order: team 2: frame 900: armcom 1 commander: "
+        "waits 5 s, then the model decides again",
+        "Skirmish AI <Reason8-0.1>: Reason8 next order: team 2: frame 3600: armcom 1 commander: "
+        "waits 5 s, then the model decides again",
+        "Skirmish AI <Reason8-0.1>: Reason8 bot: team 3: unit 7 idle, answering in 4 s",
+    ]
+    log = write_log(tmp_path, lines)
+    sizes = check.check_infolog(log, "Reason8")["log_size_by_team"]
+    team = sizes[2]
+    assert team["lines"] == 2 and team["last_frame"] == 3600
+    assert team["bytes"] == sum(len(LOG_PREFIX + line + "\n") for line in lines[:2])
+    assert team["bytes_per_minute"] == round(team["bytes"] / 2)
+    assert sizes[3]["bytes_per_minute"] is None  # no frame named

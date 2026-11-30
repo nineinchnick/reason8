@@ -24,6 +24,9 @@ The AI is found in the replay by its short name (--ai), and in the log by its
 short name or, for an AI built under another short name before the log said
 so, as Reason8; then only the lines about its teams in the replay count.
 
+Log size: `log_size_by_team` counts, per team, the AI's lines about it and their
+  bytes, and the bytes per game minute up to the last frame they name.
+
 Waits: `reaction_waits_by_team` in the log part counts, per team,
   the reaction delays its idle factories and builders waited out (ADR 0004):
   how many, the seconds in all and the longest. Units standing idle show here.
@@ -170,6 +173,29 @@ TEAM_TEXT = re.compile(r"team (\d+): (.*)")
 WAIT = re.compile(r"unit \d+ idle, answering in (\d+) s")
 
 
+FRAME = re.compile(r"\bframe (\d+)\b")
+FRAMES_PER_MINUTE = 30 * 60
+
+
+def count_size(sizes: dict[int, dict], team: int, line: str, message: str) -> None:
+    """Add one of the AI's lines about `team` (`line` as the log has it) to the team's log
+    size, and the last game frame its messages name."""
+    size = sizes.setdefault(team, {"lines": 0, "bytes": 0, "last_frame": 0})
+    size["lines"] += 1
+    size["bytes"] += len(line.encode("utf-8"))
+    if frame := FRAME.search(message):
+        size["last_frame"] = max(size["last_frame"], int(frame.group(1)))
+
+
+def log_size_summary(size: Mapping) -> dict:
+    """A team's log size, with the bytes per game minute up to the last frame named."""
+    minutes = size["last_frame"] / FRAMES_PER_MINUTE
+    return {
+        **size,
+        "bytes_per_minute": round(size["bytes"] / minutes) if minutes else None,
+    }
+
+
 def count_wait(waits: dict[int, dict], team: int, text: str) -> None:
     """Add a line about an idle unit waiting out its reaction delay to the team's waits:
     how many there were, their total and the longest, in seconds. A bot whose units stand
@@ -204,6 +230,7 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     army_lines: dict[int, list[str]] = {}
     ping_teams: dict[int, dict] = {}
     waits: dict[int, dict] = {}
+    log_size: dict[int, dict] = {}
     with infolog.open(encoding="utf-8", errors="replace") as file:
         for line in file:
             if any(needle in line for needle in ENGINE_ERRORS):
@@ -220,6 +247,8 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
             ):
                 continue
             versions.add(match.group(2))
+            if team_of_line:
+                count_size(log_size, int(team_of_line.group(1)), line, message)
             if message.startswith("Load script: "):
                 scripts.append(message.removeprefix("Load script: "))
             if message.startswith(("Reason8 governor:", "Reason8 library:")):
@@ -270,6 +299,9 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
         "governor_by_team": governor,
         "live_state_by_team": dict(sorted(state_lines.items())),
         "reaction_waits_by_team": dict(sorted(waits.items())),
+        "log_size_by_team": {
+            team: log_size_summary(size) for team, size in sorted(log_size.items())
+        },
         "next_order_by_team": {
             team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
         },
