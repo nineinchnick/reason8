@@ -5,6 +5,7 @@
 #include "ArmyAnswers.h"
 #include "Choice.h"
 #include "FactoryCounts.h"
+#include "FactoryHelp.h"
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
@@ -179,6 +180,9 @@ constexpr int MAX_FEATURES_SEEN = 30000;
 /* Why an order cannot be given when the budget refused a site search for it:
  * not that there is no site, which no search said. */
 const char* const SEARCH_REFUSED_REASON = "the site search budget of this decision or frame is used up";
+/* Why an assist cannot be given when the only targets were factories that
+ * are not the bottleneck (FactoryHelp.h). */
+const char* const NO_FACTORY_NEEDS_HELP = "no factory needs help and nothing is under construction";
 /* The engine's command ids a builder's work is read from (the state export's
  * work lines read the engine's worker task). */
 constexpr int CMD_GUARD_ID = 25;
@@ -905,8 +909,18 @@ public:
 		// a new unit: nothing known of a gone one whose id it got
 		seen.Forget(unitId);
 		worked.erase(unitId);
+		lastStarted.erase(unitId);
+		for (auto& [builder, started] : lastStarted) {
+			if (started == unitId) {
+				started = -1;  // the id of a unit it started is another unit's now
+			}
+		}
+		factoryRests.erase(unitId);
 		if (policyModel != nullptr || snapshots) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
+		}
+		if (builderId >= 0) {
+			lastStarted[builderId] = unitId;  // a factory's: what it builds (FactoryBuildee)
 		}
 		const auto found = orders.find(builderId);
 		if (found != orders.end() && found->second.order.IsBuild() && found->second.order.startedUnit < 0) {
@@ -921,6 +935,7 @@ private:
 		IUnitTask* task = nullptr;
 		int endAt = -1;  // a frame at which it ends at once: its commands could not be sent
 		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
+		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
 	};
 
 	/* What the orders of a batch decided so far took: no later order of the
@@ -1196,7 +1211,10 @@ private:
 			std::vector<Candidate> candidates;
 			std::vector<Command> commands;
 			JobTargets(unit, answer, candidates, commands);
-			if (!Take(order, request, Pick::TARGET, candidates, reason, ("no target for " + answer).c_str())) {
+			// a factory is there, but guarding it would not help: say so, it is no missing target
+			const std::string none = answer == "assist" && candidates.empty() && factoriesWithoutNeed > 0
+				? NO_FACTORY_NEEDS_HELP : "no target for " + answer;
+			if (!Take(order, request, Pick::TARGET, candidates, reason, none.c_str())) {
 				return std::nullopt;
 			}
 			for (std::size_t index = 0; index < candidates.size(); ++index) {
@@ -1617,7 +1635,7 @@ private:
 	 * reachable for one that can.
 	 *   repair: a damaged finished unit of the team or an ally;
 	 *   assist: a unit under construction (help build it), or a factory of the team
-	 *           that is making something (guard it);
+	 *           that is the bottleneck (guard it, FactoryHelp.h);
 	 *   reclaim: a feature with metal or energy in it (a rock, a wreck, a tree:
  *            players reclaim trees for energy) that no other order of ours
  *            reclaims;
@@ -1645,6 +1663,7 @@ private:
 			commands.push_back(command);
 		};
 		if (what == "repair" || what == "assist") {
+			factoriesWithoutNeed = 0;
 			circuit->UpdateFriendlyUnits();
 			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
 			for (springai::Unit* candidate : units) {
@@ -1666,9 +1685,13 @@ private:
 				} else if (what == "assist" && beingBuilt) {
 					add(ally->GetId(), at, name + " under construction", Command::HELP_BUILD);
 				} else if (what == "assist" && isTeam && !ally->GetCircuitDef()->GetBuildOptions().empty()
-					&& !ally->GetCircuitDef()->IsMobile()
-					&& circuit->GetCallback()->Unit_HasCommands(ally->GetId())) {
-					add(ally->GetId(), at, "factory " + name, Command::GUARD);
+					&& !ally->GetCircuitDef()->IsMobile()) {
+					const auto rests = factoryRests.find(ally->GetId());
+					if ((rests == factoryRests.end() || frame >= rests->second) && NeedsHelp(ally->GetId(), def, false)) {
+						add(ally->GetId(), at, "factory " + name, Command::GUARD);
+					} else {
+						++factoriesWithoutNeed;
+					}
 				}
 			}
 			utils::free(units);
@@ -1851,6 +1874,56 @@ private:
 		return false;
 	}
 
+	/* One of the team's resources as the engine gives it (FactoryHelp.h). */
+	Stock ReadStock(const char* name) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		Stock stock;
+		const int id = engine->getResourceByName(Id(), name);
+		if (id < 0) {
+			return stock;
+		}
+		stock.current = engine->Economy_getCurrent(Id(), id);
+		stock.storage = engine->Economy_getStorage(Id(), id);
+		stock.income = engine->Economy_getIncome(Id(), id);
+		stock.pull = engine->Economy_getPull(Id(), id);
+		return stock;
+	}
+
+	/* What the factory `factoryId` builds: the last unit it started, while it
+	 * is still under construction. */
+	Buildee FactoryBuildee(int factoryId) const
+	{
+		Buildee buildee;
+		const auto found = lastStarted.find(factoryId);
+		if (found == lastStarted.end()) {
+			return buildee;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		CCircuitUnit* built = circuit->GetTeamUnit(found->second);
+		// a factory with nothing queued builds nothing, whatever unit now has the id it started
+		if (built == nullptr || engine->Unit_getCurrentCommands(Id(), factoryId) <= 0
+			|| engine->Unit_getDef(Id(), found->second) < 0
+			|| !engine->Unit_isBeingBuilt(Id(), found->second)) {
+			return buildee;
+		}
+		CCircuitDef* def = built->GetCircuitDef();
+		buildee.building = true;
+		buildee.metal = def->GetCostM();
+		buildee.energy = def->GetCostE();
+		buildee.buildTime = def->GetBuildTime();
+		return buildee;
+	}
+
+	/* Whether a helper of type `helper` should guard the team's factory
+	 * `factoryId`: the factory is the bottleneck (FactoryHelp.h); `guarding`
+	 * when the helper guards it already. */
+	bool NeedsHelp(int factoryId, const CCircuitDef* helper, bool guarding) const
+	{
+		return FactoryNeedsHelp(FactoryBuildee(factoryId), ReadStock("Metal"), ReadStock("Energy"),
+			helper->GetWorkerTime(), guarding);
+	}
+
 	/* Whether the team stalls: metal or energy nearly gone while it spends more
 	 * than it earns. */
 	bool Stalling() const
@@ -1983,7 +2056,8 @@ private:
 		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
-		const bool done = end == End::DONE || (end == End::TIMED_OUT && order.command == Command::GUARD);
+		const bool done = end == End::DONE
+			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
 		if (order.command != Command::WAIT) {
 			Log(Who(order.unitId) + ": " + order.answer + " ended " + EndName(end) + " after " + std::to_string(lasted)
 				+ " frames");
@@ -2034,6 +2108,17 @@ private:
 			if (order.command == Command::WAIT) {
 				continue;
 			}
+			if (order.command == Command::GUARD && frame % HELP_CHECK_FRAMES == 0
+				&& frame - order.givenFrame >= HELP_CHECK_FRAMES) {
+				// the factory builds nothing or the team stalls at two checks in a row: not
+				// in the moment between two of its units, nor for one second's income
+				given.notNeeded = NeedsHelp(order.targetId, unit->GetCircuitDef(), true) ? 0 : given.notNeeded + 1;
+				if (given.notNeeded >= 2) {
+					factoryRests[order.targetId] = frame + HELP_REST_FRAMES;  // no guard on it for a while
+					ending.emplace_back(unit, End::NOT_NEEDED);
+					continue;
+				}
+			}
 			if (frame - order.sentFrame >= LOST_FRAMES && !circuit->GetCallback()->Unit_HasCommands(unitId)
 				&& !GovernorHolds(Id(), unitId)) {
 				idle.push_back(unit);
@@ -2055,7 +2140,7 @@ private:
 			}
 		}
 		for (auto& [unit, end] : ending) {
-			if (end == End::STUCK || end == End::TIMED_OUT) {
+			if (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED) {
 				unit->GetUnit()->Stop(0, INT_MAX);
 			}
 			EndOrder(unit, end);
@@ -3015,6 +3100,9 @@ private:
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
 	bool openingInPlace = false;  // the team had its opening's factory and extractors (InOpening)
 	int openingCheckedFrame = -1;  // the frame InOpening last counted them
+	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
+	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
+	std::unordered_map<int, int> factoryRests;  // by factory: no guard until this frame (HELP_REST_FRAMES)
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again

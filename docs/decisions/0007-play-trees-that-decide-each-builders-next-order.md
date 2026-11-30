@@ -60,6 +60,11 @@ state.
   structure the team is already building helps build it; any other structure
   goes on a free site near the builder, and a job to the nearest target it can
   reach.
+- **Guarding a factory:** an assist guards a factory only while the factory is
+  the bottleneck: it is building and the team can spend faster than it does
+  ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a
+  stopgap on top of the model, which chooses to guard a factory more often
+  than that helps; it is removed when a retrained policy no longer does.
 
 The inputs and the file format are in
 [`builder-model.md`](../reference/builder-model.md), and how the bot consults
