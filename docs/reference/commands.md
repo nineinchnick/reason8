@@ -106,6 +106,20 @@ order and what each one talks to.
   from the policy's own earlier orders, as the library does, and set them
   beside the players' ([workflow](workflows.md#training-the-neural-policy)).
 
+`army prepare|train|score|rollout`
+: Write the samples the army model learns from (every decision point of the
+  army table with the threat, the team's vector from the decision table, the
+  entities near the threat and the player's answer, into
+  `data/cache/army_samples_v1`; a stopped run goes on where it stopped); train
+  the model by imitation on the GPU (`--without enemies|remembered|hurt` for
+  the ablations, `--epochs`, `--training-games`); score saved models on a
+  split on the rows and with the measures of the army table's rules
+  (`--send-threshold` and `--pull-back-threshold` give the thresholds chosen
+  on validation when scoring test); decide whole held-out threats from the
+  model's own earlier orders and set them beside the players'
+  ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
+  [`army-model.md`](../research/army-model.md)).
+
 `bot export-reactions`, `bot export-factory-counts`, `bot export-next-order`, `bot build`
 : Export the bot's reaction delays, how many units a player's factory order
   makes, and what it needs besides the model to decide builders' next orders,
