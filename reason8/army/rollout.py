@@ -16,11 +16,14 @@ What stays the player's: the units' places (the units do not move as the model w
 moved them), the hurt events, the threat's features (the own army near it among them) and
 the team vector. Only a game can show what the model's orders would have changed there.
 
-At each point the answer is drawn from the model's probabilities (seeded) and, in a second
-pass, taken as the most likely one; for a send, pull back or move in place the units are
-those above a half and the place the most likely cell around the most likely anchor, and
-the units get that order. The threats are then set beside the players' answers at the same
-points: how many get a send, how soon, how many of those are pulled back and how soon.
+At each point the answer is decided in one of three ways (`MODES`): drawn from the
+model's probabilities (seeded), the most likely one, or a send whenever its probability
+passes a threshold and the most likely of the other answers otherwise. `tune` finds the
+threshold at which the model sends at as many points as the players do, on games apart
+from those reported. For a send, pull back or move in place the units are those above a
+half and the place the most likely cell around the most likely anchor, and the units get
+that order. The threats are then set beside the players' answers at the same points: how
+many get a send, how soon, how many of those are pulled back and how soon.
 """
 
 from __future__ import annotations
@@ -47,6 +50,13 @@ MODEL_GROUP = 1 << 24
 #: The model's order counts as given this long after its decision point.
 ORDER_DELAY = DECISION_STEP // 2
 NO_ORDER = (-1, np.nan, np.nan, None, -1)
+#: How an answer is decided: drawn, the most likely, or a threshold on a send (a number).
+DRAWN, MOST_LIKELY = "drawn", "most likely"
+MODES = (DRAWN, MOST_LIKELY)
+
+
+def mode_name(mode: str | float) -> str:
+    return mode if isinstance(mode, str) else f"send at p > {mode:.3f}"
 
 
 def _army_arrays(fields: Sequence[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -119,15 +129,23 @@ def decide(
     model: network.ArmyModel,
     batch: dict[str, torch.Tensor],
     generator: torch.Generator,
-    draw: bool,
+    mode: str | float,
 ) -> dict[str, np.ndarray]:
     with torch.no_grad(), training.autocast(batch["answer"].device):
         torso, entities = model.encode(batch)
         probabilities = torch.softmax(model.what(torso).float(), dim=-1)
-        if draw:
+        if mode == DRAWN:
             answer = torch.multinomial(probabilities, 1, generator=generator).squeeze(1)
-        else:
+        elif mode == MOST_LIKELY:
             answer = probabilities.argmax(-1)
+        else:
+            others = probabilities.clone()
+            others[:, samples.SEND] = -1.0
+            answer = torch.where(
+                probabilities[:, samples.SEND] > float(mode),
+                torch.full_like(others[:, 0], samples.SEND, dtype=torch.long),
+                others.argmax(-1),
+            )
         given = model.given_answer(torso, answer)
         chosen = (model.units(given, entities, batch).float() > 0) & batch["army_mask"]
         where = model.where(given, batch, entities, chosen.float())
@@ -167,8 +185,9 @@ def roll(
     dataset: ArmyDataset,
     arrays: dict[str, np.ndarray],
     device: torch.device,
-    draw: bool,
+    mode: str | float,
     seed: int,
+    games: int | None = None,
 ) -> list[dict[str, Any]]:
     """Decide every threat of the games in `arrays` (`training.load_parts`) as the module
     docs say; one row per threat with the model's and the player's answers at each
@@ -195,6 +214,9 @@ def roll(
         .with_columns(pl.col("player_slot").cast(pl.Int16))
         .join(places, on=["match_id", "player_slot", "decision_index"], how="left")
     )
+    if games is not None:
+        kept = meta["match_id"].unique(maintain_order=True).head(games)
+        meta = meta.filter(pl.col("match_id").is_in(kept.implode()))
     found: list[dict[str, Any]] = []
     for (match_id,), points in meta.group_by("match_id", maintain_order=True):
         game = dataset.game(match_id)
@@ -230,7 +252,7 @@ def roll(
             batch = training.padded(arrays, np.array(rows))
             batch |= _army_arrays(fields)
             batch = training.to_device(training.to_tensors(batch, False), device)
-            decided = decide(model, batch, generator, draw)
+            decided = decide(model, batch, generator, mode)
             for index, point in enumerate(keys):
                 answer = int(decided["answer"][index])
                 answers.setdefault((point["player_slot"], point["threat_index"]), []).append(answer)
@@ -302,6 +324,36 @@ def summary(threats: Sequence[dict[str, Any]], who: str) -> dict[str, Any]:
     }
 
 
+def tune(
+    model: network.ArmyModel,
+    dataset: ArmyDataset,
+    arrays: dict[str, np.ndarray],
+    device: torch.device,
+    seed: int,
+    games: int,
+    steps: int = 6,
+    log=lambda message: print(message, file=sys.stderr, flush=True),
+) -> dict[str, Any]:
+    """The threshold on a send at which the model, deciding from its own orders, sends at
+    as many points of `games` games of `arrays` as the players do: bisection over the
+    threshold, since a higher one sends less."""
+    low, high = 0.05, 0.6
+    tried = []
+    for _ in range(steps):
+        middle = (low + high) / 2
+        threats = roll(model, dataset, arrays, device, middle, seed, games)
+        model_share = summary(threats, "model")["answers at the points"][samples.ANSWERS[0]]
+        player_share = summary(threats, "player")["answers at the points"][samples.ANSWERS[0]]
+        tried.append({"threshold": middle, "model": model_share, "players": player_share})
+        log(f"send at p > {middle:.3f}: {model_share:.3f} of points, players {player_share:.3f}")
+        if model_share > player_share:
+            low = middle
+        else:
+            high = middle
+    best = min(tried, key=lambda found: abs(found["model"] - found["players"]))
+    return {"threshold": best["threshold"], "tried": tried}
+
+
 def run(
     model_path: Path,
     table_dir: Path,
@@ -309,25 +361,42 @@ def run(
     split: str,
     games: int,
     seed: int = 0,
+    modes: Sequence[str | float] = MODES,
+    tune_part: int | None = None,
+    tune_games: int = 10,
     log=lambda message: print(message, file=sys.stderr, flush=True),
 ) -> dict[str, Any]:
     """Roll out the threats of the games of the first chunks of `split` that hold `games`,
-    with drawn and with the most likely answers, and summarise them beside the players."""
+    deciding the answer in each of `modes`, and summarise them beside the players. With
+    `tune_part`, first find the threshold that sends as often as players (`tune`) on
+    `tune_games` games of that chunk of the split, and roll it out as well."""
     started = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, _ = training.load(model_path, device)
     parts = samples.parts_of(samples_dir, split)
     wanted = -(-games // samples.GAMES_PER_CHUNK)
     found: dict[str, Any] = {"model": model_path.name, "split": split}
-    rolled: dict[str, list] = {"drawn": [], "most likely": []}
+    modes = list(modes)
+    if tune_part is not None:
+        if tune_part < wanted:
+            raise ValueError("tune on a chunk apart from the games rolled out")
+        arrays = training.load_parts([parts[tune_part]], extra=ROLLOUT_META)
+        dataset = ArmyDataset(table_dir, split, match_ids=np.unique(arrays["match_id"]).tolist())
+        found["tuned"] = tune(model, dataset, arrays, device, seed, tune_games, log=log)
+        found["tuned"]["chunk"] = parts[tune_part].name
+        modes.append(found["tuned"]["threshold"])
+    rolled: dict[str, list] = {mode_name(mode): [] for mode in modes}
     for part in parts[:wanted]:
         arrays = training.load_parts([part], extra=ROLLOUT_META)
         match_ids = np.unique(arrays["match_id"]).tolist()
         dataset = ArmyDataset(table_dir, split, match_ids=match_ids)
-        for name, draw in (("drawn", True), ("most likely", False)):
-            rolled[name] += roll(model, dataset, arrays, device, draw, seed)
-        log(f"{part.name}: {len(rolled['drawn'])} threats, {time.monotonic() - started:.0f} s")
-    found["players"] = summary(rolled["drawn"], "player")
+        for mode in modes:
+            rolled[mode_name(mode)] += roll(model, dataset, arrays, device, mode, seed)
+        log(
+            f"{part.name}: {len(rolled[mode_name(modes[0])])} threats, "
+            f"{time.monotonic() - started:.0f} s"
+        )
+    found["players"] = summary(rolled[mode_name(modes[0])], "player")
     for name, threats in rolled.items():
         found[f"model, {name}"] = summary(threats, "model")
     found["seconds"] = time.monotonic() - started
