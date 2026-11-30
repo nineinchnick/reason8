@@ -59,6 +59,29 @@ THREAT_FEATURES = (
     "own_army_metal",
 )
 LIMITS = {"army": 256, "allies": 256, "enemies": 256, "hurt": 64, "remembered": 128}
+#: Radar shows an enemy off its place by up to this many map units. The state export has
+#: the true place, so a unit seen on radar only gets an error drawn uniformly in a disc of
+#: this radius, the same for `RADAR_ERROR_FRAMES`: in the game the library's places of
+#: radar blips were off by a median of 50 map units (a disc of 71) where those in sight
+#: matched.
+RADAR_ERROR = 72.0
+RADAR_ERROR_FRAMES = 15 * SECOND
+
+
+def radar_error(unit_ids: np.ndarray, frame: int) -> tuple[np.ndarray, np.ndarray]:
+    """The error radar adds to the places of `unit_ids` at `frame`: drawn from a hash of
+    the unit and the stretch of `RADAR_ERROR_FRAMES`, so that it is the same each time."""
+    key = unit_ids.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    key ^= np.uint64(((frame // RADAR_ERROR_FRAMES) * 0xBF58476D1CE4E5B9) % (1 << 64))
+    found = []
+    for _ in range(2):
+        key ^= key >> np.uint64(31)
+        key *= np.uint64(0x94D049BB133111EB)
+        key ^= key >> np.uint64(29)
+        found.append((key >> np.uint64(11)).astype(np.float64) / float(1 << 53))
+    radius = RADAR_ERROR * np.sqrt(found[0])
+    angle = 2 * np.pi * found[1]
+    return (radius * np.cos(angle)).astype(np.float32), (radius * np.sin(angle)).astype(np.float32)
 
 
 @dataclass
@@ -75,14 +98,16 @@ class ArmyView:
     ``z``, ``health``.
     ``enemies``: the enemy units in the ally team's sight or radar: ``unit_id``, ``type``
     and ``class`` (the radar blip's type and -1 on radar only), ``x``, ``z``, ``health``,
-    ``in_sight``, ``moves``.
+    ``in_sight``, ``moves``. On radar only, only what the team knew: no health (NaN), moves
+    true, the place with radar's error (`radar_error`).
     ``hurt``: the team's own units and structures hurt in the last 30 s, one entry per time
     (`reason8.analysis.army.hurt_events`): ``unit_id``, ``class``, ``x``, ``z``, ``age``
     (frames), ``lost``, ``moves``.
     ``remembered``: enemy units the ally team saw before and does not see now, at the last
     place it saw them (structures always, mobile units for `REMEMBER_MOBILE`): ``unit_id``,
-    ``type`` and ``class`` (unknown, as on radar, unless once in sight), ``x``, ``z``,
-    ``age`` (frames since last seen), ``moves``.
+    ``type`` and ``class`` (unknown, as on radar, unless once in sight), ``x``, ``z`` (with
+    radar's error if last seen on radar only), ``age`` (frames since last seen), ``moves``
+    (true unless once in sight).
     """
 
     army: dict[str, np.ndarray]
@@ -214,6 +239,12 @@ class ArmyGame:
             age[keep],
         )
         in_sight = np.isin(unit_ids, game.sight_unit[seen & game.sight_los])
+        # whether the stretch that ended last was in sight, not on radar only
+        last_in_sight = np.isin(
+            (unit_ids.astype(np.int64) << 32) | until.astype(np.int64),
+            (game.sight_unit[seen & game.sight_los].astype(np.int64) << 32)
+            | game.sight_until[seen & game.sight_los].astype(np.int64),
+        )
         types = np.where(in_sight, game.unit_type[life], self.radar_type).astype(np.int32)
         x, z = game.unit_x[life].copy(), game.unit_z[life].copy()
         if moves.any():
@@ -224,6 +255,10 @@ class ArmyGame:
             mx, mz = x[moves], z[moves]
             mx[valid], mz[valid] = game.place_x[place[valid]], game.place_z[place[valid]]
             x[moves], z[moves] = mx, mz
+        # last seen on radar only: where radar showed it; never in sight: not known to move
+        error_x, error_z = radar_error(unit_ids, frame)
+        x = np.where(last_in_sight, x, x + error_x)
+        z = np.where(last_in_sight, z, z + error_z)
         return {
             "unit_id": unit_ids.astype(np.int32),
             "type": types,
@@ -231,7 +266,7 @@ class ArmyGame:
             "x": x.astype(np.float32),
             "z": z.astype(np.float32),
             "age": age.astype(np.int32),
-            "moves": moves,
+            "moves": moves | ~in_sight,
         }
 
     def at(self, frame: int, team: int) -> ArmyView:
@@ -256,6 +291,14 @@ class ArmyGame:
         enemies["moves"] = np.array(
             [moves_of.get(int(unit), True) for unit in enemies["unit_id"]], bool
         )
+        # on radar only the team knows neither health nor whether it moves, and radar
+        # shows it off its place (`radar_error`)
+        radar = ~enemies["in_sight"]
+        enemies["health"] = np.where(radar, np.nan, enemies["health"]).astype(np.float32)
+        enemies["moves"] |= radar
+        error_x, error_z = radar_error(enemies["unit_id"], frame)
+        enemies["x"] = np.where(radar, enemies["x"] + error_x, enemies["x"]).astype(np.float32)
+        enemies["z"] = np.where(radar, enemies["z"] + error_z, enemies["z"]).astype(np.float32)
         hurt = self.hurt
         lo = np.searchsorted(hurt["frame"], frame - RECENT_HURT, side="right")
         hi = np.searchsorted(hurt["frame"], frame, side="right")

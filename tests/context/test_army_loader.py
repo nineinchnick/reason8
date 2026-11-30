@@ -105,3 +105,51 @@ def test_loader_army_orders_hurt_and_memory():
     batch = pad([during, later], centres=[(0.0, 0.0), None])
     assert batch["army_mask"].shape == (2, 2)
     assert batch["enemies_mask"].tolist() == [[True], [False]]
+
+
+def test_radar_blips_show_only_what_radar_tells():
+    from reason8.context.army_loader import RADAR_ERROR, radar_error
+
+    vocabulary = ["armpw", "armsolar", "corak", "corsolar", "<radar>"]
+    type_class = np.zeros(len(vocabulary), np.int16)
+    entities = GameEntities(timelines(), {0: 0, 1: 1}, SPOTS, vocabulary, [])
+    steps = pl.DataFrame(
+        schema={
+            "unit_ids": pl.List(pl.Int32),
+            "frame": pl.Int64,
+            "command": pl.String,
+            "point_x": pl.Float64,
+            "point_z": pl.Float64,
+            "group_id": pl.Int64,
+        }
+    )
+    hurt = pl.DataFrame(
+        schema={
+            "team": pl.Int32,
+            "frame": pl.Int64,
+            "unit_id": pl.Int32,
+            "class": pl.String,
+            "x": pl.Float64,
+            "z": pl.Float64,
+            "how": pl.String,
+            "moves": pl.Boolean,
+        }
+    )
+    game = ArmyGame(entities, steps, hurt, type_class)
+    view = game.at(15, 0)
+    by_id = {unit: index for index, unit in enumerate(view.enemies["unit_id"].tolist())}
+    blip, raider = by_id[8], by_id[7]
+    # the structure on radar only: no type, health or mobility, off its place by radar's error
+    assert not view.enemies["in_sight"][blip]
+    assert view.enemies["class"][blip] == -1 and np.isnan(view.enemies["health"][blip])
+    assert view.enemies["moves"][blip]
+    error_x, error_z = radar_error(np.array([8], np.int32), 15)
+    assert view.enemies["x"][blip] == np.float32(990 + error_x[0])
+    assert 0 < np.hypot(view.enemies["x"][blip] - 990, view.enemies["z"][blip] - 990) <= RADAR_ERROR
+    # the raider in sight: as it is
+    assert view.enemies["health"][raider] == 1.0 and view.enemies["x"][raider] == 900
+    # remembered after radar only: radar's place, not known to stand still
+    later = game.at(30, 0)
+    index = later.remembered["unit_id"].tolist().index(8)
+    assert later.remembered["moves"][index]
+    assert later.remembered["x"][index] != 990
