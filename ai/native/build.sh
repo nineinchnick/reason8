@@ -131,20 +131,20 @@ if [ "$platform" = linux ]; then
 	verify_commit spring-static-libs "$static_libs_commit"
 fi
 
-# 3. our changes: the governor, the live state, the next orders and the
-#    bot's own orders (new files), the engine tag the library is built for,
+# 3. our changes: the governor, the live state, the next orders, the bot's
+#    own orders and the army's answers (new files), the engine tag the library is built for,
 #    and the patches to BARb's own files
 barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
 	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
-	"$here/ArmyState.h" "$barb/src/"
+	"$here/ArmyState.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::NextOrderUnitCreated' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::ArmyEnemyDestroyed' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi

@@ -37,6 +37,7 @@ constexpr float SPOT_RADIUS = 80.f;
 /* A unit as the team has it at the decision's state frame. */
 struct LiveUnit {
 	int id = -1;
+	int defId = -1;       // the engine's unit def, -1 when the team cannot tell it
 	int type = -1;        // index among the policy's unit types; the radar blip's for an enemy on radar only
 	int side = policy::OWN;
 	int task = -1;        // index of WORK_TASKS, -1 for a unit that never had work
