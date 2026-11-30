@@ -101,11 +101,18 @@ not say:
 
 Whatever no model decides yet stays with BARb's manager for it, the army and
 unit micro at first, and is replaced the same way when a model for it exists.
-Units the bot's factories make reach BARb's military manager as BARb's own do:
-it takes them by their unit type, not by the order that made them. The bot
-never hands a layer back to BARb during a game: a builder for which nothing
-can be given waits and is decided for again; only a unit the model has no
-answers for at all is left to BARb.
+The army model of [ADR 0017](0017-answer-threats-with-a-first-army-model.md)
+is the first such model for the army, read from `reason8/army.r8army` when the
+AI's folder holds one and the AI option `army_model` is on: for the time of an
+answer to a threat the library takes the units it chose from BARb's military
+manager into a task of BARb's player-controlled type, as BARb's own
+`UnitControl` does, gives them their order itself, and hands them back to the
+manager's idle units when the threat closes; BARb's manager commands them
+otherwise. Units the bot's factories make reach BARb's military manager as
+BARb's own do: it takes them by their unit type, not by the order that made
+them. The bot never hands a layer back to BARb during a game: a builder for
+which nothing can be given waits and is decided for again; only a unit the
+model has no answers for at all is left to BARb.
 
 **Every game a result is taken from** is checked from its engine log and
 recorded replay with `reason8 bot check` first: that the AI loaded cleanly
