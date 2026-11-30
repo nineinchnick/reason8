@@ -33,6 +33,9 @@ Army: with an army model (ADR 0017), per team and in all, the threats seen by ki
   threat's first event to the first answer, the share of threats sent to and of those
   pulled back, units handed back to BARb's manager, and any unit never returned
   (`reason8.bot.army_answers`); a team whose army model could not be read is an error.
+  With --state, the threats and inputs the library logged are compared with the army
+  table built from the state export and the replay of the same game
+  (`reason8.bot.army_inputs`).
 
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
@@ -287,7 +290,11 @@ def run(args: argparse.Namespace) -> int:
     log = check_infolog(args.infolog, args.ai, played)
     teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
     order_lines = log.pop("next_order_lines")
-    log.pop("army_lines")
+    army_lines = log.pop("army_lines")
+    if args.state and army_lines:
+        from reason8.bot import army_inputs
+
+        log["army_inputs_by_team"] = army_inputs.compare_game(army_lines, args.state, args.replay)
     if args.model and args.state:
         model = trees.load(args.model)
         records = list(read_records(args.state, snapshots=True))
