@@ -134,6 +134,25 @@ local options = {
 		max = 16,
 		step = 1,
 	},
+	{
+		key = 'army_model',
+		name = 'Army model',
+		desc = 'Whether the army model answers threats with the army when the AI folder has one (reason8/army.r8army); off: BARb\'s military manager keeps the whole army.\nkey: army_model',
+		type = 'list',
+		def = 'off',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'The army model sends, pulls back and moves army units to answer threats',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'BARb\'s military manager keeps the army',
+			},
+		},
+	},
 }
 
 return options

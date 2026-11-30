@@ -1,18 +1,18 @@
 diff --git a/src/AIExport.cpp b/src/AIExport.cpp
-index 6e9da12..d7784d6 100644
 --- a/src/AIExport.cpp
 +++ b/src/AIExport.cpp
-@@ -9,6 +9,9 @@
+@@ -9,6 +9,10 @@
  
  #include "circuit/CircuitAI.h"
  #include "util/Profiler.h"
++#include "ArmyAnswers.h"  // Reason8
 +#include "Governor.h"  // Reason8
 +#include "LiveState.h"  // Reason8
 +#include "NextOrder.h"  // Reason8
  
  #include <stdexcept>
  #include <map>
-@@ -38,6 +41,7 @@ EXPORT(int) init(int skirmishAIId, const struct SSkirmishAICallback* innerCallba
+@@ -38,6 +42,7 @@
  	try {
  		circuit::CProfiler::GetInstance().InitNames(skirmishAIId);
  
@@ -20,29 +20,49 @@ index 6e9da12..d7784d6 100644
  		springai::OOAICallback* clb = springai::WrappOOAICallback::GetInstance(innerCallback, skirmishAIId);
  		circuit::CCircuitAI* ai = new circuit::CCircuitAI(clb);
  
-@@ -63,6 +67,7 @@ EXPORT(int) release(int skirmishAIId) {
+@@ -61,8 +66,10 @@
+ 		circuit::CCircuitAI* ai = myAIs[skirmishAIId];
+ 		myAIs.erase(skirmishAIId);
  
++		reason8::ReleaseArmy(skirmishAIId);  // Reason8: the army's totals, its tasks freed before the AI
  		delete ai;
  		delete clb;
 +		reason8::ReleaseGovernor(skirmishAIId);  // Reason8
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +82,19 @@ EXPORT(int) handleEvent(int skirmishAIId, int topic, const void* data) {
+@@ -77,6 +84,36 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
 +		if (topic == EVENT_UPDATE) {  // Reason8: send held commands first; the model's economy
 +			reason8::UpdateGovernor(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +			reason8::NextOrderUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
++			reason8::ArmyUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +		}
 +		if (topic == EVENT_UNIT_IDLE)  // Reason8: the model's idle build power
 +			reason8::NextOrderUnitIdle(skirmishAIId, static_cast<const SUnitIdleEvent*>(data)->unit);
-+		if (topic == EVENT_UNIT_CREATED)  // Reason8: what the bot's own build orders started
++		if (topic == EVENT_UNIT_CREATED) {  // Reason8: what the bot's own build orders started
 +			reason8::NextOrderUnitCreated(skirmishAIId, static_cast<const SUnitCreatedEvent*>(data)->unit,
 +				static_cast<const SUnitCreatedEvent*>(data)->builder);
-+		if (topic == EVENT_UNIT_DAMAGED)  // Reason8: note the first contact
++			reason8::ArmyUnitCreated(skirmishAIId, static_cast<const SUnitCreatedEvent*>(data)->unit);
++		}
++		if (topic == EVENT_UNIT_DAMAGED) {  // Reason8: note the first contact; threats to the team
 +			reason8::UnitDamaged(skirmishAIId, static_cast<const SUnitDamagedEvent*>(data));
++			reason8::ArmyUnitDamaged(skirmishAIId, static_cast<const SUnitDamagedEvent*>(data));
++		}
++		if (topic == EVENT_UNIT_DESTROYED)  // Reason8: threats to the team
++			reason8::ArmyUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data));
++		if (topic == EVENT_ENEMY_ENTER_LOS)  // Reason8: what the team sees of the enemy
++			reason8::ArmyEnemySeen(skirmishAIId, static_cast<const SEnemyEnterLOSEvent*>(data)->enemy, true);
++		if (topic == EVENT_ENEMY_ENTER_RADAR)
++			reason8::ArmyEnemySeen(skirmishAIId, static_cast<const SEnemyEnterRadarEvent*>(data)->enemy, false);
++		if (topic == EVENT_ENEMY_LEAVE_LOS)
++			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveLOSEvent*>(data)->enemy);
++		if (topic == EVENT_ENEMY_LEAVE_RADAR)
++			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveRadarEvent*>(data)->enemy);
++		if (topic == EVENT_ENEMY_DESTROYED)
++			reason8::ArmyEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +		if (topic == EVENT_UNIT_FINISHED)  // Reason8: its settings take no action
 +			reason8::GovernorUnitFinished(skirmishAIId, static_cast<const SUnitFinishedEvent*>(data)->unit);
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);

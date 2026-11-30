@@ -2,6 +2,7 @@
 
 #include "NextOrder.h"
 
+#include "ArmyAnswers.h"
 #include "Choice.h"
 #include "FactoryCounts.h"
 #include "Governor.h"
@@ -400,7 +401,7 @@ struct FeatureFacts {
 	int wreck = -1;  // the policy's type index of what it is resurrected as, -1 for none
 };
 
-class NextOrders {
+class NextOrders final : public ArmyWorld {
 public:
 	explicit NextOrders(CCircuitAI* circuit) : circuit(circuit), random(std::random_device()())
 	{
@@ -452,7 +453,7 @@ public:
 			// frame before, the one the export writes a resource line for
 			lastSecond = ReadEconomy(frame - 1);
 		}
-		if (policyModel != nullptr && frame % SNAPSHOT_FRAMES == 1) {
+		if ((policyModel != nullptr || snapshots) && frame % SNAPSHOT_FRAMES == 1) {
 			Snapshot(frame - 1);  // likewise, the export's snapshot of the frame before
 		}
 	}
@@ -463,13 +464,36 @@ public:
 		if (on) {
 			const int frame = Engine()->Game_getCurrentFrame(Id());
 			idle[unitId] = {frame, -1};
-			if (policyModel != nullptr) {
+			if (policyModel != nullptr || snapshots) {
 				SeenLine(unitId, frame);  // the export's idle line has the unit's place
 			}
 		}
 	}
 
 	bool IsOn() { return on; }
+
+	/* The army answers read the units as the state export has them: its
+	 * snapshots are kept from now on, with or without the policy. */
+	void KeepSnapshots() { snapshots = on; }
+
+	// ArmyWorld
+	const Inputs* LastVector(int atOrBefore, int& stateFrame) const override
+	{
+		// a decision of this very frame is after the army's state: the one before it
+		const bool last = lastVectorFrame >= 0 && lastVectorFrame <= atOrBefore;
+		stateFrame = last ? lastVectorFrame : previousVectorFrame;
+		if (last) {
+			return &lastVector;
+		}
+		return previousVectorFrame >= 0 && previousVectorFrame <= atOrBefore ? &previousVector : nullptr;
+	}
+	double Skill() const override { return skill; }
+	void ReadUnits(int stateFrame, std::vector<LiveUnit>& friendly, std::vector<LiveUnit>& enemies) override
+	{
+		std::vector<Extractor> extractors;
+		ReadFriendly(friendly, extractors, stateFrame);
+		ReadEnemies(enemies, extractors, stateFrame, true);
+	}
 
 	std::string Decide(CCircuitUnit* unit)
 	{
@@ -876,7 +900,7 @@ public:
 		// a new unit: nothing known of a gone one whose id it got
 		seen.Forget(unitId);
 		worked.erase(unitId);
-		if (policyModel != nullptr) {
+		if (policyModel != nullptr || snapshots) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
 		}
 		const auto found = orders.find(builderId);
@@ -2512,6 +2536,12 @@ private:
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
 		}
+		if (builder.frame - 1 != lastVectorFrame) {
+			previousVector = lastVector;  // the team vector the army model reads
+			previousVectorFrame = lastVectorFrame;
+		}
+		lastVector = inputs;
+		lastVectorFrame = builder.frame - 1;
 		return inputs;
 	}
 
@@ -2561,6 +2591,7 @@ private:
 			const UnitFacts& facts = FactsOf(defId);
 			LiveUnit unit;
 			unit.id = id;
+			unit.defId = defId;
 			unit.type = facts.policyType;
 			unit.side = engine->Unit_getTeam(Id(), id) == team ? policy::OWN : policy::ALLY;
 			float position[3];
@@ -2579,20 +2610,25 @@ private:
 		}
 	}
 
-	/* The enemy units in the team's sight or on its radar, and the enemy
-	 * extractors it has seen that are still there as far as BARb knows. A unit
-	 * on radar only has the radar blip's type. */
-	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame)
+	/* The enemy units in the team's sight (`withRadar`: or on its radar), and
+	 * the enemy extractors it has seen that are still there as far as BARb
+	 * knows. A unit on radar only has the radar blip's type. The engine's
+	 * getEnemyUnits lists the units in sight only: the policy reads those, as it
+	 * did when it was measured; the army reads both, as its samples have them. */
+	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool withRadar = false)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
-		const int count = std::min(engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const int listed = withRadar ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
+		                             : engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS);
+		const int count = std::min(listed, MAX_TEAM_UNITS);
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
 			const int defId = engine->Unit_getDef(Id(), id);
 			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;  // the engine tells health in sight only
 			LiveUnit unit;
 			unit.id = id;
+			unit.defId = defId;
 			unit.side = policy::ENEMY;
 			unit.inSight = inSight;
 			float position[3];
@@ -2610,7 +2646,7 @@ private:
 					enemyExtractors.erase(id);  // the id of a gone extractor, given to another unit
 				}
 			} else {
-				unit.type = policyNetwork->RadarBlip();
+				unit.type = policyNetwork ? policyNetwork->RadarBlip() : -1;
 				unit.moves = true;  // as the samples have a blip's type
 			}
 			PlaceAsSeen(unit, stateFrame, seen.Find(id));
@@ -2949,6 +2985,11 @@ private:
 	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
+	bool snapshots = false;  // kept for the army answers without the policy
+	Inputs lastVector;  // the vector of the last decision, and the frame of its state
+	int lastVectorFrame = -1;
+	Inputs previousVector;  // the one of the last frame before that one's
+	int previousVectorFrame = -1;
 	TimeHistogram decisionTimes;  // milliseconds of every decision
 	TimeHistogram frameTimes;  // milliseconds of every frame's decisions, but the current frame's
 	int timedFrame = -1;
@@ -3006,6 +3047,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	}
 	if (result < 0) {
 		throw std::runtime_error("Reason8: cannot register the next order for the scripts");
+	}
+	if (StartArmy(circuit, object)) {
+		object->KeepSnapshots();
 	}
 }
 
