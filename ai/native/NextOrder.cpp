@@ -465,7 +465,12 @@ public:
 			const int frame = Engine()->Game_getCurrentFrame(Id());
 			idle[unitId] = {frame, -1};
 			if (policyModel != nullptr || snapshots) {
-				SeenLine(unitId, frame);  // the export's idle line has the unit's place
+				// the export writes an idle line, with the unit's place, for builders and
+				// factories only
+				const int defId = Engine()->Unit_getDef(Id(), unitId);
+				if (defId >= 0 && FactsOf(defId).buildPower > 0.f) {
+					SeenLine(unitId, frame);
+				}
 			}
 		}
 	}
