@@ -38,13 +38,16 @@ Outputs, in ``--out``:
     the share of its build power that worked on nothing; and the structures standing
     unfinished, with the value put into them;
 ``teams.parquet``
-    per game and team: the AI or player, faction, position and role, and its start.
+    per game and team: the AI or player, faction, position and role, its start, and the
+    seconds at which it started its first extractor, energy structure and factory
+    (``first_extractor_seconds`` and so on; empty for none).
 
 With ``--summary`` it also prints, per AI and team at the last minute played up to 20
 (`summary`): extractors standing and lost, the value lost to the enemy at home (its base
 and its side of the map) and at the front (the middle and the enemy's side), the fighters'
 value standing, lost and killed of the enemy's, and the share of the land army's value
-that stood on the enemy's side, over every minute's snapshot.
+that stood on the enemy's side, over every minute's snapshot; and when the team started its
+first extractor, energy structure and factory.
 """
 
 from __future__ import annotations
@@ -69,6 +72,8 @@ BASE_RADIUS = 1600  # elmos around a team's start that count as its base
 MOVED = 64  # elmos a unit must have moved in `MOVED_SECONDS` to count as moving
 MOVED_SECONDS = 30
 EMPTY_SHARE = 0.02
+#: The kinds of structure whose first one each team started is kept (``teams.parquet``).
+OPENING_KINDS = ("extractor", "energy", "factory")
 FULL_SHARE = 0.98
 KINDS = (
     "extractor",
@@ -250,6 +255,26 @@ def game_breakdown(
             pl.col("z").alias("start_z"),
         )
         .join(allies, on="team")
+    )
+    # --- the opening: when each team started its first extractor, energy and factory
+    firsts = (
+        lives.filter(pl.col("kind") == "created")
+        .join(typed.select("unit_def", pl.col("kind").alias("unit_kind")), on="unit_def")
+        .filter(pl.col("unit_kind").is_in(OPENING_KINDS))
+        .group_by("team", "unit_kind")
+        .agg((pl.col("frame").min() / GAME_SPEED).alias("seconds"))
+        .with_columns(pl.col("team").cast(pl.Int16))
+        .pivot(on="unit_kind", index="team", values="seconds")
+    )
+    starts = (
+        starts.join(firsts, on="team", how="left")
+        .with_columns(
+            pl.col(kind).alias(f"first_{kind}_seconds")
+            if kind in firsts.columns
+            else pl.lit(None, pl.Float64).alias(f"first_{kind}_seconds")
+            for kind in OPENING_KINDS
+        )
+        .drop([kind for kind in OPENING_KINDS if kind in firsts.columns])
     )
 
     # --- the deaths to the enemy, with where and by what
@@ -721,7 +746,13 @@ def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
     `build` wrote to `out_dir`, at `minute` or each game's last minute before it."""
     minutes = pl.read_parquet(out_dir / "minutes.parquet")
     deaths = pl.read_parquet(out_dir / "deaths.parquet")
-    teams = pl.read_parquet(out_dir / "teams.parquet").select("run", "game", "team", "ai")
+    teams = pl.read_parquet(out_dir / "teams.parquet")
+    firsts = [
+        f"first_{kind}_seconds"
+        for kind in OPENING_KINDS
+        if f"first_{kind}_seconds" in teams.columns
+    ]
+    teams = teams.select("run", "game", "team", "ai", *firsts)
     key = ["run", "game", "team"]
     last = (
         minutes.filter(pl.col("minute") <= minute)
@@ -758,7 +789,7 @@ def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
         .join(lost, on=key, how="left")
         .join(army, on=key, how="left")
         .join(teams, on=key)
-        .fill_null(0)
+        .with_columns(pl.exclude(firsts).fill_null(0))
     )
     measures = [name for name in rows.columns if name not in (*key, "ai", "minute")]
     found = {}
@@ -766,7 +797,12 @@ def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
         found[ai] = {
             "teams": part.height,
             "minute": float(part["minute"].mean()),
-            **{name: round(float(part[name].mean()), 3) for name in measures},
+            **{
+                name: round(float(part[name].mean()), 3)
+                if part[name].null_count() < part.height
+                else None
+                for name in measures
+            },
         }
     return found
 
