@@ -330,6 +330,33 @@ def test_a_choice_drawn_again_is_part_of_its_decision():
     assert team["orders_chosen"] == {"assist": 1, "repair": 1, "resurrect": 1}
 
 
+def test_guards_are_counted_by_kind_of_builder():
+    lines = [
+        "frame 3000: armcom 1 commander: gave assist: guard, factory armlab 9 at 1 2, the "
+        "nearest of 1 target",
+        "frame 6000: armcom 1 commander: assist ended not needed after 3000 frames",
+        "frame 9000: armnanotc 4 tower: gave assist: guard, factory armlab 9 at 1 2, the "
+        "nearest of 1 target",
+        "frame 10800: armnanotc 4 tower: assist ended timed out after 1800 frames",
+        "frame 12000: armcom 1 commander: gave assist: guard, factory armlab 9 at 1 2, the "
+        "nearest of 1 target",
+    ]
+    teams: dict[int, dict] = {}
+    for line in lines:
+        next_order.count_line(teams, 0, line)
+    guards = next_order.summary(teams[0])["guards"]
+    # the commander's first guard: 100 s, 80 of them in the first 3 minutes (to frame 5400);
+    # the second has not ended
+    assert guards["commander"] == {
+        "guards": 1,
+        "seconds": 100.0,
+        "early_seconds": 80.0,
+        "ended": {"not needed": 1},
+    }
+    assert guards["tower"]["seconds"] == 60.0 and guards["tower"]["early_seconds"] == 0.0
+    assert "open_guards" not in next_order.summary(teams[0])
+
+
 def test_a_fallback_is_part_of_its_decision():
     lines = [
         # nothing reaches 10% but what cannot be given: the library falls back to the next
