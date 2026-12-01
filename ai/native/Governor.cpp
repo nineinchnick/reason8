@@ -251,7 +251,7 @@ void Fields(events::Event& event, const Tally& tally, std::size_t held)
 		.Int("held", held);
 }
 
-void LogMinute(Governor& governor, const std::string& name, int minute, bool part)
+void LogMinute(Governor& governor, int minute, bool part)
 {
 	const Tally tally = governor.throttle->TakeMinute();
 	{
@@ -261,19 +261,13 @@ void LogMinute(Governor& governor, const std::string& name, int minute, bool par
 		Fields(event, tally, governor.throttle->Held());
 		event.Items("action_frames", tally.actionFrames);
 	}
-	Log(governor, name + ": " + Describe(tally, governor.throttle->Held()));
-	std::string frames = name + " action frames:";
-	for (int frame : tally.actionFrames) {
-		frames += " " + std::to_string(frame);
-	}
-	Log(governor, frames);
 }
 
 void CloseMinutes(Governor& governor, int frame)
 {
 	const int minute = frame / FRAMES_PER_MINUTE;
 	while (governor.minute < minute) {
-		LogMinute(governor, "minute " + std::to_string(governor.minute + 1), governor.minute + 1, false);
+		LogMinute(governor, governor.minute + 1, false);
 		++governor.minute;
 	}
 }
@@ -394,7 +388,6 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	}
 
 	static const char* MODES[] = {"off", "count", "defer"};
-	Log(*governor, std::string("mode ") + MODES[static_cast<int>(governor->mode)] + ", band 30-40");
 	events::Event(skirmishAIId, governor->teamId, frame, events::Kind::governor_mode)
 		.Str("mode", MODES[static_cast<int>(governor->mode)])
 		.Str("band", "30-40");
@@ -455,14 +448,9 @@ void ReleaseGovernor(int skirmishAIId)
 	if (governor->throttle) {
 		const int frame = governor->inner->Game_getCurrentFrame(skirmishAIId);
 		CloseMinutes(*governor, frame);
-		LogMinute(*governor, "minute " + std::to_string(governor->minute + 1) + " (part)", governor->minute + 1, true);
+		LogMinute(*governor, governor->minute + 1, true);
 		Log(*governor, "total to frame " + std::to_string(frame) + ": "
 			+ Describe(governor->throttle->Total(), governor->throttle->Held()));
-		std::string byTopic = "commands by topic:";
-		for (const auto& [topic, count] : governor->topics) {
-			byTopic += " " + std::to_string(topic) + "=" + std::to_string(count);
-		}
-		Log(*governor, byTopic + ", not governed " + std::to_string(governor->unknownTopics));
 		events::Event total(skirmishAIId, governor->teamId, frame, events::Kind::governor_total);
 		Fields(total, governor->throttle->Total(), governor->throttle->Held());
 		total.Object("by_topic");

@@ -1,7 +1,7 @@
 /*
- * Reason8 state log: with our BARb library, what the team's game looks like
- * now (live_state.as), logged every 30 s of game time while units go idle, for
- * `reason8 bot check` to compare with the state export.
+ * Reason8 state: with our BARb library, what the team's game looks like now
+ * (live_state.as), written to the event file every 30 s of game time while
+ * units go idle, for `reason8 bot check` to compare with the state export.
  */
 
 #include "common.as"
@@ -18,12 +18,6 @@ void LogState()
 {
 	if (!LIVE_STATE)
 		return;
-	Log("state at frame " + ai.frame + ": wind " + CurrentWind()
-		+ ", metal " + Resource("metal", "current") + " of " + Resource("metal", "storage")
-		+ " +" + Resource("metal", "income") + " -" + Resource("metal", "expense")
-		+ ", energy " + Resource("energy", "current") + " of " + Resource("energy", "storage")
-		+ " +" + Resource("energy", "income") + " -" + Resource("energy", "expense")
-		+ ", standing " + Standing());
 	LogStateEvent();
 }
 

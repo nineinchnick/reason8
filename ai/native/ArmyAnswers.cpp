@@ -369,8 +369,6 @@ public:
 				HandBack(gone, state, "the threat is over");
 			}
 			if (answering) {
-				Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threatId) + " " + army::KIND_NAMES[state.kind]
-					+ " over: " + std::to_string(state.decisions) + " decisions, " + std::to_string(state.answers) + " answers");
 				Event(events::Kind::threat_over, frame)
 					.Int("threat", threatId)
 					.Str("threat_kind", army::KIND_NAMES[state.kind])
@@ -779,8 +777,6 @@ private:
 				baseZ = position[2];
 				baseKnown = true;
 				if (answering) {
-					Log("frame " + std::to_string(frame) + ": the base is where the commander starts, at " + Number(baseX) + " "
-					+ Number(baseZ));
 					Event(events::Kind::army_base, frame).Num("x", baseX).Num("z", baseZ);
 				}
 				return;
@@ -842,9 +838,6 @@ private:
 		if (!answering) {
 			return;  // the army's log is the army model's
 		}
-		Log("frame " + std::to_string(Engine()->Game_getCurrentFrame(Id())) + ": threat " + std::to_string(threat->id) + " "
-			+ army::KIND_NAMES[kind] + " begins at frame " + std::to_string(frame) + " at " + Number(x) + " " + Number(z)
-			+ "; reaction " + Number((state.reactionAt - threat->First()) / static_cast<double>(army::SECOND)) + " s");
 		Event(events::Kind::threat_begins)
 			.Int("threat", threat->id)
 			.Str("threat_kind", army::KIND_NAMES[kind])
@@ -970,9 +963,6 @@ private:
 			tally.big = tally.big || tally.Involved() >= pings::BIG_VALUE;
 			++pingTotals.fights;
 			pingTotals.big += tally.big ? 1 : 0;
-			PingLog("frame " + std::to_string(frame) + ": " + FightName(fight) + " over after "
-				+ Number(static_cast<double>(fight.Last() - fight.First()) / army::SECOND) + " s: " + TallyText(tally)
-				+ (tally.big ? "; big" : ""));
 			{
 				events::Event event = Event(events::Kind::fight_over, frame);
 				FightFields(event, fight)
@@ -982,8 +972,6 @@ private:
 			}
 			if (!tally.helped && tally.helpHeldBack != pings::ALLOWED) {
 				++pingTotals.heldBack[pings::NEED_HELP];
-				PingLog("frame " + std::to_string(frame) + ": held back need_help for " + FightName(fight) + " ("
-					+ pings::LIMIT_NAMES[tally.helpHeldBack] + ")");
 				events::Event event = Event(events::Kind::ping_held_back, frame);
 				event.Str("ping", pings::NAMES[pings::NEED_HELP]).Str("limit", pings::LIMIT_NAMES[tally.helpHeldBack]);
 				FightFields(event, fight);
@@ -995,19 +983,6 @@ private:
 			}
 		}
 		ledger.Prune(frame);
-	}
-
-	static std::string FightName(const Fight& fight)
-	{
-		return "fight " + std::to_string(fight.id) + " of threat " + std::to_string(fight.threatId) + " " + army::KIND_NAMES[fight.kind];
-	}
-
-	/* What a fight's tally holds, for the log. */
-	static std::string TallyText(const FightTally& tally)
-	{
-		return "enemy seen " + Number(tally.enemyMost) + " at most (own army " + Number(tally.ownAtMost) + " then), now "
-			+ Number(tally.enemyNow) + " against " + Number(tally.ownNow) + "; lost " + Number(tally.ownLost) + " ("
-			+ std::to_string(tally.structuresLost) + " structures), enemy lost " + Number(tally.enemyLost);
 	}
 
 	/* A ping of `kind` about `fight`, at its latest event, unless a limit holds
@@ -1026,9 +1001,6 @@ private:
 		} else {
 			limit = AskBoard(allyTeam, frame, x, z, kind);
 		}
-		const std::string about = " at " + std::to_string(std::lround(x)) + " " + std::to_string(std::lround(z)) + " for "
-			+ FightName(fight) + ", "
-			+ Number(static_cast<double>(frame - fight.First()) / army::SECOND) + " s after it began: " + TallyText(tally);
 		if (limit != pings::ALLOWED) {
 			if (kind == pings::NEED_HELP) {
 				// tried again at the next snapshot; counted when the fight is over
@@ -1036,8 +1008,6 @@ private:
 				return;
 			}
 			++pingTotals.heldBack[kind];
-			PingLog("frame " + std::to_string(frame) + ": held back " + pings::NAMES[kind] + " (" + pings::LIMIT_NAMES[limit] + ")"
-				+ about);
 			events::Event event = Event(events::Kind::ping_held_back, frame);
 			event.Str("ping", pings::NAMES[kind]).Str("limit", pings::LIMIT_NAMES[limit]).Num("x", x).Num("z", z);
 			FightFields(event, fight);
@@ -1052,7 +1022,6 @@ private:
 		SAddPointDrawCommand command = {position, pings::LABELS[kind]};
 		Engine()->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command);
 		++pingTotals.pinged[kind];
-		PingLog("frame " + std::to_string(frame) + ": " + pings::NAMES[kind] + " \"" + pings::LABELS[kind] + "\"" + about);
 		events::Event event = Event(events::Kind::ping, frame);
 		event.Str("ping", pings::NAMES[kind]).Str("label", pings::LABELS[kind]).Num("x", x).Num("z", z);
 		FightFields(event, fight).Num("after_s", static_cast<double>(frame - fight.First()) / army::SECOND);
@@ -1543,17 +1512,6 @@ private:
 				= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gestureStart).count();
 			Timed(milliseconds);
 			++totals.decided[answer];
-			std::string line = "frame " + std::to_string(frame) + ": moment of " + std::to_string(openCount) + " threats ("
-				+ ids + "): gesture " + std::to_string(position) + " decided " + ANSWER_NAMES[answer] + " (";
-			for (int index = 0; index < army::ANSWERS; ++index) {
-				line += std::string(index == 0 ? "" : " ") + ANSWER_NAMES[index] + " " + Number(probabilities[index]);
-			}
-			line += ")";
-			if (!planned.units.empty()) {
-				line += " for threat " + std::to_string(planned.threatId);
-			}
-			line += " in " + Number(milliseconds) + " ms";
-			Log(line);
 			{
 				events::Event event = Event(events::Kind::gesture, frame);
 				event.Int("open", openCount).Array("threats");
@@ -1592,8 +1550,6 @@ private:
 			}
 			planned.at = answeredBefore ? frame : std::max(frame, reactionAt);
 			if (planned.at > frame) {
-				Log("frame " + std::to_string(frame) + ": threat " + std::to_string(planned.threatId) + ": " + ANSWER_NAMES[answer]
-					+ " waits for the reaction until frame " + std::to_string(planned.at));
 				Event(events::Kind::answer_waits, frame)
 					.Int("threat", planned.threatId)
 					.Str("answer", ANSWER_NAMES[answer])
@@ -1668,8 +1624,6 @@ private:
 			given.push_back(unit);
 		}
 		if (given.empty()) {
-			Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat->id) + ": " + ANSWER_NAMES[planned.answer]
-				+ " given to no unit: " + std::to_string(skipped) + " could not be taken");
 			Event(events::Kind::answer_not_given, frame)
 				.Int("threat", threat->id)
 				.Str("answer", ANSWER_NAMES[planned.answer])
@@ -1724,15 +1678,6 @@ private:
 		while (!groups.empty() && frame - groups.front().given > GROUP_EVENTS_WITHIN) {
 			groups.pop_front();
 		}
-		const char* verbs[] = {"sends", "pulls back", "moves in place"};
-		Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat->id) + " " + army::KIND_NAMES[threat->kind]
-			+ (members.empty() ? "" : " (with " + members + ")") + ": " + verbs[planned.answer] + " "
-			+ std::to_string(given.size()) + " units (" + ids + ") to " + Number(place.x) + " " + Number(place.z) + " by "
-			+ (planned.command == army::ATTACK_MOVE ? "attack-move" : "move") + ", decided at frame "
-			+ std::to_string(planned.decided) + ", " + std::to_string(frame - threat->First()) + " frames after the threat began"
-			+ (unreachable > 0 ? "; " + std::to_string(unreachable) + " to the nearest place they reach" : "")
-			+ (skipped > 0 ? "; " + std::to_string(skipped) + " not taken" : "")
-			+ (moved > 0 ? "; " + std::to_string(moved) + " from another answer" : ""));
 		events::Event event = Event(events::Kind::answer_given, frame);
 		event.Int("threat", threat->id).Str("threat_kind", army::KIND_NAMES[threat->kind]).Array("members").Item(threat->id);
 		for (int member : planned.members) {
@@ -1817,10 +1762,6 @@ private:
 		totals.gone += gone;
 		totals.takenByBarb += elsewhere;
 		state.units.clear();
-		Log("frame " + std::to_string(Engine()->Game_getCurrentFrame(Id())) + ": threat " + std::to_string(threat.id) + " "
-			+ army::KIND_NAMES[state.kind] + ": hands back " + std::to_string(returned) + " units (" + why + ")"
-			+ (gone > 0 ? "; " + std::to_string(gone) + " gone" : "")
-			+ (elsewhere > 0 ? "; " + std::to_string(elsewhere) + " already with BARb" : ""));
 		Event(events::Kind::hand_back)
 			.Int("threat", threat.id)
 			.Str("threat_kind", army::KIND_NAMES[state.kind])
@@ -1895,9 +1836,6 @@ private:
 			++kept;
 		}
 		totals.handedOver += kept;
-		Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + " " + army::KIND_NAMES[state.kind]
-			+ ": hands over " + std::to_string(kept) + " units to threat " + std::to_string(heirThreat->id)
-			+ " (the threat closed, joined with that one)");
 		Event(events::Kind::hand_over, frame)
 			.Int("threat", threat.id)
 			.Str("threat_kind", army::KIND_NAMES[state.kind])
@@ -1926,8 +1864,6 @@ private:
 		slowest = std::max(slowest, milliseconds);
 		++timedDecisions;
 		if (timedDecisions % TIMES_LOGGED_EVERY == 0) {
-			Log("decisions take " + Number(MeanMilliseconds()) + " ms on average, " + Number(slowest) + " ms at most, of "
-				+ std::to_string(timedDecisions));
 			Event(events::Kind::army_times)
 				.Num("mean_ms", MeanMilliseconds())
 				.Num("max_ms", slowest)
@@ -1942,54 +1878,6 @@ private:
 	 * the state export. */
 	void LogInputs(int frame, const ArmyInputs& inputs, const ArmySlots& slots) const
 	{
-		std::ostringstream line;
-		char centre[64];
-		std::snprintf(centre, sizeof(centre), "%.2f %.2f", slots.centreX, slots.centreZ);
-		line << "frame " << frame << ": moment: inputs at " << centre << "; moment";
-		for (float value : inputs.threat) {
-			line << " " << Number(value);
-		}
-		line << "; threats";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_THREATS]; ++slot) {
-			line << " " << inputs.threatsDx[slot] << ":" << inputs.threatsDz[slot] << ":" << int(inputs.threatsKinds[slot]);
-			for (float value : inputs.threatsNumbers[slot]) {
-				line << ":" << Number(value);
-			}
-		}
-		line << "; base " << inputs.baseDx << " " << inputs.baseDz << "; vector " << (inputs.hasVector ? 1 : 0) << " "
-			 << Number(inputs.vectorAge);
-		for (int code : inputs.categorical) {
-			line << " " << code;
-		}
-		line << "; army";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
-			line << " " << slots.ids[army::GROUP_ARMY][slot] << ":" << inputs.armyType[slot] << ":" << inputs.armyDx[slot] << ":"
-				 << inputs.armyDz[slot] << ":" << int(inputs.armyHealth[slot]) << ":" << int(inputs.armyOrder[slot]) << ":"
-				 << inputs.armyOrderDx[slot] << ":" << inputs.armyOrderDz[slot] << ":" << int(inputs.armyOrderAge[slot]) << ":"
-				 << int(inputs.armyGroup[slot]);
-		}
-		line << "; enemies";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_ENEMIES]; ++slot) {
-			line << " " << slots.ids[army::GROUP_ENEMIES][slot] << ":" << inputs.enemiesType[slot] << ":" << inputs.enemiesDx[slot]
-				 << ":" << inputs.enemiesDz[slot] << ":" << int(inputs.enemiesHealth[slot]) << ":" << int(inputs.enemiesFlags[slot]);
-		}
-		line << "; hurt";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_HURT]; ++slot) {
-			line << " " << slots.ids[army::GROUP_HURT][slot] << ":" << int(inputs.hurtClass[slot]) << ":" << inputs.hurtDx[slot]
-				 << ":" << inputs.hurtDz[slot] << ":" << int(inputs.hurtAge[slot]) << ":" << int(inputs.hurtFlags[slot]);
-		}
-		line << "; remembered";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_REMEMBERED]; ++slot) {
-			line << " " << slots.ids[army::GROUP_REMEMBERED][slot] << ":" << inputs.rememberedType[slot] << ":"
-				 << inputs.rememberedDx[slot] << ":" << inputs.rememberedDz[slot] << ":" << int(inputs.rememberedAge[slot]) << ":"
-				 << int(inputs.rememberedFlags[slot]);
-		}
-		line << "; allies";
-		for (int slot = 0; slot < inputs.counts[army::GROUP_ALLIES]; ++slot) {
-			line << " " << slots.ids[army::GROUP_ALLIES][slot] << ":" << inputs.alliesType[slot] << ":" << inputs.alliesDx[slot]
-				 << ":" << inputs.alliesDz[slot] << ":" << int(inputs.alliesHealth[slot]);
-		}
-		Log(line.str());
 		events::Event event = Event(events::Kind::army_inputs, frame);
 		if (!event.On()) {
 			return;

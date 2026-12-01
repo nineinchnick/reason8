@@ -507,6 +507,23 @@ class GameEvents:
     bad_lines: int = 0
     capped: bool = False
 
+    @property
+    def without_file(self) -> bool:
+        """A game whose library writes events but wrote no file (``event_file=off``, or a
+        folder it could not write): its engine log holds only the library's summaries."""
+        return self.source == "engine log" and self._notice("no_event_file")
+
+    @property
+    def summaries_only(self) -> bool:
+        """Records read from the engine log of a library that reports through its event
+        file: the log holds only summaries, whether or not the game has the file."""
+        return self.source == "engine log" and (
+            self._notice("no_event_file") or self._notice("event_file")
+        )
+
+    def _notice(self, code: str) -> bool:
+        return any(event.kind == "notice" and event.code == code for event in self.events)
+
     def of_team(self, team: int) -> list[Event]:
         return [event for event in self.events if event.team == team]
 

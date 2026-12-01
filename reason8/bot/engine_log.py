@@ -863,6 +863,10 @@ def library(team: int, text: str) -> Event | None:
         return make("start", -1, team, built_for=match.group(1), engine=match.group(2))
     if text.startswith("engine mismatch"):
         return make("notice", -1, team, code="engine_mismatch", text=text)
+    if text.startswith("no event file"):
+        return make("notice", -1, team, code="no_event_file", text=text)
+    if text.startswith("events to "):
+        return make("notice", -1, team, code="event_file", text=text)
     return None
 
 

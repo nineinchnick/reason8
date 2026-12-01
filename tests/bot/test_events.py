@@ -194,3 +194,71 @@ def test_a_record_of_a_builder_gone_counts_under_gone():
     found = next_order.summary(teams[1])
     assert found["carried_out"] == 2
     assert found["own_orders"]["by_builder"]["gone"]["carried_out"] == 1
+
+
+def test_a_game_without_its_event_file_is_not_checked_and_does_not_fail(tmp_path):
+    from reason8.bot.check import NOT_CHECKED, check_infolog
+
+    log = tmp_path / "infolog.txt"
+    prefix = "[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: "
+    log.write_text(
+        "".join(
+            prefix + line + "\n"
+            for line in (
+                "Load script: /engine/AI/Skirmish/Reason8/0.1/script/hard/main.as",
+                "Reason8 library: team 1: built for engine 2026.09.03, running in engine "
+                "2026.09.03",
+                "Reason8 library: team 1: no event file (the AI option event_file)",
+                "Reason8 next order: team 1: summary: 40 decisions (the model chose 40, below "
+                "threshold 0, nothing possible 0, no answers 0), 38 orders given, 37 carried out, "
+                "2 waits; a decision takes 2.7 ms, at most 5.1 ms",
+            )
+        ),
+        encoding="utf-8",
+    )
+    game = events.load(log, ("Reason8",), teams={1})
+    assert game.source == "engine log" and game.without_file
+    found = check_infolog(log, "Reason8", {1}, game)
+    for name in ("governor_by_team", "next_order_by_team", "army_by_team", "live_state_by_team"):
+        assert found[name] == NOT_CHECKED
+    assert found["errors"] == []  # no evidence of a problem: nothing fails
+
+
+def test_a_team_not_checked_does_not_fail_the_replay_check():
+    from reason8.bot.check import NOT_CHECKED, check_replay
+    from reason8.replays.replay import Replay
+
+    replay = Replay(
+        {
+            "meta": {},
+            "ais": [{"teamId": 1, "shortName": "Reason8", "faction": "Armada"}],
+            "events": [],
+        }
+    )
+    (team,) = check_replay(replay, "Reason8", model_orders=NOT_CHECKED)
+    assert team["matches"] is None and "error" not in team
+    assert team["next_order"] == NOT_CHECKED
+
+
+def test_the_engine_log_of_a_game_with_its_event_file_is_not_checked_either(tmp_path):
+    from reason8.bot.check import SUMMARIES_ONLY, check_infolog
+
+    log = tmp_path / "infolog.txt"
+    prefix = "[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: "
+    log.write_text(
+        "".join(
+            prefix + line + "\n"
+            for line in (
+                "Load script: /engine/AI/Skirmish/Reason8/0.1/script/hard/main.as",
+                "Reason8 library: team 1: events to /run/reason8/events/a.jsonl",
+                "Reason8 pings: team 1: totals: pings need_help=0 held=2 lost=0; held back "
+                "need_help=0 held=0 lost=0; fights over 3, big 1",
+            )
+        ),
+        encoding="utf-8",
+    )
+    game = events.load(log, ("Reason8",), teams={1}, engine_log=True)
+    assert game.summaries_only and not game.without_file
+    found = check_infolog(log, "Reason8", {1}, game)
+    assert found["pings_by_team"] == SUMMARIES_ONLY and found["governor_by_team"] == SUMMARIES_ONLY
+    assert found["errors"] == []  # two pings in the totals and none in the log is no evidence

@@ -110,7 +110,6 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 		return 0;
 	waitingUnits.insertLast(unit.id);
 	releaseFrames.insertLast(ai.frame + frames);
-	Log("unit " + unit.id + " idle, answering in " + (frames / SECOND) + " s");
 	LogWaitEvent(unit.id, frames);
 	return frames;
 }

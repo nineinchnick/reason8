@@ -262,7 +262,8 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   takes to notice it ([How the hooks work](#how-the-hooks-work)).
 
 `script/hard/reason8/state.as`
-: The live state, logged every 30 s of game time while units go idle.
+: The live state, written to the event file every 30 s of game time while
+  units go idle.
 
 `script/hard/reason8/common.as`
 : What the other scripts share: reading the generated tables and the log.
@@ -392,14 +393,14 @@ The command governor
   is in `Budget.h`, which knows nothing of the engine; `test_budget.cpp` tests
   it and `build.sh` runs the test with the same compiler before every build.
 
-Its log
+What it reports
 
-: One line per team and minute, and the action frames of that minute:
+: Its mode (`governor_mode`), one `governor_minute` event per team and minute
+  with that minute's tally and action frames, and the totals when the AI ends
+  (`governor_total`), in the event file ([`event-file.md`](event-file.md)).
+  The engine log gets the totals only:
 
   ```
-  Reason8 governor: team 0: mode defer, band 30-40
-  Reason8 governor: team 0: minute 1: seen 89, sent at once 49, sent later 35, deferred 40, collapsed 5, dropped 0, failed 0, actions 31, worst delay 58 frames, held 0
-  Reason8 governor: team 0: minute 1 action frames: 25 150 651 673 691 ...
   Reason8 governor: team 0: total to frame 9000: seen 877, sent at once 241, sent later 533, deferred 636, collapsed 97, dropped 0, failed 10, actions 234, worst delay 59 frames, held 6
   ```
 
@@ -427,11 +428,7 @@ The live state
   The scripts call them through `live_state.as`, which `reason8 bot build`
   generates for the library it installs: with the stock library they return -1
   and an empty string, so the same scripts compile with either. `state.as`
-  logs them every 30 s:
-
-  ```
-  Reason8 bot: team 0: state at frame 1761: wind 17.1668, metal 349.494 of 1150 +4.30268 -6.96429, energy 23.3591 of 1101 +64.4555 -78, standing armcom 1, armflea 2, armlab 1, armmex 1, armwin 2
-  ```
+  writes them every 30 s as a `state` event, through `Reason8LogState()`.
 
 The next order
 
@@ -558,16 +555,12 @@ Once a second
   the live state every 30 s and the team's first contact. A commander stuck on
   a task is never idle, so this cannot wait for the builder hooks.
 
-Log
-: The reaction delays and the state are logged with the prefix
-  `Reason8 bot: team <id>:`, the model's orders with
-  `Reason8 next order: team <id>:`, so the lines of several Reason8 teams in
-  one game can be told apart.
-
-```
-Reason8 bot: team 4: unit 28820 idle, answering in 12 s
-Reason8 bot: team 0: state at frame 900: wind 9.79049, metal 1013.07 of 1100 +6.59792 -0, energy 948.685 of 1000 +30 -6, standing armcom 1, armmex 2
-```
+Events
+: The scripts report the reaction delays (`reaction_wait`), the state
+  (`state`), the start position (`start_position`) and the first contact
+  (`contact`) through functions of our library, which writes them to the event
+  file with the team's id ([`event-file.md`](event-file.md)); nothing of them
+  goes to the engine log.
 
 ### When the model decides
 
@@ -942,98 +935,92 @@ The usual order of metal spots
   orders of `openings_v2`. Orders within 64 of each other are one spot. On the
   three maps of the slice, all 48 positions have one, with 4 to 25 spots.
 
-Log
+Events
 
-: Every decision is one line with the prefix `Reason8 next order: team <id>:`,
-  and so is what came of it:
+: Every decision is an event in the event file
+  ([`event-file.md`](event-file.md)), and so is what came of it: the model
+  read (`model`, with the SHA-256 of its file; `read_seconds` is null for an
+  AI that shares the file another AI of the process read), the start position
+  (`start_position`), each decision (`decision`, with the five most likely
+  answers it could give and those held back), each order given or queued
+  (`order`, with how its place or target was chosen), what could not be given
+  (`not_carried_out`, `fell_back`), the orders carried out (`carried_out`) and
+  how they ended (`order_ended`: `done`, `unfinished`, the builder idle and
+  what it started still under construction, `nothing_started`, `stuck`,
+  `timed_out`, a guard of a minute, or `destroyed`), waits (`order_wait`),
+  BARb's orders to units left to it (`barb_ordered`) and the team's first
+  contact (`contact`). An order the policy placed says so in its `place`:
 
-  ```
-  Reason8 next order: team 0: model builder_v2 (the learned trees) from reason8/builder_model.json: 48900 trees, 868692 nodes, 510 inputs, shared with an AI of this process; skill 45.5039101 (the 0.9 quantile of training)
-  Reason8 next order: team 0: the model decides the next orders of idle builders for the whole game
-  Reason8 next order: team 0: map 'Supreme Isthmus v2.1', start 711 7215: position P1 (start 681 7376), role sea, 10 usual metal spots, 163 from this start; those within 5861 of it are used
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: model chose armmex 0.98; 1 of 29 possible of 561 at 10% or more: armmex 0.98 armtide 0.01 armwin 0.00 armlab 0.00 armsolar 0.00
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: inputs faction=Armada; map=Supreme Isthmus v2.1; position=P1; role=sea; previous_1=<start>; builder_kind=commander; ...
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: gave armmex: build armmex, usual spot 1 of 10, metal spot 58 at 808 7416, the nearest of 90 spots
-  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, chosen at frame 25
-  Reason8 next order: team 0: frame 378: armcom 18284 commander: armmex ended done after 353 frames
-  Reason8 next order: team 0: frame 401: armcom 18284 commander: gave armwin: build armwin, a free site at 728 7288, the nearest of 1 site
-  Reason8 next order: team 0: frame 1965: armlab 12874 factory: gave armrectr: build armrectr, in the factory
-  Reason8 next order: team 0: frame 1977: armcom 18284 commander: cannot carry out assist: no target for assist; drawn again
-  Reason8 next order: team 0: frame 1977: armcom 18284 commander: drawn again: model chose armwin 0.40; 2 of 28 possible of 561 at 10% or more: armwin 0.40 armmex 0.39 armlab 0.04 armsy 0.04 armllt 0.03; held back after it could not carry them out: assist
-  Reason8 next order: team 0: frame 2593: armrectr 31972 other: gave reclaim: reclaim, cycas6 26769 at 1674 8478, the nearest of 4 targets
-  Reason8 next order: team 0: frame 2625: armrectr 31972 other: drawn again: nothing possible; 0 of 0 possible of 561 at 10% or more; held back after it could not carry them out: reclaim repair resurrect; waits
-  Reason8 next order: team 0: frame 2625: armrectr 31972 other: waits 5 s, then the model decides again
-  Reason8 next order: team 2: frame 8243: armnanotc 6660 tower: gave assist: guard, factory armap 24993 at 2216 11552, the nearest of 2 targets
-  Reason8 next order: team 2: frame 9675: armca 23073 construction: gave assist: help build, armwin under construction 28804 at 5624 11064, the nearest of 2 targets
-  Reason8 next order: team 2: frame 10049: armnanotc 6660 tower: assist ended timed out after 1806 frames
-  Reason8 next order: team 4: frame 4956: armck 3165 construction: armmex placed again, attempt 2 of 3: nothing started at metal spot 59 at 5824 7432, the nearest of 39 spots; now usual spot 4 of 4, metal spot 49 at 5208 6704, the nearest of 37 spots
-  Reason8 next order: team 0: first contact at frame 7472, armpw by corllt; the model goes on
-  ```
-
-  These lines are from a game with the trees.
-
-  The first AI of the process to start reads the model
-  (`read in 6.4 s, 28.5 MB` in place of `shared with an AI of this process`);
-  without the file the line names the stand-in and says why. With the AI
-  option `log_inputs` on, the inputs of every fourth decision of a team are
-  logged: every name, every number but zero, `?` for a missing one. They serve
-  only to compare the inputs with a state export, so the option is off by
-  default, as in a lobby game, and the log keeps the decisions (chosen, given,
-  carried out, ended) alone; evaluation games and `reason8 bot game` turn it
-  on. A line at the start says which: `the inputs of decisions are not logged`
-  or `the inputs of every few decisions are logged`.
-
-  With the policy, the lines say how each place or target was chosen, and a
-  batch's later orders follow its first:
-
-  ```
-  Reason8 next order: team 0: model neural_policy_v1_no_strategy (the neural policy) from reason8/policy.r8policy: 554175 weights, 561 answers, 510 inputs and the entities, read in 0.004 s, 2.26 MB; skill 45.5039101 (the 0.9 quantile of training); 90 metal spots, the first worth 9.01917648; batches of at most 8
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: model chose armmex 0.99; 1 of 29 possible of 561 at 10% or more: armmex 0.99 armwin 0.01 ...
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: order 2 of the batch: then armmex 0.99
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: order 3 of the batch: then armwin 0.87
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: entities at 711 7215; units 18284:50:0:-1:0:0:100:100:12:15 ...; features 28536:-39:386:0:250:-1 ...; spots 0:5745:-6903:9.01562:0 ...
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: gave armmex: build armmex, usual spot 1 of 10, metal spot 58 at 808 7416, the policy's choice 1, p 0.73, of 90 it sees of 90 spots
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: queued armmex: build armmex, usual spot 2 of 10, metal spot 54 at 536 7168, the policy's choice 1, p 0.94, of 89 it sees of 89 spots; order 2 of the batch
-  Reason8 next order: team 0: frame 25: armcom 18284 commander: queued armwin: build armwin, a cell near the order before at 808 7120, the policy's place 1, p 0.08; order 3 of the batch
-  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, chosen at frame 25
-  Reason8 next order: team 0: frame 54: armcom 18284 commander: carried out armmex, queued at frame 25
-  Reason8 next order: team 0: frame 2545: armcom 18284 commander: gave assist: guard, factory armlab 26214 at 912 7152, the policy's choice 1, p 0.99, of 1 it sees of 1 target
-  Reason8 next order: team 0: frame 3081: armrectr 9533 other: gave reclaim: reclaim, cycas8 12447 at 1658 8494, the policy's choice 62, p 0.00, of 2 it sees of 2 targets
-  Reason8 next order: team 0: the policy's decisions take 0.78 ms to gather the inputs and 0.91 ms in the network, a mean of 1025
+  ```json
+  {
+   "v": 1,
+   "frame": 3081,
+   "team": 0,
+   "ai": 0,
+   "kind": "order",
+   "unit": 9533,
+   "unit_def": "armrectr",
+   "builder_kind": "other",
+   "answer": "reclaim",
+   "position": 1,
+   "command": "reclaim",
+   "x": 1658,
+   "z": 8494,
+   "target": 12447,
+   "place": {
+    "pick": "target",
+    "what": "feature",
+    "by": "policy",
+    "rank": 62,
+    "p": 0.0012,
+    "seen": 2,
+    "candidates": 2
+   }
+  }
   ```
 
-  `the policy's choice 62` is the rank among every unit or feature the policy
-  sees of the one taken: here its 61 more likely targets were none the game
-  allows (no metal in them, out of reach). `the policy's place 1` is the rank
-  of the cell taken among those tried; `p` is the policy's probability of that
-  target, spot or anchor and cell. With `log_inputs` on, the entities of every
-  32nd decision of a team are logged, from the first, for the check below
-  (`id:type:side:task:dx:dz:health:build:age:flags` for a unit,
-  `id:dx:dz:metal:energy:wreck` for a feature, `index:dx:dz:metal:state` for a
-  metal spot), and every 256th decision the mean time a decision has taken.
-  For those decisions the library also logs what each later order of the batch
-  is decided from and the stop answer it computed
-  (`order 2 of the batch follows armmex at 97 201 (placed), whose stop is 0.1203`),
-  which `reason8 bot check --policy FILE` computes again in PyTorch from the
-  logged inputs (`policy_stops_by_team`).
+  `rank` 62 is the rank of the target taken among every unit or feature the
+  policy sees: here its 61 more likely targets were none the game allows (no
+  metal in them, out of reach). For a place (`policy_cell`) it is the rank of
+  the cell taken among those tried; `p` is the policy's probability of that
+  target, spot or anchor and cell. The inputs of every fourth decision of a
+  team (`inputs`: every name, every number but zero, null for a missing one)
+  and the policy's entities of every 32nd (`entities`) are written, from the
+  first, for the check below; for those decisions also what each later order
+  of the batch is decided from and the stop answer computed (`batch_follows`),
+  which `reason8 bot check --policy FILE` computes again in PyTorch
+  (`policy_stops_by_team`). The time decisions take goes out every 512
+  decisions of a team and at its end (`decision_times`), the policy's every
+  256th (`policy_times`).
 
-  The answers held back are named at the end of a decision's line.
+  The engine log keeps a line for the model read, or why there is none, and
+  one summary per team when the AI ends:
 
-  An order ends with `ended done`, `unfinished` (the builder is idle and what
-  it started is still under construction), `nothing started`, `stuck`,
-  `timed out` (a guard of a minute), `not needed` (a guard of a factory that
-  is no longer the bottleneck) or `destroyed`.
+  ```
+  Reason8 next order: team 0: model neural_policy_v1_no_strategy (the neural policy) from reason8/policy.r8policy: 554175 weights, 561 answers, 510 inputs and the entities, read in 0.010027778 s, 2.25588012 MB; skill 45.5039101 (the 0.9 quantile of training); 90 metal spots, the first worth 9.01917648; batches of at most 1
+  Reason8 next order: team 0: summary: 547 decisions (the model chose 547, below threshold 0, nothing possible 0, no answers 0), 533 orders given, 528 carried out, 14 waits; a decision takes 2.87049236 ms, at most 8.018531 ms; the rest is in the event file
+  ```
 
-  A wait is logged as `waits 20 s, then the model decides again` with its
-  length; when something enters a waiting rezbot's reach, the line
-  `something entered its reach; the model decides again` follows.
-  `reason8 bot check` with `--state`, `--model` or `--policy` of a log without
-  inputs says so in `notes` and compares nothing. A construction turret put on
-  fight logs
-  `on fight next to its own place; the model does not decide for it`, which
-  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
-  among the own orders' ends; a turret takes no decisions, so `by_kind` has
-  none for `tower`.
+  With the AI option `log_inputs` on, the inputs of every fourth decision of a
+  team (`inputs`) and the policy's entities of every 32nd (`entities`), with
+  what each later order of their batch is decided from (`batch_follows`), are
+  written for the comparisons with a state export; the option is off by
+  default, as in a lobby game, and evaluation games and `reason8 bot game`
+  turn it on. A `notice` at the start says which (`inputs_off`, `inputs_on`);
+  `reason8 bot check` with `--state`, `--model` or `--policy` of a game
+  without inputs says so in `notes` and compares nothing.
+
+  An order ends `done`, `unfinished` (the builder is idle and what it started
+  is still under construction), `nothing_started`, `stuck`, `timed_out` (a
+  guard of a minute), `not_needed` (a guard of a factory that is no longer the
+  bottleneck) or `destroyed` (`order_ended`). A wait has its length
+  (`order_wait`); when something enters a waiting rezbot's reach, a
+  `rezbot_woken` follows. A construction turret put on fight next to its own
+  place is a `tower_on_fight`, which `reason8 bot check` counts as
+  `towers_on_fight`, the end of that order not among the own orders' ends; a
+  turret takes no decisions, so `by_kind` has none for `tower`. When the
+  opening is over (`opening_over`: its factories and extractors), choices are
+  drawn among every answer of 10% or more.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model
@@ -1063,16 +1050,16 @@ Log
   (`ended`). `guards` counts, per kind of builder, the guards of a factory
   that ended, the seconds they lasted, those of the first three minutes
   (`early_seconds`) and how they ended. Outside `next_order_by_team`,
-  `log_size_by_team` gives each team's lines in the log, their bytes and the
-  bytes per game minute. A choice drawn again belongs to its decision, whose
-  outcome is its last choice's. The share ended at once is read from the
+  `log_size_by_team` gives each team's lines in the engine log, their bytes
+  and the bytes per game minute. A choice drawn again belongs to its decision,
+  whose outcome is its last choice's. The share ended at once is read from the
   decisions alone, so it works for the logs of earlier builds too; those,
   whose orders were BARb's tasks, have no `own_orders` and count a decision
   without an order as left to BARb. A team passes when the model decided some
-  of its orders. An AI built under another short name (`--short-name`) logs
+  of its orders. An AI built under another short name (`--short-name`) writes
   under that name; one built before that logs as Reason8, and
-  `reason8 bot check --ai NAME` reads its lines for the teams the replay gives
-  it.
+  `reason8 bot check --ai NAME` reads its records for the teams the replay
+  gives it.
 
 ### The model's inputs
 
@@ -1281,11 +1268,14 @@ Reaction delay
   front and 4.1 s for the commander at 30-40). The moment's later gestures do
   not wait for it. With the AI option `reaction_delays` off there is none.
 
-What it logs
-: Every threat when it begins and when it is over, every gesture decided with
-  its probabilities, each moment's inputs with the AI option `log_inputs` on,
-  every answer given, every hand over and hand back, with the prefix
-  `Reason8 army: team <id>:`; the totals when the AI is released.
+What it reports
+: Every threat when it begins and when it is over (`threat_begins`,
+  `threat_over`), every gesture decided with its probabilities (`gesture`),
+  each moment's inputs with the AI option `log_inputs` on (`army_inputs`),
+  every answer given (`answer_given`), every hand over and hand back
+  (`hand_over`, `hand_back`) and the totals when the AI is released
+  (`army_totals`), in the event file ([`event-file.md`](event-file.md)); the
+  engine log keeps the model read, or why there is none, and the totals.
   `reason8 bot check` counts them (`reason8/bot/army_answers.py`): threats by
   kind, moments, gestures and answers by kind, units sent, the time to the
   first answer, the shares of threats sent to (a gesture answers every threat
@@ -2447,8 +2437,9 @@ How it is installed and checked:
   says the same), so build and copy again after an update.
 - In the lobby the AI is added as `Reason8`, like any skirmish AI.
 - After the game, `reason8 bot check` reads the replay in the install's
-  `data/demos/` and the log `data/infolog.txt`: what came of each team's
-  decisions by the model, the reaction waits and the governor's budget.
+  `data/demos/`, the bot's event file in `data/reason8/events/` and the log
+  `data/infolog.txt`: what came of each team's decisions by the model, the
+  reaction waits and the governor's budget.
 - BAR's lobby lists every AI the engine finds (`VFS.GetAvailableAIs`), but its
   "Simple AI list" setting, on by default, shows only AIs it knows by name.
   Apex's installer turns the setting off for that reason.
