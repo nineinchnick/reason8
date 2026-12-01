@@ -111,3 +111,21 @@ def test_sighted_since_reads_the_coverage_grid():
     assert game.sighted_since(0, x, z, since, 400).tolist() == [True, False, True, False]
     assert game.sighted_since(0, x, z, since, 140).tolist() == [False] * 4
     assert game.sighted_since(1, x, z, since, 400).tolist() == [False] * 4
+
+
+def test_a_unit_given_on_twice_in_one_frame_has_no_life_with_the_middle_owner():
+    events = pl.DataFrame(
+        {
+            "replay": ["a"] * 4,
+            "frame": [0, 10, 50, 50],
+            "kind": ["created", "finished", "given", "given"],
+            "unit_id": [5] * 4,
+            "unit_def": ["armfido"] * 4,
+            "team": [1, 1, 2, 3],
+            "x": [0] * 4,
+            "z": [0] * 4,
+        }
+    )
+    moving = pl.DataFrame({"replay": ["a"], "unit_def": ["armfido"], "moves": [True]})
+    rows = entities.unit_rows(events, moving)
+    assert rows.select("team", "from_frame", "until_frame").rows() == [(1, 0, 50), (3, 50, None)]

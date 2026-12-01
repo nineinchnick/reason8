@@ -223,6 +223,10 @@ def unit_rows(events: pl.DataFrame, moving: pl.DataFrame) -> pl.DataFrame:
             pl.col("until_frame").cast(pl.Int32),
             pl.col("moves").fill_null(True),
         )
+        # a unit given on twice in one frame was its middle owner's for no frame: such a
+        # row would share its unit and frame with the next, and which one a lookup found
+        # depended on how a sort ordered them
+        .filter(pl.col("until_frame").is_null() | (pl.col("until_frame") > pl.col("from_frame")))
         .collect()
     )
 
