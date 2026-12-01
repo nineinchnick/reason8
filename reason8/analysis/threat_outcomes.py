@@ -21,13 +21,98 @@ AFTER_SECONDS = 30
 ARRIVE_SECONDS = 30
 
 
+#: Points times events compared at once by `near_any`: 4 million pairs take 32 MB a
+#: array. A threat of a whole game can have thousands of events and its span a hundred
+#: thousand damage rows.
+PAIRS_AT_ONCE = 4_000_000
+
+
+def near_any(
+    x: np.ndarray, z: np.ndarray, xs: np.ndarray, zs: np.ndarray, radius: float = AROUND
+) -> np.ndarray:
+    """Whether each point (`x`, `z`) lies within `radius` of any of the places (`xs`,
+    `zs`), a block of points at a time."""
+    places = np.unique(np.stack([xs, zs], axis=1).astype(np.float64), axis=0)
+    found = np.zeros(x.size, bool)
+    block = max(1, PAIRS_AT_ONCE // max(1, places.shape[0]))
+    for start in range(0, x.size, block):
+        dx = x[start : start + block, None] - places[None, :, 0]
+        dz = z[start : start + block, None] - places[None, :, 1]
+        found[start : start + block] = ((dx * dx + dz * dz) <= radius * radius).any(axis=1)
+    return found
+
+
+DAMAGE_SCHEMA = {
+    "frame": pl.Int64,
+    "team": pl.Int64,
+    "ally": pl.Int32,
+    "by_ally": pl.Int32,
+    "damage": pl.Float64,
+    "x": pl.Float64,
+    "z": pl.Float64,
+}
+
+
+def damage_places(game: analysis.Game, unit_damage: pl.DataFrame) -> pl.DataFrame:
+    """The damage of state format 8 (``unit_damage``: per damaged unit, attacker and
+    second) between enemies, with where the damaged unit was (`DAMAGE_SCHEMA`: ``team``
+    and ``ally`` are the damaged unit's, ``by_ally`` the attacker's). Damage by an attacker
+    the engine no longer knew counts as the enemy's; paralysis is not damage."""
+    ally = game.teams
+    if unit_damage.height == 0:
+        return pl.DataFrame(schema=DAMAGE_SCHEMA)
+    teams = unit_damage["team"].to_numpy().astype(np.int64)
+    own = np.array([ally.get(int(team), -1) for team in teams], np.int32)
+    by = np.array(
+        [
+            ally.get(int(team), -2) if team is not None else -2
+            for team in unit_damage["attacker_team"]
+        ],
+        np.int32,
+    )
+    frames = unit_damage["frame"].to_numpy().astype(np.int64)
+    lives = game.life_at(unit_damage["unit_id"].to_numpy(), frames)
+    found = lives >= 0
+    x = np.full(frames.size, np.nan)
+    z = np.full(frames.size, np.nan)
+    x[found], z[found] = game.places(lives[found], frames[found])
+    return pl.DataFrame(
+        {
+            "frame": frames,
+            "team": teams,
+            "ally": own,
+            "by_ally": by,
+            "damage": unit_damage["damage"].fill_null(0).to_numpy().astype(np.float64),
+            "x": x,
+            "z": z,
+        },
+        schema=DAMAGE_SCHEMA,
+    ).filter(
+        (pl.col("by_ally") != pl.col("ally")) & (pl.col("ally") >= 0) & pl.col("x").is_not_nan()
+    )
+
+
 def threat_rows(
-    game: analysis.Game, events: pl.DataFrame, deaths: pl.DataFrame, last_frame: int
+    game: analysis.Game,
+    events: pl.DataFrame,
+    deaths: pl.DataFrame,
+    last_frame: int,
+    unit_damage: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """One row per threat of `events` (`threat_events`) with what happened at it (module
     docs). `deaths` are the game's units destroyed by the enemy (`breakdown`): frame, team,
-    kind, static, lost_value, x, z and killer (team)."""
+    kind, static, lost_value, x, z and killer (team). `unit_damage` is the game's damage per
+    unit and attacker (state format 8); without it ``damage_taken`` and ``damage_dealt``
+    are null."""
     ally = game.teams
+    damage = damage_places(game, unit_damage) if unit_damage is not None else None
+    if damage is not None:
+        damage_frame = damage["frame"].to_numpy()
+        damage_team = damage["team"].to_numpy()
+        damage_ally = damage["ally"].to_numpy()
+        damage_by = damage["by_ally"].to_numpy()
+        damage_amount = damage["damage"].to_numpy()
+        damage_x, damage_z = damage["x"].to_numpy(), damage["z"].to_numpy()
     death_frame = deaths["frame"].to_numpy().astype(np.int64)
     death_team = deaths["team"].to_numpy().astype(np.int64)
     death_ally = np.array([ally.get(int(team), -1) for team in death_team])
@@ -53,11 +138,7 @@ def threat_rows(
         index = np.nonzero(inside)[0]
         near = np.zeros(index.size, bool)
         if index.size:
-            distance = np.sqrt(
-                (death_x[index, None] - xs[None, :]) ** 2
-                + (death_z[index, None] - zs[None, :]) ** 2
-            ).min(axis=1)
-            near = distance <= AROUND
+            near = near_any(death_x[index], death_z[index], xs, zs)
         index = index[near]
         own = death_team[index] == team
         enemy = (death_ally[index] != own_ally) & (killer_ally[index] == own_ally)
@@ -72,6 +153,21 @@ def threat_rows(
         later_x, later_z = game.places(seen, until) if seen.size else (np.zeros(0), np.zeros(0))
         left = ~died & (np.hypot(later_x - xs[-1], later_z - zs[-1]) > AROUND)
         seen_value = game.life_metal[seen]
+
+        # damage near the threat in the same span: to the team by the enemy, and by the
+        # team's side to the enemy
+        taken = dealt = None
+        if damage is not None:
+            inside = (damage_frame >= first) & (damage_frame <= until)
+            spot = np.nonzero(inside)[0]
+            if spot.size:
+                spot = spot[near_any(damage_x[spot], damage_z[spot], xs, zs)]
+            taken = float(damage_amount[spot][damage_team[spot] == team].sum())
+            dealt = float(
+                damage_amount[spot][
+                    (damage_by[spot] == own_ally) & (damage_ally[spot] != own_ally)
+                ].sum()
+            )
 
         rows.append(
             {
@@ -98,6 +194,8 @@ def threat_rows(
                     zs[0],
                     min(first + ARRIVE_SECONDS * GAME_SPEED, last_frame),
                 ),
+                "damage_taken": taken,
+                "damage_dealt": dealt,
             }
         )
     return pl.DataFrame(rows, schema=THREAT_SCHEMA)
@@ -133,4 +231,6 @@ THREAT_SCHEMA = {
     "enemy_left_value": pl.Float64,
     "army_before": pl.Float64,
     "army_after": pl.Float64,
+    "damage_taken": pl.Float64,
+    "damage_dealt": pl.Float64,
 }

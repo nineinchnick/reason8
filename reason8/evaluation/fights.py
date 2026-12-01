@@ -32,6 +32,9 @@ longer than a minute. For each threat to a team, from the game's state tables
 ``army_before``, ``army_after``
     the value of the team's own fighters within `AROUND` of the threat's first event at
     that event and `ARRIVE_SECONDS` later: how much army came;
+``damage_taken``, ``damage_dealt``
+    from state format 8, the damage the enemy did to the team's units, and the team's
+    side to the enemy's, in the same span and place (null in games of format 7);
 ``answered``, ``first_send_s``
     with the army model, whether it sent units to the threat and how long after the
     threat's first event (the library's threat of the same team and kind beginning within
@@ -264,7 +267,10 @@ def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
         sighted_senses=context_army.SIGHTED_SENSES,
     )
     deaths = parts["deaths"].with_columns(pl.col("killer").cast(pl.Int64))
-    threats = threat_outcomes.threat_rows(game, events, deaths, last_frame)
+    format_8 = int(found["game"]["version"][0]) >= tables.ARMY_FORMAT
+    threats = threat_outcomes.threat_rows(
+        game, events, deaths, last_frame, found["unit_damage"] if format_8 else None
+    )
     counts, totals = model_answers(game_dir / "run" / "infolog.txt")
     threats = with_answers(threats, counts)
 
