@@ -463,6 +463,16 @@ The next order
   decision of the builder model's test vectors,
   [`builder-model.md`](builder-model.md#test-vectors)).
 
+The event file
+
+: Everything the library and the scripts report, the governor's minutes, the
+  live state, the reaction delays, every decision and order, the army's
+  threats and answers, the model files read with their SHA-256, goes as one
+  JSON line each into a file of the game in the engine's writable data
+  directory, `reason8/events/` next to its log and demos
+  ([`event-file.md`](event-file.md)); the AI option `event_file=off` writes
+  none.
+
 Our changes to BARb's own files
 
 : A few lines in `AIExport.cpp` (install and release the governor, call it on

@@ -142,6 +142,22 @@ struct RankedPlace {
 	std::string what;      // how the policy got there, for the log
 };
 
+/* How the place or target of an order was chosen, for the events: what it
+ * is (Candidate::kind, or "factory"), by what ("policy", "nearest_unseen",
+ * "policy_cell", "site_near_policy", the stand-in's name, ...), and the
+ * numbers behind it; -1 where they do not apply. */
+struct PlaceFacts {
+	std::string what;
+	std::string by;
+	int rank = -1;            // the policy's rank of it, from 1
+	float probability = -1.f;  // the policy's probability of it
+	int seen = -1;            // candidates the policy sees
+	int candidates = -1;      // candidates there were
+	int cells = -1;           // cells tried that cannot be built on
+	int usualRank = 0;        // a usual metal spot's rank, from 1
+	double mean = -1.0;       // a factory order: the units players' orders of the type make
+};
+
 /* One order the bot gave a builder or factory. */
 struct OwnOrder {
 	int unitId = -1;
@@ -156,6 +172,7 @@ struct OwnOrder {
 	int facing = -1;
 	Pick pick = Pick::TARGET;
 	std::string place;   // how the place or target was chosen, for the log
+	PlaceFacts placed;   // the same, for the events
 	int givenFrame = 0;
 	int sentFrame = 0;     // when its commands were last sent
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself

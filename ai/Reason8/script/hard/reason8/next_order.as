@@ -126,6 +126,9 @@ void ChooseUsualSpots(const AIFloat3& in position)
 			: "position " + chosen + ", role " + (chosenRole.length() == 0 ? "unknown" : chosenRole) + ", "
 			+ usualX.length() + " usual metal spots, " + int(nearestDistance) + " from this start; "
 			+ "those within " + int(usualReach) + " of it are used"));
+	// no usual spots: no position near this start, so no distance to it
+	LogStartEvent(position.x, position.z, int(usualX.length()), usualX.length() == 0 ? -1 : int(nearestDistance),
+		int(usualReach));
 }
 
 void LeaveToBarb(int unitId)
@@ -184,6 +187,7 @@ void Update()
 	if (contactFrame >= 0 && !isContactLogged) {
 		isContactLogged = true;
 		OrderLog("first contact at frame " + contactFrame + ", " + FirstContact() + "; the model goes on");
+		LogContactEvent();
 	}
 }
 

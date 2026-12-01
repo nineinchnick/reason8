@@ -20,6 +20,8 @@
 --   log_inputs           Whether the full inputs of every few decisions are
 --                        logged, for `reason8 bot check` to compare with a
 --                        state export; off in a lobby game.
+--   event_file           Whether the library writes its events to a file of
+--                        its own (docs/reference/event-file.md); on by default.
 
 local options = {
 	{
@@ -194,6 +196,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'No markers',
+			},
+		},
+	},
+	{
+		key = 'event_file',
+		name = 'Event file',
+		desc = 'Whether the library writes what it did, one JSON line per event, to reason8/events/ in the engine\'s writable data directory.\nkey: event_file',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'One file per game, next to the engine\'s log and demos',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'No file: the engine\'s log only',
 			},
 		},
 	},

@@ -3,6 +3,7 @@
 #include "Governor.h"
 
 #include "Budget.h"
+#include "Events.h"
 #include "Reason8Build.h"  // REASON8_ENGINE_TAG, written by ai/native/build.sh
 
 #include "ExternalAI/Interface/AISCommands.h"
@@ -235,9 +236,31 @@ std::string Describe(const Tally& tally, std::size_t held)
 		+ ", worst delay " + std::to_string(tally.worstDelay) + " frames, held " + std::to_string(held);
 }
 
-void LogMinute(Governor& governor, const std::string& name)
+/* A tally's fields in an event. */
+void Fields(events::Event& event, const Tally& tally, std::size_t held)
+{
+	event.Int("seen", tally.seen)
+		.Int("sent_at_once", tally.sentAtOnce)
+		.Int("sent_later", tally.sentLater)
+		.Int("deferred", tally.deferred)
+		.Int("collapsed", tally.collapsed)
+		.Int("dropped", tally.dropped)
+		.Int("failed", tally.failed)
+		.Int("actions", tally.actions)
+		.Int("worst_delay", tally.worstDelay)
+		.Int("held", held);
+}
+
+void LogMinute(Governor& governor, const std::string& name, int minute, bool part)
 {
 	const Tally tally = governor.throttle->TakeMinute();
+	{
+		events::Event event(governor.skirmishAIId, governor.teamId,
+			governor.inner->Game_getCurrentFrame(governor.skirmishAIId), events::Kind::governor_minute);
+		event.Int("minute", minute).Bool("part", part);
+		Fields(event, tally, governor.throttle->Held());
+		event.Items("action_frames", tally.actionFrames);
+	}
 	Log(governor, name + ": " + Describe(tally, governor.throttle->Held()));
 	std::string frames = name + " action frames:";
 	for (int frame : tally.actionFrames) {
@@ -250,7 +273,7 @@ void CloseMinutes(Governor& governor, int frame)
 {
 	const int minute = frame / FRAMES_PER_MINUTE;
 	while (governor.minute < minute) {
-		LogMinute(governor, "minute " + std::to_string(governor.minute + 1));
+		LogMinute(governor, "minute " + std::to_string(governor.minute + 1), governor.minute + 1, false);
 		++governor.minute;
 	}
 }
@@ -307,6 +330,41 @@ Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
 	return Mode::OFF;
 }
 
+/* The AI starts: the event file opened by the first AI of the process, in the
+ * engine's writable data directory, where its log and demos are. */
+void OpenEvents(const Governor& governor, const std::string& running, const std::string& builtFor, int frame)
+{
+	const SSkirmishAICallback* inner = governor.inner;
+	const int id = governor.skirmishAIId;
+	events::Start start;
+	start.skirmishAIId = id;
+	start.teamId = governor.teamId;
+	start.frame = frame;
+	const char* shortName = inner->SkirmishAI_Info_getValueByKey(id, "shortName");
+	start.shortName = shortName == nullptr ? "" : shortName;
+	start.engine = running;
+	start.builtFor = builtFor;
+	const char* option = inner->SkirmishAI_OptionValues_getValueByKey(id, "event_file");
+	start.wanted = option == nullptr || std::strcmp(option, "off") != 0;
+	if (start.wanted) {
+		char located[4096] = {0};
+		if (inner->DataDirs_Roots_locatePath(id, located, sizeof(located), events::DIRECTORY, true, true, true)) {
+			start.directory = located;
+		}
+	}
+	for (const char* key : {"command_budget", "reaction_delays", "skill", "batch_cap", "army_model", "team_pings", "log_inputs",
+			"event_file"}) {
+		const char* value = inner->SkirmishAI_OptionValues_getValueByKey(id, key);
+		if (value != nullptr) {
+			start.options.emplace_back(key, value);
+		}
+	}
+	const std::string said = events::Open(start);
+	if (!said.empty()) {
+		inner->Log_log(id, ("Reason8 library: team " + std::to_string(governor.teamId) + ": " + said).c_str());
+	}
+}
+
 }  // namespace
 
 const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICallback* inner)
@@ -324,14 +382,22 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	const std::string library = "Reason8 library: team " + std::to_string(governor->teamId) + ": built for engine "
 		+ builtFor + ", running in engine " + running;
 	inner->Log_log(skirmishAIId, library.c_str());
+	const int frame = inner->Game_getCurrentFrame(skirmishAIId);
+	OpenEvents(*governor, running, builtFor, frame);
 	if (running.rfind(builtFor, 0) != 0) {
 		const std::string mismatch = "Reason8 library: team " + std::to_string(governor->teamId)
 			+ ": engine mismatch, rebuild the library for engine " + running;
 		inner->Log_log(skirmishAIId, mismatch.c_str());
+		events::Event(skirmishAIId, governor->teamId, frame, events::Kind::notice)
+			.Str("code", "engine_mismatch")
+			.Str("text", "rebuild the library for engine " + running);
 	}
 
 	static const char* MODES[] = {"off", "count", "defer"};
 	Log(*governor, std::string("mode ") + MODES[static_cast<int>(governor->mode)] + ", band 30-40");
+	events::Event(skirmishAIId, governor->teamId, frame, events::Kind::governor_mode)
+		.Str("mode", MODES[static_cast<int>(governor->mode)])
+		.Str("band", "30-40");
 	std::memcpy(&governor->governed, inner, sizeof(SSkirmishAICallback));
 	governor->governed.Engine_handleCommand = GovernedHandleCommand;
 	if (governor->mode == Mode::OFF) {
@@ -354,6 +420,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 
 void UpdateGovernor(int skirmishAIId, int frame)
 {
+	events::Update(frame);  // at the start of a frame, before the AIs decide
 	const auto found = governors.find(skirmishAIId);
 	if (found == governors.end() || !found->second->throttle) {
 		return;
@@ -388,7 +455,7 @@ void ReleaseGovernor(int skirmishAIId)
 	if (governor->throttle) {
 		const int frame = governor->inner->Game_getCurrentFrame(skirmishAIId);
 		CloseMinutes(*governor, frame);
-		LogMinute(*governor, "minute " + std::to_string(governor->minute + 1) + " (part)");
+		LogMinute(*governor, "minute " + std::to_string(governor->minute + 1) + " (part)", governor->minute + 1, true);
 		Log(*governor, "total to frame " + std::to_string(frame) + ": "
 			+ Describe(governor->throttle->Total(), governor->throttle->Held()));
 		std::string byTopic = "commands by topic:";
@@ -396,7 +463,15 @@ void ReleaseGovernor(int skirmishAIId)
 			byTopic += " " + std::to_string(topic) + "=" + std::to_string(count);
 		}
 		Log(*governor, byTopic + ", not governed " + std::to_string(governor->unknownTopics));
+		events::Event total(skirmishAIId, governor->teamId, frame, events::Kind::governor_total);
+		Fields(total, governor->throttle->Total(), governor->throttle->Held());
+		total.Object("by_topic");
+		for (const auto& [topic, count] : governor->topics) {
+			total.Int(std::to_string(topic).c_str(), count);
+		}
+		total.End().Int("not_governed", governor->unknownTopics);
 	}
+	events::Close(skirmishAIId, governor->teamId, governor->inner->Game_getCurrentFrame(skirmishAIId));
 	governors.erase(found);
 	delete governor;
 }

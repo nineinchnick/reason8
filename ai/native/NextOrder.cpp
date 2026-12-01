@@ -4,6 +4,7 @@
 
 #include "ArmyAnswers.h"
 #include "Choice.h"
+#include "Events.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
 #include "Governor.h"
@@ -14,6 +15,7 @@
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "Policy.h"
+#include "Sha256.h"
 #include "SiteSearch.h"
 #include "Timing.h"
 #include "StandIn.h"
@@ -421,6 +423,7 @@ public:
 		} else {
 			Log(std::string("no model in the AI's folder (") + POLICY_FILE + ", " + MODEL_FILE + " or "
 				+ STAND_IN_FILE + "): BARb decides every order");
+			Event(events::Kind::notice).Str("code", "no_model").Str("text", "no model in the AI's folder: BARb decides every order");
 		}
 	}
 
@@ -549,6 +552,10 @@ public:
 			Log("the policy's decisions take " + Number(policyModel->GatherMilliseconds()) + " ms to gather the inputs and "
 				+ Number(policyModel->NetworkMilliseconds()) + " ms in the network, a mean of "
 				+ std::to_string(policyModel->Decisions()));
+			Event(events::Kind::policy_times)
+				.Num("gather_ms", policyModel->GatherMilliseconds())
+				.Num("network_ms", policyModel->NetworkMilliseconds())
+				.Int("decisions", policyModel->Decisions());
 		}
 		++decisions;
 		return chosen;
@@ -601,6 +608,7 @@ public:
 		builder.kind = Kind(unit->GetCircuitDef());
 		builder.frame = frame;
 		Log(Describe(builder) + ": BARb ordered " + answer);
+		Unit(Event(events::Kind::barb_ordered), builder).Str("answer", answer);
 	}
 
 	/* The start position and its role, found by the script from the usual metal spots
@@ -614,6 +622,30 @@ public:
 	/* A usual metal spot of the AI's map and position, in the order players take
 	 * them, from the script (next_order.as): the stand-in takes them first. */
 	void UsualSpot(float x, float z) { usualSpots.push_back({x, z}); }
+
+	/* The start position the script chose (next_order.as), as an event: the
+	 * AI's start, the position's usual metal spots, how far the nearest
+	 * position's start is and how far from it the spots used may be. */
+	void LogStart(float x, float z, int spots, int distance, int reach)
+	{
+		Event(events::Kind::start_position)
+			.Str("map", circuit->GetMap()->GetName())
+			.Num("x", x)
+			.Num("z", z)
+			.Str("position", startPosition)
+			.Str("role", startRole)
+			.Int("usual_spots", spots)
+			.Int("distance", distance)
+			.Int("reach", reach);
+	}
+
+	/* The AI ends: the decisions' times of the whole game. */
+	void Released() override
+	{
+		if (on) {
+			LogTimes(true);
+		}
+	}
 
 	/* Decides the next order for an idle builder or factory and gives it: the
 	 * model chooses what (Decide), PlacesAndTargets where or on what among the
@@ -678,6 +710,7 @@ public:
 			}
 			Log(Who(unit->GetId()) + ": " + answer + " not tried after " + std::to_string(MAX_DRAWS)
 				+ " answers that could not be given; falls back");
+			Event(events::Kind::not_tried).Int("unit", unit->GetId()).Str("answer", answer).Int("draws", MAX_DRAWS);
 		}
 		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
 			order = FallBack(unit);
@@ -757,6 +790,7 @@ public:
 		}
 		waiting->second.inReach = now;
 		Log(Who(unit->GetId()) + ": something entered its reach; the model decides again");
+		UnitOf(Event(events::Kind::rezbot_woken), unit->GetId());
 		return true;
 	}
 
@@ -775,6 +809,32 @@ public:
 		}
 		frameTime += milliseconds;
 		if (decisionTimes.Count() % TIMES_LOGGED_EVERY != 0) {
+			return;
+		}
+		LogTimes(false);
+	}
+
+	/* The distribution of the decisions' times so far: every TIMES_LOGGED_EVERY
+	 * decisions, and at the end of the game (`final`), in the events only. */
+	void LogTimes(bool final)
+	{
+		Event(events::Kind::decision_times)
+			.Bool("final", final)
+			.Int("decisions", decisionTimes.Count())
+			.Num("median_ms", decisionTimes.Quantile(0.5))
+			.Num("p99_ms", decisionTimes.Quantile(0.99))
+			.Num("max_ms", decisionTimes.Largest())
+			.Int("frames", frameTimes.Count())
+			.Num("frame_median_ms", frameTimes.Quantile(0.5))
+			.Num("frame_p99_ms", frameTimes.Quantile(0.99))
+			.Num("frame_max_ms", frameTimes.Largest())
+			.Int("search_places", siteSearches.Charged())
+			.Num("search_ms", searchMilliseconds)
+			.Int("empty_ring_places", emptyRingPlaces)
+			.Num("empty_ring_ms", emptyRingMilliseconds)
+			.Int("search_refused", siteSearches.Refused())
+			.Int("searches_skipped", searchesRemembered);
+		if (final) {
 			return;
 		}
 		const auto describe = [](const TimeHistogram& times) {
@@ -824,6 +884,11 @@ public:
 			Log(Describe(builder) + ": falls back to " + answer.name + " " + Rounded(answer.probability)
 				+ ", the most likely answer that can be given, " + std::to_string(tried) + " of "
 				+ std::to_string(possible.size()) + " possible");
+			Unit(Event(events::Kind::fell_back, builder.frame), builder)
+				.Str("answer", answer.name)
+				.Num("p", answer.probability)
+				.Int("tried", tried)
+				.Int("possible", possible.size());
 			book.Chosen(builder.unitId, answer.name, builder.frame);
 			Busy(builder.unitId, builder.frame);
 			return order;
@@ -854,6 +919,15 @@ public:
 					position + 1, before.answer.c_str(), previous.dx, previous.dz, previous.hasPlace ? "placed" : "no place",
 					heads->stop, ends ? "; the batch ends" : "");
 				Log(Who(unit->GetId()) + text);
+				Event(events::Kind::batch_follows)
+					.Int("unit", unit->GetId())
+					.Int("position", position + 1)
+					.Str("follows", before.answer)
+					.Int("dx", previous.dx)
+					.Int("dz", previous.dz)
+					.Bool("placed", previous.hasPlace)
+					.Num("stop", heads->stop)
+					.Bool("ends", ends);
 			}
 			if (ends) {
 				break;
@@ -869,11 +943,22 @@ public:
 			if (!following) {
 				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
 					+ ", cannot be given: " + reason + "; the batch ends");
+				Event(events::Kind::batch_ended)
+					.Int("unit", unit->GetId())
+					.Int("position", position + 1)
+					.Str("answer", answer)
+					.Str("why", "not_given")
+					.Str("reason", reason);
 				break;
 			}
 			if (!BatchTakes(*following)) {
 				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
 					+ ", is a guard, which would never end once queued; the batch ends before it");
+				Event(events::Kind::batch_ended)
+					.Int("unit", unit->GetId())
+					.Int("position", position + 1)
+					.Str("answer", answer)
+					.Str("why", "guard");
 				break;
 			}
 			batch.push_back(*following);
@@ -927,6 +1012,7 @@ public:
 				continue;
 			}
 			Log(Who(unit->GetId()) + ": queued " + queued->answer + " left out: its target is gone");
+			Event(events::Kind::queued_left_out).Int("unit", unit->GetId()).Str("answer", queued->answer);
 			ForgetQueued(unit->GetId(), queued->answer);  // never given: not for the history
 			queued = batch.erase(queued);
 		}
@@ -1094,6 +1180,7 @@ private:
 	{
 		std::string how;
 		int chosen = -1;
+		order.placed = PlaceFacts();
 		if (!candidates.empty() && policyModel != nullptr && !placingAgain) {
 			chosen = PolicyChoice(order, request, pick, candidates, how);
 		} else if (!candidates.empty()) {
@@ -1116,6 +1203,12 @@ private:
 		}
 		order.place = candidate.what + " at " + std::to_string(static_cast<int>(candidate.x)) + " "
 			+ std::to_string(static_cast<int>(candidate.z)) + ", " + how;
+		order.placed.what = candidate.kind;
+		order.placed.usualRank = candidate.usualRank;
+		if (order.placed.by.empty()) {
+			order.placed.by = events::Code(places->Name());
+			order.placed.candidates = static_cast<int>(candidates.size());
+		}
 		return true;
 	}
 
@@ -1180,9 +1273,17 @@ private:
 				}
 				how = "the policy's choice " + std::to_string(rank) + ", p " + Rounded(std::exp(best)) + ", of "
 					+ std::to_string(seen) + " it sees of " + count;
+				order.placed.by = "policy";
+				order.placed.rank = rank;
+				order.placed.probability = std::exp(best);
+				order.placed.seen = seen;
+				order.placed.candidates = static_cast<int>(candidates.size());
 				return chosen;
 			}
 			how = "the nearest of " + count + ", none of which the policy sees";
+			order.placed.by = "nearest_unseen";
+			order.placed.seen = 0;
+			order.placed.candidates = static_cast<int>(candidates.size());
 		} else if (heads != nullptr) {
 			const std::vector<RankedPlace> ranked = RankPlaces(*heads);
 			if (!ranked.empty()) {
@@ -1190,12 +1291,17 @@ private:
 				atPlace.x = ranked.front().x;
 				atPlace.z = ranked.front().z;
 				how = "the nearest to the policy's place of " + count;
+				order.placed.by = "nearest_to_policy_place";
+				order.placed.candidates = static_cast<int>(candidates.size());
 				return NearestStandIn().Choose(atPlace, pick, candidates);
 			}
 			how = "the nearest of " + count;
+			order.placed.by = "nearest";
 		} else {
 			how = "the nearest of " + count + ", an answer the policy does not have";
+			order.placed.by = "nearest_no_policy_answer";
 		}
+		order.placed.candidates = static_cast<int>(candidates.size());
 		return NearestStandIn().Choose(request, Pick::TARGET, candidates);  // the nearest, without usual spots
 	}
 
@@ -1320,6 +1426,10 @@ private:
 			order.units = DrawUnits(mean, std::uniform_real_distribution<double>(0.0, 1.0)(random));
 			order.place = "in the factory, " + std::to_string(order.units) + (order.units == 1 ? " unit" : " units")
 				+ " (players' orders of it make " + Number(mean) + ")";
+			order.placed = PlaceFacts();
+			order.placed.what = "factory";
+			order.placed.by = "factory_counts";
+			order.placed.mean = mean;
 			return order;
 		}
 		// a structure of this type the team is building: help build it. The policy
@@ -1385,6 +1495,7 @@ private:
 			candidate.x = site.x;
 			candidate.z = site.z;
 			candidate.what = what;
+			candidate.kind = "site";
 			sites.push_back(candidate);
 		}
 		if (!Take(order, request, Pick::SITE, sites, reason, "no site to build it near the builder")) {
@@ -1461,6 +1572,12 @@ private:
 			order.place = "a cell near " + place.what + " at " + std::to_string(static_cast<int>(place.x)) + " "
 				+ std::to_string(static_cast<int>(place.z)) + ", the policy's place " + std::to_string(rank + 1)
 				+ ", p " + Rounded(std::exp(place.logProbability));
+			order.placed = PlaceFacts();
+			order.placed.what = "site";
+			order.placed.by = "policy_cell";
+			order.placed.rank = static_cast<int>(rank) + 1;
+			order.placed.probability = std::exp(place.logProbability);
+			order.placed.cells = tried - 1;
 			return true;
 		}
 		const RankedPlace& best = order.ranked.front();
@@ -1494,6 +1611,10 @@ private:
 		order.place = "a free site at " + std::to_string(static_cast<int>(site.x)) + " "
 			+ std::to_string(static_cast<int>(site.z)) + " " + where + ", after " + std::to_string(tried)
 			+ " cells that cannot be built on";
+		order.placed = PlaceFacts();
+		order.placed.what = "site";
+		order.placed.by = where == "near the policy's place" ? "site_near_policy" : "site_where_it_stands";
+		order.placed.cells = tried;
 		return true;
 	}
 
@@ -1594,6 +1715,7 @@ private:
 		standsOnMap.emplace(built->GetId(), stands);
 		if (!stands) {
 			Log(std::string(built->GetDef()->GetName()) + " can stand nowhere on this map: never given");
+			Event(events::Kind::stands_nowhere).Str("unit_def", built->GetDef()->GetName());
 		}
 		return stands;
 	}
@@ -1638,6 +1760,7 @@ private:
 			candidate.x = position.x;
 			candidate.z = position.z;
 			candidate.what = "metal spot " + std::to_string(index);
+			candidate.kind = "metal_spot";
 			for (std::size_t rank = 0; rank < usualSpots.size(); ++rank) {
 				const float dx = usualSpots[rank].first - position.x;
 				const float dz = usualSpots[rank].second - position.z;
@@ -1645,6 +1768,7 @@ private:
 					candidate.usualRank = static_cast<int>(rank) + 1;
 					candidate.what = "usual spot " + std::to_string(rank + 1) + " of " + std::to_string(usualSpots.size())
 						+ ", metal spot " + std::to_string(index);
+					candidate.kind = "usual_spot";
 					break;
 				}
 			}
@@ -1674,6 +1798,7 @@ private:
 			candidate.x = position.x;
 			candidate.z = position.z;
 			candidate.what = "geothermal vent " + std::to_string(index);
+			candidate.kind = "geothermal_vent";
 			candidates.push_back(candidate);
 		}
 		return candidates;
@@ -1705,6 +1830,7 @@ private:
 			candidate.x = at.x;
 			candidate.z = at.z;
 			candidate.what = built->GetDef()->GetName() + std::string(" ") + std::to_string(id) + " under construction";
+			candidate.kind = "under_construction";
 			candidates.push_back(candidate);
 		}
 		return candidates;
@@ -1739,6 +1865,7 @@ private:
 			candidate.x = at.x;
 			candidate.z = at.z;
 			candidate.what = name + " " + std::to_string(id);
+			candidate.kind = command == Command::RECLAIM || command == Command::RESURRECT ? "feature" : "unit";
 			candidates.push_back(candidate);
 			commands.push_back(command);
 		};
@@ -1828,17 +1955,73 @@ private:
 		}
 		if (order.command == Command::FIGHT) {
 			Log(Who(order.unitId) + ": " + FIGHT_LINE);
+			UnitOf(Event(events::Kind::tower_on_fight), order.unitId);
 		} else if (order.command == Command::WAIT) {
 			Log(Who(order.unitId) + ": waits " + std::to_string((order.untilFrame - order.givenFrame) / FRAMES_PER_SEC)
 				+ " s, then the model decides again");
+			UnitOf(Event(events::Kind::order_wait), order.unitId).Int("frames", order.untilFrame - order.givenFrame);
 		} else {
 			Log(Who(order.unitId) + ": gave " + order.answer + ": " + Described(order));
+			OrderEvent(order, 1);
 		}
 		for (std::size_t index = 0; index < batch.size(); ++index) {
 			Log(Who(order.unitId) + ": queued " + batch[index].answer + ": " + Described(batch[index]) + "; order "
 				+ std::to_string(index + 2) + " of the batch");
+			OrderEvent(batch[index], static_cast<int>(index) + 2);
 		}
 		return task;
+	}
+
+	/* The order given (`position` 1) or queued after it as the batch's
+	 * `position`th, in the events. */
+	void OrderEvent(const OwnOrder& order, int position)
+	{
+		events::Event event(Id(), circuit->GetTeamId(), circuit->GetLastFrame(), events::Kind::order);
+		UnitOf(event, order.unitId)
+			.Str("answer", order.answer)
+			.Int("position", position)
+			.Str("command", events::Code(CommandName(order.command)));
+		if (order.command == Command::BUILD && !order.built.empty()) {
+			event.Str("built", order.built);
+		}
+		if (order.command == Command::BUILD && order.pick == Pick::TARGET) {
+			event.Int("units", order.units);
+		}
+		event.Num("x", order.x).Num("z", order.z);
+		if (order.targetId >= 0) {
+			event.Int("target", order.targetId);
+		}
+		if (order.spot >= 0) {
+			event.Int("spot", order.spot);
+		}
+		Place(event, order.placed, order.pick);
+	}
+
+	static void Place(events::Event& event, const PlaceFacts& placed, Pick pick)
+	{
+		event.Object("place").Str("pick", PickName(pick)).Str("what", placed.what).Str("by", placed.by);
+		if (placed.rank >= 0) {
+			event.Int("rank", placed.rank);
+		}
+		if (placed.probability >= 0.f) {
+			event.Num("p", placed.probability);
+		}
+		if (placed.seen >= 0) {
+			event.Int("seen", placed.seen);
+		}
+		if (placed.candidates >= 0) {
+			event.Int("candidates", placed.candidates);
+		}
+		if (placed.cells >= 0) {
+			event.Int("cells", placed.cells);
+		}
+		if (placed.usualRank > 0) {
+			event.Int("usual_rank", placed.usualRank);
+		}
+		if (placed.mean >= 0.0) {
+			event.Num("mean", placed.mean);
+		}
+		event.End();
 	}
 
 	static std::string Described(const OwnOrder& order)
@@ -2062,6 +2245,11 @@ private:
 				Log(Who(order.unitId) + ": " + order.answer + " not placed again: "
 					+ (searchRefused ? std::string(SEARCH_REFUSED_REASON) : reason)
 					+ (searchRefused ? "; tried again next frame" : ""));
+				Event(events::Kind::not_placed_again)
+					.Int("unit", order.unitId)
+					.Str("answer", order.answer)
+					.Str("reason", searchRefused ? std::string(SEARCH_REFUSED_REASON) : reason)
+					.Str("code", searchRefused ? "search_refused" : "refused");
 				if (searchRefused) {
 					--order.attempts;  // no attempt used: no search said there is no site
 					return Placed::REFUSED;
@@ -2080,6 +2268,18 @@ private:
 		order.progressFrame = frame;
 		Log(Who(order.unitId) + ": " + order.answer + " placed again, attempt " + std::to_string(order.attempts) + " of "
 			+ std::to_string(PLACE_ATTEMPTS) + ": nothing started at " + refused + "; now " + order.place);
+		{
+			events::Event event(Id(), circuit->GetTeamId(), frame, events::Kind::placed_again);
+			UnitOf(event, order.unitId)
+				.Str("answer", order.answer)
+				.Int("attempt", order.attempts)
+				.Int("attempts", PLACE_ATTEMPTS);
+			if (!order.refused.empty()) {
+				event.Num("refused_x", order.refused.back().first).Num("refused_z", order.refused.back().second);
+			}
+			event.Num("x", order.x).Num("z", order.z);
+			Place(event, order.placed, order.pick);
+		}
 		if (!Send(unit, order)) {
 			return Placed::NOT;
 		}
@@ -2108,6 +2308,13 @@ private:
 					+ std::to_string(static_cast<int>(candidate.z)) + ", the policy's choice " + std::to_string(rank + 1)
 					+ ", p " + Rounded(std::exp(order.ranked[rank].logProbability)) + ", of "
 					+ std::to_string(candidates.size()) + " free spots";
+				order.placed = PlaceFacts();
+				order.placed.what = candidate.kind;
+				order.placed.by = "policy";
+				order.placed.rank = static_cast<int>(rank) + 1;
+				order.placed.probability = std::exp(order.ranked[rank].logProbability);
+				order.placed.candidates = static_cast<int>(candidates.size());
+				order.placed.usualRank = candidate.usualRank;
 				return true;
 			}
 		}
@@ -2151,6 +2358,10 @@ private:
 		if (order.command != Command::WAIT) {
 			Log(Who(order.unitId) + ": " + order.answer + " ended " + EndName(end) + " after " + std::to_string(lasted)
 				+ " frames");
+			UnitOf(Event(events::Kind::order_ended), order.unitId)
+				.Str("answer", order.answer)
+				.Str("end", events::Code(EndName(end)))
+				.Int("lasted", lasted);
 			if (end == End::NOTHING_STARTED && order.command != Command::BUILD && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
@@ -2262,6 +2473,11 @@ private:
 				? "then " + choice.chosen.name + " " + Rounded(choice.chosen.probability)
 				: std::string("none, ") + OutcomeName(choice.outcome);
 			Log(line);
+			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::batch_choice);
+			Unit(event, builder).Int("position", position).Str("outcome", events::Code(OutcomeName(choice.outcome)));
+			if (choice.outcome == Outcome::CHOSEN) {
+				event.Str("answer", choice.chosen.name).Num("p", choice.chosen.probability);
+			}
 			return choice.outcome == Outcome::CHOSEN ? choice.chosen.name : "";
 		}
 		std::string line = Describe(builder) + ": " + again + OutcomeName(choice.outcome);
@@ -2293,6 +2509,25 @@ private:
 			line += "; waits";
 		}
 		Log(line);
+		{
+			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::decision);
+			Unit(event, builder)
+				.Num("x", builder.x)
+				.Num("z", builder.z)
+				.Bool("again", !again.empty())
+				.Str("outcome", events::Code(OutcomeName(choice.outcome)));
+			if (choice.outcome == Outcome::CHOSEN || choice.outcome == Outcome::BELOW_THRESHOLD) {
+				event.Str("answer", choice.chosen.name).Num("p", choice.chosen.probability);
+			}
+			event.Int("candidates", choice.candidates)
+				.Int("possible", choice.possible.size())
+				.Int("answers", answers.size())
+				.Array("top");
+			for (std::size_t index = 0; index < choice.possible.size() && index < LOGGED_ANSWERS; ++index) {
+				event.Array(nullptr).Item(choice.possible[index].name).Item(choice.possible[index].probability).End();
+			}
+			event.End().Items("held_back", heldBack);
+		}
 		if (choice.outcome != Outcome::CHOSEN) {
 			return "";
 		}
@@ -2330,6 +2565,7 @@ private:
 		Log("the opening is over at frame " + std::to_string(frame) + ": " + std::to_string(factories)
 			+ " factories and " + std::to_string(extractors)
 			+ " extractors; choices are drawn among every answer of 10% or more from now on");
+		Event(events::Kind::opening_over, frame).Int("factories", factories).Int("extractors", extractors);
 		return false;
 	}
 
@@ -2342,6 +2578,34 @@ private:
 		const std::string line = "Reason8 next order: team " + std::to_string(circuit->GetTeamId()) + ": " + text;
 		Engine()->Log_log(Id(), line.c_str());
 	}
+
+	/* A line of the events at this frame, or at `frame`. */
+	events::Event Event(events::Kind kind, int frame = -1) const
+	{
+		return events::Event(Id(), circuit->GetTeamId(), frame < 0 ? circuit->GetLastFrame() : frame, kind);
+	}
+
+	/* The builder's fields of an event: its id, unit type and kind. */
+	static events::Event& Unit(events::Event& event, const IdleBuilder& builder)
+	{
+		return event.Int("unit", builder.unitId).Str("unit_def", builder.unit).Str("builder_kind", builder.kind);
+	}
+	static events::Event& Unit(events::Event&& event, const IdleBuilder& builder) { return Unit(event, builder); }
+
+	/* The same for a unit of the team by its id; only the id once it is gone. */
+	events::Event& UnitOf(events::Event& event, int unitId) const
+	{
+		if (!event.On()) {
+			return event;  // no file: nothing to look up
+		}
+		event.Int("unit", unitId);
+		CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+		if (unit != nullptr) {
+			event.Str("unit_def", unit->GetCircuitDef()->GetDef()->GetName()).Str("builder_kind", Kind(unit->GetCircuitDef()));
+		}
+		return event;
+	}
+	events::Event& UnitOf(events::Event&& event, int unitId) const { return UnitOf(event, unitId); }
 
 	std::string Describe(const IdleBuilder& builder) const
 	{
@@ -2367,6 +2631,9 @@ private:
 		logInputs = logged != nullptr && std::string(logged) == "on";
 		Log(logInputs ? "the inputs of every few decisions are logged (the AI option log_inputs)"
 		              : "the inputs of decisions are not logged (the AI option log_inputs is off)");
+		Event(events::Kind::notice)
+			.Str("code", logInputs ? "inputs_on" : "inputs_off")
+			.Str("text", logInputs ? "the AI option log_inputs" : "the AI option log_inputs is off");
 		const std::string folder = Folder();
 		LoadFactoryCounts(folder);
 		const std::string policyPath = folder + "/" + POLICY_FILE;
@@ -2388,10 +2655,20 @@ private:
 					+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 					+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
 					+ "; batches of at most " + std::to_string(batchCap));
+				events::Event event = Event(events::Kind::model);
+				ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
+				event.Int("weights", found->Weights())
+					.Int("answers", found->Answers().size())
+					.Int("inputs", found->NumericNames().size() + found->Categorical().size());
+				SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
+				if (!spots.empty()) {
+					event.Num("first_spot_metal", ReadSpots().front().metal);
+				}
 				return;
 			}
 			whyNoPolicy = std::string("cannot read ") + POLICY_FILE + ": " + error;
 			Log(whyNoPolicy);
+			Event(events::Kind::notice).Str("code", "policy_unreadable").Str("text", whyNoPolicy);
 		}
 		const std::string modelPath = folder + "/" + MODEL_FILE;
 		std::string why = std::string("no learned model in ") + MODEL_FILE;
@@ -2409,9 +2686,14 @@ private:
 					+ (loaded ? "read in " + Number(seconds) + " s, " + Number(found->Bytes() / 1e6) + " MB"
 					          : "shared with an AI of this process")
 					+ "; " + SkillText());
+				events::Event event = Event(events::Kind::model);
+				ModelFields(event, "trees", found->Name(), MODEL_FILE, modelPath, loaded, seconds, found->Bytes());
+				event.Int("trees", found->Trees()).Int("nodes", found->Nodes()).Int("inputs", found->Features().size());
+				SkillFields(event);
 				return;
 			}
 			why = std::string("cannot read ") + MODEL_FILE + ": " + error;
+			Event(events::Kind::notice).Str("code", "trees_unreadable").Str("text", why);
 		}
 		auto standIn = std::make_unique<StandInModel>();
 		const std::string path = folder + "/" + STAND_IN_FILE;
@@ -2421,6 +2703,13 @@ private:
 		Log("model " + standIn->Name() + " (NOT the learned model: a fixed answer per builder unit and minute; "
 			+ why + "), " + std::to_string(rows) + " rows for " + std::to_string(standIn->Units())
 			+ " builder units from " + STAND_IN_FILE + (found ? "" : ", which is missing: every order is left to BARb"));
+		Event(events::Kind::model)
+			.Str("role", "stand_in")
+			.Str("name", standIn->Name())
+			.Str("file", STAND_IN_FILE)
+			.Bool("found", found)
+			.Int("rows", rows)
+			.Int("units", standIn->Units());
 		model = std::move(standIn);
 	}
 
@@ -2429,11 +2718,13 @@ private:
 		std::ifstream file(folder + "/" + FACTORY_COUNTS_FILE);
 		if (!file.is_open()) {
 			Log(std::string("no ") + FACTORY_COUNTS_FILE + ": a factory order makes one unit");
+			Event(events::Kind::notice).Str("code", "no_factory_counts").Str("text", std::string("no ") + FACTORY_COUNTS_FILE);
 			return;
 		}
 		const int units = factoryCounts.Load(file);
 		Log(std::string("factory orders make as many units as players' orders of the unit type, from ")
 			+ FACTORY_COUNTS_FILE + ": " + std::to_string(units) + " unit types");
+		Event(events::Kind::factory_counts).Str("file", FACTORY_COUNTS_FILE).Int("unit_types", units);
 	}
 
 	void UseTrees(const std::shared_ptr<const TreeModel>& loaded)
@@ -2506,6 +2797,32 @@ private:
 		}
 	}
 
+	/* The "model" event of a model file read (or shared with an AI of this
+	 * process that read it): its role, name, file, SHA-256 and size. */
+	void ModelFields(events::Event& event, const char* role, const std::string& name, const char* file,
+		const std::string& path, bool loaded, double seconds, double bytes) const
+	{
+		event.Str("role", role).Str("name", name).Str("file", file);
+		if (event.On()) {
+			const FileHash hash = HashOf(path);
+			event.Str("sha256", hash.sha256).Int("bytes", hash.bytes);
+		}
+		if (loaded) {
+			event.Num("read_seconds", seconds);
+		} else {
+			event.Null("read_seconds");
+		}
+		event.Num("megabytes", bytes / 1e6);
+	}
+
+	events::Event& SkillFields(events::Event& event) const
+	{
+		if (!hasSkill || std::isnan(skill)) {
+			return event.Null("skill").Str("skill_source", hasSkill ? "missing" : "not an input");
+		}
+		return event.Num("skill", skill).Str("skill_source", skillSource);
+	}
+
 	std::string SkillText() const
 	{
 		if (!hasSkill) {
@@ -2544,6 +2861,14 @@ private:
 			}
 		}
 		Log(Who(unitId) + ": cannot carry out " + order + ": " + reason + "; " + then);
+		const char* code = reason == SEARCH_REFUSED_REASON ? "search_refused"
+			: reason.rfind(AT_ONCE_REASON, 0) == 0         ? "ended_at_once"
+			                                               : "refused";
+		UnitOf(Event(events::Kind::not_carried_out), unitId)
+			.Str("answer", order)
+			.Str("reason", reason)
+			.Str("code", code)
+			.Str("then", events::Code(then));
 	}
 
 	/* A queued order of the unit's batch that was not sent: the history does
@@ -2558,9 +2883,17 @@ private:
 	{
 		history.Record(order.unitId, order.answer, frame);
 		Log(Who(order.unitId) + ": carried out " + order.answer + ", chosen at frame " + std::to_string(order.frame));
+		UnitOf(Event(events::Kind::carried_out), order.unitId)
+			.Str("answer", order.answer)
+			.Int("chosen_frame", order.frame)
+			.Bool("queued", false);
 		for (const std::string& answer : queuedAnswers.Take(order.unitId, order.frame)) {  // a drag counts each order
 			history.Record(order.unitId, answer, frame);
 			Log(Who(order.unitId) + ": carried out " + answer + ", queued at frame " + std::to_string(order.frame));
+			UnitOf(Event(events::Kind::carried_out), order.unitId)
+				.Str("answer", answer)
+				.Int("chosen_frame", order.frame)
+				.Bool("queued", true);
 		}
 	}
 
@@ -3074,6 +3407,46 @@ private:
 			line += text;
 		}
 		Log(line);
+		{
+			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::entities);
+			Unit(event, builder).Array("centre").Item(slots.centreX).Item(slots.centreZ).End().Array("units");
+			for (int slot = 0; slot < slots.units; ++slot) {
+				event.Array(nullptr)
+					.Item(slots.unitIds[slot])
+					.Item(inputs.unitsType[slot])
+					.Item(inputs.unitsSide[slot])
+					.Item(inputs.unitsTask[slot])
+					.Item(inputs.unitsDx[slot])
+					.Item(inputs.unitsDz[slot])
+					.Item(inputs.unitsHealth[slot])
+					.Item(inputs.unitsBuild[slot])
+					.Item(inputs.unitsAge[slot])
+					.Item(inputs.unitsFlags[slot])
+					.End();
+			}
+			event.End().Array("features");
+			for (int slot = 0; slot < slots.features; ++slot) {
+				event.Array(nullptr)
+					.Item(slots.featureIds[slot])
+					.Item(inputs.featuresDx[slot])
+					.Item(inputs.featuresDz[slot])
+					.Item(inputs.featuresMetal[slot])
+					.Item(inputs.featuresEnergy[slot])
+					.Item(inputs.featuresWreck[slot])
+					.End();
+			}
+			event.End().Array("spots");
+			for (int slot = 0; slot < slots.spots; ++slot) {
+				event.Array(nullptr)
+					.Item(slots.spotIndices[slot])
+					.Item(inputs.spotsDx[slot])
+					.Item(inputs.spotsDz[slot])
+					.Item(inputs.spotsMetal[slot])
+					.Item(inputs.spotsState[slot])
+					.End();
+			}
+			event.End();
+		}
 	}
 
 	/* One line with the inputs of a decision as the model got them: every name, and
@@ -3098,6 +3471,29 @@ private:
 			separator = "; ";
 		}
 		Log(line);
+		events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::inputs);
+		if (!event.On()) {
+			return;
+		}
+		Unit(event, builder).Object("inputs");
+		for (const auto& [inputName, categorical] : inputNames) {
+			if (categorical) {
+				const std::string* name = inputs.Name(inputName);
+				if (name == nullptr) {
+					event.Null(inputName.c_str());
+				} else {
+					event.Str(inputName.c_str(), *name);
+				}
+				continue;
+			}
+			const double* number = inputs.Number(inputName);
+			if (number == nullptr) {
+				event.Null(inputName.c_str());
+			} else if (*number != 0.0) {
+				event.Num(inputName.c_str(), *number);  // zeros left out, as in the log
+			}
+		}
+		event.End();
 	}
 
 	/* The kind of a builder, as reason8/context/builders.py tells it from the unit files. */
@@ -3283,6 +3679,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8SetStart(const string& in, const string& in)", asMETHOD(NextOrders, SetStart), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("void Reason8LogStart(float, float, int, int, int)", asMETHOD(NextOrders, LogStart), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result < 0) {
 		throw std::runtime_error("Reason8: cannot register the next order for the scripts");

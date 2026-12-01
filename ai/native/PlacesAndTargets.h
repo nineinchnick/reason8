@@ -40,6 +40,8 @@ struct Candidate {
 	float z = 0.f;
 	int usualRank = 0;     // a metal spot players of this position usually take: 1 for their first, 0 for none
 	std::string what;      // what it is, for the log: a unit or feature name
+	std::string kind;      // what it is, for the events: usual_spot, metal_spot, geothermal_vent, site, unit,
+	                       // feature, under_construction
 };
 
 /* The order that needs a place or a target. */
