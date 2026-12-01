@@ -198,6 +198,9 @@ constexpr int CMD_CAPTURE_ID = 130;
  * the whole decision, from the idle builder to the orders given, batch and
  * places included, and the time all decisions of one frame take. */
 constexpr int TIMES_LOGGED_EVERY = 512;
+/* A decision that takes this long writes where its time went (slow_decision):
+ * a hitch a player would see. */
+constexpr double SLOW_DECISION_MS = 50.0;
 /* The option of a command queued after the unit's others (shift). */
 constexpr short SHIFT_OPTION = 32;
 
@@ -664,9 +667,57 @@ public:
 			return nullptr;
 		}
 		const auto start = std::chrono::steady_clock::now();
+		phases = Phases();
+		phases.start = start;
+		phases.searchMilliseconds = searchMilliseconds;
+		phases.searchPlaces = siteSearches.Charged();
+		phases.writeMilliseconds = events::WriteMilliseconds();
 		IUnitTask* task = DecideAndGive(unit);
-		Timed(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		const double milliseconds
+			= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		Timed(milliseconds);
+		if (milliseconds >= SLOW_DECISION_MS) {
+			SlowDecision(unit, milliseconds);
+		}
 		return task;
+	}
+
+	/* Where the time of one decision went, by its steps, for a slow one. */
+	struct Phases {
+		std::chrono::steady_clock::time_point start;
+		double ended = 0.0;     // the order it was on, ended
+		double decided = 0.0;   // the model's answers and the choice
+		double prepared = 0.0;  // places and targets, the choices drawn again
+		double fellBack = 0.0;
+		double batched = 0.0;   // the later orders of a batch
+		double searchMilliseconds = 0.0;  // the site searches' total before it
+		std::int64_t searchPlaces = 0;
+		double writeMilliseconds = 0.0;  // writing the event file, before it
+		int draws = 0;
+		std::string answer;
+	};
+
+	double Since(const Phases& at) const
+	{
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at.start).count();
+	}
+
+	/* A decision that took SLOW_DECISION_MS or more: where its time went. */
+	void SlowDecision(CCircuitUnit* unit, double milliseconds)
+	{
+		UnitOf(Event(events::Kind::slow_decision), unit->GetId())
+			.Num("ms", milliseconds)
+			.Num("ended_ms", phases.ended)
+			.Num("decided_ms", phases.decided - phases.ended)
+			.Num("prepared_ms", phases.prepared - phases.decided)
+			.Num("fell_back_ms", phases.fellBack - phases.prepared)
+			.Num("batched_ms", phases.batched - phases.fellBack)
+			.Num("given_ms", milliseconds - phases.batched)
+			.Num("search_ms", searchMilliseconds - phases.searchMilliseconds)
+			.Int("search_places", siteSearches.Charged() - phases.searchPlaces)
+			.Num("write_ms", events::WriteMilliseconds() - phases.writeMilliseconds)
+			.Int("draws", phases.draws)
+			.Str("answer", phases.answer);
 	}
 
 	/* What GiveOrder does, untimed. */
@@ -693,16 +744,21 @@ public:
 			Busy(fight.unitId, fight.givenFrame);  // not idle build power from now on
 			return Give(unit, fight);
 		}
+		phases.ended = Since(phases);
 		std::string answer = Decide(unit);
+		phases.decided = Since(phases);
+		phases.answer = answer;
 		std::optional<OwnOrder> order;
 		for (int drawn = 0; !answer.empty() && drawn < MAX_DRAWS; ++drawn) {
 			std::string reason;
+			++phases.draws;
 			order = Prepare(unit, answer, reason);
 			if (order) {
 				break;
 			}
 			answer = DecideWithout(unit, answer, reason);
 		}
+		phases.prepared = Since(phases);
 		if (!order && !answer.empty()) {
 			// drawn but never tried: not held back, so the fallback can still try it
 			if (book.Dropped(unit->GetId(), answer)) {
@@ -716,6 +772,7 @@ public:
 		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
 			order = FallBack(unit);
 		}
+		phases.fellBack = phases.batched = Since(phases);
 		if (!order) {
 			if (lastOutcome == Outcome::NO_ANSWERS) {
 				return nullptr;
@@ -739,6 +796,7 @@ public:
 		if (policyModel != nullptr && order->command != Command::WAIT) {
 			batch = Batch(unit, *order);
 		}
+		phases.batched = Since(phases);
 		batchTaken = BatchTaken();
 		return Give(unit, *order, batch);
 	}
@@ -3486,6 +3544,7 @@ private:
 	int lastVectorFrame = -1;
 	Inputs previousVector;  // the one of the last frame before that one's
 	int previousVectorFrame = -1;
+	Phases phases;  // of the decision going on
 	static_assert(static_cast<int>(Outcome::NO_ANSWERS) == 3, "outcomes holds one count per Outcome");
 	int outcomes[4] = {};  // decisions by outcome (Choice.h), and what came of them, for the summary
 	long ordersGiven = 0;

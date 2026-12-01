@@ -73,6 +73,8 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(decision_times, "final decisions median_ms p99_ms max_ms frames frame_median_ms frame_p99_ms frame_max_ms " \
 		"search_places search_ms empty_ring_places empty_ring_ms search_refused searches_skipped") \
 	KIND(policy_times, "gather_ms network_ms decisions") \
+	KIND(slow_decision, "unit unit_def builder_kind ms ended_ms decided_ms prepared_ms fell_back_ms batched_ms given_ms " \
+		"search_ms search_places write_ms draws answer") \
 	KIND(army_base, "x z") \
 	KIND(threat_begins, "threat threat_kind first_frame x z reaction_s") \
 	KIND(threat_over, "threat threat_kind decisions answers") \
@@ -241,6 +243,9 @@ void Close(int skirmishAIId, int teamId, int frame);
 
 /* Whether lines are written. */
 bool On();
+
+/* The time spent writing the file so far. */
+double WriteMilliseconds();
 
 /* The file, empty when there is none. */
 std::string Path();

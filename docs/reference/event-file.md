@@ -342,6 +342,14 @@ gone only `unit`:
 `policy_times`
 : `gather_ms`, `network_ms` (means), `decisions`.
 
+`slow_decision`
+: A decision that took 50 ms or more, where its time went: `ms` in all, then
+  by step, `ended_ms` (ending the order the builder was on), `decided_ms` (the
+  model and the choice), `prepared_ms` (places and targets, choices drawn
+  again), `fell_back_ms`, `batched_ms` (later orders of a batch), `given_ms`;
+  `search_ms` and `search_places` of BARb's site finder, `write_ms` of the
+  event file, `draws`, `answer`.
+
 The pings to the team about big fights
 ([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)), whose
 `tally` holds what the fight was: `enemy_most` (the most enemy army seen near
