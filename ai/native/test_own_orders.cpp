@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -429,6 +430,19 @@ void AFactoryIsHelpedOnlyWhenItIsTheBottleneck()
 	EXPECT(reason8::HelperDraw(100.f, 0.f, 300.f) == 0.f);
 }
 
+void AnIdleRezbotWaitsLongerEachTime()
+{
+	EXPECT(reason8::RezbotWaitFrames(1) == reason8::NOTHING_WAIT_FRAMES);
+	EXPECT(reason8::RezbotWaitFrames(2) == 2 * reason8::NOTHING_WAIT_FRAMES);
+	EXPECT(reason8::RezbotWaitFrames(4) == 8 * reason8::NOTHING_WAIT_FRAMES);
+	EXPECT(reason8::RezbotWaitFrames(5) == reason8::REZBOT_WAIT_CAP_FRAMES);
+	EXPECT(reason8::RezbotWaitFrames(1000) == reason8::REZBOT_WAIT_CAP_FRAMES);
+	const std::set<std::pair<int, int>> before = {{0, 12}, {1, 40}};
+	EXPECT(!reason8::EnteredReach(before, before));
+	EXPECT(!reason8::EnteredReach(before, std::set<std::pair<int, int>>{{0, 12}}));  // one left: nothing new
+	EXPECT(reason8::EnteredReach(before, std::set<std::pair<int, int>>{{0, 12}, {1, 41}}));
+}
+
 }  // namespace
 
 int main()
@@ -453,6 +467,7 @@ int main()
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
+	AnIdleRezbotWaitsLongerEachTime();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

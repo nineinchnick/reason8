@@ -684,8 +684,17 @@ public:
 			OwnOrder wait = NewOrder(unit, "");
 			wait.command = Command::WAIT;
 			// a search the budget refused: the site may be searched for next frame
-			wait.untilFrame = wait.givenFrame + (decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES);
+			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
+			if (IsRezbot(unit->GetCircuitDef())) {
+				RezbotWait& waiting = rezbotWaits[unit->GetId()];
+				frames = RezbotWaitFrames(++waiting.times);
+				waiting.inReach = TargetsInReach(unit);
+				waiting.checked = circuit->GetLastFrame();
+			}
+			wait.untilFrame = wait.givenFrame + frames;
 			order = wait;
+		} else {
+			rezbotWaits.erase(unit->GetId());  // given work
 		}
 		std::vector<OwnOrder> batch;
 		if (policyModel != nullptr && order->command != Command::WAIT) {
@@ -693,6 +702,57 @@ public:
 		}
 		batchTaken = BatchTaken();
 		return Give(unit, *order, batch);
+	}
+
+	/* The targets of every job a rezbot can do that are in its reach now, as
+	 * (job, target id). */
+	std::set<std::pair<int, int>> TargetsInReach(CCircuitUnit* unit)
+	{
+		std::set<std::pair<int, int>> found;
+		CCircuitDef* def = unit->GetCircuitDef();
+		const std::vector<std::string>& jobs = Jobs();
+		for (std::size_t job = 0; job < jobs.size(); ++job) {
+			if (!CanGive(def, Kind(def), jobs[job])) {
+				continue;
+			}
+			std::vector<Candidate> candidates;
+			std::vector<Command> commands;
+			JobTargets(unit, jobs[job], candidates, commands);
+			for (std::size_t index = 0; index < candidates.size(); ++index) {
+				// a factory comes and goes as it is the bottleneck or not between two units:
+				// not something that entered the reach
+				if (commands[index] != Command::GUARD) {
+					found.insert({static_cast<int>(job), candidates[index].id});
+				}
+			}
+		}
+		return found;
+	}
+
+	/* A rezbot that waits is decided for again at once when a target it did
+	 * not have when it began to wait enters its reach. */
+	bool Woken(CCircuitUnit* unit, int frame)
+	{
+		const auto waiting = rezbotWaits.find(unit->GetId());
+		if (waiting == rezbotWaits.end() || frame - waiting->second.checked < REACH_CHECK_FRAMES) {
+			return false;
+		}
+		waiting->second.checked = frame;
+		const std::set<std::pair<int, int>> now = TargetsInReach(unit);
+		if (!EnteredReach(waiting->second.inReach, now)) {
+			return false;
+		}
+		// a job held back for want of a target has one now; the count of waits in a row
+		// goes on until the rezbot is given work, so that a busy place does not wake it
+		// more often than once per target
+		for (const auto& target : now) {
+			if (waiting->second.inReach.count(target) == 0) {
+				book.Release(unit->GetId(), Jobs()[target.first]);
+			}
+		}
+		waiting->second.inReach = now;
+		Log(Who(unit->GetId()) + ": something entered its reach; the model decides again");
+		return true;
 	}
 
 	/* One decision took `milliseconds`: kept with the frame's, and the
@@ -923,6 +983,7 @@ public:
 		// a new unit: nothing known of a gone one whose id it got
 		seen.Forget(unitId);
 		worked.erase(unitId);
+		rezbotWaits.erase(unitId);
 		lastStarted.erase(unitId);
 		for (auto& [builder, started] : lastStarted) {
 			if (started == unitId) {
@@ -1763,7 +1824,7 @@ private:
 		if (order.command == Command::FIGHT) {
 			Log(Who(order.unitId) + ": " + FIGHT_LINE);
 		} else if (order.command == Command::WAIT) {
-			Log(Who(order.unitId) + ": waits " + std::to_string(NOTHING_WAIT_FRAMES / FRAMES_PER_SEC)
+			Log(Who(order.unitId) + ": waits " + std::to_string((order.untilFrame - order.givenFrame) / FRAMES_PER_SEC)
 				+ " s, then the model decides again");
 		} else {
 			Log(Who(order.unitId) + ": gave " + order.answer + ": " + Described(order));
@@ -2130,6 +2191,9 @@ private:
 				continue;
 			}
 			if (order.command == Command::WAIT) {
+				if (Woken(unit, frame)) {
+					ending.emplace_back(unit, End::TIMED_OUT);
+				}
 				continue;
 			}
 			if (order.command == Command::GUARD && frame % HELP_CHECK_FRAMES == 0
@@ -2164,8 +2228,10 @@ private:
 			}
 		}
 		for (auto& [unit, end] : ending) {
-			if (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED) {
-				unit->GetUnit()->Stop(0, INT_MAX);
+			const auto ended = orders.find(unit->GetId());
+			const bool waits = ended != orders.end() && ended->second.order.command == Command::WAIT;
+			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED)) {
+				unit->GetUnit()->Stop(0, INT_MAX);  // a wait has no command to stop
 			}
 			EndOrder(unit, end);
 		}
@@ -3043,6 +3109,14 @@ private:
 		return lists ? CONSTRUCTION : OTHER_BUILDER;
 	}
 
+	/* A rezbot, a mobile builder that only does jobs: what it can do changes
+	 * when a target enters its reach, so it waits longer each time in a row it
+	 * can do nothing (RezbotWaitFrames). */
+	static bool IsRezbot(const CCircuitDef* def)
+	{
+		return Kind(def) == OTHER_BUILDER;
+	}
+
 	/* Whether the builder can ever give `answer`: a unit of its build list, or a job
 	 * its unit definition allows. Factories take no jobs. What the team cannot afford
 	 * stays possible (ADR 0007). */
@@ -3127,6 +3201,13 @@ private:
 	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
 	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
 	std::unordered_map<int, int> factoryRests;  // by factory: no guard until this frame (HELP_REST_FRAMES)
+	/* A rezbot that could do nothing the last times in a row. */
+	struct RezbotWait {
+		int times = 0;  // in a row
+		std::set<std::pair<int, int>> inReach;  // its targets when it began to wait (TargetsInReach)
+		int checked = 0;  // the frame they were last looked for
+	};
+	std::unordered_map<int, RezbotWait> rezbotWaits;  // by unit
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again

@@ -88,6 +88,32 @@ constexpr int GUARD_FRAMES = 60 * 30;
 /* A builder for which the model chose nothing waits this long and is decided
  * for again: 5 s of game time. */
 constexpr int NOTHING_WAIT_FRAMES = 5 * 30;
+/* A rezbot, which only does jobs, can do something new only when a target
+ * enters its reach, the JOB_RADIUS around it: each time in a row it can do
+ * nothing it waits twice as long as the time before, from NOTHING_WAIT_FRAMES
+ * up to this, and is decided for again at once when a target it did not have
+ * enters its reach, looked for this often (a wide circle full of features). */
+constexpr int REZBOT_WAIT_CAP_FRAMES = 60 * 30;
+constexpr int REACH_CHECK_FRAMES = 6 * 30;
+
+/* How long a rezbot waits the `times`-th time in a row it can do nothing (1
+ * for the first). */
+inline int RezbotWaitFrames(int times)
+{
+	int frames = NOTHING_WAIT_FRAMES;
+	for (int time = 1; time < times && frames < REZBOT_WAIT_CAP_FRAMES; ++time) {
+		frames *= 2;
+	}
+	return std::min(frames, REZBOT_WAIT_CAP_FRAMES);
+}
+
+/* Whether `now` holds a target that `before` did not: something entered the
+ * reach of a rezbot since it began to wait. */
+template <typename Set>
+bool EnteredReach(const Set& before, const Set& now)
+{
+	return std::any_of(now.begin(), now.end(), [&](const auto& target) { return before.count(target) == 0; });
+}
 /* A build that started nothing is given at most this many times, the place
  * chosen again each time without the ones refused: the engine drops a build
  * order now and then (BARb gives it twice) and a site can be blocked. */

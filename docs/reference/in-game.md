@@ -848,9 +848,20 @@ Waiting, and BARb
   be given, the most likely answers the mask leaves, below 10% too, are tried
   in their order, at most five: the first that can be given is the order, as a
   player whose first idea does not work does the next best thing that does.
-  When none can, the builder waits 5 s and the model decides again. Only a
-  unit the model has no answers for at all is left to BARb, until BARb gives
-  it something to do; BARb's orders to it enter the model's order history.
+  When none can, the builder waits 5 s and the model decides again. A rezbot,
+  which only does jobs, can do something new only when a target enters its
+  reach, the 1,500 around it: each time in a row it can do nothing it waits
+  twice as long, 5, 10, 20, 40 and then 60 s at most, and is decided for again
+  at once when a target it did not have when it began to wait (a unit to help
+  build or repair, a feature to reclaim or resurrect) enters its reach, looked
+  for every 6 s; a factory that is the bottleneck or not between two of its
+  units does not count as entering it. The wait ends without a stop command:
+  the rezbot has none to stop. The jobs that have a new target are then no
+  longer held back, and the count of waits goes on until it is given work, so
+  that a place where targets keep coming does not wake it more often than once
+  per target. Only a unit the model has no answers for at all is left to BARb,
+  until BARb gives it something to do; BARb's orders to it enter the model's
+  order history.
 
 ```mermaid
 flowchart TD
@@ -995,8 +1006,12 @@ Log
   An order ends with `ended done`, `unfinished` (the builder is idle and what
   it started is still under construction), `nothing started`, `stuck`,
   `timed out` (a guard of a minute), `not needed` (a guard of a factory that
-  is no longer the bottleneck) or `destroyed`. A construction turret put on
-  fight logs
+  is no longer the bottleneck) or `destroyed`.
+
+  A wait is logged as `waits 20 s, then the model decides again` with its
+  length; when something enters a waiting rezbot's reach, the line
+  `something entered its reach; the model decides again` follows. A
+  construction turret put on fight logs
   `on fight next to its own place; the model does not decide for it`, which
   `reason8 bot check` counts as `towers_on_fight`, the end of that order not
   among the own orders' ends; a turret takes no decisions, so `by_kind` has

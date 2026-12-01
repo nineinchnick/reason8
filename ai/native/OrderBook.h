@@ -124,6 +124,16 @@ public:
 		return true;
 	}
 
+	/* `answer` is no longer held back for the builder: what kept it from being
+	 * carried out has changed. */
+	void Release(int unitId, const std::string& answer)
+	{
+		const auto unit = heldBack.find(unitId);
+		if (unit != heldBack.end()) {
+			unit->second.erase(answer);
+		}
+	}
+
 	/* Whether `answer` is held back for the builder at `frame`. */
 	bool HeldBack(int unitId, const std::string& answer, int frame) const
 	{
