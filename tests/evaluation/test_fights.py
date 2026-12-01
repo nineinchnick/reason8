@@ -1,0 +1,176 @@
+"""Tests for `reason8 eval fights` (no engine, game files or data needed)."""
+
+import math
+
+import numpy as np
+import polars as pl
+import pytest
+
+from reason8.bot import army_answers
+from reason8.evaluation import fights
+
+
+def test_built_metal_counts_finished_units_until_lost_or_given():
+    events = pl.DataFrame(
+        {
+            "frame": [0, 100, 0, 200, 1900, 0, 300, 2000],
+            "kind": [
+                "created",
+                "finished",
+                "created",
+                "finished",
+                "destroyed",
+                "created",
+                "finished",
+                "given",
+            ],
+            "unit_id": [1, 1, 2, 2, 2, 3, 3, 3],
+            "unit_def": ["mex", "mex", "tank", "tank", "tank", "tank", "tank", "tank"],
+            "team": [0, 0, 0, 0, 0, 0, 0, 1],
+            "from_team": [None, None, None, None, None, None, None, 0],
+        },
+        schema_overrides={"from_team": pl.Int32},
+    )
+    found = fights.built_metal(events, {"mex": 50.0, "tank": 100.0}, (1, 2))
+    by = {(row["team"], row["minute"]): row["built_metal"] for row in found.iter_rows(named=True)}
+    # minute 1 (frame 1800): the extractor and both tanks
+    assert by[(0, 1)] == 250.0
+    # minute 2 (frame 3600): one tank destroyed, the other given to team 1
+    assert by[(0, 2)] == 50.0
+    assert by[(1, 2)] == 100.0
+
+
+def test_with_answers_matches_the_librarys_threat_of_the_same_kind():
+    counts: dict[int, dict] = {}
+    lines = [
+        "model army_v2 (the army model) from reason8/army.r8army: 1 weights",
+        "frame 3600: threat 4 front begins at frame 3590 at 2350 4120; reaction 0 s",
+        "frame 3741: threat 4 front: sends 6 units (101,102,103,104,105,106) to 2400 4100 "
+        "by move, decided at frame 3600, 151 frames after the threat began",
+        "frame 5000: threat 5 economy begins at frame 5000 at 100 100; reaction 0 s",
+    ]
+    for line in lines:
+        army_answers.count_line(counts, 2, line)
+    threats = pl.DataFrame(
+        {"team": [2, 2, 2, 3], "kind": ["front", "economy", "front", "front"]},
+        schema={"team": pl.Int32, "kind": pl.String},
+    ).with_columns(pl.Series("first", [3560, 5010, 9000, 3600], pl.Int64))
+    found = fights.with_answers(threats, counts)
+    assert found["answered"].to_list() == [True, False, False, None]
+    assert found["first_send_s"][0] == pytest.approx((3741 - 3560) / 30)
+    assert found["first_send_s"][1:].to_list() == [None, None, None]
+
+
+def _threats(run: str, values: dict[tuple[int, str], list[float]]) -> pl.DataFrame:
+    rows = []
+    for (seed, side), lost in values.items():
+        for index, value in enumerate(lost):
+            rows.append(
+                {
+                    "run": run,
+                    "seed": seed,
+                    "side": side,
+                    "team": index % 2,
+                    "evaluated": index % 2 == 0,
+                    "lost_value": value,
+                    "killed_value": 2 * value,
+                    "extractors_lost": 1,
+                    "structures_lost": 2,
+                    "enemy_value": 10.0,
+                    "enemy_died_value": 2.0,
+                    "enemy_left_value": 3.0,
+                    "army_before": 5.0,
+                    "army_after": 15.0,
+                    "answered": index == 0,
+                    "first_send_s": 4.0 if index == 0 else None,
+                }
+            )
+    return pl.DataFrame(rows)
+
+
+def _teams(run: str, seeds: list[int]) -> pl.DataFrame:
+    rows = []
+    for seed in seeds:
+        for side in ("a", "b"):
+            for team, evaluated in ((0, True), (1, False)):
+                rows.append(
+                    {
+                        "run": run,
+                        "seed": seed,
+                        "side": side,
+                        "team": team,
+                        "evaluated": evaluated,
+                        **{
+                            f"built_metal_{minute}": 50.0 if evaluated else 100.0
+                            for minute in fights.ECONOMY_MINUTES
+                        },
+                        "fighters_10": 30.0 if evaluated else 10.0,
+                        "lost_at_home_10": 7.0,
+                        "extractors_10": 4,
+                        "extractors_mean": 3.5,
+                        "_army_enemy": 1.0,
+                        "_army": 4.0,
+                        "units_taken": 6 if evaluated else None,
+                    }
+                )
+    return pl.DataFrame(rows)
+
+
+def test_game_measures_take_the_evaluated_teams_of_each_game():
+    threats = _threats("r", {(1, "a"): [10.0, 99.0, 30.0, 99.0], (1, "b"): [4.0, 99.0]})
+    games = fights.game_measures(threats, _teams("r", [1]))
+    first = games.filter(pl.col("side") == "a").row(0, named=True)
+    assert first["lost_per_threat"] == 20.0
+    assert first["killed_per_threat"] == 40.0
+    assert first["exchange"] == pytest.approx(2 / 3)
+    assert first["enemy_gone"] == 0.5
+    assert first["enemy_died"] == 0.2
+    assert first["army_came_per_threat"] == 10.0
+    assert first["threats_per_team"] == 2.0
+    assert first["sent"] == 0.5
+    assert first["first_send_s"] == 4.0
+    assert first["units_taken_per_team"] == 6.0
+    assert first["built_metal_20"] == pytest.approx(math.log(0.5))
+    assert first["fighters_10"] == pytest.approx(math.log(3))
+    assert first["enemy_side"] == 0.25
+    assert games.filter(pl.col("side") == "b")["threats_per_team"][0] == 1.0
+
+
+def _games(values: list[float]) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "x": values,
+            "side": ["a", "b"] * (len(values) // 2),
+        }
+    )
+
+
+def test_interval_is_students():
+    mean, low, high = fights.interval(_games([1.0, 3.0]), "x")
+    assert (mean, low, high) == pytest.approx((2.0, 2.0 - 12.71, 2.0 + 12.71))
+
+
+def test_difference_finds_a_shift_and_not_noise():
+    generator = np.random.default_rng(1)
+    first = _games(list(generator.normal(0, 1, 40)))
+    same = _games(list(generator.normal(0, 1, 40)))
+    shifted = _games(list(generator.normal(2, 1, 40)))
+    change, low, high = fights.difference(first, shifted, "x")
+    assert low > 0 and low < change < high
+    _, low, high = fights.difference(first, same, "x")
+    assert low < 0 < high
+
+
+def test_spread_and_detectable():
+    one, two = _games([1.0, 3.0]), _games([10.0, 12.0])  # pooled within each run
+    assert fights.spread([one, two], "x") == pytest.approx(math.sqrt(2))
+    assert fights.detectable(1.0, 2) == pytest.approx(fights.Z_POWER)
+
+
+def test_compare_says_whether_runs_differ():
+    first = fights.game_measures(
+        _threats("one", {(1, "a"): [10.0, 0.0], (1, "b"): [12.0, 0.0], (2, "a"): [11.0, 0.0]}),
+        _teams("one", [1, 2]),
+    )
+    lines = fights.compare(first, first, ("one", "again"))
+    assert lines[-2] == "The runs do not differ in any measure."
