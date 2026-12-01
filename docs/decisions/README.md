@@ -31,6 +31,7 @@ number and add it to the list below, under its heading.
 
 - [0008. Build on BARb's library and give our own orders](0008-build-on-barbs-library-and-give-our-own-orders.md)
 - [0017. Answer threats with a first army model](0017-answer-threats-with-a-first-army-model.md)
+- [0018. Ping the team about big fights on the map](0018-ping-the-team-about-big-fights.md)
 
 ## Data
 
