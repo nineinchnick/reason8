@@ -470,8 +470,9 @@ The event file
   threats and answers, the model files read with their SHA-256, goes as one
   JSON line each into a file of the game in the engine's writable data
   directory, `reason8/events/` next to its log and demos
-  ([`event-file.md`](event-file.md)); the AI option `event_file=off` writes
-  none.
+  ([`event-file.md`](event-file.md),
+  [ADR 0019](../decisions/0019-report-through-an-event-file.md)); the AI
+  option `event_file=off` writes none.
 
 Our changes to BARb's own files
 

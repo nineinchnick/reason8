@@ -2,9 +2,10 @@
 
 Our BARb library writes what it did in a game to a file of its own, one JSON
 object per line, and `reason8 bot check`, `reason8 eval fights` and the
-comparisons of the inputs read that file. This document is the schema: where
-the file goes, how it is written, what every line holds, and how a reader
-treats what it does not know.
+comparisons of the inputs read that file. The engine's log is for people
+([ADR 0019](../decisions/0019-report-through-an-event-file.md)). This document
+is the schema: where the file goes, how it is written, what every line holds,
+and how a reader treats what it does not know.
 
 ## Where it goes
 
