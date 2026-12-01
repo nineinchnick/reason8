@@ -24,7 +24,12 @@ entities of the policy table's timelines (`reason8.context.entities`):
     (`GROUP_OVERLAP`).
 ``threats``
     One row per threat to a player (`reason8.analysis.army.EPISODE_KINDS`), with every event
-    of it, what was hit and by what, and the enemy army the team saw near it.
+    of it, what was hit and by what, and the enemy army the team saw near it; and as
+    outcomes, never inputs, what happened at it (``outcome_*``,
+    `reason8.analysis.threat_outcomes`, as ``reason8 eval fights`` measures the bot's
+    threats): what the player lost and killed there, the enemy army that came and what
+    became of it, how much of the player's army came, and from state format 8 the damage
+    taken and dealt.
 ``answers``
     For each threat with a whole minute after it, and for its control moment (the same
     player at a quiet time, measured against the same place), what the player did in the
@@ -83,10 +88,14 @@ import numpy as np
 import polars as pl
 
 from reason8.analysis import army as analysis
+from reason8.analysis import threat_outcomes
 from reason8.analysis import unit_classes as classes
+from reason8.analysis.player_objectives import _lives
 from reason8.context import builders, policy
 from reason8.context import table as decision_table
 from reason8.context.entities import read_timelines
+from reason8.evaluation import breakdown
+from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.openings import dataset as openings
@@ -721,6 +730,65 @@ def threat_rows(
     return threats.with_columns(
         pl.Series("by_class", by_class, pl.String),
         *[pl.Series(name, values) for name, values in rows.items()],
+    )
+
+
+#: What happened at a threat (`reason8.analysis.threat_outcomes`), as columns of the threats.
+OUTCOMES = {name: f"outcome_{name}" for name in list(threat_outcomes.THREAT_SCHEMA)[7:]}
+#: The state tables the outcomes read besides the events and hits.
+OUTCOME_TABLES = ("game", "units", "unit_damage")
+_KINDS: dict[str, pl.DataFrame] = {}
+
+
+def unit_kinds(content: Path, game_version: str) -> pl.DataFrame:
+    """The unit kinds and values of a game version (`reason8.evaluation.breakdown.
+    kinds_table`), read once per process."""
+    if game_version not in _KINDS:
+        _KINDS[game_version] = breakdown.kinds_table(game_unit_defs(content, game_version))
+    return _KINDS[game_version]
+
+
+def with_outcomes(
+    threats: pl.DataFrame,
+    game: analysis.Game,
+    events: pl.DataFrame,
+    found: dict[str, pl.DataFrame],
+    game_version: str,
+    settings: dict,
+    span: int,
+) -> pl.DataFrame:
+    """`threats` (`threat_rows`) with what happened at each (`OUTCOMES`), from the game's
+    state tables `found` (`reason8.headless.tables.read_game`) up to `span`, measured as
+    ``reason8 eval fights`` measures the bot's threats."""
+    columns = [pl.lit(None, pl.Float64).alias(name) for name in OUTCOMES.values()]
+    if threats.height == 0:
+        return threats.with_columns(columns)
+    kinds = unit_kinds(settings["content"], game_version)
+    life_events = _lives(
+        found["events"]
+        .filter(pl.col("frame") <= span)
+        .with_columns(pl.col("team").cast(pl.Int16), pl.col("from_team").cast(pl.Int16))
+    )
+    deaths = breakdown.enemy_deaths(
+        life_events, found["units"], found["hits"], kinds, game.teams
+    ).with_columns(pl.col("killer").cast(pl.Int64))
+    format_8 = int(found["game"]["version"][0]) >= state_tables.ARMY_FORMAT
+    outcomes = threat_outcomes.threat_rows(
+        game,
+        events,
+        deaths,
+        span,
+        found["unit_damage"].filter(pl.col("frame") <= span) if format_8 else None,
+    )
+    return threats.join(
+        outcomes.select(
+            pl.col("team").cast(threats.schema["team"]),
+            "kind",
+            pl.col("first").cast(threats.schema["frame"]).alias("frame"),
+            *[pl.col(name).cast(pl.Float64).alias(alias) for name, alias in OUTCOMES.items()],
+        ),
+        on=["team", "kind", "frame"],
+        how="left",
     )
 
 
@@ -1522,6 +1590,15 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
         game, hurt, visibility, players, span, sighted_senses=SIGHTED_SENSES
     )
     threats = threat_rows(game, events_found, settings["class_of"])
+    threats = with_outcomes(
+        threats,
+        game,
+        events_found,
+        {"events": events, "hits": hits, **{name: state(name) for name in OUTCOME_TABLES}},
+        game_row["game"],
+        settings,
+        span,
+    )
     orders = Orders(game, steps, gestures)
     answers = answer_rows(threats, orders, span)
     decisions = decision_rows(game, threats, answers, orders, span)
@@ -1597,7 +1674,7 @@ def load_settings(data: Path, policy_dir: Path) -> dict[str, Any]:
     the decision table it was built from, next to it."""
     manifest = json.loads((policy_dir / "manifest.json").read_text())
     decisions = policy_dir.parent / manifest["decision_table"]["name"]
-    return analysis.load_settings(data, policy_dir, decisions)
+    return {**analysis.load_settings(data, policy_dir, decisions), "content": data / "bar"}
 
 
 def build(
