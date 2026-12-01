@@ -174,6 +174,9 @@ The models:
 - [`answering-threats-together.md`](research/answering-threats-together.md):
   the army model that answers all open threats at once, from what the team
   could know, against rules, the model of single threats and in the game.
+- [`measuring-fights.md`](research/measuring-fights.md): why runs of the same
+  bot differ, and which measures (the fights at threats, the economy at 10:00)
+  tell two runs apart in how many games.
 
 Prior work:
 
