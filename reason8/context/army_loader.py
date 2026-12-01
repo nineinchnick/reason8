@@ -250,12 +250,10 @@ class ArmyGame:
         types = np.where(in_sight, game.unit_type[life], self.radar_type).astype(np.int32)
         x, z = game.unit_x[life].copy(), game.unit_z[life].copy()
         if moves.any():
-            wanted = (unit_ids[moves].astype(np.int64) << 32) | until[moves].astype(np.int64)
-            place = np.searchsorted(game.place_key, wanted, side="right") - 1
-            valid = place >= 0
-            valid[valid] = (game.place_key[place[valid]] >> 32) == unit_ids[moves][valid]
+            found = game.track(unit_ids[moves], until[moves], game.from_frame[life[moves]])
+            valid = found["found"]
             mx, mz = x[moves], z[moves]
-            mx[valid], mz[valid] = game.place_x[place[valid]], game.place_z[place[valid]]
+            mx[valid], mz[valid] = found["x"][valid], found["z"][valid]
             x[moves], z[moves] = mx, mz
         # last seen on radar only: where radar showed it; never in sight: not known to move
         error_x, error_z = radar_error(unit_ids, frame)

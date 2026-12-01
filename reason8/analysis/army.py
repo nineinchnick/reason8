@@ -266,23 +266,21 @@ class Game:
         return np.where(ok, found, -1)
 
     def places(self, lives: np.ndarray, frame: int | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Where each life's unit was at `frame` (its last snapshot or unit line; a
-        structure where it was created)."""
+        """Where each life's unit was at `frame` (its last snapshot, unit line or, from
+        state format 8, position each second; a structure where it was created)."""
         lives = np.asarray(lives, np.int64)
         x = self.life_x[lives].copy()
         z = self.life_z[lives].copy()
         frames = np.broadcast_to(np.asarray(frame, np.int64), lives.shape)
         timed = self.life_moves[lives] | (self.life_finished[lives] > frames)
         if timed.any():
-            ids = self.life_id[lives[timed]]
-            wanted = (ids << 32) | frames[timed]
-            keys = self.entities.place_key
-            found = np.searchsorted(keys, wanted, side="right") - 1
-            ok = found >= 0
-            ok[ok] = (keys[found[ok]] >> 32) == ids[ok]
+            found = self.entities.track(
+                self.life_id[lives[timed]], frames[timed], self.life_from[lives[timed]]
+            )
+            ok = found["found"]
             sub_x, sub_z = x[timed], z[timed]
-            sub_x[ok] = self.entities.place_x[found[ok]]
-            sub_z[ok] = self.entities.place_z[found[ok]]
+            sub_x[ok] = found["x"][ok]
+            sub_z[ok] = found["z"][ok]
             x[timed], z[timed] = sub_x, sub_z
         return x, z
 
