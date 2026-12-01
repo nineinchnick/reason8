@@ -1448,7 +1448,7 @@ def load_settings(data: Path) -> dict[str, Any]:
     )
     return {
         "policy": policy,
-        "states": data / "state-v7",
+        "states": data / decision_table.STATE_AREA,
         "tables": data / "tables",
         "unit_class": unit_class,
         "class_of": class_of,

@@ -2,12 +2,12 @@
 
 Usage::
 
-    uv run reason8 analysis player-objectives           # data/state-v7 -> player-objectives/
+    uv run reason8 analysis player-objectives           # data/state-v8 -> player-objectives/
     uv run reason8 analysis player-objectives --report  # docs/research/player-objectives.md
 
 A team's result says little about one of its eight players. This pass computes, per player
-(a team in BAR's terms) of every re-simulated game in state format 7 (``data/state-v7``, the
-first 20 minutes), what the game's end-of-game statistics mark on their charts, the
+(a team in BAR's terms) of every re-simulated game (``data/state-v8``, its first 20
+minutes), what the game's end-of-game statistics mark on their charts, the
 ``MILESTONES`` and strikes of BAR's team stats gadget (``luarules/gadgets/api_teamstats.lua``),
 taken as close to the gadget's rules as the state tables allow, and a few measures of its own
 by role: how long a position held, what it destroyed and lost, how much of the enemy's army
@@ -1053,7 +1053,7 @@ def build(
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--state-dir", type=Path, help="default: <data dir>/state-v7")
+    parser.add_argument("--state-dir", type=Path, help="default: <data dir>/state-v8")
     parser.add_argument(
         "--tables", type=Path, help="the replay tables (default: <data dir>/tables)"
     )
