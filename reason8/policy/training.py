@@ -83,7 +83,7 @@ HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
 
 @dataclass
 class Config:
-    name: str = "neural_policy_v1"
+    name: str = "neural_policy_v2"
     epochs: float = 6.0
     batch: int = 1024
     learning_rate: float = 1e-3

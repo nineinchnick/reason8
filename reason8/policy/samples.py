@@ -165,7 +165,7 @@ STEP_COLUMNS = [
 ]
 
 
-def cache_dir(name: str = "policy_samples_v1") -> Path:
+def cache_dir(name: str = "policy_samples_v2") -> Path:
     return data_dir() / "cache" / name
 
 

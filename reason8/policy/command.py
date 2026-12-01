@@ -2,18 +2,18 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v1/
-    uv run reason8 policy train                   # -> data/models/neural_policy_v1.pt
-    uv run reason8 policy train --no-entities --name neural_policy_v1_no_entities
-    uv run reason8 policy score data/models/neural_policy_v1.pt ... --split validation
-    uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v2/
+    uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
+    uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
+    uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
+    uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
     uv run reason8 policy vectors                 # tests/models/policy_vectors.json
-    uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
-    uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
-    uv run reason8 policy draws data/models/neural_policy_v1_no_strategy.pt
+    uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
+    uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
+    uv run reason8 policy draws data/models/neural_policy_v2_no_strategy.pt
 
-`prepare` turns every decision step of the decision table (``context_v3``) and the policy
-table (``policy_v1``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
+`prepare` turns every decision step of the decision table (``context_v4``) and the policy
+table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
 of the trees' file, and scores the trees on the held-out steps. `train` fits the network
 (`reason8.policy.network`) by imitation on the training split and keeps the weights at
 the end of its schedule (`reason8.policy.training`). `score` scores model files on a
@@ -37,7 +37,7 @@ from reason8.models.ngram import models_dir
 from reason8.policy import samples
 
 TREES = Path("whole_game") / "builder_v2.json"
-NAME = "neural_policy_v1"
+NAME = "neural_policy_v2"
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

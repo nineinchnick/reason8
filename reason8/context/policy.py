@@ -3,9 +3,9 @@ and the entities of the game just before it.
 
 Usage::
 
-    uv run reason8 context policy       # context_v3's games -> data/datasets/policy_v1/
+    uv run reason8 context policy       # context_v4's games -> data/datasets/policy_v2/
 
-The decision table (`reason8.context.table`, ``context_v3``) says what each order to a
+The decision table (`reason8.context.table`, ``context_v4``) says what each order to a
 builder or factory was: a unit to build or a job. The policy of ADR 0006 also decides
 where a structure goes and what a job is done on, from the units, features and metal spots
 of the game one by one. This table adds that to the same orders, with the same keys
@@ -57,8 +57,8 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "policy_v1"
-FORMAT = "reason8.policy/1"
+NAME = "policy_v2"
+FORMAT = "reason8.policy/2"
 #: The decision table whose games, splits and decisions this table adds to.
 DECISION_TABLE = decision_table.NAME
 #: Games joined at a time in one process: 50 games of 20 minutes took 3.8 GB, 10 whole
