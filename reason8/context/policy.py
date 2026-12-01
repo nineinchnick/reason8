@@ -670,6 +670,7 @@ def join_chunk(
         positions=positions,
         health=read("health").filter(pl.col("frame") <= span_frames),
         versions=game_rows.select(pl.col("replay").cast(pl.String), "version"),
+        coverage=read("coverage").filter(pl.col("frame") <= span_frames),
     )
     return rows, lines
 

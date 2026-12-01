@@ -106,7 +106,8 @@ class ArmyView:
     (`reason8.analysis.army.hurt_events`): ``unit_id``, ``class``, ``x``, ``z``, ``age``
     (frames), ``lost``, ``moves``.
     ``remembered``: enemy units the ally team saw before and does not see now, at the last
-    place it saw them (structures always, mobile units for `REMEMBER_MOBILE`): ``unit_id``,
+    place it saw them (mobile units for `REMEMBER_MOBILE`, structures until the team sees
+    the place of one destroyed since, by the coverage grid of state format 8): ``unit_id``,
     ``type`` and ``class`` (unknown, as on radar, unless once in sight), ``x``, ``z`` (with
     radar's error if last seen on radar only), ``age`` (frames since last seen), ``moves``
     (true unless once in sight).
@@ -233,6 +234,17 @@ class ArmyGame:
         moves = game.moves[life]
         age = frame - until
         keep = ~moves | (age <= REMEMBER_MOBILE)
+        # a structure destroyed since is gone once the team sees its place again
+        dead = ~moves & (game.until_frame[life] <= frame)
+        if dead.any():
+            seen_again = game.sighted_since(
+                ally_team,
+                game.unit_x[life[dead]],
+                game.unit_z[life[dead]],
+                game.until_frame[life[dead]],
+                frame,
+            )
+            keep[np.nonzero(dead)[0][seen_again]] = False
         unit_ids, until, life, moves, age = (
             unit_ids[keep],
             until[keep],
