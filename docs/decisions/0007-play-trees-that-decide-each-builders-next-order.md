@@ -25,9 +25,14 @@ its own earlier answers can learn to repeat them
 ## Decision
 
 The bot, as one player, decides the next order for every unit with build power
-(commander, factories, construction units, build towers and the others) each
-time one has nothing to do, for the whole game, with one model of the team's
-state.
+(commander, factories, construction units and the others) each time one has
+nothing to do, for the whole game, with one model of the team's state.
+Construction turrets are not decided for: as players leave theirs on fight,
+93% of them in the decision table's held-out games
+([`context-dataset.md`](../reference/context-dataset.md#builders)), the bot
+gives each finished turret one fight, as BAR's own widget for immobile
+builders does, and the engine finds its work; the model's answers for turrets
+are not consulted in the game.
 
 - **Answers:** a unit to build, or a job without a target: assist, reclaim,
   repair or resurrect.
