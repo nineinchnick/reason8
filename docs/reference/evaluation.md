@@ -58,7 +58,9 @@ uv run reason8 eval fights data/eval/army-off data/eval/army-on
 ```
 
 `--ai-option KEY=VALUE` gives the evaluated AI an option of its
-`AIOptions.lua` in both games of a seed.
+`AIOptions.lua` in both games of a seed. The games turn on `log_inputs`, so
+that `reason8 bot check --state` can compare the logged inputs with the state
+export; `--ai-option log_inputs=off` plays as a lobby game logs.
 
 A game that has a `result.json` is not played again, so an interrupted run can
 be repeated with the same command. Each game keeps its start script, engine

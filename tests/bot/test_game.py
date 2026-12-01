@@ -74,4 +74,9 @@ def test_ai_options_are_checked():
         ai_options({"skill": "30; cheating=1"})
     with pytest.raises(SystemExit, match="KEY=VALUE"):
         parse_options(["skill"])
-    assert parse_options(["a=b", "c=d=e"]) == {"a": "b", "c": "d=e"}
+    assert parse_options(["a=b", "c=d=e"]) == {"log_inputs": "on", "a": "b", "c": "d=e"}
+
+
+def test_our_games_log_the_inputs_unless_told_otherwise():
+    assert parse_options([]) == {"log_inputs": "on"}
+    assert parse_options(["log_inputs=off"]) == {"log_inputs": "off"}

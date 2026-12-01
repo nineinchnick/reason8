@@ -226,3 +226,15 @@ def test_check_infolog_log_size_by_team(tmp_path):
     assert team["bytes"] == sum(len(LOG_PREFIX + line + "\n") for line in lines[:2])
     assert team["bytes_per_minute"] == round(team["bytes"] / 2)
     assert sizes[3]["bytes_per_minute"] is None  # no frame named
+
+
+def test_check_infolog_says_which_teams_logged_no_inputs(tmp_path):
+    lines = [
+        "Skirmish AI <Reason8-0.1>: Reason8 next order: team 2: the inputs of decisions are not "
+        "logged (the AI option log_inputs is off)",
+        "Skirmish AI <Reason8-0.1>: Reason8 next order: team 3: the inputs of every few decisions "
+        "are logged (the AI option log_inputs)",
+    ]
+    result = check.check_infolog(write_log(tmp_path, lines), "Reason8")
+    assert result["inputs_off_teams"] == [2]
+    assert result["notes"] == []  # a note only when a comparison was asked for

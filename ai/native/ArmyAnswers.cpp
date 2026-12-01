@@ -185,6 +185,8 @@ public:
 					+ "): the first answer to a threat waits for nothing");
 			}
 		}
+		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
+		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
 		SetCommandObserver(Id(), [this](int frame, int topic, const void* data) { CommandSent(frame, topic, data); });
 		Log("model " + network->Name() + " (the army model) from " + ARMY_FILE + ": " + std::to_string(network->Weights())
 			+ " weights, " + (loaded ? "read in " + Number(seconds) + " s, " + Number(network->Bytes() / 1e6) + " MB"
@@ -1428,7 +1430,7 @@ private:
 			}
 			line += " in " + Number(milliseconds) + " ms";
 			Log(line);
-			if (position == 0) {
+			if (position == 0 && logInputs) {
 				LogInputs(frame, inputs, slots);
 			}
 			if (planned.units.empty()) {
@@ -1826,6 +1828,7 @@ private:
 	army::Classes classes;
 	ThreatReactions reactions;
 	int metalId = -1;
+	bool logInputs = false;  // the AI option log_inputs: the inputs lines `reason8 bot check` compares
 	float baseX = 0.f, baseZ = 0.f;  // the team's start
 	bool baseKnown = false;
 	std::unordered_map<int, DefFacts> defFacts;

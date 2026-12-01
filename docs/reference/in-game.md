@@ -963,9 +963,14 @@ Log
 
   The first AI of the process to start reads the model
   (`read in 6.4 s, 28.5 MB` in place of `shared with an AI of this process`);
-  without the file the line names the stand-in and says why. The inputs of
-  every fourth decision of a team are logged: every name, every number but
-  zero, `?` for a missing one.
+  without the file the line names the stand-in and says why. With the AI
+  option `log_inputs` on, the inputs of every fourth decision of a team are
+  logged: every name, every number but zero, `?` for a missing one. They serve
+  only to compare the inputs with a state export, so the option is off by
+  default, as in a lobby game, and the log keeps the decisions (chosen, given,
+  carried out, ended) alone; evaluation games and `reason8 bot game` turn it
+  on. A line at the start says which: `the inputs of decisions are not logged`
+  or `the inputs of every few decisions are logged`.
 
   With the policy, the lines say how each place or target was chosen, and a
   batch's later orders follow its first:
@@ -990,8 +995,8 @@ Log
   sees of the one taken: here its 61 more likely targets were none the game
   allows (no metal in them, out of reach). `the policy's place 1` is the rank
   of the cell taken among those tried; `p` is the policy's probability of that
-  target, spot or anchor and cell. The entities of every 32nd decision of a
-  team are logged, from the first, for the check below
+  target, spot or anchor and cell. With `log_inputs` on, the entities of every
+  32nd decision of a team are logged, from the first, for the check below
   (`id:type:side:task:dx:dz:health:build:age:flags` for a unit,
   `id:dx:dz:metal:energy:wreck` for a feature, `index:dx:dz:metal:state` for a
   metal spot), and every 256th decision the mean time a decision has taken.
@@ -1010,8 +1015,10 @@ Log
 
   A wait is logged as `waits 20 s, then the model decides again` with its
   length; when something enters a waiting rezbot's reach, the line
-  `something entered its reach; the model decides again` follows. A
-  construction turret put on fight logs
+  `something entered its reach; the model decides again` follows.
+  `reason8 bot check` with `--state`, `--model` or `--policy` of a log without
+  inputs says so in `notes` and compares nothing. A construction turret put on
+  fight logs
   `on fight next to its own place; the model does not decide for it`, which
   `reason8 bot check` counts as `towers_on_fight`, the end of that order not
   among the own orders' ends; a turret takes no decisions, so `by_kind` has
@@ -1265,16 +1272,17 @@ Reaction delay
 
 What it logs
 : Every threat when it begins and when it is over, every gesture decided with
-  its probabilities, each moment's inputs, every answer given, every hand over
-  and hand back, with the prefix `Reason8 army: team <id>:`; the totals when
-  the AI is released. `reason8 bot check` counts them
-  (`reason8/bot/army_answers.py`): threats by kind, moments, gestures and
-  answers by kind, units sent, the time to the first answer, the shares of
-  threats sent to (a gesture answers every threat joined into the one it
-  answers) and pulled back, units taken from another answer, handed over and
-  handed back, and units never returned, which is an error. With `--state` it
-  compares the threats and inputs with the army table built from the state
-  export and the replay of the same game (`reason8/bot/army_inputs.py`,
+  its probabilities, each moment's inputs with the AI option `log_inputs` on,
+  every answer given, every hand over and hand back, with the prefix
+  `Reason8 army: team <id>:`; the totals when the AI is released.
+  `reason8 bot check` counts them (`reason8/bot/army_answers.py`): threats by
+  kind, moments, gestures and answers by kind, units sent, the time to the
+  first answer, the shares of threats sent to (a gesture answers every threat
+  joined into the one it answers) and pulled back, units taken from another
+  answer, handed over and handed back, and units never returned, which is an
+  error. With `--state` it compares the threats and inputs with the army table
+  built from the state export and the replay of the same game
+  (`reason8/bot/army_inputs.py`,
   [The army model's answers](#the-army-models-answers)).
 
 ### Pinging the team
@@ -1401,13 +1409,14 @@ uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --skirmish-dir data/runs/reason8/AI/Skirmish
 
-# 2. Reason8 (Armada) against stock BARb (Cortex), 5 game minutes
+# 2. Reason8 (Armada) against stock BARb (Cortex), 5 game minutes, its
+#    inputs logged for step 4 (the AI option log_inputs)
 uv run reason8 headless run --data-dir data/bar --threads 1 \
     --run-dir data/runs/reason8 --timeout 300 \
     --var "MAP=Supreme Isthmus v2.1" \
     --var "GAME=Beyond All Reason test-32018-ad135b9" \
     --var SEED=1 --var FRAMES=9000 \
-    --var "AI0=ShortName=Reason8;" \
+    --var "AI0=ShortName=Reason8; [OPTIONS] { log_inputs=on; }" \
     --var "AI1=ShortName=BARb; Version=stable;" \
     reason8/headless/startscripts/ai_vs_ai.txt
 

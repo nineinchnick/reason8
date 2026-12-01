@@ -535,15 +535,20 @@ public:
 
 		last = {builder, model->Predict(builder)};
 		const std::string chosen = Choose(def, "");
-		if (trees != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
+		if (logInputs && trees != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, trees->LastInputs());
 		}
-		if (policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
+		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
-		entitiesLogged = policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0;
+		entitiesLogged = logInputs && policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0;
 		if (entitiesLogged) {
 			LogEntities(builder);
+		}
+		if (policyModel != nullptr && policyModel->Decisions() % (ENTITIES_LOGGED_EVERY * 8) == 1) {
+			Log("the policy's decisions take " + Number(policyModel->GatherMilliseconds()) + " ms to gather the inputs and "
+				+ Number(policyModel->NetworkMilliseconds()) + " ms in the network, a mean of "
+				+ std::to_string(policyModel->Decisions()));
 		}
 		++decisions;
 		return chosen;
@@ -2358,6 +2363,10 @@ private:
 
 	void LoadModel()
 	{
+		const char* logged = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
+		logInputs = logged != nullptr && std::string(logged) == "on";
+		Log(logInputs ? "the inputs of every few decisions are logged (the AI option log_inputs)"
+		              : "the inputs of decisions are not logged (the AI option log_inputs is off)");
 		const std::string folder = Folder();
 		LoadFactoryCounts(folder);
 		const std::string policyPath = folder + "/" + POLICY_FILE;
@@ -3065,11 +3074,6 @@ private:
 			line += text;
 		}
 		Log(line);
-		if (policyModel->Decisions() % (ENTITIES_LOGGED_EVERY * 8) == 1) {
-			Log("the policy's decisions take " + Number(policyModel->GatherMilliseconds()) + " ms to gather the inputs and "
-				+ Number(policyModel->NetworkMilliseconds()) + " ms in the network, a mean of "
-				+ std::to_string(policyModel->Decisions()));
-		}
 	}
 
 	/* One line with the inputs of a decision as the model got them: every name, and
@@ -3157,6 +3161,7 @@ private:
 	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
 	BatchTaken batchTaken;  // what the orders of the batch being decided took
 	bool entitiesLogged = false;  // the last decision's entities were logged
+	bool logInputs = false;  // the AI option log_inputs: inputs and entities lines
 	int batchCap = BATCH_CAP;
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
