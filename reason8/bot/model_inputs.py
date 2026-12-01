@@ -36,22 +36,14 @@ read them (`reason8.models.trees.Feature.encode`) and compared too.
 from __future__ import annotations
 
 import math
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from reason8.bot import engine_log, events
+from reason8.bot.events import Event
 from reason8.models.trees import CATEGORICAL, TreeFile
 
-INPUTS_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): inputs (.*)")
-DECIDED = re.compile(r"frame (\d+): (\w+) (\d+) \w+: model chose (\S+) ")
-BARB_ORDERED = re.compile(r"frame (\d+): (\w+) (\d+) \w+: BARb ordered (\S+)$")
-NOT_GIVEN = re.compile(r"frame (\d+): (\w+) (\d+) \w+: cannot carry out (\S+): (.*); left to BARb")
-#: An order carried out: the model's, or with the neural policy one queued after the first of
-#: its batch, which enters the history with it.
-CARRIED_OUT = re.compile(
-    r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), (?:chosen|queued) at frame \d+$"
-)
 MISSING = "?"
 START = "<start>"
 OTHER = "other"
@@ -80,7 +72,7 @@ def unit_type(unit: str) -> str:
     return unit[3:] if unit[:3] in FACTIONS else unit
 
 
-def parse_inputs(text: str) -> dict[str, Any]:
+def parse_inputs(text: str) -> dict[str, Any]:  # the engine log's inputs line
     """The ``name=value; ...`` part of an inputs line: numbers as floats, names as text,
     None for a missing input."""
     inputs: dict[str, Any] = {}
@@ -134,88 +126,99 @@ class History:
         }
 
 
-LINE_FRAME = re.compile(r"frame (\d+): ")
+def _records(items: Iterable[Event | str]) -> list[Event]:
+    """The records of the next order among `items`: records, or a team's ``Reason8 next
+    order`` lines of an engine log."""
+    found = engine_log.records(items, engine_log.next_order)
+    return [event for event in found if event.kind in events.NEXT_ORDER_KINDS]
 
 
-def logged_decisions(lines: Iterable[str]) -> list[dict]:
-    """The logged inputs of one team's decisions (the ``Reason8 next order: team N:`` part
-    removed), each with the history the bot's orders before it give."""
-    history = History()
-    snapshot: tuple[int, History] | None = None
-    decisions = []
-    for line, order in _with_orders(lines, carried_out=True):
-        if order is not None:
-            history.record(*order)
-        if logged := INPUTS_LINE.match(line):
-            unit_id = int(logged.group(3))
-            decisions.append(
-                {
-                    "frame": int(logged.group(1)),
-                    "unit": logged.group(2),
-                    "unit_id": unit_id,
-                    "kind": logged.group(4),
-                    "logged": parse_inputs(logged.group(5)),
-                    "history": snapshot[1] if snapshot and snapshot[0] == unit_id else None,
-                }
-            )
-        elif DECIDED.match(line) or _left_to_barb(line):
-            snapshot = (int(line.split()[3].rstrip(":")), _copy(history))
-    return decisions
+def _decided(event: Event) -> bool:
+    """The model chose an order, at the first draw of a decision."""
+    return event.kind == "decision" and event.outcome == "model_chose" and not event.again
 
 
-def _left_to_barb(line: str) -> bool:
-    return line.startswith("frame ") and any(
-        f": {outcome}" in line for outcome in ("below threshold", "nothing possible", "no answers")
+def _left_to_barb(event: Event) -> bool:
+    return event.kind == "decision" and event.outcome in (
+        "below_threshold",
+        "nothing_possible",
+        "no_answers",
     )
 
 
+def logged_decisions(items: Iterable[Event | str]) -> list[dict]:
+    """The logged inputs of one team's decisions (its records, or its ``Reason8 next order:
+    team N:`` lines without that prefix), each with the history the bot's orders before it
+    give."""
+    history = History()
+    snapshot: tuple[int, History] | None = None
+    decisions = []
+    for event, order in _with_orders(_records(items), carried_out=True):
+        if order is not None:
+            history.record(*order)
+        if event is None:
+            continue
+        if event.kind == "inputs":
+            decisions.append(
+                {
+                    "frame": event.frame,
+                    "unit": event.unit_def,
+                    "unit_id": event.unit,
+                    "kind": event.builder_kind,
+                    "logged": events.numbers(event.inputs),
+                    "history": snapshot[1] if snapshot and snapshot[0] == event.unit else None,
+                }
+            )
+        elif _decided(event) or _left_to_barb(event):
+            snapshot = (event.unit, _copy(history))
+    return decisions
+
+
 def _with_orders(
-    lines: Iterable[str], carried_out: bool = False
-) -> Iterator[tuple[str, tuple[int, str, int] | None]]:
-    """Each line with the order of the bot that the library records just before it, as
+    records: list[Event], carried_out: bool = False
+) -> Iterator[tuple[Event | None, tuple[int, str, int] | None]]:
+    """Each record with the order of the bot that the library records just before it, as
     (unit, answer, frame), or None. BARb's orders are recorded at once.
 
     The model's are given at the next decision, BARb order or frame, unless the script
     reports in the same frame that they could not be given (``Failed`` in
     ``ai/native/NextOrder.cpp``): what makes a builder busy. With `carried_out`, what enters
-    the order history instead: the model's orders the library logged as carried out, at the
-    frame of that line (``CarriedOut``); a log of a library that logged none put every given
-    order in the history."""
-    lines = list(lines)
-    if carried_out and any(CARRIED_OUT.match(line) for line in lines):
-        for line in lines:
-            if done := CARRIED_OUT.match(line):
-                yield line, (int(done.group(3)), done.group(4), int(done.group(1)))
-            elif ordered := BARB_ORDERED.match(line):
-                yield line, (int(ordered.group(3)), ordered.group(4), int(ordered.group(1)))
+    the order history instead: the model's orders the library recorded as carried out, at
+    their frame (``CarriedOut``); a library that recorded none put every given order in the
+    history."""
+    if carried_out and any(event.kind == "carried_out" for event in records):
+        for event in records:
+            if event.kind in ("carried_out", "barb_ordered"):
+                yield event, (event.unit, event.answer, event.frame)
             else:
-                yield line, None
+                yield event, None
         return
     pending: tuple[int, str, int] | None = None
-    for line in lines:
+    for event in records:
         order = None
-        frame = LINE_FRAME.match(line)
-        later = frame is not None and pending is not None and int(frame.group(1)) > pending[2]
-        if pending is not None and (later or DECIDED.match(line) or BARB_ORDERED.match(line)):
+        framed = event.frame >= 0
+        later = framed and pending is not None and event.frame > pending[2]
+        if pending is not None and (later or _decided(event) or event.kind == "barb_ordered"):
             order, pending = pending, None
-        if decided := DECIDED.match(line):
-            pending = (int(decided.group(3)), decided.group(4), int(decided.group(1)))
-        elif ordered := BARB_ORDERED.match(line):
+        if _decided(event):
+            pending = (event.unit, event.answer, event.frame)
+        elif event.kind == "barb_ordered":
             if order is not None:
-                yield line, order  # the model's pending order first
+                yield event, order  # the model's pending order first
                 order = None
-            yield line, (int(ordered.group(3)), ordered.group(4), int(ordered.group(1)))
+            yield event, (event.unit, event.answer, event.frame)
             continue
         elif (
-            (failed := NOT_GIVEN.match(line))
+            event.kind == "not_carried_out"
+            and event.then == "left_to_BARb"
             and pending
-            and pending[0] == int(failed.group(3))
-            and pending[2] == int(failed.group(1))
+            and pending[0] == event.unit
+            and pending[2] == event.frame
         ):
             pending = None
-        yield line, order
+        yield event, order
     if pending is not None:
-        yield "", pending  # given at the end of the log
+        yield None, pending  # given at the end of the log
 
 
 def _copy(history: History) -> History:
@@ -371,7 +374,7 @@ def same(logged: Any, expected: Any) -> bool:
 
 
 def compare(
-    lines: Sequence[str],
+    lines: Sequence[Event | str],
     records: Sequence[dict],
     team: int,
     model: TreeFile,
@@ -381,9 +384,9 @@ def compare(
 ) -> dict:
     """How one team's logged inputs differ from the inputs computed again (see the module).
 
-    `lines` are the team's ``Reason8 next order`` messages without their ``team N:``
-    prefix, in log order; `records` the state file's records (`read_records` with
-    snapshots, for the resource lines); `map_name` the replay's map."""
+    `lines` are the team's records (or its ``Reason8 next order`` messages without their
+    ``team N:`` prefix), in the order written; `records` the state file's records
+    (`read_records` with snapshots, for the resource lines); `map_name` the replay's map."""
     decisions = logged_decisions(lines)
     types = [
         feature.name.removeprefix("own_done_")
@@ -456,6 +459,6 @@ def _missing(logged: Mapping[str, Any]) -> dict[str, Any]:
     return {name: None for name, value in logged.items() if value is None}
 
 
-def _orders(lines: Iterable[str]) -> list[tuple[int, int]]:
+def _orders(items: Iterable[Event | str]) -> list[tuple[int, int]]:
     """(frame, unit) of every order of the bot that the library records."""
-    return [(order[2], order[0]) for _, order in _with_orders(lines) if order is not None]
+    return [(order[2], order[0]) for _, order in _with_orders(_records(items)) if order is not None]

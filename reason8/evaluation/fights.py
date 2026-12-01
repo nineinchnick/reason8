@@ -34,7 +34,7 @@ longer than a minute. For each threat to a team, from the game's state tables:
 ``answered``, ``first_send_s``
     with the army model, whether it sent units to the threat and how long after the
     threat's first event (the library's threat of the same team and kind beginning within
-    `MATCH_SECONDS` of it, from the engine log).
+    `MATCH_SECONDS` of it, from the library's event file, or its engine log).
 
 **Measures** are taken per game, of the evaluated AI's teams (`reason8.evaluation.games`):
 the fight measures over all their threats (`FIGHT_MEASURES`), and the economy measures
@@ -59,7 +59,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -70,7 +69,7 @@ import polars as pl
 
 from reason8.analysis import army as analysis
 from reason8.analysis.player_objectives import _lives
-from reason8.bot import army_answers
+from reason8.bot import army_answers, events
 from reason8.context import army as context_army
 from reason8.context import entities
 from reason8.evaluation import breakdown
@@ -90,7 +89,6 @@ ECONOMY_MINUTES = (4, 10, 15, 20)
 EARLY_MINUTE = 10
 POWER_GAMES = (10, 20, 40)
 Z_POWER = 1.96 + 0.84  # 95% two-sided, 80% power
-ARMY_LINE = re.compile(r"Reason8 army: team (\d+): (.*)$")
 
 
 @dataclass(frozen=True)
@@ -293,17 +291,17 @@ THREAT_SCHEMA = {
 
 
 def model_answers(infolog: Path) -> tuple[dict[int, dict], dict[int, dict]]:
-    """Per team, the army model's threats and answers from the engine log
-    (`army_answers.count_line`), and its totals of units taken and returned."""
+    """Per team, the army model's threats and answers (`army_answers.count_event`) from the
+    game's event files next to `infolog`, or from the engine log when it has none, and its
+    totals of units taken and returned."""
     counts: dict[int, dict] = {}
-    if not infolog.is_file():
+    if not infolog.is_file() and not events.event_files(infolog.parent):
         return {}, {}
-    with infolog.open(encoding="utf-8", errors="replace") as lines:
-        for line in lines:
-            if "Reason8 army: team" not in line:
+    for event in events.load(infolog).events:
+        if event.team >= 0 and (event.kind in events.ARMY_KINDS or event.kind == "model"):
+            if event.kind == "model" and event.role != "army":
                 continue
-            if match := ARMY_LINE.search(line.rstrip("\n")):
-                army_answers.count_line(counts, int(match.group(1)), match.group(2))
+            army_answers.count_event(counts, event)
     totals = {team: found["totals"] for team, found in counts.items() if found["totals"]}
     return counts, totals
 

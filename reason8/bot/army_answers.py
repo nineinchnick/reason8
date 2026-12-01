@@ -1,8 +1,9 @@
-"""What the army model did in a game, from the lines our library logs.
+"""What the army model did in a game, from the records of our library (`reason8.bot.events`).
 
 With an army model in its folder (`reason8 bot build --army-model`) the library answers
-threats to each team (``ai/native/ArmyAnswers.cpp``) and logs, with the prefix
-``Reason8 army: team <id>: ``::
+threats to each team (``ai/native/ArmyAnswers.cpp``) and writes its events (``threat_begins``,
+``gesture``, ``answer_given``, ``hand_back``, ``hand_over``, ``threat_over``, ``army_totals``);
+a library without the event file logged the same, with the prefix ``Reason8 army: team <id>:``::
 
     model army_v2 (the army model) from reason8/army.r8army: ...
     frame 3600: threat 4 front begins at frame 3590 at 2350 4120; reaction 4.7 s
@@ -25,44 +26,27 @@ latest events lie close joined into one (``4/0,3/0``: threats 4 and 3 joined as 
 a gesture answers the joined threat, its units held by the member with the latest event
 (``with 3``: the others joined to it).
 
-`count_line` adds one line to a team's counts and `summary` turns them into what
-`reason8 bot check` reports: threats seen by kind, decisions and answers by kind, units
-sent, the time from a threat's first event to its first answer, the share of threats
-answered and of those pulled back, units handed back, and any unit never returned.
+`count_event` adds one record to a team's counts (`count_line` one line of the log) and
+`summary` turns them into what `reason8 bot check` reports: threats seen by kind, decisions
+and answers by kind, units sent, the time from a threat's first event to its first answer,
+the share of threats answered and of those pulled back, units handed back, and any unit
+never returned.
 """
 
 from __future__ import annotations
 
-import re
 import statistics
 from collections.abc import Mapping
 from typing import Any
+
+from reason8.bot import engine_log
+from reason8.bot.events import Event
 
 KINDS = ("sighted", "massing", "economy", "front", "away", "commander")
 ANSWERS = ("send", "pull_back", "in_place", "other", "none")
 SECOND = 30
 
-BEGINS = re.compile(
-    r"frame (\d+): threat (\d+) (\w+) begins at frame (\d+) at (\S+) (\S+); reaction (\S+) s"
-)
-DECIDED = re.compile(
-    r"frame (\d+): moment of (\d+) threats \(([^)]*)\): gesture (\d+) decided (\w+) \((.*)\)"
-    r"(?: for threat (\d+))? in (\S+) ms"
-)
-GIVEN = re.compile(
-    r"frame (\d+): threat (\d+) (\w+)(?: \(with ([\d,]+)\))?: (sends|pulls back|moves in place) "
-    r"(\d+) units \(([\d,]*)\) to (\S+) (\S+) by (move|attack-move), decided at frame (\d+), "
-    r"(\d+) frames after"
-)
-HANDED_OVER = re.compile(r"frame (\d+): threat (\d+) (\w+): hands over (\d+) units")
-PASSED = re.compile(r"units from another answer (\d+), handed over (\d+)")
-BY_EVENT = re.compile(r"moments \d+ \((\d+) sooner for an event; (\d+) answering groups' events\)")
-HANDED_BACK = re.compile(r"frame (\d+): threat (\d+) (\w+): hands back (\d+) units \(([^)]*)\)")
-TOTALS = re.compile(
-    r"totals: .*units taken (\d+), handed back (\d+), gone (\d+), taken back by BARb (\d+), "
-    r"held at the end (\d+)"
-)
-LOADED = re.compile(r"model (\S+) \(the army model\)")
+#: The army's answers as the check reports them, by how the library's log wrote them.
 VERBS = {"sends": "send", "pulls back": "pull_back", "moves in place": "in_place"}
 
 
@@ -85,62 +69,65 @@ def new_counts() -> dict[str, Any]:
 
 
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
-    """Add one line of the army's log about `team` to its counts."""
-    counts = teams.setdefault(team, new_counts())
-    if match := LOADED.match(text):
-        counts["model"] = match.group(1)
-    elif text.startswith(("off ", "no army model", "cannot read")):
-        counts["off"] = text
-    elif match := BEGINS.match(text):
-        counts["threats"][int(match.group(2))] = {
-            "kind": match.group(3),
-            "frame": int(match.group(4)),
-            "reaction_s": float(match.group(7)),
+    """Add one line of the army's engine log about `team` to its counts, as the record
+    `reason8.bot.engine_log` makes of it."""
+    if (event := engine_log.army(team, text)) is not None:
+        count_event(teams, event)
+
+
+def count_event(teams: dict[int, dict], event: Event) -> None:
+    """Add one record of the army to its team's counts."""
+    counts = teams.setdefault(event.team, new_counts())
+    kind = event.kind
+    if kind == "model" and event.role == "army":
+        counts["model"] = event.name
+    elif kind == "notice" and event.code in ("army_off", "army_missing", "army_unreadable"):
+        counts["off"] = event.text
+    elif kind == "threat_begins":
+        counts["threats"][event.threat] = {
+            "kind": event.threat_kind,
+            "frame": event.first_frame,
+            "reaction_s": event.reaction_s,
         }
-    elif match := DECIDED.match(text):
-        counts["moments"].add(int(match.group(1)))
+    elif kind == "gesture":
+        counts["moments"].add(event.frame)
         counts["decisions"].append(
             {
-                "frame": int(match.group(1)),
-                "open": int(match.group(2)),
-                "position": int(match.group(4)),
-                "answer": match.group(5),
-                "threat": int(match.group(7)) if match.group(7) else None,
+                "frame": event.frame,
+                "open": event.open,
+                "position": event.position,
+                "answer": event.answer,
+                "threat": event.threat,
             }
         )
-        counts["decision_ms"].append(float(match.group(8)))
-    elif match := GIVEN.match(text):
-        lead = int(match.group(2))
-        members = [lead] + [int(item) for item in (match.group(4) or "").split(",") if item]
+        counts["decision_ms"].append(event.ms)
+    elif kind == "answer_given":
         counts["given"].append(
             {
-                "frame": int(match.group(1)),
-                "threat": lead,
-                "members": members,
-                "kind": match.group(3),
-                "answer": VERBS[match.group(5)],
-                "units": int(match.group(6)),
-                "command": match.group(10),
-                "after_frames": int(match.group(12)),
+                "frame": event.frame,
+                "threat": event.threat,
+                "members": list(event.members),
+                "kind": event.threat_kind,
+                "answer": event.answer,
+                "units": len(event.units),
+                "command": event.command.replace("_", "-"),
+                "after_frames": event.after_frames,
             }
         )
-    elif match := HANDED_BACK.match(text):
-        counts["handed_back"] += int(match.group(4))
-    elif match := HANDED_OVER.match(text):
-        counts["handed_over"] += int(match.group(4))
-    elif match := TOTALS.search(text):
-        if passed := PASSED.search(text):
-            counts["passed"] = int(passed.group(1))
-        if by_event := BY_EVENT.search(text):
-            counts["by_event"] = int(by_event.group(1))
-            counts["group_events"] = int(by_event.group(2))
-        taken, back, gone, by_barb, held = (int(match.group(index)) for index in range(1, 6))
+    elif kind == "hand_back":
+        counts["handed_back"] += event.units
+    elif kind == "hand_over":
+        counts["handed_over"] += event.units
+    elif kind == "army_totals":
+        counts["passed"] = event.passed
+        counts["by_event"] = event.moments_by_event
+        counts["group_events"] = event.group_events
         counts["totals"] = {
-            "taken": taken,
-            "handed_back": back,
-            "gone": gone,
-            "taken_back_by_barb": by_barb,
-            "held_at_the_end": held,
+            "taken": event.taken,
+            "handed_back": event.handed_back,
+            "gone": event.gone,
+            "taken_back_by_barb": event.taken_by_barb,
+            "held_at_the_end": event.held_at_end,
         }
 
 

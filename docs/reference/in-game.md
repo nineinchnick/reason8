@@ -1436,7 +1436,8 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     --max-frame 7500 --out data/runs/reason8.state.jsonl \
     data/runs/reason8/demos/*.sdfz
 
-# 4. check the log: the model decided, no script errors, the budget kept
+# 4. check the game: the model decided, no script errors, the budget kept
+#    (from the event file in data/runs/reason8/reason8/events/ and the log)
 uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
     --state data/runs/reason8.state.jsonl \
@@ -1467,19 +1468,23 @@ folder is never changed.
 `AI0` and `AI1` hold everything that identifies an AI in the start script.
 Leaving `Version` out is what a lobby does.
 
-`reason8 bot check` reads the engine log (`--infolog`, required): per team,
-what came of the model's decisions (`next_order_by_team`, see
-[When the model decides](#when-the-model-decides)). It also checks each team's
-command governor (`governor_by_team`): the library ran in the engine it was
-built for, every command the AI gave was sent, replaced by a newer order to
-the same unit or still held at the end (none dropped), the minutes add up, and
-the logged actions kept every window of the budget. With `--state` too it
-compares the live state the script logged with the export
-(`live_state_by_team`). `reaction_waits_by_team` tells how often each team's
-idle factories and builders waited out a reaction delay, for how long in all
-and at most: a bot whose units stand idle shows there. Each team also gets
-`replay_budget`: its commands in the replay counted as actions, and the most
-in each window, a cross-check that is not part of the verdict (see
+`reason8 bot check` reads what the library did from the game's event file
+([`event-file.md`](event-file.md)), found next to the engine log (`--infolog`,
+required; `--events` names the files), or, for a game without one, from the
+engine log itself (`log.source` says which; `--engine-log` reads the engine
+log even when there is a file). The engine log alone gives the scripts loaded
+and their errors. Per team it reports what came of the model's decisions
+(`next_order_by_team`, see [When the model decides](#when-the-model-decides)).
+It also checks each team's command governor (`governor_by_team`): the library
+ran in the engine it was built for, every command the AI gave was sent,
+replaced by a newer order to the same unit or still held at the end (none
+dropped), the minutes add up, and the logged actions kept every window of the
+budget. With `--state` too it compares the live state the script logged with
+the export (`live_state_by_team`). `reaction_waits_by_team` tells how often
+each team's idle factories and builders waited out a reaction delay, for how
+long in all and at most: a bot whose units stand idle shows there. Each team
+also gets `replay_budget`: its commands in the replay counted as actions, and
+the most in each window, a cross-check that is not part of the verdict (see
 [`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 
 When two AIs built by `reason8 bot build` play in one game, the engine logs

@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from reason8.bot import budget
+from reason8.bot import budget, engine_log
 from reason8.paths import REPO_ROOT
 
 
@@ -66,7 +66,7 @@ def test_parse_tally():
         "seen 89, sent at once 49, sent later 35, deferred 40, collapsed 5, dropped 0, "
         "failed 0, actions 31, worst delay 58 frames, held 0"
     )
-    assert budget.parse_tally(text) == {
+    assert engine_log.parse_tally(text) == {
         "seen": 89,
         "sent_at_once": 49,
         "sent_later": 35,

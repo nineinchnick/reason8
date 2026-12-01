@@ -12,10 +12,12 @@ command governor of our BARb library logged in a game (``Reason8 governor: team 
 
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+
+from reason8.bot import engine_log
+from reason8.bot.events import Event
 
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
@@ -82,35 +84,18 @@ def windows_kept(frames: Iterable[int], band: str = DEFAULT_BAND) -> dict:
     return result
 
 
-TALLY_FIELDS = (
+TALLY = (
     "seen",
-    "sent at once",
-    "sent later",
+    "sent_at_once",
+    "sent_later",
     "deferred",
     "collapsed",
     "dropped",
     "failed",
     "actions",
-    "worst delay",
+    "worst_delay",
     "held",
 )
-GOVERNOR_LINE = re.compile(r"Reason8 governor: team (\d+): (.*)")
-LIBRARY_LINE = re.compile(r"Reason8 library: team (\d+): (.*)")
-MINUTE = re.compile(r"minute (\d+)( \(part\))?: (.*)")
-MINUTE_FRAMES = re.compile(r"minute (\d+)(?: \(part\))? action frames:(.*)")
-TOTAL = re.compile(r"total to frame (-?\d+): (.*)")
-MODE = re.compile(r"mode (\w+), band (\S+)")
-BUILT_FOR = re.compile(r"built for engine (\S+), running in engine (\S*)")
-
-
-def parse_tally(text: str) -> dict[str, int]:
-    """``seen 89, sent at once 49, ..., worst delay 58 frames, held 0`` as a dict."""
-    tally = {}
-    for part in text.split(", "):
-        match = re.fullmatch(r"([a-z ]+?) (-?\d+)(?: frames)?", part)
-        if match and match.group(1) in TALLY_FIELDS:
-            tally[match.group(1).replace(" ", "_")] = int(match.group(2))
-    return tally
 
 
 def new_team() -> dict:
@@ -126,27 +111,33 @@ def new_team() -> dict:
     }
 
 
+def read_event(teams: dict[int, dict], event: Event) -> None:
+    """Add one record of the governor or the library's start to its team."""
+    if event.kind not in ("start", "governor_mode", "governor_minute", "governor_total"):
+        return
+    team = teams.setdefault(event.team, new_team())
+    if event.kind == "start":
+        team["engine_built_for"], team["engine_running"] = event.built_for, event.engine
+    elif event.kind == "governor_mode":
+        team["mode"], team["band"] = event.mode, event.band
+    elif event.kind == "governor_minute":
+        if event.seen is not None:
+            tally = {
+                name: getattr(event, name) for name in TALLY if getattr(event, name) is not None
+            }
+            team["minutes"].append({"minute": event.minute, **tally})
+        team["action_frames"] += list(event.action_frames or [])
+    elif event.kind == "governor_total":
+        team["total_frame"] = event.frame
+        team["total"] = {
+            name: getattr(event, name) for name in TALLY if getattr(event, name) is not None
+        }
+
+
 def read_line(teams: dict[int, dict], message: str) -> None:
     """Add one log message of the governor or the library (after the AI's prefix)."""
-    if match := LIBRARY_LINE.search(message):
-        team = teams.setdefault(int(match.group(1)), new_team())
-        if built := BUILT_FOR.search(match.group(2)):
-            team["engine_built_for"], team["engine_running"] = built.group(1), built.group(2)
-        return
-    match = GOVERNOR_LINE.search(message)
-    if not match:
-        return
-    team = teams.setdefault(int(match.group(1)), new_team())
-    text = match.group(2)
-    if mode := MODE.fullmatch(text):
-        team["mode"], team["band"] = mode.group(1), mode.group(2)
-    elif frames := MINUTE_FRAMES.fullmatch(text):
-        team["action_frames"] += [int(frame) for frame in frames.group(2).split()]
-    elif minute := MINUTE.fullmatch(text):
-        team["minutes"].append({"minute": int(minute.group(1)), **parse_tally(minute.group(3))})
-    elif total := TOTAL.fullmatch(text):
-        team["total_frame"] = int(total.group(1))
-        team["total"] = parse_tally(total.group(2))
+    if (event := engine_log.line_event(message)) is not None:
+        read_event(teams, event)
 
 
 def check_team(team: dict) -> dict:
@@ -206,4 +197,12 @@ def governor_log(messages: Iterable[str]) -> dict[int, dict]:
     teams: dict[int, dict] = {}
     for message in messages:
         read_line(teams, message)
+    return {team: check_team(lines) for team, lines in sorted(teams.items())}
+
+
+def governor_events(events: Iterable[Event]) -> dict[int, dict]:
+    """Per team, the governor's records and their check."""
+    teams: dict[int, dict] = {}
+    for event in events:
+        read_event(teams, event)
     return {team: check_team(lines) for team, lines in sorted(teams.items())}

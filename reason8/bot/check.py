@@ -1,10 +1,14 @@
-"""Check from a replay and the engine log that the model decided the bot's orders.
+"""Check from a replay, the bot's event file and the engine log that the model decided the
+bot's orders.
 
     uv run reason8 bot check RUN/demos/GAME.sdfz \\
         --infolog RUN/infolog.txt [--state STATE.jsonl [--model MODEL.json]]
 
-Every team played by the AI (--ai, by short name) in the replay is checked
-against the engine log of the game (--infolog) in these ways:
+What the library did is read from the game's event file, found next to the engine log
+(``reason8/events/`` in the run's folder; --events names the files), or, for a game whose
+library wrote none, from the engine log (`reason8.bot.events.load`); ``log.source`` says
+which, and --engine-log reads the engine log even when there is a file. Every team played by
+the AI (--ai, by short name) in the replay is checked in these ways:
 
 Model: the model decides the next order of every idle builder of
   the bot for the whole game (ADR 0007). Its log says, per team, how often an
@@ -20,9 +24,9 @@ Model: the model decides the next order of every idle builder of
   it. With --state and --model, the inputs the library logged are compared
   with those the state export gives (`reason8.bot.model_inputs`).
 
-The AI is found in the replay by its short name (--ai), and in the log by its
-short name or, for an AI built under another short name before the log said
-so, as Reason8; then only the lines about its teams in the replay count.
+The AI is found in the replay by its short name (--ai), and in the event file and the log
+by its short name or, for an AI built under another short name before the log said so, as
+Reason8; then only the records about its teams in the replay count.
 
 Log size: `log_size_by_team` counts, per team, the AI's lines about it and their
   bytes, and the bytes per game minute up to the last frame they name.
@@ -54,7 +58,7 @@ Live state: the state lines the scripts log every 30 s of game
   (`reason8.bot.live_state`).
 
 Log: whether the AI loaded, which version and scripts, and script
-  errors. An AI that fails to load or compile does not stop the game: its team
+  errors, from the engine log. An AI that fails to load or compile does not stop the game: its team
   stands still. With our BARb library (`reason8 bot build`), also the command
   governor of each team (`reason8.bot.budget`): that the library was built for
   the engine it ran in, that every command the AI gave was sent, replaced by a
@@ -84,12 +88,14 @@ from reason8.analysis.apm import ActionCounter
 from reason8.bot import (
     army_answers,
     budget,
+    events,
     live_state,
     model_inputs,
     next_order,
     policy_inputs,
     team_pings,
 )
+from reason8.bot.events import Event
 from reason8.game.maps import load_map_list
 from reason8.headless.state import read_records
 from reason8.models import trees
@@ -173,10 +179,6 @@ def check_replay(
     return results
 
 
-TEAM_TEXT = re.compile(r"team (\d+): (.*)")
-WAIT = re.compile(r"unit \d+ idle, answering in (\d+) s")
-
-
 #: How the library says that it logs no inputs, and what the check says then when a
 #: comparison was asked for.
 INPUTS_OFF = "the inputs of decisions are not logged"
@@ -208,22 +210,20 @@ def log_size_summary(size: Mapping) -> dict:
     }
 
 
-def count_wait(waits: dict[int, dict], team: int, text: str) -> None:
-    """Add a line about an idle unit waiting out its reaction delay to the team's waits:
-    how many there were, their total and the longest, in seconds. A bot whose units stand
-    idle shows here, which the orders alone do not tell."""
-    match = WAIT.fullmatch(text)
-    if not match:
-        return
-    seconds = int(match.group(1))
-    counts = waits.setdefault(team, {"waits": 0, "seconds": 0, "longest_seconds": 0})
+def count_wait(waits: dict[int, dict], event: Event) -> None:
+    """Add an idle unit waiting out its reaction delay to its team's waits: how many there
+    were, their total and the longest, in whole seconds. A bot whose units stand idle shows
+    here, which the orders alone do not tell."""
+    seconds = event.frames // live_state.SECOND
+    counts = waits.setdefault(event.team, {"waits": 0, "seconds": 0, "longest_seconds": 0})
     counts["waits"] += 1
     counts["seconds"] += seconds
     counts["longest_seconds"] = max(counts["longest_seconds"], seconds)
 
 
-def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | None = None) -> dict:
-    """Loaded version and scripts of the AI, and its errors, from the engine log.
+def check_loading(infolog: Path, ai_short_name: str, teams_played: set[int] | None = None) -> dict:
+    """Loaded version and scripts of the AI, and its errors, from the engine log: what only
+    the engine and the scripts' loader write there.
 
     The AI's lines are those under its short name or, for an AI built under another short
     name before its log said so, under `LOGGED_NAME`. With `teams_played` (the teams the
@@ -234,14 +234,6 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     versions: set[str] = set()
     scripts: list[str] = []
     errors: list[str] = []
-    governor_messages: list[str] = []
-    state_lines: dict[int, list[dict]] = {}
-    model_teams: dict[int, dict] = {}
-    next_order_lines: dict[int, list[str]] = {}
-    army_teams: dict[int, dict] = {}
-    army_lines: dict[int, list[str]] = {}
-    ping_teams: dict[int, dict] = {}
-    waits: dict[int, dict] = {}
     log_size: dict[int, dict] = {}
     with infolog.open(encoding="utf-8", errors="replace") as file:
         for line in file:
@@ -263,38 +255,63 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
                 count_size(log_size, int(team_of_line.group(1)), line, message)
             if message.startswith("Load script: "):
                 scripts.append(message.removeprefix("Load script: "))
-            if message.startswith(("Reason8 governor:", "Reason8 library:")):
-                governor_messages.append(message)
-            if message.startswith("Reason8 next order:"):
-                text = message.removeprefix("Reason8 next order: ")
-                if team_line := TEAM_TEXT.match(text):
-                    next_order.count_line(model_teams, int(team_line.group(1)), team_line.group(2))
-                    next_order_lines.setdefault(int(team_line.group(1)), []).append(
-                        team_line.group(2)
-                    )
-            if message.startswith("Reason8 army:"):
-                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 army: "))
-                if team_line:
-                    army_answers.count_line(army_teams, int(team_line.group(1)), team_line.group(2))
-                    army_lines.setdefault(int(team_line.group(1)), []).append(team_line.group(2))
-                    if team_line.group(2).startswith("cannot read"):
-                        errors.append(
-                            f"army of team {team_line.group(1)}: {team_line.group(2)}"[:300]
-                        )
-            if message.startswith("Reason8 pings:"):
-                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 pings: "))
-                if team_line:
-                    team_pings.count_line(ping_teams, int(team_line.group(1)), team_line.group(2))
-            if message.startswith("Reason8 bot:"):
-                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 bot: "))
-                if team_line and (state := live_state.parse_line(team_line.group(2))):
-                    state_lines.setdefault(int(team_line.group(1)), []).append(state)
-                elif team_line:
-                    count_wait(waits, int(team_line.group(1)), team_line.group(2))
             if any(needle in message for needle in SCRIPT_ERRORS):
                 errors.append(message[:300])
     if not scripts:
         errors.append(f"the log has no script loaded by {ai_short_name}")
+    return {
+        "versions_loaded": sorted(versions),
+        "scripts_loaded": sorted(set(scripts)),
+        # the engine log's lines of our library and scripts per team: what a person reads
+        "log_size_by_team": {
+            team: log_size_summary(size) for team, size in sorted(log_size.items())
+        },
+        "errors": errors,
+    }
+
+
+def check_infolog(
+    infolog: Path,
+    ai_short_name: str,
+    teams_played: set[int] | None = None,
+    game: events.GameEvents | None = None,
+) -> dict:
+    """`check_loading` of the engine log and `check_events` of the game's records (`game`,
+    by default those `reason8.bot.events.load` finds for the engine log), together."""
+    if game is None:
+        game = events.load(infolog, (ai_short_name, LOGGED_NAME), teams=teams_played)
+    log = check_loading(infolog, ai_short_name, teams_played)
+    found = check_events(game)
+    log["errors"] += found.pop("errors")
+    return {"source": game.summary(), **log, **found}
+
+
+def check_events(game: events.GameEvents) -> dict:
+    """What the library did, per team, from its records (`reason8.bot.events`): the
+    governor, the live state, the reaction delays waited out, the model's orders and the
+    army's answers, with the errors among them."""
+    errors: list[str] = []
+    state_lines: dict[int, list[dict]] = {}
+    model_teams: dict[int, dict] = {}
+    army_teams: dict[int, dict] = {}
+    ping_teams: dict[int, dict] = {}
+    waits: dict[int, dict] = {}
+    for event in game.events:
+        if event.team < 0:
+            continue
+        army_model = event.kind == "model" and event.role == "army"
+        if event.kind in events.NEXT_ORDER_KINDS and not army_model:
+            next_order.count_event(model_teams, event)
+        if event.kind in events.ARMY_KINDS or army_model:
+            army_answers.count_event(army_teams, event)
+        if event.kind in events.PING_KINDS:
+            team_pings.count_event(ping_teams, event)
+        if event.kind == "notice" and event.code == "army_unreadable":
+            errors.append(f"army of team {event.team}: {event.text}"[:300])
+        if event.kind == "state":
+            state_lines.setdefault(event.team, []).append(live_state.from_event(event))
+        if event.kind == "reaction_wait":
+            count_wait(waits, event)
     army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
     for team, found in army.items():
         if found["never_returned"]:
@@ -302,34 +319,31 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     pings = {team: team_pings.summary(counts) for team, counts in sorted(ping_teams.items())}
     for team, found in pings.items():
         errors += team_pings.problems(team, found)
-    governor = budget.governor_log(governor_messages)
+    governor = budget.governor_events(game.events)
     for team, checked in governor.items():
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
+    if game.capped:
+        errors.append("the event file reached its size cap: the counts end there")
     return {
-        "versions_loaded": sorted(versions),
-        "scripts_loaded": sorted(set(scripts)),
         "governor_by_team": governor,
         "live_state_by_team": dict(sorted(state_lines.items())),
         "reaction_waits_by_team": dict(sorted(waits.items())),
-        "log_size_by_team": {
-            team: log_size_summary(size) for team, size in sorted(log_size.items())
-        },
         "next_order_by_team": {
             team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
         },
-        "next_order_lines": next_order_lines,
         "army_by_team": army,
         "army": army_answers.total(army) if army else None,
-        "army_lines": army_lines,
-        "pings_by_team": pings,
-        "pings": team_pings.total(pings) if pings else None,
         "errors": errors,
         "notes": [],
+        "pings_by_team": pings,
+        "pings": team_pings.total(pings) if pings else None,
         # teams whose AI said it logs no inputs (the AI option log_inputs off)
         "inputs_off_teams": sorted(
-            team
-            for team, lines in next_order_lines.items()
-            if any(line.startswith(INPUTS_OFF) for line in lines)
+            {
+                event.team
+                for event in game.events
+                if event.kind == "notice" and event.code == "inputs_off"
+            }
         ),
     }
 
@@ -338,6 +352,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("replay", type=Path, help="the recorded game (.sdfz)")
     parser.add_argument("--ai", default="Reason8", help="short name of the AI to check")
     parser.add_argument("--infolog", type=Path, required=True, help="the run's infolog.txt")
+    parser.add_argument(
+        "--events",
+        type=Path,
+        nargs="+",
+        help="the game's event files (default: those in reason8/events/ next to --infolog)",
+    )
+    parser.add_argument(
+        "--engine-log",
+        action="store_true",
+        help="read what the library did from the engine log even when the game has event "
+        "files (to compare the two)",
+    )
     parser.add_argument(
         "--state",
         type=Path,
@@ -361,14 +387,21 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     document, _ = parse_replay(args.parser or default_parser(), args.replay)
     played = {ai["teamId"] for ai in Replay(document).ais if ai.get("shortName") == args.ai}
-    log = check_infolog(args.infolog, args.ai, played)
+    game = events.load(
+        args.infolog,
+        (args.ai, LOGGED_NAME),
+        teams=played,
+        replay=args.replay,
+        event_paths=args.events,
+        engine_log=args.engine_log,
+    )
+    log = check_infolog(args.infolog, args.ai, played, game)
     teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
-    order_lines = log.pop("next_order_lines")
-    army_lines = log.pop("army_lines")
-    if args.state and army_lines:
+    by_team = game.by_team()
+    if args.state and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 
-        log["army_inputs_by_team"] = army_inputs.compare_game(army_lines, args.state, args.replay)
+        log["army_inputs_by_team"] = army_inputs.compare_game(by_team, args.state, args.replay)
     if args.model and args.state:
         model = trees.load(args.model)
         records = list(read_records(args.state, snapshots=True))
@@ -376,27 +409,27 @@ def run(args: argparse.Namespace) -> int:
         map_list = load_map_list()
         log["model_inputs_by_team"] = {
             team: model_inputs.compare(
-                lines,
+                team_events,
                 records,
                 team,
                 model,
                 map_name=map_name,
                 map_list=map_list,
             )
-            for team, lines in sorted(order_lines.items())
-            if any(model_inputs.INPUTS_LINE.match(line) for line in lines)
+            for team, team_events in by_team.items()
+            if any(event.kind == "inputs" for event in team_events)
         }
     if args.policy:
         log["policy_stops_by_team"] = {
-            team: policy_inputs.compare_stops(lines, args.policy)
-            for team, lines in sorted(order_lines.items())
-            if any(policy_inputs.FOLLOWS_LINE.search(line) for line in lines)
+            team: policy_inputs.compare_stops(team_events, args.policy)
+            for team, team_events in by_team.items()
+            if any(event.kind == "batch_follows" for event in team_events)
         }
     if (args.state or args.model or args.policy) and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
-            order_lines, args.state, Replay(document).meta.get("map")
+            by_team, args.state, Replay(document).meta.get("map")
         )
     state_lines = log.pop("live_state_by_team")
     if args.state:

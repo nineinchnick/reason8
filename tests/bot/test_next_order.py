@@ -278,7 +278,8 @@ def test_learned_model_log_counts():
         next_order.count_line(teams, 0, line)
     team = next_order.summary(teams[0])
     assert (team["model"], team["model_trees"], team["model_rows"]) == ("builder_v1", 28900, None)
-    assert team["skill"] == "skill 43.894001 (the 0.9 quantile of training)"
+    assert team["skill"] == 43.894001
+    assert team["skill_source"] == "the 0.9 quantile of training"
     assert (team["model_read_seconds"], team["model_megabytes"]) == (2.8, 13.7)
     assert team["contact_frame"] == 6433 and team["ended"] is None
     assert (team["position"], team["role"], team["usual_spots"]) == ("P1", "sea", 10)
