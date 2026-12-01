@@ -492,6 +492,12 @@ void Close(int skirmishAIId, int teamId, int frame)
 	}
 }
 
+double WriteMilliseconds()
+{
+	std::lock_guard<std::mutex> lock(mutex);
+	return static_cast<double>(writer.writeNanoseconds) / 1e6;
+}
+
 bool On()
 {
 	std::lock_guard<std::mutex> lock(mutex);
