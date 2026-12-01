@@ -84,7 +84,6 @@ AROUND = analysis.AROUND_THREAT
 AFTER_SECONDS = 30
 ARRIVE_SECONDS = 30
 MATCH_SECONDS = 5
-SPAN = analysis.SPAN_FRAMES
 ECONOMY_MINUTES = (4, 10, 15, 20)
 EARLY_MINUTE = 10
 POWER_GAMES = (10, 20, 40)
@@ -387,13 +386,13 @@ def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
     game, found = load_game(stem, settings)
     last_frame = int(found["game"]["last_frame"][0])
     parts = breakdown.game_breakdown(stem, settings.kinds)
-    hurt = analysis.hurt_events(game, found["hits"], found["events"], found["damage"], SPAN)
+    hurt = analysis.hurt_events(game, found["hits"], found["events"], found["damage"], last_frame)
     events = analysis.threat_events(
         game,
         hurt,
         found["visibility"],
         sorted(game.teams),
-        SPAN,
+        last_frame,
         sighted_senses=context_army.SIGHTED_SENSES,
     )
     deaths = parts["deaths"].with_columns(pl.col("killer").cast(pl.Int64))

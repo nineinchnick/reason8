@@ -66,7 +66,6 @@ PLACE_TOLERANCE = 2
 #: Ages in seconds (or units of 4 s) within this are the same: the library and the export
 #: do not see a step or an event in the same frame.
 AGE_TOLERANCE = 1
-SPAN = analysis.SPAN_FRAMES
 
 
 def group_of(rows: Iterable[Sequence[int]], group: str) -> dict[int, dict[str, int]]:
@@ -177,8 +176,10 @@ class TableGame:
             if not row.get("gaia")
         }
         self.game = analysis.Game(timelines, teams, unit_class, vocabulary, extractors, spots)
+        # the whole game the state holds
+        self.span = int(rows["last_frame"][0])
         self.hurt = analysis.hurt_events(
-            self.game, game["hits"], game["events"], game["damage"], SPAN
+            self.game, game["hits"], game["events"], game["damage"], self.span
         )
         self.visibility = game["visibility"]
         document, _ = parse_replay(default_parser(), replay)
@@ -188,7 +189,7 @@ class TableGame:
             found["selections"].lazy(),
         ).collect()
         gestures = context_army.resolve_targets(
-            self.game, context_army.gesture_table(self.game, commands, SPAN), class_of
+            self.game, context_army.gesture_table(self.game, commands, self.span), class_of
         )
         steps = context_army.with_groups(
             context_army.with_batches(context_army.army_steps(gestures))
@@ -212,7 +213,7 @@ class TableGame:
                 self.hurt,
                 self.visibility,
                 [team],
-                SPAN,
+                self.span,
                 sighted_senses=context_army.SIGHTED_SENSES,
             )
             self._threats[team] = (
