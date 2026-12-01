@@ -34,7 +34,7 @@ import polars as pl
 
 from reason8.analysis import unit_classes as classes
 from reason8.context.army import RECENT_HURT, SECOND
-from reason8.context.entities import ALLY, ENEMY, OWN, TIMELINES, GameEntities
+from reason8.context.entities import ALLY, ENEMY, OWN, GameEntities, read_timelines
 from reason8.context.policy_loader import _pad_group
 
 #: The classes, numbered as in `classes.CLASSES`; -1 for an enemy on radar only.
@@ -400,16 +400,8 @@ class ArmyDataset:
         return self.answer_rows.filter(pl.col("match_id") == match_id)
 
     def _game(self, match_id: int) -> ArmyGame:
-        timelines = {
-            name: pl.scan_parquet(
-                self.policy_directory / "timelines" / name / f"{self.split}.parquet"
-            )
-            .filter(pl.col("match_id") == match_id)
-            .collect()
-            for name in TIMELINES
-        }
         entities = GameEntities(
-            timelines,
+            read_timelines(self.policy_directory, self.split, match_id),
             self.teams[match_id],
             self.spots.filter(pl.col("map") == self.maps[match_id]),
             self.vocabulary,
