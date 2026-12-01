@@ -222,6 +222,54 @@ def _places(frame: pl.DataFrame, starts: pl.DataFrame, team: str = "team") -> pl
     )
 
 
+def enemy_deaths(
+    lives: pl.DataFrame,
+    units: pl.DataFrame,
+    hits: pl.DataFrame,
+    kinds: pl.DataFrame,
+    ally_of: Mapping[int, int],
+) -> pl.DataFrame:
+    """Every unit of a game destroyed by the enemy (`reason8.analysis.player_objectives.
+    _deaths`), with its kind, value, where it died, the killing team and the attacker's
+    type and kind, and how long it stood finished. `lives` are the game's life events
+    (`_lives`), `units` its snapshots, `hits` its first hits and `kinds` the unit kinds
+    (`kinds_table`)."""
+    deaths = _deaths(lives, units, hits, kinds, ally_of)
+    deaths = deaths.filter(pl.col("cause") == "enemy").rename({"bucket": "kind"})
+    lives = lives.rename({"kind": "event"})  # "kind" is the unit's kind from here on
+    destroyed = lives.filter(pl.col("event") == "destroyed").select(
+        "frame", "unit_id", "x", "z", "attacker", "created_frame"
+    )
+    finished_at = lives.filter(pl.col("event") == "finished").select(
+        "unit_id", "created_frame", pl.col("frame").alias("finished_frame")
+    )
+    attacker_types = lives.select(
+        pl.col("unit_id").alias("attacker"),
+        pl.col("frame").alias("_at"),
+        pl.col("unit_def").alias("attacker_def"),
+    ).sort("_at")
+    deaths = (
+        deaths.join(destroyed, on=["frame", "unit_id"], how="left")
+        .unique(["frame", "unit_id"], keep="first")
+        .join(finished_at, on=["unit_id", "created_frame"], how="left")
+        .sort("frame")
+        .join_asof(
+            attacker_types, left_on="frame", right_on="_at", by="attacker", check_sortedness=False
+        )
+        .join(
+            kinds.select(
+                pl.col("unit_def").alias("attacker_def"), pl.col("kind").alias("attacker_kind")
+            ),
+            on="attacker_def",
+            how="left",
+        )
+        .with_columns(
+            ((pl.col("frame") - pl.col("finished_frame")) / GAME_SPEED).alias("stood_seconds")
+        )
+    )
+    return deaths
+
+
 def game_breakdown(
     stem: Path, kinds: pl.DataFrame, minutes: Sequence[int] = MINUTES
 ) -> dict[str, pl.DataFrame]:
@@ -278,39 +326,8 @@ def game_breakdown(
     )
 
     # --- the deaths to the enemy, with where and by what
-    deaths = _deaths(lives, tables["units"], tables["hits"], kinds, ally_of)
-    deaths = deaths.filter(pl.col("cause") == "enemy").rename({"bucket": "kind"})
+    deaths = enemy_deaths(lives, tables["units"], tables["hits"], kinds, ally_of)
     lives = lives.rename({"kind": "event"})  # "kind" is the unit's kind from here on
-    destroyed = lives.filter(pl.col("event") == "destroyed").select(
-        "frame", "unit_id", "x", "z", "attacker", "created_frame"
-    )
-    finished_at = lives.filter(pl.col("event") == "finished").select(
-        "unit_id", "created_frame", pl.col("frame").alias("finished_frame")
-    )
-    attacker_types = lives.select(
-        pl.col("unit_id").alias("attacker"),
-        pl.col("frame").alias("_at"),
-        pl.col("unit_def").alias("attacker_def"),
-    ).sort("_at")
-    deaths = (
-        deaths.join(destroyed, on=["frame", "unit_id"], how="left")
-        .unique(["frame", "unit_id"], keep="first")
-        .join(finished_at, on=["unit_id", "created_frame"], how="left")
-        .sort("frame")
-        .join_asof(
-            attacker_types, left_on="frame", right_on="_at", by="attacker", check_sortedness=False
-        )
-        .join(
-            kinds.select(
-                pl.col("unit_def").alias("attacker_def"), pl.col("kind").alias("attacker_kind")
-            ),
-            on="attacker_def",
-            how="left",
-        )
-        .with_columns(
-            ((pl.col("frame") - pl.col("finished_frame")) / GAME_SPEED).alias("stood_seconds")
-        )
-    )
     deaths = _places(deaths, starts).select(
         "frame",
         "team",
