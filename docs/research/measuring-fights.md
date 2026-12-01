@@ -40,12 +40,10 @@ army comes to a threat, and nothing else that these measures find.
   less at 10:00; against the next model's run without it, the same measures
   did not move.
 
-What to use: compare army changes with `reason8 eval fights` on 20 games a run
-(10 seeds), deciding on the exchange, value lost and extractors lost per
-threat and built metal at 10:00, with the army that came as the check that the
-change acts; built metal at 20:00 for information only. Play the run without
-the change in the same batch as the run with it: three runs of one build hint
-at differences between runs beyond their games (below).
+What to use: `reason8 eval fights` on two runs, with the measures and number
+of games
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) decides
+on.
 
 ## The runs
 
@@ -132,11 +130,16 @@ If games were all that varies, the variance of three run means would be that
 of the games divided by 10. For the three repeats it was 2.7 times that for
 built metal at 20:00, 2.1 at 10:00, 4.1 for fighters' value at 10:00 and 3.5
 for extractors standing over the minutes (three runs give a ratio above 3.5 by
-chance about 3% of the time). Games played beside more others ran slower, and
-over the 110 games of all runs the speed and the share at 20:00 correlate at
-−0.21; whether a busy machine changes how BARb or the bot plays is not
-measured. A run and the run it is compared with therefore belong in the same
-batch.
+chance about 3% of the time). The three runs were played on different nights
+beside different numbers of other engines.
+
+The effect of machine load is not measured. Games played beside more others
+ran slower, and over the 110 games of all runs their speed and the share at
+20:00 correlate at −0.21, but the runs that ran slower are also those of other
+builds and arms, so load and the change it would hide cannot be told apart in
+these runs. Since BARb takes the results of its threads at the frame they
+finish, load can change how it plays; runs compared with each other are
+therefore played in the same batch.
 
 ## Fights at threats
 
