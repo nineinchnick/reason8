@@ -1,7 +1,7 @@
 # 0017. Answer threats with a first army model
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-01
 
 ## Context
 
@@ -25,44 +25,76 @@ s, against 22% at a quiet moment, and the first clicked answer comes after a
 median of 4.5 s. Who wins a fight cannot be told from what is known before it
 (an AUC of 0.64), and orders to single units are rare.
 
+Threats overlap: one raid hurts an extractor, a defence and shows army near
+the base at once. At 46% of the moments a player decides at, more than one
+threat is open, and at 27% some lie within 800 map units of each other
+([`answering-threats-together.md`](../research/answering-threats-together.md)).
+A first model that decided each threat on its own passed the same units from
+answer to answer: deciding from its own orders, 49% of its unit orders took a
+unit from another threat's answer.
+
 ## Decision
 
-The first army model answers threats, and BARb's military manager keeps
-everything else:
+The army model answers threats, and BARb's military manager keeps everything
+else:
 
-- **What it decides:** for a threat to the player (an attack on the front, a
-  raid on the economy, a hurt commander, an enemy seen near the base, army
-  hurt away from home), whether to answer, which group of army units to send,
-  where, and when to pull them back. Doing nothing is one of its answers.
+- **What it decides:** for all the threats open to the player (an attack on
+  the front, a raid on the economy, a hurt commander, an enemy seen near the
+  base, army hurt away from home) together, which groups of the player's army
+  units go where, and when to pull them back. Doing nothing is one of its
+  answers.
 - **What it does not decide:** scouting, attacking the enemy, orders to single
   units in a fight, and who to fight. Those stay with BARb's manager until
   they have a model.
+- **It decides at moments**, while any threat is open: when something happens,
+  and 5 s after the last moment otherwise. What happens is a threat opening; a
+  new event of an open threat that tells more than that it goes on (enemy army
+  sighted, a unit or structure lost); and an answering group's own event (the
+  units of a gesture going idle, the first of them, as units do when they
+  arrive, or one of them lost, within 2 minutes of the gesture). A moment
+  comes no sooner than 1 s after the last, so a burst of events is one moment
+  and the team decides at most once a second; a gesture costs an action of the
+  budget of ADR 0004, a moment that answers nothing costs none. The army table
+  and the library define them the same way. Open threats whose latest events
+  lie within 800 map units of each other (linked one to the next) are one
+  enemy presence, one threat to answer: an order within 800 of one is about
+  the other too. They are joined at each moment, not in the table's threats,
+  since threats move apart and together.
 - **One decision is a player's gesture** with its held-button repeats folded
-  in, the action of [ADR 0004](0004-play-under-human-like-limits.md): what to
-  do (send army to the threat, pull army back, move army already there,
-  another order, nothing; the bot treats "another order" as nothing), then
-  which of the player's own army units, one yes or no per unit, then where,
-  then move or attack-move. Where is a pointer at an anchor (the threat's
-  latest event, the player's base, the chosen units' middle, the middle of
-  their current orders, an own unit or structure hurt, an enemy seen or
-  remembered) plus a cell of a 16 × 16 grid of 64 map units around it, as the
-  builders' policy points at places.
-- **What it is shown:** the threat, the team's vector as the builders' policy
-  has it, skill among it, and as single entities the own army with each unit's
-  current order, the enemy in sight or radar, own units hurt in the last 30 s,
-  the remembered enemy and the allies' army, placed relative to the threat and
-  to the base. It has the builders' policy's building blocks (a network per
-  entity, pooling, pointer heads, no memory), so that the library's evaluator
-  serves both.
-- **It learns from players' answers** in the re-simulated games: what they did
-  by hand (clicks and formation moves), not what widgets ordered. It is scored
-  on held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md)) against
-  the simple rules, and in the game by whether the bot keeps what it builds.
+  in, the action of [ADR 0004](0004-play-under-human-like-limits.md). A
+  moment's answer is a few gestures, one after the other: what to do (send
+  army to a threat, pull army back, move army already there, another order,
+  nothing; another order and nothing end the moment), which of the open
+  threats, which of the player's own army units, one yes or no per unit, none
+  that an earlier gesture of the moment took, then where and move or
+  attack-move. Where is a pointer at an anchor (the threat's latest event, the
+  player's base, the chosen units' middle, the middle of their current orders,
+  an own unit or structure hurt, an enemy seen or remembered) plus a cell of a
+  16 × 16 grid of 64 map units around it. A moment has at most 3 gestures
+  (players give more at 0.8% of moments).
+- **What it is shown** is what the team could know at the moment: the open
+  threats, the team's vector as the builders' policy has it, skill among it,
+  and as single entities, nearest any of the threats, the own army with each
+  unit's current order and whether a gesture of the moment gave it, the enemy
+  in sight or radar, own units hurt in the last 30 s, the remembered enemy and
+  the allies' army. A unit on radar only has no type, no health, is taken to
+  move, and lies where radar shows it; a sighting begins when army enters
+  sight. Where the state export holds more than the team saw and cannot say
+  what it saw, the inputs take the error radar makes rather than the truth. It
+  has the builders' policy's building blocks (a network per entity, pooling,
+  pointer heads, no memory), so that the library's evaluator serves both.
+- **It learns from players' gestures** in the re-simulated games: what they
+  did by hand (clicks and formation moves), not what widgets ordered. It is
+  scored on held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md))
+  against simple rules and against the first army model, which decided one
+  threat at a time, and in the game by whether the bot keeps what it builds.
 - **In the game its answer is drawn** from its probabilities, as the library
-  draws the builders' answers; the units, the anchor and the cell are the most
-  likely ones. Of the three ways measured from its own orders (drawn, the most
-  likely, a send above a threshold), drawing is the one that sends to about as
-  many threats as players and pulls back about as often.
+  draws the builders' answers; the threat, the units, the anchor and the cell
+  are the most likely ones. A gesture's units stay with its threat until a
+  gesture moves them, and go back to BARb's manager when the threat closes (to
+  an open threat joined with it, if there is one).
+- **It may take the units BARb's manager has defending near the threat**:
+  leaving them to BARb was measured and did no better.
 - **The builders' and factories' policy answers too**, with the answers it
   has: defences where units were hurt and the enemy was seen, repairs, and
   moving the commander and builders out of danger.
@@ -70,53 +102,48 @@ everything else:
 ## Consequences
 
 - It learns from the army table
-  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)),
-  and is consulted every 5 s while a threat is open. Players do nothing at 47%
-  of those points and send army at 13%, twice the rate of a quiet moment.
-- On held-out games it beats every rule
-  ([`army-model.md`](../research/army-model.md)): whether to send at a
-  log-loss of 0.237 against 0.355 (AUC 0.90 against 0.67), which units at a
-  Jaccard of 72% against 60% for every unit, where at 78% within 400 map units
-  against 54% for the threat's latest event, and when to pull back at 39%
-  within 10 s against 36% for the median by kind
-  ([`army-baselines.md`](../research/army-baselines.md)). Training it four
-  times longer moves these by a few tenths.
-- The enemy seen, the remembered enemy and the hurt units each add nothing
-  measurable, and together nothing offline either: the threat's own features
-  (its events and the enemy seen near it) carry the same, and only leaving out
-  both costs, a little. A model without the three groups (325,528 weights
-  against 414,776) sends about 3% less often when it decides from its own
-  orders.
-- Those scores show the player's own earlier orders. Deciding from its own,
-  its most likely answer sends to 9% of threats where players send to 46%, and
-  a threshold tuned to send at as many points as players to 22%, sending again
-  and again to the same threats; drawn, it sends to 48%, first after a median
-  of 15 s against 10 s, and pulls back 47% of them against 52%. Only a game
-  can tell how much of the offline lead remains.
-- It cannot pull back units after a threat closes (15% of pull backs come
-  later): BARb's military manager has them again by then.
-- In the game the library sees the threats and builds the inputs as the army
-  table does, from what the team sees
-  ([`in-game.md`](../reference/in-game.md#answering-threats)); it takes an
-  answer's units from BARb's military manager into a task BARb's managers
-  leave alone, gives them their order in one frame through the governor (one
-  action of the same budget as the builders'), and hands them back when the
-  threat closes, at most 2 minutes after it began. The first answer to a
-  threat waits for a reaction delay drawn from players' times, by kind of
-  threat and skill. The AI option `army_model` turns it off, and it is off by
-  default.
+  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md),
+  `army_v2`): 8.9 million moments, of which players answer 31%, an eighth of
+  those with more than one gesture.
+- On held-out games it beats the rules
+  ([`answering-threats-together.md`](../research/answering-threats-together.md)):
+  whether to answer at a moment at a log-loss of 0.403 against 0.594 (AUC 0.87
+  against 0.63), the threat a gesture answers right for 91% against 58% for
+  the most recent, which units at a Jaccard of 75% against 55% for every free
+  unit, and where at 75% within 400 map units against 42% for the threat's
+  latest event.
+- Deciding from its own orders on 12,590 test threats, drawn, it sends to 43%
+  of threats (players 47%), first after a median of 16 s, and pulls back 37%
+  of them; 5% of its unit orders take a unit from another threat's answer,
+  against 49% for the first army model, which decided each threat on its own.
 - Measured in the game it does not help: against stock BARb, with the neural
-  policy deciding one order at a time and the limits off, the bot kept 37% of
-  BARb's built metal at 20:00 with the army model and 44% without (intervals
-  overlapping), lost as many extractors and more at home. It sends to 69% of
-  threats (players 46%), first after a median of 10 s (players 10 s), and
-  pulls back 64% of those (players 52%)
-  ([`evaluation.md`](../reference/evaluation.md#the-army-model)). Revisit with
-  the next army model, or once threats are answered together rather than one
-  by one.
-- The state of the re-simulated games limits what can be learned: hits are
-  recorded once per unit and enemy team, structures' health not at all, and
-  nothing after minute 20. A richer export is tried on a sample of games
+  policy deciding one order at a time and the limits off, the bot kept 100% of
+  BARb's built metal at 4:00, 91% at 10:00, 70% at 15:00 and 37% at 20:00 with
+  it, against 101%, 90%, 63% and 32% without it from the same build, all
+  within the intervals
+  ([`evaluation.md`](../reference/evaluation.md#the-army-model)). Its units
+  rarely go from answer to answer (7% of its unit orders, against 42% for the
+  first model in its run), but it answers more threats than players (61%
+  against 45%) and pulls back more, and the bot keeps fewer fighters. The AI
+  option `army_model` turns it on; it is off by default.
+- Moments on the clock alone (a threat opening and every 5 s) were measured
+  first, with the same model otherwise: offline as good on their own rows;
+  from its own orders 1.2 points fewer threats sent to; in the game 99%, 87%,
+  67% and 38% against 101%, 99%, 80% and 50% without the model from that
+  build, lower at 10:00 beyond the intervals. Deciding at events as well is
+  the maintainer's choice, and keeps a team from waiting up to 5 s to see what
+  a raid did; the two runs without the model differed by 18 points at 20:00,
+  more than any difference between the definitions. Leaving BARb's defenders
+  to BARb did no better (89% at 10:00, 39% at 20:00 on the clock alone).
+- It cannot pull back units after a threat closes: BARb's military manager has
+  them again by then.
+- What the team could not know is left out where the state export allows, and
+  drawn where it does not: radar's error on a blip's place, as large as the
+  game's. The state of the re-simulated games limits what can be learned: hits
+  are recorded once per unit and enemy team, structures' health not at all,
+  and nothing after minute 20. A richer export is tried on a sample of games
   before all are re-simulated.
-- Revisit when the bot holds its expansions against stock BARb: the next parts
-  of the army (attacking, scouting, fights) then need their own decision.
+- Revisit when the bot holds its expansions against stock BARb, or when a
+  model of the army can be judged by what its fights win rather than by
+  players' gestures: the next parts of the army (attacking, scouting, fights)
+  then need their own decision.
