@@ -13,7 +13,9 @@ neural policy, which decides places and targets too, plays as well as the
 trees or better with one order a decision and worse with batches
 ([The neural policy](#the-neural-policy)); answering threats with the army
 model, one at a time or all open threats together, does not make it keep more
-of what it builds ([The army model](#the-army-model));
+of what it builds ([The army model](#the-army-model)), and built metal at
+20:00 cannot tell army changes apart in 10 games where the fights at threats
+can ([Telling runs apart](#telling-runs-apart));
 [The model's bot](#the-models-bot-with-and-without-the-limits) measured its
 orders given as BARb's tasks, and the sections before that one the retired
 opening table.
@@ -48,6 +50,10 @@ uv run reason8 eval report data/eval/whole-game-no-limits --at-seconds 600
 uv run reason8 eval games ... --minutes 20.5 --timeout 1800 ... \
     --out data/eval/whole-game-no-limits-20
 uv run reason8 eval report data/eval/whole-game-no-limits-20 --at-seconds 1200
+
+# fights at every threat and the economy at 10:00 of one run, or two compared
+# (a run against its repeat is the null test)
+uv run reason8 eval fights data/eval/army-off data/eval/army-on
 ```
 
 `--ai-option KEY=VALUE` gives the evaluated AI an option of its
@@ -116,6 +122,59 @@ Stock BARb against itself, 30 seeds, 60 games, all of them played to the end.
   are the default.
 - 99.5% of the teams met the enemy before the end, at a median of 3:31 and
   3:34.
+
+## Telling runs apart
+
+**Summary.** Two runs of 10 games of the same setup differ at 20:00 by as much
+as any army change measured (50% and 32% of BARb's built metal), because games
+of one seed do not repeat: BARb and the bot part within seconds whatever the
+seed, so seeds are no pairs and every game is an independent draw. The fights
+at the bot's threats and the economy at 10:00 tell runs apart with 10 to 20
+games where built metal at 20:00 needs 40 or more
+([`measuring-fights.md`](../research/measuring-fights.md)).
+
+`reason8 eval fights RUN [OTHER]` measures every threat of the army table
+(`reason8.analysis.army.threat_events`) to the evaluated AI's teams from the
+state tables of each game, whether the army model is on or off: the value lost
+and killed within 1,000 map units from its first event to 30 s after its last,
+structures and extractors lost, the enemy army in sight that died or left in
+those 30 s, and the value of own fighters that came within 30 s; with the army
+model, from the engine log, whether it sent units to the threat, how soon, and
+the units it took from BARb. Per game, of the evaluated AI's teams, it takes
+the means over the threats and economy measures: built metal at 4:00, 10:00,
+15:00 and 20:00 and fighters' value at 10:00 as shares of the opponent's in
+the same game, value lost at home by 10:00, extractors standing, and the land
+army's time on the enemy's side. With one run it prints each measure with a
+95% interval; with two, each difference with Welch's 95% interval, which runs
+differ, and the smallest difference 10, 20 and 40 games a run would find (95%
+of the time, 80% power) from the spread between games in both. `--out` writes
+each run's `threats.parquet`, `teams.parquet` and `games.parquet`.
+
+The null test is a run against its repeat:
+
+```sh
+uv run reason8 eval fights data/eval/opening-draws-after-policy-cap1-no-limits-20 \
+    data/eval/opening-draws-after1-policy-cap1-no-limits-20
+```
+
+Over 6 such pairs and 18 measures, 7 of 108 differences left out zero (1 in 20
+expected). What each measure finds, from the spread between games of the 6
+runs without the army model:
+
+| measure, per game                    | found with 10 games | 20 games | 40 games |
+| ------------------------------------ | ------------------- | -------- | -------- |
+| share destroyed that was the enemy's | 14%                 | 10%      | 7%       |
+| value lost per threat                | 24%                 | 17%      | 12%      |
+| extractors lost per threat           | 26%                 | 19%      | 13%      |
+| enemy army gone 30 s after           | 15%                 | 11%      | 8%       |
+| built metal at 10:00, share          | ×1.14               | ×1.10    | ×1.07    |
+| extractors standing at 10:00         | 15%                 | 11%      | 8%       |
+| built metal at 20:00, share          | ×1.57               | ×1.38    | ×1.25    |
+
+A run takes about a minute. Fighters' value at 10:00 and extractors standing
+over the minutes varied between repeats of one build more than their games
+explain (2 of 6 null tests each), so the run compared with belongs in the same
+batch.
 
 ## The retired opening table
 
