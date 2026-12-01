@@ -1400,9 +1400,14 @@ def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
     return {"games": len(games), "failed": len(failed), "seconds": time.monotonic() - started}
 
 
-def load_settings(data: Path) -> dict[str, Any]:
-    """What every game needs: unit classes, players, teams, spots and paths."""
-    policy = data / "datasets" / POLICY_TABLE
+def load_settings(
+    data: Path, policy: Path | None = None, decisions: Path | None = None
+) -> dict[str, Any]:
+    """What every game needs: unit classes, players, teams, spots and paths, from the
+    policy table `policy` and the decision table `decisions` (by default `POLICY_TABLE`
+    and `DECISION_TABLE` in the data directory)."""
+    policy = policy or data / "datasets" / POLICY_TABLE
+    decisions = decisions or data / "datasets" / DECISION_TABLE
     unit_types = pl.read_parquet(policy / "unit_types.parquet")
     found = pl.read_parquet(data / OUT / "unit_classes.parquet")
     kinds = (
@@ -1437,9 +1442,7 @@ def load_settings(data: Path) -> dict[str, Any]:
     ):
         teams.setdefault(match_id, {})[int(team)] = int(ally_team)
     players = (
-        pl.scan_parquet(
-            [data / "datasets" / DECISION_TABLE / f"{split}.parquet" for split in SPLITS]
-        )
+        pl.scan_parquet([decisions / f"{split}.parquet" for split in SPLITS])
         .select(
             "match_id", "player_slot", "role", "position", "skill", "faction", "start_x", "start_z"
         )

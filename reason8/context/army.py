@@ -1597,10 +1597,11 @@ def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
 
 
 def load_settings(data: Path, policy_dir: Path) -> dict[str, Any]:
-    """What every game needs (`reason8.analysis.army.load_settings`), from `policy_dir`."""
-    settings = analysis.load_settings(data)
-    settings["policy"] = policy_dir
-    return settings
+    """What every game needs (`reason8.analysis.army.load_settings`), from `policy_dir` and
+    the decision table it was built from, next to it."""
+    manifest = json.loads((policy_dir / "manifest.json").read_text())
+    decisions = policy_dir.parent / manifest["decision_table"]["name"]
+    return analysis.load_settings(data, policy_dir, decisions)
 
 
 def build(
