@@ -1,5 +1,5 @@
-"""Build the decision table: every order given to builders in the first 20 minutes of a
-game, build orders and jobs, with the builders that got it and the game state at its frame.
+"""Build the decision table: every order given to builders in a game, build orders and
+jobs, with the builders that got it and the game state at its frame.
 
 Usage::
 
@@ -18,7 +18,7 @@ what the bot can read for its own team and its allies through the engine's AI in
 (ADR 0008). Nothing about the enemy and nothing about what anyone could see is used.
 
 The state comes from the Parquet tables of the re-simulated games
-(`reason8.headless.tables`; format 7, ``<data dir>/state-v7``, by default: 20 minutes,
+(`reason8.headless.tables`; format 8, ``<data dir>/state-v8``, by default: whole games,
 resources every second), and the joins are Polars
 joins: resources by ``join_asof`` on the frame, units standing by summing the changes the
 unit events make (`unit_changes`), the same units `reason8.headless.standing` rebuilds,
@@ -83,9 +83,11 @@ from reason8.replays.replay import GAME_SPEED
 NAME = "context_v3"
 FORMAT = "reason8.context/3"
 SOURCE_DATASET = openings.NAME
-#: How far into each game the table goes: every order of the first 20 minutes, the span
-#: games are re-simulated for (state format 7), or only the openings (`OPENING`).
-WHOLE_GAME_SECONDS = 20 * 60
+#: How far into each game the table goes by default: to the end of its state, the whole
+#: game in state format 8 (a span longer than any game; format 7 games stop at 20 minutes,
+#: `--span 1200` builds the table they made). `OPENING` keeps only the openings.
+WHOLE_GAME_SECONDS = 4 * 60 * 60
+WHOLE = "whole"
 OPENING = "opening"
 #: The data directory's area of the re-simulated games (`reason8 sync`): state format 8.
 STATE_AREA = "state-v8"
@@ -706,8 +708,8 @@ def build_table(
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
 
     The table holds every order given to builders in the first `span_seconds` of each
-    game, cut at the end of its state, or with `span_seconds` None the orders of each
-    player's opening only.
+    game, cut at the end of its state (`WHOLE_GAME_SECONDS`: the whole game), or with
+    `span_seconds` None the orders of each player's opening only.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
     ``<out_dir>.building/parts`` before the next; a stopped build keeps the chunks it
@@ -908,7 +910,9 @@ def build_table(
         "span": {
             "seconds": span_seconds,
             "until": (
-                f"the first {span_seconds} s of each game, or the end of its state"
+                "the end of each game's state"
+                if span_seconds == WHOLE_GAME_SECONDS
+                else f"the first {span_seconds} s of each game, or the end of its state"
                 if whole_game
                 else "the end of each player's opening (cutoff_frame)"
             ),
@@ -1105,8 +1109,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--span",
         type=_span,
         default=WHOLE_GAME_SECONDS,
-        help=f"how far into each game, in seconds, or '{OPENING}' for the openings only "
-        f"(default: {WHOLE_GAME_SECONDS})",
+        help=f"how far into each game, in seconds, '{WHOLE}' for the whole game (the "
+        f"default) or '{OPENING}' for the openings only; 1200 builds the 20 minutes state "
+        "format 7 has",
     )
     parser.add_argument(
         "--games-per-chunk",
@@ -1117,6 +1122,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _span(value: str) -> int | None:
+    if value == WHOLE:
+        return WHOLE_GAME_SECONDS
     return None if value == OPENING else int(value)
 
 

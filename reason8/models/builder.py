@@ -102,7 +102,7 @@ NOT_IN_THE_GAME = (
 #: 1,200 games (docs/research/whole-game-model.md).
 SHIPPED_TRAINING_GAMES = 1200
 #: The game minutes the scores are given by (ADR 0016 on a whole-game table).
-MINUTE_BUCKETS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20))
+MINUTE_BUCKETS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 30), (30, 40), (40, 90))
 #: The rounds of the shipped model. The boosting does not stop by itself within 400 rounds
 #: (2.1 million nodes, a 293 MB file); the first 100 rounds keep most of the fit at a
 #: quarter of the size, better than fewer classes or shallower trees of the same size
@@ -731,6 +731,8 @@ BASELINE = "4-gram, faction, map and position"
 
 
 def _cells(scores: Scores, mask: np.ndarray, rounds: int) -> list[str]:
+    if not mask.any():  # e.g. the minutes after 20 of a table that stops there
+        return ["-", "-", "-"]
     summary = summarize(scores, mask, rounds)
     return [
         _percent(summary.top1, summary.top1_interval),

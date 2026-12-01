@@ -101,7 +101,6 @@ POLICY_TABLE = policy.NAME
 #: Games a worker builds the tables of at a time, and workers at once.
 GAMES_PER_CHUNK = 10
 WORKERS = 4
-SPAN_FRAMES = analysis.SPAN_FRAMES
 SECOND = GAME_SPEED
 SPLITS = tuple(split for split, _ in openings.SPLITS)
 TABLES = (
@@ -1464,7 +1463,8 @@ STEP_COLUMNS = (
 def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     """The tables of one game (module docs)."""
     match_id, replay, split = game_row["match_id"], game_row["replay"], game_row["split"]
-    span = min(int(game_row["until_frame"] or SPAN_FRAMES), SPAN_FRAMES)
+    # the policy table's span of the game: the whole game, or where its state ends
+    span = int(game_row["until_frame"])
     timelines = {
         name: pl.scan_parquet(settings["policy"] / "timelines" / name / f"{split}.parquet")
         .filter(pl.col("match_id") == match_id)
@@ -1697,7 +1697,7 @@ def build(
             "built_at": policy_manifest.get("built_at"),
             "code": policy_manifest.get("code"),
         },
-        "span_frames": SPAN_FRAMES,
+        "span_frames": policy_manifest.get("span_frames"),
         "settings": {
             "repeat_frames": REPEAT_FRAMES,
             "by_hand": list(BY_HAND),

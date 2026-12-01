@@ -88,8 +88,8 @@ def test_counts_of_types_a_model_does_not_know_are_other():
 
 
 def test_minute_buckets():
-    frames = np.array([0, 7199, 7200, 30 * 60 * 19, 36000, 40000])
-    assert builder.minute_buckets(frames).tolist() == [0, 0, 1, 4, 4, 4]
+    frames = np.array([0, 7199, 7200, 30 * 60 * 19, 36000, 40000, 30 * 60 * 41, 30 * 60 * 95])
+    assert builder.minute_buckets(frames).tolist() == [0, 0, 1, 4, 5, 5, 7, 7]
 
 
 def test_only_a_whole_game_table_scores_every_step():
