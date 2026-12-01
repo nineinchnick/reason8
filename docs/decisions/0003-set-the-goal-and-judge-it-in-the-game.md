@@ -40,16 +40,27 @@ with a learned start. Team games come first; PvE modes and free-for-all games
 are out of scope for now
 ([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)).
 
-Whether it succeeds is judged in the game, against stock BARb, in paired
-headless games: every seed played twice with the sides swapped, so that each
-team is compared with the opponent's team on the same start position.
+Whether it succeeds is judged in the game, against stock BARb, in headless
+games: every seed played twice with the sides swapped, so that each AI plays
+every start position with each faction. The games are not pairs: neither BARb
+nor the bot plays a seed the same way twice, so every game is an independent
+draw and two runs are compared by their games' means.
 
-- **Economy at fixed minutes** decides between versions of the bot: the value
-  of what each team has built and its metal and energy income, at the same
-  game time for both, today at 10:00, 15:00 and 20:00. Measured at each team's
+- **Economy at fixed minutes** decides between versions of the bot: the metal
+  value of what the bot's teams have built against BARb's in the same game at
+  10:00, measured at the same game time for both. Measured at each team's
   first contact instead, a bot that meets the enemy later is measured later
-  and looks stronger than it is. A comparison is 10 to 30 seeds, which the A/A
-  test shows to be enough for a 10% difference.
+  and looks stronger than it is. Built metal at 15:00 and 20:00 and the
+  incomes are reported for information: the games part further with time, and
+  at 20:00 even 40 games find only a ratio of 1.25.
+- **Fights at threats** decide, with built metal at 10:00, between versions of
+  the bot's army: the share of the value destroyed at its threats that was the
+  enemy's, and the value and extractors it lost per threat. The army that came
+  to its threats shows that an army change acts.
+- **A comparison** is 20 games a run: 10 seeds, each played from both sides.
+  That finds a ratio of 1.10 in built metal at 10:00 and 10% to 20% in the
+  fights. The run without the change is played in the same batch as the run
+  with it.
 - **Win rate** is the goal measure. It needs whole games and many more of
   them, so it is reported when the bot plays games to the end, and it is what
   learning by playing optimises
@@ -80,5 +91,9 @@ and picks those worth playing, but it is not the goal.
   been run on the games of the model's bot.
 - Games are only played on Supreme Isthmus so far; other maps test how far the
   bot carries.
+- Two runs of 10 games of the same build ended 18 points apart in built metal
+  at 20:00, as far apart as any army change measured; `reason8 eval fights`
+  compares two runs, and a run against its repeat is the null test
+  ([`measuring-fights.md`](../research/measuring-fights.md)).
 - Revisit when win rate can be measured cheaply enough to decide on, or when
   economy at fixed minutes stops telling better bots from worse.
