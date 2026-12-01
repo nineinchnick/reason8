@@ -12,6 +12,7 @@ from reason8.analysis import (
     map_meta,
     opening_shift,
     orders,
+    pings,
     play_quality,
     player_objectives,
     reactions,
@@ -162,6 +163,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ),
             ("orders", orders, "how many commands and distinct orders one action holds"),
             ("army", army, "army orders, threats and the answers to them, and fights"),
+            ("pings", pings, "how often players ping the map, and how pings follow threats"),
             (
                 "state-trial",
                 state_trial,
