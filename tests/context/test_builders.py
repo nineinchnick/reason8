@@ -190,15 +190,24 @@ def test_order_builders():
 def test_builder_history():
     rows = pl.DataFrame(
         {
-            "match_id": [7] * 4,
-            "player_slot": [0] * 4,
-            "decision_index": [0, 1, 2, 3],
-            "builder_id": [1, 2, 1, None],
-            "answer": ["armmex", "armpw", "reclaim", "armmex"],
+            "match_id": [7] * 6,
+            "player_slot": [0, 0, 0, 0, 1, 0],
+            "decision_index": [0, 1, 2, 3, 0, 4],
+            "frame": [10, 20, 30, 40, 50, 60],
+            "builder_id": [1, 2, 1, None, 1, 1],
+            "answer": ["armmex", "armpw", "reclaim", "armmex", "armsolar", "armwin"],
         }
     )
     found = builders.with_builder_history(rows)
-    assert found["builder_previous"].to_list() == ["<start>", "<start>", "armmex", None]
+    # builder 1 was given to player 1, who ordered it at 50: before player 0's order at 60
+    assert found["builder_previous"].to_list() == [
+        "<start>",
+        "<start>",
+        "armmex",
+        None,
+        "reclaim",
+        "armsolar",
+    ]
 
 
 def test_build_power_and_idle_builders():

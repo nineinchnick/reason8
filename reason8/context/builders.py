@@ -610,10 +610,12 @@ def order_builders(
 
 
 def with_builder_history(rows: pl.DataFrame) -> pl.DataFrame:
-    """Add ``builder_previous``: the answer of the decision before this one that went to
-    the same builder (`START` for its first), null for rows without a builder."""
+    """Add ``builder_previous``: the answer of the decision before this one in time that
+    went to the same builder (`START` for its first), null for rows without a builder. A
+    builder given to another player keeps its history; ordered by player instead, a later
+    order of a player with a lower slot came first."""
     with_builder = rows.filter(pl.col("builder_id").is_not_null(), pl.col("answer").is_not_null())
-    previous = with_builder.sort("match_id", "player_slot", "decision_index").select(
+    previous = with_builder.sort("match_id", "frame", "player_slot", "decision_index").select(
         "match_id",
         "player_slot",
         "decision_index",
