@@ -79,7 +79,8 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0016](decisions/0016-evaluate-on-held-out-games.md): how models are scored
   on held-out games.
 - [0017](decisions/0017-answer-threats-with-a-first-army-model.md): what the
-  first army model decides, and what stays with BARb.
+  first army model decides, for all open threats at once, and what stays with
+  BARb.
 
 ## Reference
 
@@ -169,7 +170,10 @@ The models:
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
   by imitation, against the trees and the nearest-candidate rules.
 - [`army-model.md`](research/army-model.md): the first army model, trained by
-  imitation to answer threats, against the army table's rules.
+  imitation to answer threats one at a time, against the army table's rules.
+- [`answering-threats-together.md`](research/answering-threats-together.md):
+  the army model that answers all open threats at once, from what the team
+  could know, against rules, the model of single threats and in the game.
 
 Prior work:
 

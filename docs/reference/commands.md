@@ -77,10 +77,12 @@ order and what each one talks to.
 `context army`, `context army-baselines`
 : Build the army table: every army step of the policy table's games with its
   units, place or target and what the place lies at, every threat with what
-  the player did after it and at a quiet moment, and the decision points of a
-  model that answers threats (`--limit`, `--workers`; a stopped build goes on
-  where it stopped); score on its validation games the rules such a model has
-  to beat, and print what the table holds ([reference](army-dataset.md),
+  the player did after it and at a quiet moment, the decision points of a
+  model that answers threats one by one, and the moments a team decides at for
+  all its open threats together, with the threats joined and the player's
+  gestures (`--limit`, `--workers`; a stopped build goes on where it stopped);
+  score on its validation games the rules such a model has to beat, and print
+  what the table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
 `model train|score|vectors`
@@ -107,24 +109,22 @@ order and what each one talks to.
   beside the players' ([workflow](workflows.md#training-the-neural-policy)).
 
 `army prepare|train|score|rollout|export|vectors|reactions`
-: Write the samples the army model learns from (every decision point of the
-  army table with the threat, the team's vector from the decision table, the
-  entities near the threat and the player's answer, into
-  `data/cache/army_samples_v1`; a stopped run goes on where it stopped); train
-  the model by imitation on the GPU
-  (`--without enemies|remembered|hurt|threat_events` for the ablations,
-  `--epochs`, `--patience` to stop once the answer's validation loss stops
-  falling, `--training-games`); score saved models on a split on the rows and
-  with the measures of the army table's rules, and several models against the
-  first (`--send-threshold` and `--pull-back-threshold` give the thresholds
-  chosen on validation when scoring test); decide whole held-out threats from
-  the model's own earlier orders, drawn, most likely and above thresholds
-  (`--threshold`, `--tune-chunk` for the one that sends as often as players),
-  set them beside the players' and, with `--against`, beside another model's
-  rollout; write a model to the file the bot's library reads and the test
-  vectors the library is checked with
-  ([`army-model-file.md`](army-model-file.md)); export the players' times to
-  their first answer to a threat, the bot's reaction delays
+: Write the samples the army model learns from (one per gesture of every
+  moment of the army table and one for "nothing more", with the open threats,
+  the team's vector from the decision table, the entities near the threats and
+  the player's gesture, into `data/cache/army_samples_v2`; a stopped run goes
+  on where it stopped); train the model by imitation on the GPU
+  (`--without enemies|remembered|hurt` for the ablations, `--epochs`,
+  `--patience` to stop once the answer's validation loss stops falling,
+  `--training-games`); score saved models on a split against rules fitted on
+  the training split (whether to answer and go on, which threat, units and
+  place); decide the moments of held-out games from the model's own earlier
+  orders, drawn and most likely, set them beside the players' and, with
+  `--against`, beside another rollout on the same threats, with how often a
+  unit order took the unit from another threat's answer; write a model to the
+  file the bot's library reads and the test vectors the library is checked
+  with ([`army-model-file.md`](army-model-file.md)); export the players' times
+  to their first answer to a threat, the bot's reaction delays
   (`ai/Reason8/army_reactions.json`)
   ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
   [`army-model.md`](../research/army-model.md)).

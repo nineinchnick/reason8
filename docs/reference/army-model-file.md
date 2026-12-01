@@ -9,18 +9,18 @@ is `reason8/army/export.py`, `ai/native/Network.h` and
 `ai/native/ArmyModel.h`.
 
 ```sh
-# the file the bot plays: data/models/army_v1_converged.r8army
-uv run reason8 army export data/models/army_v1_converged.pt
+# the file the bot plays: data/models/army_v2.r8army
+uv run reason8 army export data/models/army_v2.pt --samples data/cache/army_samples_v2
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 army vectors
 # the same for the trained model, on 64 validation points, next to its file
-uv run reason8 army vectors --model data/models/army_v1_converged.pt
+uv run reason8 army vectors --model data/models/army_v2.pt --samples data/cache/army_samples_v2
 ```
 
 ## The format
 
-`reason8.army-model/1`, the layout of the
+`reason8.army-model/2`, the layout of the
 [policy's file](policy-file.md#the-format) under its own magic bytes:
 
 1. the 8 bytes `R8ARMYMD`;
@@ -36,24 +36,27 @@ The header holds:
 
 `shape`
 : The network's sizes and which inputs it uses (`reason8.army.network.Shape`):
-  a model trained without some groups of entities or without the threat's
-  events is read and evaluated as well.
+  a model trained without some groups of entities is read and evaluated as
+  well.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (send,
   pull back, move in place, another order, nothing), `commands` (move,
-  attack-move), `threat_features` and `threat_kinds`, `numeric` (the names of
-  the team vector's numbers) and `categorical` (each category's name and
-  values), `unit_types` with each one's class (`type_class`, an index of
-  `classes`), `radar_type` and `order_commands` (the commands of a unit's
-  current order).
+  attack-move), `threat_features` (the moment's features: gestures before,
+  threats, threats open, seconds since the last moment), `threat_numbers`
+  (each open threat's numbers besides its place, kinds and whether it was
+  answered) and `threat_kinds`, `numeric` (the names of the team vector's
+  numbers) and `categorical` (each category's name and values), `unit_types`
+  with each one's class (`type_class`, an index of `classes`), `radar_type`
+  and `order_commands` (the commands of a unit's current order).
 
 `settings`
 : The sizes of a sample: 64 own army units, 32 enemies, 24 hurt units, 24
-  remembered enemies, 16 allied units; a grid of 16 × 16 cells of 64 map
-  units; 16 kept groups; remembered ages in units of 4 s; 4 special anchors
-  and the groups whose entities are anchors. The library refuses a file whose
-  sizes, answers or threat features are not its own.
+  remembered enemies, 16 allied units, 8 open threats, 3 gestures a moment; a
+  grid of 16 × 16 cells of 64 map units; 16 kept groups; remembered ages in
+  units of 4 s; 4 special anchors and the groups whose entities are anchors.
+  The library refuses a file whose sizes, answers or threat features are not
+  its own.
 
 `skill_quantiles`
 : The skill quantiles of training, from the trees' file whose team vector it
@@ -69,9 +72,11 @@ The header holds:
   class of every unit type, an integer buffer of the network, is written as
   floats too.
 
-`army_v1_converged.r8army` is 1.68 MB: 416,051 floats (the 414,776 weights,
-the vector's normalisation and the classes of the unit types) and a 21 KB
-header.
+`army_v2.r8army` is 2.03 MB: 501,116 floats (the 499,841 weights, the vector's
+normalisation and the classes of the unit types) and a 22 KB header. A file of
+format 1, such as `army_v1_converged.r8army`, the model that answered one
+threat at a time, or one whose moment features or sizes are not the library's,
+is refused when it is read.
 
 ## Evaluating it
 
@@ -80,16 +85,20 @@ header.
 `reason8/army/network.py` computes, in 32-bit floats, without a library, head
 after head:
 
-1. `Encode`: the inputs of one decision point, encoded as a sample
+1. `Encode`: the inputs of one gesture of a moment, encoded as a sample
    (`ArmyInputs`), give the torso and every entity's encoding;
 2. `What`: the answer's logits;
 3. `Given`, once the answer is chosen: the state the other heads read;
+   `Threats`, one logit per open threat, and `GivenThreat`, once it is chosen,
+   the state after it;
 4. `Units`: one logit per own army unit, from a key per unit that holds the
-   mean of its kept group;
-5. `Where`, once the units are chosen: the anchors' logits (the threat's
-   latest event, the base, the units' middle, the middle of their current
-   orders, then the hurt units, the enemy seen and the remembered enemy),
-   their places, and the state `Cells` (around one anchor) and `Command` read.
+   mean of its kept group and the unit's place against the chosen threat, and
+   a unit an earlier gesture of the moment took cannot be chosen;
+5. `Where`, once the units are chosen: the anchors' logits (the chosen
+   threat's latest event, the base, the units' middle, the middle of their
+   current orders, then the hurt units, the enemy seen and the remembered
+   enemy), their places, and the state `Cells` (around one anchor) and
+   `Command` read.
 
 A logit that cannot be chosen (no unit in the slot, no units chosen for their
 middle, no current order with a place) is −10⁹, as in PyTorch. Every tensor's
@@ -100,21 +109,23 @@ is read once per process and shared by its AIs.
 
 ## Test vectors
 
-`tests/models/army_vectors.json` holds 5 decisions of a small network with
-random weights (`army_vectors.r8army`, 28 KB) on random inputs: entities of
+`tests/models/army_vectors.json` holds 5 decisions of a small model with
+random weights (`army_vectors.r8army`, 31 KB) on random inputs: entities of
 every group, unknown types and health, current orders with and without a
-place, kept groups, a point without a team vector and a quiet moment. Each
-decision has:
+place, kept groups, a point without a team vector, open threats, units and
+threats an earlier gesture of the moment took, and a threat named and not.
+Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.army.samples` stores them, the entity arrays
   without their empty slots.
 
-`what`, `answer`, `units`, `chosen`
+`what`, `answer`, `threats`, `threat`, `units`, `chosen`
 : The answer's logits; the answer the later heads are given (the sample's when
-  it moves units, else a send); the units' logits given it; the units given to
-  `Where` (the sample's, else those the network gives more than an even
-  chance).
+  it moves units, else a send); the threats' logits given it and the threat
+  the later heads are given (the sample's, else the most likely); the units'
+  logits; the units given to `Where` (the sample's, else those the network
+  gives more than an even chance).
 
 `anchors`, `anchor`, `cell`, `command`
 : The anchors' logits given the units, the most likely anchor, and the logits
@@ -127,6 +138,6 @@ malformed files are refused; the Python tests check that the committed file
 still gives the committed logits. With `--model` the vectors are the first 64
 points of the validation samples, written next to the model with its file.
 
-For `army_v1_converged`, all 64 validation points are reproduced. Reading the
-file takes 4 ms; a decision (the encoding and every head once) 0.24 ms on one
-core of the development machine, built with `-O2`.
+For `army_v2`, all 64 validation points are reproduced. Reading the file takes
+7 ms; a gesture (the encoding and every head once) 0.48 ms on one core of the
+development machine, built with `-O2`, beside 7 game simulations.

@@ -6,12 +6,13 @@
 when to send army, which and where. The rules it has to beat are weak at
 "whether" and "when to pull back" and fair at "which units" and "where".**
 
-The table (`army_v1`, [reference](../reference/army-dataset.md)) holds the
-2,991 games of the policy table: 16.4 million army steps (27.8 million
-gestures with held-button repeats), 720,000 threats, and 11.3 million decision
-points of a model consulted every 5 s while a threat is open, plus one quiet
-moment per threat. It is built in 22 minutes with 6 processes and takes 2.6
-GB.
+Measured on the table's first version (`army_v1`,
+[reference](../reference/army-dataset.md)), which counted a sighting when
+enemy army entered radar rather than sight; it holds the 2,991 games of the
+policy table: 16.4 million army steps (27.8 million gestures with held-button
+repeats), 720,000 threats, and 11.3 million decision points of a model
+consulted every 5 s while a threat is open, plus one quiet moment per threat.
+It is built in 22 minutes with 6 processes and takes 2.6 GB.
 
 At a decision point during a threat, players send army there from farther away
 in the next 5 s at 12.8% of points, pull army near it away at 9.3%, move army
@@ -60,7 +61,7 @@ of their replays. Code: `reason8/context/army.py`, `army_loader.py`,
 `army_baselines.py`.
 
 ```sh
-uv run reason8 context army              # -> data/datasets/army_v1/ (22 min, 6 processes)
+uv run reason8 context army              # -> data/datasets/army_v2/
 uv run reason8 context army-baselines    # every table below (1.5 min)
 ```
 
