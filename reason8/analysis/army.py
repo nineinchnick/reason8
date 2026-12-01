@@ -759,10 +759,13 @@ def threat_events(
     visibility: pl.DataFrame,
     players: list[int],
     span: int,
+    sighted_senses: tuple[str, ...] = ("los", "radar"),
 ) -> pl.DataFrame:
     """Every event that makes or continues a threat to one of `players` (`EPISODE_KINDS`),
     with ``run``: the events of a player and kind with no gap longer than `EPISODE_GAP`
-    share a run, numbered from 1 in time."""
+    share a run, numbered from 1 in time. A sighting is enemy army entering one of
+    `sighted_senses`: on radar only the team does not know a unit is army, so a model's
+    inputs count sightings in sight (``("los",)``)."""
     frames = hurt["frame"].to_numpy()
     team = hurt["team"].to_numpy()
     klass = hurt["class"].to_numpy().astype(str)
@@ -795,7 +798,11 @@ def threat_events(
     ]
     rows: list[dict] = []
     # enemy army entering sight or radar near a player's structures
-    entered = visibility.filter(pl.col("entered") & (pl.col("frame") <= span)).select(
+    entered = visibility.filter(
+        pl.col("entered")
+        & (pl.col("frame") <= span)
+        & pl.col("sense").cast(pl.String).is_in(list(sighted_senses))
+    ).select(
         pl.col("frame").cast(pl.Int64), pl.col("unit_id").cast(pl.Int64), "ally_team", "x", "z"
     )
     if entered.height:

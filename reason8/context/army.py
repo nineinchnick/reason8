@@ -3,7 +3,7 @@ and what they did about them, and the moments a model decides whether to send an
 
 Usage::
 
-    uv run reason8 context army                  # policy_v1's games -> data/datasets/army_v1/
+    uv run reason8 context army                  # policy_v1's games -> data/datasets/army_v2/
     uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 
 The policy table (`reason8.context.policy`, ``policy_v1``) holds the orders of builders and
@@ -34,7 +34,28 @@ entities of the policy table's timelines (`reason8.context.entities`):
     The moments a model decides whether to send anyone (`decision_frames`): every
     `DECISION_STEP` while a threat is open, and each threat's control moment, with what the
     player did in the next `DECISION_STEP` (send, pull back, another army order, nothing)
-    and the step that did it.
+    and the step that did it. One per threat: the first army model's points.
+``moments``
+    The moments a team decides at, all its open threats together, while any threat is
+    open (by the events known then, `open_spans`): when something happens, and
+    `DECISION_STEP` after the last moment otherwise. What happens is a threat opening, a
+    new event of an open one that tells more (enemy army sighted, a unit or structure
+    lost: `threat_triggers`), and an answering group's own events (the units of a
+    gesture going idle, as they do when they arrive, or one of them lost:
+    `group_frames`). A moment comes no sooner than `MOMENT_GAP` after the last, so a
+    burst of events makes one. ``until_frame`` is the next moment, and
+    ``since_last_moment_s`` how long since the last (at most a minute).
+``moment_threats``
+    The threats open at each moment, those whose latest events lie within `MERGE_RADIUS`
+    of each other joined into one (`merge_places`): their kinds, their place (the latest
+    event of any of them), age, events and the enemy and own army near it; the most
+    recent first.
+``moment_answers``
+    What the player did by hand about them before ``until_frame``: each army step that
+    sends army to one of them, pulls army near one away or moves army within one
+    (`step_relation`), in order, with its units less those an earlier step of the moment
+    took. Sightings in these tables are enemy army entering sight, not radar
+    (`SIGHTED_SENSES`).
 ``hurt``
     Every time an enemy hurt a unit of a player (`reason8.analysis.army.hurt_events`), for
     the loader's own units and structures recently hurt.
@@ -52,6 +73,7 @@ import os
 import shutil
 import sys
 import time
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -72,8 +94,8 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "army_v1"
-FORMAT = "reason8.army/1"
+NAME = "army_v2"
+FORMAT = "reason8.army/2"
 #: The policy table whose games, splits and entity timelines this table uses.
 POLICY_TABLE = policy.NAME
 GAMES_PER_CHUNK = 25
@@ -81,7 +103,16 @@ WORKERS = 6
 SPAN_FRAMES = analysis.SPAN_FRAMES
 SECOND = GAME_SPEED
 SPLITS = tuple(split for split, _ in openings.SPLITS)
-TABLES = ("steps", "threats", "answers", "decisions", "hurt")
+TABLES = (
+    "steps",
+    "threats",
+    "answers",
+    "decisions",
+    "moments",
+    "moment_threats",
+    "moment_answers",
+    "hurt",
+)
 
 CLICKED, FORMATION, WIDGET = analysis.CLICKED, analysis.FORMATION, analysis.WIDGET
 #: Origins of the gestures a player gave by hand: a click, or a right-drag that the
@@ -115,6 +146,20 @@ WINDOWS_S = analysis.WINDOWS_S
 OPEN_AFTER = 30 * SECOND
 OPEN_LONGEST = 120 * SECOND
 DECISION_STEP = 5 * SECOND
+#: Threats open at a moment whose latest events lie this close are one enemy presence, one
+#: threat to answer: an order within `NEAR_THREAT` of one is about the other as well.
+MERGE_RADIUS = NEAR_THREAT
+#: Besides every `DECISION_STEP`, a team decides when something happens (`moment_rows`),
+#: but never sooner than this after its last moment: the events of a burst, and those
+#: within this of a moment, make one moment this long after it.
+MOMENT_GAP = SECOND
+#: The units of a gesture are an answering group whose events (going idle, a loss) make
+#: a moment this long after the gesture.
+GROUP_EVENTS_WITHIN = OPEN_LONGEST
+#: How long since a team's last moment, at most: a moment with none before is this long.
+SINCE_LAST_MOMENT_CAP = 60 * SECOND
+#: A sighting is enemy army entering sight: on radar only the team cannot tell it is army.
+SIGHTED_SENSES = ("los",)
 #: Units sent to a threat are pulled back by the first later order, within this, that sends
 #: at least half of them farther than `NEAR_THREAT` from it.
 PULL_BACK_WITHIN = 180 * SECOND
@@ -647,6 +692,7 @@ def threat_rows(
             pl.col("frame").alias("event_frames"),
             pl.col("x").cast(pl.Float32).alias("event_x"),
             pl.col("z").cast(pl.Float32).alias("event_z"),
+            pl.col("lost").alias("event_lost"),
         )
         .drop("run")
         .sort("team", "frame", "kind", maintain_order=True)
@@ -1017,6 +1063,304 @@ def decision_rows(
     )
 
 
+def open_spans(event_frames: Sequence[int]) -> list[tuple[int, int]]:
+    """The stretches a threat is open, by the events known at each frame (as the library
+    has it): from each event until `OPEN_AFTER` after it, at most `OPEN_LONGEST` after the
+    first; overlapping stretches joined."""
+    if not len(event_frames):
+        return []
+    limit = int(event_frames[0]) + OPEN_LONGEST
+    found: list[tuple[int, int]] = []
+    for frame in event_frames:
+        frame = int(frame)
+        if frame > limit:
+            break
+        end = min(frame + OPEN_AFTER, limit)
+        if found and frame <= found[-1][1]:
+            found[-1] = (found[-1][0], max(found[-1][1], end))
+        else:
+            found.append((frame, end))
+    return found
+
+
+def merge_places(xs: np.ndarray, zs: np.ndarray, radius: float = MERGE_RADIUS) -> np.ndarray:
+    """Groups of places joined by links of at most `radius` (single linkage), numbered from
+    0 in the order of their first member."""
+    count = len(xs)
+    group = np.arange(count)
+    for first in range(count):
+        for second in range(first + 1, count):
+            if np.hypot(xs[first] - xs[second], zs[first] - zs[second]) <= radius:
+                old, new = max(group[first], group[second]), min(group[first], group[second])
+                group[group == old] = new
+    _, numbered = np.unique(group, return_inverse=True)
+    order = {}
+    for value in numbered.tolist():
+        order.setdefault(value, len(order))
+    return np.array([order[value] for value in numbered.tolist()], np.int32)
+
+
+def step_relation(found: dict[str, Any], index: int, places: np.ndarray) -> tuple[str | None, int]:
+    """How the step at `index` of a team's arrays (`Orders.steps`) answers the threats at
+    `places` (threats, 2): it sends army to one from farther away (the nearest such to its
+    point), else pulls army near one away, else moves army within one; or none."""
+    if not found["send"][index] or not np.isfinite(found["x"][index]) or not len(places):
+        return None, -1
+    with np.errstate(invalid="ignore"):
+        to_point = np.hypot(places[:, 0] - found["x"][index], places[:, 1] - found["z"][index])
+        to_units = np.hypot(places[:, 0] - found["ux"][index], places[:, 1] - found["uz"][index])
+        near = to_point <= NEAR_THREAT
+        send = near & (to_units > to_point + AWAY_MARGIN)
+        away = (to_units <= AROUND_THREAT) & (to_point > to_units + AWAY_MARGIN)
+        in_place = near & ~send & ~away
+    for answer, chosen, distance in (
+        (SEND, send, to_point),
+        (PULL_BACK, away & ~send, to_units),
+        (IN_PLACE, in_place, to_point),
+    ):
+        if chosen.any():
+            return answer, int(np.argmin(np.where(chosen, distance, np.inf)))
+    return None, -1
+
+
+def threat_triggers(rows: Sequence[dict], spans: dict[int, list]) -> list[int]:
+    """The frames at which a team's threats make it decide (module docs, ``moments``):
+    when one opens, and at a new event of an open one that tells more than that it goes
+    on: enemy army sighted, or a unit or structure lost."""
+    found = {start for stretches in spans.values() for start, _ in stretches}
+    for row in rows:
+        limit = row["event_frames"][0] + OPEN_LONGEST
+        lost = row.get("event_lost") or [False] * len(row["event_frames"])
+        for frame, was_lost in zip(row["event_frames"], lost, strict=True):
+            if frame <= limit and (row["kind"] == "sighted" or was_lost):
+                found.add(int(frame))
+    return sorted(found)
+
+
+def _team_events(events: pl.DataFrame | None, team: int) -> tuple[np.ndarray, np.ndarray]:
+    """The frames and units of a team's events, by frame."""
+    if events is None or events.height == 0:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    mine = events.filter(pl.col("team") == team).sort("frame")
+    return mine["frame"].to_numpy().astype(np.int64), mine["unit_id"].to_numpy().astype(np.int64)
+
+
+def _after(frames: Sequence[int], frame: int) -> int | None:
+    """The first of sorted `frames` after `frame`."""
+    position = int(np.searchsorted(np.asarray(frames, np.int64), frame, side="right"))
+    return int(frames[position]) if position < len(frames) else None
+
+
+def group_frames(
+    units: Sequence[int],
+    given: int,
+    idle: tuple[np.ndarray, np.ndarray],
+    losses: tuple[np.ndarray, np.ndarray],
+) -> list[int]:
+    """The events of the answering group of `units` given an order at the frame `given`,
+    within `GROUP_EVENTS_WITHIN`: the first time one of them went idle (as units do when
+    they arrive), and every loss of one of them."""
+    found = []
+    for (frames, unit_ids), first_only in ((idle, True), (losses, False)):
+        keep = (frames > given) & (frames <= given + GROUP_EVENTS_WITHIN)
+        keep &= np.isin(unit_ids, list(units))
+        hits = frames[keep].tolist()
+        found += hits[:1] if first_only else hits
+    return sorted(found)
+
+
+def moment_rows(
+    game: analysis.Game,
+    threats: pl.DataFrame,
+    orders: Orders,
+    span: int,
+    idle_events: pl.DataFrame | None = None,
+    lost_events: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """The moments a team decides at, the threats open at each (merged), and the answers
+    the player gave in each (module docs: ``moments``, ``moment_threats``,
+    ``moment_answers``). `idle_events` and `lost_events` (``team``, ``frame``,
+    ``unit_id``) are when the team's units went idle and were lost, for the answering
+    groups' events."""
+    moments: list[dict] = []
+    open_rows: list[dict] = []
+    answer_rows: list[dict] = []
+    for (team,), mine in threats.sort("frame").group_by("team", maintain_order=True):
+        team = int(team)
+        mine_rows = mine.to_dicts()
+        spans = {row["threat_index"]: open_spans(row["event_frames"]) for row in mine_rows}
+        every = [stretch for stretches in spans.values() for stretch in stretches]
+        found = orders.steps.get(team)
+        statics = threat_triggers(mine_rows, spans)
+        idle = _team_events(idle_events, team)
+        losses = _team_events(lost_events, team)
+        group_events: list[int] = []
+
+        frame = statics[0] if statics else None
+        while frame is not None and frame <= span - DECISION_STEP:
+            if not any(start <= frame <= end for start, end in every):
+                frame = _after(statics, frame)
+                continue
+            # the next moment: the next trigger, no sooner than MOMENT_GAP, else 5 s on
+            later = [_after(statics, frame), _after(group_events, frame)]
+            trigger = min((value for value in later if value is not None), default=None)
+            until = frame + DECISION_STEP
+            if trigger is not None:
+                until = min(until, max(trigger, frame + MOMENT_GAP))
+            present = []
+            for row in mine_rows:
+                if not any(start <= frame <= end for start, end in spans[row["threat_index"]]):
+                    continue
+                events = np.asarray(row["event_frames"], np.int64)
+                known = int(np.searchsorted(events, frame, side="right"))
+                present.append((row, known))
+            xs = np.array([row["event_x"][known - 1] for row, known in present], _FLOAT)
+            zs = np.array([row["event_z"][known - 1] for row, known in present], _FLOAT)
+            groups = merge_places(xs, zs)
+            merged = []
+            for group in range(int(groups.max()) + 1 if groups.size else 0):
+                members = [present[k] for k in np.nonzero(groups == group)[0]]
+                latest = max(
+                    members,
+                    key=lambda item: (
+                        item[0]["event_frames"][item[1] - 1],
+                        item[0]["threat_index"],
+                    ),
+                )
+                row, known = latest
+                x, z = float(row["event_x"][known - 1]), float(row["event_z"][known - 1])
+                merged.append((members, x, z))
+            # the most recent first: a model keeps the first `MAX_THREATS`
+            merged.sort(key=lambda item: -max(r["event_frames"][k - 1] for r, k in item[0]))
+            places = np.array([(x, z) for _, x, z in merged], _FLOAT).reshape(-1, 2)
+            for number, (members, x, z) in enumerate(merged):
+                kinds = sorted({r["kind"] for r, _ in members})
+                last_event = max(r["event_frames"][k - 1] for r, k in members)
+                record = {
+                    "team": team,
+                    "frame": frame,
+                    "threat_number": number,
+                    "threat_indices": [int(r["threat_index"]) for r, _ in members],
+                    "kinds": kinds,
+                    "x": x,
+                    "z": z,
+                    "first_frame": min(int(r["frame"]) for r, _ in members),
+                    "since_threat_s": (frame - min(int(r["frame"]) for r, _ in members)) / SECOND,
+                    "events_known": sum(k for _, k in members),
+                    "since_last_event_s": (frame - last_event) / SECOND,
+                }
+                record.update(threat_size(game, team, frame, x, z))
+                open_rows.append(record)
+            given: set[int] = set()
+            labelled = 0
+            if found is not None and len(merged):
+                window = orders.window(found, frame, frame + DECISION_STEP)
+                for index in range(window.start, window.stop):
+                    if found["frame"][index] > until:
+                        break  # an answering group's event made the next moment sooner
+                    if not found["by_hand"][index]:
+                        continue
+                    answer, number = step_relation(found, index, places)
+                    if answer is None:
+                        continue
+                    units = [unit for unit in found["units"][index] if unit not in given]
+                    if not units:
+                        continue
+                    given.update(units)
+                    answer_rows.append(
+                        {
+                            "team": team,
+                            "frame": frame,
+                            "position": labelled,
+                            "answer": answer,
+                            "threat_number": number,
+                            "step_index": int(found["step_index"][index]),
+                            "step_frame": int(found["frame"][index]),
+                            "unit_ids": [int(unit) for unit in units],
+                        }
+                    )
+                    labelled += 1
+                    events = group_frames(units, int(found["frame"][index]), idle, losses)
+                    group_events = sorted(group_events + events)
+                    sooner = _after(events, frame)
+                    if sooner is not None:
+                        until = min(until, max(sooner, frame + MOMENT_GAP))
+            moments.append(
+                {
+                    "team": team,
+                    "frame": frame,
+                    "until_frame": until,
+                    "threats_open": len(present),
+                    "threats_merged": len(merged),
+                    "answers": labelled,
+                }
+            )
+            frame = until
+    moment_schema = {
+        "team": pl.Int32,
+        "frame": pl.Int32,
+        "until_frame": pl.Int32,
+        "threats_open": pl.Int32,
+        "threats_merged": pl.Int32,
+        "answers": pl.Int32,
+    }
+    threat_schema = {
+        "team": pl.Int32,
+        "frame": pl.Int32,
+        "threat_number": pl.Int32,
+        "threat_indices": pl.List(pl.Int32),
+        "kinds": pl.List(pl.String),
+        "x": pl.Float32,
+        "z": pl.Float32,
+        "first_frame": pl.Int32,
+        "since_threat_s": pl.Float32,
+        "events_known": pl.Int32,
+        "since_last_event_s": pl.Float32,
+        "enemy_metal": pl.Float32,
+        "enemy_units": pl.Int32,
+        "enemy_radar": pl.Int32,
+        "own_army_units": pl.Int32,
+        "own_army_metal": pl.Float32,
+    }
+    answer_schema = {
+        "team": pl.Int32,
+        "frame": pl.Int32,
+        "position": pl.Int32,
+        "answer": pl.String,
+        "threat_number": pl.Int32,
+        "step_index": pl.Int32,
+        "step_frame": pl.Int32,
+        "unit_ids": pl.List(pl.Int32),
+    }
+
+    def frame_of(rows: list[dict], schema: dict) -> pl.DataFrame:
+        return pl.DataFrame(rows, schema=schema) if rows else pl.DataFrame(schema=schema)
+
+    moment_frame = frame_of(moments, moment_schema).sort("team", "frame")
+    moment_frame = moment_frame.with_columns(
+        pl.int_range(pl.len()).over("team").cast(pl.Int32).alias("moment_index"),
+        pl.max_horizontal(pl.col("frame") - 1, pl.lit(0)).cast(pl.Int32).alias("state_frame"),
+        (
+            (pl.col("frame") - pl.col("frame").shift(1).over("team"))
+            .fill_null(SINCE_LAST_MOMENT_CAP)
+            .clip(upper_bound=SINCE_LAST_MOMENT_CAP)
+            / SECOND
+        )
+        .cast(pl.Float32)
+        .alias("since_last_moment_s"),
+    )
+    index = moment_frame.select("team", "frame", "moment_index")
+    return (
+        moment_frame,
+        frame_of(open_rows, threat_schema)
+        .join(index, on=["team", "frame"])
+        .sort("team", "moment_index", "threat_number"),
+        frame_of(answer_rows, answer_schema)
+        .join(index, on=["team", "frame"])
+        .sort("team", "moment_index", "position"),
+    )
+
+
 def answer_rows(threats: pl.DataFrame, orders: Orders, span: int) -> pl.DataFrame:
     """For each threat with a whole last window before `span`, what the player did after it
     (``moment`` ``threat``) and after its control moment (``quiet``), about its place."""
@@ -1178,11 +1522,24 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     steps = army_steps(gestures)
     steps = Surroundings(game, hurt, starts, enemy_side).step_columns(steps)
     steps = with_groups(with_batches(steps))
-    events_found = analysis.threat_events(game, hurt, visibility, players, span)
+    events_found = analysis.threat_events(
+        game, hurt, visibility, players, span, sighted_senses=SIGHTED_SENSES
+    )
     threats = threat_rows(game, events_found, settings["class_of"])
     orders = Orders(game, steps, gestures)
     answers = answer_rows(threats, orders, span)
     decisions = decision_rows(game, threats, answers, orders, span)
+    idle = (
+        events.filter(
+            (pl.col("kind").cast(pl.String) == "idle") & (pl.col("frame") <= span)
+        ).select(pl.col("team").cast(pl.Int64), pl.col("frame").cast(pl.Int64), "unit_id")
+        if events.height
+        else None
+    )
+    lost = hurt.filter(pl.col("how") == "lost").select(
+        pl.col("team").cast(pl.Int64), pl.col("frame").cast(pl.Int64), "unit_id"
+    )
+    moments, moment_threats, moment_answers = moment_rows(game, threats, orders, span, idle, lost)
 
     stamp = [pl.lit(match_id, pl.Int64).alias("match_id"), pl.lit(split).alias("split")]
     slot = pl.col("team").cast(pl.Int16).alias("player_slot")
@@ -1191,6 +1548,14 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
         "threats": threats.with_columns(*stamp, slot).drop("team"),
         "answers": answers.with_columns(*stamp) if answers.height else answers,
         "decisions": decisions.with_columns(*stamp, slot).drop("team"),
+        **{
+            name: frame.with_columns(*stamp, slot).drop("team")
+            for name, frame in (
+                ("moments", moments),
+                ("moment_threats", moment_threats),
+                ("moment_answers", moment_answers),
+            )
+        },
         "hurt": hurt.select(
             *stamp,
             pl.col("frame").cast(pl.Int32),
@@ -1343,6 +1708,10 @@ def build(
             "open_after_frames": OPEN_AFTER,
             "open_longest_frames": OPEN_LONGEST,
             "decision_step_frames": DECISION_STEP,
+            "merge_radius": MERGE_RADIUS,
+            "moment_gap_frames": MOMENT_GAP,
+            "group_events_within_frames": GROUP_EVENTS_WITHIN,
+            "sighted_senses": list(SIGHTED_SENSES),
             "pull_back_within_frames": PULL_BACK_WITHIN,
             "episode_gap_frames": analysis.EPISODE_GAP,
             "threat_kinds": list(analysis.EPISODE_KINDS),
