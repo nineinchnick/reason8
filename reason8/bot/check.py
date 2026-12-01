@@ -37,6 +37,11 @@ Army: with an army model (ADR 0017), per team and in all, the threats seen by ki
   table built from the state export and the replay of the same game
   (`reason8.bot.army_inputs`).
 
+Pings: per team and in all, the map pings the bot gave its team about big fights,
+  by kind, per game minute and in the busiest minute, the pings the rule wanted and
+  the limits held back, and the fights that were over and big
+  (`reason8.bot.team_pings`); pings with the option off are an error.
+
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
   (`reason8.bot.live_state`).
@@ -69,7 +74,15 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from reason8.analysis.apm import ActionCounter
-from reason8.bot import army_answers, budget, live_state, model_inputs, next_order, policy_inputs
+from reason8.bot import (
+    army_answers,
+    budget,
+    live_state,
+    model_inputs,
+    next_order,
+    policy_inputs,
+    team_pings,
+)
 from reason8.game.maps import load_map_list
 from reason8.headless.state import read_records
 from reason8.models import trees
@@ -189,6 +202,7 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     next_order_lines: dict[int, list[str]] = {}
     army_teams: dict[int, dict] = {}
     army_lines: dict[int, list[str]] = {}
+    ping_teams: dict[int, dict] = {}
     waits: dict[int, dict] = {}
     with infolog.open(encoding="utf-8", errors="replace") as file:
         for line in file:
@@ -226,6 +240,10 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
                         errors.append(
                             f"army of team {team_line.group(1)}: {team_line.group(2)}"[:300]
                         )
+            if message.startswith("Reason8 pings:"):
+                team_line = TEAM_TEXT.match(message.removeprefix("Reason8 pings: "))
+                if team_line:
+                    team_pings.count_line(ping_teams, int(team_line.group(1)), team_line.group(2))
             if message.startswith("Reason8 bot:"):
                 team_line = TEAM_TEXT.match(message.removeprefix("Reason8 bot: "))
                 if team_line and (state := live_state.parse_line(team_line.group(2))):
@@ -240,6 +258,9 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
     for team, found in army.items():
         if found["never_returned"]:
             errors.append(f"army of team {team}: {found['never_returned']} units never returned")
+    pings = {team: team_pings.summary(counts) for team, counts in sorted(ping_teams.items())}
+    for team, found in pings.items():
+        errors += team_pings.problems(team, found)
     governor = budget.governor_log(governor_messages)
     for team, checked in governor.items():
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
@@ -256,6 +277,8 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
         "army_by_team": army,
         "army": army_answers.total(army) if army else None,
         "army_lines": army_lines,
+        "pings_by_team": pings,
+        "pings": team_pings.total(pings) if pings else None,
         "errors": errors,
     }
 
