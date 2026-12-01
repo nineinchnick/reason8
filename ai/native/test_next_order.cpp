@@ -299,6 +299,11 @@ void AnOrderNotCarriedOutIsHeldBack()
 	EXPECT(!book.HeldBack(2, "assist", 105));  // another builder
 	EXPECT(!book.HeldBack(1, "reclaim", 105));  // another answer
 	EXPECT(book.HeldBackAnswers(1, 106) == std::vector<std::string>{"assist"});
+	// released when what kept it from being carried out changed: a target came
+	reason8::OrderBook released = book;
+	released.Release(1, "assist");
+	released.Release(9, "assist");  // a builder with nothing held back
+	EXPECT(!released.HeldBack(1, "assist", 106));
 
 	// a failure of another answer leaves the pending order alone
 	book.Chosen(1, "armmex", 200);
