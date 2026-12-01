@@ -2,6 +2,7 @@
 
 #include "LiveState.h"
 
+#include "Events.h"
 #include "Governor.h"
 
 #include "ExternalAI/Interface/AISEvents.h"
@@ -114,8 +115,46 @@ public:
 		return text;
 	}
 
+	/* The events of the scripts: the state now, a unit's reaction delay, the
+	 * first contact. */
+	void LogState()
+	{
+		events::Event event = Event(events::Kind::state);
+		if (!event.On()) {
+			return;
+		}
+		event.Num("wind", CurrentWind());
+		for (const char* resource : {"metal", "energy"}) {
+			const std::string name = resource;
+			event.Num(resource, Resource(name, "current"))
+				.Num((name + "_storage").c_str(), Resource(name, "storage"))
+				.Num((name + "_income").c_str(), Resource(name, "income"))
+				.Num((name + "_expense").c_str(), Resource(name, "expense"));
+		}
+		event.Object("standing");
+		for (const auto& [name, count] : CountStanding()) {
+			event.Int(name.c_str(), count);
+		}
+		event.End();
+	}
+
+	void LogWait(int unitId, int frames) { Event(events::Kind::reaction_wait).Int("unit", unitId).Int("frames", frames); }
+
+	void LogContact()
+	{
+		const Contact& contact = contacts[skirmishAIId];
+		Event(events::Kind::contact).Int("contact_frame", contact.frame).Str("what", contact.hit);
+	}
+
 private:
 	const SSkirmishAICallback* Engine() const { return EngineCallback(skirmishAIId); }
+
+	events::Event Event(events::Kind kind) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		return events::Event(skirmishAIId, engine->SkirmishAI_getTeamId(skirmishAIId),
+			engine->Game_getCurrentFrame(skirmishAIId), kind);
+	}
 
 	std::map<std::string, int> CountStanding()
 	{
@@ -200,6 +239,15 @@ void RegisterLiveState(asIScriptEngine* engine, int skirmishAIId)
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("bool Reason8ReactionDelays()", asMETHOD(LiveState, ReactionDelays), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("void Reason8LogState()", asMETHOD(LiveState, LogState), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("void Reason8LogWait(int, int)", asMETHOD(LiveState, LogWait), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("void Reason8LogContact()", asMETHOD(LiveState, LogContact), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result < 0) {
 		throw std::runtime_error("Reason8: cannot register the live state for the scripts");

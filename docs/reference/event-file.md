@@ -1,0 +1,376 @@
+# The bot's event file
+
+Our BARb library writes what it did in a game to a file of its own, one JSON
+object per line, besides the lines of the engine's log. This document is the
+schema: where the file goes, how it is written, what every line holds, and how
+a reader treats what it does not know.
+
+## Where it goes
+
+One file per game for all the AIs of our library in the engine's process, in
+the engine's writable data directory, next to its log (`infolog.txt`) and its
+demos (`demos/`):
+
+```
+<write dir>/reason8/events/<YYYY-MM-DD_HH-MM-SS>_<process id>_<AI short name>.jsonl
+```
+
+The time is when the first AI of the library started, in UTC as the engine
+names its demos (`2026-12-01_09-12-02-251_<map>_<engine>.sdfz`), so that a
+file and the replay of its game start within seconds of each other; the
+process id keeps apart two games of different processes, a suffix (`_2`, ...)
+two games of one process started in the same second, the short name two builds
+of the library in one game (each is a library of its own and writes its own
+file). A headless run's folder (`reason8 headless run`, `reason8 eval games`)
+is its writable data directory, so its file is `run/reason8/events/*.jsonl`;
+on a player's machine it is the `reason8/events/` folder of the BAR data
+folder. The library asks the engine for the folder
+(`DataDirs_Roots_locatePath`, writable, created when missing), on Linux and
+Windows alike, and opens the file with a UTF-8 path.
+
+One file for the process rather than one per team: the AIs of a game run in
+one engine process, one after the other, so one file with one buffer and one
+writer is the least that can go wrong (no two writers to keep apart, one file
+handle), and every line carries its team and AI.
+
+## How it is written
+
+- The lines of every AI go to one buffer in memory, under a lock. The buffer
+  is written out at the start of a frame (the governor's update, before any AI
+  decides) when it holds 64 KiB or 10 game seconds have passed since the last
+  write, and when an AI ends; whole lines only, so a crash leaves at most a
+  last line cut short, which a reader drops. A buffer that reaches 4 MiB
+  within one frame is written out at once, so the memory it takes stays
+  bounded.
+- A library unloaded without its AIs ending (one whose start failed) writes
+  out its buffer as it goes. A known limit: an AI whose start fails after the
+  file was opened is never released by the engine, so the file stays open for
+  the rest of the process, and a later game in that process adds to it rather
+  than starting its own.
+- A game's file stops at 256 MiB, with a last line of kind `capped`: at the
+  rates measured below, 175 game minutes with the army model on and its inputs
+  written (1,530 KB a minute), 333 without the army model (805 KB) and 472 for
+  the same game's file alone (568 KB), so a game of an hour or two is never
+  cut short.
+- The AI option `event_file=off` writes no file; the first AI of the library
+  to start decides it, and the folder, for all of them. When the folder cannot
+  be written, or a write fails (a full disk), the library writes nothing more,
+  says so once in the engine log and the game goes on.
+- `ai/native/Events.h` and `Events.cpp` hold the writer, `test_events.cpp`
+  tests it (numbers, strings, the buffer, the cap, a path with a space and a
+  letter outside ASCII, `\n` line ends on Windows too), and `build.sh` runs
+  the test before every build, for Windows as a Windows program.
+
+## A line
+
+```json
+{
+ "v": 1,
+ "frame": 90,
+ "team": 1,
+ "ai": 0,
+ "kind": "order_wait",
+ "unit": 100,
+ "unit_def": "armcom",
+ "builder_kind": "commander",
+ "frames": 300
+}
+```
+
+(written on one line). Every line starts with the same header:
+
+`v`
+: The schema version, 1.
+
+`frame`
+: The game frame (30 a second); -1 before the game starts.
+
+`team`, `ai`
+: The team and the skirmish AI id it is about; -1 for the file's own lines.
+
+`kind`
+: What the line is (below); the fields of its kind follow.
+
+Numbers are numbers at full precision: the shortest text that reads back as
+the same float or double, `null` when not finite. Ids (units, features, metal
+spots, threats) are integers, enums short strings (`help_build`,
+`model_chose`), lists JSON arrays. A field that does not apply is left out.
+
+## Versions and what a reader does not know
+
+The library and the readers change on their own, so:
+
+- a new kind or a new field does not change `v`; a reader ignores a kind or a
+  field it does not know;
+- `v` goes up only when the meaning or type of a field that is there changes;
+  a reader skips a line of a version newer than it knows and counts it;
+- a line that is not JSON (the last one, cut off by a crash) is dropped and
+  counted.
+
+The kinds and their fields are listed once in the library, in
+`REASON8_EVENT_KINDS` of `ai/native/Events.h`.
+
+## The kinds
+
+The file and the AIs:
+
+`file`
+: The first line, once per file: `schema`, `short_name`, `engine` (the engine
+  it runs in), `built_for` (the engine the library was built for), `started`
+  (UTC), `pid`, `cap_bytes`.
+
+`start`
+: An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
+  options that were set: `command_budget`, `reaction_delays`, `skill`,
+  `batch_cap`, `army_model`, `team_pings`, `log_inputs`, `event_file`).
+
+`notice`
+: A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
+  `trees_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
+  `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
+  `inputs_off` (the AI option `log_inputs`)) and `text`.
+
+`model`
+: A model file read: `role` (`policy`, `trees`, `stand_in`, `army`), `name`,
+  `file`, `sha256` and `bytes` of the file, `read_seconds` (`null` when
+  another AI of the process read it), `megabytes` in memory; the policy's
+  `weights`, `answers`, `inputs`, `skill`, `skill_source`, `batch_cap`,
+  `metal_spots`, `first_spot_metal`; the trees' `trees`, `nodes`, `inputs`,
+  `skill`, `skill_source`; the stand-in's `found`, `rows`, `units`; the army
+  model's `weights`, `reaction_band`.
+
+`factory_counts`
+: `file`, `unit_types`.
+
+`release`
+: An AI ends: the file's `lines` and `bytes` so far, `flushes`, `write_ms`
+  (time spent writing the file), `emit_ms` (time spent building lines),
+  `dropped` (lines past the cap or after a failed write).
+
+`capped`
+: The last line of a file that reached its cap: `bytes`.
+
+The command governor
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)):
+
+`governor_mode`
+: `mode` (`defer`, `count`, `off`), `band`.
+
+`governor_minute`
+: A game minute: `minute` (from 1), `part` (the last one, cut short), the
+  tally `seen`, `sent_at_once`, `sent_later`, `deferred`, `collapsed`,
+  `dropped`, `failed`, `actions`, `worst_delay` (frames), `held`, and
+  `action_frames`.
+
+`governor_total`
+: At the end: the same tally, `by_topic` (commands by the engine's command
+  topic), `not_governed`.
+
+The scripts:
+
+`start_position`
+: The start position chosen: `map`, `x`, `z` (the AI's start), `position`,
+  `role`, `usual_spots`, `distance` (to the position's start; -1 when the map
+  has no usual spots for it), `reach` (of the usual spots used).
+
+`state`
+: The live state every 30 game seconds: `wind`, `metal`, `metal_storage`,
+  `metal_income`, `metal_expense`, the same for `energy`, and `standing` (the
+  team's finished units by name).
+
+`reaction_wait`
+: An idle unit waits its reaction delay: `unit`, `frames`.
+
+`contact`
+: The team's first contact: `contact_frame`, `what` (`armck by corak`).
+
+The builders' next orders
+([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+A builder's fields are `unit`, `unit_def` and `builder_kind`; once a unit is
+gone only `unit`:
+
+`decision`
+: A decision for an idle builder: its place `x`, `z`; `again` (drawn again in
+  the same decision after an order that could not be given); `outcome`
+  (`model_chose`, `below_threshold`, `nothing_possible`, `no_answers`);
+  `answer` and `p` (the one chosen, or the most likely below the threshold);
+  `candidates` (answers at 10% or more), `possible` (after the mask),
+  `answers` (all); `top` (the five most likely possible, `[answer, p]`);
+  `held_back` (answers it could not carry out lately).
+
+`batch_choice`
+: A later order of a batch: `position` (2 for the second), `outcome`,
+  `answer`, `p`.
+
+`batch_follows`
+: What that order is decided from, for a decision whose entities are written:
+  `position`, `follows` (the order before), `dx`, `dz`, `placed`, `stop` (the
+  policy's probability that the batch ends), `ends`.
+
+`batch_ended`
+: The batch ends before `position`: `answer`, `why` (`not_given`, with
+  `reason`, or `guard`).
+
+`not_carried_out`
+: An order that cannot be given or did not turn into work: `answer`, `reason`
+  (text), `code` (`refused`, `search_refused`, `ended_at_once`), `then`
+  (`drawn_again`, `waits`, `decided_again`, `falls_back`,
+  `the_next_one_falls_back`).
+
+`not_tried`
+: `answer`, `draws`: drawn but never tried after that many draws.
+
+`fell_back`
+: Nothing drawn could be given: `answer`, `p`, `tried`, `possible`.
+
+`order`
+: An order given (`position` 1) or queued after it (2, 3, ...): `answer`,
+  `command` (`build`, `help_build`, `repair`, `reclaim`, `resurrect`,
+  `guard`), `built`, `units` (a factory's), `x`, `z`, `target`, `spot`, and
+  `place`: how the place or target was chosen, with `pick` (`target`, `spot`,
+  `site`), `what` (`usual_spot`, `metal_spot`, `geothermal_vent`, `site`,
+  `unit`, `feature`, `under_construction`, `factory`), `by` (`policy`,
+  `nearest_unseen`, `nearest_to_policy_place`, `policy_cell`,
+  `site_near_policy`, `site_where_it_stands`, `factory_counts`, or the
+  stand-in's name), `rank` (from 1), `p`, `seen`, `candidates`, `cells`,
+  `usual_rank`, `mean` (a factory order: what players' orders make).
+
+`order_wait`
+: The model chose nothing: the builder waits `frames`.
+
+`tower_on_fight`
+: A construction turret put on fight next to its own place, as players leave
+  theirs: the model does not decide for it.
+
+`rezbot_woken`
+: Something entered the reach of a rezbot waiting with nothing to do: the
+  model decides for it again.
+
+`opening_over`
+: `factories`, `extractors`: the opening is over, and choices are drawn among
+  every answer of 10% or more from now on.
+
+`queued_left_out`
+: `answer`: a queued order whose target went away before it was sent.
+
+`carried_out`
+: `answer`, `chosen_frame`, `queued` (an order queued after the batch's
+  first).
+
+`order_ended`
+: `answer`, `end` (`done`, `unfinished`, `nothing_started`, `stuck`,
+  `timed_out`, `destroyed`), `lasted` (frames).
+
+`placed_again`
+: A build that started nothing, at another place: `answer`, `attempt`,
+  `attempts`, `refused_x`, `refused_z`, `x`, `z`, `place`.
+
+`not_placed_again`
+: `answer`, `reason`, `code` (`refused`, `search_refused`).
+
+`barb_ordered`
+: BARb gave a unit left to it a task: `answer`.
+
+`stands_nowhere`
+: `unit_def`: a structure that can stand nowhere on the map, never given.
+
+`inputs`
+: The model's inputs of every fourth decision of a team: `inputs`, by name, a
+  number, a name, or `null` when missing; zeros left out.
+
+`entities`
+: The policy's entities of every 32nd decision: `centre` (`[x, z]`), `units`
+  (`[id, type, side, task, dx, dz, health, build, age, flags]`), `features`
+  (`[id, dx, dz, metal, energy, wreck]`), `spots`
+  (`[index, dx, dz, metal, state]`), in the order of their slots.
+
+`decision_times`
+: Every 512 decisions of a team and at the end (`final`): `decisions`,
+  `median_ms`, `p99_ms`, `max_ms` of the whole decisions; `frames`,
+  `frame_median_ms`, `frame_p99_ms`, `frame_max_ms` of all decisions of a
+  frame; `search_places`, `search_ms`, `empty_ring_places`, `empty_ring_ms`,
+  `search_refused`, `searches_skipped` of the site searches.
+
+`policy_times`
+: `gather_ms`, `network_ms` (means), `decisions`.
+
+The pings to the team about big fights
+([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)), whose
+`tally` holds what the fight was: `enemy_most` (the most enemy army seen near
+it), `own_at_most` (the own army then), `enemy_now`, `own_now`, `own_lost`,
+`structures_lost`, `enemy_lost`:
+
+`pings_state`
+: At the start: `on`, and `text` saying why (the AI option `team_pings`, who
+  would see the markers).
+
+`ping`
+: A marker put on the map: `ping` (`need_help`, `held`, `lost`), `label`, `x`,
+  `z`, `fight`, `threat`, `threat_kind`, `after_s` (since the fight began),
+  `tally`.
+
+`ping_held_back`
+: A ping a limit held back: `ping`, `limit`, its place `x`, `z` (none for a
+  `need_help`), `fight`, `threat`, `threat_kind`, `tally`.
+
+`fight_over`
+: `fight`, `threat`, `threat_kind`, `seconds`, `big`, `tally`.
+
+`ping_totals`
+: At the end: `pings` and `held_back` by kind, `fights` over, `big`.
+
+The army's answers
+([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)):
+
+`army_base`
+: `x`, `z`: where the commander starts.
+
+`threat_begins`
+: `threat`, `threat_kind` (`sighted`, `massing`, `economy`, `front`, `away`,
+  `commander`), `first_frame`, `x`, `z`, `reaction_s`.
+
+`threat_over`
+: `threat`, `threat_kind`, `decisions`, `answers`.
+
+`gesture`
+: A gesture decided at a moment: `open` (threats open), `threats`
+  (`[threat, slot]` of the threats joined), `position`, `answer` (`send`,
+  `pull_back`, `in_place`, `other`, `none`), `probabilities` (by answer),
+  `threat` (the one answered, `null` for none), `ms`.
+
+`army_inputs`
+: A moment's inputs at its first gesture: `centre`, `moment`, `threats`
+  (`[dx, dz, kinds, numbers...]`), `base`, `has_vector`, `vector_age`,
+  `categorical`, `army`
+  (`[id, type, dx, dz, health, order, order_dx, order_dz, order_age, group]`),
+  `enemies` (`[id, type, dx, dz, health, flags]`), `hurt`
+  (`[id, class, dx, dz, age, flags]`), `remembered`
+  (`[id, type, dx, dz, age, flags]`), `allies` (`[id, type, dx, dz, health]`).
+
+`answer_waits`
+: `threat`, `answer`, `until` (the frame its reaction delay ends).
+
+`answer_given`
+: `threat`, `threat_kind`, `members` (the threats joined, the one answered
+  first), `answer`, `units` (ids), `x`, `z`, `command` (`move`,
+  `attack_move`), `decided_frame`, `after_frames` (since the threat began),
+  `unreachable`, `skipped`, `moved` (from another answer).
+
+`answer_not_given`
+: `threat`, `answer`, `skipped`.
+
+`hand_back`
+: `threat`, `threat_kind`, `units`, `why`, `gone`, `with_barb`.
+
+`hand_over`
+: `threat`, `threat_kind`, `units`, `to` (the threat that keeps them).
+
+`army_times`
+: Every 50 decisions: `mean_ms`, `max_ms`, `decisions`.
+
+`army_totals`
+: At the end: `threats` and `gestures` (by kind and answer), `moments`,
+  `moments_by_event`, `group_events`, `passed`, `handed_over`, `taken`,
+  `handed_back`, `gone`, `taken_by_barb`, `held_at_end`, `mean_ms`, `max_ms`,
+  `steps`.

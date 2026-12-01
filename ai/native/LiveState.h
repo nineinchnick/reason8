@@ -25,6 +25,11 @@ namespace reason8 {
  *                                    (UnitDamaged), -1 before that
  *   string Reason8FirstContact()     that hit: "armck by corak", the attacker
  *                                    "unseen" when the AI could not see it
+ *   void Reason8LogState()           the state now, the values above, as an
+ *                                    event (Events.h)
+ *   void Reason8LogWait(int unitId, int frames)
+ *                                    an idle unit waits its reaction delay
+ *   void Reason8LogContact()         the first contact, as an event
  *
  * The values are the engine's, the same that Spring.GetWind and
  * Spring.GetTeamResources give a widget. */

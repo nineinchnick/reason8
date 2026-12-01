@@ -24,6 +24,7 @@ void LogState()
 		+ ", energy " + Resource("energy", "current") + " of " + Resource("energy", "storage")
 		+ " +" + Resource("energy", "income") + " -" + Resource("energy", "expense")
 		+ ", standing " + Standing());
+	LogStateEvent();
 }
 
 void LogStateEvery30Seconds()

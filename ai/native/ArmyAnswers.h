@@ -59,6 +59,8 @@ public:
 	/* The units of the team and its allies, and the enemy in sight or radar,
 	 * where and as the state export had them at `stateFrame` (LiveEntities.h). */
 	virtual void ReadUnits(int stateFrame, std::vector<LiveUnit>& friendly, std::vector<LiveUnit>& enemies) = 0;
+	/* The AI ends: its totals, before the army's. */
+	virtual void Released() {}
 };
 
 /* Starts the army answers and the pings of an AI whose builders' side is

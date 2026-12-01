@@ -139,7 +139,8 @@ cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
 	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
-	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$barb/src/"
+	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp" \
+	"$here/Sha256.h" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	echo "$build_header" >"$barb/src/Reason8Build.h"
@@ -154,7 +155,7 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 fi
 
 # 4. the tests of the command budget, of the choice, of the bot's own orders,
-#    of the trees, of the neural policy and of the army model, with the same
+#    of the event file, of the trees, of the neural policy and of the army model, with the same
 #    compiler (the last three with BARb's jsoncpp, against the test vectors of
 #    the builder model, the policy and the army model); then the engine tree
 #    configured for the AI only, the one target built and stripped
@@ -177,6 +178,8 @@ if [ "$platform" = linux ]; then
 		x86_64-conda-linux-gnu-g++ "${test_options[@]}" "$here/$test.cpp" -o "$test"
 		"./$test"
 	done
+	x86_64-conda-linux-gnu-g++ "${test_options[@]}" "$here/test_events.cpp" "$here/Events.cpp" -o test_events
+	./test_events
 	x86_64-conda-linux-gnu-g++ -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
 	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_trees.cpp" jsoncpp.o \
 		-o test_trees
@@ -208,6 +211,8 @@ else
 		"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" "$here/$test.cpp" \
 			-static -o "$test.exe"
 	done
+	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" "$here/test_events.cpp" \
+		"$here/Events.cpp" -static -o test_events.exe
 	"${container[@]}" x86_64-w64-mingw32-g++-posix -std=c++20 -O2 -I "$json_lib" \
 		-c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
 	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
@@ -224,6 +229,7 @@ else
 		for test in "${tests[@]}"; do
 			"./$test.exe"
 		done
+		./test_events.exe
 		./test_trees.exe "$(wslpath -w "$vectors")"
 		./test_policy.exe "$(wslpath -w "$policy_vectors")"
 		./test_army.exe "$(wslpath -w "$army_vectors")"

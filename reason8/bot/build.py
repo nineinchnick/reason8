@@ -288,6 +288,11 @@ def live_state_script(available: bool) -> str:
             "{ Reason8BarbOrdered(unit, task); }\n"
             "void SetStart(const string& in position, const string& in role)\n"
             "{ Reason8SetStart(position, role); }\n"
+            "void LogStateEvent() { Reason8LogState(); }\n"
+            "void LogWaitEvent(int unitId, int frames) { Reason8LogWait(unitId, frames); }\n"
+            "void LogContactEvent() { Reason8LogContact(); }\n"
+            "void LogStartEvent(float x, float z, int spots, int distance, int reach)\n"
+            "{ Reason8LogStart(x, z, spots, distance, reach); }\n"
         )
     else:
         body = (
@@ -305,6 +310,10 @@ def live_state_script(available: bool) -> str:
             "void UsualSpot(float, float) {}\n"
             "void BarbOrdered(CCircuitUnit@, IUnitTask@) {}\n"
             "void SetStart(const string& in, const string& in) {}\n"
+            "void LogStateEvent() {}  // the event file is our library's\n"
+            "void LogWaitEvent(int, int) {}\n"
+            "void LogContactEvent() {}\n"
+            "void LogStartEvent(float, float, int, int, int) {}\n"
         )
     return header + "namespace Reason8 {\n\n" + body + "\n}  // namespace Reason8\n"
 
