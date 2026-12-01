@@ -1,0 +1,39 @@
+[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: Load script: /engine/AI/Skirmish/Reason8/0.1/script/hard/main.as
+[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: Reason8 library: team 1: built for engine 2026.09.03, running in engine 2026.09.03
+[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: mode defer, band 30-40
+[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: model test_policy (the neural policy) from reason8/policy.r8policy: 1000 weights, 50 answers, 300 inputs and the entities, read in 0.5 s, 12.5 MB; skill 1500 (the 0.9 quantile of training); 30 metal spots, the first worth 2; batches of at most 1
+[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: model army_test (the army model) from reason8/army.r8army: 2000 weights, read in 0.1 s, 1 MB; reaction delays of the band 30-40
+[t=00:00:02.000000][f=0000060] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: map 'Test Map v1', start 1000 2000: position P1 (start 990 2010), role front, 8 usual metal spots, 14 from this start; those within 900 of it are used
+[t=00:00:02.000000][f=0000060] Skirmish AI <Reason8-0.1>: Reason8 bot: team 1: unit 100 idle, answering in 2 s
+[t=00:00:03.000000][f=0000090] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 90: armcom 100 commander: model chose armmex 0.62; 2 of 3 possible of 50 at 10% or more: armmex 0.62 armsolar 0.30 armwin 0.08
+[t=00:00:03.000000][f=0000090] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 90: armcom 100 commander: inputs time_s=3; metal=1000; faction=Armada; role=?
+[t=00:00:03.000000][f=0000090] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 90: armcom 100 commander: gave armmex: build armmex, usual spot 1 of 8, metal spot 4 at 1100 2100, the policy's choice 1, p 0.80, of 5 it sees of 6 spots
+[t=00:00:13.000000][f=0000400] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 400: armcom 100 commander: armmex ended done after 310 frames
+[t=00:00:13.000000][f=0000400] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 400: armcom 100 commander: carried out armmex, chosen at frame 90
+[t=00:00:13.000000][f=0000400] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 400: armcom 100 commander: below threshold, best armsolar 0.08; 0 of 2 possible of 50 at 10% or more: armsolar 0.08 armwin 0.05; waits
+[t=00:00:13.000000][f=0000400] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 400: armcom 100 commander: waits 10 s, then the model decides again
+[t=00:00:23.000000][f=0000700] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 700: armcom 100 commander: model chose armlab 0.90; 1 of 2 possible of 50 at 10% or more: armlab 0.90 armmex 0.10
+[t=00:00:23.000000][f=0000700] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 700: armcom 100 commander: cannot carry out armlab: no site to build it near the builder; drawn again
+[t=00:00:23.000000][f=0000700] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 700: armcom 100 commander: drawn again: model chose armmex 1.00; 1 of 1 possible of 50 at 10% or more: armmex 1.00; held back after it could not carry them out: armlab
+[t=00:00:23.000000][f=0000700] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 700: armcom 100 commander: gave armmex: build armmex, metal spot 7 at 1300 2200, the nearest of 3 spots, none of which the policy sees
+[t=00:00:30.000000][f=0000900] Skirmish AI <Reason8-0.1>: Reason8 bot: team 1: state at frame 900: wind 10.5, metal 100 of 1000 +2.5 -1, energy 500 of 1000 +20 -5, standing armcom 1, armmex 1
+[t=00:00:33.000000][f=0001000] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: frame 1000: threat 3 front begins at frame 990 at 1500 2500; reaction 4.5 s
+[t=00:00:33.000000][f=0001000] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: frame 1000: moment of 1 threats (3): gesture 0 decided send (send 0.7 pull_back 0.1 in_place 0.1 other 0.05 none 0.05) for threat 3 in 0.25 ms
+[t=00:00:37.000000][f=0001135] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: frame 1135: threat 3 front: sends 2 units (201,202) to 1500 2500 by move, decided at frame 1000, 145 frames after the threat began
+[t=00:01:06.000000][f=0002000] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: frame 2000: threat 3 front: hands back 2 units (the threat is over)
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 army: team 1: totals: threats sighted=0 massing=0 economy=0 front=1 away=0 commander=0; moments 1 (0 sooner for an event; 0 answering groups' events); gestures send=1 pull_back=0 in_place=0 other=0 none=0; units from another answer 0, handed over 0; units taken 2, handed back 2, gone 0, taken back by BARb 0, held at the end 0; decisions took 0.25 ms on average, 0.25 ms at most; 5 army steps
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 pings: team 1: on: the markers are the AI's host's, a spectator, and only spectators see them
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: the inputs of decisions are not logged (the AI option log_inputs is off)
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 1500: armnanotc 300 tower: on fight next to its own place; the model does not decide for it
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 1510: armck 301 construction: gave assist: guard, factory armlab 200 at 900 2000, the nearest of 1 target
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 2410: armck 301 construction: assist ended not needed after 900 frames
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 next order: team 1: frame 1600: armrectr 302 other: something entered its reach; the model decides again
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 pings: team 1: frame 1700: fight 5 of threat 3 front over after 23 s: enemy seen 2310 at most (own army 800 then), now 0 against 650; lost 1540 (2 structures), enemy lost 3900; big
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 pings: team 1: frame 1700: held "Bot: Held here" at 1500 2500 for fight 5 of threat 3 front, 23 s after it began: enemy seen 2310 at most (own army 800 then), now 0 against 650; lost 1540 (2 structures), enemy lost 3900
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 pings: team 1: frame 1800: held back need_help for fight 6 of threat 4 economy (bot_gap)
+[t=00:01:00.000000][f=0001500] Skirmish AI <Reason8-0.1>: Reason8 pings: team 1: totals: pings need_help=0 held=1 lost=0; held back need_help=1 held=0 lost=0; fights over 1, big 1
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: minute 1: seen 10, sent at once 8, sent later 2, deferred 2, collapsed 0, dropped 0, failed 0, actions 3, worst delay 20 frames, held 0
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: minute 1 action frames: 25 90 700
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: minute 2 (part): seen 0, sent at once 0, sent later 0, deferred 0, collapsed 0, dropped 0, failed 0, actions 0, worst delay 0 frames, held 0
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: minute 2 (part) action frames:
+[t=00:01:10.000000][f=0002100] Skirmish AI <Reason8-0.1>: Reason8 governor: team 1: total to frame 2100: seen 10, sent at once 8, sent later 2, deferred 2, collapsed 0, dropped 0, failed 0, actions 3, worst delay 20 frames, held 0

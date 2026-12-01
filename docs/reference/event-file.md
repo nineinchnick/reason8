@@ -1,9 +1,10 @@
 # The bot's event file
 
 Our BARb library writes what it did in a game to a file of its own, one JSON
-object per line, besides the lines of the engine's log. This document is the
-schema: where the file goes, how it is written, what every line holds, and how
-a reader treats what it does not know.
+object per line, and `reason8 bot check`, `reason8 eval fights` and the
+comparisons of the inputs read that file. This document is the schema: where
+the file goes, how it is written, what every line holds, and how a reader
+treats what it does not know.
 
 ## Where it goes
 
@@ -108,7 +109,21 @@ The library and the readers change on their own, so:
   counted.
 
 The kinds and their fields are listed once in the library, in
-`REASON8_EVENT_KINDS` of `ai/native/Events.h`.
+`REASON8_EVENT_KINDS` of `ai/native/Events.h`, and once in the reader,
+`reason8.bot.events.KINDS`; a test fails when the two differ.
+
+## Reading it
+
+`reason8.bot.events` reads a file into one record per line, of a class per
+kind whose attributes are the kind's fields (`None` when the line left one
+out). `events.load(infolog)` gives a game's records: from the event files next
+to the engine log when there are any (the files of the process that started
+nearest the replay's start when a folder holds several games), else from the
+engine log of a library that wrote no file, whose text lines
+`reason8.bot.engine_log` turns into the same records. Old runs, games of other
+builds and games with `event_file=off` are read that way. `reason8 bot check`
+says which (`log.source`), and `--engine-log` reads the engine log even when
+there is a file, to compare the two.
 
 ## The kinds
 

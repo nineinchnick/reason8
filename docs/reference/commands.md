@@ -140,8 +140,9 @@ order and what each one talks to.
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
 `bot game`, `bot check`
-: Write the start script of an 8v8 AI game; check from a replay and its engine
-  log (`--infolog`, required) that the model decided the AI's orders; with
+: Write the start script of an 8v8 AI game; check from a replay, the bot's
+  event file ([`event-file.md`](event-file.md)) and the engine log
+  (`--infolog`, required) that the model decided the AI's orders; with
   `--state`, compare the inputs the library logged with the state export of
   the same game, the policy's entities and the army's threats and inputs among
   them; with an army model, what it answered and every unit handed back

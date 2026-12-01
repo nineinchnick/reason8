@@ -1,7 +1,8 @@
 """The live state the bot's scripts logged, compared with the state export of the same game.
 
-With our BARb library the scripts read the game as it is (``ai/native/LiveState.h``) and
-log it every 30 s of game time (``state.as``)::
+With our BARb library the scripts read the game as it is (``ai/native/LiveState.h``) every
+30 s of game time (``state.as``), and the library writes it as a ``state`` event
+(`reason8.bot.events`); an older library logged it::
 
     Reason8 bot: team 0: state at frame 673: wind 13.2594, metal 533.997 of 1100 +2
     -20.0029, energy 559.982 of 1100 +30 -38.0055, standing armcom 1, armlab 1
@@ -14,15 +15,15 @@ next to the last snapshot, so that a run shows the script reads what the game ho
 
 from __future__ import annotations
 
-import re
 import statistics
 from collections import Counter
 from collections.abc import Iterable
 
-STATE_LINE = re.compile(
-    r"state at frame (\d+): wind (\S+), metal (\S+) of (\S+) \+(\S+) -(\S+), "
-    r"energy (\S+) of (\S+) \+(\S+) -(\S+), standing ?(.*)"
-)
+from reason8.bot import engine_log
+from reason8.bot.events import Event
+
+#: Frames in a game second.
+SECOND = 30
 #: Logged fields, and their place in a team's row of a resource line
 #: ([team, metal, metal storage, metal income, metal expense, energy, ...]).
 FIELDS = {
@@ -39,28 +40,19 @@ FIELDS = {
 NEAREST_FRAMES = 30
 
 
-def parse_standing(text: str) -> dict[str, int]:
-    """``armcom 1, armmex 3`` as a dict."""
-    standing = {}
-    for part in text.split(", "):
-        if part.strip():
-            name, count = part.rsplit(" ", 1)
-            standing[name] = int(count)
-    return standing
+def from_event(event: Event) -> dict:
+    """A ``state`` record as the values `compare` takes."""
+    return {
+        "frame": event.frame,
+        **{name: float(getattr(event, name)) for name in ("wind", *FIELDS)},
+        "standing": dict(event.standing or {}),
+    }
 
 
 def parse_line(text: str) -> dict | None:
-    """One ``state at frame ...`` message (after ``team N: ``), or None."""
-    match = STATE_LINE.fullmatch(text.strip())
-    if not match:
-        return None
-    values = [float(value) for value in match.groups()[1:10]]
-    names = ("wind", *FIELDS)
-    return {
-        "frame": int(match.group(1)),
-        **dict(zip(names, values, strict=True)),
-        "standing": parse_standing(match.group(11)),
-    }
+    """One ``state at frame ...`` message of the engine log (after ``team N: ``), or None."""
+    event = engine_log.bot(-1, text)
+    return from_event(event) if event is not None and event.kind == "state" else None
 
 
 def compare(lines: list[dict], records: Iterable[dict], team: int) -> dict:

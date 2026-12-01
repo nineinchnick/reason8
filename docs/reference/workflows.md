@@ -502,8 +502,9 @@ and check its games with `reason8 bot check --ai Reason8NoSkill`.
 
 After every build, to see that the bot loads and plays. A failure is silent in
 the game: a team whose AI did not load stands still. `reason8 bot check` reads
-the replay and the engine log, and optionally the state, to say what happened
-([`in-game.md`](in-game.md#how-to-run-it)).
+the replay, the bot's event file and the engine log, and optionally the state,
+to say what happened ([`in-game.md`](in-game.md#how-to-run-it),
+[`event-file.md`](event-file.md)).
 
 ```mermaid
 sequenceDiagram
@@ -518,7 +519,7 @@ sequenceDiagram
     Run->>Engine: start the 8v8 game
     Engine->>AI: load for eight teams
     AI->>Engine: orders, through the command governor
-    Engine-->>Person: demos/GAME.sdfz, infolog.txt
+    Engine-->>Person: demos/GAME.sdfz, infolog.txt, reason8/events/
     Person->>Run: --snapshots --out STATE GAME.sdfz
     Run-->>Person: the game's state, optional
     Person->>Check: GAME.sdfz --infolog [--state --model FILE]
@@ -632,7 +633,7 @@ sequenceDiagram
     Person->>Install: copy the Reason8 folder into engine/ENGINE/AI/Skirmish
     Person->>Lobby: add the AI Reason8, as any skirmish AI
     Lobby->>Install: play the game
-    Install-->>Person: data/demos/GAME.sdfz, data/infolog.txt
+    Install-->>Person: data/demos/GAME.sdfz, data/infolog.txt, data/reason8/events/
     Note over Person,Check: back in the repo
     Person->>Check: GAME.sdfz --infolog infolog.txt
     Check-->>Person: per team: the model's orders, budget
@@ -646,7 +647,9 @@ uv run reason8 bot build --data-dir "/mnt/c/<test copy>/data" \
 # by hand: copy <test copy>/data/engine/<engine>/AI/Skirmish/Reason8
 # into <BAR install>/data/engine/<engine>/AI/Skirmish/
 
-# after the game: what the bot did, from its replay and the engine's log
+# after the game: what the bot did, from its replay, its event file (found in
+# <BAR install>/data/reason8/events/ by the replay's start time) and the
+# engine's log
 uv run reason8 bot check "<BAR install>/data/demos/GAME.sdfz" \
     --infolog "<BAR install>/data/infolog.txt"
 ```

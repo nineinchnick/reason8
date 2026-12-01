@@ -147,16 +147,17 @@ state tables of each game, whether the army model is on or off: the value lost
 and killed within 1,000 map units from its first event to 30 s after its last,
 structures and extractors lost, the enemy army in sight that died or left in
 those 30 s, and the value of own fighters that came within 30 s; with the army
-model, from the engine log, whether it sent units to the threat, how soon, and
-the units it took from BARb. Per game, of the evaluated AI's teams, it takes
-the means over the threats and economy measures: built metal at 4:00, 10:00,
-15:00 and 20:00 and fighters' value at 10:00 as shares of the opponent's in
-the same game, value lost at home by 10:00, extractors standing, and the land
-army's time on the enemy's side. With one run it prints each measure with a
-95% interval; with two, each difference with Welch's 95% interval, which runs
-differ, and the smallest difference 10, 20 and 40 games a run would find (95%
-of the time, 80% power) from the spread between games in both. `--out` writes
-each run's `threats.parquet`, `teams.parquet` and `games.parquet`.
+model, from the bot's event file, whether it sent units to the threat, how
+soon, and the units it took from BARb. Per game, of the evaluated AI's teams,
+it takes the means over the threats and economy measures: built metal at 4:00,
+10:00, 15:00 and 20:00 and fighters' value at 10:00 as shares of the
+opponent's in the same game, value lost at home by 10:00, extractors standing,
+and the land army's time on the enemy's side. With one run it prints each
+measure with a 95% interval; with two, each difference with Welch's 95%
+interval, which runs differ, and the smallest difference 10, 20 and 40 games a
+run would find (95% of the time, 80% power) from the spread between games in
+both. `--out` writes each run's `threats.parquet`, `teams.parquet` and
+`games.parquet`.
 
 The null test is a run against its repeat:
 

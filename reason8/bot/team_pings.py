@@ -1,4 +1,4 @@
-"""The bot's pings to its team in a game, from the lines our library logs.
+"""The bot's pings to its team in a game, from the records of our library (`reason8.bot.events`).
 
 The library marks big fights on the map for the bot's allies (``ai/native/TeamPings.h``,
 ``ArmyAnswers.cpp``) and logs, with the prefix ``Reason8 pings: team <id>: ``::
@@ -16,7 +16,8 @@ A fight is the part of a threat in one place and one stretch of time.
     totals: pings need_help=1 held=1 lost=0; held back need_help=1 held=0 lost=1; fights
         over 31, big 4
 
-`count_line` adds one line to a team's counts and `summary` turns them into what
+`count_event` adds one record to a team's counts (`count_line` one line of the engine log)
+and `summary` turns them into what
 `reason8 bot check` reports: whether the team pinged, its pings by kind, per game minute
 and in its busiest minute, the pings the rule wanted and the limits held back, by kind and
 by limit, and the fights that were over and big. A team that pinged with the option off is
@@ -25,22 +26,16 @@ an error.
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from reason8.bot import engine_log
+from reason8.bot.events import Event
+
 KINDS = ("need_help", "held", "lost")
 SECOND = 30
 MINUTE = 60 * SECOND
-
-PINGED = re.compile(r'frame (\d+): (need_help|held|lost) "[^"]*" at (\S+) (\S+) for fight (\d+)')
-HELD_BACK = re.compile(
-    r"frame (\d+): held back (need_help|held|lost)"
-    r"(?: \((\w+)\)| for fight \d+ of threat \d+ \w+ \((\w+)\))"
-)
-OVER = re.compile(r"frame (\d+): fight (\d+) of threat (\d+) (\w+) over after .*?(; big)?$")
-TOTALS = re.compile(r"totals: pings (.*); held back (.*); fights over (\d+), big (\d+)")
 
 
 def new_counts() -> dict[str, Any]:
@@ -56,36 +51,35 @@ def new_counts() -> dict[str, Any]:
     }
 
 
-def _pairs(text: str) -> dict[str, int]:
-    return {name: int(value) for name, value in (item.split("=") for item in text.split())}
-
-
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
-    """Add one line of the pings' log about `team` to its counts."""
-    counts = teams.setdefault(team, new_counts())
-    if text.startswith(("on:", "off")):
-        counts["state"] = text
-        counts["on"] = text.startswith("on:")
-    elif match := PINGED.match(text):
-        frame = int(match.group(1))
-        counts["pings"].append({"frame": frame, "kind": match.group(2)})
-        counts["last_frame"] = max(counts["last_frame"], frame)
-    elif match := HELD_BACK.match(text):
-        frame = int(match.group(1))
-        counts["held_back"].append(
-            {"frame": frame, "kind": match.group(2), "limit": match.group(3) or match.group(4)}
-        )
-        counts["last_frame"] = max(counts["last_frame"], frame)
-    elif match := OVER.match(text):
+    """Add one line of the pings' engine log about `team` to its counts, as the record
+    `reason8.bot.engine_log` makes of it."""
+    if (event := engine_log.pings(team, text)) is not None:
+        count_event(teams, event)
+
+
+def count_event(teams: dict[int, dict], event: Event) -> None:
+    """Add one record of the pings to its team's counts."""
+    counts = teams.setdefault(event.team, new_counts())
+    if event.kind == "pings_state":
+        counts["state"] = event.text
+        counts["on"] = bool(event.on)
+    elif event.kind == "ping":
+        counts["pings"].append({"frame": event.frame, "kind": event.ping})
+        counts["last_frame"] = max(counts["last_frame"], event.frame)
+    elif event.kind == "ping_held_back":
+        counts["held_back"].append({"frame": event.frame, "kind": event.ping, "limit": event.limit})
+        counts["last_frame"] = max(counts["last_frame"], event.frame)
+    elif event.kind == "fight_over":
         counts["fights"] += 1
-        counts["big"] += 1 if match.group(5) else 0
-        counts["last_frame"] = max(counts["last_frame"], int(match.group(1)))
-    elif match := TOTALS.match(text):
+        counts["big"] += 1 if event.big else 0
+        counts["last_frame"] = max(counts["last_frame"], event.frame)
+    elif event.kind == "ping_totals":
         counts["totals"] = {
-            "pings": _pairs(match.group(1)),
-            "held_back": _pairs(match.group(2)),
-            "fights": int(match.group(3)),
-            "big": int(match.group(4)),
+            "pings": dict(event.pings),
+            "held_back": dict(event.held_back),
+            "fights": event.fights,
+            "big": event.big,
         }
 
 

@@ -33,7 +33,6 @@ and replay, with the code that builds the table (`reason8.analysis.army.hurt_eve
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -44,18 +43,14 @@ import polars as pl
 from reason8.analysis import army as analysis
 from reason8.analysis import unit_classes as classes
 from reason8.army import samples
+from reason8.bot import engine_log
+from reason8.bot.events import Event
 from reason8.context import army as context_army
 from reason8.context import builders, entities
 from reason8.context.army_loader import CLASS_INDEX, THREAT_KINDS, ArmyGame
 from reason8.headless import tables
 from reason8.paths import data_dir
 
-BEGINS = re.compile(r"frame (\d+): threat (\d+) (\w+) begins at frame (\d+) at (\S+) (\S+);")
-INPUTS = re.compile(
-    r"frame (\d+): moment: inputs at (\S+) (\S+); moment ([^;]*); threats([^;]*); "
-    r"base (\S+) (\S+); vector (\d) (\S+)[^;]*; army([^;]*); enemies([^;]*); hurt([^;]*); "
-    r"remembered([^;]*); allies(.*)$"
-)
 FIELDS = {
     "army": ("type", "dx", "dz", "health", "order", "order_dx", "order_dz", "order_age", "group"),
     "enemies": ("type", "dx", "dz", "health", "flags"),
@@ -74,38 +69,38 @@ AGE_TOLERANCE = 1
 SPAN = analysis.SPAN_FRAMES
 
 
-def parse_group(text: str, group: str) -> dict[int, dict[str, int]]:
-    """The entities of one group of an inputs line, by id (the first of an id kept)."""
+def group_of(rows: Iterable[Sequence[int]], group: str) -> dict[int, dict[str, int]]:
+    """The entities of one group of a moment's inputs, by id (the first of an id kept)."""
     found: dict[int, dict[str, int]] = {}
-    for item in text.split():
-        values = [int(value) for value in item.split(":")]
+    for row in rows:
+        values = [int(value) for value in row]
         found.setdefault(values[0], dict(zip(FIELDS[group], values[1:], strict=True)))
     return found
 
 
-def parse_inputs(match: re.Match) -> dict[str, Any]:
-    threats = []
-    for item in match.group(5).split():
-        values = item.split(":")
-        threats.append(
-            {
-                "dx": int(values[0]),
-                "dz": int(values[1]),
-                "kinds": int(values[2]),
-                "numbers": [float(value) for value in values[3:]],
-            }
-        )
+def inputs_of(event: Event) -> dict[str, Any]:
+    """An ``army_inputs`` record as the comparison takes it."""
     return {
-        "frame": int(match.group(1)),
-        "centre": (float(match.group(2)), float(match.group(3))),
-        "moment": [float(value) for value in match.group(4).split()],
-        "threats": threats,
-        "base": (int(match.group(6)), int(match.group(7))),
-        "has_vector": match.group(8) == "1",
-        **{
-            group: parse_group(match.group(10 + index), group) for index, group in enumerate(FIELDS)
-        },
+        "frame": event.frame,
+        "centre": (float(event.centre[0]), float(event.centre[1])),
+        "moment": [float(value) for value in event.moment],
+        "threats": [
+            {
+                "dx": int(row[0]),
+                "dz": int(row[1]),
+                "kinds": int(row[2]),
+                "numbers": [float(value) for value in row[3:]],
+            }
+            for row in event.threats
+        ],
+        "base": (int(event.base[0]), int(event.base[1])),
+        "has_vector": bool(event.has_vector),
+        **{group: group_of(getattr(event, group) or [], group) for group in FIELDS},
     }
+
+
+def _records(items: Iterable[Event | str]) -> list[Event]:
+    return engine_log.records(items, engine_log.army)
 
 
 def _unit_classes(data: Path) -> tuple[dict, dict]:
@@ -301,12 +296,13 @@ def _share(part: int, whole: int) -> float | None:
     return round(part / whole, 3) if whole else None
 
 
-def compare_threats(lines: Iterable[str], threats: pl.DataFrame) -> dict[str, Any]:
-    """The library's threats against the table's, by kind (module docs)."""
+def compare_threats(lines: Iterable[Event | str], threats: pl.DataFrame) -> dict[str, Any]:
+    """The library's threats (its records, or its army lines) against the table's, by kind
+    (module docs)."""
     live: dict[str, list[int]] = {kind: [] for kind in THREAT_KINDS}
-    for line in lines:
-        if match := BEGINS.match(line):
-            live.setdefault(match.group(3), []).append(int(match.group(4)))
+    for event in _records(lines):
+        if event.kind == "threat_begins":
+            live.setdefault(event.threat_kind, []).append(event.first_frame)
     table = {
         kind: threats.filter(pl.col("kind") == kind)["first"].to_list() for kind in THREAT_KINDS
     }
@@ -328,8 +324,9 @@ def compare_threats(lines: Iterable[str], threats: pl.DataFrame) -> dict[str, An
     return found
 
 
-def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str, Any]:
+def compare_team(lines: Sequence[Event | str], found: TableGame, team: int) -> dict[str, Any]:
     """A team's threats and moments' inputs against the table's (module docs)."""
+    lines = _records(lines)
     threats = found.threats(team)
     result: dict[str, Any] = {"threats": compare_threats(lines, threats)}
     moments = {"moments": 0, "same_count": 0, "compared": 0, "place_within_100": 0, "kinds": 0}
@@ -338,11 +335,10 @@ def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str,
         for group, fields in FIELDS.items()
     }
     radar_places = {"compared": 0, "within_150": 0}
-    for line in lines:
-        match = INPUTS.match(line)
-        if match is None:
+    for event in lines:
+        if event.kind != "army_inputs":
             continue
-        logged = parse_inputs(match)
+        logged = inputs_of(event)
         frame = logged["frame"]
         centre = logged["centre"]
         table = table_moment_threats(threats, frame)
@@ -406,7 +402,7 @@ def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str,
 
 
 def compare_game(
-    lines_by_team: Mapping[int, Sequence[str]],
+    lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
     replay: Path,
     map_name: str | None = None,
@@ -419,8 +415,9 @@ def compare_game(
         document, _ = parse_replay(default_parser(), replay)
         map_name = Replay(document).meta.get("map")
     found = TableGame(state, replay, map_name)
+    by_team = {team: _records(lines) for team, lines in sorted(lines_by_team.items())}
     return {
-        team: compare_team(lines, found, team)
-        for team, lines in sorted(lines_by_team.items())
-        if any(INPUTS.match(line) for line in lines)
+        team: compare_team(records, found, team)
+        for team, records in by_team.items()
+        if any(event.kind == "army_inputs" for event in records)
     }

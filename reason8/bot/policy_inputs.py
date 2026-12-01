@@ -22,7 +22,6 @@ numbers them its own way.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -30,17 +29,12 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from reason8.bot import engine_log, events
+from reason8.bot.events import Event
 from reason8.context import entities
 from reason8.headless import tables
 from reason8.policy import samples
 
-ENTITIES_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): entities at (\S+) (\S+); (.*)$")
-INPUTS_LINE = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): inputs (.*)$")
-#: What an order of a batch was decided from, for a decision whose entities were logged.
-FOLLOWS_LINE = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): order (\d+) of the batch follows (\S+) at (-?\d+) (-?\d+) "
-    r"\((placed|no place)\), whose stop is ([\d.]+)"
-)
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
 #: A place within this many map units of the export's is the same: units that move are
@@ -52,44 +46,45 @@ AMOUNT_TOLERANCE = 0.01
 SPOT_MATCH = 48
 
 
-def parse_entities(text: str) -> dict[str, Any]:
-    """The part of an entities line after ``entities at``: the builder's place and the
-    units, features and spots, each as a dict of its fields by id."""
-    match = re.match(r"(\S+) (\S+); units(.*); features(.*); spots(.*)$", text)
-    if match is None:
-        raise ValueError(f"not an entities line: {text[:80]}")
+def entities_of(event: Event) -> dict[str, Any]:
+    """An ``entities`` record as the comparison takes it: the builder's place and the units,
+    features and spots, each as a dict of its fields by id."""
     units = {}
-    for item in match.group(3).split():
-        fields = [int(value) for value in item.split(":")]
-        units[fields[0]] = dict(zip(UNIT_FIELDS, fields[1:], strict=True))
+    for row in event.units or []:
+        units[int(row[0])] = dict(zip(UNIT_FIELDS, (int(value) for value in row[1:]), strict=True))
     features = {}
-    for item in match.group(4).split():
-        values = item.split(":")
-        features[int(values[0])] = {
-            "dx": int(values[1]),
-            "dz": int(values[2]),
-            "metal": float(values[3]),
-            "energy": float(values[4]),
-            "wreck": int(values[5]),
+    for row in event.features or []:
+        features[int(row[0])] = {
+            "dx": int(row[1]),
+            "dz": int(row[2]),
+            "metal": float(row[3]),
+            "energy": float(row[4]),
+            "wreck": int(row[5]),
         }
-    spots = []
-    for item in match.group(5).split():
-        index, dx, dz, metal, state = item.split(":")
-        spots.append(
-            {
-                "index": int(index),
-                "dx": int(dx),
-                "dz": int(dz),
-                "metal": float(metal),
-                "state": int(state),
-            }
-        )
+    spots = [
+        {
+            "index": int(row[0]),
+            "dx": int(row[1]),
+            "dz": int(row[2]),
+            "metal": float(row[3]),
+            "state": int(row[4]),
+        }
+        for row in event.spots or []
+    ]
     return {
-        "centre": (float(match.group(1)), float(match.group(2))),
+        "centre": (float(event.centre[0]), float(event.centre[1])),
         "units": units,
         "features": features,
         "spots": spots,
     }
+
+
+def parse_entities(text: str) -> dict[str, Any]:
+    """The part of an engine log's entities line after ``entities at``, as `entities_of`."""
+    event = engine_log.next_order(-1, f"frame 0: unit 0 builder: entities at {text}")
+    if event is None:
+        raise ValueError(f"not an entities line: {text[:80]}")
+    return entities_of(event)
 
 
 def game_entities(
@@ -133,13 +128,14 @@ def _share(found: int, total: int) -> float | None:
 
 
 def compare(
-    lines: Iterable[str],
+    lines: Iterable[Event | str],
     game: entities.GameEntities,
     team: int,
     type_moves: np.ndarray,
 ) -> dict[str, Any]:
-    """Where the entities of a team's logged decisions (`lines`, its log lines) differ from
-    those of `game` at each decision's state frame, around the same place."""
+    """Where the entities of a team's logged decisions (`lines`, its records or its log
+    lines) differ from those of `game` at each decision's state frame, around the same
+    place."""
     decisions = 0
     totals: dict[str, Any] = {
         "units_logged": 0,
@@ -156,13 +152,12 @@ def compare(
         "spot_metal_equal": 0,
     }
     differences: dict[str, int] = {}
-    for line in lines:
-        match = ENTITIES_LINE.search(line)
-        if match is None:
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind != "entities":
             continue
         decisions += 1
-        frame = int(match.group(1))
-        logged = parse_entities(f"{match.group(5)} {match.group(6)}; {match.group(7)}")
+        frame = event.frame
+        logged = entities_of(event)
         view = game.at(frame - 1, team)
         arrays = samples._empty(1)
         slots = samples.entity_arrays(view, logged["centre"], type_moves, arrays, 0)
@@ -257,7 +252,7 @@ def compare(
 
 
 def compare_game(
-    lines_by_team: Mapping[int, Sequence[str]],
+    lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
     map_name: str | None,
     policy_dir: Path | None = None,
@@ -273,21 +268,23 @@ def compare_game(
     spots = pl.read_parquet(directory / "metal_spots.parquet").filter(pl.col("map") == map_name)
     type_moves = samples.type_moves_of(directory, vocabulary)
     game = game_entities(state, vocabulary, extractors, spots.select("spot", "x", "z", "metal"))
-    return {
-        team: compare(lines, game, team, type_moves)
+    by_team = {
+        team: engine_log.records(lines, engine_log.next_order)
         for team, lines in sorted(lines_by_team.items())
-        if any(ENTITIES_LINE.search(line) for line in lines)
+    }
+    return {
+        team: compare(found, game, team, type_moves)
+        for team, found in by_team.items()
+        if any(event.kind == "entities" for event in found)
     }
 
 
 def decision_arrays(
-    inputs_text: str, entities_text: str, header: Mapping[str, Any]
+    values: Mapping[str, Any], logged: Mapping[str, Any], header: Mapping[str, Any]
 ) -> dict[str, np.ndarray]:
-    """One sample's arrays from a decision's logged inputs and entities, encoded as the
-    samples are (`header`: a policy file's, `reason8.policy.export.read_header`)."""
-    from reason8.bot.model_inputs import parse_inputs
-
-    values = parse_inputs(inputs_text)
+    """One sample's arrays from a decision's logged inputs (by name, numbers as floats) and
+    entities (`entities_of`), encoded as the samples are (`header`: a policy file's,
+    `reason8.policy.export.read_header`)."""
     names = header["inputs"]["numeric"]
     numbers = np.array(
         [[value if isinstance(value := values.get(name), float) else 0.0 for name in names]],
@@ -300,7 +297,6 @@ def decision_arrays(
         value = values.get(name)
         codes.append(categories.index(value) if value in categories else len(categories))
     arrays["categorical"] = np.array([codes], np.int16)
-    logged = parse_entities(entities_text)
     for slot, fields in enumerate(logged["units"].values()):
         for name in UNIT_FIELDS:
             arrays[f"units_{name}"][0, slot] = fields[name]
@@ -314,7 +310,7 @@ def decision_arrays(
     return arrays
 
 
-def compare_stops(lines: Iterable[str], policy_file: Path) -> dict[str, Any]:
+def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, Any]:
     """The stop probabilities the library computed for the orders of the batches of the
     decisions whose entities it logged, against the policy computed again in PyTorch from
     the same inputs and the same earlier orders of the batch: how many there were, at which
@@ -326,23 +322,24 @@ def compare_stops(lines: Iterable[str], policy_file: Path) -> dict[str, Any]:
     header = export.read_header(policy_file)
     model = export.read_file(policy_file)
     answers = {name: index for index, name in enumerate(header["inputs"]["answers"])}
-    by_decision: dict[tuple[str, str], dict[str, Any]] = {}
-    for line in lines:
-        if found := INPUTS_LINE.search(line):
-            by_decision.setdefault(found.group(1, 3), {})["inputs"] = found.group(5)
-        elif found := ENTITIES_LINE.search(line):
-            text = f"{found.group(5)} {found.group(6)}; {found.group(7)}"
-            by_decision.setdefault(found.group(1, 3), {})["entities"] = text
-        elif found := FOLLOWS_LINE.search(line):
-            decision = by_decision.setdefault(found.group(1, 3), {})
+    by_decision: dict[tuple[int, int], dict[str, Any]] = {}
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind == "inputs":
+            by_decision.setdefault((event.frame, event.unit), {})["inputs"] = events.numbers(
+                event.inputs
+            )
+        elif event.kind == "entities":
+            by_decision.setdefault((event.frame, event.unit), {})["entities"] = entities_of(event)
+        elif event.kind == "batch_follows":
+            decision = by_decision.setdefault((event.frame, event.unit), {})
             decision.setdefault("orders", []).append(
                 (
-                    int(found.group(5)) - 1,  # the order whose stop it is, from 1
-                    answers[found.group(6)],
-                    int(found.group(7)),
-                    int(found.group(8)),
-                    found.group(9) == "placed",
-                    float(found.group(10)),
+                    event.position - 1,  # the order whose stop it is, from 1
+                    answers[event.follows],
+                    event.dx,
+                    event.dz,
+                    bool(event.placed),
+                    float(event.stop),
                 )
             )
     differences: list[float] = []

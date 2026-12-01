@@ -1,0 +1,196 @@
+"""The event file of our library and its reader (`reason8.bot.events`), with the engine log
+as the fallback (`reason8.bot.engine_log`)."""
+
+import json
+import re
+import shutil
+
+import pytest
+
+from reason8.bot import check, engine_log, events
+from reason8.paths import REPO_ROOT
+
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "events"
+EVENT_FILE = FIXTURE / "reason8" / "events" / "2026-12-01_12-00-00_4242_Reason8.jsonl"
+INFOLOG = FIXTURE / "infolog.txt"
+
+
+def native_kinds() -> dict[str, tuple[str, ...]]:
+    """The kinds and fields of ``REASON8_EVENT_KINDS`` in the library's header."""
+    text = events.NATIVE_HEADER.read_text(encoding="utf-8")
+    body = text[text.index("#define REASON8_EVENT_KINDS") : text.index("enum class Kind")]
+    body = re.sub(r'"\s*\\\s*\n\s*"', "", body)  # a field list split over lines
+    return {
+        match.group(1): tuple(match.group(2).split())
+        for match in re.finditer(r'KIND\((\w+), "([^"]*)"\)', body)
+    }
+
+
+def test_the_reader_knows_the_librarys_kinds_and_fields():
+    native = native_kinds()
+    assert len(native) > 40
+    assert native == events.KINDS
+
+
+def test_the_schema_versions_agree():
+    text = events.NATIVE_HEADER.read_text(encoding="utf-8")
+    version = re.search(r"constexpr int SCHEMA_VERSION = (\d+);", text)
+    assert version is not None and int(version.group(1)) == events.SCHEMA_VERSION
+
+
+def test_a_file_reads_into_records_of_its_kinds():
+    found = events.read_file(EVENT_FILE)
+    assert found.short_name == "Reason8"
+    first = found.events[0]
+    assert type(first).__name__ == "File" and first.pid == 4242
+    decision = next(event for event in found.events if event.kind == "decision")
+    assert (decision.frame, decision.team, decision.ai) == (90, 1, 0)
+    assert decision.unit == 100 and decision.answer == "armmex" and decision.p == 0.6234567
+    assert decision.top[1] == ["armsolar", 0.29876]
+    # a field the line leaves out is None
+    order = next(event for event in found.events if event.kind == "order")
+    assert order.target is None and order.place["by"] == "policy"
+
+
+def test_unknown_kinds_fields_newer_versions_and_a_cut_line_are_left_out():
+    found = events.read_file(EVENT_FILE)
+    assert found.unknown_kinds == {"map_ping": 1}
+    assert found.newer_lines == 1  # the line of schema 2
+    assert found.bad_lines == 1  # the last line, cut off by a crash
+    order = [event for event in found.events if event.kind == "order"][1]
+    assert "from_a_newer_library" not in order.fields()
+    assert all(event.kind != "order_wait" or event.frame == 400 for event in found.events)
+
+
+def test_records_round_trip_through_a_file(tmp_path):
+    found = events.read_file(EVENT_FILE)
+    path = tmp_path / "again.jsonl"
+    events.write_file(path, found.events)
+    again = events.read_file(path)
+    assert again.events == found.events
+    assert again.bad_lines == again.newer_lines == 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        assert list(json.loads(line))[:5] == ["v", "frame", "team", "ai", "kind"]
+
+
+def test_make_leaves_out_fields_its_kind_has_not():
+    event = events.make("order_wait", 10, 2, 0, unit=5, frames=300, colour="red")
+    assert event.fields() == {"unit": 5, "unit_def": None, "builder_kind": None, "frames": 300}
+
+
+def test_load_prefers_the_event_file_and_falls_back_to_the_engine_log(tmp_path):
+    game = events.load(INFOLOG, ("Reason8",))
+    assert game.source == "events" and game.paths == [EVENT_FILE]
+    only_log = tmp_path / "infolog.txt"
+    shutil.copy(INFOLOG, only_log)
+    fallback = events.load(only_log, ("Reason8",))
+    assert fallback.source == "engine log"
+    assert {event.kind for event in fallback.events} >= {"decision", "order", "governor_total"}
+    forced = events.load(INFOLOG, ("Reason8",), engine_log=True)
+    assert forced.source == "engine log"
+
+
+def test_load_keeps_the_teams_asked_for():
+    game = events.load(INFOLOG, ("Reason8",), teams={2})
+    assert all(event.team < 0 for event in game.events)
+
+
+def test_the_event_file_and_the_engine_log_give_the_same_check():
+    from_events = check.check_infolog(INFOLOG, "Reason8", {1})
+    from_log = check.check_infolog(
+        INFOLOG, "Reason8", {1}, events.load(INFOLOG, ("Reason8",), engine_log=True)
+    )
+    assert from_events["source"]["source"] == "events"
+    assert from_log["source"]["source"] == "engine log"
+    for name in (
+        "governor_by_team",
+        "reaction_waits_by_team",
+        "next_order_by_team",
+        "army_by_team",
+        "army",
+        "pings_by_team",
+        "pings",
+        "inputs_off_teams",
+        "errors",
+    ):
+        assert from_events[name] == from_log[name], name
+    assert from_events["next_order_by_team"][1]["towers_on_fight"] == 1
+    assert from_events["next_order_by_team"][1]["guards"]["construction"]["guards"] == 1
+    assert from_events["pings_by_team"][1]["pings_by_kind"]["held"] == 1
+    assert from_events["inputs_off_teams"] == [1]
+    team = from_events["next_order_by_team"][1]
+    assert team["idle_builders"] == 3 and team["drawn_again"] == 1 and team["carried_out"] == 1
+    assert team["own_orders"]["given"] == 3 and team["own_orders"]["waits"] == 1
+    assert team["policy"]["spots"] == {"policy": 1, "its_first": 1, "nearest_unseen": 1}
+    assert team["extractors"] == {"usual spot": 1, "BARb's metal spot": 0, "other free spot": 1}
+    assert team["skill"] == 1500 and team["position"] == "P1"
+    assert from_events["army_by_team"][1]["units_sent"] == 2
+    assert from_events["governor_by_team"][1]["ok"]
+    state = from_events["live_state_by_team"][1][0]
+    assert state == from_log["live_state_by_team"][1][0]
+    assert state["standing"] == {"armcom": 1, "armmex": 1}
+
+
+def test_a_game_is_found_among_the_files_of_several(tmp_path):
+    directory = tmp_path / events.DIRECTORY
+    directory.mkdir(parents=True)
+    for name in (
+        "2026-12-01_12-00-00_11_Reason8.jsonl",
+        "2026-12-01_12-00-00_11_Reason8B.jsonl",  # a second build in the same game
+        "2026-12-01_14-00-00_12_Reason8.jsonl",
+    ):
+        (directory / name).write_text("", encoding="utf-8")
+    replay = tmp_path / "2026-12-01_12-00-21-512_Test Map v1_2026.09.03.sdfz"
+    found = events.find(tmp_path, replay)
+    assert [path.name for path in found] == [
+        "2026-12-01_12-00-00_11_Reason8.jsonl",
+        "2026-12-01_12-00-00_11_Reason8B.jsonl",
+    ]
+    assert events.find(tmp_path, tmp_path / "2026-12-02_09-00-00-000_x.sdfz") == []
+    assert events.find(tmp_path) == []  # several games and no replay to tell them apart
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "fields"),
+    [
+        (
+            "frame 1200: armck 7 construction: queued armsolar: build armsolar, a cell near "
+            "the builder at 100 200, the policy's place 3, p 0.12; order 2 of the batch",
+            "order",
+            {"position": 2, "place": {"what": "site", "by": "policy_cell", "pick": "site"}},
+        ),
+        (
+            "frame 50: armlab 3 factory: order 2 of the batch follows armck at -64 0 (no place), "
+            "whose stop is 0.1250; the batch ends",
+            "batch_follows",
+            {"position": 2, "follows": "armck", "dx": -64, "placed": False, "ends": True},
+        ),
+        (
+            "frame 40: armck 7 construction: cannot carry out armmex: the site search budget of "
+            "this decision or frame is used up; waits",
+            "not_carried_out",
+            {"code": "search_refused", "then": "waits"},
+        ),
+    ],
+)
+def test_engine_log_lines_become_records(line, kind, fields):
+    event = engine_log.next_order(4, line)
+    assert event is not None and event.kind == kind and event.team == 4
+    for name, value in fields.items():
+        if isinstance(value, dict):
+            assert {key: getattr(event, name)[key] for key in value} == value
+        else:
+            assert getattr(event, name) == value
+
+
+def test_a_record_of_a_builder_gone_counts_under_gone():
+    from reason8.bot import next_order
+
+    teams: dict[int, dict] = {}
+    for event in events.read_file(EVENT_FILE).events:
+        next_order.count_event(teams, event)
+    gone = events.make("carried_out", 900, 1, 0, unit=100, answer="armmex", chosen_frame=700)
+    next_order.count_event(teams, gone)
+    found = next_order.summary(teams[1])
+    assert found["carried_out"] == 2
+    assert found["own_orders"]["by_builder"]["gone"]["carried_out"] == 1

@@ -1,0 +1,593 @@
+"""What our library did in a game, as typed records: read from its event file, or, for a game
+without one, from the engine log.
+
+The library writes one JSON object per line to ``reason8/events/<UTC start>_<pid>_<AI>.jsonl``
+in the engine's writable data directory (a headless run's folder), one file per game for
+all the AIs of the library in the process (``ai/native/Events.h``; the schema is
+``docs/reference/event-file.md``). Every line has the header ``v``, ``frame``, ``team``,
+``ai`` and ``kind``, then the fields of its kind (`KINDS`).
+
+`read_file` reads a file into records of the class of their kind (`RECORDS`): a field that
+the line leaves out is None. A kind or a field this reader does not know is ignored, and a
+line of a newer schema version than `SCHEMA_VERSION` is skipped and counted, so that the
+library and the reader can change independently; a last line cut off by a crash is
+dropped. `load` gives one game's records the same way whatever their source: the event file
+when the game has one, else the engine log through `reason8.bot.engine_log`, whose parsers
+make the same records from the text lines of libraries that wrote no file.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+#: The schema version this reader knows: lines of a newer one are skipped.
+SCHEMA_VERSION = 1
+#: Where the library writes its files, under the engine's writable data directory.
+DIRECTORY = Path("reason8") / "events"
+SUFFIX = ".jsonl"
+#: The library's own list (``REASON8_EVENT_KINDS``), which a test checks this one against.
+NATIVE_HEADER = Path(__file__).resolve().parents[2] / "ai" / "native" / "Events.h"
+
+#: Every kind of line and its fields, as the library writes them.
+KINDS: dict[str, tuple[str, ...]] = {
+    "file": ("schema", "short_name", "engine", "built_for", "started", "pid", "cap_bytes"),
+    "start": ("short_name", "engine", "built_for", "options"),
+    "notice": ("code", "text"),
+    "model": (
+        "role",
+        "name",
+        "file",
+        "found",
+        "sha256",
+        "bytes",
+        "read_seconds",
+        "megabytes",
+        "weights",
+        "answers",
+        "inputs",
+        "trees",
+        "nodes",
+        "rows",
+        "units",
+        "skill",
+        "skill_source",
+        "batch_cap",
+        "metal_spots",
+        "first_spot_metal",
+        "reaction_band",
+    ),
+    "factory_counts": ("file", "unit_types"),
+    "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
+    "governor_mode": ("mode", "band"),
+    "governor_minute": (
+        "minute",
+        "part",
+        "seen",
+        "sent_at_once",
+        "sent_later",
+        "deferred",
+        "collapsed",
+        "dropped",
+        "failed",
+        "actions",
+        "worst_delay",
+        "held",
+        "action_frames",
+    ),
+    "governor_total": (
+        "seen",
+        "sent_at_once",
+        "sent_later",
+        "deferred",
+        "collapsed",
+        "dropped",
+        "failed",
+        "actions",
+        "worst_delay",
+        "held",
+        "by_topic",
+        "not_governed",
+    ),
+    "state": (
+        "wind",
+        "metal",
+        "metal_storage",
+        "metal_income",
+        "metal_expense",
+        "energy",
+        "energy_storage",
+        "energy_income",
+        "energy_expense",
+        "standing",
+    ),
+    "reaction_wait": ("unit", "frames"),
+    "contact": ("contact_frame", "what"),
+    "decision": (
+        "unit",
+        "unit_def",
+        "builder_kind",
+        "x",
+        "z",
+        "again",
+        "outcome",
+        "answer",
+        "p",
+        "candidates",
+        "possible",
+        "answers",
+        "top",
+        "held_back",
+    ),
+    "batch_choice": ("unit", "unit_def", "builder_kind", "position", "outcome", "answer", "p"),
+    "batch_follows": ("unit", "position", "follows", "dx", "dz", "placed", "stop", "ends"),
+    "batch_ended": ("unit", "position", "answer", "why", "reason"),
+    "not_carried_out": ("unit", "unit_def", "builder_kind", "answer", "reason", "code", "then"),
+    "not_tried": ("unit", "answer", "draws"),
+    "fell_back": ("unit", "unit_def", "builder_kind", "answer", "p", "tried", "possible"),
+    "order": (
+        "unit",
+        "unit_def",
+        "builder_kind",
+        "answer",
+        "position",
+        "command",
+        "built",
+        "units",
+        "x",
+        "z",
+        "target",
+        "spot",
+        "place",
+    ),
+    "order_wait": ("unit", "unit_def", "builder_kind", "frames"),
+    "tower_on_fight": ("unit", "unit_def", "builder_kind"),
+    "rezbot_woken": ("unit", "unit_def", "builder_kind"),
+    "opening_over": ("factories", "extractors"),
+    "queued_left_out": ("unit", "answer"),
+    "carried_out": ("unit", "unit_def", "builder_kind", "answer", "chosen_frame", "queued"),
+    "order_ended": ("unit", "unit_def", "builder_kind", "answer", "end", "lasted"),
+    "placed_again": (
+        "unit",
+        "unit_def",
+        "builder_kind",
+        "answer",
+        "attempt",
+        "attempts",
+        "refused_x",
+        "refused_z",
+        "x",
+        "z",
+        "place",
+    ),
+    "not_placed_again": ("unit", "answer", "reason", "code"),
+    "barb_ordered": ("unit", "unit_def", "builder_kind", "answer"),
+    "stands_nowhere": ("unit_def",),
+    "inputs": ("unit", "unit_def", "builder_kind", "inputs"),
+    "entities": ("unit", "unit_def", "builder_kind", "centre", "units", "features", "spots"),
+    "decision_times": (
+        "final",
+        "decisions",
+        "median_ms",
+        "p99_ms",
+        "max_ms",
+        "frames",
+        "frame_median_ms",
+        "frame_p99_ms",
+        "frame_max_ms",
+        "search_places",
+        "search_ms",
+        "empty_ring_places",
+        "empty_ring_ms",
+        "search_refused",
+        "searches_skipped",
+    ),
+    "policy_times": ("gather_ms", "network_ms", "decisions"),
+    "army_base": ("x", "z"),
+    "threat_begins": ("threat", "threat_kind", "first_frame", "x", "z", "reaction_s"),
+    "threat_over": ("threat", "threat_kind", "decisions", "answers"),
+    "gesture": ("open", "threats", "position", "answer", "probabilities", "threat", "ms"),
+    "army_inputs": (
+        "centre",
+        "moment",
+        "threats",
+        "base",
+        "has_vector",
+        "vector_age",
+        "categorical",
+        "army",
+        "enemies",
+        "hurt",
+        "remembered",
+        "allies",
+    ),
+    "answer_waits": ("threat", "answer", "until"),
+    "answer_given": (
+        "threat",
+        "threat_kind",
+        "members",
+        "answer",
+        "units",
+        "x",
+        "z",
+        "command",
+        "decided_frame",
+        "after_frames",
+        "unreachable",
+        "skipped",
+        "moved",
+    ),
+    "answer_not_given": ("threat", "answer", "skipped"),
+    "hand_back": ("threat", "threat_kind", "units", "why", "gone", "with_barb"),
+    "hand_over": ("threat", "threat_kind", "units", "to"),
+    "army_times": ("mean_ms", "max_ms", "decisions"),
+    "army_totals": (
+        "threats",
+        "moments",
+        "moments_by_event",
+        "group_events",
+        "gestures",
+        "passed",
+        "handed_over",
+        "taken",
+        "handed_back",
+        "gone",
+        "taken_by_barb",
+        "held_at_end",
+        "mean_ms",
+        "max_ms",
+        "steps",
+    ),
+    "pings_state": ("on", "text"),
+    "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
+    "ping_held_back": (
+        "ping",
+        "limit",
+        "x",
+        "z",
+        "fight",
+        "threat",
+        "threat_kind",
+        "tally",
+    ),
+    "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
+    "ping_totals": ("pings", "held_back", "fights", "big"),
+    "release": ("lines", "bytes", "flushes", "write_ms", "emit_ms", "dropped"),
+    "capped": ("bytes",),
+}
+
+#: Kinds only older libraries logged, in the engine log alone: what `reason8.bot.engine_log`
+#: reads from their lines.
+LEGACY_KINDS: dict[str, tuple[str, ...]] = {
+    "helps_build": ("unit",),
+    "on_spot": ("unit", "spot"),
+    "model_orders_ended": ("reason", "detail"),
+}
+
+
+#: The kinds of the builders' next orders: what an older library logged as
+#: ``Reason8 next order:``.
+NEXT_ORDER_KINDS = frozenset(
+    {
+        "model",
+        "factory_counts",
+        "start_position",
+        "contact",
+        "decision",
+        "batch_choice",
+        "batch_follows",
+        "batch_ended",
+        "not_carried_out",
+        "not_tried",
+        "fell_back",
+        "order",
+        "order_wait",
+        "tower_on_fight",
+        "rezbot_woken",
+        "opening_over",
+        "queued_left_out",
+        "carried_out",
+        "order_ended",
+        "placed_again",
+        "not_placed_again",
+        "barb_ordered",
+        "stands_nowhere",
+        "inputs",
+        "entities",
+        "decision_times",
+        "policy_times",
+        "helps_build",
+        "on_spot",
+        "model_orders_ended",
+    }
+)
+#: The kinds of the pings to the team: what an older library logged as ``Reason8 pings:``.
+PING_KINDS = frozenset({"pings_state", "ping", "ping_held_back", "fight_over", "ping_totals"})
+#: The kinds of the army's answers: what an older library logged as ``Reason8 army:``.
+ARMY_KINDS = frozenset(
+    {
+        "army_base",
+        "threat_begins",
+        "threat_over",
+        "gesture",
+        "army_inputs",
+        "answer_waits",
+        "answer_given",
+        "answer_not_given",
+        "hand_back",
+        "hand_over",
+        "army_times",
+        "army_totals",
+        "notice",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One line: where in the game and whose. The class of its kind adds the fields."""
+
+    kind: str
+    frame: int
+    team: int
+    ai: int
+
+    def fields(self) -> dict[str, Any]:
+        """The fields of its kind, None for those the line left out."""
+        return {
+            item.name: getattr(self, item.name)
+            for item in dataclasses.fields(self)
+            if item.name not in HEADER
+        }
+
+
+HEADER = ("kind", "frame", "team", "ai")
+
+
+def _record_class(kind: str, names: tuple[str, ...]) -> type[Event]:
+    return dataclasses.make_dataclass(
+        "".join(part.title() for part in kind.split("_")),
+        [(name, Any, field(default=None)) for name in names],
+        bases=(Event,),
+        frozen=True,
+        slots=True,
+    )
+
+
+#: The record class of every kind.
+RECORDS: dict[str, type[Event]] = {
+    kind: _record_class(kind, names) for kind, names in {**KINDS, **LEGACY_KINDS}.items()
+}
+
+
+def make(kind: str, frame: int = -1, team: int = -1, ai: int = -1, **fields: Any) -> Event:
+    """A record of `kind`; fields its kind does not have are left out."""
+    names = KINDS.get(kind) or LEGACY_KINDS[kind]
+    return RECORDS[kind](
+        kind=kind,
+        frame=frame,
+        team=team,
+        ai=ai,
+        **{name: value for name, value in fields.items() if name in names},
+    )
+
+
+def parse_line(text: str) -> Event | None:
+    """One line's record; None for a kind this reader does not know. Raises ValueError for
+    a line that is not a JSON object with the header."""
+    line = json.loads(text)
+    if not isinstance(line, dict) or not all(name in line for name in ("v", *HEADER)):
+        raise ValueError(f"not an event line: {text[:80]}")
+    kind = line["kind"]
+    if kind not in KINDS:
+        return None
+    fields = {name: value for name, value in line.items() if name not in ("v", *HEADER)}
+    return make(kind, int(line["frame"]), int(line["team"]), int(line["ai"]), **fields)
+
+
+@dataclass
+class EventFile:
+    """What one file held, and what of it this reader could not use."""
+
+    path: Path
+    events: list[Event] = field(default_factory=list)
+    unknown_kinds: Counter = field(default_factory=Counter)
+    newer_lines: int = 0  # of a newer schema version, skipped
+    bad_lines: int = 0  # not JSON, or without the header: a line cut off by a crash
+    capped: bool = False  # the library stopped at its size cap
+
+    @property
+    def short_name(self) -> str | None:
+        first = next((event for event in self.events if event.kind == "file"), None)
+        return first.short_name if first is not None else None
+
+
+def read_file(path: Path) -> EventFile:
+    """Every record of an event file, in the order written."""
+    found = EventFile(path)
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        for text in lines:
+            if not text.strip():
+                continue
+            try:
+                header = json.loads(text)
+                if not isinstance(header, dict):
+                    raise ValueError("not an object")
+                if int(header.get("v", 0)) > SCHEMA_VERSION:
+                    found.newer_lines += 1
+                    continue
+                event = parse_line(text)
+            except ValueError, TypeError:
+                found.bad_lines += 1
+                continue
+            if event is None:
+                found.unknown_kinds[header["kind"]] += 1
+                continue
+            found.capped = found.capped or event.kind == "capped"
+            found.events.append(event)
+    return found
+
+
+def write_file(path: Path, events: Iterable[Event]) -> None:
+    """Records as an event file, as the library writes it: for tests and fixtures."""
+    with path.open("w", encoding="utf-8", newline="\n") as file:
+        for event in events:
+            line = {"v": SCHEMA_VERSION, "frame": event.frame, "team": event.team, "ai": event.ai}
+            line["kind"] = event.kind
+            line |= {name: value for name, value in event.fields().items() if value is not None}
+            file.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+
+#: The UTC time a game started, as the engine names its demos
+#: (``2026-12-01_09-12-02-251_<map>_<engine>.sdfz``) and the library its event files
+#: (``2026-12-01_09-12-01_<pid>_<AI>.jsonl``).
+START_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
+TIME_FORMAT = "%Y-%m-%d_%H-%M-%S"
+#: A game's event file starts within this many seconds of its replay.
+MATCH_SECONDS = 600
+
+
+def started(path: Path) -> datetime | None:
+    """When the game of an event file or a replay started, from its name."""
+    match = START_TIME.match(path.name)
+    return datetime.strptime(match.group(1), TIME_FORMAT) if match else None
+
+
+def event_files(write_dir: Path) -> list[Path]:
+    """The event files in an engine's writable data directory, oldest first."""
+    directory = write_dir / DIRECTORY
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob(f"*{SUFFIX}"))
+
+
+def process_of(path: Path) -> str:
+    """The start time and process id a file's name begins with: the files of one game."""
+    return "_".join(path.name.split("_")[:3])
+
+
+def find(write_dir: Path, replay: Path | None = None) -> list[Path]:
+    """The event files of the game in `write_dir`: all of them when they are of one process
+    (a headless run's folder; one file per library, so two builds in one game give two),
+    else those of the process whose files started nearest the replay's start, within
+    `MATCH_SECONDS`."""
+    files = event_files(write_dir)
+    if len({process_of(path) for path in files}) <= 1:
+        return files
+    replay_time = started(replay) if replay is not None else None
+    if replay_time is None:
+        return []
+    timed = [(path, start) for path in files if (start := started(path)) is not None]
+    if not timed:
+        return []
+    nearest, start = min(timed, key=lambda item: abs((item[1] - replay_time).total_seconds()))
+    if abs((start - replay_time).total_seconds()) > MATCH_SECONDS:
+        return []
+    return [path for path in files if process_of(path) == process_of(nearest)]
+
+
+@dataclass
+class GameEvents:
+    """One game's records of our library, in the order it wrote them, and where they came
+    from: ``events`` (its event files) or ``engine log`` (the text lines of a library that
+    wrote none)."""
+
+    source: str
+    paths: list[Path]
+    events: list[Event]
+    unknown_kinds: Counter = field(default_factory=Counter)
+    newer_lines: int = 0
+    bad_lines: int = 0
+    capped: bool = False
+
+    def of_team(self, team: int) -> list[Event]:
+        return [event for event in self.events if event.team == team]
+
+    def by_team(self) -> dict[int, list[Event]]:
+        teams: dict[int, list[Event]] = {}
+        for event in self.events:
+            if event.team >= 0:
+                teams.setdefault(event.team, []).append(event)
+        return dict(sorted(teams.items()))
+
+    def of_kind(self, *kinds: str) -> Iterator[Event]:
+        return (event for event in self.events if event.kind in kinds)
+
+    def summary(self) -> dict[str, Any]:
+        """Where the records came from and what could not be read: for a check's output."""
+        return {
+            "source": self.source,
+            "files": [path.name for path in self.paths],
+            "events": len(self.events),
+            "unknown_kinds": dict(self.unknown_kinds),
+            "newer_lines": self.newer_lines,
+            "bad_lines": self.bad_lines,
+            "capped": self.capped,
+        }
+
+
+def from_files(paths: Iterable[Path], short_names: Iterable[str] = ()) -> GameEvents:
+    """The records of a game's event files, those of files by other AIs (`short_names`,
+    when given) left out."""
+    names = set(short_names)
+    game = GameEvents("events", [], [])
+    for path in paths:
+        found = read_file(path)
+        if names and found.short_name not in names:
+            continue
+        game.paths.append(path)
+        game.events += found.events
+        game.unknown_kinds += found.unknown_kinds
+        game.newer_lines += found.newer_lines
+        game.bad_lines += found.bad_lines
+        game.capped = game.capped or found.capped
+    return game
+
+
+def load(
+    infolog: Path,
+    short_names: Iterable[str] = (),
+    *,
+    teams: set[int] | None = None,
+    replay: Path | None = None,
+    event_paths: Iterable[Path] | None = None,
+    engine_log: bool = False,
+) -> GameEvents:
+    """One game's records: from its event files (`event_paths`, else those found next to
+    `infolog`, in the engine's writable data directory) when there are any, else from the
+    engine log `infolog` (`reason8.bot.engine_log`); with `engine_log` from the engine log
+    whatever there is. `short_names` are the AI's names, in the files and in the log;
+    `teams`, when given, keeps the records of those teams (and those of no team)."""
+    from reason8.bot import engine_log as log_parsers
+
+    names = tuple(short_names)
+    game = None
+    if not engine_log:
+        paths = list(event_paths) if event_paths is not None else find(infolog.parent, replay)
+        if paths:
+            game = from_files(paths, names)
+            if not game.paths:
+                game = None
+    if game is None:
+        game = GameEvents("engine log", [infolog], log_parsers.read(infolog, names))
+    if teams is not None:
+        game.events = [event for event in game.events if event.team < 0 or event.team in teams]
+    return game
+
+
+def numbers(values: Mapping[str, Any]) -> dict[str, Any]:
+    """A mapping's JSON numbers as floats (a whole number reads back as an int), names and
+    None as they are."""
+    return {
+        name: float(value)
+        if isinstance(value, int | float) and not isinstance(value, bool)
+        else value
+        for name, value in values.items()
+    }

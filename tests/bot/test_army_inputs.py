@@ -1,4 +1,4 @@
-from reason8.bot import army_inputs
+from reason8.bot import army_inputs, engine_log
 
 LINE = (
     "frame 3600: moment: inputs at 2350 4120; moment 0 0.6934 1.099; threats"
@@ -11,9 +11,9 @@ LINE = (
 
 
 def test_an_inputs_line_is_read_by_group():
-    match = army_inputs.INPUTS.match(LINE)
-    assert match is not None
-    found = army_inputs.parse_inputs(match)
+    event = engine_log.army(0, LINE)
+    assert event is not None and event.kind == "army_inputs"
+    found = army_inputs.inputs_of(event)
     assert found["frame"] == 3600 and len(found["moment"]) == 3
     assert found["centre"] == (2350.0, 4120.0) and found["base"] == (-1200, 300)
     assert [threat["kinds"] for threat in found["threats"]] == [8, 33]

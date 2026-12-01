@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from reason8.bot import policy_inputs
+from reason8.bot import model_inputs, policy_inputs
 from reason8.policy import export
 
 
@@ -15,7 +15,9 @@ def test_logged_stops_are_computed_again(tmp_path):
         "100 100; units 7:0:0:-1:0:0:100:100:15:15 9:1:2:-1:300:0:255:100:0:3; "
         "features 40:-50:0:12.5:0:-1; spots 0:900:0:9.01562:1"
     )
-    arrays = policy_inputs.decision_arrays(inputs_text, entities_text, header)
+    arrays = policy_inputs.decision_arrays(
+        model_inputs.parse_inputs(inputs_text), policy_inputs.parse_entities(entities_text), header
+    )
     arrays["orders_what"][0, 0] = 2
     arrays["orders_dx"][0, 0] = 64
     arrays["orders_has_place"][0, 0] = 1

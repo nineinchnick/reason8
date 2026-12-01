@@ -37,14 +37,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
 from sklearn.neighbors import KDTree
 
+from reason8.bot import engine_log
+from reason8.bot.events import Event
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
 from reason8.openings.dataset import BUILT_AWAY_DISTANCE, INCLUDED, first_places_distances
 from reason8.paths import REPO_ROOT, data_dir
@@ -386,87 +388,40 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-# --- the log of a game in which the model decided builders' orders (`reason8 bot check`)
+# --- the records of a game in which the model decided builders' orders (`reason8 bot check`)
 
-DECIDED = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): (drawn again: )?"
-    r"(model chose|below threshold|nothing possible|no answers)(?: (\w+) [\d.]+)?"
-)
-NOT_CARRIED_OUT = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): cannot carry out (\w+): (.*); "
-    r"(?:left to BARb|drawn again|waits|decided again|falls back|the next one falls back)$"
-)
 #: The library marks a choice drawn again, in the same decision, after the order chosen
 #: could not be given (ADR 0007).
 AGAIN = "drawn again"
 #: When nothing the decision drew can be given, the library falls back to the most likely
 #: answer that can be, in the same decision.
-FALLBACK = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): falls back to (\w+) [\d.]+, ")
 FELL_BACK = "fell back"
 #: Why an order could not be given when the library's budget of site search refused a
 #: search for it (ai/native/NextOrder.cpp): not that there is no site.
-SEARCH_REFUSED = "the site search budget of this decision or frame is used up"
-NOT_PLACED_AGAIN = re.compile(r"frame (\d+): \w+ \d+ \w+: \w+ not placed again: (.*)$")
-ON_SPOT = re.compile(r"frame \d+: \w+ \d+: \w+ on (usual spot|BARb's metal spot)")
-#: The bot gave an order's commands itself (ADR 0008): what, and where or on what.
-GAVE = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): gave (\w+): "
-    r"(build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*)$"
-)
-#: How one of the bot's own orders ended.
-ORDER_END = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) ended ([a-z ]+) after (\d+) frames$")
-WAITS = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): waits \d+ s, then the model decides again$")
-#: A construction turret put on fight, as players leave theirs: the model does not decide
-#: for it (``FIGHT_LINE`` of ``ai/native/NextOrder.cpp``). How its order ended is not one of
-#: the own orders' ends.
-ON_FIGHT = re.compile(r"frame \d+: \w+ \d+ \w+: on fight next to its own place")
-PLACED_AGAIN = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) placed again, ")
-MODEL = re.compile(r"model (\S+) \((.*)")
-MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
-MODEL_TREES = re.compile(r": (\d+) trees, (\d+) nodes, (\d+) inputs")
-MODEL_READ = re.compile(r", read in ([\d.e+-]+) s, ([\d.e+-]+) MB")
-MODEL_SKILL = re.compile(r"; (skill .*)$")
-POSITION = re.compile(r"position (\S+) \(start .*?\), (?:role (\S+), )?(\d+) usual metal spots")
-INPUTS = re.compile(r"frame \d+: \w+ \d+ \w+: inputs ")
-BARB_ORDERED = re.compile(r"frame \d+: \w+ \d+ \w+: BARb ordered (\S+)$")
-CARRIED_OUT = re.compile(r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), chosen at frame (\d+)$")
-#: The neural policy (ADR 0006): an order of a batch after the first, decided from the one
-#: before it and queued after it; one carried out with the batch's first; the batch ending
-#: on an order that cannot be given; a queued order whose target went away before it was
-#: sent.
-BATCH_CHOICE = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): order (\d+) of the batch: (?:then (\S+) |none, )"
-)
-QUEUED = re.compile(
-    r"frame (\d+): (\w+) (\d+) (\w+): queued (\w+): "
-    r"(build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*); order (\d+) of the batch$"
-)
-QUEUED_CARRIED_OUT = re.compile(
-    r"frame (\d+): (\w+) (\d+) \w+: carried out (\S+), queued at frame (\d+)$"
-)
-BATCH_NOT_GIVEN = re.compile(
-    r"frame \d+: \w+ \d+ \w+: order \d+ of the batch, \S+, cannot be given: "
-)
-QUEUED_LEFT_OUT = re.compile(r"frame \d+: \w+ \d+ \w+: queued \S+ left out: ")
-#: How the place or target of an order was chosen, at the end of a "gave" or "queued" line.
-POLICY_PICK = re.compile(
-    r"the policy's choice (\d+), p [\d.]+, of \d+ it sees of \d+ (target|spot)s?"
-)
-NEAREST_UNSEEN = re.compile(r"the nearest of \d+ (target|spot)s?, none of which the policy sees")
-POLICY_CELL = re.compile(r"the policy's place (\d+), p [\d.]+")
-SITE_NEAR_POLICY = re.compile(r"near the policy's place, after (\d+) cells")
-POLICY_TIME = re.compile(
-    r"the policy's decisions take ([\d.e+-]+) ms to gather the inputs and ([\d.e+-]+) ms in "
-    r"the network, a mean of (\d+)"
-)
-ENTITIES = re.compile(r"frame \d+: \w+ \d+ \w+: entities at ")
-HELPS_BUILD = re.compile(r"frame \d+: \w+ \d+: \w+: helps build ")
-ENDED = re.compile(r"model orders ended at frame (\d+), (\w+): (.*); BARb takes over")
-CONTACT = re.compile(r"first contact at frame (\d+), (.*); the model goes on$")
-UNFINISHED = "its task ended unfinished"
+SEARCH_REFUSED = engine_log.SEARCH_REFUSED
+UNFINISHED = engine_log.UNFINISHED
 #: The reasons the library gives for an order that ended within a second (OrderBook.h): of a
 #: BARb task it was given as, or, since the bot gives the commands itself, of the order.
-AT_ONCE = ("its task ended at once", "its order ended at once")
+AT_ONCE = engine_log.AT_ONCE
+#: How a decision's outcome is written in the events, and as the check reports it.
+OUTCOME_NAMES = {
+    "model_chose": "model chose",
+    "below_threshold": "below threshold",
+    "nothing_possible": "nothing possible",
+    "no_answers": "no answers",
+}
+#: A place or target the policy chose: how it is written in the events.
+POLICY_PLACES = (
+    "policy",
+    "nearest_unseen",
+    "nearest_to_policy_place",
+    "policy_cell",
+    "site_near_policy",
+)
+SPOT_PLACES = ("usual_spot", "metal_spot", "geothermal_vent")
+#: The builder of a record written once its unit was gone, which gives no unit type (the
+#: engine log's text of such a line was never read).
+GONE = "gone"
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
 #: An order whose builder is idle again, or decided for again, within this many frames
@@ -510,6 +465,7 @@ def new_team() -> dict:
         "model_read_seconds": None,  # the first AI of the process reads the file
         "model_megabytes": None,  # its arrays
         "skill": None,
+        "skill_source": None,
         "position": None,
         "role": None,
         "usual_spots": 0,
@@ -568,23 +524,25 @@ def new_policy() -> dict:
     }
 
 
-def count_place(counts: dict, place: str) -> None:
-    """How the policy chose the place or target of a given or queued order (`place`, the end
-    of its line)."""
+def count_place(counts: dict, place: Mapping[str, Any]) -> None:
+    """How the policy chose the place or target of a given or queued order (`place`, the
+    ``place`` of its record)."""
     if counts["policy"] is None:
         counts["policy"] = new_policy()
     policy = counts["policy"]
-    if pick := POLICY_PICK.search(place):
-        group = policy["targets" if pick.group(2) == "target" else "spots"]
+    by = place.get("by")
+    spot = place.get("pick") == "spot" or place.get("what") in SPOT_PLACES
+    if by == "policy":
+        group = policy["spots" if spot else "targets"]
         group["policy"] += 1
-        group["its_first"] += int(pick.group(1)) == 1
-    elif unseen := NEAREST_UNSEEN.search(place):
-        policy["targets" if unseen.group(1) == "target" else "spots"]["nearest_unseen"] += 1
-    elif cell := POLICY_CELL.search(place):
+        group["its_first"] += place.get("rank") == 1
+    elif by == "nearest_unseen":
+        policy["spots" if spot else "targets"]["nearest_unseen"] += 1
+    elif by == "policy_cell":
         policy["places"]["policy_cell"] += 1
-        policy["places"]["its_first"] += int(cell.group(1)) == 1
-        policy["places"]["cells_rank"].append(int(cell.group(1)))
-    elif SITE_NEAR_POLICY.search(place):
+        policy["places"]["its_first"] += place.get("rank") == 1
+        policy["places"]["cells_rank"].append(place.get("rank"))
+    elif by == "site_near_policy":
         policy["places"]["site_finder"] += 1
 
 
@@ -615,153 +573,148 @@ def count_refused(counts: dict, frame: int) -> None:
     refused[minute] = refused.get(minute, 0) + 1
 
 
+def count_extractor(counts: dict, place: Mapping[str, Any]) -> None:
+    """Where an extractor the bot ordered went: a usual metal spot of its position, or
+    another free one."""
+    if place.get("what") == "usual_spot":
+        counts["extractors"]["usual spot"] += 1
+    elif place.get("what") == "metal_spot":
+        counts["extractors"]["other free spot"] = counts["extractors"].get("other free spot", 0) + 1
+
+
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
-    """Add one ``Reason8 next order: team N: <text>`` log line to its team's counts."""
-    counts = teams.setdefault(team, new_team())
-    if ON_FIGHT.match(text):
+    """Add one ``Reason8 next order: team N: <text>`` line of an engine log to its team's
+    counts, as the record `reason8.bot.engine_log` makes of it."""
+    if (event := engine_log.next_order(team, text)) is not None:
+        count_event(teams, event)
+
+
+def count_event(teams: dict[int, dict], event: Event) -> None:
+    """Add one record of the next order to its team's counts."""
+    counts = teams.setdefault(event.team, new_team())
+    kind = event.kind
+    if kind == "tower_on_fight":
         counts["towers_on_fight"] += 1
-    elif INPUTS.match(text):
+    elif kind == "inputs":
         counts["inputs_logged"] += 1
-    elif BARB_ORDERED.match(text):
+    elif kind == "barb_ordered":
         counts["barb_orders"] += 1
-    elif carried := CARRIED_OUT.match(text):
+    elif kind == "carried_out" and not event.queued:
         counts["carried_out"] += 1
-        counts["carried"].add((int(carried.group(3)), int(carried.group(5))))
-        counts["own"].append((int(carried.group(1)), carried.group(2), "carried_out"))
-    elif HELPS_BUILD.match(text):
+        counts["carried"].add((event.unit, event.chosen_frame))
+        counts["own"].append((event.frame, event.unit_def or GONE, "carried_out"))
+    elif kind == "carried_out":
+        counts["policy"] = counts["policy"] or new_policy()
+        counts["policy"]["queued_carried_out"] += 1
+    elif kind == "helps_build":
         counts["helped_build"] += 1
-    elif queued := QUEUED.match(text):
-        count_place(counts, queued.group(8))
+    elif kind == "order" and (event.position or 1) > 1:
+        place = event.place or {}
+        count_place(counts, place)
         policy = counts["policy"]
         policy["queued"] += 1
-        answer = queued.group(5)
-        policy["queued_chosen"][answer] = policy["queued_chosen"].get(answer, 0) + 1
-        position = queued.group(9)
+        policy["queued_chosen"][event.answer] = policy["queued_chosen"].get(event.answer, 0) + 1
+        position = str(event.position)
         policy["queued_by_position"][position] = policy["queued_by_position"].get(position, 0) + 1
         if position == "2":
             policy["batches"] += 1
-        if queued.group(8).startswith("usual spot"):
-            counts["extractors"]["usual spot"] += 1
-        elif queued.group(8).startswith("metal spot"):
-            counts["extractors"]["other free spot"] = (
-                counts["extractors"].get("other free spot", 0) + 1
-            )
-    elif carried := QUEUED_CARRIED_OUT.match(text):
-        counts["policy"] = counts["policy"] or new_policy()
-        counts["policy"]["queued_carried_out"] += 1
-    elif BATCH_CHOICE.match(text):
-        pass  # counted by the orders queued
-    elif BATCH_NOT_GIVEN.match(text):
+        count_extractor(counts, place)
+    elif kind == "batch_ended" and event.why == "not_given":
         counts["policy"] = counts["policy"] or new_policy()
         counts["policy"]["batch_ended_not_given"] += 1
-    elif QUEUED_LEFT_OUT.match(text):
+    elif kind == "queued_left_out":
         counts["policy"] = counts["policy"] or new_policy()
         counts["policy"]["queued_left_out"] += 1
-    elif ENTITIES.match(text):
+    elif kind == "entities":
         counts["policy"] = counts["policy"] or new_policy()
         counts["policy"]["entities_logged"] += 1
-    elif timing := POLICY_TIME.search(text):
+    elif kind == "policy_times":
         counts["policy"] = counts["policy"] or new_policy()
-        counts["policy"]["gather_ms"] = float(timing.group(1))
-        counts["policy"]["network_ms"] = float(timing.group(2))
-        counts["policy"]["timed_decisions"] = int(timing.group(3))
-    elif gave := GAVE.match(text):
-        counts["own"].append((int(gave.group(1)), gave.group(2), "given"))
-        command, place = gave.group(6), gave.group(8)
-        if command == "guard":
-            counts["open_guards"][int(gave.group(3))] = (int(gave.group(1)), gave.group(4))
-        if "the policy's" in place or "none of which the policy sees" in place:
+        counts["policy"]["gather_ms"] = event.gather_ms
+        counts["policy"]["network_ms"] = event.network_ms
+        counts["policy"]["timed_decisions"] = event.decisions
+    elif kind == "order":
+        if event.command == "guard":
+            counts["open_guards"][event.unit] = (event.frame, event.builder_kind)
+        counts["own"].append((event.frame, event.unit_def or GONE, "given"))
+        place = event.place or {}
+        if place.get("by") in POLICY_PLACES:
             count_place(counts, place)
-        if command == "help build":
+        if event.command == "help_build":
             counts["helped_build"] += 1
-        elif place.startswith("usual spot"):
-            counts["extractors"]["usual spot"] += 1
-        elif place.startswith("metal spot"):
-            counts["extractors"]["other free spot"] = (
-                counts["extractors"].get("other free spot", 0) + 1
-            )
-    elif (end := ORDER_END.match(text)) and end.group(5) == "fight":
+        else:
+            count_extractor(counts, place)
+    elif kind == "order_ended" and event.answer == "fight":
         pass  # a turret's fight: not one of the own orders
-    elif end := ORDER_END.match(text):
-        how = end.group(6)
+    elif kind == "order_ended":
+        how = event.end.replace("_", " ")
         counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
-        if guard := counts["open_guards"].pop(int(end.group(3)), None):
-            count_guard(counts["guards"], *guard, int(end.group(1)), how)
-    elif placed := NOT_PLACED_AGAIN.match(text):
-        if placed.group(2) == SEARCH_REFUSED:
-            count_refused(counts, int(placed.group(1)))
-    elif fallback := FALLBACK.match(text):
+        if guard := counts["open_guards"].pop(event.unit, None):
+            count_guard(counts["guards"], *guard, event.frame, how)
+    elif kind == "not_placed_again":
+        if event.code == "search_refused":
+            count_refused(counts, event.frame)
+    elif kind == "fell_back":
         counts["fell_back"] += 1
         counts["events"].append(
-            (
-                int(fallback.group(1)),
-                int(fallback.group(3)),
-                fallback.group(4),
-                "model chose",
-                fallback.group(5),
-                FELL_BACK,
-            )
+            (event.frame, event.unit, event.builder_kind, "model chose", event.answer, FELL_BACK)
         )
-    elif waits := WAITS.match(text):
-        counts["own"].append((int(waits.group(1)), waits.group(2), "waits"))
-    elif placed := PLACED_AGAIN.match(text):
-        counts["own"].append((int(placed.group(1)), placed.group(2), "placed_again"))
-    elif decided := DECIDED.match(text):
-        frame, kind, again, outcome, order = (
-            int(decided.group(1)),
-            decided.group(4),
-            decided.group(5),
-            decided.group(6),
-            decided.group(7),
-        )
-        if again:
+    elif kind == "order_wait":
+        counts["own"].append((event.frame, event.unit_def or GONE, "waits"))
+    elif kind == "placed_again":
+        counts["own"].append((event.frame, event.unit_def or GONE, "placed_again"))
+    elif kind == "decision":
+        outcome = OUTCOME_NAMES[event.outcome]
+        answer = event.answer if outcome == "model chose" else None
+        if event.again:
             counts["drawn_again"] += 1
-            counts["own"].append((frame, decided.group(2), "redrawn"))
+            counts["own"].append((event.frame, event.unit_def or GONE, "redrawn"))
         else:
             counts["idle_builders"] += 1
             counts["outcomes"][outcome] += 1
         counts["events"].append(
-            (frame, int(decided.group(3)), kind, outcome, order, AGAIN if again else None)
+            (
+                event.frame,
+                event.unit,
+                event.builder_kind,
+                outcome,
+                answer,
+                AGAIN if event.again else None,
+            )
         )
         if outcome == "model chose":
-            counts["orders_chosen"][order] = counts["orders_chosen"].get(order, 0) + 1
-    elif failed := NOT_CARRIED_OUT.match(text):
-        reason = failed.group(6)
-        frame, unit, kind, answer = failed.group(1, 3, 4, 5)
-        counts["events"].append((int(frame), int(unit), kind, "failed", answer, reason))
-        if reason == UNFINISHED or reason.startswith(AT_ONCE):
+            counts["orders_chosen"][answer] = counts["orders_chosen"].get(answer, 0) + 1
+    elif kind == "not_carried_out":
+        reason = event.reason
+        counts["events"].append(
+            (event.frame, event.unit, event.builder_kind, "failed", event.answer, reason)
+        )
+        if event.code in ("unfinished", "ended_at_once"):
             counts["unfinished"] += 1
-            counts["own"].append((int(frame), failed.group(2), "ended_at_once"))
+            counts["own"].append((event.frame, event.unit_def or GONE, "ended_at_once"))
             return
-        counts["own"].append((int(frame), failed.group(2), "refused"))
-        if reason == SEARCH_REFUSED:
-            count_refused(counts, int(frame))
+        counts["own"].append((event.frame, event.unit_def or GONE, "refused"))
+        if event.code == "search_refused":
+            count_refused(counts, event.frame)
         counts["not_given"] += 1
         counts["not_given_reasons"][reason] = counts["not_given_reasons"].get(reason, 0) + 1
-    elif spot := ON_SPOT.match(text):
-        counts["extractors"][spot.group(1)] += 1
-    elif model := MODEL.match(text):
-        counts["model"] = model.group(1)
-        if rows := MODEL_ROWS.search(text):
-            counts["model_rows"] = int(rows.group(1))
-        if trees := MODEL_TREES.search(text):
-            counts["model_trees"] = int(trees.group(1))
-        if read := MODEL_READ.search(text):
-            counts["model_read_seconds"] = float(read.group(1))
-            counts["model_megabytes"] = float(read.group(2))
-        if skill := MODEL_SKILL.search(text):
-            counts["skill"] = skill.group(1)
-    elif position := POSITION.search(text):
-        counts["position"], counts["role"] = position.group(1), position.group(2)
-        counts["usual_spots"] = int(position.group(3))
-    elif contact := CONTACT.match(text):
-        counts["contact_frame"] = int(contact.group(1))
-    elif ended := ENDED.match(text):
-        counts["ended"] = {
-            "frame": int(ended.group(1)),
-            "reason": ended.group(2),
-            "detail": ended.group(3),
-        }
+    elif kind == "on_spot":
+        counts["extractors"][event.spot] += 1
+    elif kind == "model":
+        counts["model"] = event.name
+        counts["model_rows"] = event.rows if event.role == "stand_in" else counts["model_rows"]
+        counts["model_trees"] = event.trees if event.trees is not None else counts["model_trees"]
+        counts["model_read_seconds"] = event.read_seconds
+        counts["model_megabytes"] = event.megabytes
+        counts["skill"] = event.skill
+        counts["skill_source"] = event.skill_source
+    elif kind == "start_position":
+        counts["position"], counts["role"] = event.position, event.role
+        counts["usual_spots"] = event.usual_spots
+    elif kind == "contact":
+        counts["contact_frame"] = event.contact_frame
+    elif kind == "model_orders_ended":
+        counts["ended"] = {"frame": event.frame, "reason": event.reason, "detail": event.detail}
 
 
 #: What came of a choice (`decisions`): the model's order carried out, not given, ended at
