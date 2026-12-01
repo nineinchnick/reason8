@@ -161,7 +161,8 @@ public:
 			}
 		}
 		metalId = engine->getResourceByName(Id(), "Metal");
-		on = true;
+		answering = true;
+		tracking = true;
 		SetCommandObserver(Id(), [this](int frame, int topic, const void* data) { CommandSent(frame, topic, data); });
 		Log("model " + network->Name() + " (the army model) from " + ARMY_FILE + ": " + std::to_string(network->Weights())
 			+ " weights, " + (loaded ? "read in " + Number(seconds) + " s, " + Number(network->Bytes() / 1e6) + " MB"
@@ -169,12 +170,15 @@ public:
 			+ "; reaction delays of the band " + (reactions.Band().empty() ? "none" : reactions.Band()));
 	}
 
-	bool On() const { return on; }
+	/* Whether it follows the threats to the team, and whether the army model
+	 * answers them. */
+	bool Tracking() const { return tracking; }
+	bool Answering() const { return answering; }
 	bool Ready() const { return circuit->IsInitialized(); }
 
 	void Update(int frame)
 	{
-		if (!on) {
+		if (!tracking) {
 			return;
 		}
 		for (IUnitTask* task : released) {
@@ -245,7 +249,7 @@ public:
 		if (opened) {
 			Happened(frame);
 		}
-		if (!openNow.empty()) {
+		if (answering && !openNow.empty()) {
 			const bool happened = happenedAt >= 0 && happenedAt > lastMoment;
 			const bool due = lastMoment < 0 || frame - lastMoment >= army::DECISION_STEP;
 			if (due || (happened && frame - lastMoment >= MOMENT_GAP)) {
@@ -272,15 +276,17 @@ public:
 				gone.kind = state.kind;
 				HandBack(gone, state, "the threat is over");
 			}
-			Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threatId) + " " + army::KIND_NAMES[state.kind]
-				+ " over: " + std::to_string(state.decisions) + " decisions, " + std::to_string(state.answers) + " answers");
+			if (answering) {
+				Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threatId) + " " + army::KIND_NAMES[state.kind]
+					+ " over: " + std::to_string(state.decisions) + " decisions, " + std::to_string(state.answers) + " answers");
+			}
 			states.erase(found);
 		}
 	}
 
 	void UnitDamaged(const SUnitDamagedEvent* event)
 	{
-		if (!on) {
+		if (!tracking) {
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
@@ -302,7 +308,7 @@ public:
 
 	void UnitDestroyed(const SUnitDestroyedEvent* event)
 	{
-		if (!on) {
+		if (!tracking) {
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
@@ -321,7 +327,7 @@ public:
 
 	void EnemySeen(int enemyId, bool inSight)
 	{
-		if (!on) {
+		if (!tracking) {
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
@@ -348,14 +354,14 @@ public:
 
 	void EnemyDestroyed(int enemyId)
 	{
-		if (on) {
+		if (tracking) {
 			memory.Destroyed(enemyId, Engine()->Game_getCurrentFrame(Id()));
 		}
 	}
 
 	void UnitCreated(int unitId)
 	{
-		if (on) {
+		if (tracking) {
 			hurt.Forget(unitId);
 			orders.Forget(unitId);
 		}
@@ -377,7 +383,8 @@ public:
 	/* Hands every unit back and logs the totals. */
 	void Release()
 	{
-		if (!on) {
+		if (!answering) {
+			tracking = false;
 			return;
 		}
 		for (auto& [threatId, state] : states) {
@@ -409,7 +416,8 @@ public:
 			+ ", taken back by BARb " + std::to_string(totals.takenByBarb) + ", held at the end "
 			+ std::to_string(totals.heldAtEnd) + "; decisions took " + Number(MeanMilliseconds()) + " ms on average, "
 			+ Number(slowest) + " ms at most; " + std::to_string(orders.Steps()) + " army steps");
-		on = false;
+		tracking = false;
+		answering = false;
 	}
 
 private:
@@ -594,6 +602,9 @@ private:
 		std::uniform_real_distribution<double> uniform(0.0, 1.0);
 		state.reactionAt = threat->First() + reactions.Draw(kind, uniform(random));
 		++totals.threats[kind];
+		if (!answering) {
+			return;  // the army's log is the army model's
+		}
 		Log("frame " + std::to_string(Engine()->Game_getCurrentFrame(Id())) + ": threat " + std::to_string(threat->id) + " "
 			+ army::KIND_NAMES[kind] + " begins at frame " + std::to_string(frame) + " at " + Number(x) + " " + Number(z)
 			+ "; reaction " + Number((state.reactionAt - threat->First()) / static_cast<double>(army::SECOND)) + " s");
@@ -1463,7 +1474,8 @@ private:
 	CCircuitAI* circuit;
 	ArmyWorld* world;
 	std::mt19937 random;
-	bool on = false;
+	bool tracking = false;   // follows the threats to the team
+	bool answering = false;  // the army model answers them
 	std::shared_ptr<const ArmyNetwork> network;
 	army::Classes classes;
 	ThreatReactions reactions;
@@ -1529,7 +1541,7 @@ ArmyAnswers* Find(int skirmishAIId)
 {
 	const auto found = armies.find(skirmishAIId);
 	// nothing once BARb's managers are gone (it resigned) or before they exist
-	return found == armies.end() || !found->second->On() || !found->second->Ready() ? nullptr : found->second.get();
+	return found == armies.end() || !found->second->Tracking() || !found->second->Ready() ? nullptr : found->second.get();
 }
 
 }  // namespace
@@ -1538,7 +1550,7 @@ bool StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
 	auto& answers = armies[circuit->GetSkirmishAIId()];
 	answers = std::make_unique<ArmyAnswers>(circuit, world);
-	return answers->On();
+	return answers->Answering();
 }
 
 void ArmyUpdate(int skirmishAIId, int frame)

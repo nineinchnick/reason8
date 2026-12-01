@@ -321,6 +321,10 @@ public:
 		const auto at = std::upper_bound(recent.begin(), recent.end(), event.frame,
 			[](int frame, const HurtEvent& other) { return frame < other.frame; });
 		recent.insert(at, event);
+		// as Recent does: a bot that follows threats without answering them never asks
+		while (recent.front().frame <= recent.back().frame - army::RECENT_HURT - army::OPEN_LONGEST) {
+			recent.pop_front();
+		}
 	}
 
 	/* A unit is gone: its hits start again under a new life of its id. */
