@@ -81,6 +81,8 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0017](decisions/0017-answer-threats-with-a-first-army-model.md): what the
   first army model decides, for all open threats at once, and what stays with
   BARb.
+- [0018](decisions/0018-ping-the-team-about-big-fights.md): the bot's map
+  pings to its team about big fights, and their limits.
 
 ## Reference
 
@@ -177,6 +179,8 @@ The models:
 - [`measuring-fights.md`](research/measuring-fights.md): why runs of the same
   bot differ, and which measures (the fights at threats, the economy at 10:00)
   tell two runs apart in how many games.
+- [`team-pings.md`](research/team-pings.md): how often players ping the map,
+  their labels, and how pings follow threats and fights.
 
 Prior work:
 
