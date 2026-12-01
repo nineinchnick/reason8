@@ -340,13 +340,20 @@ def target_status(rows: pl.DataFrame) -> pl.DataFrame:
 # --- where units were
 
 
-def unit_places(events: pl.DataFrame, snapshots: pl.DataFrame) -> pl.DataFrame:
+def unit_places(
+    events: pl.DataFrame, snapshots: pl.DataFrame, positions: pl.DataFrame | None = None
+) -> pl.DataFrame:
     """Every place a unit was seen at: ``replay``, ``unit_id``, ``frame``, ``x``, ``z``,
-    from the unit lines that have a place (created, finished, idle, destroyed, given) and
-    the snapshots of units that move or are being built (every ``snapshot_frames``)."""
+    from the unit lines that have a place (created, finished, idle, destroyed, given), the
+    snapshots of units that move or are being built (every ``snapshot_frames``), and from
+    state format 8 the `positions` of finished units that move (every second)."""
     columns = ["replay", "unit_id", "frame", "x", "z"]
     lines = events.filter(pl.col("x").is_not_null()).select(columns)
     shots = snapshots.select(columns)
+    if positions is not None and positions.height:
+        shots = pl.concat(
+            [shots, positions.select(columns).cast(shots.schema)], how="vertical_relaxed"
+        )
     return (
         pl.concat(
             [
@@ -636,7 +643,8 @@ def join_chunk(
     features = read("features")
     rows = target_status(resolve_feature_targets(rows, features))
     snapshots = read("units").filter(pl.col("frame") <= span_frames)
-    places = unit_places(events, snapshots)
+    positions = read("positions").filter(pl.col("frame") <= span_frames)
+    places = unit_places(events, snapshots, positions)
     rows = with_target_places(with_builder_places(rows, places), places)
     rows = with_spots(rows, spots, extractors, SPOT_RADIUS)
     rows = with_batches(rows)
@@ -659,6 +667,9 @@ def join_chunk(
         read("work"),
         moving,
         chunk.select("replay", "match_id"),
+        positions=positions,
+        health=read("health").filter(pl.col("frame") <= span_frames),
+        versions=game_rows.select(pl.col("replay").cast(pl.String), "version"),
     )
     return rows, lines
 

@@ -15,8 +15,15 @@ tables (`reason8.headless.tables`):
     where units that move or are being built were, with their health and build progress:
     the snapshots (every ``snapshot_frames``, 5 s) and the unit lines that have a place
     (created, finished, idle, given, destroyed; health unknown there). A structure stays
-    where it was created; finished structures are in no snapshot, so their health is
-    unknown.
+    where it was created.
+``positions``
+    from state format 8, where every finished unit that moves was each second between
+    the snapshots, with its health. A unit's place at a frame is the latest of its places
+    and positions.
+``health``
+    from state format 8, a finished structure's health each second it changed, and full
+    health when it was finished. Before format 8 finished structures are in no snapshot,
+    and their health is unknown.
 ``features``
     the reclaimable features: type, place, when they appeared and went, their metal and
     energy when they appeared, and the unit a wreck can be resurrected as; ``reclaim``
@@ -110,6 +117,20 @@ SIGHT_SCHEMA = {
     "from_frame": pl.Int32,
     "until_frame": pl.Int32,  # null: until the unit's end or the end of the state
 }
+POSITION_SCHEMA = {
+    "match_id": pl.Int64,
+    "unit_id": pl.Int32,
+    "frame": pl.Int32,
+    "x": pl.Int16,
+    "z": pl.Int16,
+    "health_pct": pl.Int16,
+}
+HEALTH_SCHEMA = {
+    "match_id": pl.Int64,
+    "unit_id": pl.Int32,
+    "frame": pl.Int32,
+    "health_pct": pl.Int16,
+}
 WORK_SCHEMA = {
     "match_id": pl.Int64,
     "unit_id": pl.Int32,
@@ -125,6 +146,8 @@ TIMELINES = {
     "reclaim": RECLAIM_SCHEMA,
     "sight": SIGHT_SCHEMA,
     "work": WORK_SCHEMA,
+    "positions": POSITION_SCHEMA,
+    "health": HEALTH_SCHEMA,
 }
 
 
@@ -253,6 +276,39 @@ def sight_rows(visibility: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def health_rows(health: pl.DataFrame, units: pl.DataFrame, versions: pl.DataFrame) -> pl.DataFrame:
+    """The ``health`` timeline: the state's ``health`` lines (format 8), and full health
+    at the frame each structure of `units` (from `unit_rows`) was finished, for the
+    replays of `versions` (``replay``, ``version``: the state format) that write health."""
+    from reason8.headless.tables import ARMY_FORMAT
+
+    written = versions.filter(pl.col("version") >= ARMY_FORMAT).select(
+        pl.col("replay").cast(pl.String)
+    )
+    finished = (
+        units.filter(~pl.col("moves"), pl.col("finished_frame").is_not_null())
+        .join(written, on="replay", how="semi")
+        .select(
+            "replay",
+            "unit_id",
+            pl.col("finished_frame").alias("frame"),
+            pl.lit(100, pl.Int16).alias("health_pct"),
+        )
+    )
+    lines = health.select(
+        pl.col("replay").cast(pl.String),
+        pl.col("unit_id").cast(pl.Int32),
+        pl.col("frame").cast(pl.Int32),
+        pl.col("health_pct").cast(pl.Int16),
+    )
+    # a line of the frame a structure was finished says more than full health
+    return (
+        pl.concat([lines, finished.cast(lines.schema)])
+        .unique(["replay", "unit_id", "frame"], keep="first", maintain_order=True)
+        .sort("replay", "unit_id", "frame")
+    )
+
+
 def feature_rows(features: pl.DataFrame) -> pl.DataFrame:
     """The ``features`` timeline from the state's ``features`` table."""
     return features.select(
@@ -278,11 +334,21 @@ def timelines(
     work: pl.DataFrame,
     moving: pl.DataFrame,
     match_ids: pl.DataFrame,
+    positions: pl.DataFrame | None = None,
+    health: pl.DataFrame | None = None,
+    versions: pl.DataFrame | None = None,
 ) -> dict[str, pl.DataFrame]:
     """The timelines (`TIMELINES`) of a chunk of games from their state tables. `moving`
     says which unit types move (``replay``, ``unit_def``, ``moves``), `match_ids` gives each
-    ``replay`` its ``match_id``."""
+    ``replay`` its ``match_id``. `positions` and `health` are the tables of state format 8,
+    and `versions` the state format of each replay (``replay``, ``version``); without them,
+    or for games of an earlier format, those timelines are empty."""
     units = unit_rows(events, moving)
+    if positions is None:
+        positions = pl.DataFrame(schema={"replay": pl.String, **POSITION_SCHEMA})
+    if health is None or versions is None:
+        health = pl.DataFrame(schema={"replay": pl.String, **HEALTH_SCHEMA})
+        versions = pl.DataFrame(schema={"replay": pl.String, "version": pl.Int16})
     found = {
         "units": units,
         "places": place_rows(events, snapshots, units),
@@ -290,6 +356,8 @@ def timelines(
         "reclaim": reclaim.with_columns(pl.col("replay").cast(pl.String)),
         "sight": sight_rows(visibility),
         "work": work.with_columns(pl.col("replay").cast(pl.String)),
+        "positions": positions.with_columns(pl.col("replay").cast(pl.String)),
+        "health": health_rows(health, units, versions),
     }
     ids = match_ids.select(pl.col("replay").cast(pl.String), pl.col("match_id").cast(pl.Int64))
     return {
@@ -317,6 +385,9 @@ def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict
         found["work"],
         moving,
         pl.DataFrame({"replay": [rows["replay"][0]], "match_id": [match_id]}),
+        positions=found.get("positions"),
+        health=found.get("health"),
+        versions=rows.select("replay", "version"),
     )
 
 
@@ -335,6 +406,13 @@ def read_timelines(directory: Path, split: str, match_id: int) -> dict[str, pl.D
 
 
 # --- one game at a frame
+
+
+def _pick(values: np.ndarray, index: np.ndarray, fill) -> np.ndarray:
+    """``values[index]`` where `index` is at least 0, `fill` where it is -1."""
+    if values.size == 0:
+        return np.full(index.shape, fill, dtype=np.result_type(values.dtype, np.asarray(fill)))
+    return np.where(index >= 0, values[np.maximum(index, 0)], fill)
 
 
 def _array(frame: pl.DataFrame, column: str, dtype, fill) -> np.ndarray:
@@ -423,6 +501,22 @@ class GameEntities:
         )
         self.place_last_health = np.where(same_unit, last, -1)
 
+        positions = tables.get("positions", pl.DataFrame(schema=POSITION_SCHEMA))
+        positions = positions.sort("unit_id", "frame")
+        self.position_key = (positions["unit_id"].to_numpy().astype(np.int64) << 32) | positions[
+            "frame"
+        ].to_numpy().astype(np.int64)
+        self.position_x = _array(positions, "x", np.float32, 0)
+        self.position_z = _array(positions, "z", np.float32, 0)
+        self.position_health = _array(positions, "health_pct", np.float32, np.nan) / 100
+        self.position_frame = positions["frame"].to_numpy().astype(np.int32)
+        health = tables.get("health", pl.DataFrame(schema=HEALTH_SCHEMA))
+        health = health.sort("unit_id", "frame")
+        self.health_key = (health["unit_id"].to_numpy().astype(np.int64) << 32) | health[
+            "frame"
+        ].to_numpy().astype(np.int64)
+        self.health_value = _array(health, "health_pct", np.float32, np.nan) / 100
+
         sight = tables["sight"]
         self.sight_unit = _array(sight, "unit_id", np.int32, -1)
         self.sight_ally = _array(sight, "ally_team", np.int32, -1)
@@ -462,14 +556,70 @@ class GameEntities:
         self.spot_metal = _array(spots, "metal", np.float32, 0)
         self.teams = dict(teams)
 
-    def _last(self, keys: np.ndarray, unit_ids: np.ndarray, frame: int) -> np.ndarray:
-        """For each of `unit_ids`, the index of its last row in `keys` up to `frame`, or
-        -1."""
-        wanted = (unit_ids.astype(np.int64) << 32) | np.int64(frame)
+    def _last(self, keys: np.ndarray, unit_ids: np.ndarray, frame: int | np.ndarray) -> np.ndarray:
+        """For each of `unit_ids`, the index of its last row in `keys` up to `frame` (one
+        frame, or one per unit), or -1."""
+        frames = np.broadcast_to(np.asarray(frame, np.int64), unit_ids.shape)
+        wanted = (unit_ids.astype(np.int64) << 32) | frames
         found = np.searchsorted(keys, wanted, side="right") - 1
         valid = found >= 0
         valid[valid] = (keys[found[valid]] >> 32) == unit_ids[valid]
         return np.where(valid, found, -1)
+
+    def track(
+        self, unit_ids: np.ndarray, frame: int | np.ndarray, since: int | np.ndarray = 0
+    ) -> dict[str, np.ndarray]:
+        """Where each of `unit_ids` was last seen up to `frame` (one frame, or one per
+        unit), from its places and positions (`TIMELINES`), not before `since` (its life's
+        first frame): ``found``, ``x``, ``z``, ``seen`` (the frame), ``health`` (0..1, NaN
+        unknown) and ``build`` (NaN unknown) as of the last line that had them."""
+        unit_ids = np.asarray(unit_ids)
+        since = np.broadcast_to(np.asarray(since, np.int64), unit_ids.shape)
+        place = self._last(self.place_key, unit_ids, frame)
+        place_seen = _pick(self.place_frame, place, -1)
+        place[place_seen < since] = -1
+        place_seen[place < 0] = -1
+        position = self._last(self.position_key, unit_ids, frame)
+        position_seen = _pick(self.position_frame, position, -1)
+        position[position_seen < since] = -1
+        position_seen[position < 0] = -1
+        from_position = position_seen > place_seen
+        x = np.where(
+            from_position, _pick(self.position_x, position, 0), _pick(self.place_x, place, 0)
+        )
+        z = np.where(
+            from_position, _pick(self.position_z, position, 0), _pick(self.place_z, place, 0)
+        )
+        # health: the later of the place's last snapshot with it and the position
+        last_health = _pick(self.place_last_health, place, -1)
+        snapshot_seen = _pick(self.place_frame, last_health, -1)
+        last_health[snapshot_seen < since] = -1
+        snapshot_seen[last_health < 0] = -1
+        health = np.where(
+            position_seen > snapshot_seen,
+            _pick(self.position_health, position, np.nan),
+            _pick(self.place_health, last_health, np.nan),
+        )
+        return {
+            "found": (place >= 0) | (position >= 0),
+            "x": x.astype(np.float32),
+            "z": z.astype(np.float32),
+            "seen": np.maximum(place_seen, position_seen),
+            "health": health.astype(np.float32),
+            "build": _pick(self.place_build, last_health, np.nan).astype(np.float32),
+        }
+
+    def structure_health(
+        self, unit_ids: np.ndarray, frame: int, since: int | np.ndarray = 0
+    ) -> np.ndarray:
+        """The health (0..1) of finished structures at `frame` from the ``health``
+        timeline, not before `since` (its life's first frame); NaN where not known (before
+        state format 8)."""
+        unit_ids = np.asarray(unit_ids)
+        found = self._last(self.health_key, unit_ids, frame)
+        seen = _pick(self.health_key & 0xFFFFFFFF, found, -1)
+        found[seen < np.broadcast_to(np.asarray(since), unit_ids.shape)] = -1
+        return _pick(self.health_value, found, np.nan).astype(np.float32)
 
     def at(self, frame: int, team: int) -> TeamView:
         """What `team` had at `frame` (after that frame's events): its own and allied
@@ -496,17 +646,22 @@ class GameEntities:
         build = np.where(finished, 1.0, 0.0).astype(np.float32)
         age = np.zeros(index.size, np.int32)
         # units that move, and structures being built, have places over time
-        timed = self.moves[index] | (self.finished_frame[index] > frame)
-        place = np.full(index.size, -1)
-        place[timed] = self._last(self.place_key, ids[timed], frame)
-        has = place >= 0
-        x[has], z[has] = self.place_x[place[has]], self.place_z[place[has]]
-        age[has] = frame - self.place_frame[place[has]]
-        last_health = np.where(has, self.place_last_health[np.maximum(place, 0)], -1)
-        known = last_health >= 0
-        health[known] = self.place_health[last_health[known]]
-        unfinished = known & ~finished
-        build[unfinished] = self.place_build[last_health[unfinished]]
+        timed = self.moves[index] | ~finished
+        found = self.track(ids[timed], frame, self.from_frame[index][timed])
+        has = np.zeros(index.size, bool)
+        has[timed] = found["found"]
+        x[has], z[has] = found["x"][found["found"]], found["z"][found["found"]]
+        age[has] = frame - found["seen"][found["found"]]
+        health[timed] = found["health"]
+        unfinished = np.zeros(index.size, bool)
+        unfinished[timed] = ~np.isnan(found["build"])
+        unfinished &= ~finished
+        build[unfinished] = found["build"][unfinished[timed]]
+        # finished structures: their health lines, from state format 8
+        standing = ~timed
+        health[standing] = self.structure_health(
+            ids[standing], frame, self.from_frame[index][standing]
+        )
 
         side = np.where(
             self.team[index] == team, OWN, np.where(self.ally_team[index] == ally_team, ALLY, ENEMY)
@@ -515,7 +670,7 @@ class GameEntities:
         sight = np.where(side == ENEMY, in_los[index], True)
         types[(side == ENEMY) & ~sight] = self.unknown_type
         work = self._last(self.work_key, ids, frame)
-        task = np.where(work >= 0, self.work_task[np.maximum(work, 0)], -1).astype(np.int8)
+        task = _pick(self.work_task, work, -1).astype(np.int8)
 
         features = (self.feature_from <= frame) & (self.feature_until > frame)
         feature_index = np.nonzero(features)[0]
