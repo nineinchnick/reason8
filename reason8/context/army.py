@@ -98,8 +98,9 @@ NAME = "army_v2"
 FORMAT = "reason8.army/2"
 #: The policy table whose games, splits and entity timelines this table uses.
 POLICY_TABLE = policy.NAME
-GAMES_PER_CHUNK = 25
-WORKERS = 6
+#: Games a worker builds the tables of at a time, and workers at once.
+GAMES_PER_CHUNK = 10
+WORKERS = 4
 SPAN_FRAMES = analysis.SPAN_FRAMES
 SECOND = GAME_SPEED
 SPLITS = tuple(split for split, _ in openings.SPLITS)
@@ -1610,12 +1611,14 @@ def build(
     data: Path,
     policy_dir: Path,
     workers: int = WORKERS,
+    games_per_chunk: int = GAMES_PER_CHUNK,
     limit: int | None = None,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
     """Build the army table for the games of the policy table `policy_dir` into `out_dir`;
-    return its manifest. Chunks already written to ``<out_dir>.building/parts`` are kept, so
-    a stopped build goes on where it stopped."""
+    return its manifest. `workers` processes build `games_per_chunk` games each at a time,
+    which bounds the memory. Chunks already written to ``<out_dir>.building/parts`` are
+    kept, so a stopped build goes on where it stopped."""
     started = time.monotonic()
     classes_path = data / analysis.OUT / "unit_classes.parquet"
     games = pl.read_parquet(policy_dir / "games.parquet").sort("match_id")
@@ -1634,7 +1637,7 @@ def build(
     parts_dir = work_dir / "parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
     rows = games.to_dicts()
-    chunks = [rows[i : i + GAMES_PER_CHUNK] for i in range(0, len(rows), GAMES_PER_CHUNK)]
+    chunks = [rows[i : i + games_per_chunk] for i in range(0, len(rows), games_per_chunk)]
     parts = [parts_dir / f"{chunk[0]['match_id']}-{chunk[-1]['match_id']}" for chunk in chunks]
     todo = [(part, chunk) for part, chunk in zip(parts, chunks, strict=True) if not part.is_dir()]
     log(f"{len(chunks) - len(todo)} of {len(chunks)} chunks done; {len(todo)} to go")
@@ -1658,13 +1661,16 @@ def build(
     for name in TABLES:
         (work_dir / name).mkdir(exist_ok=True)
         files = [part / f"{name}.parquet" for part in parts if (part / f"{name}.parquet").is_file()]
+        order = ("match_id", "frame") if name == "hurt" else ("match_id", "player_slot")
         for split in SPLITS:
-            target = work_dir / name / f"{split}.parquet"
-            order = ("match_id", "frame") if name == "hurt" else ("match_id", "player_slot")
-            pl.scan_parquet(files).filter(pl.col("split") == split).sort(
-                *order, maintain_order=True
-            ).sink_parquet(target)
-            counts[name][split] = pl.scan_parquet(target).select(pl.len()).collect().item()
+            # the parts hold games in order, a part at a time keeps the memory bounded
+            counts[name][split] = decision_table.append_parts(
+                files,
+                work_dir / name / f"{split}.parquet",
+                lambda frame, split=split, order=order: frame.filter(pl.col("split") == split).sort(
+                    *order, maintain_order=True
+                ),
+            )
     ids = games.select("match_id")
     settings["players"].join(ids, on="match_id").write_parquet(work_dir / "players.parquet")
     games.select("match_id", "replay", "map", "split", "until_frame", "game").write_parquet(
@@ -1748,6 +1754,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--workers", type=int, default=WORKERS, help=f"games' chunks at once (default: {WORKERS})"
     )
     parser.add_argument(
+        "--games-per-chunk",
+        type=int,
+        default=GAMES_PER_CHUNK,
+        help=f"games a worker builds at a time (default: {GAMES_PER_CHUNK})",
+    )
+    parser.add_argument(
         "--limit", type=int, default=None, help="only the first N games of each split"
     )
 
@@ -1758,6 +1770,7 @@ def run(args: argparse.Namespace) -> int:
         data=data_dir(),
         policy_dir=args.policy,
         workers=args.workers,
+        games_per_chunk=args.games_per_chunk,
         limit=args.limit,
     )
     print(json.dumps(manifest["counts"], indent=2))

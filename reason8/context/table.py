@@ -56,18 +56,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import multiprocessing
 import os
 import shutil
 import sys
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pyarrow.parquet as pq
 
 from reason8.context import builders
 from reason8.context.sample import description_path, sample_file
@@ -106,7 +105,9 @@ RESOURCES = state_tables.RESOURCE_FIELDS  # metal, metal_storage, ... energy_exp
 COMMANDER = "com"
 OTHER = "other"
 ROLE_COVERAGE = 0.99
-GAMES_PER_CHUNK = 50
+#: Games joined at a time. A row has hundreds of columns of unit counts and a game hundreds
+#: of thousands of rows; joining 10 whole games took 4.3 GB, 50 games of 20 minutes 8 GB.
+GAMES_PER_CHUNK = 4
 
 LIFE_KINDS = ("created", "finished", "destroyed", "given")
 PLAYER = ["match_id", "player_slot"]
@@ -699,6 +700,7 @@ def build_table(
     sample_path: Path | None = None,
     map_list: Mapping[str, MapMetadata] | None = None,
     span_seconds: int | None = WHOLE_GAME_SECONDS,
+    games_per_chunk: int = GAMES_PER_CHUNK,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
@@ -706,6 +708,10 @@ def build_table(
     The table holds every order given to builders in the first `span_seconds` of each
     game, cut at the end of its state, or with `span_seconds` None the orders of each
     player's opening only.
+
+    The games are joined `games_per_chunk` at a time, each chunk written to
+    ``<out_dir>.building/parts`` before the next; a stopped build keeps the chunks it
+    wrote and goes on with the rest.
 
     `sample` has a row per game (``match_id``, ``replay_file_name``, ``map``, ``split``);
     `source` is the opening dataset whose rows are used, `states` the directory of the
@@ -764,13 +770,18 @@ def build_table(
     included = games.filter(pl.col("status") == INCLUDED).sort("match_id")
 
     source_manifest = json.loads((source / "manifest.json").read_text())
-    roles = unit_roles(
+    work_dir = out_dir.with_name(out_dir.name + ".building")
+    (work_dir / "parts").mkdir(parents=True, exist_ok=True)
+    # a resumed build keeps the roles, and so the columns, of the parts it wrote
+    roles_path = work_dir / "roles.json"
+    roles = json.loads(roles_path.read_text()) if roles_path.is_file() else None
+    roles = roles or unit_roles(
         pl.scan_parquet(source / "train.parquet")
         .filter(pl.col("seq_idx").is_not_null())
         .select("unit")
         .collect()["unit"]
     )
-    if whole_game:
+    if whole_game and not roles_path.is_file():
         # the opening's types, and those of the whole span of the training games
         roles = merged_roles(
             roles,
@@ -778,18 +789,29 @@ def build_table(
                 span_units(included.filter(pl.col("split") == "train"), source, replay_source)
             ),
         )
+    roles_path.write_text(json.dumps(roles))
     if types is None:
         types = builders.builder_types(included["game"].to_list(), content)
 
-    work_dir = out_dir.with_name(out_dir.name + ".building")
-    if work_dir.exists():
-        shutil.rmtree(work_dir)
-    (work_dir / "parts").mkdir(parents=True)
+    for stale in ("splits", *(f"{split}.parquet" for split, _ in openings.SPLITS)):
+        if (work_dir / stale).is_dir():
+            shutil.rmtree(work_dir / stale)
+        elif (work_dir / stale).exists():
+            (work_dir / stale).unlink()
     parts = []
     left_out: Counter[str] = Counter()
     replays = included["replay"].to_list()
-    for start in range(0, len(replays), GAMES_PER_CHUNK):
-        chunk = included.slice(start, GAMES_PER_CHUNK)
+    for start in range(0, len(replays), games_per_chunk):
+        chunk = included.slice(start, games_per_chunk)
+        ids = chunk["match_id"]
+        part = work_dir / "parts" / f"part-{ids[0]}-{ids[-1]}.parquet"
+        counted = part.with_suffix(".json")
+        parts.append(part)
+        if part.is_file() and counted.is_file():
+            left_out.update(json.loads(counted.read_text()))
+            log(f"{min(start + games_per_chunk, len(replays))} of {len(replays)} games joined")
+            continue
+        chunk_left_out: Counter[str] = Counter()
         names = chunk["replay"].to_list()
         stems = [state_stem(states, name) for name in names]
         orders = (
@@ -826,14 +848,17 @@ def build_table(
             events,
             types,
             roles,
-            left_out,
+            chunk_left_out,
             map_list,
         )
-        parts.append(work_dir / "parts" / f"part-{len(parts):05d}.parquet")
         joined.drop("seq").with_columns(
             (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
-        ).write_parquet(parts[-1])
-        log(f"{min(start + GAMES_PER_CHUNK, len(replays))} of {len(replays)} games joined")
+        ).write_parquet(part.with_suffix(".tmp"))
+        os.replace(part.with_suffix(".tmp"), part)
+        counted.write_text(json.dumps(chunk_left_out))
+        left_out.update(chunk_left_out)
+        del joined, events, commands, orders
+        log(f"{min(start + games_per_chunk, len(replays))} of {len(replays)} games joined")
 
     row_counts = write_splits(parts, work_dir)
 
@@ -929,6 +954,7 @@ def build_table(
     (work_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (work_dir / "README.md").write_text(_readme(manifest))
     shutil.rmtree(work_dir / "parts")
+    roles_path.unlink()
     if out_dir.exists():
         shutil.rmtree(out_dir)
     os.replace(work_dir, out_dir)
@@ -936,40 +962,63 @@ def build_table(
 
 
 DECISION = ["match_id", "player_slot", "decision_index"]
-#: Polars threads that write the split files: streaming the hundreds of columns of the
-#: whole-game table with 32 threads took more than 24 GB, with 4 threads 11 GB.
-SPLIT_WRITER_THREADS = 4
 
 
-def _write_split_files(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
-    rows = pl.scan_parquet(list(parts)) if parts else None
-    row_counts = {}
-    for split, _ in openings.SPLITS:
-        target = work_dir / f"{split}.parquet"
-        if rows is None:
-            pl.DataFrame().write_parquet(target)
-            row_counts[split] = 0
-            continue
-        rows.filter(pl.col("split") == split).drop("split").sink_parquet(target)
-        row_counts[split] = pl.scan_parquet(target).select(pl.len()).collect().item()
-    return row_counts
+def append_parts(
+    parts: Sequence[Path],
+    target: Path,
+    rows: Callable[[pl.DataFrame], pl.DataFrame] = lambda frame: frame,
+) -> int:
+    """Write the rows of the Parquet files `parts`, in their order and each passed through
+    `rows`, into one file `target`, one part at a time; the rows written. Only one part is
+    in memory at once: streaming the hundreds of columns of the whole-game table took 11 GB
+    with 4 threads, and a sort of all of them more. Columns a part lacks are null, and
+    every part takes the types of the first."""
+    writer: pq.ParquetWriter | None = None
+    schema: dict[str, pl.DataType] | None = None
+    written = 0
+    temporary = target.with_name(target.name + ".tmp")
+    try:
+        for part in parts:
+            frame = rows(pl.read_parquet(part))
+            if schema is None:
+                schema = dict(frame.schema)
+            frame = frame.select(
+                [
+                    (pl.col(name) if name in frame.columns else pl.lit(None))
+                    .cast(dtype)
+                    .alias(name)
+                    for name, dtype in schema.items()
+                ]
+            )
+            if frame.height == 0:
+                continue
+            table = frame.to_arrow()
+            if writer is None:
+                writer = pq.ParquetWriter(temporary, table.schema, compression="zstd")
+            writer.write_table(table.cast(writer.schema))
+            written += frame.height
+            del frame, table
+    finally:
+        if writer is not None:
+            writer.close()
+    if writer is None:
+        pl.DataFrame(schema=schema or {}).write_parquet(temporary)
+    os.replace(temporary, target)
+    return written
 
 
 def write_splits(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
-    """Write the rows of the `parts` into one file per split in `work_dir`; the rows of
-    each. Done in a child process with `SPLIT_WRITER_THREADS` Polars threads, which bounds
-    the memory streaming takes; Polars reads its thread count once, when it loads."""
-    previous = os.environ.get("POLARS_MAX_THREADS")
-    os.environ["POLARS_MAX_THREADS"] = str(SPLIT_WRITER_THREADS)
-    try:
-        context = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(1, mp_context=context) as pool:
-            return pool.submit(_write_split_files, list(parts), work_dir).result()
-    finally:
-        if previous is None:
-            del os.environ["POLARS_MAX_THREADS"]
-        else:
-            os.environ["POLARS_MAX_THREADS"] = previous
+    """Write the rows of the `parts` into one file per split in `work_dir`, a part at a
+    time (`append_parts`); the rows of each."""
+    return {
+        split: append_parts(
+            parts,
+            work_dir / f"{split}.parquet",
+            lambda frame, split=split: frame.filter(pl.col("split") == split).drop("split"),
+        )
+        for split, _ in openings.SPLITS
+    }
 
 
 def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
@@ -1059,6 +1108,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"how far into each game, in seconds, or '{OPENING}' for the openings only "
         f"(default: {WHOLE_GAME_SECONDS})",
     )
+    parser.add_argument(
+        "--games-per-chunk",
+        type=int,
+        default=GAMES_PER_CHUNK,
+        help=f"games joined at a time, which bounds the memory (default: {GAMES_PER_CHUNK})",
+    )
 
 
 def _span(value: str) -> int | None:
@@ -1075,6 +1130,7 @@ def run(args: argparse.Namespace) -> int:
         content=args.content,
         sample_path=args.sample,
         span_seconds=args.span,
+        games_per_chunk=args.games_per_chunk,
     )
     print(json.dumps(manifest["counts"], indent=2))
     return 0

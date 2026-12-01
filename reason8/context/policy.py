@@ -38,7 +38,7 @@ import shutil
 import sys
 import time
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -61,9 +61,11 @@ NAME = "policy_v1"
 FORMAT = "reason8.policy/1"
 #: The decision table whose games, splits and decisions this table adds to.
 DECISION_TABLE = decision_table.NAME
-GAMES_PER_CHUNK = 50
-#: Chunks joined at once, each in its own process: a chunk of 50 games takes about 4 GB.
-WORKERS = 8
+#: Games joined at a time in one process: 50 games of 20 minutes took 3.8 GB, 10 whole
+#: games 2.6 GB.
+GAMES_PER_CHUNK = 10
+#: Chunks joined at once, each in its own process.
+WORKERS = 4
 
 KEY = ["match_id", "player_slot", "decision_index"]
 ROW_KEY = [*KEY, "builder_index"]
@@ -664,10 +666,14 @@ def join_chunk(
 def _join_chunk_to(path: Path, chunk: pl.DataFrame, settings: dict[str, Any]) -> dict[str, Any]:
     started = time.monotonic()
     rows, lines = join_chunk(chunk, **settings)
-    path.mkdir(parents=True)
-    rows.write_parquet(path / "rows.parquet")
+    staging = path.with_name(path.name + ".tmp")
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    rows.sort(*ROW_KEY).write_parquet(staging / "rows.parquet")
     for name, frame in lines.items():
-        frame.write_parquet(path / f"{name}.parquet")
+        frame.write_parquet(staging / f"{name}.parquet")
+    staging.rename(path)
     return {"games": chunk.height, "rows": rows.height, "seconds": time.monotonic() - started}
 
 
@@ -701,6 +707,7 @@ def build_policy_table(
     tables: Path,
     content: Path,
     workers: int = WORKERS,
+    games_per_chunk: int = GAMES_PER_CHUNK,
     limit: int | None = None,
     spots: pl.DataFrame | None = None,
     extractors: Sequence[str] | None = None,
@@ -711,7 +718,11 @@ def build_policy_table(
     replay tables and `content` the game's content directory (unit files and maps).
     `limit` keeps the first games of each split, for a quick build. `spots` (the metal
     spots, `reason8.game.metal_spots.SPOT_SCHEMA`) and `extractors` (the unit types that
-    extract metal) are read from `content` unless given."""
+    extract metal) are read from `content` unless given.
+
+    `workers` processes join `games_per_chunk` games each at a time, which bounds the
+    memory; each chunk is written to ``<out_dir>.building/parts`` when done, and a stopped
+    build keeps them and goes on with the rest."""
     started = time.monotonic()
     decision_manifest = json.loads((decisions / "manifest.json").read_text())
     span_frames = decision_manifest["span"]["seconds"] * GAME_SPEED
@@ -739,21 +750,23 @@ def build_policy_table(
         "span_frames": span_frames,
     }
     work_dir = out_dir.with_name(out_dir.name + ".building")
-    if work_dir.exists():
-        shutil.rmtree(work_dir)
-    (work_dir / "parts").mkdir(parents=True)
+    (work_dir / "parts").mkdir(parents=True, exist_ok=True)
+    if (work_dir / "timelines").exists():
+        shutil.rmtree(work_dir / "timelines")
     chunks = [
-        games.slice(start, GAMES_PER_CHUNK) for start in range(0, games.height, GAMES_PER_CHUNK)
+        games.slice(start, games_per_chunk) for start in range(0, games.height, games_per_chunk)
     ]
-    parts = [work_dir / "parts" / f"part-{index:05d}" for index in range(len(chunks))]
-    done = 0
+    parts = [
+        work_dir / "parts" / f"part-{chunk['match_id'][0]}-{chunk['match_id'][-1]}"
+        for chunk in chunks
+    ]
+    todo = [(part, chunk) for part, chunk in zip(parts, chunks, strict=True) if not part.is_dir()]
+    done = games.height - sum(chunk.height for _, chunk in todo)
+    log(f"{done} of {games.height} games joined before; {len(todo)} chunks to go")
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
-        futures = [
-            pool.submit(_join_chunk_to, part, chunk, settings)
-            for part, chunk in zip(parts, chunks, strict=True)
-        ]
-        for future in futures:
+        futures = [pool.submit(_join_chunk_to, part, chunk, settings) for part, chunk in todo]
+        for future in as_completed(futures):
             result = future.result()
             done += result["games"]
             log(
@@ -764,17 +777,22 @@ def build_policy_table(
     splits = games.select("match_id", "split")
     counts: dict[str, Any] = {"rows": {}, "decisions": {}, "games": {}}
     (work_dir / "timelines").mkdir()
+    # the parts are in the order of their games and sorted within: appended one at a time
+    # they make files sorted by game, which a loader reads a game at a time
     for split, _ in openings.SPLITS:
         ids = splits.filter(pl.col("split") == split)["match_id"].implode()
-        rows = pl.scan_parquet([part / "rows.parquet" for part in parts]).filter(
-            pl.col("split") == split
+        decision_table.append_parts(
+            [part / "rows.parquet" for part in parts],
+            work_dir / f"{split}.parquet",
+            lambda frame, split=split: frame.filter(pl.col("split") == split),
         )
-        rows.sort(*ROW_KEY).sink_parquet(work_dir / f"{split}.parquet")
         for name in entities.TIMELINES:
             (work_dir / "timelines" / name).mkdir(exist_ok=True)
-            pl.scan_parquet([part / f"{name}.parquet" for part in parts]).filter(
-                pl.col("match_id").is_in(ids)
-            ).sink_parquet(work_dir / "timelines" / name / f"{split}.parquet")
+            decision_table.append_parts(
+                [part / f"{name}.parquet" for part in parts],
+                work_dir / "timelines" / name / f"{split}.parquet",
+                lambda frame, ids=ids: frame.filter(pl.col("match_id").is_in(ids)),
+            )
         written = pl.scan_parquet(work_dir / f"{split}.parquet")
         counts["rows"][split] = written.select(pl.len()).collect().item()
         counts["decisions"][split] = (
@@ -788,13 +806,20 @@ def build_policy_table(
     factory_types = (
         types.filter(pl.col("builder_kind") == builders.FACTORY)["builder_unit"].unique().to_list()
     )
+    # only what the summaries read: the build orders, and the units' types and lives
     strategies = strategy.strategy_rows(
-        all_rows.select(
+        all_rows.filter(pl.col("builder_index") == 0, pl.col("kind") != builders.JOB_KIND)
+        .select(
             "match_id", "player_slot", "decision_index", "builder_index", "kind", "count", "answer"
-        ).collect(),
+        )
+        .collect(),
         pl.scan_parquet(
             [work_dir / "timelines" / "units" / f"{split}.parquet" for split, _ in openings.SPLITS]
-        ).collect(),
+        )
+        .select(
+            "match_id", "unit_id", "unit_def", "team", "from_frame", "finished_frame", "until_frame"
+        )
+        .collect(),
         factory_types,
         roles,
         games.select("match_id", "until_frame"),
@@ -917,6 +942,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--workers", type=int, default=WORKERS, help=f"chunks joined at once (default: {WORKERS})"
     )
     parser.add_argument(
+        "--games-per-chunk",
+        type=int,
+        default=GAMES_PER_CHUNK,
+        help=f"games a worker joins at a time (default: {GAMES_PER_CHUNK})",
+    )
+    parser.add_argument(
         "--limit", type=int, default=None, help="only the first N games of each split"
     )
 
@@ -930,6 +961,7 @@ def run(args: argparse.Namespace) -> int:
         tables=args.tables or replay_tables.tables_dir(),
         content=args.content or data_dir() / "bar",
         workers=args.workers,
+        games_per_chunk=args.games_per_chunk,
         limit=args.limit,
     )
     print(json.dumps(manifest["counts"], indent=2))
