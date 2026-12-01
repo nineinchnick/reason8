@@ -65,14 +65,30 @@ order and what each one talks to.
 
 `context sample|build|check|measure`
 : Draw the games the decision table is built from; build it from the orders of
-  re-simulated games and their state; check the join; measure what the state
-  adds
+  re-simulated games and their state, whole games by default (`--span`,
+  `--games-per-chunk`, `--keep-roles-of`; a stopped build goes on where it
+  stopped); check the join; measure what the state adds
   ([workflow](workflows.md#building-the-decision-table-and-measuring-models-on-it)).
 
 `context policy`
 : Build the policy table: the decision table's orders with their place or
-  target, and each game's units, features and metal spots over time
-  ([reference](context-dataset.md#the-policy-table-policy_v1)).
+  target, and each game's units, features, metal spots, positions, structures'
+  health and sight over time (`--workers`, `--games-per-chunk`; a stopped
+  build goes on where it stopped)
+  ([reference](context-dataset.md#the-policy-table-policy_v2)).
+
+`context rebuild`
+: Rebuild from the re-simulated games, in order, the decision table, the
+  policy table, the neural policy's samples, the army table and the army
+  model's samples (`--only policy` stops before the army's); steps already
+  complete are skipped and a stopped step goes on where it stopped
+  (`--memory`, `--workers`, `--suffix` for a trial on a sample)
+  ([workflow](workflows.md#rebuilding-the-tables-from-state-format-8)).
+
+`context queues`
+: Count how many of the units the policy and army tables give an order took it
+  in their queues (state format 8), and which took it that the tables lack
+  ([research](../research/tables-of-format-8.md#queues)).
 
 `context army`, `context army-baselines`
 : Build the army table: every army step of the policy table's games with its
@@ -80,9 +96,10 @@ order and what each one talks to.
   the player did after it and at a quiet moment, the decision points of a
   model that answers threats one by one, and the moments a team decides at for
   all its open threats together, with the threats joined and the player's
-  gestures (`--limit`, `--workers`; a stopped build goes on where it stopped);
-  score on its validation games the rules such a model has to beat, and print
-  what the table holds ([reference](army-dataset.md),
+  gestures, and what happened at each threat (`--limit`, `--workers`,
+  `--games-per-chunk`; a stopped build goes on where it stopped); score on its
+  validation games the rules such a model has to beat, and print what the
+  table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
 `model train|score|vectors`
@@ -95,7 +112,7 @@ order and what each one talks to.
 `policy prepare|train|score|export|vectors|rollout`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, and the
-  trees' scores of the held-out steps, into `data/cache/policy_samples_v1`);
+  trees' scores of the held-out steps, into `data/cache/policy_samples_v2`);
   train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`
   for the ablations, `--epochs`, `--training-games`); score saved policies on
   a split against the trees and the nearest-candidate baselines
@@ -112,7 +129,7 @@ order and what each one talks to.
 : Write the samples the army model learns from (one per gesture of every
   moment of the army table and one for "nothing more", with the open threats,
   the team's vector from the decision table, the entities near the threats and
-  the player's gesture, into `data/cache/army_samples_v2`; a stopped run goes
+  the player's gesture, into `data/cache/army_samples_v4`; a stopped run goes
   on where it stopped); train the model by imitation on the GPU
   (`--without enemies|remembered|hurt` for the ablations, `--epochs`,
   `--patience` to stop once the answer's validation loss stops falling,

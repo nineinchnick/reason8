@@ -241,12 +241,12 @@ sequenceDiagram
 
 ```sh
 uv run reason8 context sample          # once: -> data/logs/context-sample.parquet
-uv run reason8 headless list --state-dir data/state-v7 \
+uv run reason8 headless list --state-dir data/state-v8 \
     --out data/workers/context.txt --weights 6,4,3
-# on each machine, its part: the first 20 game minutes, 6 engines at once
-uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v7 \
-    --jobs 6 --max-frame 36000 --list data/workers/context.1.txt
-uv run reason8 headless tables --state-dir data/state-v7 --check
+# on each machine, its part: whole games, 6 engines at once
+uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v8 \
+    --jobs 6 --list data/workers/context.1.txt
+uv run reason8 headless tables --state-dir data/state-v8 --check
 ```
 
 `context sample` writes, next to the sample, how it was drawn: the rule, the
@@ -254,10 +254,11 @@ seed, the counts per map and the source dataset; it does not overwrite a
 sample without `--force`. Each list starts with `#` lines naming the sample it
 came from, which the batch skips. An engine needs 5 to 6 GB of memory, which
 decides `--jobs`. A batch can be stopped and run again: replays with a state
-file are skipped. To share out what is left, write the lists again. The
-decision table reads `data/state-v7`, the games re-simulated for 20 minutes in
-state format 7; a new state format gets an area of its own (`state-<name>`),
-so two formats never mix.
+file are skipped. To share out what is left, write the lists again. The tables
+read `data/state-v8`, the whole games re-simulated in state format 8;
+`data/state-v7` holds the first 20 minutes of the same games in format 7. A
+new state format gets an area of its own (`state-<name>`), so two formats
+never mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
@@ -330,11 +331,49 @@ count. Games whose state is already in the bucket are left out, so pushing the
 local state first (`reason8 sync push state-v7`) keeps them from being played
 again.
 
+## Rebuilding the tables from state format 8
+
+Once, when the whole games of state format 8 are all re-simulated (a game is
+complete when its `game` table exists in `data/state-v8`). One command
+rebuilds the decision table, the policy table, the neural policy's samples,
+the army table and the army model's samples, each from the tables before it
+([`context-dataset.md`](context-dataset.md),
+[`army-dataset.md`](army-dataset.md),
+[`tables-of-format-8.md`](../research/tables-of-format-8.md)):
+
+```sh
+# a hard memory bound for all of it; --memory sizes the steps' processes in it
+systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
+    uv run reason8 context rebuild --memory 19 --workers 6
+# then the checks
+uv run reason8 context check --table data/datasets/context_v4
+uv run reason8 context queues
+```
+
+A step whose output has its manifest is skipped, and a stopped step keeps the
+chunks it wrote: after a stop or a crash, run the same command again. The
+policy samples keep their steps in `data/scratch/policy_samples_v2-steps`
+until they are done. The decision table keeps the unit roles of the trees'
+file the samples read (`--trees`, `whole_game/builder_v2.json` by default).
+`--suffix=-sample` with `--sample` builds the same into names ending in
+`-sample`, for a trial on a few games.
+
+For the 2,991 games it is estimated at 133 GB and about 41 worker-hours: with
+6 processes about 10 hours, of which the decision table, joined in one
+process, takes 2.6. `--memory` is what the processes of a step may take
+together, by the peak one was measured to take (at most 3.1 GB, the policy
+table's); the command's own process adds up to 4.7 GB, while the policy
+samples score the held-out steps with the trees, so leave that much more under
+the system's limit. The sizes and times of each step are in
+[`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
+On 60 games the two commands took 14 and 22 minutes with one and two
+processes.
+
 ## Building the decision table and measuring models on it
 
 After a batch of the context sample has played. The decision table joins every
-order players gave their builders in the first 20 minutes with the state of
-the game just before it ([`context-dataset.md`](context-dataset.md),
+order players gave their builders in their whole games with the state of the
+game just before it ([`context-dataset.md`](context-dataset.md),
 [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 It grows as more games of the sample are re-simulated, so build it again after
 a batch. Its manifest says which sample it was built from and how that was
@@ -349,7 +388,7 @@ sequenceDiagram
     Person->>Context: context build
     Context->>Data: reads openings_v2, the sample, state tables, replay tables
     Context->>Content: unit files of each game version
-    Context->>Data: datasets/context_v3/
+    Context->>Data: datasets/context_v4/
     Person->>Context: context check
     Context->>Data: compares rows of some games with the state tables
     Person->>Context: context measure --split test
@@ -358,7 +397,8 @@ sequenceDiagram
 ```
 
 ```sh
-uv run reason8 context build                  # data/state-v7 -> data/datasets/context_v3/
+uv run reason8 context build --keep-roles-of data/models/whole_game/builder_v2.json
+                                              # data/state-v8 -> data/datasets/context_v4/
 uv run reason8 context check                  # the join, on 20 games
 # what the state adds, on the openings-only table context.md measured
 uv run reason8 context build --span opening --state-dir data/state \
@@ -384,7 +424,7 @@ After the decision table, to train the policy of
 which decides places and targets too. The policy table adds to the decision
 table's orders where each went and what it was done on, and the game's
 entities over time
-([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v1)). The
+([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). The
 samples hold both with the trees' scores of the held-out steps, so the trees
 are trained first. Training runs on the GPU. The network and its scores are in
 [`neural-policy.md`](../research/neural-policy.md), the file the bot reads in
@@ -392,11 +432,11 @@ are trained first. Training runs on the GPU. The network and its scores are in
 
 ```mermaid
 flowchart LR
-    decisions[("context_v3")]
+    decisions[("context_v4")]
     trees[("whole_game/builder_v2")]
-    policy_table[("policy_v1")]
-    samples[("cache/policy_samples_v1")]
-    model[("neural_policy_v1*.pt")]
+    policy_table[("policy_v2")]
+    samples[("cache/policy_samples_v2")]
+    model[("neural_policy_v2*.pt")]
     file[(".r8policy")]
     bot["Reason8 AI"]
     decisions -- "context policy" --> policy_table
@@ -407,19 +447,20 @@ flowchart LR
 ```
 
 ```sh
-uv run reason8 context policy    # context_v3 + data/state-v7 -> data/datasets/policy_v1/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v1/
-uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v1_no_strategy
-uv run reason8 policy score data/models/neural_policy_v1_no_strategy.pt --split test
+uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v2/
+uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v2_no_strategy
+uv run reason8 policy score data/models/neural_policy_v2_no_strategy.pt --split test
 # the batches it gives when it decides them from its own orders, as in the game
-uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
+uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
 # the file the library reads (.r8policy next to it) and the test vectors
-uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
-uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
+uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
 ```
 
-The bot plays it when built with `--policy neural_policy_v1_no_strategy` (next
-section); without `--policy` the trees play
+The bot plays a policy when built with `--policy <name>` (next section; today
+`neural_policy_v1_no_strategy`, trained on `policy_v1`, the first 20 minutes
+of format 7); without `--policy` the trees play
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ## Exporting for the bot and building it

@@ -1,4 +1,4 @@
-# The army table (`army_v2`)
+# The army table (`army_v4`)
 
 What a first army model learns from. The model answers threats: it sends
 groups of army units to a front attack, a raid, a hurt commander or an enemy
@@ -9,25 +9,35 @@ it, the points per threat the rules of
 [`army-baselines.md`](../research/army-baselines.md) are scored at, and the
 moments a team decides at for all its open threats together, with what the
 player did. Same games, splits and entity timelines as the policy table
-([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v1)). What
+([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). What
 it holds and the rules a model has to beat are in
 [`army-baselines.md`](../research/army-baselines.md); the definitions of
 threats come from
 [`answering-the-enemy.md`](../research/answering-the-enemy.md). Code:
 `reason8/context/army.py`, `army_loader.py`, `army_baselines.py`, with the
-threats and hurt events of `reason8/analysis/army.py`.
+threats and hurt events of `reason8/analysis/army.py` and what happened at
+each threat of `reason8/analysis/threat_outcomes.py`.
+
+`army_v4` holds whole games of state format 8: units placed each second,
+structures' health, destroyed structures forgotten once seen gone, and each
+threat's outcome. `army_v2`, built from the first 20 minutes of format 7, is
+the table the army model the bot plays was trained on; `army_v3` is a table of
+format 7 of the same kind (the data directory's `army_v2` points to it).
 
 ```sh
-uv run reason8 context army              # policy_v1 + data/state-v7 -> data/datasets/army_v2/
+uv run reason8 context army              # policy_v2 + data/state-v8 -> data/datasets/army_v4/
 uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 uv run reason8 context army-baselines    # the rules to beat, on the validation games
 ```
 
 The build reads, per game, the policy table's timelines, the state tables'
-`hits`, `events`, `damage` and `visibility`, and the replay's commands and
-selections. It writes chunks of 25 games to
-`data/datasets/army_v2.building/parts/` and keeps them, so a stopped build
-goes on where it stopped; then it joins them by split. It took about 45
+`hits`, `events`, `damage`, `visibility`, `units` and `unit_damage`, and the
+replay's commands and selections. It writes chunks of 10 games
+(`--games-per-chunk`) to `data/datasets/army_v4.building/parts/` and keeps
+them, so a stopped build goes on where it stopped; then it appends them by
+split, one at a time. The numbers below are of `army_v2`, the first 20 minutes
+of format 7; those of whole games are in
+[`tables-of-format-8.md`](../research/tables-of-format-8.md). It took about 45
 minutes for the 2,991 games with 2 to 6 processes beside 5 to 7 game
 simulations, under 1.5 GB of memory each: 16.4 million steps, 727,000 threats,
 1.1 million answers, 11.4 million decision points, 8.9 million moments with
@@ -158,6 +168,22 @@ first of a run of events of a kind with no gap of a minute.
   map units of it (metal and count; units on radar only are counted apart,
   since their type is not known), and the player's own finished army within
   1,000.
+
+`outcome_*`
+: What happened at the threat, as `reason8 eval fights` measures the bot's
+  threats (`reason8.analysis.threat_outcomes`), from the first event to 30 s
+  after the last and within 1,000 map units of any event: `outcome_lost_value`
+  (the value, metal plus a sixtieth of energy, of the player's units the enemy
+  destroyed), `outcome_structures_lost`, `outcome_extractors_lost`,
+  `outcome_killed_value` (the enemy's value the player's side destroyed),
+  `outcome_enemy_value` (the enemy army in sight near the last event), of it
+  `outcome_enemy_died_value` and `outcome_enemy_left_value` 30 s later,
+  `outcome_army_before` and `outcome_army_after` (the player's fighters near
+  the first event at it and 30 s later), and from state format 8
+  `outcome_damage_taken` and `outcome_damage_dealt` (damage to the player's
+  units by the enemy, and by the player's side to the enemy, at the damaged
+  unit's place that second; null in games of format 7). Outcomes, not inputs:
+  the loader does not read them into a sample.
 
 `answers/<split>.parquet` has, for each threat with a whole minute of game
 after it, what the player did after it (`moment` `threat`) and after its
@@ -338,7 +364,7 @@ the team knew of both armies:
 ```python
 from reason8.context.army_loader import ArmyDataset, pad, threat_features
 
-dataset = ArmyDataset("data/datasets/army_v2", "validation")
+dataset = ArmyDataset("data/datasets/army_v4", "validation")
 match_id = dataset.match_ids[0]
 rows = dataset.decisions(match_id)
 game = dataset.game(match_id)
@@ -355,10 +381,11 @@ entity (`ArmyView`):
 
 army
 : The team's own finished army units: `unit_id`, `type`, `class` (index in
-  `unit_classes.CLASSES`), `x`, `z`, `health` (NaN unknown), `place_age`, and
-  the unit's current order, from the last step that went to it: `order` (an
-  index of `ORDER_COMMANDS`, -1 for none), `order_x`, `order_z`, `order_age`
-  (frames), `group` (the step's `group_id`).
+  `unit_classes.CLASSES`), `x`, `z`, `health` (NaN unknown), `place_age` (up
+  to 30 frames in games of format 8, which place units each second; up to 150
+  in format 7), and the unit's current order, from the last step that went to
+  it: `order` (an index of `ORDER_COMMANDS`, -1 for none), `order_x`,
+  `order_z`, `order_age` (frames), `group` (the step's `group_id`).
 
 allies
 : The allies' finished army units: `unit_id`, `type`, `class`, `x`, `z`,
@@ -385,7 +412,9 @@ remembered
   (with radar's error when last seen on radar only), `age` (frames since last
   seen), `moves` (true unless once in sight). Rebuilt from the `sight`
   timeline; a unit destroyed out of sight is still remembered, as a player
-  would.
+  would, until in games of format 8 the coverage grid shows the team the place
+  of a destroyed structure again (sampled every 5 s at the middle of squares
+  of 192 map units on the slice's maps).
 
 `pad` makes arrays of shape (rows, entities) with a `<group>_mask`, keeping
 the entities nearest the given centre up to 256 per group (64 hurt events, 128

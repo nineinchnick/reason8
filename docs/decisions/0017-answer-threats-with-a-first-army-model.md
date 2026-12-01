@@ -79,10 +79,13 @@ else:
   in sight or radar, own units hurt in the last 30 s, the remembered enemy and
   the allies' army. A unit on radar only has no type, no health, is taken to
   move, and lies where radar shows it; a sighting begins when army enters
-  sight. Where the state export holds more than the team saw and cannot say
-  what it saw, the inputs take the error radar makes rather than the truth. It
-  has the builders' policy's building blocks (a network per entity, pooling,
-  pointer heads, no memory), so that the library's evaluator serves both.
+  sight. Units are where they were in the last second, with their health, and
+  a remembered enemy structure is forgotten once the team sees its place again
+  after it was destroyed. Where the state export holds more than the team saw
+  and cannot say what it saw, the inputs take the error radar makes rather
+  than the truth. It has the builders' policy's building blocks (a network per
+  entity, pooling, pointer heads, no memory), so that the library's evaluator
+  serves both.
 - **It learns from players' gestures** in the re-simulated games: what they
   did by hand (clicks and formation moves), not what widgets ordered. It is
   scored on held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md))
@@ -101,10 +104,13 @@ else:
 
 ## Consequences
 
-- It learns from the army table
+- It learned from the army table
   ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md),
-  `army_v2`): 8.9 million moments, of which players answer 31%, an eighth of
-  those with more than one gesture.
+  `army_v2`): 8.9 million moments of the first 20 minutes of the games, of
+  which players answer 31%, an eighth of those with more than one gesture. The
+  next one learns from `army_v4`, the whole games of state format 8, whose
+  threats also record what each side lost, killed and damaged there, as the
+  bot's are measured in the game, for learning from results later.
 - On held-out games it beats the rules
   ([`answering-threats-together.md`](../research/answering-threats-together.md)):
   whether to answer at a moment at a log-loss of 0.403 against 0.594 (AUC 0.87
@@ -139,10 +145,11 @@ else:
   them again by then.
 - What the team could not know is left out where the state export allows, and
   drawn where it does not: radar's error on a blip's place, as large as the
-  game's. The state of the re-simulated games limits what can be learned: hits
-  are recorded once per unit and enemy team, structures' health not at all,
-  and nothing after minute 20. A richer export is tried on a sample of games
-  before all are re-simulated.
+  game's, which state format 8 does not record either. A model trained on
+  `army_v4` sees places each second and structures' health, and no longer an
+  enemy structure destroyed out of sight once the team has seen its place
+  again; the bot's library gives a model of that format the same
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - Revisit when the bot holds its expansions against stock BARb, or when a
   model of the army can be judged by what its fights win rather than by
   players' gestures: the next parts of the army (attacking, scouting, fights)
