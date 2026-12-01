@@ -4,16 +4,26 @@ With an army model in its folder (`reason8 bot build --army-model`) the library 
 threats to each team (``ai/native/ArmyAnswers.cpp``) and logs, with the prefix
 ``Reason8 army: team <id>: ``::
 
-    model army_v1_converged (the army model) from reason8/army.r8army: ...
+    model army_v2 (the army model) from reason8/army.r8army: ...
     frame 3600: threat 4 front begins at frame 3590 at 2350 4120; reaction 4.7 s
-    frame 3600: threat 4 front: decided send (send 0.31 pull_back 0.02 ...) in 0.4 ms
-    frame 3600: threat 4 front: inputs at ...
-    frame 3741: threat 4 front: sends 6 units (101,102,...) to 2400 4100 by move, decided
-        at frame 3600, 151 frames after the threat began
-    frame 7200: threat 4 front: hands back 6 units (the threat closed)
+    frame 3600: moment of 2 threats (4/0,3/0): gesture 0 decided send (send 0.31
+        pull_back 0.02 ...) for threat 4 in 0.4 ms
+    frame 3600: moment: inputs at ...
+    frame 3741: threat 4 front (with 3): sends 6 units (101,102,...) to 2400 4100 by move,
+        decided at frame 3600, 151 frames after the threat began
+    frame 3600: moment of 2 threats (4/0,3/0): gesture 1 decided none (...) in 0.3 ms
+    frame 7200: threat 3 economy: hands over 6 units to threat 4 (the threat closed, ...)
+    frame 7300: threat 4 front: hands back 6 units (the threat closed)
     frame 9000: threat 4 front over: 9 decisions, 2 answers
-    totals: threats sighted=3 ...; decisions send=12 ...; units taken 40, handed back 35,
-        gone 5, taken back by BARb 0, held at the end 0; ...
+    totals: threats sighted=3 ...; moments 40 (12 sooner for an event; 9 answering
+        groups' events); gestures send=12 ...; units from another answer 3, handed over 6;
+        units taken 40, handed back 35, gone 5, taken back by BARb 0, held at the end 0;
+        ...
+
+At each moment the model decides gestures for all open threats together, threats whose
+latest events lie close joined into one (``4/0,3/0``: threats 4 and 3 joined as the first);
+a gesture answers the joined threat, its units held by the member with the latest event
+(``with 3``: the others joined to it).
 
 `count_line` adds one line to a team's counts and `summary` turns them into what
 `reason8 bot check` reports: threats seen by kind, decisions and answers by kind, units
@@ -35,11 +45,18 @@ SECOND = 30
 BEGINS = re.compile(
     r"frame (\d+): threat (\d+) (\w+) begins at frame (\d+) at (\S+) (\S+); reaction (\S+) s"
 )
-DECIDED = re.compile(r"frame (\d+): threat (\d+) (\w+): decided (\w+) \((.*)\) in (\S+) ms")
-GIVEN = re.compile(
-    r"frame (\d+): threat (\d+) (\w+): (sends|pulls back|moves in place) (\d+) units \(([\d,]*)\) "
-    r"to (\S+) (\S+) by (move|attack-move), decided at frame (\d+), (\d+) frames after"
+DECIDED = re.compile(
+    r"frame (\d+): moment of (\d+) threats \(([^)]*)\): gesture (\d+) decided (\w+) \((.*)\)"
+    r"(?: for threat (\d+))? in (\S+) ms"
 )
+GIVEN = re.compile(
+    r"frame (\d+): threat (\d+) (\w+)(?: \(with ([\d,]+)\))?: (sends|pulls back|moves in place) "
+    r"(\d+) units \(([\d,]*)\) to (\S+) (\S+) by (move|attack-move), decided at frame (\d+), "
+    r"(\d+) frames after"
+)
+HANDED_OVER = re.compile(r"frame (\d+): threat (\d+) (\w+): hands over (\d+) units")
+PASSED = re.compile(r"units from another answer (\d+), handed over (\d+)")
+BY_EVENT = re.compile(r"moments \d+ \((\d+) sooner for an event; (\d+) answering groups' events\)")
 HANDED_BACK = re.compile(r"frame (\d+): threat (\d+) (\w+): hands back (\d+) units \(([^)]*)\)")
 TOTALS = re.compile(
     r"totals: .*units taken (\d+), handed back (\d+), gone (\d+), taken back by BARb (\d+), "
@@ -57,6 +74,11 @@ def new_counts() -> dict[str, Any]:
         "decisions": [],
         "given": [],
         "handed_back": 0,
+        "handed_over": 0,
+        "moments": set(),
+        "passed": None,
+        "by_event": None,
+        "group_events": None,
         "totals": None,
         "decision_ms": [],
     }
@@ -76,30 +98,42 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
             "reaction_s": float(match.group(7)),
         }
     elif match := DECIDED.match(text):
+        counts["moments"].add(int(match.group(1)))
         counts["decisions"].append(
             {
                 "frame": int(match.group(1)),
-                "threat": int(match.group(2)),
-                "kind": match.group(3),
-                "answer": match.group(4),
+                "open": int(match.group(2)),
+                "position": int(match.group(4)),
+                "answer": match.group(5),
+                "threat": int(match.group(7)) if match.group(7) else None,
             }
         )
-        counts["decision_ms"].append(float(match.group(6)))
+        counts["decision_ms"].append(float(match.group(8)))
     elif match := GIVEN.match(text):
+        lead = int(match.group(2))
+        members = [lead] + [int(item) for item in (match.group(4) or "").split(",") if item]
         counts["given"].append(
             {
                 "frame": int(match.group(1)),
-                "threat": int(match.group(2)),
+                "threat": lead,
+                "members": members,
                 "kind": match.group(3),
-                "answer": VERBS[match.group(4)],
-                "units": int(match.group(5)),
-                "command": match.group(9),
-                "after_frames": int(match.group(11)),
+                "answer": VERBS[match.group(5)],
+                "units": int(match.group(6)),
+                "command": match.group(10),
+                "after_frames": int(match.group(12)),
             }
         )
     elif match := HANDED_BACK.match(text):
         counts["handed_back"] += int(match.group(4))
+    elif match := HANDED_OVER.match(text):
+        counts["handed_over"] += int(match.group(4))
     elif match := TOTALS.search(text):
+        if passed := PASSED.search(text):
+            counts["passed"] = int(passed.group(1))
+        if by_event := BY_EVENT.search(text):
+            counts["by_event"] = int(by_event.group(1))
+            counts["group_events"] = int(by_event.group(2))
         taken, back, gone, by_barb, held = (int(match.group(index)) for index in range(1, 6))
         counts["totals"] = {
             "taken": taken,
@@ -130,11 +164,15 @@ def summary(counts: Mapping[str, Any]) -> dict[str, Any]:
     for given in counts["given"]:
         kind = answers_by_kind.setdefault(given["kind"], {"send": 0, "pull_back": 0, "in_place": 0})
         kind[given["answer"]] += 1
-        first_answer.setdefault(given["threat"], given["after_frames"])
-        if given["answer"] == "send":
-            first_send.setdefault(given["threat"], given["after_frames"])
-        elif given["answer"] == "pull_back" and given["threat"] in first_send:
-            pulled_back.add(given["threat"])
+        # a gesture answers every threat joined into the one it answers
+        for threat in given.get("members", [given["threat"]]):
+            began = threats.get(threat, {}).get("frame")
+            after = given["after_frames"] if began is None else given["frame"] - began
+            first_answer.setdefault(threat, after)
+            if given["answer"] == "send":
+                first_send.setdefault(threat, after)
+            elif given["answer"] == "pull_back" and threat in first_send:
+                pulled_back.add(threat)
     sent_units = sum(given["units"] for given in counts["given"] if given["answer"] == "send")
     totals = counts["totals"]
     never_returned = None
@@ -161,6 +199,14 @@ def summary(counts: Mapping[str, Any]) -> dict[str, Any]:
         "pulled_back": len(pulled_back),
         "share_pulled_back": _share(len(pulled_back), len(first_send)),
         "units_handed_back": counts["handed_back"],
+        "units_handed_over": counts["handed_over"],
+        "moments": len(counts["moments"]),
+        "gestures": sum(
+            1 for decision in counts["decisions"] if decision["answer"] in VERBS.values()
+        ),
+        "units_from_another_answer": counts["passed"],
+        "moments_sooner_for_an_event": counts["by_event"],
+        "answering_group_events": counts["group_events"],
         "totals": totals,
         "never_returned": never_returned,
         "decision_ms_mean": round(statistics.fmean(counts["decision_ms"]), 3)
@@ -181,6 +227,12 @@ def total(summaries: Mapping[int, Mapping[str, Any]]) -> dict[str, Any]:
         "threats_with_a_send": 0,
         "pulled_back": 0,
         "units_handed_back": 0,
+        "units_handed_over": 0,
+        "moments": 0,
+        "gestures": 0,
+        "units_from_another_answer": 0,
+        "moments_sooner_for_an_event": 0,
+        "answering_group_events": 0,
         "never_returned": 0,
     }
     for summary_of in summaries.values():
@@ -189,8 +241,19 @@ def total(summaries: Mapping[int, Mapping[str, Any]]) -> dict[str, Any]:
             found["threats_by_kind"][kind] = found["threats_by_kind"].get(kind, 0) + count
         for answer, count in summary_of["decided"].items():
             found["decided"][answer] += count
-        for name in ("units_sent", "threats_with_a_send", "pulled_back", "units_handed_back"):
+        for name in (
+            "units_sent",
+            "threats_with_a_send",
+            "pulled_back",
+            "units_handed_back",
+            "units_handed_over",
+            "moments",
+            "gestures",
+        ):
             found[name] += summary_of[name]
+        found["units_from_another_answer"] += summary_of["units_from_another_answer"] or 0
+        found["moments_sooner_for_an_event"] += summary_of["moments_sooner_for_an_event"] or 0
+        found["answering_group_events"] += summary_of["answering_group_events"] or 0
         found["never_returned"] += summary_of["never_returned"] or 0
     found["share_with_a_send"] = _share(found["threats_with_a_send"], found["threats"])
     found["share_pulled_back"] = _share(found["pulled_back"], found["threats_with_a_send"])

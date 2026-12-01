@@ -63,23 +63,13 @@ void TestThreats()
 	EXPECT(open.OpenAt(1100 + army::OPEN_AFTER) && !open.OpenAt(1101 + army::OPEN_AFTER));
 	open.frames = {1000, 1000 + army::OPEN_LONGEST - 10};
 	EXPECT(open.OpenAt(1000 + army::OPEN_LONGEST) && !open.OpenAt(1001 + army::OPEN_LONGEST));
-	EXPECT(open.NextPoint(1000) == 1000 && open.NextPoint(1001) == 1150 && open.NextPoint(1150) == 1150);
 	EXPECT(open.KnownAt(999) == 0 && open.KnownAt(1000) == 1);
 
-	// the features at a point: 12 s after the first event, 2 known, the last 9 s before
-	Threat features;
-	features.kind = army::COMMANDER;
-	features.frames = {300, 390, 900};
-	features.xs = {0.f, 0.f, 0.f};
-	features.zs = {0.f, 0.f, 0.f};
-	ThreatSize size;
-	size.enemyMetal = 300.f;
-	size.enemyUnits = 2;
-	size.ownArmyUnits = 4;
-	const auto values = ThreatFeatures(features, 660, size);
-	EXPECT(values[0] == 1.f && values[1 + army::COMMANDER] == 1.f && values[1] == 0.f);
-	EXPECT(values[7] == 12.f && values[8] == 2.f && values[9] == 9.f && values[10] == 300.f);
-	EXPECT(values[11] == 2.f && values[12] == 0.f && values[13] == 4.f);
+	// open threats linked within MERGE_RADIUS, one to the next, are one: the
+	// first three, numbered in the order of their first member
+	const std::vector<int> joined = MergePlaces({{0.f, 0.f}, {700.f, 0.f}, {1400.f, 0.f}, {5000.f, 0.f}});
+	EXPECT((joined == std::vector<int>{0, 0, 0, 1}));
+	EXPECT((MergePlaces({{5000.f, 0.f}, {0.f, 0.f}}) == std::vector<int>{0, 1}));
 
 	// over a minute after its last event and closed: forgotten
 	ThreatBook pruned;

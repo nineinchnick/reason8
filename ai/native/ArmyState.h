@@ -33,6 +33,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -68,6 +69,9 @@ constexpr int DAMAGE_FRAMES = 30;
 constexpr int OPEN_AFTER = 30 * SECOND;
 constexpr int OPEN_LONGEST = 120 * SECOND;
 constexpr int DECISION_STEP = 5 * SECOND;
+/* Open threats whose latest events lie this close are one enemy presence, one
+ * threat to answer (reason8.context.army.MERGE_RADIUS). */
+constexpr float MERGE_RADIUS = 800.f;
 /* The enemy army seen within this of a threat is its size; the own army within
  * AROUND_THREAT. */
 constexpr float THREAT_REACH = NEAR_BASE;
@@ -187,15 +191,6 @@ struct Threat {
 	}
 	/* Whether no event can join it after `frame`: the next of its kind starts another. */
 	bool Over(int frame) const { return frame - Last() > army::EPISODE_GAP; }
-	/* The decision point at or after `frame` on its grid of DECISION_STEP from the first event. */
-	int NextPoint(int frame) const
-	{
-		if (frame <= First()) {
-			return First();
-		}
-		const int steps = (frame - First() + army::DECISION_STEP - 1) / army::DECISION_STEP;
-		return First() + steps * army::DECISION_STEP;
-	}
 };
 
 /* The threats to a team, by the events of each kind (reason8.analysis.army
@@ -728,18 +723,76 @@ inline std::int16_t OffsetFrom(float value, float centre)
 	return network::Offset(static_cast<double>(value - centre));
 }
 
-/* The entities of a decision point into `inputs` and `slots`, the nearest to the
- * threat's latest event (centreX, centreZ) in each group up to its limit, at the
- * state frame `stateFrame` (reason8.army.samples.entity_fields). */
-inline void FillArmyEntities(
-	ArmyInputs& inputs, ArmySlots& slots, float centreX, float centreZ, const ArmyEntities& entities, int stateFrame)
+/* The indices of the `limit` entities nearest to any of `places`, nearest first
+ * (reason8.army.samples._nearest_any); to (x, z) when `places` is empty. */
+template <typename Entity>
+std::vector<int> NearestAny(
+	const std::vector<Entity>& entities, float x, float z, const std::vector<std::pair<float, float>>& places, int limit)
+{
+	if (places.empty()) {
+		return Nearest(entities, x, z, limit);
+	}
+	std::vector<double> squared(entities.size(), std::numeric_limits<double>::infinity());
+	for (std::size_t index = 0; index < entities.size(); ++index) {
+		for (const auto& [placeX, placeZ] : places) {
+			const double dx = static_cast<double>(entities[index].x) - placeX;
+			const double dz = static_cast<double>(entities[index].z) - placeZ;
+			squared[index] = std::min(squared[index], dx * dx + dz * dz);
+		}
+	}
+	std::vector<int> order(entities.size());
+	std::iota(order.begin(), order.end(), 0);
+	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+	if (static_cast<int>(order.size()) > limit) {
+		order.resize(limit);
+	}
+	return order;
+}
+
+/* The groups of places joined by links of at most MERGE_RADIUS (single
+ * linkage), numbered from 0 in the order of their first member
+ * (reason8.context.army.merge_places). */
+inline std::vector<int> MergePlaces(const std::vector<std::pair<float, float>>& places)
+{
+	const int count = static_cast<int>(places.size());
+	std::vector<int> group(count);
+	std::iota(group.begin(), group.end(), 0);
+	for (int first = 0; first < count; ++first) {
+		for (int second = first + 1; second < count; ++second) {
+			const double distance = std::hypot(static_cast<double>(places[first].first) - places[second].first,
+				static_cast<double>(places[first].second) - places[second].second);
+			if (distance <= army::MERGE_RADIUS) {
+				const int keep = std::min(group[first], group[second]);
+				const int old = std::max(group[first], group[second]);
+				for (int& value : group) {
+					if (value == old) {
+						value = keep;
+					}
+				}
+			}
+		}
+	}
+	std::map<int, int> numbers;
+	std::vector<int> found(count);
+	for (int index = 0; index < count; ++index) {
+		found[index] = numbers.emplace(group[index], static_cast<int>(numbers.size())).first->second;
+	}
+	return found;
+}
+
+/* The entities of a decision point into `inputs` and `slots`, placed relative to
+ * (centreX, centreZ): in each group up to its limit, the nearest to it, or for a
+ * moment to any of the open threats' `places`, at the state frame `stateFrame`
+ * (reason8.army.samples.entity_fields). */
+inline void FillArmyEntities(ArmyInputs& inputs, ArmySlots& slots, float centreX, float centreZ, const ArmyEntities& entities,
+	int stateFrame, const std::vector<std::pair<float, float>>& places = {})
 {
 	slots.centreX = centreX;
 	slots.centreZ = centreZ;
 	for (auto& ids : slots.ids) {
 		ids.clear();
 	}
-	const std::vector<int> army = Nearest(entities.army, centreX, centreZ, army::MAX_ARMY);
+	const std::vector<int> army = NearestAny(entities.army, centreX, centreZ, places, army::MAX_ARMY);
 	inputs.counts[army::GROUP_ARMY] = static_cast<int>(army.size());
 	std::vector<int> groups;
 	for (int slot = 0; slot < static_cast<int>(army.size()); ++slot) {
@@ -764,7 +817,7 @@ inline void FillArmyEntities(
 		inputs.armyGroup[slot] = static_cast<std::int8_t>(kept[slot]);
 	}
 
-	const std::vector<int> enemies = Nearest(entities.enemies, centreX, centreZ, army::MAX_ENEMIES);
+	const std::vector<int> enemies = NearestAny(entities.enemies, centreX, centreZ, places, army::MAX_ENEMIES);
 	inputs.counts[army::GROUP_ENEMIES] = static_cast<int>(enemies.size());
 	for (int slot = 0; slot < static_cast<int>(enemies.size()); ++slot) {
 		const ArmyEntities::Enemy& enemy = entities.enemies[enemies[slot]];
@@ -776,7 +829,7 @@ inline void FillArmyEntities(
 		inputs.enemiesFlags[slot] = static_cast<std::uint8_t>((enemy.inSight ? army::IN_SIGHT : 0) | (enemy.moves ? army::MOVES : 0));
 	}
 
-	const std::vector<int> hurt = Nearest(entities.hurt, centreX, centreZ, army::MAX_HURT);
+	const std::vector<int> hurt = NearestAny(entities.hurt, centreX, centreZ, places, army::MAX_HURT);
 	inputs.counts[army::GROUP_HURT] = static_cast<int>(hurt.size());
 	for (int slot = 0; slot < static_cast<int>(hurt.size()); ++slot) {
 		const ArmyEntities::Hurt& event = entities.hurt[hurt[slot]];
@@ -788,7 +841,7 @@ inline void FillArmyEntities(
 		inputs.hurtFlags[slot] = static_cast<std::uint8_t>((event.lost ? army::LOST : 0) | (event.moves ? army::MOVES : 0));
 	}
 
-	const std::vector<int> remembered = Nearest(entities.remembered, centreX, centreZ, army::MAX_REMEMBERED);
+	const std::vector<int> remembered = NearestAny(entities.remembered, centreX, centreZ, places, army::MAX_REMEMBERED);
 	inputs.counts[army::GROUP_REMEMBERED] = static_cast<int>(remembered.size());
 	for (int slot = 0; slot < static_cast<int>(remembered.size()); ++slot) {
 		const ArmyEntities::Remembered& enemy = entities.remembered[remembered[slot]];
@@ -800,7 +853,7 @@ inline void FillArmyEntities(
 		inputs.rememberedFlags[slot] = static_cast<std::uint8_t>(enemy.moves ? army::MOVES : 0);
 	}
 
-	const std::vector<int> allies = Nearest(entities.allies, centreX, centreZ, army::MAX_ALLIES);
+	const std::vector<int> allies = NearestAny(entities.allies, centreX, centreZ, places, army::MAX_ALLIES);
 	inputs.counts[army::GROUP_ALLIES] = static_cast<int>(allies.size());
 	for (int slot = 0; slot < static_cast<int>(allies.size()); ++slot) {
 		const ArmyEntities::Ally& ally = entities.allies[allies[slot]];
@@ -812,8 +865,8 @@ inline void FillArmyEntities(
 	}
 }
 
-/* What a threat's features hold at a decision point, before they are encoded
- * (reason8.context.army.decision_rows, threat_size). */
+/* The enemy and own army near a threat, before they are encoded
+ * (reason8.context.army.threat_size). */
 struct ThreatSize {
 	float enemyMetal = 0.f;
 	int enemyUnits = 0;
@@ -821,25 +874,6 @@ struct ThreatSize {
 	int ownArmyUnits = 0;
 	float ownArmyMetal = 0.f;
 };
-
-/* The threat's features of a decision point at `frame` (army_loader.threat_features). */
-inline std::array<float, army::THREAT_FEATURES> ThreatFeatures(const Threat& threat, int frame, const ThreatSize& size)
-{
-	std::array<float, army::THREAT_FEATURES> found{};
-	const int known = std::max(threat.KnownAt(frame), 1);
-	found[0] = 1.f;
-	found[1 + threat.kind] = 1.f;
-	int index = 1 + army::THREAT_KINDS;
-	found[index++] = static_cast<float>(frame - threat.First()) / army::SECOND;
-	found[index++] = static_cast<float>(known);
-	found[index++] = static_cast<float>(frame - threat.frames[known - 1]) / army::SECOND;
-	found[index++] = size.enemyMetal;
-	found[index++] = static_cast<float>(size.enemyUnits);
-	found[index++] = static_cast<float>(size.enemyRadar);
-	found[index++] = static_cast<float>(size.ownArmyUnits);
-	found[index++] = size.ownArmyMetal;
-	return found;
-}
 
 /* The bot's reaction delays to threats (army_reactions.json): quantiles of the
  * seconds to a player's first answer, by kind and skill band. */

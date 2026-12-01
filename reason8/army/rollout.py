@@ -1,29 +1,25 @@
-"""Whole threats as the army model would decide them, from its own earlier orders.
+"""Whole runs of threats as the army model would decide them, from its own earlier orders.
 
-In training and scoring every decision point shows the army's current orders as the player
-gave them, so a point after a send already shows the units on their way: the model is told
-what the player did. In the game the model sees its own orders instead. `run` decides every
-threat of a few held-out games, a player's threats together and in time, as the bot would:
+In training and scoring every sample shows the army's current orders as the player gave
+them, so a moment after a send already shows the units on their way: the model is told
+what the player did. In the game the model sees its own orders instead.
 
-- the own army's current orders are the model's, where it gave one;
-- a unit the model has not ordered keeps the order it had when the player's run of
-  threats began (threats that overlap in time are one run): the player's orders given
-  during the run are taken out, whether they answered this threat or another;
-- the model's order is given in the middle of the 5 s after a point, where players'
-  answers fall on average, so the next point sees it as old as it would see a player's.
+At every moment of a team (`reason8.context.army`, ``moments``) the model decides its
+gestures one after the other, as the bot does: the answer drawn from its probabilities (or
+the most likely), then for a send, pull back or move in place the most likely threat, the
+units above a half (none an earlier gesture of the moment took), the most likely anchor and
+cell and command; then the next gesture, seeing the units given and the threat answered,
+until it answers nothing or has given `samples.MAX_GESTURES`. The units' current orders are
+the model's where it gave one, else the player's from before the team's run of moments
+began (`with_own_orders`), given in the middle of the time to the next moment; places,
+hurt events, the threats and the team vector stay the player's.
 
-What stays the player's: the units' places (the units do not move as the model would have
-moved them), the hurt events, the threat's features (the own army near it among them) and
-the team vector. Only a game can show what the model's orders would have changed there.
-
-At each point the answer is decided in one of three ways (`MODES`): drawn from the
-model's probabilities (seeded), the most likely one, or a send whenever its probability
-passes a threshold and the most likely of the other answers otherwise. `tune` finds the
-threshold at which the model sends at as many points as the players do, on games apart
-from those reported. For a send, pull back or move in place the units are those above a
-half and the place the most likely cell around the most likely anchor, and the units get
-that order. The threats are then set beside the players' answers at the same points: how
-many get a send, how soon, how many of those are pulled back and how soon.
+For each of the team's threats (as the table numbers them, before joining) and each moment
+it is open at, the answer to it is the strongest of the gestures to the joined threat it is
+part of (a send, else a pull back, else a move in place, else nothing), for the model and
+for the player, so that `summary` sets it beside the players' answers and `paired` beside
+another rollout's on the same threats. Each unit order also records whether it took the
+unit from another threat's answer (`churn`), the churn answering one threat at a time made.
 """
 
 from __future__ import annotations
@@ -41,10 +37,10 @@ import torch
 from reason8.army import network, samples, training
 from reason8.context.army import DECISION_STEP
 from reason8.context.army_loader import ORDER_COMMANDS, ArmyDataset
+from reason8.policy.samples import signed_log
 
 MOVE_ORDER = ORDER_COMMANDS.index("MOVE")
 FIGHT_ORDER = ORDER_COMMANDS.index("FIGHT")
-ROLLOUT_META = ("match_id", "player_slot", "threat_index", "moment", "decision_index")
 #: Kept groups the model's orders make start here, apart from the players' groups.
 MODEL_GROUP = 1 << 24
 #: The model's order counts as given this long after its decision point.
@@ -52,11 +48,10 @@ ORDER_DELAY = DECISION_STEP // 2
 NO_ORDER = (-1, np.nan, np.nan, None, -1)
 #: How an answer is decided: drawn, the most likely, or a threshold on a send (a number).
 DRAWN, MOST_LIKELY = "drawn", "most likely"
+#: A unit ordered for a threat had an answer to another if the model ordered it for that
+#: other threat this recently.
+PASSED_WITHIN = 30 * samples.SECOND
 MODES = (DRAWN, MOST_LIKELY)
-
-
-def mode_name(mode: str | float) -> str:
-    return mode if isinstance(mode, str) else f"send at p > {mode:.3f}"
 
 
 def _army_arrays(fields: Sequence[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -125,30 +120,30 @@ def with_own_orders(
     return army
 
 
+META = ("match_id", "player_slot", "decision_index", "position")
+STRENGTH = {samples.SEND: 3, samples.PULL_BACK: 2, samples.IN_PLACE: 1, samples.NONE: 0}
+
+
 def decide(
     model: network.ArmyModel,
     batch: dict[str, torch.Tensor],
     generator: torch.Generator,
-    mode: str | float,
+    mode: str,
 ) -> dict[str, np.ndarray]:
     with torch.no_grad(), training.autocast(batch["answer"].device):
         torso, entities = model.encode(batch)
         probabilities = torch.softmax(model.what(torso).float(), dim=-1)
         if mode == DRAWN:
             answer = torch.multinomial(probabilities, 1, generator=generator).squeeze(1)
-        elif mode == MOST_LIKELY:
-            answer = probabilities.argmax(-1)
         else:
-            others = probabilities.clone()
-            others[:, samples.SEND] = -1.0
-            answer = torch.where(
-                probabilities[:, samples.SEND] > float(mode),
-                torch.full_like(others[:, 0], samples.SEND, dtype=torch.long),
-                others.argmax(-1),
-            )
+            answer = probabilities.argmax(-1)
         given = model.given_answer(torso, answer)
-        chosen = (model.units(given, entities, batch).float() > 0) & batch["army_mask"]
-        where = model.where(given, batch, entities, chosen.float())
+        threat = model.threats(given, entities, batch).float().argmax(-1)
+        threat_place = model.threat_place(batch, threat)
+        given = model.given_threat_state(given, entities, threat)
+        present = batch["army_mask"] & (batch["army_given"] == 0)
+        chosen = (model.units(given, entities, batch, threat_place).float() > 0) & present
+        where = model.where(given, batch, entities, chosen.float(), threat_place)
         anchor = where["anchor"].float().argmax(-1)
         cell = model.cell_logits(where["placed"], where["anchor_encodings"], anchor).argmax(-1)
         at = torch.gather(where["anchor_places"], 1, anchor.view(-1, 1, 1).expand(-1, 1, 2))
@@ -156,28 +151,11 @@ def decide(
         command = model.command(where["placed"]).float().argmax(-1)
     return {
         "answer": answer.cpu().numpy(),
+        "threat": threat.cpu().numpy(),
         "chosen": chosen.cpu().numpy(),
         "place": place.float().cpu().numpy(),
         "command": command.cpu().numpy(),
     }
-
-
-def threat_runs(points: pl.DataFrame) -> dict[tuple[int, int], int]:
-    """For every threat (player, threat index), the state frame its run of overlapping
-    threats began at."""
-    spans = (
-        points.group_by("player_slot", "threat_index")
-        .agg(pl.col("state").min().alias("start"), pl.col("state").max().alias("end"))
-        .sort("player_slot", "start")
-    )
-    found: dict[tuple[int, int], int] = {}
-    run_start, run_end, player = 0, -1, None
-    for slot, index, start, end in spans.iter_rows():
-        if slot != player or start > run_end:
-            player, run_start, run_end = slot, start, end
-        run_end = max(run_end, end)
-        found[(slot, index)] = run_start
-    return found
 
 
 def roll(
@@ -185,110 +163,188 @@ def roll(
     dataset: ArmyDataset,
     arrays: dict[str, np.ndarray],
     device: torch.device,
-    mode: str | float,
+    mode: str,
     seed: int,
-    games: int | None = None,
-) -> list[dict[str, Any]]:
-    """Decide every threat of the games in `arrays` (`training.load_parts`) as the module
-    docs say; one row per threat with the model's and the player's answers at each
-    point."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Decide every moment of the games in `arrays` (`training.load_parts` of samples of
+    moments) as the module docs say: one row per threat with the model's and the
+    player's answers at each moment it is open, and one per unit order of the model."""
     generator = torch.Generator(device=device).manual_seed(seed)
-    places = dataset.decision_rows.select(
-        "match_id",
-        pl.col("player_slot").cast(pl.Int16),
-        "decision_index",
-        "x",
-        "z",
-        pl.col("state_frame").alias("state"),
+    first = np.nonzero(arrays["position"] == 0)[0]
+    meta = pl.DataFrame(
+        {
+            "row": first,
+            "match_id": arrays["match_id"][first],
+            "player_slot": arrays["player_slot"][first].astype(np.int16),
+            "moment_index": arrays["decision_index"][first],
+        }
+    ).join(
+        dataset.moment_rows.select(
+            "match_id",
+            pl.col("player_slot").cast(pl.Int16),
+            "moment_index",
+            "frame",
+            "state_frame",
+            "threats_open",
+            "since_last_moment_s",
+        ),
+        on=["match_id", "player_slot", "moment_index"],
     )
-    meta = (
-        pl.DataFrame(
-            {
-                name: arrays[name]
-                for name in ("match_id", "player_slot", "threat_index", "frame", "moment")
-            }
-            | {"decision_index": arrays["decision_index"]}
-        )
-        .with_row_index("row")
-        .filter(pl.col("moment") == 1)
-        .with_columns(pl.col("player_slot").cast(pl.Int16))
-        .join(places, on=["match_id", "player_slot", "decision_index"], how="left")
-    )
-    if games is not None:
-        kept = meta["match_id"].unique(maintain_order=True).head(games)
-        meta = meta.filter(pl.col("match_id").is_in(kept.implode()))
+    threats_of = {}
+    for row in dataset.moment_threat_rows.iter_rows(named=True):
+        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
+        threats_of.setdefault(key, []).append(row)
+    gestures_of: dict[tuple, list[dict]] = {}
+    for row in dataset.moment_answer_rows.iter_rows(named=True):
+        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
+        gestures_of.setdefault(key, []).append(row)
+    first_frame = {
+        (row["match_id"], int(row["player_slot"]), row["threat_index"]): row["frame"]
+        for row in dataset.threat_rows.iter_rows(named=True)
+    }
     found: list[dict[str, Any]] = []
-    for (match_id,), points in meta.group_by("match_id", maintain_order=True):
+    unit_orders: list[dict[str, Any]] = []
+    for (match_id,), points in meta.sort("frame").group_by("match_id", maintain_order=True):
         game = dataset.game(match_id)
-        runs = threat_runs(points)
         at_start: dict[tuple[int, int], dict[int, tuple]] = {}
         given: dict[int, dict[int, tuple]] = {}
-        answers: dict[tuple[int, int], list[int]] = {}
-        # points less than `ORDER_DELAY` apart cannot see each other's orders: decide them
-        # together
-        windows = points.sort("frame", "player_slot", "threat_index").with_columns(
+        last_threat: dict[tuple[int, int], tuple[frozenset, int]] = {}
+        run_of: dict[int, int] = {}
+        last_moment: dict[int, int] = {}
+        answers: dict[tuple[int, int], dict[str, list]] = {}
+        windows = points.with_columns(
             ((pl.col("frame") - pl.col("frame").min()) // ORDER_DELAY).alias("_window")
         )
         for (_,), batch_points in windows.group_by("_window", maintain_order=True):
-            rows, fields, keys = [], [], []
+            moments_now = []
             for point in batch_points.iter_rows(named=True):
-                slot, threat = point["player_slot"], point["threat_index"]
-                run_start = runs[(slot, threat)]
+                slot = point["player_slot"]
+                key = (match_id, slot, point["moment_index"])
+                threats = sorted(threats_of[key], key=lambda row: row["threat_number"])
+                kept = threats[: samples.MAX_THREATS]
+                if slot not in last_moment or point["frame"] - last_moment[slot] > DECISION_STEP:
+                    run_of[slot] = point["state_frame"]
+                last_moment[slot] = point["frame"]
+                run_start = run_of[slot]
                 if (slot, run_start) not in at_start:
                     at_start[(slot, run_start)] = orders_of(
                         game.at(run_start, slot).army, run_start
                     )
-                view = game.at(point["state"], slot)
+                view = game.at(point["state_frame"], slot)
                 view.army = with_own_orders(
                     view.army,
-                    point["state"],
+                    point["state_frame"],
                     run_start,
                     at_start[(slot, run_start)],
                     given.setdefault(slot, {}),
                 )
-                fields.append(samples.entity_fields(view, (point["x"], point["z"]))["army"])
-                rows.append(point["row"])
-                keys.append(point)
-            batch = training.padded(arrays, np.array(rows))
-            batch |= _army_arrays(fields)
-            batch = training.to_device(training.to_tensors(batch, False), device)
-            decided = decide(model, batch, generator, mode)
-            for index, point in enumerate(keys):
-                answer = int(decided["answer"][index])
-                answers.setdefault((point["player_slot"], point["threat_index"]), []).append(answer)
-                if answer not in samples.MOVING:
-                    continue
-                kept = fields[index]["unit_id"]
-                units = kept[decided["chosen"][index][: kept.size]]
-                order = FIGHT_ORDER if decided["command"][index] else MOVE_ORDER
-                place = decided["place"][index]
-                stamp = point["frame"] + ORDER_DELAY
-                group = MODEL_GROUP + point["row"]
-                memory = given[point["player_slot"]]
-                for unit in units.tolist():
-                    memory[unit] = (
-                        order,
-                        point["x"] + float(place[0]),
-                        point["z"] + float(place[1]),
-                        stamp,
-                        group,
+                centre = (float(kept[0]["x"]), float(kept[0]["z"]))
+                near = np.array([(row["x"], row["z"]) for row in kept], np.float64)
+                army = samples.entity_fields(view, centre, near)["army"]
+                moments_now.append(
+                    {
+                        **point,
+                        "threats": kept,
+                        "centre": centre,
+                        "army": army,
+                        "given": np.zeros(army["dx"].size, bool),
+                        "answered": np.zeros(len(kept), bool),
+                        "model": [],
+                        "active": True,
+                    }
+                )
+            for position in range(samples.MAX_GESTURES):
+                active = [item for item in moments_now if item["active"]]
+                if not active:
+                    break
+                batch = training.padded(arrays, np.array([item["row"] for item in active]))
+                fields = []
+                for item in active:
+                    army = dict(item["army"])
+                    army["given"] = item["given"].astype(np.uint8)
+                    fields.append(army)
+                batch |= _army_arrays(fields)
+                for index, item in enumerate(active):
+                    count = len(item["threats"])
+                    batch["threats_answered"][index, :count] = item["answered"]
+                    features = [position, count, item["threats_open"], item["since_last_moment_s"]]
+                    batch["threat"][index] = signed_log(np.array(features, np.float32)).astype(
+                        np.float16
                     )
-        for (slot, threat), part in points.sort("frame").group_by(
-            "player_slot", "threat_index", maintain_order=True
-        ):
-            frames = part["frame"].to_numpy()
+                tensors = training.to_device(training.to_tensors(batch, False), device)
+                decided = decide(model, tensors, generator, mode)
+                for index, item in enumerate(active):
+                    answer = int(decided["answer"][index])
+                    number = int(decided["threat"][index])
+                    kept_ids = item["army"]["unit_id"]
+                    units = kept_ids[decided["chosen"][index][: kept_ids.size]]
+                    if answer not in samples.MOVING or not units.size:
+                        item["active"] = False
+                        continue
+                    item["model"].append((answer, number))
+                    slot = item["player_slot"]
+                    place = decided["place"][index]
+                    x, z = item["centre"][0] + float(place[0]), item["centre"][1] + float(place[1])
+                    order = FIGHT_ORDER if decided["command"][index] else MOVE_ORDER
+                    stamp = item["frame"] + ORDER_DELAY
+                    group = MODEL_GROUP + int(item["row"]) * 4 + position
+                    members = frozenset(item["threats"][number]["threat_indices"])
+                    for unit in units.tolist():
+                        given[slot][unit] = (order, x, z, stamp, group)
+                        earlier = last_threat.get((slot, unit))
+                        passed = (
+                            earlier is not None
+                            and not (earlier[0] & members)
+                            and item["frame"] - earlier[1] <= PASSED_WITHIN
+                        )
+                        unit_orders.append(
+                            {"match_id": match_id, "player_slot": slot, "passed": passed}
+                        )
+                        last_threat[(slot, unit)] = (members, item["frame"])
+                    chosen = np.isin(kept_ids, units)
+                    item["given"] |= chosen
+                    army = item["army"]
+                    army["order"] = np.where(chosen, order, army["order"]).astype(np.int8)
+                    army["order_dx"] = np.where(
+                        chosen, samples._clip16(x - item["centre"][0]), army["order_dx"]
+                    ).astype(np.int16)
+                    army["order_dz"] = np.where(
+                        chosen, samples._clip16(z - item["centre"][1]), army["order_dz"]
+                    ).astype(np.int16)
+                    army["order_age"] = np.where(chosen, 0, army["order_age"]).astype(np.uint8)
+                    item["answered"][number] = True
+            for item in moments_now:
+                key = (match_id, item["player_slot"], item["moment_index"])
+                player = [
+                    (samples.ANSWERS.index(row["answer"]), row["threat_number"])
+                    for row in gestures_of.get(key, [])
+                ]
+                for number, threat in enumerate(item["threats"]):
+                    model_answer = max(
+                        (a for a, n in item["model"] if n == number),
+                        key=STRENGTH.get,
+                        default=samples.NONE,
+                    )
+                    player_answer = max(
+                        (a for a, n in player if n == number),
+                        key=STRENGTH.get,
+                        default=samples.NONE,
+                    )
+                    for index in threat["threat_indices"]:
+                        record = answers.setdefault(
+                            (item["player_slot"], index),
+                            {"seconds": [], "model": [], "player": []},
+                        )
+                        start = first_frame[(match_id, item["player_slot"], index)]
+                        record["seconds"].append((item["frame"] - start) / samples.SECOND)
+                        record["model"].append(model_answer)
+                        record["player"].append(player_answer)
+        for (slot, index), record in answers.items():
             found.append(
-                {
-                    "match_id": match_id,
-                    "player_slot": int(slot),
-                    "threat_index": int(threat),
-                    "seconds": ((frames - frames[0]) / samples.SECOND).tolist(),
-                    "model": answers[(slot, threat)],
-                    "player": arrays["answer"][part["row"].to_numpy()].astype(int).tolist(),
-                }
+                {"match_id": match_id, "player_slot": slot, "threat_index": index, **record}
             )
         dataset.game.cache_clear()
-    return found
+    return found, unit_orders
 
 
 def threat_measures(threats: Sequence[dict[str, Any]], who: str) -> pl.DataFrame:
@@ -412,36 +468,6 @@ def paired(
     return found
 
 
-def tune(
-    model: network.ArmyModel,
-    dataset: ArmyDataset,
-    arrays: dict[str, np.ndarray],
-    device: torch.device,
-    seed: int,
-    games: int,
-    steps: int = 6,
-    log=lambda message: print(message, file=sys.stderr, flush=True),
-) -> dict[str, Any]:
-    """The threshold on a send at which the model, deciding from its own orders, sends at
-    as many points of `games` games of `arrays` as the players do: bisection over the
-    threshold, since a higher one sends less."""
-    low, high = 0.05, 0.6
-    tried = []
-    for _ in range(steps):
-        middle = (low + high) / 2
-        threats = roll(model, dataset, arrays, device, middle, seed, games)
-        model_share = summary(threats, "model")["answers at the points"][samples.ANSWERS[0]]
-        player_share = summary(threats, "player")["answers at the points"][samples.ANSWERS[0]]
-        tried.append({"threshold": middle, "model": model_share, "players": player_share})
-        log(f"send at p > {middle:.3f}: {model_share:.3f} of points, players {player_share:.3f}")
-        if model_share > player_share:
-            low = middle
-        else:
-            high = middle
-    best = min(tried, key=lambda found: abs(found["model"] - found["players"]))
-    return {"threshold": best["threshold"], "tried": tried}
-
-
 def run(
     model_path: Path,
     table_dir: Path,
@@ -449,47 +475,50 @@ def run(
     split: str,
     games: int,
     seed: int = 0,
-    modes: Sequence[str | float] = MODES,
-    tune_part: int | None = None,
-    tune_games: int = 10,
+    modes: Sequence[str] = MODES,
     log=lambda message: print(message, file=sys.stderr, flush=True),
 ) -> dict[str, Any]:
-    """Roll out the threats of the games of the first chunks of `split` that hold `games`,
-    deciding the answer in each of `modes`, and summarise them beside the players. With
-    `tune_part`, first find the threshold that sends as often as players (`tune`) on
-    `tune_games` games of that chunk of the split, and roll it out as well."""
+    """Roll out the moments of the games of the first chunks of `split` that hold `games`,
+    deciding the answer in each of `modes`, and summarise them beside the players: how
+    often and how soon threats are sent to and pulled back, and the churn."""
     started = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, _ = training.load(model_path, device)
     parts = samples.parts_of(samples_dir, split)
     wanted = -(-games // samples.GAMES_PER_CHUNK)
     found: dict[str, Any] = {"model": model_path.name, "split": split}
-    modes = list(modes)
-    if tune_part is not None:
-        if tune_part < wanted:
-            raise ValueError("tune on a chunk apart from the games rolled out")
-        arrays = training.load_parts([parts[tune_part]], extra=ROLLOUT_META)
-        dataset = ArmyDataset(table_dir, split, match_ids=np.unique(arrays["match_id"]).tolist())
-        found["tuned"] = tune(model, dataset, arrays, device, seed, tune_games, log=log)
-        found["tuned"]["chunk"] = parts[tune_part].name
-        modes.append(found["tuned"]["threshold"])
-    rolled: dict[str, list] = {mode_name(mode): [] for mode in modes}
+    rolled: dict[str, list] = {mode: [] for mode in modes}
+    orders: dict[str, list] = {mode: [] for mode in modes}
     for part in parts[:wanted]:
-        arrays = training.load_parts([part], extra=ROLLOUT_META)
+        arrays = training.load_parts([part], extra=META)
         match_ids = np.unique(arrays["match_id"]).tolist()
         dataset = ArmyDataset(table_dir, split, match_ids=match_ids)
         for mode in modes:
-            rolled[mode_name(mode)] += roll(model, dataset, arrays, device, mode, seed)
-        log(
-            f"{part.name}: {len(rolled[mode_name(modes[0])])} threats, "
-            f"{time.monotonic() - started:.0f} s"
-        )
-    found["players"] = summary(rolled[mode_name(modes[0])], "player")
-    for name, threats in rolled.items():
-        found[f"model, {name}"] = summary(threats, "model")
+            threats, unit_orders = roll(model, dataset, arrays, device, mode, seed)
+            rolled[mode] += threats
+            orders[mode] += unit_orders
+        log(f"{part.name}: {len(rolled[modes[0]])} threats, {time.monotonic() - started:.0f} s")
+    found["players"] = summary(rolled[modes[0]], "player")
+    for mode, threats in rolled.items():
+        found[f"model, {mode}"] = summary(threats, "model")
+        found[f"model, {mode}"]["churn"] = churn(orders[mode])
     found["seconds"] = time.monotonic() - started
     found["threats"] = rolled
     return found
+
+
+def churn(unit_orders: Sequence[dict[str, Any]], rounds: int = 200) -> dict[str, Any]:
+    """How many of the model's unit orders took the unit from another threat's answer."""
+    if not unit_orders:
+        return {"unit orders": 0}
+    frame = pl.DataFrame(unit_orders)
+    passed = frame["passed"].to_numpy().astype(np.float64)
+    return {
+        "unit orders": frame.height,
+        "from another threat's answer": by_games(
+            frame["match_id"].to_numpy(), lambda rows: float(passed[rows].mean()), rounds
+        ),
+    }
 
 
 def save_threats(rolled: dict[str, list], path: Path) -> None:

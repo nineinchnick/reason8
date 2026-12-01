@@ -423,19 +423,6 @@ class ArmyDataset:
         )
 
 
-def threat_features(rows: pl.DataFrame) -> np.ndarray:
-    """The features of the threat of each decision point (`THREAT_FEATURES`), as float32;
-    all zero but ``open`` at a quiet moment, where no threat is open."""
-    open_threat = (rows["moment"] == "threat").to_numpy()
-    columns = [open_threat.astype(np.float32)]
-    kinds = rows["kind"].to_numpy().astype(str)
-    columns += [(open_threat & (kinds == kind)).astype(np.float32) for kind in THREAT_KINDS]
-    for name in THREAT_FEATURES[1 + len(THREAT_KINDS) :]:
-        values = rows[name].cast(pl.Float32).fill_null(0).to_numpy()
-        columns.append(np.where(open_threat, values, 0).astype(np.float32))
-    return np.stack(columns, axis=1)
-
-
 def pad(
     views: Sequence[ArmyView],
     centres: Sequence[tuple[float, float] | None] | None = None,

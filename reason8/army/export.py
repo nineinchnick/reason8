@@ -37,10 +37,10 @@ import numpy as np
 import torch
 
 from reason8.army import network, samples, training
-from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_FEATURES, THREAT_KINDS
+from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_KINDS
 from reason8.policy.export import skill_quantiles
 
-FORMAT = "reason8.army-model/1"
+FORMAT = "reason8.army-model/2"
 MAGIC = b"R8ARMYMD"
 SUFFIX = ".r8army"
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "army_vectors.json"
@@ -66,7 +66,9 @@ def _header(
         "inputs": {
             "answers": list(samples.ANSWERS),
             "commands": list(samples.COMMANDS),
-            "threat_features": list(THREAT_FEATURES),
+            # the moment's features
+            "threat_features": list(samples.MOMENT_FEATURES),
+            "threat_numbers": list(network.THREAT_NUMBERS),
             "threat_kinds": list(THREAT_KINDS),
             "numeric": list(inputs["numeric"]),
             "categorical": [[name, list(values)] for name, values in inputs["categorical"].items()],
@@ -86,6 +88,7 @@ def _header(
             "health_unknown": samples.HEALTH_UNKNOWN,
             "special_anchors": network.SPECIAL_ANCHORS,
             "anchor_groups": list(model.shape.anchor_groups()),
+            "max_gestures": samples.MAX_GESTURES,
         },
         **extra,
         "tensors": tensors,
@@ -195,14 +198,19 @@ def decision_vectors(
             samples.SEND,
         )
         given = model.given_answer(torso, answer)
-        units = model.units(given, entities, tensors)
-        mask = tensors["army_mask"]
+        threats = model.threats(given, entities, tensors)
+        label = tensors["threat_label"].long()
+        threat = torch.where(label >= 0, label, threats.argmax(-1))
+        threat_place = model.threat_place(tensors, threat)
+        given = model.given_threat_state(given, entities, threat)
+        units = model.units(given, entities, tensors, threat_place)
+        mask = tensors["army_mask"] & (tensors["army_given"] == 0)
         player = tensors["army_chosen"].bool() & mask
         own = (units > 0) & mask
         best = torch.nn.functional.one_hot(units.argmax(-1), units.shape[-1]).bool() & mask
         own = torch.where(own.any(-1, keepdim=True), own, best)
         chosen = torch.where(player.any(-1, keepdim=True), player, own)
-        where = model.where(given, tensors, entities, chosen)
+        where = model.where(given, tensors, entities, chosen, threat_place)
         anchor = where["anchor"].argmax(-1)
         cell = model.cell_logits(where["placed"], where["anchor_encodings"], anchor)
         command = model.command(where["placed"])
@@ -221,11 +229,19 @@ def decision_vectors(
         for group in samples.GROUPS:
             count = int(batch[f"{group}_mask"][sample].sum())
             for field in _fields(group):
-                inputs[f"{group}_{field}"] = batch[f"{group}_{field}"][sample, :count].tolist()
-        count = int(mask[sample].sum())
+                values = batch[f"{group}_{field}"][sample, :count]
+                inputs[f"{group}_{field}"] = (
+                    _rounded(values.astype(np.float32))
+                    if values.dtype == np.float16
+                    else values.tolist()
+                )
+        count = int(tensors["army_mask"][sample].sum())
+        threat_count = int(tensors["threats_mask"][sample].sum())
         found.append(
             {
                 "inputs": inputs,
+                "threats": _rounded(threats[sample, :threat_count]),
+                "threat": int(threat[sample]),
                 "what": _rounded(what[sample]),
                 "answer": int(answer[sample]),
                 "units": _rounded(units[sample, :count]),
@@ -264,7 +280,7 @@ def synthetic_model(seed: int = 1) -> tuple[network.ArmyModel, dict[str, Any]]:
         unit_types=len(unit_types),
         numeric=len(inputs["numeric"]),
         categories=tuple(len(values) + 1 for values in categorical.values()),
-        threat=len(THREAT_FEATURES),
+        threat=len(samples.MOMENT_FEATURES),
         entity=8,
         entity_hidden=6,
         type_embedding=4,
@@ -288,9 +304,10 @@ def synthetic_model(seed: int = 1) -> tuple[network.ArmyModel, dict[str, Any]]:
     return model.eval(), inputs
 
 
-def _empty(count: int, numeric: int, categorical: int) -> dict[str, np.ndarray]:
+def _empty(count: int, numeric: int, categorical: int, threat: int) -> dict[str, np.ndarray]:
     found: dict[str, np.ndarray] = {
-        "threat": np.zeros((count, len(THREAT_FEATURES)), np.float16),
+        "threat": np.zeros((count, threat), np.float16),
+        "threat_label": np.full(count, -1, np.int8),
         "frame": np.zeros(count, np.int32),
         "base_dx": np.zeros(count, np.int16),
         "base_dz": np.zeros(count, np.int16),
@@ -311,17 +328,16 @@ def _empty(count: int, numeric: int, categorical: int) -> dict[str, np.ndarray]:
 def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dict[str, np.ndarray]:
     """`count` samples of random inputs: entities of every group, some of every kind (radar
     blips, unknown types and health, orders with and without places, kept groups, a point
-    without a team vector, a quiet moment)."""
+    without a team vector, open threats, units and threats an earlier gesture took, a
+    threat named and not)."""
     random = np.random.default_rng(seed)
-    arrays = _empty(count, len(inputs["numeric"]), len(inputs["categorical"]))
+    width = len(samples.MOMENT_FEATURES)
+    arrays = _empty(count, len(inputs["numeric"]), len(inputs["categorical"]), width)
     types = len(inputs["unit_types"])
     for sample in range(count):
-        quiet = sample == count - 1
-        threat = np.zeros(len(THREAT_FEATURES), np.float32)
-        if not quiet:
-            threat[0] = 1
-            threat[1 + int(random.integers(0, len(THREAT_KINDS)))] = 1
-            threat[1 + len(THREAT_KINDS) :] = random.exponential(20, threat.size - 7)
+        threat = np.array(
+            [sample % 3, 1 + sample % 4, 1 + sample % 5, (1 + sample) * 3.5], np.float32
+        )
         arrays["threat"][sample] = samples.signed_log(threat).astype(np.float16)
         arrays["frame"][sample] = int(random.integers(0, 36000))
         arrays["base_dx"][sample] = int(random.integers(-4000, 4000))
@@ -375,8 +391,22 @@ def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dic
         arrays["hurt_class"][sample, :number] = 0
         hurt = counts["hurt"]
         arrays["hurt_class"][sample, :hurt] = random.integers(-1, len(CLASS_INDEX), hurt)
+        arrays["army_given"][sample, :number] = random.random(number) < 0.2
+        threats = 1 + sample % 4
+        arrays["threats_mask"][sample, :threats] = True
+        arrays["threats_dx"][sample, :threats] = random.integers(-3000, 3000, threats)
+        arrays["threats_dz"][sample, :threats] = random.integers(-3000, 3000, threats)
+        arrays["threats_kinds"][sample, :threats] = random.integers(1, 64, threats)
+        arrays["threats_answered"][sample, :threats] = random.random(threats) < 0.3
+        for name in network.THREAT_NUMBERS:
+            arrays[f"threats_{name}"][sample, :threats] = samples.signed_log(
+                random.exponential(20, threats).astype(np.float32)
+            ).astype(np.float16)
+        arrays["threat_label"][sample] = -1 if sample % 3 == 0 else sample % threats
         if sample % 2 == 0:
-            arrays["army_chosen"][sample, :number] = random.random(number) < 0.4
+            chosen = random.random(number) < 0.4
+            chosen &= arrays["army_given"][sample, :number] == 0
+            arrays["army_chosen"][sample, :number] = chosen
     return arrays
 
 
@@ -426,12 +456,18 @@ def write_vectors(
 def batch_of(decisions: Sequence[Mapping[str, Any]], header: Mapping[str, Any]) -> dict:
     """The padded sample arrays of vectors' decisions (their inputs, answers and units)."""
     inputs = header["inputs"]
-    arrays = _empty(len(decisions), len(inputs["numeric"]), len(inputs["categorical"]))
+    arrays = _empty(
+        len(decisions),
+        len(inputs["numeric"]),
+        len(inputs["categorical"]),
+        len(inputs["threat_features"]),
+    )
     for sample, decision in enumerate(decisions):
         given = decision["inputs"]
         for name in SAMPLE_FIXED + ("numeric", "categorical"):
             arrays[name][sample] = given[name]
         arrays["answer"][sample] = decision["answer"]
+        arrays["threat_label"][sample] = decision.get("threat", -1)
         for group in samples.GROUPS:
             count = len(given[f"{group}_dx"])
             arrays[f"{group}_mask"][sample, :count] = True
@@ -451,7 +487,9 @@ def check_vectors(path: Path) -> bool:
     batch = batch_of(document["decisions"], read_header(model_file))
     found = decision_vectors(model, batch)
     for written, now in zip(document["decisions"], found, strict=True):
-        for head in ("what", "units", "anchors", "cell", "command"):
+        for head in ("what", "threats", "units", "anchors", "cell", "command"):
+            if head not in written:
+                continue
             # Loose enough for another processor's arithmetic.
             if not np.allclose(written[head], now[head], rtol=1e-3, atol=1e-3):
                 return False

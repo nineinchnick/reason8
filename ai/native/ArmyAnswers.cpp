@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -58,6 +59,12 @@ constexpr bool ARMY_DEFAULT_ON = false;
 /* Units taken for an answer go back to BARb's manager at the latest this long
  * after they were first taken, whether or not the threat is still open. */
 constexpr int ANSWER_LONGEST = 150 * army::SECOND;
+/* Besides every DECISION_STEP, a team decides when something happens, but never
+ * sooner than this after its last moment (reason8.context.army.MOMENT_GAP). */
+constexpr int MOMENT_GAP = army::SECOND;
+/* A gesture's units make a moment when one goes idle (the first) or is lost this
+ * long after it (GROUP_EVENTS_WITHIN). */
+constexpr int GROUP_EVENTS_WITHIN = army::OPEN_LONGEST;
 /* Most units a team can have, for the buffers of the unit lists. */
 constexpr int MAX_UNITS = 32000;
 /* The command ids the steps name (the engine's), and BAR's set-target. */
@@ -92,7 +99,7 @@ public:
 
 	void Start(CCircuitUnit*) override {}
 	void Update() override {}
-	void OnUnitIdle(CCircuitUnit*) override {}
+	void OnUnitIdle(CCircuitUnit* unit) override;
 	void OnUnitDamaged(CCircuitUnit*, circuit::CEnemyInfo*) override {}
 	void OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*) override;
 
@@ -195,6 +202,8 @@ public:
 		for (const Threat& threat : threats.All()) {
 			threatIds.push_back(threat.id);
 		}
+		std::set<int> openNow;
+		bool opened = false;
 		for (int threatId : threatIds) {
 			Threat* threat = threats.Find(threatId);
 			auto found = states.find(threatId);
@@ -206,26 +215,51 @@ public:
 				HandBack(*threat, state, "after " + std::to_string(ANSWER_LONGEST / army::SECOND) + " s");
 			}
 			if (!threat->OpenAt(frame)) {
-				if (state.task != nullptr) {
+				if (state.task != nullptr && !HandOver(*threat, state, frame)) {
 					HandBack(*threat, state, "the threat closed");
 				}
-				state.pending.reset();
 				continue;
 			}
-			if (state.pending && frame >= state.pending->at) {
-				Give(*threat, state, *state.pending, frame);
-				state.pending.reset();
+			openNow.insert(threatId);
+			opened = opened || wasOpen.count(threatId) == 0;
+		}
+		// the gestures that waited for the reaction delay
+		for (auto planned = pending.begin(); planned != pending.end();) {
+			if (frame < planned->at) {
+				++planned;
+				continue;
 			}
-			// a threat that began after this frame's update decides one frame late, at
-			// its first point, as the table's first point is its first event's frame
-			const int point = threat->NextPoint(std::max(state.lastPoint + 1, threat->First()));
-			if (point <= frame && frame - point <= 1 && !state.pending) {
-				state.lastPoint = point;
-				Decide(*threat, state, point);
-			} else if (point < frame) {
-				state.lastPoint = threat->NextPoint(frame) - army::DECISION_STEP;  // points missed: from the next one
+			// the joined threat is still there if any of its members is open
+			for (int member : planned->members) {
+				if (openNow.count(member) > 0) {
+					planned->threatId = openNow.count(planned->threatId) > 0 ? planned->threatId : member;
+					Give(*planned, frame);
+					break;
+				}
+			}
+			planned = pending.erase(planned);
+		}
+		// a moment while any threat is open: when something happened (a threat opening,
+		// an event that tells more, an answering group's own), no sooner than MOMENT_GAP
+		// after the last, and DECISION_STEP after it otherwise
+		if (opened) {
+			Happened(frame);
+		}
+		if (!openNow.empty()) {
+			const bool happened = happenedAt >= 0 && happenedAt > lastMoment;
+			const bool due = lastMoment < 0 || frame - lastMoment >= army::DECISION_STEP;
+			if (due || (happened && frame - lastMoment >= MOMENT_GAP)) {
+				if (!due) {
+					++totals.momentsByEvent;
+				}
+				// seconds since the last moment, at most a minute (SINCE_LAST_MOMENT_CAP)
+				const float since = lastMoment < 0 ? 60.f : std::min(60.f, static_cast<float>(frame - lastMoment) / army::SECOND);
+				lastMoment = frame;
+				happenedAt = -1;
+				Moment(frame, openNow, since);
 			}
 		}
+		wasOpen = openNow;
 		for (int threatId : threats.Prune(frame)) {
 			auto found = states.find(threatId);
 			if (found == states.end()) {
@@ -303,11 +337,11 @@ public:
 		memory.Seen(enemyId, frame, position[0], position[2], sighted, defId, facts == nullptr || facts->moves);
 		// a sighting: enemy army entering sight or radar near the team's structures,
 		// when the team knows what it is
-		if (facts != nullptr && army::SightingClass(classes, facts->unitClass)
+		// on radar only the team does not know it is army (reason8.context.army.SIGHTED_SENSES)
+		if (inSight && facts != nullptr && army::SightingClass(classes, facts->unitClass)
 			&& NearestStructure(position[0], position[2], -1) <= army::NEAR_BASE) {
 			AddEvent(army::SIGHTED, frame, position[0], position[2]);
 		}
-		(void)inSight;
 	}
 
 	void EnemyLeft() { enemyLeft = true; }
@@ -367,7 +401,10 @@ public:
 		for (int answer = 0; answer < army::ANSWERS; ++answer) {
 			answered += std::string(answer == 0 ? "" : " ") + ANSWER_NAMES[answer] + "=" + std::to_string(totals.decided[answer]);
 		}
-		Log("totals: threats " + kinds + "; decisions " + answered + "; units taken " + std::to_string(totals.taken)
+		Log("totals: threats " + kinds + "; moments " + std::to_string(totals.moments) + " (" + std::to_string(totals.momentsByEvent)
+			+ " sooner for an event; " + std::to_string(totals.groupEvents) + " answering groups' events); gestures " + answered
+			+ "; units from another answer " + std::to_string(totals.passed) + ", handed over " + std::to_string(totals.handedOver)
+			+ "; units taken " + std::to_string(totals.taken)
 			+ ", handed back " + std::to_string(totals.handedBack) + ", gone " + std::to_string(totals.gone)
 			+ ", taken back by BARb " + std::to_string(totals.takenByBarb) + ", held at the end "
 			+ std::to_string(totals.heldAtEnd) + "; decisions took " + Number(MeanMilliseconds()) + " ms on average, "
@@ -376,7 +413,7 @@ public:
 	}
 
 private:
-	/* An answer decided and waiting for the reaction delay, or given now. */
+	/* A gesture decided and waiting for the reaction delay, or given now. */
 	struct Planned {
 		int answer = army::NONE;
 		std::vector<int> units;
@@ -385,14 +422,23 @@ private:
 		int command = army::MOVE;
 		int at = 0;  // the frame it is given
 		int decided = 0;
+		int threatId = -1;         // the joined threat's member with the latest event: its task holds the units
+		std::vector<int> members;  // every threat joined into the one answered
+	};
+
+	/* An open threat of a moment, joined with those near it. */
+	struct Joined {
+		std::vector<const Threat*> members;
+		float x = 0.f;  // the latest event of any of them
+		float z = 0.f;
+		int latest = -1;  // its frame
+		int lead = -1;    // the member it is of
 	};
 
 	struct ThreatState {
 		int kind = -1;
 		int reactionAt = 0;  // its first answer is given no sooner
 		bool answeredOnce = false;
-		int lastPoint = -1;
-		std::unique_ptr<Planned> pending;
 		AnswerTask* task = nullptr;
 		std::set<int> units;  // in the task
 		int taken = -1;       // when units were first taken
@@ -522,13 +568,24 @@ private:
 		hurt.Add(event);
 		const int kind = army::HurtKind(classes, facts.unitClass, NearestStructure(event.x, event.z, except));
 		if (kind >= 0) {
-			AddEvent(kind, frame, event.x, event.z);
+			AddEvent(kind, frame, event.x, event.z, how == HurtEvent::LOST);
+		}
+		if (how == HurtEvent::LOST) {
+			GroupEvent(unitId, frame, false);  // an answering group lost a unit
 		}
 	}
 
-	void AddEvent(int kind, int frame, float x, float z)
+	/* An event of a threat; `tellsMore` when it is more than the threat going on (a
+	 * unit or structure lost), so that the team decides again
+	 * (reason8.context.army.threat_triggers). A sighting always tells more. */
+	void AddEvent(int kind, int frame, float x, float z, bool tellsMore = false)
 	{
 		const auto [threat, began] = threats.Add(kind, frame, x, z);
+		if (began || tellsMore || kind == army::SIGHTED) {
+			if (frame <= threat->First() + army::OPEN_LONGEST) {
+				Happened(frame);
+			}
+		}
 		if (!began) {
 			return;
 		}
@@ -709,11 +766,42 @@ private:
 		orders.Command(frame, command, isArmy);
 	}
 
-	/* The entities of a decision point at `stateFrame`, and the threat's size
-	 * around (x, z) (reason8.context.army.threat_size). */
-	void Gather(int stateFrame, float x, float z, ArmyEntities& entities, ThreatSize& size)
+	/* The size of a threat at (x, z) among the units read for a moment
+	 * (reason8.context.army.threat_size). */
+	ThreatSize SizeAt(float x, float z, const std::vector<LiveUnit>& friendly, const std::vector<LiveUnit>& enemies)
 	{
-		std::vector<LiveUnit> friendly, enemies;
+		ThreatSize size;
+		const int team = circuit->GetTeamId();
+		for (const LiveUnit& unit : friendly) {
+			if (unit.defId < 0 || !unit.finished || unit.side != policy::OWN || Engine()->Unit_getTeam(Id(), unit.id) != team) {
+				continue;
+			}
+			const DefFacts& facts = FactsOf(unit.defId);
+			if (classes.IsArmy(facts.unitClass) && std::hypot(unit.x - x, unit.z - z) <= army::AROUND_THREAT) {
+				++size.ownArmyUnits;
+				size.ownArmyMetal += facts.metal;
+			}
+		}
+		for (const LiveUnit& unit : enemies) {
+			if ((unit.defId >= 0 && FactsOf(unit.defId).critter) || std::hypot(unit.x - x, unit.z - z) > army::THREAT_REACH) {
+				continue;
+			}
+			const DefFacts* facts = unit.inSight && unit.defId >= 0 ? &FactsOf(unit.defId) : nullptr;
+			if (!unit.inSight) {
+				++size.enemyRadar;
+			} else if (facts != nullptr && classes.IsArmy(facts->unitClass)) {
+				++size.enemyUnits;
+				size.enemyMetal += facts->metal;
+			}
+		}
+		return size;
+	}
+
+	/* The entities of a decision point at `stateFrame`, with the units read, and
+	 * the threat's size around (x, z) (reason8.context.army.threat_size). */
+	void Gather(int stateFrame, float x, float z, ArmyEntities& entities, ThreatSize& size, std::vector<LiveUnit>& friendly,
+		std::vector<LiveUnit>& enemies)
+	{
 		world->ReadUnits(stateFrame, friendly, enemies);
 		const int team = circuit->GetTeamId();
 		for (const LiveUnit& unit : friendly) {
@@ -807,110 +895,245 @@ private:
 		inputs.vectorAge = network::ToHalf(static_cast<float>(stateFrame - vectorFrame) / army::SECOND);
 	}
 
-	/* The model decides at the decision point `frame` of an open threat. */
-	void Decide(const Threat& threat, ThreatState& state, int frame)
+	/* The open threats of a moment, joined where their latest events lie within
+	 * MERGE_RADIUS, the most recent first (reason8.context.army.moment_rows). */
+	std::vector<Joined> JoinThreats(int frame, const std::set<int>& open)
+	{
+		std::vector<const Threat*> present;
+		std::vector<std::pair<float, float>> places;
+		for (const Threat& threat : threats.All()) {
+			if (open.count(threat.id) == 0) {
+				continue;
+			}
+			const int known = std::max(threat.KnownAt(frame), 1);
+			present.push_back(&threat);
+			places.emplace_back(threat.xs[known - 1], threat.zs[known - 1]);
+		}
+		const std::vector<int> groups = MergePlaces(places);
+		std::vector<Joined> joined(groups.empty() ? 0 : *std::max_element(groups.begin(), groups.end()) + 1);
+		for (std::size_t index = 0; index < present.size(); ++index) {
+			Joined& group = joined[groups[index]];
+			group.members.push_back(present[index]);
+			const int known = std::max(present[index]->KnownAt(frame), 1);
+			const int latest = present[index]->frames[known - 1];
+			if (latest > group.latest || (latest == group.latest && present[index]->id > group.lead)) {
+				group.latest = latest;
+				group.lead = present[index]->id;
+				group.x = places[index].first;
+				group.z = places[index].second;
+			}
+		}
+		std::stable_sort(joined.begin(), joined.end(), [](const Joined& a, const Joined& b) { return a.latest > b.latest; });
+		if (static_cast<int>(joined.size()) > army::MAX_THREATS) {
+			joined.resize(army::MAX_THREATS);
+		}
+		return joined;
+	}
+
+	/* The model decides the gestures of the moment `frame` for all the open
+	 * threats together (reason8.army.samples): each a drawn answer, then for one
+	 * that moves units the most likely threat, units, place and command, until
+	 * it answers nothing or has given MAX_GESTURES. */
+	void Moment(int frame, const std::set<int>& open, float sinceLastMoment)
 	{
 		const auto start = std::chrono::steady_clock::now();
 		const int stateFrame = frame - 1;
-		const int known = std::max(threat.KnownAt(frame), 1);
-		const float x = threat.xs[known - 1];
-		const float z = threat.zs[known - 1];
+		const std::vector<Joined> joined = JoinThreats(frame, open);
+		if (joined.empty()) {
+			return;
+		}
+		const float x = joined[0].x;
+		const float z = joined[0].z;
 		ArmyEntities entities;
-		ThreatSize size;
-		Gather(stateFrame, x, z, entities, size);
+		ThreatSize unused;
+		std::vector<LiveUnit> friendly, enemies;
+		Gather(stateFrame, x, z, entities, unused, friendly, enemies);
 		ArmyInputs inputs;
-		inputs.SetThreat(ThreatFeatures(threat, frame, size));
 		inputs.frame = frame;
 		inputs.baseDx = network::Offset(static_cast<double>(baseX) - x);
 		inputs.baseDz = network::Offset(static_cast<double>(baseZ) - z);
 		SetVector(inputs, stateFrame);
+		std::vector<std::pair<float, float>> places;
+		const int threatCount = static_cast<int>(joined.size());
+		inputs.counts[army::GROUP_THREATS] = threatCount;
+		for (int slot = 0; slot < threatCount; ++slot) {
+			const Joined& group = joined[slot];
+			places.emplace_back(group.x, group.z);
+			inputs.threatsDx[slot] = OffsetFrom(group.x, x);
+			inputs.threatsDz[slot] = OffsetFrom(group.z, z);
+			int first = std::numeric_limits<int>::max();
+			int known = 0;
+			int kinds = 0;
+			for (const Threat* member : group.members) {
+				first = std::min(first, member->First());
+				known += std::max(member->KnownAt(frame), 1);
+				kinds |= 1 << member->kind;
+			}
+			inputs.threatsKinds[slot] = static_cast<std::uint8_t>(kinds);
+			const ThreatSize size = SizeAt(group.x, group.z, friendly, enemies);
+			const float numbers[army::THREAT_NUMBERS] = {static_cast<float>(group.members.size()),
+				static_cast<float>(frame - first) / army::SECOND, static_cast<float>(known),
+				static_cast<float>(frame - group.latest) / army::SECOND, size.enemyMetal, static_cast<float>(size.enemyUnits),
+				static_cast<float>(size.enemyRadar), static_cast<float>(size.ownArmyUnits), size.ownArmyMetal};
+			for (int number = 0; number < army::THREAT_NUMBERS; ++number) {
+				inputs.threatsNumbers[slot][number] = network::ToHalf(network::SignedLog(numbers[number]));
+			}
+		}
 		ArmySlots slots;
-		FillArmyEntities(inputs, slots, x, z, entities, stateFrame);
-
-		const ArmyNetwork::Encoded encoded = network->Encode(inputs);
-		const std::vector<float> logits = network->What(encoded);
-		std::vector<double> probabilities(logits.size());
-		const float largest = *std::max_element(logits.begin(), logits.end());
-		double sum = 0.0;
-		for (std::size_t index = 0; index < logits.size(); ++index) {
-			probabilities[index] = std::exp(static_cast<double>(logits[index] - largest));
-			sum += probabilities[index];
-		}
-		for (double& probability : probabilities) {
-			probability /= sum;
-		}
-		std::discrete_distribution<int> draw(probabilities.begin(), probabilities.end());
-		int answer = draw(random);
-		const bool moves = answer == army::SEND || answer == army::PULL_BACK || answer == army::IN_PLACE;
-		Planned planned;
-		planned.answer = answer;
-		planned.decided = frame;
-		if (moves && inputs.counts[army::GROUP_ARMY] > 0) {
-			const std::vector<float> given = network->Given(encoded, answer);
-			const std::vector<float> unitLogits = network->Units(encoded, given, inputs);
-			std::array<bool, army::MAX_ARMY> chosen{};
-			int best = 0;
+		FillArmyEntities(inputs, slots, x, z, entities, stateFrame, places);
+		// gestures still waiting for the reaction delay: their units are given and
+		// their threats answered, so that the moment does not decide them again
+		for (const Planned& waiting : pending) {
 			for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
-				chosen[slot] = unitLogits[slot] > 0.f;  // more than an even chance
-				if (unitLogits[slot] > unitLogits[best]) {
-					best = slot;
+				const int id = slots.ids[army::GROUP_ARMY][slot];
+				if (std::find(waiting.units.begin(), waiting.units.end(), id) != waiting.units.end()) {
+					inputs.armyGiven[slot] = 1;
 				}
 			}
-			if (std::none_of(chosen.begin(), chosen.end(), [](bool yes) { return yes; })) {
-				chosen[best] = true;  // a move needs a unit: the most likely one
-			}
-			for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
-				if (chosen[slot]) {
-					planned.units.push_back(slots.ids[army::GROUP_ARMY][slot]);
+			for (int slot = 0; slot < threatCount; ++slot) {
+				for (const Threat* member : joined[slot].members) {
+					if (std::find(waiting.members.begin(), waiting.members.end(), member->id) != waiting.members.end()) {
+						inputs.threatsAnswered[slot] = 1;
+					}
 				}
 			}
-			const ArmyNetwork::Placed placed = network->Where(encoded, given, inputs, chosen);
-			const int anchor = static_cast<int>(
-				std::max_element(placed.anchorLogits.begin(), placed.anchorLogits.end()) - placed.anchorLogits.begin());
-			const std::vector<float> cells = network->Cells(placed, anchor);
-			const int cell = static_cast<int>(std::max_element(cells.begin(), cells.end()) - cells.begin());
-			const std::pair<float, float> offset = army::CellOffset(cell);
-			planned.x = x + placed.anchorPlaces[anchor].first + offset.first;
-			planned.z = z + placed.anchorPlaces[anchor].second + offset.second;
-			const std::vector<float> command = network->Command(placed);
-			planned.command = command[army::ATTACK_MOVE] > command[army::MOVE] ? army::ATTACK_MOVE : army::MOVE;
-		} else if (moves) {
-			answer = army::NONE;  // no army to move
+		}
+		std::string ids;
+		for (int slot = 0; slot < threatCount; ++slot) {
+			for (const Threat* member : joined[slot].members) {
+				ids += (ids.empty() ? "" : ",") + std::to_string(member->id) + (joined[slot].members.size() > 1 ? "/" + std::to_string(slot) : "");
+			}
+		}
+		const int openCount = static_cast<int>(open.size());
+		++totals.moments;
+		for (int position = 0; position < army::MAX_GESTURES; ++position) {
+			const auto gestureStart = position == 0 ? start : std::chrono::steady_clock::now();
+			inputs.SetMoment(position, threatCount, openCount, sinceLastMoment);
+			const ArmyNetwork::Encoded encoded = network->Encode(inputs);
+			const std::vector<float> logits = network->What(encoded);
+			std::vector<double> probabilities(logits.size());
+			const float largest = *std::max_element(logits.begin(), logits.end());
+			double sum = 0.0;
+			for (std::size_t index = 0; index < logits.size(); ++index) {
+				probabilities[index] = std::exp(static_cast<double>(logits[index] - largest));
+				sum += probabilities[index];
+			}
+			for (double& probability : probabilities) {
+				probability /= sum;
+			}
+			std::discrete_distribution<int> draw(probabilities.begin(), probabilities.end());
+			int answer = draw(random);
+			const bool moves = answer == army::SEND || answer == army::PULL_BACK || answer == army::IN_PLACE;
+			Planned planned;
 			planned.answer = answer;
+			planned.decided = frame;
+			int threat = -1;
+			std::array<bool, army::MAX_ARMY> chosen{};
+			if (moves) {
+				std::vector<float> given = network->Given(encoded, answer);
+				const std::vector<float> threatLogits = network->Threats(encoded, given, inputs);
+				threat = static_cast<int>(std::max_element(threatLogits.begin(), threatLogits.begin() + threatCount) - threatLogits.begin());
+				given = network->GivenThreat(encoded, given, threat);
+				const std::pair<float, float> threatPlace = ArmyNetwork::ThreatPlace(inputs, threat);
+				const std::vector<float> unitLogits = network->Units(encoded, given, inputs, threatPlace);
+				// those with more than an even chance; with none the moment ends, as in
+				// reason8.army.rollout
+				for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
+					chosen[slot] = inputs.armyGiven[slot] == 0 && unitLogits[slot] > 0.f;
+				}
+				for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
+					if (chosen[slot]) {
+						planned.units.push_back(slots.ids[army::GROUP_ARMY][slot]);
+					}
+				}
+				if (planned.units.empty()) {
+					answer = army::NONE;  // no unit the model would send
+					planned.answer = answer;
+				} else {
+					const ArmyNetwork::Placed placed = network->Where(encoded, given, inputs, chosen, threatPlace);
+					const int anchor = static_cast<int>(
+						std::max_element(placed.anchorLogits.begin(), placed.anchorLogits.end()) - placed.anchorLogits.begin());
+					const std::vector<float> cells = network->Cells(placed, anchor);
+					const int cell = static_cast<int>(std::max_element(cells.begin(), cells.end()) - cells.begin());
+					const std::pair<float, float> offset = army::CellOffset(cell);
+					planned.x = x + placed.anchorPlaces[anchor].first + offset.first;
+					planned.z = z + placed.anchorPlaces[anchor].second + offset.second;
+					const std::vector<float> command = network->Command(placed);
+					planned.command = command[army::ATTACK_MOVE] > command[army::MOVE] ? army::ATTACK_MOVE : army::MOVE;
+					planned.threatId = joined[threat].lead;
+					for (const Threat* member : joined[threat].members) {
+						planned.members.push_back(member->id);
+					}
+				}
+			}
+			const double milliseconds
+				= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gestureStart).count();
+			Timed(milliseconds);
+			++totals.decided[answer];
+			std::string line = "frame " + std::to_string(frame) + ": moment of " + std::to_string(openCount) + " threats ("
+				+ ids + "): gesture " + std::to_string(position) + " decided " + ANSWER_NAMES[answer] + " (";
+			for (int index = 0; index < army::ANSWERS; ++index) {
+				line += std::string(index == 0 ? "" : " ") + ANSWER_NAMES[index] + " " + Number(probabilities[index]);
+			}
+			line += ")";
+			if (!planned.units.empty()) {
+				line += " for threat " + std::to_string(planned.threatId);
+			}
+			line += " in " + Number(milliseconds) + " ms";
+			Log(line);
+			if (position == 0) {
+				LogInputs(frame, inputs, slots);
+			}
+			if (planned.units.empty()) {
+				return;  // nothing more this moment
+			}
+			for (int member : planned.members) {
+				++states[member].decisions;
+			}
+			// the reaction: a joined threat none of whose members was answered yet waits
+			bool answeredBefore = false;
+			int reactionAt = std::numeric_limits<int>::max();
+			for (int member : planned.members) {
+				answeredBefore = answeredBefore || states[member].answeredOnce;
+				reactionAt = std::min(reactionAt, states[member].reactionAt);
+			}
+			planned.at = answeredBefore ? frame : std::max(frame, reactionAt);
+			if (planned.at > frame) {
+				Log("frame " + std::to_string(frame) + ": threat " + std::to_string(planned.threatId) + ": " + ANSWER_NAMES[answer]
+					+ " waits for the reaction until frame " + std::to_string(planned.at));
+				pending.push_back(planned);
+			} else {
+				Give(planned, frame);
+			}
+			// the next gesture sees these units given their order and the threat answered
+			for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
+				if (!chosen[slot]) {
+					continue;
+				}
+				inputs.armyGiven[slot] = 1;
+				inputs.armyOrder[slot] = static_cast<std::int8_t>(planned.command == army::ATTACK_MOVE ? 1 : 0);
+				inputs.armyOrderDx[slot] = OffsetFrom(planned.x, x);
+				inputs.armyOrderDz[slot] = OffsetFrom(planned.z, z);
+				inputs.armyOrderAge[slot] = 0;
+			}
+			inputs.threatsAnswered[threat] = 1;
 		}
-		const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-		Timed(milliseconds);
-		++state.decisions;
-		++totals.decided[answer];
-		std::string line = "frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + " "
-			+ army::KIND_NAMES[threat.kind] + ": decided " + ANSWER_NAMES[answer] + " (";
-		for (int index = 0; index < army::ANSWERS; ++index) {
-			line += std::string(index == 0 ? "" : " ") + ANSWER_NAMES[index] + " " + Number(probabilities[index]);
-		}
-		line += ") in " + Number(milliseconds) + " ms";
-		Log(line);
-		LogInputs(threat, frame, inputs, slots);
-		if (planned.units.empty()) {
-			return;
-		}
-		planned.at = state.answeredOnce ? frame : std::max(frame, state.reactionAt);
-		if (planned.at > frame) {
-			Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + ": " + ANSWER_NAMES[answer]
-				+ " waits for the reaction until frame " + std::to_string(planned.at));
-			state.pending = std::make_unique<Planned>(planned);
-			return;
-		}
-		Give(threat, state, planned, frame);
 	}
 
-	/* Takes the answer's units from BARb's manager (or another answer) and gives
-	 * them the command in this frame: one action. */
-	void Give(const Threat& threat, ThreatState& state, const Planned& planned, int frame)
+	/* Takes the gesture's units from BARb's manager (or another answer) into
+	 * the task of its threat and gives them the command in this frame: one
+	 * action. */
+	void Give(const Planned& planned, int frame)
 	{
-		state.answeredOnce = true;
+		Threat* threat = threats.Find(planned.threatId);
+		auto found = states.find(planned.threatId);
+		if (threat == nullptr || found == states.end()) {
+			return;
+		}
+		ThreatState& state = found->second;
 		circuit::CMilitaryManager* military = circuit->GetMilitaryManager();
 		if (state.task == nullptr) {
-			state.task = new AnswerTask(military, this, threat.id);  // its first reference is ours
+			state.task = new AnswerTask(military, this, threat->id);  // its first reference is ours
 		}
 		std::vector<CCircuitUnit*> given;
 		int skipped = 0, moved = 0;
@@ -933,18 +1156,22 @@ private:
 				}
 				if (ours) {
 					states[other->second].units.erase(unitId);  // the latest answer has it
-					++moved;
+					// a unit of another member of the joined threat stays in the same answer
+					if (std::find(planned.members.begin(), planned.members.end(), other->second) == planned.members.end()) {
+						++moved;
+						++totals.passed;
+					}
 				} else {
 					++totals.taken;  // from BARb's manager
 				}
 				military->AssignTask(unit, state.task);  // out of its task, into ours
 				state.units.insert(unitId);
-				unitThreat[unitId] = threat.id;
+				unitThreat[unitId] = threat->id;
 			}
 			given.push_back(unit);
 		}
 		if (given.empty()) {
-			Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + ": " + ANSWER_NAMES[planned.answer]
+			Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat->id) + ": " + ANSWER_NAMES[planned.answer]
 				+ " given to no unit: " + std::to_string(skipped) + " could not be taken");
 			ReleaseIfEmpty(state);
 			return;
@@ -953,6 +1180,12 @@ private:
 			state.taken = frame;
 		}
 		++state.answers;
+		for (int member : planned.members) {
+			auto memberState = states.find(member);
+			if (memberState != states.end()) {
+				memberState->second.answeredOnce = true;  // its next answers wait for nothing
+			}
+		}
 		springai::AIFloat3 place(planned.x, 0.f, planned.z);
 		circuit::CTerrainManager::CorrectPosition(place);
 		place.y = circuit->GetMap()->GetElevationAt(place.x, place.z);
@@ -975,15 +1208,64 @@ private:
 			)
 			ids += (ids.empty() ? "" : ",") + std::to_string(unit->GetId());
 		}
+		std::string members;
+		for (int member : planned.members) {
+			if (member != threat->id) {
+				members += (members.empty() ? "" : ",") + std::to_string(member);
+			}
+		}
+		AnsweringGroup group;
+		group.given = frame;
+		for (CCircuitUnit* unit : given) {
+			group.units.insert(unit->GetId());
+		}
+		groups.push_back(group);
+		while (!groups.empty() && frame - groups.front().given > GROUP_EVENTS_WITHIN) {
+			groups.pop_front();
+		}
 		const char* verbs[] = {"sends", "pulls back", "moves in place"};
-		Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + " " + army::KIND_NAMES[threat.kind]
-			+ ": " + verbs[planned.answer] + " " + std::to_string(given.size()) + " units (" + ids + ") to " + Number(place.x)
-			+ " " + Number(place.z) + " by " + (planned.command == army::ATTACK_MOVE ? "attack-move" : "move") + ", decided at frame "
-			+ std::to_string(planned.decided) + ", " + std::to_string(frame - threat.First()) + " frames after the threat began"
+		Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat->id) + " " + army::KIND_NAMES[threat->kind]
+			+ (members.empty() ? "" : " (with " + members + ")") + ": " + verbs[planned.answer] + " "
+			+ std::to_string(given.size()) + " units (" + ids + ") to " + Number(place.x) + " " + Number(place.z) + " by "
+			+ (planned.command == army::ATTACK_MOVE ? "attack-move" : "move") + ", decided at frame "
+			+ std::to_string(planned.decided) + ", " + std::to_string(frame - threat->First()) + " frames after the threat began"
 			+ (unreachable > 0 ? "; " + std::to_string(unreachable) + " to the nearest place they reach" : "")
 			+ (skipped > 0 ? "; " + std::to_string(skipped) + " not taken" : "")
 			+ (moved > 0 ? "; " + std::to_string(moved) + " from another answer" : ""));
 	}
+
+	/* Something happened at `frame` that makes the team decide again. */
+	void Happened(int frame)
+	{
+		// an event known late (a health drop, seen at the next snapshot) may have
+		// happened before the last moment: it still makes the team decide again,
+		// as soon as it can, and must not hide the events known since
+		frame = std::max(frame, lastMoment + 1);
+		happenedAt = happenedAt < 0 ? frame : std::min(happenedAt, frame);
+	}
+
+	/* A unit of an answering group went idle (only its group's first) or was lost
+	 * at `frame` (reason8.context.army.group_frames). */
+	void GroupEvent(int unitId, int frame, bool idle)
+	{
+		for (AnsweringGroup& group : groups) {
+			if (frame <= group.given || frame > group.given + GROUP_EVENTS_WITHIN || group.units.count(unitId) == 0) {
+				continue;
+			}
+			if (idle && group.idled) {
+				continue;
+			}
+			group.idled = group.idled || idle;
+			++totals.groupEvents;
+			Happened(frame);
+		}
+	}
+
+public:
+	/* A unit in an answer went idle, as units do when they arrive. */
+	void UnitIdle(int unitId) { GroupEvent(unitId, Engine()->Game_getCurrentFrame(Id()), true); }
+
+private:
 
 	/* The units of an answer go back to BARb's manager's idle units, which give
 	 * them BARb's next task. */
@@ -1023,6 +1305,79 @@ private:
 		state.taken = -1;
 	}
 
+	/* When a threat closes while open ones are joined with it (as a moment
+	 * joins threats, JoinThreats: the same enemy presence), its units stay in
+	 * the answer, now that of the joined member with the latest event; whether
+	 * it found one. */
+	bool HandOver(const Threat& threat, ThreatState& state, int frame)
+	{
+		ReleaseIfEmpty(state);
+		if (state.task == nullptr) {
+			return true;  // nothing to hand back
+		}
+		std::vector<const Threat*> present = {&threat};
+		std::vector<std::pair<float, float>> places;
+		const int known = std::max(threat.KnownAt(frame), 1);
+		places.emplace_back(threat.xs[known - 1], threat.zs[known - 1]);
+		for (const Threat& other : threats.All()) {
+			if (other.id == threat.id || !other.OpenAt(frame) || states.count(other.id) == 0) {
+				continue;
+			}
+			const int otherKnown = std::max(other.KnownAt(frame), 1);
+			present.push_back(&other);
+			places.emplace_back(other.xs[otherKnown - 1], other.zs[otherKnown - 1]);
+		}
+		const std::vector<int> groups = MergePlaces(places);
+		const Threat* heirThreat = nullptr;
+		int latest = -1;
+		for (std::size_t index = 1; index < present.size(); ++index) {
+			if (groups[index] != groups[0]) {
+				continue;
+			}
+			const int otherKnown = std::max(present[index]->KnownAt(frame), 1);
+			const int last = present[index]->frames[otherKnown - 1];
+			if (heirThreat == nullptr || last > latest || (last == latest && present[index]->id > heirThreat->id)) {
+				heirThreat = present[index];
+				latest = last;
+			}
+		}
+		if (heirThreat == nullptr) {
+			return false;
+		}
+		ThreatState& heir = states[heirThreat->id];
+		circuit::CMilitaryManager* military = circuit->GetMilitaryManager();
+		if (heir.task == nullptr) {
+			heir.task = new AnswerTask(military, this, heirThreat->id);
+		}
+		// the units go back ANSWER_LONGEST after they were first taken, whichever answer has them
+		heir.taken = heir.taken < 0 ? state.taken : std::min(heir.taken, state.taken);
+		int kept = 0;
+		for (int unitId : state.units) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit == nullptr || unit->IsDead() || unit->GetTask() != state.task) {
+				const auto owner = unitThreat.find(unitId);
+				if (owner != unitThreat.end() && owner->second == threat.id) {
+					unitThreat.erase(owner);
+				}
+				continue;
+			}
+			military->AssignTask(unit, heir.task);
+			heir.units.insert(unitId);
+			unitThreat[unitId] = heirThreat->id;
+			++kept;
+		}
+		totals.handedOver += kept;
+		Log("frame " + std::to_string(frame) + ": threat " + std::to_string(threat.id) + " " + army::KIND_NAMES[state.kind]
+			+ ": hands over " + std::to_string(kept) + " units to threat " + std::to_string(heirThreat->id)
+			+ " (the threat closed, joined with that one)");
+		state.units.clear();
+		released.push_back(state.task);
+		state.task = nullptr;
+		state.taken = -1;
+		ReleaseIfEmpty(heir);
+		return true;
+	}
+
 	void ReleaseIfEmpty(ThreatState& state)
 	{
 		if (state.task != nullptr && state.units.empty()) {
@@ -1045,17 +1400,24 @@ private:
 
 	double MeanMilliseconds() const { return timedDecisions > 0 ? totalMilliseconds / timedDecisions : 0.0; }
 
-	/* One line with a decision's inputs as the network got them, for `reason8 bot
-	 * check` to compare with the army table built from the state export. */
-	void LogInputs(const Threat& threat, int frame, const ArmyInputs& inputs, const ArmySlots& slots) const
+	/* One line with a moment's inputs as the network got them at its first
+	 * gesture, for `reason8 bot check` to compare with the army table built from
+	 * the state export. */
+	void LogInputs(int frame, const ArmyInputs& inputs, const ArmySlots& slots) const
 	{
 		std::ostringstream line;
 		char centre[64];
 		std::snprintf(centre, sizeof(centre), "%.2f %.2f", slots.centreX, slots.centreZ);
-		line << "frame " << frame << ": threat " << threat.id << " " << army::KIND_NAMES[threat.kind] << ": inputs at "
-			 << centre << "; threat";
+		line << "frame " << frame << ": moment: inputs at " << centre << "; moment";
 		for (float value : inputs.threat) {
 			line << " " << Number(value);
+		}
+		line << "; threats";
+		for (int slot = 0; slot < inputs.counts[army::GROUP_THREATS]; ++slot) {
+			line << " " << inputs.threatsDx[slot] << ":" << inputs.threatsDz[slot] << ":" << int(inputs.threatsKinds[slot]);
+			for (float value : inputs.threatsNumbers[slot]) {
+				line << ":" << Number(value);
+			}
 		}
 		line << "; base " << inputs.baseDx << " " << inputs.baseDz << "; vector " << (inputs.hasVector ? 1 : 0) << " "
 			 << Number(inputs.vectorAge);
@@ -1116,6 +1478,17 @@ private:
 	bool enemyLeft = false;
 	std::unordered_map<int, std::pair<float, float>> radarPlaces;  // the enemy at the last snapshot
 	std::map<int, ThreatState> states;      // by threat
+	int lastMoment = -1;                    // the frame of the last moment
+	int happenedAt = -1;                    // the first event since that makes the team decide again
+	/* The units of a gesture, whose events make the team decide again. */
+	struct AnsweringGroup {
+		int given = 0;
+		std::set<int> units;
+		bool idled = false;
+	};
+	std::deque<AnsweringGroup> groups;
+	std::set<int> wasOpen;                  // the threats open at the last frame
+	std::vector<Planned> pending;           // gestures waiting for the reaction delay
 	std::unordered_map<int, int> unitThreat;  // a unit taken: the threat whose answer has it
 	std::vector<IUnitTask*> released;       // tasks given back, released next frame
 	std::vector<Structure> ownStructures;
@@ -1126,6 +1499,11 @@ private:
 	struct {
 		std::array<long, army::THREAT_KINDS> threats{};
 		std::array<long, army::ANSWERS> decided{};
+		long moments = 0;
+		long momentsByEvent = 0;  // sooner than DECISION_STEP after the last, for an event
+		long groupEvents = 0;     // answering groups' units going idle or lost
+		long passed = 0;  // units a gesture took from another threat's answer
+		long handedOver = 0;  // units kept for a threat joined with theirs when it closed
 		long taken = 0;
 		long handedBack = 0;
 		long gone = 0;
@@ -1133,6 +1511,11 @@ private:
 		long heldAtEnd = 0;
 	} totals;
 };
+
+void AnswerTask::OnUnitIdle(CCircuitUnit* unit)
+{
+	answers->UnitIdle(unit->GetId());
+}
 
 void AnswerTask::OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*)
 {
