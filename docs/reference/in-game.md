@@ -1169,6 +1169,72 @@ What it logs
   export and the replay of the same game (`reason8/bot/army_inputs.py`,
   [The army model's answers](#the-army-models-answers)).
 
+### Pinging the team
+
+Each bot marks its big fights on the map for its allies
+([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)), with the
+army model on or off; the AI option `team_pings` off turns it off. The rule,
+its thresholds and the limits are in `ai/native/TeamPings.h`, the game's side
+in `ai/native/ArmyAnswers.cpp`; why these numbers is in
+[`team-pings.md`](../research/team-pings.md).
+
+Fights
+: The events of a threat of [Answering threats](#answering-threats) at one
+  place: an event joins the threat's fight that has an event within 1,000 of
+  it and is not over, or begins another. A threat goes on while events of its
+  kind come within a minute, anywhere on the map; a fight is over 30 s after
+  its latest event (however long it lasted), and a later event of the threat
+  there begins another. What the team knows of it: every 5 s, the enemy army
+  in sight within 1,200 of its latest event and the bot's own army within
+  1,000 (the most enemy seen, and the own army then); the value of the bot's
+  finished units the enemy destroyed within 1,000 of any of its events, and
+  how many were structures; the value of enemy units destroyed there while in
+  its sight or radar, of a type it once saw. A loss counts for every fight it
+  lies in. Without the army model the unit classes come from the engine's unit
+  defs (commander, builders, factories, defences and other structures; every
+  other mobile unit is army, scouts by a category named with "scout", weapons
+  that only aim or show a range left out).
+
+When it pings
+: "Bot: Need help", checked every 5 s while the fight goes on (its latest
+  event at most 10 s old): the enemy in sight now at least twice the own army
+  near it, at least 500 lost there, and the fight on course to be big (3,000
+  metal of enemy army in sight now) or big (the most enemy seen, the value
+  lost and the enemy's value lost add up to 5,000 metal) with the bot losing
+  more there than the enemy. "Bot: Held here" when a big fight is over and the
+  enemy lost at least 1,500 and twice what the bot lost; "Bot: Lost here" when
+  it lost at least 2,500 and twice what it saw the enemy lose. The marker goes
+  at the fight's latest event.
+
+Limits
+: At most one "Need help" and one closing ping a fight; 30 s between two pings
+  of a bot, but for how a fight ended after the bot asked for help with it;
+  two pings in any minute of game time for an ally team; no ping of the same
+  sort (help, or how a fight ended) within 1,500 map units and 2 minutes of a
+  teammate's; none before 2:00. The bots of an ally team in one process share
+  these (the first wins); bots in other processes do not see each other's
+  pings. A "Need help" held back is tried again every 5 s while the fight
+  qualifies; a closing ping held back is dropped.
+
+Who sees them
+: The engine sends an AI's marker as its host's, the player who runs it (in
+  the start script, `Host` of the AI's section): it shows under that player's
+  name, to that player's allies, and to spectators only when the host
+  spectates. The bot reads its host from the start script at the start and
+  pings only when the host plays on its ally team or spectates; when the host
+  plays for the enemy, or the script does not say, it does not ping. In the
+  evaluation's games the host spectates: the markers are in the replay, and
+  only spectators would see them.
+
+What it logs
+: With the prefix `Reason8 pings: team <id>:`, whether it pings and who sees
+  the markers; every fight when it is over, with what the team knew of it;
+  every ping, and every ping the rule wanted and a limit held back, with the
+  limit; the totals when the AI is released. `reason8 bot check` counts them
+  (`reason8/bot/team_pings.py`): pings by kind, per game minute and in the
+  busiest minute, the pings held back by kind and by limit, and the fights
+  over and big; a team that pinged with the option off is an error.
+
 ### What a script can see and do
 
 Read from CircuitAI's script bindings (`src/circuit/script/*.cpp`).
@@ -1397,6 +1463,38 @@ The entities
 Before the inputs left out what the team could not know, the enemy's health
 agreed at 64% of decisions and the remembered enemy's mobility differed for
 units seen on radar only.
+
+### The bot's pings
+
+Four games of Supreme Isthmus, seeds 1 and 2 from both sides, the bot (neural
+policy `neural_policy_v1_no_strategy`, `batch_cap` 1, the limits off, the army
+model off) against stock BARb, 20.5 minutes each; per ally team of 8 bots:
+
+| game  | pings | need help | held | lost | a minute | busiest minute | held back |
+| ----- | ----: | --------: | ---: | ---: | -------: | -------------: | --------: |
+| 001-a |    17 |         9 |    4 |    4 |     0.83 |              2 |        44 |
+| 001-b |    19 |        12 |    5 |    2 |     0.93 |              2 |        49 |
+| 002-a |    17 |        11 |    5 |    1 |     0.83 |              2 |        65 |
+| 002-b |    23 |        16 |    2 |    5 |     1.12 |              2 |        90 |
+
+- A team of 8 bots pinged 0.83 to 1.12 times a minute, against 0.68 for a team
+  of 8 players about anything ([`team-pings.md`](../research/team-pings.md));
+  a bot 2.4 times a game (0 to 6; 5 of 32 bots never). Every game reached the
+  team's cap of two in a minute; the first ping came in minute 7 to 10.
+- The limits held back 248 pings the rule wanted: 91 as a fight a teammate had
+  pinged, 83 by the team's two a minute, 74 by a bot's 30 s.
+- Of 381 to 456 fights over a game, 82 to 108 were big (18% to 28%).
+- "Need help" came a median of 86 s after its fight's first event (quartiles
+  54 and 151 s): the bot's fights are long, and the losses that make one go
+  badly add up over them.
+- Typical pings: "Need help" 15 s into a fight with 4,220 enemy seen at most,
+  1,195 against 126 of the bot's army at the time, 645 lost against 180; "Held
+  here" with 3,046 enemy seen, 370 lost against 1,890; "Lost here" with 4,138
+  lost (6 structures) against 1,241.
+- Every ping is in the replay, a point of the spectating host with its label,
+  and every game passed `reason8 bot check`. With `team_pings=off` (seed 1
+  from both sides, 20.5 minutes) each bot logged that it was off, followed no
+  threats, and the replays hold no drawings.
 
 ### The neural policy's orders
 
