@@ -129,6 +129,21 @@ construction
 
 tower
 : A structure with build power and no build list (construction turrets).
+  Players leave them on fight: in the first 150 games of the validation split
+  of the decision table, 29,143 of the 31,228 construction turrets finished
+  (93%) got a fight command, a patrol almost never (107 commands), and fight
+  was 40% of all commands to turrets. Nearly all of them come from players'
+  widgets (`AICOMMAND`), BAR's own for immobile builders first, which give a
+  turret fight again whenever it falls idle: a median of 8 a turret, the first
+  a median 10 s after it is finished. The first command almost every turret
+  gets (30,915 of 31,228) is the low build priority BAR's builder priority
+  widget gives it. By hand players give turrets reclaim (51% of their
+  commands), repair (28%) and guard (10%), fight 1%. A fight is not an order
+  of the table: the turret is busy on it, and the repair and reclaim commands
+  the widgets give it in between become its rows, so turrets are 17% of the
+  table's rows, most of them assists from `AICOMMAND`. The bot gives its
+  turrets the same fight as that widget and takes no decisions for them
+  ([`in-game.md`](in-game.md#when-the-model-decides)).
 
 other
 : A mobile unit with build power and no build list (resurrection bots).

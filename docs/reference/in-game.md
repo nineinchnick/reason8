@@ -562,14 +562,17 @@ Reason8 bot: team 0: state at frame 900: wind 9.79049, metal 1013.07 of 1100 +6.
 
 For the whole game, from its first second, the bot decides the next order for
 every unit with build power that has nothing to do (the commander, factories,
-construction units, construction turrets and the others) by consulting one
-model of the team's state, as
+construction units and the others) by consulting one model of the team's
+state, as
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-decides. The bot is one player: it notices an idle builder and gives it
-something to do, as a person does; the builder is what the decision is about,
-not who makes it. There is no option for it: our library decides whenever the
-AI's folder has a model. With the engine's own library, or in `BARbLimited`,
-which has no model, BARb decides every order.
+decides. Construction turrets are played as players play them: once finished,
+a turret is given one fight next to its own place and left alone; the model
+does not decide for it (Construction turrets, below). The bot is one player:
+it notices an idle builder and gives it something to do, as a person does; the
+builder is what the decision is about, not who makes it. There is no option
+for it: our library decides whenever the AI's folder has a model. With the
+engine's own library, or in `BARbLimited`, which has no model, BARb decides
+every order.
 
 The model
 
@@ -680,13 +683,12 @@ Carrying it out
     the builder (within 1,600, facing the middle of the map, not overlapping a
     site another order of the bot plans, reachable safely); when there is
     none, a site where the structure can stand (below);
-  - a job, on the nearest target within 1,500 that the builder can reach, or
-    within its build range for a construction turret. To repair, a damaged
-    finished unit of the team or an ally; to assist, a unit under construction
-    (help build it) or a factory of the team that is the bottleneck (guard it,
-    below); to reclaim, a feature with metal or energy in it (a rock, a wreck
-    or a tree); to resurrect, a wreck. A feature is reclaimed or resurrected
-    by one order at a time.
+  - a job, on the nearest target within 1,500 that the builder can reach. To
+    repair, a damaged finished unit of the team or an ally; to assist, a unit
+    under construction (help build it) or a factory of the team that is the
+    bottleneck (guard it, below); to reclaim, a feature with metal or energy
+    in it (a rock, a wreck or a tree); to resurrect, a wreck. A feature is
+    reclaimed or resurrected by one order at a time.
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
@@ -870,6 +872,38 @@ flowchart TD
     history -->|"idle, stuck, timed out"| idle
 ```
 
+Construction turrets
+
+: A construction turret takes no decisions. When it is finished and idle,
+  after its reaction delay, the bot gives it one fight command, and that is
+  its order for the rest of the game. On a fight, a builder finds work in its
+  reach by itself: it helps build or repairs a unit there, then reclaims a
+  feature (with the meta option, enemy units too). That is how players play
+  turrets: in the held-out games of the decision table 93% of construction
+  turrets get a fight ([`context-dataset.md`](context-dataset.md#builders)),
+  almost all from BAR's own widget for immobile builders (`ImmobileBuilder`,
+  on by default), which gives a turret, when it is created and whenever it
+  falls idle, a fight with the meta option to a place 50 from it on each axis
+  towards the middle of the map. The bot gives the same command, and puts the
+  turret on low build priority, as BAR's builder priority widget (on by
+  default) puts players' turrets: a turret on low priority spends only the
+  metal and energy that the other builders and the factories leave, so that
+  helping every build in its reach does not take the economy from them. A
+  fight ends once its builder is within 64 of its place, and a turret cannot
+  move, so a fight to a place about 70 away never ends: the turret looks for
+  work again every slow update and is never idle, with one command. A fight to
+  its own place would end each time it found nothing, and a turret cannot take
+  the repeat state (`canrepeat` is false in every faction's turret file). The
+  move state is left as the unit file gives it, maneuver, as the widget sets
+  it: on hold position a turret would not help its factories build units, on
+  roam it would help allies build too. BARb gives a finished turret its low
+  build priority and then leaves it to the idle hook, which gives the fight;
+  the order is a task of ours, which BARb's managers leave alone, and the
+  turret no longer counts as idle build power. Should the turret be found with
+  an empty queue (BARb or an event cleared it), the bot's check of builders
+  with nothing to do, once a second, ends the order and the turret is given
+  its fight again.
+
 Until when
 
 : The whole game, first contact or not. BARb never takes the builders over;
@@ -961,7 +995,12 @@ Log
   An order ends with `ended done`, `unfinished` (the builder is idle and what
   it started is still under construction), `nothing started`, `stuck`,
   `timed out` (a guard of a minute), `not needed` (a guard of a factory that
-  is no longer the bottleneck) or `destroyed`.
+  is no longer the bottleneck) or `destroyed`. A construction turret put on
+  fight logs
+  `on fight next to its own place; the model does not decide for it`, which
+  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
+  among the own orders' ends; a turret takes no decisions, so `by_kind` has
+  none for `tower`.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model

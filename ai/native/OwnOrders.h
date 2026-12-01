@@ -34,6 +34,7 @@ enum class Command {
 	RECLAIM,     // reclaim a feature
 	RESURRECT,   // resurrect a wreck
 	GUARD,       // guard a factory or builder, which assists it
+	FIGHT,       // fight next to its own place: a construction turret finds its own work
 	WAIT,        // no command: the model chose nothing, decide again later
 };
 
@@ -46,6 +47,7 @@ inline const char* CommandName(Command command)
 		case Command::RECLAIM: return "reclaim";
 		case Command::RESURRECT: return "resurrect";
 		case Command::GUARD: return "guard";
+		case Command::FIGHT: return "fight";
 		case Command::WAIT: return "wait";
 	}
 	return "?";
@@ -150,10 +152,29 @@ struct OwnOrder {
  * by itself, so an order queued after it would never be carried out, and it
  * only ends by its time (GUARD_FRAMES), which the library follows for the
  * order the builder is on first. A guard is therefore the first and only
- * order of its batch, never a later one (BatchTakes). */
+ * order of its batch, never a later one (BatchTakes); so is a turret's fight
+ * (TurretFightPlace), which never ends. */
 inline bool EndsBatch(const OwnOrder& order)
 {
-	return order.command == Command::GUARD || order.command == Command::WAIT;
+	return order.command == Command::GUARD || order.command == Command::FIGHT || order.command == Command::WAIT;
+}
+
+/* A construction turret's fight goes to a place this far from it on each
+ * axis, towards the middle of the map, as BAR's own widget for immobile
+ * builders gives it: a fight ends once its builder is within 64 of the place,
+ * and a turret cannot move, so a fight to a place about 70 away never ends,
+ * while one to its own place would end each time it found nothing. */
+constexpr float TURRET_FIGHT_OFFSET = 50.f;
+/* The command option that lets a fight reclaim enemy units too (the
+ * engine's META_KEY), as that widget gives it. */
+constexpr short META_OPTION = 4;
+
+/* The place of the fight of a turret at `x`, `z` on a map of `width` and
+ * `height`. */
+inline std::pair<float, float> TurretFightPlace(float x, float z, float width, float height)
+{
+	return {x > width / 2 ? x - TURRET_FIGHT_OFFSET : x + TURRET_FIGHT_OFFSET,
+		z > height / 2 ? z - TURRET_FIGHT_OFFSET : z + TURRET_FIGHT_OFFSET};
 }
 
 /* Whether `order` may be queued as a later order of a batch. */

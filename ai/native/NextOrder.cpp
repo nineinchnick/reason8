@@ -60,6 +60,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <tuple>
 #include <unordered_set>
 #include <iterator>
 #include <utility>
@@ -183,6 +184,9 @@ const char* const SEARCH_REFUSED_REASON = "the site search budget of this decisi
 /* Why an assist cannot be given when the only targets were factories that
  * are not the bottleneck (FactoryHelp.h). */
 const char* const NO_FACTORY_NEEDS_HELP = "no factory needs help and nothing is under construction";
+/* What the log says of a construction turret put on fight (`reason8 bot
+ * check` counts the line). */
+const char* const FIGHT_LINE = "on fight next to its own place; the model does not decide for it";
 /* The engine's command ids a builder's work is read from (the state export's
  * work lines read the engine's worker task). */
 constexpr int CMD_GUARD_ID = 25;
@@ -638,6 +642,16 @@ public:
 		const auto previous = orders.find(unit->GetId());
 		if (previous != orders.end()) {  // idle again without our task hearing of it
 			EndOrder(unit, previous->second.order.startedUnit >= 0 ? End::UNFINISHED : End::NOTHING_STARTED);
+		}
+		if (Kind(unit->GetCircuitDef()) == TOWER) {
+			// as players play them, left alone to find its own work; the model does not decide for it
+			OwnOrder fight = NewOrder(unit, "fight");
+			fight.command = Command::FIGHT;
+			std::tie(fight.x, fight.z) = TurretFightPlace(fight.x, fight.z,
+				circuit::CTerrainManager::GetTerrainWidth(), circuit::CTerrainManager::GetTerrainHeight());
+			fight.place = "next to its own place";
+			Busy(fight.unitId, fight.givenFrame);  // not idle build power from now on
+			return Give(unit, fight);
 		}
 		std::string answer = Decide(unit);
 		std::optional<OwnOrder> order;
@@ -1746,7 +1760,9 @@ private:
 		for (const OwnOrder& queued : batch) {
 			ClaimFor(queued);
 		}
-		if (order.command == Command::WAIT) {
+		if (order.command == Command::FIGHT) {
+			Log(Who(order.unitId) + ": " + FIGHT_LINE);
+		} else if (order.command == Command::WAIT) {
 			Log(Who(order.unitId) + ": waits " + std::to_string(NOTHING_WAIT_FRAMES / FRAMES_PER_SEC)
 				+ " s, then the model decides again");
 		} else {
@@ -1868,6 +1884,14 @@ private:
 				}
 				return true;
 			}
+			case Command::FIGHT:
+				// helps build, repairs and reclaims in reach, enemy units too (meta); to a
+				// place it cannot get within 64 of, it never ends (TurretFightPlace). At low
+				// build priority, as BAR's own widget sets players' turrets: it spends only
+				// what the other builders and the factories leave
+				unit->CmdBARPriority(0.f);
+				engineUnit->Fight(at, static_cast<short>(options | META_OPTION), INT_MAX);
+				return true;
 			case Command::WAIT:
 				return true;
 		}
@@ -2064,7 +2088,7 @@ private:
 			if (end == End::NOTHING_STARTED && order.command != Command::BUILD && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (end != End::DESTROYED && EndedAtOnce(order.answer, done, lasted)) {
+			if (end != End::DESTROYED && order.command != Command::FIGHT && EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}

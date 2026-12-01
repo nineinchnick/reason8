@@ -357,6 +357,22 @@ def test_guards_are_counted_by_kind_of_builder():
     assert "open_guards" not in next_order.summary(teams[0])
 
 
+def test_turrets_on_fight_take_no_decisions():
+    lines = [
+        "frame 900: armnanotc 6 tower: on fight next to its own place; the model does not "
+        "decide for it",
+        "frame 950: armcom 1 commander: model chose armmex 0.90; 1 of 2 possible of 9 at 10% or "
+        "more: armmex 0.90",
+        "frame 2000: armnanotc 6 tower: fight ended done after 1100 frames",
+    ]
+    teams: dict[int, dict] = {}
+    for line in lines:
+        next_order.count_line(teams, 0, line)
+    team = next_order.summary(teams[0])
+    assert team["towers_on_fight"] == 1 and teams[0]["own_ends"] == {}
+    assert team["idle_builders"] == 1 and "tower" not in team["by_kind"]
+
+
 def test_a_fallback_is_part_of_its_decision():
     lines = [
         # nothing reaches 10% but what cannot be given: the library falls back to the next

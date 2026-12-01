@@ -146,6 +146,14 @@ void AGuardIsTheLastOrderOfItsBatch()
 	EXPECT(!reason8::EndsBatch(build) && reason8::BatchTakes(build));
 	EXPECT(reason8::EndsBatch(guard));  // nothing is queued after a guard
 	EXPECT(!reason8::BatchTakes(guard));  // nor is a guard queued after another order
+	OwnOrder fight;
+	fight.command = reason8::Command::FIGHT;
+	EXPECT(reason8::EndsBatch(fight) && !reason8::BatchTakes(fight));  // a turret's fight never ends
+	EXPECT(std::string(reason8::CommandName(reason8::Command::FIGHT)) == "fight");
+	// towards the middle of the map, 50 on each axis: further than 64 from the turret
+	EXPECT(reason8::TurretFightPlace(100.f, 7000.f, 8192.f, 8192.f) == std::make_pair(150.f, 6950.f));
+	EXPECT(reason8::TurretFightPlace(8000.f, 100.f, 8192.f, 8192.f) == std::make_pair(7950.f, 150.f));
+	EXPECT(std::hypot(reason8::TURRET_FIGHT_OFFSET, reason8::TURRET_FIGHT_OFFSET) > 64.f);
 }
 
 void TheFirstStructureOfABatchSetsThePriority()

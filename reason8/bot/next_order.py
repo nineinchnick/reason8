@@ -416,6 +416,10 @@ GAVE = re.compile(
 #: How one of the bot's own orders ended.
 ORDER_END = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) ended ([a-z ]+) after (\d+) frames$")
 WAITS = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): waits \d+ s, then the model decides again$")
+#: A construction turret put on fight, as players leave theirs: the model does not decide
+#: for it (``FIGHT_LINE`` of ``ai/native/NextOrder.cpp``). How its order ended is not one of
+#: the own orders' ends.
+ON_FIGHT = re.compile(r"frame \d+: \w+ \d+ \w+: on fight next to its own place")
 PLACED_AGAIN = re.compile(r"frame (\d+): (\w+) (\d+) (\w+): (\w+) placed again, ")
 MODEL = re.compile(r"model (\S+) \((.*)")
 MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
@@ -539,6 +543,7 @@ def new_team() -> dict:
         # how much of that fell in the first `EARLY_MINUTES`
         "guards": {},
         "open_guards": {},  # by builder unit: (frame, builder kind) of a guard not ended yet
+        "towers_on_fight": 0,  # construction turrets put on fight (again after an empty queue)
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
     }
@@ -613,7 +618,9 @@ def count_refused(counts: dict, frame: int) -> None:
 def count_line(teams: dict[int, dict], team: int, text: str) -> None:
     """Add one ``Reason8 next order: team N: <text>`` log line to its team's counts."""
     counts = teams.setdefault(team, new_team())
-    if INPUTS.match(text):
+    if ON_FIGHT.match(text):
+        counts["towers_on_fight"] += 1
+    elif INPUTS.match(text):
         counts["inputs_logged"] += 1
     elif BARB_ORDERED.match(text):
         counts["barb_orders"] += 1
@@ -673,6 +680,8 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
             counts["extractors"]["other free spot"] = (
                 counts["extractors"].get("other free spot", 0) + 1
             )
+    elif (end := ORDER_END.match(text)) and end.group(5) == "fight":
+        pass  # a turret's fight: not one of the own orders
     elif end := ORDER_END.match(text):
         how = end.group(6)
         counts["own_ends"][how] = counts["own_ends"].get(how, 0) + 1
