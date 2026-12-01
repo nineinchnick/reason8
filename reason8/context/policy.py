@@ -643,8 +643,29 @@ def join_chunk(
     features = read("features")
     rows = target_status(resolve_feature_targets(rows, features))
     snapshots = read("units").filter(pl.col("frame") <= span_frames)
-    positions = read("positions").filter(pl.col("frame") <= span_frames)
-    places = unit_places(events, snapshots, positions)
+    positions = entities.position_rows(
+        [state_tables.table_path(stem, "positions") for stem in stems],
+        chunk["match_id"].to_list(),
+        span_frames,
+    )
+    # the places of the builders and targets only: positions are of every unit each second
+    wanted = (
+        pl.concat(
+            [
+                rows.select("match_id", pl.col("builder_id").cast(pl.Int32).alias("unit_id")),
+                rows.select("match_id", pl.col("target_unit").cast(pl.Int32).alias("unit_id")),
+            ]
+        )
+        .drop_nulls()
+        .unique()
+    )
+    places = unit_places(
+        events,
+        snapshots,
+        positions.join(wanted, on=["match_id", "unit_id"], how="semi").join(
+            chunk.select("match_id", "replay"), on="match_id"
+        ),
+    )
     rows = with_target_places(with_builder_places(rows, places), places)
     rows = with_spots(rows, spots, extractors, SPOT_RADIUS)
     rows = with_batches(rows)
