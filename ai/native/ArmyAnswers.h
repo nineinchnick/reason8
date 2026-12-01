@@ -22,7 +22,14 @@
  * answer to a threat waits for a reaction delay drawn from players' times
  * (army_reactions.json). The AI option `army_model` turns it on or off.
  * Every line goes to the engine log with the prefix
- * "Reason8 army: team <id>: ". */
+ * "Reason8 army: team <id>: ".
+ *
+ * The same threats, followed with the army model on or off, make the bot's
+ * pings to its team (TeamPings.h): a marker on the map where a big fight goes
+ * badly ("Need help"), and where one ended held or lost, within limits shared
+ * by the bots of a process. The AI option `team_pings` (on by default) turns
+ * them off. Without the army model the unit classes come from the engine's
+ * unit defs. Their lines have the prefix "Reason8 pings: team <id>: ". */
 
 #ifndef REASON8_ARMY_ANSWERS_H
 #define REASON8_ARMY_ANSWERS_H
@@ -54,8 +61,8 @@ public:
 	virtual void ReadUnits(int stateFrame, std::vector<LiveUnit>& friendly, std::vector<LiveUnit>& enemies) = 0;
 };
 
-/* Starts the army answers of an AI whose builders' side is `world`; whether
- * the army model answers threats. */
+/* Starts the army answers and the pings of an AI whose builders' side is
+ * `world`; whether the army model answers threats. */
 bool StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
 
 /* Called on every frame of an AI, after the governor and the next orders. */
