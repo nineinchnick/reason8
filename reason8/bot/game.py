@@ -135,9 +135,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, required=True, help="where to write the script")
 
 
+#: Options a game of ours gives the evaluated AI unless told otherwise: the full inputs of
+#: every few decisions logged, so that `reason8 bot check` can compare them with the state
+#: export. A lobby game leaves the option at its default, off.
+CHECKED_OPTIONS = {"log_inputs": "on"}
+
+
 def parse_options(options: list[str]) -> dict[str, str]:
-    """``KEY=VALUE`` arguments as a mapping."""
-    parsed = {}
+    """``KEY=VALUE`` arguments as a mapping, after `CHECKED_OPTIONS`."""
+    parsed = dict(CHECKED_OPTIONS)
     for option in options:
         key, equals, value = option.partition("=")
         if not equals:

@@ -23,6 +23,11 @@ inline const char* const COMMANDER = "commander";
 inline const char* const FACTORY = "factory";
 inline const char* const CONSTRUCTION = "construction";
 inline const char* const TOWER = "tower";
+/* The AI option that turns on the lines of every few decisions' full inputs
+ * (and the policy's entities, the army model's inputs), which only
+ * `reason8 bot check` needs, to compare them with a state export; off by
+ * default, so a lobby game's log keeps the decisions alone. */
+inline const char* const LOG_INPUTS_OPTION = "log_inputs";
 inline const char* const OTHER_BUILDER = "other";
 
 /* The idle builder the next order is for. A model reads whatever else it

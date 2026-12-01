@@ -45,6 +45,10 @@ Pings: per team and in all, the map pings the bot gave its team about big fights
   the limits held back, and the fights that were over and big
   (`reason8.bot.team_pings`); pings with the option off are an error.
 
+Inputs: the comparisons with --state, --model and --policy need the full inputs the
+  library logs only with the AI option log_inputs on, as evaluation games and
+  `reason8 bot game` set it; a log without them says so in `notes` and compares nothing.
+
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
   (`reason8.bot.live_state`).
@@ -173,6 +177,14 @@ TEAM_TEXT = re.compile(r"team (\d+): (.*)")
 WAIT = re.compile(r"unit \d+ idle, answering in (\d+) s")
 
 
+#: How the library says that it logs no inputs, and what the check says then when a
+#: comparison was asked for.
+INPUTS_OFF = "the inputs of decisions are not logged"
+NO_INPUTS = (
+    "the AI ran with the option log_inputs off (the default outside evaluation games), so "
+    "the log has no inputs or entities of the builders' decisions and no inputs of the army's; "
+    "they were not compared with the state export"
+)
 FRAME = re.compile(r"\bframe (\d+)\b")
 FRAMES_PER_MINUTE = 30 * 60
 
@@ -312,6 +324,13 @@ def check_infolog(infolog: Path, ai_short_name: str, teams_played: set[int] | No
         "pings_by_team": pings,
         "pings": team_pings.total(pings) if pings else None,
         "errors": errors,
+        "notes": [],
+        # teams whose AI said it logs no inputs (the AI option log_inputs off)
+        "inputs_off_teams": sorted(
+            team
+            for team, lines in next_order_lines.items()
+            if any(line.startswith(INPUTS_OFF) for line in lines)
+        ),
     }
 
 
@@ -373,6 +392,8 @@ def run(args: argparse.Namespace) -> int:
             for team, lines in sorted(order_lines.items())
             if any(policy_inputs.FOLLOWS_LINE.search(line) for line in lines)
         }
+    if (args.state or args.model or args.policy) and log["inputs_off_teams"]:
+        log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
             order_lines, args.state, Replay(document).meta.get("map")

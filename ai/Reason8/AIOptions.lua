@@ -17,6 +17,9 @@
 --   army_model           Whether the army model answers threats (ADR 0017).
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
+--   log_inputs           Whether the full inputs of every few decisions are
+--                        logged, for `reason8 bot check` to compare with a
+--                        state export; off in a lobby game.
 
 local options = {
 	{
@@ -136,6 +139,25 @@ local options = {
 		min = 1,
 		max = 16,
 		step = 1,
+	},
+	{
+		key = 'log_inputs',
+		name = 'Log inputs',
+		desc = 'Whether the full inputs of every few decisions are logged, for comparing them with a state export; the decisions themselves are always logged.\nkey: log_inputs',
+		type = 'list',
+		def = 'off',
+		items = {
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The log has the decisions, not their inputs',
+			},
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'The inputs of every fourth decision and the entities of every 32nd are logged',
+			},
+		},
 	},
 	{
 		key = 'army_model',
