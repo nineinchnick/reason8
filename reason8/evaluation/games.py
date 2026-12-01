@@ -2,9 +2,9 @@
 
 Usage::
 
-    # Reason8 against stock BARb, 30 seeds, each played twice with the AIs swapped
+    # Reason8 against stock BARb, 10 seeds, each played twice with the AIs swapped
     uv run reason8 eval games --data-dir data/bar --game "Beyond All Reason test-32018-ad135b9" \\
-        --engine-dir data/bar/engine-variants/reason8 --seeds 30 --jobs 6 \\
+        --engine-dir data/bar/engine-variants/reason8 --seeds 10 --jobs 6 \\
         --out data/eval/reason8-vs-barb
     # the A/A test: stock BARb against itself, the same way
     uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
@@ -294,7 +294,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ai", default="Reason8", help="the AI evaluated")
     parser.add_argument("--opponent", default="BARb", help="the AI it is compared with")
     parser.add_argument("--sides", nargs=2, default=("Armada", "Cortex"))
-    parser.add_argument("--seeds", default="30", help="30 (1 to 30), 5-12 or 1,4,9")
+    parser.add_argument(
+        "--seeds",
+        default="10",
+        help="10 (1 to 10, the default: 20 games, ADR 0003), 5-12 or 1,4,9",
+    )
     parser.add_argument("--minutes", type=float, default=8.5, help="game time of each game")
     parser.add_argument("--jobs", type=int, default=6, help="games at a time (about 6 GB each)")
     parser.add_argument("--timeout", type=float, default=1800, help="seconds per game")
