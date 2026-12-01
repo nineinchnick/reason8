@@ -64,6 +64,8 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
+#: The tables of the models the bot plays today: the evaluation and the bot's checks read
+#: their unit types and spots, which a model's inputs are numbered by.
 POLICY_TABLE = "policy_v1"
 DECISION_TABLE = "context_v3"
 OUT = "answering"

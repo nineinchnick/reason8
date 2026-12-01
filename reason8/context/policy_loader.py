@@ -1,7 +1,7 @@
 """Read the policy table for training: the orders of a split with the entities before each.
 
     from reason8.context.policy_loader import PolicyDataset
-    dataset = PolicyDataset("data/datasets/policy_v1", "validation")
+    dataset = PolicyDataset("data/datasets/policy_v2", "validation")
     for match_id in dataset.match_ids:
         rows = dataset.decisions(match_id)          # the orders of the game (Polars)
         game = dataset.game(match_id)               # its entities (GameEntities)

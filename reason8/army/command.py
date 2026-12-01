@@ -2,14 +2,14 @@
 
 Usage::
 
-    uv run reason8 army prepare                  # -> data/cache/army_samples_v2/
-    uv run reason8 army train                    # -> data/models/army_v2.pt
-    uv run reason8 army train --without enemies --name army_v2_no_enemies
-    uv run reason8 army score data/models/army_v2.pt ... --split validation
-    uv run reason8 army rollout data/models/army_v2.pt --out rollout.json
-    uv run reason8 army export data/models/army_v2.pt   # -> .r8army next to it
+    uv run reason8 army prepare                  # -> data/cache/army_samples_v4/
+    uv run reason8 army train                    # -> data/models/army_v4.pt
+    uv run reason8 army train --without enemies --name army_v4_no_enemies
+    uv run reason8 army score data/models/army_v4.pt ... --split validation
+    uv run reason8 army rollout data/models/army_v4.pt --out rollout.json
+    uv run reason8 army export data/models/army_v4.pt   # -> .r8army next to it
     uv run reason8 army vectors                  # tests/models/army_vectors.json
-    uv run reason8 army vectors --model data/models/army_v2.pt
+    uv run reason8 army vectors --model data/models/army_v4.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
 
 `prepare` turns every moment of the army table into fixed-size arrays, one sample per
@@ -39,7 +39,7 @@ from reason8.context import army
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
 
-NAME = "army_v2"
+NAME = "army_v4"
 #: The trees' file whose skill quantiles the army model's file records: the model shares
 #: the builders' team vector.
 TREES = "whole_game/builder_v2.json"

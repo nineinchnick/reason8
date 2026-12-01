@@ -3,10 +3,10 @@ and what they did about them, and the moments a model decides whether to send an
 
 Usage::
 
-    uv run reason8 context army                  # policy_v1's games -> data/datasets/army_v2/
+    uv run reason8 context army                  # policy_v2's games -> data/datasets/army_v4/
     uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 
-The policy table (`reason8.context.policy`, ``policy_v1``) holds the orders of builders and
+The policy table (`reason8.context.policy`, ``policy_v2``) holds the orders of builders and
 factories. The first army model answers threats: it sends groups of army units to a front
 attack, a raid, a hurt commander or an enemy seen near the base, and pulls them back, as
 players do. This table holds what it learns from, for the same games and splits, with the
@@ -103,8 +103,8 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "army_v2"
-FORMAT = "reason8.army/2"
+NAME = "army_v4"
+FORMAT = "reason8.army/4"
 #: The policy table whose games, splits and entity timelines this table uses.
 POLICY_TABLE = policy.NAME
 #: Games a worker builds the tables of at a time, and workers at once.

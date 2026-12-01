@@ -3,7 +3,7 @@ jobs, with the builders that got it and the game state at its frame.
 
 Usage::
 
-    uv run reason8 context build        # the re-simulated games of the sample -> context_v3/
+    uv run reason8 context build        # the re-simulated games of the sample -> context_v4/
     uv run reason8 context build --out data/datasets/context_try --sample other.parquet
 
 The build orders are the rows of the opening dataset (`reason8.openings.dataset`,
@@ -25,7 +25,7 @@ unit events make (`unit_changes`), the same units `reason8.headless.standing` re
 and build power the same way. Building again reads whatever games are re-simulated by
 then and rewrites the table. docs/reference/context-dataset.md describes every column.
 
-The output, in ``<data dir>/datasets/context_v3/``:
+The output, in ``<data dir>/datasets/context_v4/``:
 
 ``train.parquet``, ``validation.parquet``, ``test.parquet``
     One row per order and builder (``decision_index``, ``builder_index``): the columns of
@@ -80,8 +80,8 @@ from reason8.paths import data_dir, partition
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "context_v3"
-FORMAT = "reason8.context/3"
+NAME = "context_v4"
+FORMAT = "reason8.context/4"
 SOURCE_DATASET = openings.NAME
 #: How far into each game the table goes by default: to the end of its state, the whole
 #: game in state format 8 (a span longer than any game; format 7 games stop at 20 minutes,
