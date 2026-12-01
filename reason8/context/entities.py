@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -295,6 +296,42 @@ def timelines(
         name: frame.join(ids, on="replay").select(list(TIMELINES[name])).cast(TIMELINES[name])  # type: ignore[arg-type]
         for name, frame in found.items()
     }
+
+
+def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict[str, pl.DataFrame]:
+    """The timelines of one game from all its state tables (`reason8.headless.tables.
+    read_game`), as `match_id`."""
+    rows = found["game"]
+    moving = (
+        rows.select("replay", "unit_defs")
+        .explode("unit_defs")
+        .unnest("unit_defs")
+        .select("replay", pl.col("name").alias("unit_def"), (~pl.col("static")).alias("moves"))
+    )
+    return timelines(
+        found["events"],
+        found["units"],
+        found["features"],
+        found["reclaim"],
+        found["visibility"],
+        found["work"],
+        moving,
+        pl.DataFrame({"replay": [rows["replay"][0]], "match_id": [match_id]}),
+    )
+
+
+def read_timelines(directory: Path, split: str, match_id: int) -> dict[str, pl.DataFrame]:
+    """The timelines of one game of a split of a policy table (`directory`), each sorted
+    file filtered to the game; a timeline the table lacks is empty."""
+    found = {}
+    for name, schema in TIMELINES.items():
+        path = directory / "timelines" / name / f"{split}.parquet"
+        found[name] = (
+            pl.scan_parquet(path).filter(pl.col("match_id") == match_id).collect()
+            if path.is_file()
+            else pl.DataFrame(schema=schema)
+        )
+    return found
 
 
 # --- one game at a frame

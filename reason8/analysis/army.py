@@ -57,7 +57,7 @@ import polars as pl
 from reason8.analysis import unit_classes as classes
 from reason8.context import builders
 from reason8.context import table as decision_table
-from reason8.context.entities import TIMELINES, GameEntities
+from reason8.context.entities import GameEntities, read_timelines
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.paths import data_dir
@@ -1293,12 +1293,7 @@ def analyse_game(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     match_id, replay, split = game_row["match_id"], game_row["replay"], game_row["split"]
     span = min(int(game_row["until_frame"] or SPAN_FRAMES), SPAN_FRAMES)
     policy = settings["policy"]
-    timelines = {
-        name: pl.scan_parquet(policy / "timelines" / name / f"{split}.parquet")
-        .filter(pl.col("match_id") == match_id)
-        .collect()
-        for name in TIMELINES
-    }
+    timelines = read_timelines(policy, split, match_id)
     teams = settings["teams"].get(match_id, {})
     spots = settings["spots"].filter(pl.col("map") == game_row["map"])
     game = Game(

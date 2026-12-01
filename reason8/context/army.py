@@ -86,7 +86,7 @@ from reason8.analysis import army as analysis
 from reason8.analysis import unit_classes as classes
 from reason8.context import builders, policy
 from reason8.context import table as decision_table
-from reason8.context.entities import TIMELINES
+from reason8.context.entities import read_timelines
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.openings import dataset as openings
@@ -1465,12 +1465,7 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     match_id, replay, split = game_row["match_id"], game_row["replay"], game_row["split"]
     # the policy table's span of the game: the whole game, or where its state ends
     span = int(game_row["until_frame"])
-    timelines = {
-        name: pl.scan_parquet(settings["policy"] / "timelines" / name / f"{split}.parquet")
-        .filter(pl.col("match_id") == match_id)
-        .collect()
-        for name in TIMELINES
-    }
+    timelines = read_timelines(settings["policy"], split, match_id)
     teams = settings["teams"].get(match_id, {})
     game = analysis.Game(
         timelines,

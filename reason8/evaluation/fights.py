@@ -149,23 +149,7 @@ def load_game(stem: Path, settings: Settings) -> tuple[analysis.Game, dict[str, 
     """The game's state tables and the army table's view of it."""
     found = tables.read_game(stem)
     rows = found["game"]
-    name = rows["replay"][0]
-    moving = (
-        rows.select("replay", "unit_defs")
-        .explode("unit_defs")
-        .unnest("unit_defs")
-        .select("replay", pl.col("name").alias("unit_def"), (~pl.col("static")).alias("moves"))
-    )
-    timelines = entities.timelines(
-        found["events"],
-        found["units"],
-        found["features"],
-        found["reclaim"],
-        found["visibility"],
-        found["work"],
-        moving,
-        pl.DataFrame({"replay": [name], "match_id": [0]}),
-    )
+    timelines = entities.game_timelines(found)
     teams = {int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row["gaia"]}
     spots = settings.spots.filter(pl.col("map") == rows["map"][0]).select("spot", "x", "z", "metal")
     game = analysis.Game(

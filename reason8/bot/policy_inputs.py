@@ -100,23 +100,7 @@ def game_entities(
 
         game = tables.to_tables(read_lines(state), tables.replay_name(state))
     rows = game["game"]
-    replay = rows["replay"][0]
-    moving = (
-        rows.select("replay", "unit_defs")
-        .explode("unit_defs")
-        .unnest("unit_defs")
-        .select("replay", pl.col("name").alias("unit_def"), (~pl.col("static")).alias("moves"))
-    )
-    lines = entities.timelines(
-        game["events"],
-        game["units"],
-        game["features"],
-        game["reclaim"],
-        game["visibility"],
-        game["work"],
-        moving,
-        pl.DataFrame({"replay": [replay], "match_id": [0]}),
-    )
+    lines = entities.game_timelines(game)
     teams = {
         int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
     }

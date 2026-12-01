@@ -154,22 +154,7 @@ class TableGame:
             game = tables.to_tables(read_lines(state), tables.replay_name(state))
         rows = game["game"]
         name = rows["replay"][0]
-        moving = (
-            rows.select("replay", "unit_defs")
-            .explode("unit_defs")
-            .unnest("unit_defs")
-            .select("replay", pl.col("name").alias("unit_def"), (~pl.col("static")).alias("moves"))
-        )
-        timelines = entities.timelines(
-            game["events"],
-            game["units"],
-            game["features"],
-            game["reclaim"],
-            game["visibility"],
-            game["work"],
-            moving,
-            pl.DataFrame({"replay": [name], "match_id": [0]}),
-        )
+        timelines = entities.game_timelines(game)
         teams = {
             int(row["team"]): int(row["ally_team"])
             for row in rows["teams"][0]

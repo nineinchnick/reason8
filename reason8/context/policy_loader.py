@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from reason8.context.entities import TIMELINES, GameEntities, TeamView
+from reason8.context.entities import GameEntities, TeamView, read_timelines
 
 MAX_UNITS = 512
 MAX_FEATURES = 256
@@ -60,12 +60,7 @@ class PolicyDataset:
 
     def timelines(self, match_id: int) -> dict[str, pl.DataFrame]:
         """The entity timelines of one game."""
-        return {
-            name: pl.scan_parquet(self.directory / "timelines" / name / f"{self.split}.parquet")
-            .filter(pl.col("match_id") == match_id)
-            .collect()
-            for name in TIMELINES
-        }
+        return read_timelines(self.directory, self.split, match_id)
 
     def _game(self, match_id: int) -> GameEntities:
         return GameEntities(
