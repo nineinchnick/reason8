@@ -94,3 +94,20 @@ def test_health_rows_put_full_health_at_the_finish_of_format_8_structures():
     rows = entities.health_rows(health, units, versions)
     # replay b is of format 7: nothing; the line of the finishing frame wins
     assert rows.select("replay", "unit_id", "frame", "health_pct").rows() == [("a", 1, 30, 80)]
+
+
+def test_sighted_since_reads_the_coverage_grid():
+    found = tables()
+    found["coverage"] = pl.DataFrame(
+        {"match_id": [1, 1], "ally_team": [0, 0], "frame": [150, 300]}
+        | {"cell": [100, 100], "columns": [4, 4], "los": ["82", "00"]},
+        schema=TIMELINES["coverage"],
+    )
+    game = GameEntities(found, {0: 0}, SPOTS, VOCABULARY, [])
+    x = np.array([50.0, 50.0, 250.0, 150.0])
+    z = np.array([50.0, 50.0, 150.0, 50.0])
+    since = np.array([100, 150, 100, 100])
+    # squares 0 and 6 (row 1, column 2) were in sight at 150, nothing at 300
+    assert game.sighted_since(0, x, z, since, 400).tolist() == [True, False, True, False]
+    assert game.sighted_since(0, x, z, since, 140).tolist() == [False] * 4
+    assert game.sighted_since(1, x, z, since, 400).tolist() == [False] * 4

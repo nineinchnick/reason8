@@ -24,6 +24,10 @@ tables (`reason8.headless.tables`):
     from state format 8, a finished structure's health each second it changed, and full
     health when it was finished. Before format 8 finished structures are in no snapshot,
     and their health is unknown.
+``coverage``
+    from state format 8, the squares of a grid over the map in each ally team's sight
+    every 5 s, so that a structure seen before and destroyed out of sight is known to be
+    gone once the team sees its place again.
 ``features``
     the reclaimable features: type, place, when they appeared and went, their metal and
     energy when they appeared, and the unit a wreck can be resurrected as; ``reclaim``
@@ -131,6 +135,14 @@ HEALTH_SCHEMA = {
     "frame": pl.Int32,
     "health_pct": pl.Int16,
 }
+COVERAGE_SCHEMA = {
+    "match_id": pl.Int64,
+    "ally_team": pl.Int16,
+    "frame": pl.Int32,
+    "cell": pl.Int32,  # the size of a square, in map units
+    "columns": pl.Int16,
+    "los": pl.String,  # a bit per square, row by row, four to a hex digit
+}
 WORK_SCHEMA = {
     "match_id": pl.Int64,
     "unit_id": pl.Int32,
@@ -148,6 +160,7 @@ TIMELINES = {
     "work": WORK_SCHEMA,
     "positions": POSITION_SCHEMA,
     "health": HEALTH_SCHEMA,
+    "coverage": COVERAGE_SCHEMA,
 }
 
 
@@ -337,18 +350,22 @@ def timelines(
     positions: pl.DataFrame | None = None,
     health: pl.DataFrame | None = None,
     versions: pl.DataFrame | None = None,
+    coverage: pl.DataFrame | None = None,
 ) -> dict[str, pl.DataFrame]:
     """The timelines (`TIMELINES`) of a chunk of games from their state tables. `moving`
     says which unit types move (``replay``, ``unit_def``, ``moves``), `match_ids` gives each
-    ``replay`` its ``match_id``. `positions` and `health` are the tables of state format 8,
-    and `versions` the state format of each replay (``replay``, ``version``); without them,
-    or for games of an earlier format, those timelines are empty."""
+    ``replay`` its ``match_id``. `positions`, `health` and `coverage` are the tables of
+    state format 8, and `versions` the state format of each replay (``replay``,
+    ``version``); without them, or for games of an earlier format, those timelines are
+    empty."""
     units = unit_rows(events, moving)
     if positions is None:
         positions = pl.DataFrame(schema={"replay": pl.String, **POSITION_SCHEMA})
     if health is None or versions is None:
         health = pl.DataFrame(schema={"replay": pl.String, **HEALTH_SCHEMA})
         versions = pl.DataFrame(schema={"replay": pl.String, "version": pl.Int16})
+    if coverage is None:
+        coverage = pl.DataFrame(schema={"replay": pl.String, **COVERAGE_SCHEMA})
     found = {
         "units": units,
         "places": place_rows(events, snapshots, units),
@@ -358,6 +375,7 @@ def timelines(
         "work": work.with_columns(pl.col("replay").cast(pl.String)),
         "positions": positions.with_columns(pl.col("replay").cast(pl.String)),
         "health": health_rows(health, units, versions),
+        "coverage": coverage.with_columns(pl.col("replay").cast(pl.String)),
     }
     ids = match_ids.select(pl.col("replay").cast(pl.String), pl.col("match_id").cast(pl.Int64))
     return {
@@ -388,6 +406,7 @@ def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict
         positions=found.get("positions"),
         health=found.get("health"),
         versions=rows.select("replay", "version"),
+        coverage=found.get("coverage"),
     )
 
 
@@ -516,6 +535,8 @@ class GameEntities:
             "frame"
         ].to_numpy().astype(np.int64)
         self.health_value = _array(health, "health_pct", np.float32, np.nan) / 100
+        self._coverage = tables.get("coverage", pl.DataFrame(schema=COVERAGE_SCHEMA))
+        self._sighted: dict[int, tuple[np.ndarray, float, int]] = {}
 
         sight = tables["sight"]
         self.sight_unit = _array(sight, "unit_id", np.int32, -1)
@@ -620,6 +641,51 @@ class GameEntities:
         seen = _pick(self.health_key & 0xFFFFFFFF, found, -1)
         found[seen < np.broadcast_to(np.asarray(since), unit_ids.shape)] = -1
         return _pick(self.health_value, found, np.nan).astype(np.float32)
+
+    def _sighted_squares(self, ally_team: int) -> tuple[np.ndarray, float, int]:
+        """The squares the ally team had in sight and when, as keys (square << 32 |
+        frame), sorted; the size of a square and the columns of the grid."""
+        if ally_team not in self._sighted:
+            rows = self._coverage.filter(pl.col("ally_team") == ally_team).sort("frame")
+            keys = np.zeros(0, np.int64)
+            cell, columns = 1.0, 0
+            if rows.height:
+                cell, columns = float(rows["cell"][0]), int(rows["columns"][0])
+                bits = np.array(
+                    [
+                        np.unpackbits(
+                            np.frombuffer(
+                                bytes.fromhex(text.ljust(2 * -(-len(text) // 2), "0")), np.uint8
+                            )
+                        )[: 4 * len(text)]
+                        for text in rows["los"].to_list()
+                    ]
+                )
+                sample, square = np.nonzero(bits)
+                keys = np.sort(
+                    (square.astype(np.int64) << 32)
+                    | rows["frame"].to_numpy()[sample].astype(np.int64)
+                )
+            self._sighted[ally_team] = (keys, cell, columns)
+        return self._sighted[ally_team]
+
+    def sighted_since(
+        self, ally_team: int, x: np.ndarray, z: np.ndarray, since: np.ndarray, frame: int
+    ) -> np.ndarray:
+        """Whether the ally team had each place in sight after `since` and by `frame`, by
+        the coverage grid (state format 8; false without one)."""
+        keys, cell, columns = self._sighted_squares(ally_team)
+        if keys.size == 0 or np.size(x) == 0:
+            return np.zeros(np.size(x), bool)
+        square = (np.floor(np.asarray(z) / cell) * columns + np.floor(np.asarray(x) / cell)).astype(
+            np.int64
+        )
+        last = np.searchsorted(keys, (square << 32) | np.int64(frame), side="right") - 1
+        found = last >= 0
+        at = keys[np.maximum(last, 0)]
+        found &= (at >> 32) == square
+        found &= (at & 0xFFFFFFFF) > np.asarray(since)
+        return found
 
     def at(self, frame: int, team: int) -> TeamView:
         """What `team` had at `frame` (after that frame's events): its own and allied

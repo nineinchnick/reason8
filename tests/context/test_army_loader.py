@@ -153,3 +153,49 @@ def test_radar_blips_show_only_what_radar_tells():
     index = later.remembered["unit_id"].tolist().index(8)
     assert later.remembered["moves"][index]
     assert later.remembered["x"][index] != 990
+
+
+def test_a_structure_destroyed_out_of_sight_is_forgotten_once_its_place_is_seen():
+    vocabulary = ["armpw", "armsolar", "corak", "corsolar", "<radar>"]
+    found = timelines()
+    # the solar seen on radar (990, 990) dies at 200; ally team 0 sees its square at 300
+    found["units"] = found["units"].with_columns(
+        pl.when(pl.col("unit_id") == 8)
+        .then(200)
+        .otherwise(pl.col("until_frame"))
+        .alias("until_frame")
+    )
+    columns, cell = 4, 256
+    square = (990 // cell) * columns + 990 // cell
+    bits = "".join("1" if index == square else "0" for index in range(columns * columns))
+    found["coverage"] = pl.DataFrame(
+        {"match_id": [1], "ally_team": [0], "frame": [300], "cell": [cell]}
+        | {"columns": [columns], "los": [f"{int(bits, 2):04x}"]},
+        schema=TIMELINES["coverage"],
+    )
+    entities = GameEntities(found, {0: 0, 1: 1}, SPOTS, vocabulary, [])
+    steps = pl.DataFrame(
+        schema={
+            "unit_ids": pl.List(pl.Int32),
+            "frame": pl.Int64,
+            "command": pl.String,
+            "point_x": pl.Float64,
+            "point_z": pl.Float64,
+            "group_id": pl.Int64,
+        }
+    )
+    hurt = pl.DataFrame(
+        schema={
+            "team": pl.Int32,
+            "frame": pl.Int64,
+            "unit_id": pl.Int32,
+            "class": pl.String,
+            "x": pl.Float64,
+            "z": pl.Float64,
+            "how": pl.String,
+            "moves": pl.Boolean,
+        }
+    )
+    game = ArmyGame(entities, steps, hurt, np.zeros(len(vocabulary), np.int16))
+    assert 8 in game.at(250, 0).remembered["unit_id"].tolist()  # dead, not seen since
+    assert 8 not in game.at(310, 0).remembered["unit_id"].tolist()
