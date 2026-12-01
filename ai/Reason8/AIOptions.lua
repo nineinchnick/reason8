@@ -5,7 +5,7 @@
 --                        only copy; the game archive has none for this AI.
 --   profile     = hard   The only profile the variant is built with.
 --
--- Four are Reason8's own, read by our BARb library:
+-- These are Reason8's own, read by our BARb library:
 --   command_budget       How the AI keeps to the action budget of ADR 0004.
 --   reaction_delays      Whether idle units wait as long as a player takes
 --                        to notice them (ADR 0004).
@@ -14,6 +14,9 @@
 --                        trained on.
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
+--   army_model           Whether the army model answers threats (ADR 0017).
+--   team_pings           Whether the bot marks big fights on the map for its
+--                        team; on unless turned off.
 
 local options = {
 	{
@@ -150,6 +153,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'BARb\'s military manager keeps the army',
+			},
+		},
+	},
+	{
+		key = 'team_pings',
+		name = 'Team pings',
+		desc = 'Whether the bot marks big fights on the map for its allies: Bot: Need help, Bot: Held here, Bot: Lost here.\nkey: team_pings',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'A marker when a big fight goes badly, and when one is held or lost',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'No markers',
 			},
 		},
 	},

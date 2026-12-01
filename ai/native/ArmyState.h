@@ -605,6 +605,18 @@ public:
 	/* A new unit got the id of one remembered: forget the old one. */
 	void Forget(int unitId) { entries.erase(unitId); }
 
+	/* Where the team last saw `unitId` and its type (-1 unless once in sight),
+	 * into `seen`; false for a unit it never saw. */
+	bool Find(int unitId, Remembered& seen) const
+	{
+		const auto found = entries.find(unitId);
+		if (found == entries.end()) {
+			return false;
+		}
+		seen = {unitId, found->second.defId, found->second.x, found->second.z, found->second.until, found->second.moves};
+		return true;
+	}
+
 	/* The enemies remembered at `frame`. */
 	std::vector<Remembered> At(int frame)
 	{

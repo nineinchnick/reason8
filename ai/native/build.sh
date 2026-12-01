@@ -139,7 +139,7 @@ cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/StandIn.h" "$here/Trees.h" "$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
 	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
-	"$here/ArmyState.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$barb/src/"
+	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	echo "$build_header" >"$barb/src/Reason8Build.h"
@@ -167,7 +167,7 @@ cmake_options=(-G Ninja -Wno-dev
 	-DBUILD_spring-dedicated=OFF)
 test_options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
 tests=(test_budget test_next_order test_own_orders)
-json_tests=(test_army_state)
+json_tests=(test_army_state test_team_pings)
 vectors=$(realpath "$here/../../tests/models/builder_vectors.json")
 policy_vectors=$(realpath "$here/../../tests/models/policy_vectors.json")
 army_vectors=$(realpath "$here/../../tests/models/army_vectors.json")
