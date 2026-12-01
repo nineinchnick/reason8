@@ -561,6 +561,9 @@ against stock BARb on the same spots
 Each seed is played twice with the sides swapped. The A/A test, stock BARb
 against itself, sets how many seeds a comparison needs. `eval breakdown` says
 where the economy went, minute by minute, and does the same for human games.
+`eval fights` compares two runs by the fights at every threat and the economy
+at 10:00, and says whether they differ; a run against its repeat is the null
+test ([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
 ```mermaid
 sequenceDiagram
@@ -597,6 +600,8 @@ uv run reason8 eval breakdown --humans "Supreme Isthmus" --games 300 \
     --out data/eval/humans-supreme-isthmus/breakdown
 # the A/A test
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
+# a change against the bot without it, played in the same batch
+uv run reason8 eval fights data/eval/without-change data/eval/with-change
 ```
 
 A game with a `result.json` is not played again, so an interrupted run goes on
