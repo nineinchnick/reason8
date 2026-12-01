@@ -34,6 +34,7 @@ from reason8.context import check as context_check
 from reason8.context import measure as context_measure
 from reason8.context import policy as context_policy
 from reason8.context import queues as context_queues
+from reason8.context import rebuild as context_rebuild
 from reason8.context import sample as context_sample
 from reason8.context import table as context_table
 from reason8.data import download, sync
@@ -109,6 +110,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("army", context_army, "army steps, threats, the answers to them and decision points"),
             ("army-baselines", army_baselines, "score the rules an army model has to beat"),
             ("queues", context_queues, "compare the tables' units of orders with their queues"),
+            ("rebuild", context_rebuild, "rebuild the tables and samples, resumable, one command"),
         ],
     ),
     ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
