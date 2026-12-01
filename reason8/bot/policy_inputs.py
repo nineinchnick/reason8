@@ -100,7 +100,9 @@ def game_entities(
 
         game = tables.to_tables(read_lines(state), tables.replay_name(state))
     rows = game["game"]
-    lines = entities.game_timelines(game)
+    # the library places units as the 5 s snapshots of format 7 do: compare
+    # with the same until it reads places each second and structures' health
+    lines = entities.game_timelines(game, format_8=False)
     teams = {
         int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
     }

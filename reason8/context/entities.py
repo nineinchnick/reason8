@@ -406,9 +406,13 @@ def position_rows(
     return pl.concat(frames) if frames else pl.DataFrame(schema=POSITION_SCHEMA)
 
 
-def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict[str, pl.DataFrame]:
+def game_timelines(
+    found: Mapping[str, pl.DataFrame], match_id: int = 0, format_8: bool = True
+) -> dict[str, pl.DataFrame]:
     """The timelines of one game from all its state tables (`reason8.headless.tables.
-    read_game`), as `match_id`."""
+    read_game`), as `match_id`. Without `format_8` the timelines that format adds
+    (positions, structures' health, sight coverage) are left empty, as for a game of
+    format 7."""
     rows = found["game"]
     moving = (
         rows.select("replay", "unit_defs")
@@ -425,10 +429,10 @@ def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict
         found["work"],
         moving,
         pl.DataFrame({"replay": [rows["replay"][0]], "match_id": [match_id]}),
-        positions=found.get("positions"),
-        health=found.get("health"),
+        positions=found.get("positions") if format_8 else None,
+        health=found.get("health") if format_8 else None,
         versions=rows.select("replay", "version"),
-        coverage=found.get("coverage"),
+        coverage=found.get("coverage") if format_8 else None,
     )
 
 
