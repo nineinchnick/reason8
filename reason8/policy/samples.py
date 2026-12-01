@@ -79,6 +79,13 @@ FACTORIES = 4
 STRATEGY_MINUTES = (10, 20)
 #: Games whose samples a process makes at a time: 25 games take about 1 GB.
 GAMES_PER_CHUNK = 25
+#: Steps of the training split after this frame (20 minutes) can be kept at a share
+#: (`--late-share`): a step is 7 KB of samples, every step of the 2,991 whole games about
+#: 85 GB, and a third of the training steps come after 20:00, so half of those saves about
+#: 8 GB. The held-out splits keep every step, so that the scores by minute are those of all
+#: steps. By default every step is kept.
+LATE_FRAME = 20 * 60 * 30
+LATE_SHARE = 1.0
 
 # what an order is, for its target and for scoring
 (
@@ -649,17 +656,33 @@ def meta_arrays(steps: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
 _DATASETS: dict[str, PolicyDataset] = {}
 
 
+def kept_steps(steps: pl.DataFrame, late_share: float) -> pl.DataFrame:
+    """`steps` of the training split with those after `LATE_FRAME` kept at `late_share`,
+    drawn by a hash of the step so that the same are kept each time; other splits whole."""
+    if late_share >= 1 or steps.height == 0 or steps["split"][0] != "train":
+        return steps
+    draw = pl.struct(*PLAYER, "step_idx").hash(seed=8) % 1_000_000
+    return steps.filter((pl.col("frame") <= LATE_FRAME) | (draw < int(late_share * 1_000_000)))
+
+
 def part_samples(
-    part: Path, policy_dir: Path, inputs: Inputs, out: Path, type_moves: np.ndarray
+    part: Path,
+    policy_dir: Path,
+    inputs: Inputs,
+    out: Path,
+    type_moves: np.ndarray,
+    late_share: float = 1.0,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
-    directory `out` as one NumPy file per array; their count and how long it took."""
+    directory `out` as one NumPy file per array; their count and how long it took. The
+    training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`)."""
     started = time.monotonic()
     columns = list(dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical]))
-    steps = (
+    steps = kept_steps(
         pl.read_parquet(part, columns=columns)
         .filter(pl.col("step_idx").is_not_null())
-        .sort(*PLAYER, "step_idx")
+        .sort(*PLAYER, "step_idx"),
+        late_share,
     )
     split = steps["split"][0]
     if split not in _DATASETS:
@@ -733,12 +756,16 @@ def complete(directory: Path) -> bool:
     return (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
-def renumber_masks(part: Path, inputs: Inputs, out: Path) -> None:
-    """Write the builders' masks of the samples of `part` again, numbered as `inputs`."""
-    steps = (
-        pl.read_parquet(part, columns=[*PLAYER, "step_idx", "game_version", "builder_unit"])
+def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
+    """Write the builders' masks of the samples of `part` again, numbered as `inputs`, for
+    the steps `part_samples` kept with `late_share`."""
+    steps = kept_steps(
+        pl.read_parquet(
+            part, columns=[*PLAYER, "split", "step_idx", "frame", "game_version", "builder_unit"]
+        )
         .filter(pl.col("step_idx").is_not_null())
-        .sort(*PLAYER, "step_idx")
+        .sort(*PLAYER, "step_idx"),
+        late_share,
     )
     keys = [
         f"{game}|{unit}" for game, unit in steps.select("game_version", "builder_unit").iter_rows()
@@ -757,11 +784,13 @@ def prepare(
     workers: int,
     games_per_chunk: int = GAMES_PER_CHUNK,
     steps_dir: Path | None = None,
+    late_share: float = LATE_SHARE,
     log=lambda message: print(message, file=sys.stderr, flush=True),
 ) -> dict[str, Any]:
     """Write the samples of every split of the decision table `table_dir` and the policy
     table `policy_dir` to `out`, with the inputs of `trees_file`, using `workers`
-    processes; the manifest written next to them.
+    processes; the manifest written next to them. The training split keeps its steps
+    after `LATE_FRAME` at `late_share`.
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
@@ -787,7 +816,7 @@ def prepare(
     log(f"{len(parts)} steps files in {time.monotonic() - started:.0f} s")
     done = [part for part in parts if complete(out / part.stem.split("-")[1] / part.stem)]
     for part in done:
-        renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem)
+        renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem, late_share)
     if done:
         log(f"{len(done)} chunks already done, their masks numbered again")
     context = multiprocessing.get_context("spawn")
@@ -800,7 +829,13 @@ def prepare(
             split = part.stem.split("-")[1]
             futures.append(
                 pool.submit(
-                    part_samples, part, policy_dir, inputs, out / split / part.stem, type_moves
+                    part_samples,
+                    part,
+                    policy_dir,
+                    inputs,
+                    out / split / part.stem,
+                    type_moves,
+                    late_share,
                 )
             )
         for future in futures:
@@ -833,6 +868,8 @@ def prepare(
             "sequence": SEQUENCE,
             "grid": GRID,
             "cell": CELL,
+            "late_frame": LATE_FRAME,
+            "late_share": late_share,
         },
         "samples": {
             split: sum(

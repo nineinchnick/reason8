@@ -52,6 +52,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer.add_argument(
         "--steps", type=Path, default=None, help="resume a run from its steps directory"
     )
+    preparer.add_argument(
+        "--late-share",
+        type=float,
+        default=samples.LATE_SHARE,
+        help="the share of the training steps after 20:00 kept "
+        f"(default: {samples.LATE_SHARE}; 1 keeps all)",
+    )
 
     trainer = commands.add_parser("train", help="train the policy by imitation")
     trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -114,6 +121,7 @@ def run(args: argparse.Namespace) -> int:
             args.workers,
             args.games_per_chunk,
             args.steps,
+            args.late_share,
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
