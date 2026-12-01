@@ -11,7 +11,7 @@ Usage::
 
 `reason8 eval report` compares the AIs' economy; this pass says where it went. It reads
 the state tables every evaluation game keeps (`reason8.headless.tables`), and the same
-tables of the re-simulated human replays (``data/state-v7``), so the bot, BARb and human
+tables of the re-simulated human replays (``data/state-v8``), so the bot, BARb and human
 players at the same position are measured the same way.
 
 Every unit type gets a kind from its unit file (`unit_kind`): ``extractor``, ``energy``,

@@ -88,8 +88,8 @@ SOURCE_DATASET = openings.NAME
 #: games are re-simulated for (state format 7), or only the openings (`OPENING`).
 WHOLE_GAME_SECONDS = 20 * 60
 OPENING = "opening"
-#: The data directory's area of the re-simulations that go that far (`reason8 sync`).
-STATE_AREA = "state-v7"
+#: The data directory's area of the re-simulated games (`reason8 sync`): state format 8.
+STATE_AREA = "state-v8"
 #: The last table of the openings only, which `reason8 context measure` reads by default:
 #: it holds every step in memory, which the whole-game table's steps do not fit in.
 OPENING_TABLE = "context_v2"
@@ -156,7 +156,7 @@ def sample_drawn(sample_path: Path | None) -> dict[str, Any] | None:
 
 
 def state_dir() -> Path:
-    """The state tables of the 20-minute re-simulations (state format 7) the table is built
+    """The state tables of the re-simulated games (state format 8) the tables are built
     from."""
     return data_dir() / STATE_AREA
 

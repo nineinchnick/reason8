@@ -48,6 +48,7 @@ from pathlib import Path
 
 import polars as pl
 
+from reason8.context.table import state_dir
 from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_OUT = REPO_ROOT / "ai" / "Reason8" / "factory_counts.json"
@@ -402,7 +403,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"the decision table (default: <data dir>/datasets/{DEFAULT_CONTEXT})",
     )
     parser.add_argument(
-        "--state", type=Path, help="the re-simulated games' state (default: <data dir>/state-v7)"
+        "--state", type=Path, help="the re-simulated games' state (default: <data dir>/state-v8)"
     )
     parser.add_argument(
         "--game-data", type=Path, default=Path("data/bar"), help="the installed game content"
@@ -417,7 +418,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     context = args.context or data_dir() / "datasets" / DEFAULT_CONTEXT
-    state = args.state or data_dir() / "state-v7"
+    state = args.state or state_dir()
     if not context.is_dir():
         raise SystemExit(f"no decision table at {context}: run `reason8 context build`")
     orders = factory_orders(context).collect()
