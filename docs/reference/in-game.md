@@ -1058,16 +1058,18 @@ Checked against training
 With `bot build --army-model` and the AI option `army_model` on, the bot
 answers threats to it with the army model of
 [ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)
-(`ai/native/ArmyAnswers.cpp`), while BARb's military manager keeps the army
-otherwise. Without the file, or with the option off (the default), BARb's
-manager keeps the whole army.
+(`ai/native/ArmyAnswers.cpp`), all its open threats together, while BARb's
+military manager keeps the army otherwise. Without the file, or with the
+option off (the default), BARb's manager keeps the whole army.
 
 The model
 : `reason8/army.r8army` in the AI folder
-  ([`army-model-file.md`](army-model-file.md)): `army_v1_converged`, the full
-  model trained to convergence. The library reads the 1.7 MB file once per
-  process and evaluates it in plain C++. A file it cannot read is logged and
-  the bot plays without it.
+  ([`army-model-file.md`](army-model-file.md)): `army_v2`, the model of
+  moments that follow events. The library reads the file once per process and
+  evaluates it in plain C++. A file it cannot read, of an earlier format (such
+  as `army_v1_converged`'s, which answered one threat at a time) or whose
+  moment features or sizes are not the library's is refused when it is read:
+  the library logs why, and BARb's military manager keeps the whole army.
 
 Threats
 : The library sees the threats the army table defines
@@ -1077,73 +1079,94 @@ Threats
   falling 3 points between two 5 s snapshots while an enemy damaged the team,
   a loss) make economy, front, away and commander threats by the unit's class
   and how far it is from the team's nearest finished structure; enemy army
-  entering sight or radar within 1,200 of a structure, of a type the team
-  knows, makes a sighting; enemy army in sight worth 1,500 metal within 2,500
-  of the structures, looked at every 5 s, is massing. An event within a minute
-  of the last of its kind continues that threat. A threat is open from its
-  first event to 30 s after its latest, at most 2 minutes.
+  entering sight within 1,200 of a structure makes a sighting (on radar the
+  team does not know it is army); enemy army in sight worth 1,500 metal within
+  2,500 of the structures, looked at every 5 s, is massing. An event within a
+  minute of the last of its kind continues that threat. A threat is open from
+  its first event to 30 s after its latest, at most 2 minutes.
 
 When it decides
-: At the threat's first event and every 5 s after while it is open, from the
-  state of the frame before. A threat that begins after the frame's update
-  decides one frame late; one whose first event is known late (a health drop,
-  seen at the next snapshot) decides from the next point of its 5 s grid.
+: At a moment, from the state of the frame before, while any threat is open:
+  when something happens, and 5 s after the last moment otherwise. What
+  happens is a threat opening (or opening again with a new event), enemy army
+  sighted or a unit or structure lost in an open threat, and an answering
+  group's own event: the units of one of its gestures going idle (the first,
+  as units do when they arrive at their place) or one of them lost, within 2
+  minutes of the gesture. A moment comes no sooner than 1 s after the last, so
+  a burst of events makes one. Every open threat is decided at once: those
+  whose latest events lie within 800 of each other (linked one to the next)
+  are joined into one, the most recent first, at most 8. A threat that opens
+  after the frame's update is decided one frame late; one whose first event is
+  known late (a health drop, seen at the next snapshot) when it is known.
 
 The inputs
 : Built as `reason8 army prepare` builds a sample (`ArmyState.h`): the
-  threat's features (its kind, age, events so far and since the last, the
-  enemy army in sight and on radar within 1,200 of its latest event, the own
-  army within 1,000), the minute and the team's start against the threat; the
-  team vector of the builders' last decision, with its age; and the entities
-  nearest the threat's latest event: the own army with each unit's current
-  order (the team's last step to it, from every command the governor sends,
-  folded into steps as the table folds a player's gestures) and kept group,
-  the enemy in sight or radar, own units hurt in the last 30 s, the enemy seen
-  before and not now at its last seen place (structures always, mobile units
-  for 2 minutes, a unit's type only if it was once in sight), and the allies'
-  army. Places are those of the state export's snapshots, as for the policy.
+  moment's features (gestures before, the joined threats, the threats open and
+  the seconds since the last moment, at most 60), the minute and the team's
+  start against the most recent threat; every joined threat (its place, kinds,
+  members, age, events so far and since the latest, the enemy army in sight
+  and on radar within 1,200 of it, the own army within 1,000, and whether a
+  gesture of the moment answered it); the team vector of the builders' last
+  decision, with its age; and the entities nearest any of the threats: the own
+  army with each unit's current order (the team's last step to it, from every
+  command the governor sends, folded into steps as the table folds a player's
+  gestures) and kept group, the enemy in sight or radar, own units hurt in the
+  last 30 s, the enemy seen before and not now at its last seen place
+  (structures always, mobile units for 2 minutes, a unit's type only if it was
+  once in sight), and the allies' army. Places are those of the state export's
+  snapshots, as for the policy; an enemy on radar only has no type, no health,
+  and the place radar shows.
 
 The answer
-: Drawn from the model's probabilities: send, pull back, move in place,
-  another order or nothing (the last two do nothing). For an answer that moves
-  units, the units the model gives more than an even chance (at least the most
-  likely one), the most likely anchor and cell, and move or attack-move,
-  whichever is more likely. A place no chosen unit can reach becomes, for each
-  unit, the nearest place it can (BARb's terrain manager).
+: Gestures, one after the other, each one action: an answer drawn from the
+  model's probabilities (send, pull back, move in place, another order or
+  nothing; the last two end the moment), then for one that moves units the
+  most likely threat, the units the model gives more than an even chance (at
+  least the most likely one; none a gesture of the moment already gave an
+  order), the most likely anchor and cell, and move or attack-move, whichever
+  is more likely. The next gesture sees those units with their new order and
+  the threat answered; a moment has at most 3. A place no chosen unit can
+  reach becomes, for each unit, the nearest place it can (BARb's terrain
+  manager).
 
 Taking units and handing them back
-: The answer's units are taken from BARb's military manager into a task of
-  BARb's player-controlled type, as BARb's own `UnitControl` does, so BARb's
-  manager leaves them alone, and get the move or attack-move in one frame: one
-  action of the budget, through the governor, as a player's click on a
-  selection. A unit being built, retreating to repair, or not in BARb's army
-  is not taken; one already in another answer moves to the latest. When the
-  threat closes, at most 2 minutes after it began, the units go back to BARb's
-  manager's idle units, which give them BARb's next task; a bound of 150 s
-  from when the units were first taken backs that up. A unit that dies or is
-  captured leaves its answer then. By the time the AI is released, BARb has
-  let go of the team's units; a unit still in an answer then counts as held at
-  the end.
+: A gesture's units are taken from BARb's military manager into a task of
+  BARb's player-controlled type for its threat (the joined threat's member
+  with the latest event), as BARb's own `UnitControl` does, so BARb's manager
+  leaves them alone, and get the move or attack-move in one frame: one action
+  of the budget, through the governor, as a player's click on a selection. A
+  unit being built, retreating to repair, or not in BARb's army is not taken;
+  one already in another answer moves to the latest, and one BARb has
+  defending near the threat is taken too (leaving those to BARb did no
+  better). The units stay with their threat until a gesture moves them. When
+  the threat closes, at most 2 minutes after it began, they go to an open
+  threat joined with it if there is one, else back to BARb's manager's idle
+  units, which give them BARb's next task; a bound of 150 s from when the
+  units were first taken backs that up. A unit that dies or is captured leaves
+  its answer then. By the time the AI is released, BARb has let go of the
+  team's units; a unit still in an answer then counts as held at the end.
 
 Reaction delay
 : The first answer to a threat waits until a delay drawn from players' times
-  has passed since the threat's first event: one of 19 quantiles of the
-  seconds to a player's first answer by hand, by the threat's kind and the
-  skill band the bot plays at (`army_reactions.json`,
-  `reason8 army reactions`; medians of 4.7 s for the front and 4.1 s for the
-  commander at 30-40). Decision points that come while it waits are skipped.
-  With the AI option `reaction_delays` off there is none.
+  has passed since its first event (for a joined threat, the earliest of its
+  members' delays): one of 19 quantiles of the seconds to a player's first
+  answer by hand, by the threat's kind and the skill band the bot plays at
+  (`army_reactions.json`, `reason8 army reactions`; medians of 4.7 s for the
+  front and 4.1 s for the commander at 30-40). The moment's later gestures do
+  not wait for it. With the AI option `reaction_delays` off there is none.
 
 What it logs
-: Every threat when it begins and when it is over, every decision with its
-  probabilities and inputs, every answer given and every hand back, with the
-  prefix `Reason8 army: team <id>:`; the totals when the AI is released.
-  `reason8 bot check` counts them (`reason8/bot/army_answers.py`): threats by
-  kind, decisions and answers by kind, units sent, the time to the first
-  answer, the shares of threats sent to and pulled back, units handed back,
-  and units never returned, which is an error. With `--state` it compares the
-  threats and inputs with the army table built from the state export and the
-  replay of the same game (`reason8/bot/army_inputs.py`,
+: Every threat when it begins and when it is over, every gesture decided with
+  its probabilities, each moment's inputs, every answer given, every hand over
+  and hand back, with the prefix `Reason8 army: team <id>:`; the totals when
+  the AI is released. `reason8 bot check` counts them
+  (`reason8/bot/army_answers.py`): threats by kind, moments, gestures and
+  answers by kind, units sent, the time to the first answer, the shares of
+  threats sent to (a gesture answers every threat joined into the one it
+  answers) and pulled back, units taken from another answer, handed over and
+  handed back, and units never returned, which is an error. With `--state` it
+  compares the threats and inputs with the army table built from the state
+  export and the replay of the same game (`reason8/bot/army_inputs.py`,
   [The army model's answers](#the-army-models-answers)).
 
 ### What a script can see and do
@@ -1339,42 +1362,41 @@ Default options
 ### The army model's answers
 
 In the 10 games of the army model's run
-([`evaluation.md`](evaluation.md#the-army-model)) the library loaded the 1.7
-MB file in 14 ms for the first AI of the process and shared it with the
-others, and a decision, from reading the game to the answer, took 0.69 ms on
-average and 2.5 ms at most. Of the 13,542 units taken for answers, 9,816 went
-back to BARb's manager when their threat closed and 3,726 died in an answer;
-none was left. Every game passed `reason8 bot check`.
+([`evaluation.md`](evaluation.md#the-army-model)) the library read the 2.0 MB
+file in 4 to 13 ms for the first AI of the process and shared it with the
+others, and a gesture, from reading the game (for a moment's first) to the
+answer, took 0.66 ms on average and 16 ms at most. Of the 13,676 units taken
+for answers, 9,484 went back to BARb's manager when their threat closed or the
+game ended, 4,192 died in an answer and 1,374 were handed over to a threat
+joined with theirs on the way; none was left. Every game passed
+`reason8 bot check`. The checks of the inputs below are from the run with
+moments on the clock alone, whose inputs are the same but for the seconds
+since the last moment.
 
-`reason8 bot check --state` on the first game (8 teams, 2,022 decisions)
-against the army table built from its state export and replay:
+`reason8 bot check --state` on the first game (8 teams, 1,030 moments) against
+the army table built from its state export and replay:
 
 Threats
-: 132 the library saw, 132 in the table; of the library's, 125 have one of the
-  same kind in the table beginning within 5 s, by kind sighted 20 of 21,
-  massing 16 of 16, economy 28 of 31, front 23 of 24, away 26 of 28, commander
-  12 of 12. At 97% of decisions the table has a threat of the decision's kind
-  open.
-
-The threat's features
-: Its age equal at 85 to 100% of decisions by kind; the events so far at 45 to
-  73% and the time since the last at 63 to 93% (the library sees a sighting
-  only of a unit whose type it knows, and a health drop only at the next
-  snapshot); the enemy seen near it at 68 to 84%; the own army near it at 71
-  to 99%.
+: 115 the library saw, 111 in the table; of the library's, 102 have one of the
+  same kind in the table beginning within 5 s, by kind sighted 14 of 14,
+  massing 15 of 15, economy 22 of 28, front 18 of 22, away 28 of 29, commander
+  5 of 7. At 90% of moments the library has as many joined threats open as the
+  table, and of those it has in the same order 87% lie within 100 map units of
+  the table's and 91% have the same kinds.
 
 The entities
-: The own army: 99.9% of the units in both, places 99%, health 99.7%, the
-  current order's command 98%, its place 67%, its age 94% and the kept group
-  80%. The enemy: 97% in both, places 61% and health 64% (on radar the library
-  has the engine's blurred place and no health; the export has the true ones).
-  Units hurt: 93% in both, their places 95%. The remembered enemy: 53% in both
-  (it follows from the enemy seen, and the table's has the true type's
-  mobility). Allies: 99% in both, places 99%.
+: The own army: 99.8% of the units in both, places 99%, health 99.8%, the
+  current order's command 97%, its place 73%, its age 91% and the kept group
+  79%. The enemy: 97% in both, type and flags (in sight, moves) 100%, health
+  89%, places in sight 58% (the library's and the export's snapshots of a
+  moving unit differ), and 96% of radar blips within 150 map units, both off
+  by radar's error. Units hurt: 91% in both, places 95%. The remembered enemy:
+  54% in both (it follows from the enemy seen), type 99.9%, flags 100%.
+  Allies: 99% in both, places 99%.
 
-Where the table differs, it is mostly in what the team could not know: the
-state export is a spectator's, and the table takes an enemy on radar with its
-true place, health and whether it moves. The library leaves them out.
+Before the inputs left out what the team could not know, the enemy's health
+agreed at 64% of decisions and the remembered enemy's mobility differed for
+units seen on radar only.
 
 ### The neural policy's orders
 

@@ -13,7 +13,10 @@ to as many threats, a few seconds later, and pulls back a little less often.
 The enemy seen, the remembered enemy and the hurt units add nothing offline
 once the threat's own features are there, and a model without all three sends
 about 3% less when it decides from its own orders. Training four times longer
-moves the scores by a few tenths.**
+moves the scores by a few tenths.** It decides each threat on its own; the
+model the bot plays now decides all open threats together, from inputs without
+what the team could not know
+([`answering-threats-together.md`](answering-threats-together.md)).
 
 On the 285 test games (ADR 0016), against the best rule on the same rows:
 
@@ -42,20 +45,13 @@ from the army's current orders, which offline are the player's.
 
 What can be used:
 
-- `reason8 army prepare|train|score|rollout`
-  ([commands](../reference/commands.md)) and the samples in
-  `data/cache/army_samples_v1` (12.3 GB): every decision point of the army
-  table with the threat, the team's vector, the entities near the threat and
-  the player's answer.
-- `data/models/army_v1_converged.pt`, trained to convergence, exported for the
-  bot's library as `army_v1_converged.r8army`
-  ([`army-model-file.md`](../reference/army-model-file.md)), and
-  `data/models/army_v1.pt`: 414,776 weights and 1.34 million multiply-adds a
-  decision, from the building blocks of the builders' policy, so the bot's
-  library can evaluate it with the same code; in PyTorch on one CPU thread a
-  decision takes 1.7 ms with every entity slot it uses. Without the enemy
-  seen, the remembered enemy and the hurt units (`army_v1_own_army.pt`) it has
-  325,528 weights and 0.86 million multiply-adds.
+- Nothing of its code: the model that answers all open threats together
+  replaced it, with its samples, training, scoring and rollout
+  ([`answering-threats-together.md`](answering-threats-together.md)), and the
+  bot's library no longer reads its file. Its numbers stand as the measure the
+  next model was set against. `data/models/army_v1_converged.pt` and
+  `data/cache/army_samples_v1` (12.3 GB) remain: 414,776 weights and 1.34
+  million multiply-adds a decision, 1.7 ms on one CPU thread in PyTorch.
 - The design points ADR 0017 left open, as the record now states them: the
   anchors and grid of "where", and the answer drawn from the model's
   probabilities in the game, chosen over the most likely answer and over a

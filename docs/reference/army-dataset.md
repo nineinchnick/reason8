@@ -1,12 +1,14 @@
-# The army table (`army_v1`)
+# The army table (`army_v2`)
 
 What a first army model learns from. The model answers threats: it sends
 groups of army units to a front attack, a raid, a hurt commander or an enemy
 seen near the base, and pulls them back, while BARb's military manager keeps
 scouting, attacking and unit micro. The table has every army order of the
 policy table's games as a step, every threat with what the player did about
-it, and the moments a model decides whether to send anyone. Same games, splits
-and entity timelines as the policy table
+it, the points per threat the rules of
+[`army-baselines.md`](../research/army-baselines.md) are scored at, and the
+moments a team decides at for all its open threats together, with what the
+player did. Same games, splits and entity timelines as the policy table
 ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v1)). What
 it holds and the rules a model has to beat are in
 [`army-baselines.md`](../research/army-baselines.md); the definitions of
@@ -16,7 +18,7 @@ threats come from
 threats and hurt events of `reason8/analysis/army.py`.
 
 ```sh
-uv run reason8 context army              # policy_v1 + data/state-v7 -> data/datasets/army_v1/
+uv run reason8 context army              # policy_v1 + data/state-v7 -> data/datasets/army_v2/
 uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 uv run reason8 context army-baselines    # the rules to beat, on the validation games
 ```
@@ -24,11 +26,13 @@ uv run reason8 context army-baselines    # the rules to beat, on the validation 
 The build reads, per game, the policy table's timelines, the state tables'
 `hits`, `events`, `damage` and `visibility`, and the replay's commands and
 selections. It writes chunks of 25 games to
-`data/datasets/army_v1.building/parts/` and keeps them, so a stopped build
-goes on where it stopped; then it joins them by split. It took 22 minutes for
-the 2,991 games with 6 processes, under 1 GB of memory each, and fills 2.6 GB:
-16.4 million steps, 720,000 threats, 1.1 million answers, 11.3 million
-decision points and 17.5 million hurt events. The baselines take 1.5 minutes.
+`data/datasets/army_v2.building/parts/` and keeps them, so a stopped build
+goes on where it stopped; then it joins them by split. It took about 45
+minutes for the 2,991 games with 2 to 6 processes beside 5 to 7 game
+simulations, under 1.5 GB of memory each: 16.4 million steps, 727,000 threats,
+1.1 million answers, 11.4 million decision points, 8.9 million moments with
+12.4 million open threats and 3.2 million gestures, and 17.5 million hurt
+events. The baselines take 1.5 minutes.
 
 ## Steps
 
@@ -235,6 +239,75 @@ beyond the steps.
 `enemy_metal`, `enemy_units`, `enemy_radar`, `own_army_units`, `own_army_metal`
 : As for threats, at the point.
 
+## Moments
+
+The moments a team decides at for all its open threats together, the model of
+[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md). A
+threat is open from each of its events until 30 s after it, at most 2 minutes
+after its first, by the events known at the frame (as the bot's library has
+it). While any threat is open, a team decides when something happens, and 5 s
+after its last moment otherwise. What happens is:
+
+- a threat opens, or opens again with a new event;
+- a new event of an open threat that tells more than that it goes on: enemy
+  army sighted, or a unit or structure lost (a hit or a health drop does not
+  count, nor a massing army seen again);
+- an answering group's own event: the units of one of the player's gestures
+  going idle (the first of them, as units do when they arrive) or one of them
+  lost, within 2 minutes of the gesture.
+
+A moment comes no sooner than 1 s after the last, so a burst of events makes
+one moment, and a team decides at most once a second.
+
+`moments/<split>.parquet`, one row per moment, keyed by `match_id`,
+`player_slot` and `moment_index` (the player's moments in time):
+
+`frame`, `state_frame`, `until_frame`, `since_last_moment_s`
+: When, the frame whose state the row has (the one before), the end of what
+  the player did about it (the next moment, or 5 s later), and how long since
+  the team's last moment (at most a minute).
+
+`threats_open`, `threats_merged`, `answers`
+: The threats open, how many remain once those close together are joined, and
+  the player's gestures about them before `until_frame`.
+
+`moment_threats/<split>.parquet`, one row per open threat of a moment, those
+whose latest events lie within 800 map units of each other (linked one to the
+next) joined into one: an order within 800 of one is about the other too.
+Keyed by the moment and `threat_number`, the most recent first:
+
+`threat_indices`, `kinds`
+: The threats joined, and their kinds.
+
+`x`, `z`, `first_frame`, `since_threat_s`, `events_known`, `since_last_event_s`
+: The latest event of any of them, the first event of the earliest, how long
+  ago it was, their events so far, and how long since the latest.
+
+`enemy_metal`, `enemy_units`, `enemy_radar`, `own_army_units`, `own_army_metal`
+: As for threats, around its place at the moment.
+
+`moment_answers/<split>.parquet`, one row per gesture the player gave by hand
+about the open threats before `until_frame`, keyed by the moment and
+`position` (in order): an army step that sends army to one of them from
+farther away (the nearest such to its point), else pulls army near one away,
+else moves army within one, as for decision points. `answer`, `threat_number`,
+`step_index`, `step_frame`, and `unit_ids`: the step's units less those an
+earlier gesture of the moment took, so that no unit goes twice; a step left
+with none is not a gesture.
+
+In the validation games, 52% of the 886,260 moments come sooner than 5 s after
+the team's last, for an event, and 26% a second after it, at the end of a
+burst. 54% have more than one open threat, and at 33% some of them lie close
+enough to be joined. Of the joined threats, 13% are a front attack with a
+sighting, 12% an economy raid with a front attack, 8% a massing army with a
+sighting and 7% a hurt commander with an economy raid (at moments on the clock
+alone); the rest are other pairs and threes. Players give no gesture at 69.5%
+of the moments, one at 26.5%, two at 3.6% and three or more at 0.4%. With
+moments on the clock alone (a threat opening and every 5 s) there were
+620,096, 46% with more than one open threat and 27% with some joined, and
+players gave no gesture at 65.7%
+([`answering-threats-together.md`](../research/answering-threats-together.md#moments-that-follow-events)).
+
 ## Hurt events, players and unit classes
 
 `hurt/<split>.parquet`
@@ -265,7 +338,7 @@ the team knew of both armies:
 ```python
 from reason8.context.army_loader import ArmyDataset, pad, threat_features
 
-dataset = ArmyDataset("data/datasets/army_v1", "validation")
+dataset = ArmyDataset("data/datasets/army_v2", "validation")
 match_id = dataset.match_ids[0]
 rows = dataset.decisions(match_id)
 game = dataset.game(match_id)
@@ -294,7 +367,12 @@ allies
 enemies
 : The enemy units in the ally team's sight or radar: `unit_id`, `type` and
   `class` (unknown, -1, on radar only), `x`, `z`, `health`, `in_sight`,
-  `moves`.
+  `moves`. On radar only, only what radar tells the team: no health (NaN),
+  `moves` true, and the place off by radar's error. The state export has the
+  true place, and no record of the error radar showed, so the loader draws one
+  (`radar_error`): uniform in a disc of 72 map units, the same for a unit for
+  15 s, which matches the bot's own radar blips in a game (off by a median of
+  50 map units from where the export has them, those in sight not at all).
 
 hurt
 : The team's own units and structures hurt in the last 30 s, one entry per
@@ -303,9 +381,11 @@ hurt
 remembered
 : Enemy units the ally team saw before and does not see now, at the place it
   last saw them: every structure, and mobile units for 2 minutes. `unit_id`,
-  `type` and `class` (unknown unless the unit was once in sight), `x`, `z`,
-  `age` (frames since last seen), `moves`. Rebuilt from the `sight` timeline;
-  a unit destroyed out of sight is still remembered, as a player would.
+  `type` and `class` (unknown unless the unit was once in sight), `x`, `z`
+  (with radar's error when last seen on radar only), `age` (frames since last
+  seen), `moves` (true unless once in sight). Rebuilt from the `sight`
+  timeline; a unit destroyed out of sight is still remembered, as a player
+  would.
 
 `pad` makes arrays of shape (rows, entities) with a `<group>_mask`, keeping
 the entities nearest the given centre up to 256 per group (64 hurt events, 128
