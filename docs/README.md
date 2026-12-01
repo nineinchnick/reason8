@@ -83,6 +83,8 @@ The [index](decisions/README.md) lists every record under its subject.
   BARb.
 - [0018](decisions/0018-ping-the-team-about-big-fights.md): the bot's map
   pings to its team about big fights, and their limits.
+- [0019](decisions/0019-report-through-an-event-file.md): how the bot reports
+  what it did in a game, and what the engine log is for.
 
 ## Reference
 
