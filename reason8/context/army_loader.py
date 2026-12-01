@@ -1,15 +1,17 @@
-"""Read the army table for training: decision points and army steps with what the team
-knew of both armies just before them.
+"""Read the army table for training: moments, decision points and army steps with what the
+team knew of both armies just before them.
 
     from reason8.context.army_loader import ArmyDataset, pad
-    dataset = ArmyDataset("data/datasets/army_v1", "validation")
+    dataset = ArmyDataset("data/datasets/army_v2", "validation")
     for match_id in dataset.match_ids:
         rows = dataset.decisions(match_id)          # the decision points of the game
         game = dataset.game(match_id)               # its army over time (ArmyGame)
         views = [game.at(frame, team) for frame, team in
                  rows.select("state_frame", "player_slot").iter_rows()]
         batch = pad(views, centres=list(zip(rows["x"], rows["z"])))
-        threat = threat_features(rows)              # (decisions, len(THREAT_FEATURES))
+
+The moments and their threats and gestures are ``moment_rows``, ``moment_threat_rows`` and
+``moment_answer_rows`` (`reason8.army.samples` makes the samples from them).
 
 `ArmyGame.at` gives five groups of entities as NumPy arrays (`ArmyView`): the team's own
 army with each unit's current order, the allies' army, the enemy units in sight or radar,
@@ -340,7 +342,10 @@ class ArmyDataset:
         )
 
         def read(table: str) -> pl.DataFrame:
-            rows = pl.scan_parquet(self.directory / table / f"{split}.parquet")
+            path = self.directory / table / f"{split}.parquet"
+            if not path.is_file():
+                return pl.DataFrame()  # a table of an earlier format
+            rows = pl.scan_parquet(path)
             if match_ids is not None:
                 rows = rows.filter(pl.col("match_id").is_in(list(match_ids)))
             return rows.collect()
@@ -350,6 +355,9 @@ class ArmyDataset:
         self.threat_rows = read("threats")
         self.answer_rows = read("answers")
         self.hurt_rows = read("hurt")
+        self.moment_rows = read("moments")
+        self.moment_threat_rows = read("moment_threats")
+        self.moment_answer_rows = read("moment_answers")
         self.players = pl.read_parquet(self.directory / "players.parquet")
         self.match_ids = sorted(self.decision_rows["match_id"].unique().to_list())
         policy = self.policy_directory

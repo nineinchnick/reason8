@@ -126,3 +126,100 @@ def test_decision_labels_and_pull_back():
     first = int(np.nonzero(steps["step_index"] == 1)[0][0])
     pulled = orders.pull_back(steps, first, *threat)
     assert pulled is not None and steps["step_index"][pulled] == 4
+
+
+def test_open_spans():
+    # events at 0 and 20 s join; one at 100 s opens the threat again
+    assert army.open_spans([0, 20 * SECOND, 100 * SECOND]) == [
+        (0, 50 * SECOND),
+        (100 * SECOND, army.OPEN_LONGEST),
+    ]
+
+
+def test_threats_trigger_when_they_open_and_when_they_tell_more():
+    rows = [
+        {"kind": "front", "event_frames": [0, 30, 60], "event_lost": [False, True, False]},
+        {"kind": "sighted", "event_frames": [200, 210], "event_lost": [False, False]},
+    ]
+    spans = {index: army.open_spans(row["event_frames"]) for index, row in enumerate(rows)}
+    # a hit goes on (60), a loss (30) and every sighting (210) tell more
+    assert army.threat_triggers(rows, spans) == [0, 30, 200, 210]
+
+
+def test_an_answering_group_triggers_when_it_goes_idle_or_loses_a_unit():
+    idle = (np.array([10, 50, 70]), np.array([1, 2, 1]))
+    losses = (np.array([40, 45, 60]), np.array([9, 2, 1]))
+    # the first idle of units 1 and 2 after 20, and their losses
+    assert army.group_frames([1, 2], 20, idle, losses) == [45, 50, 60]
+
+
+def test_threats_close_together_are_joined():
+    xs = np.array([0.0, 700.0, 1400.0, 5000.0])
+    zs = np.zeros(4)
+    # linked one to the next within 800: the first three are one
+    assert army.merge_places(xs, zs).tolist() == [0, 0, 0, 1]
+    assert army.merge_places(np.array([5000.0, 0.0]), np.zeros(2)).tolist() == [0, 1]
+
+
+def test_moments_join_threats_and_label_gestures(monkeypatch):
+    monkeypatch.setattr(army, "threat_size", lambda *args: {})
+    threats = pl.DataFrame(
+        {
+            "team": [1, 1, 1],
+            "threat_index": [0, 1, 2],
+            "kind": ["front", "economy", "sighted"],
+            "frame": [0, 2 * SECOND, 3 * SECOND],
+            "event_frames": [[0], [2 * SECOND], [3 * SECOND]],
+            "event_x": [[1000.0], [1300.0], [6000.0]],
+            "event_z": [[0.0], [0.0], [0.0]],
+        }
+    )
+    orders = orders_of(
+        [
+            # 1 s after: far units sent to the front threat, then one of them again with another
+            {"frame": SECOND, "point_x": 1100.0, "army_x": 4000.0, "unit_ids": [1, 2, 3]},
+            {"frame": SECOND + 10, "point_x": 1000.0, "army_x": 4000.0, "unit_ids": [3, 4]},
+            # 4 s after: a move far from every threat is no answer
+            {"frame": 4 * SECOND, "point_x": 20000.0, "army_x": 20000.0, "unit_ids": [7]},
+        ]
+    )
+    moments, open_threats, answers = army.moment_rows(None, threats, orders, 20 * 60 * SECOND)
+    # when each threat opens, then every 5 s
+    assert moments["frame"].to_list()[:4] == [0, 2 * SECOND, 3 * SECOND, 8 * SECOND]
+    first = open_threats.filter(pl.col("moment_index") == 0)
+    assert first["threat_indices"].to_list() == [[0]]
+    third = open_threats.filter(pl.col("moment_index") == 2)
+    # the economy threat joins the front one; the sighting, the most recent, comes first
+    assert third["threat_indices"].to_list() == [[2], [0, 1]]
+    assert third["kinds"].to_list() == [["sighted"], ["economy", "front"]]
+    labelled = answers.filter(pl.col("moment_index") == 0)
+    assert labelled["answer"].to_list() == [army.SEND, army.SEND]
+    # the second gesture keeps only the unit the first did not give an order
+    assert labelled["unit_ids"].to_list() == [[1, 2, 3], [4]]
+    assert moments["answers"].to_list()[:2] == [2, 0]
+
+
+def test_events_bring_the_next_moment_sooner_but_not_within_a_second(monkeypatch):
+    monkeypatch.setattr(army, "threat_size", lambda *args: {})
+    threats = pl.DataFrame(
+        {
+            "team": [1],
+            "threat_index": [0],
+            "kind": ["front"],
+            "frame": [0],
+            # lost units at 10 and 20 frames: one moment a second after the first
+            "event_frames": [[0, 10, 20, 100]],
+            "event_lost": [[False, True, True, False]],
+            "event_x": [[1000.0, 1000.0, 1000.0, 1000.0]],
+            "event_z": [[0.0, 0.0, 0.0, 0.0]],
+        }
+    )
+    orders = orders_of([{"frame": 40, "point_x": 1100.0, "army_x": 4000.0, "unit_ids": [1, 2]}])
+    idle = pl.DataFrame({"team": [1], "frame": [70], "unit_id": [2]})
+    moments, _, answers = army.moment_rows(
+        None, threats, orders, 20 * 60 * SECOND, idle, pl.DataFrame(schema=idle.schema)
+    )
+    frames = moments["frame"].to_list()
+    # the losses make one moment at 1 s; the group's units go idle at 70: the next
+    assert frames[:4] == [0, SECOND, 70, 70 + army.DECISION_STEP]
+    assert answers["frame"].to_list() == [SECOND]

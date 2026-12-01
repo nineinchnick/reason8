@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 context army-baselines        # data/datasets/army_v1 -> the tables
+    uv run reason8 context army-baselines        # data/datasets/army_v2 -> the tables
 
 A model of the army decides, at each decision point of the table (`reason8.context.army`,
 ``decisions``), whether to send anyone; when it sends, which units and where; and later
