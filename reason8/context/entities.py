@@ -357,10 +357,11 @@ def timelines(
     ``replay`` its ``match_id``. `positions`, `health` and `coverage` are the tables of
     state format 8, and `versions` the state format of each replay (``replay``,
     ``version``); without them, or for games of an earlier format, those timelines are
-    empty."""
+    empty. `positions` may have ``match_id`` instead of ``replay`` (`position_rows`): a
+    game has hundreds of thousands of them."""
     units = unit_rows(events, moving)
     if positions is None:
-        positions = pl.DataFrame(schema={"replay": pl.String, **POSITION_SCHEMA})
+        positions = pl.DataFrame(schema=POSITION_SCHEMA)
     if health is None or versions is None:
         health = pl.DataFrame(schema={"replay": pl.String, **HEALTH_SCHEMA})
         versions = pl.DataFrame(schema={"replay": pl.String, "version": pl.Int16})
@@ -373,15 +374,36 @@ def timelines(
         "reclaim": reclaim.with_columns(pl.col("replay").cast(pl.String)),
         "sight": sight_rows(visibility),
         "work": work.with_columns(pl.col("replay").cast(pl.String)),
-        "positions": positions.with_columns(pl.col("replay").cast(pl.String)),
         "health": health_rows(health, units, versions),
         "coverage": coverage.with_columns(pl.col("replay").cast(pl.String)),
     }
     ids = match_ids.select(pl.col("replay").cast(pl.String), pl.col("match_id").cast(pl.Int64))
-    return {
+    if "match_id" not in positions.columns:
+        positions = positions.with_columns(pl.col("replay").cast(pl.String)).join(ids, on="replay")
+    found_timelines = {
         name: frame.join(ids, on="replay").select(list(TIMELINES[name])).cast(TIMELINES[name])  # type: ignore[arg-type]
         for name, frame in found.items()
     }
+    found_timelines["positions"] = positions.select(list(POSITION_SCHEMA)).cast(POSITION_SCHEMA)  # type: ignore[arg-type]
+    return {name: found_timelines[name] for name in TIMELINES}
+
+
+def position_rows(
+    paths: Sequence, match_ids: Sequence[int], until_frame: int | None = None
+) -> pl.DataFrame:
+    """The ``positions`` tables of some games (`paths`, a missing one adds none), keyed by
+    `match_ids` instead of the replay's name, to `until_frame`: the timeline's rows."""
+    frames = []
+    for path, match_id in zip(paths, match_ids, strict=True):
+        if not path.is_file():
+            continue
+        rows = pl.scan_parquet(path).select(
+            pl.lit(match_id, pl.Int64).alias("match_id"), *list(POSITION_SCHEMA)[1:]
+        )
+        if until_frame is not None:
+            rows = rows.filter(pl.col("frame") <= until_frame)
+        frames.append(rows.collect().cast(POSITION_SCHEMA))  # type: ignore[arg-type]
+    return pl.concat(frames) if frames else pl.DataFrame(schema=POSITION_SCHEMA)
 
 
 def game_timelines(found: Mapping[str, pl.DataFrame], match_id: int = 0) -> dict[str, pl.DataFrame]:
