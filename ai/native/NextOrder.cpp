@@ -91,7 +91,7 @@ const char* const STAND_IN_FILE = "reason8/stand_in.txt";
 /* How many units a player's factory order makes, by unit type and phase, written
  * by `reason8 bot build` (FactoryCounts.h); without it a factory order makes one. */
 const char* const FACTORY_COUNTS_FILE = "reason8/factory_counts.txt";
-/* Answers listed in a decision's log line. */
+/* Answers listed in a decision's event. */
 constexpr std::size_t LOGGED_ANSWERS = 5;
 /* The inputs of every this many decisions of a team are logged, from the first,
  * for `reason8 bot check` to compare with the state export. */
@@ -186,9 +186,6 @@ const char* const SEARCH_REFUSED_REASON = "the site search budget of this decisi
 /* Why an assist cannot be given when the only targets were factories that
  * are not the bottleneck (FactoryHelp.h). */
 const char* const NO_FACTORY_NEEDS_HELP = "no factory needs help and nothing is under construction";
-/* What the log says of a construction turret put on fight (`reason8 bot
- * check` counts the line). */
-const char* const FIGHT_LINE = "on fight next to its own place; the model does not decide for it";
 /* The engine's command ids a builder's work is read from (the state export's
  * work lines read the engine's worker task). */
 constexpr int CMD_GUARD_ID = 25;
@@ -549,9 +546,6 @@ public:
 			LogEntities(builder);
 		}
 		if (policyModel != nullptr && policyModel->Decisions() % (ENTITIES_LOGGED_EVERY * 8) == 1) {
-			Log("the policy's decisions take " + Number(policyModel->GatherMilliseconds()) + " ms to gather the inputs and "
-				+ Number(policyModel->NetworkMilliseconds()) + " ms in the network, a mean of "
-				+ std::to_string(policyModel->Decisions()));
 			Event(events::Kind::policy_times)
 				.Num("gather_ms", policyModel->GatherMilliseconds())
 				.Num("network_ms", policyModel->NetworkMilliseconds())
@@ -607,7 +601,6 @@ public:
 		builder.unit = unit->GetCircuitDef()->GetDef()->GetName();
 		builder.kind = Kind(unit->GetCircuitDef());
 		builder.frame = frame;
-		Log(Describe(builder) + ": BARb ordered " + answer);
 		Unit(Event(events::Kind::barb_ordered), builder).Str("answer", answer);
 	}
 
@@ -639,12 +632,22 @@ public:
 			.Int("reach", reach);
 	}
 
-	/* The AI ends: the decisions' times of the whole game. */
+	/* The AI ends: the decisions' times of the whole game in the events, and
+	 * one summary line in the engine log. */
 	void Released() override
 	{
-		if (on) {
-			LogTimes(true);
+		if (!on) {
+			return;
 		}
+		LogTimes(true);
+		const auto outcome = [this](Outcome which) { return std::to_string(outcomes[static_cast<int>(which)]); };
+		Log("summary: " + std::to_string(decisionTimes.Count()) + " decisions (the model chose " + outcome(Outcome::CHOSEN)
+			+ ", below threshold " + outcome(Outcome::BELOW_THRESHOLD) + ", nothing possible "
+			+ outcome(Outcome::NOTHING_POSSIBLE) + ", no answers " + outcome(Outcome::NO_ANSWERS) + "), "
+			+ std::to_string(ordersGiven) + " orders given, " + std::to_string(ordersCarried) + " carried out, "
+			+ std::to_string(waitsGiven)
+			+ " waits; a decision takes " + Number(decisionTimes.Quantile(0.5)) + " ms, at most "
+			+ Number(decisionTimes.Largest()) + " ms" + (events::On() ? "; the rest is in the event file" : ""));
 	}
 
 	/* Decides the next order for an idle builder or factory and gives it: the
@@ -708,8 +711,6 @@ public:
 					idleUnit->second.busyFrom = -1;
 				}
 			}
-			Log(Who(unit->GetId()) + ": " + answer + " not tried after " + std::to_string(MAX_DRAWS)
-				+ " answers that could not be given; falls back");
 			Event(events::Kind::not_tried).Int("unit", unit->GetId()).Str("answer", answer).Int("draws", MAX_DRAWS);
 		}
 		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
@@ -789,7 +790,6 @@ public:
 			}
 		}
 		waiting->second.inReach = now;
-		Log(Who(unit->GetId()) + ": something entered its reach; the model decides again");
 		UnitOf(Event(events::Kind::rezbot_woken), unit->GetId());
 		return true;
 	}
@@ -834,22 +834,6 @@ public:
 			.Num("empty_ring_ms", emptyRingMilliseconds)
 			.Int("search_refused", siteSearches.Refused())
 			.Int("searches_skipped", searchesRemembered);
-		if (final) {
-			return;
-		}
-		const auto describe = [](const TimeHistogram& times) {
-			if (times.Count() == 0) {
-				return std::string("none");
-			}
-			return "median " + Number(times.Quantile(0.5)) + " ms, p99 " + Number(times.Quantile(0.99)) + " ms, max "
-				+ Number(times.Largest()) + " ms";
-		};
-		Log("the whole decisions take " + describe(decisionTimes) + " over " + std::to_string(decisionTimes.Count())
-			+ "; the decisions of a frame " + describe(frameTimes) + " over " + std::to_string(frameTimes.Count())
-			+ " frames with decisions; site searches: " + std::to_string(siteSearches.Charged()) + " places in "
-			+ Number(searchMilliseconds) + " ms (rings that found nothing: " + std::to_string(emptyRingPlaces) + " places in "
-			+ Number(emptyRingMilliseconds) + " ms), " + std::to_string(siteSearches.Refused()) + " refused over the budget, "
-			+ std::to_string(searchesRemembered) + " not run: no site there lately");
 	}
 
 	/* When nothing the decision drew can be given: the most likely of the
@@ -881,9 +865,6 @@ public:
 					reason == SEARCH_REFUSED_REASON ? 1 : NOT_GIVEN_FRAMES);
 				continue;
 			}
-			Log(Describe(builder) + ": falls back to " + answer.name + " " + Rounded(answer.probability)
-				+ ", the most likely answer that can be given, " + std::to_string(tried) + " of "
-				+ std::to_string(possible.size()) + " possible");
 			Unit(Event(events::Kind::fell_back, builder.frame), builder)
 				.Str("answer", answer.name)
 				.Num("p", answer.probability)
@@ -914,11 +895,6 @@ public:
 			const bool ends = heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) < heads->stop;
 			if (heads != nullptr && entitiesLogged) {
 				// what the next order is decided from, for `reason8 bot check` to compute again
-				char text[160];
-				std::snprintf(text, sizeof(text), ": order %d of the batch follows %s at %d %d (%s), whose stop is %.4f%s",
-					position + 1, before.answer.c_str(), previous.dx, previous.dz, previous.hasPlace ? "placed" : "no place",
-					heads->stop, ends ? "; the batch ends" : "");
-				Log(Who(unit->GetId()) + text);
 				Event(events::Kind::batch_follows)
 					.Int("unit", unit->GetId())
 					.Int("position", position + 1)
@@ -941,8 +917,6 @@ public:
 			std::string reason;
 			std::optional<OwnOrder> following = Prepare(unit, answer, reason);
 			if (!following) {
-				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
-					+ ", cannot be given: " + reason + "; the batch ends");
 				Event(events::Kind::batch_ended)
 					.Int("unit", unit->GetId())
 					.Int("position", position + 1)
@@ -952,8 +926,6 @@ public:
 				break;
 			}
 			if (!BatchTakes(*following)) {
-				Log(Who(unit->GetId()) + ": order " + std::to_string(position + 1) + " of the batch, " + answer
-					+ ", is a guard, which would never end once queued; the batch ends before it");
 				Event(events::Kind::batch_ended)
 					.Int("unit", unit->GetId())
 					.Int("position", position + 1)
@@ -1011,7 +983,6 @@ public:
 				++queued;
 				continue;
 			}
-			Log(Who(unit->GetId()) + ": queued " + queued->answer + " left out: its target is gone");
 			Event(events::Kind::queued_left_out).Int("unit", unit->GetId()).Str("answer", queued->answer);
 			ForgetQueued(unit->GetId(), queued->answer);  // never given: not for the history
 			queued = batch.erase(queued);
@@ -1954,19 +1925,15 @@ private:
 			ClaimFor(queued);
 		}
 		if (order.command == Command::FIGHT) {
-			Log(Who(order.unitId) + ": " + FIGHT_LINE);
 			UnitOf(Event(events::Kind::tower_on_fight), order.unitId);
 		} else if (order.command == Command::WAIT) {
-			Log(Who(order.unitId) + ": waits " + std::to_string((order.untilFrame - order.givenFrame) / FRAMES_PER_SEC)
-				+ " s, then the model decides again");
+			++waitsGiven;
 			UnitOf(Event(events::Kind::order_wait), order.unitId).Int("frames", order.untilFrame - order.givenFrame);
 		} else {
-			Log(Who(order.unitId) + ": gave " + order.answer + ": " + Described(order));
+			++ordersGiven;
 			OrderEvent(order, 1);
 		}
 		for (std::size_t index = 0; index < batch.size(); ++index) {
-			Log(Who(order.unitId) + ": queued " + batch[index].answer + ": " + Described(batch[index]) + "; order "
-				+ std::to_string(index + 2) + " of the batch");
 			OrderEvent(batch[index], static_cast<int>(index) + 2);
 		}
 		return task;
@@ -2214,7 +2181,6 @@ private:
 	Placed PlaceAgain(CCircuitUnit* unit, OwnOrder& order)
 	{
 		const int frame = circuit->GetLastFrame();
-		std::string refused = order.place;
 		if (order.spot >= 0) {
 			claims.Refused(Pick::SPOT, order.spot, frame);
 		} else if (order.IsStructure() && order.targetId >= 0) {
@@ -2242,9 +2208,6 @@ private:
 				placedAgain = PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason);
 			}
 			if (!placedAgain) {
-				Log(Who(order.unitId) + ": " + order.answer + " not placed again: "
-					+ (searchRefused ? std::string(SEARCH_REFUSED_REASON) : reason)
-					+ (searchRefused ? "; tried again next frame" : ""));
 				Event(events::Kind::not_placed_again)
 					.Int("unit", order.unitId)
 					.Str("answer", order.answer)
@@ -2266,8 +2229,6 @@ private:
 			}
 		}
 		order.progressFrame = frame;
-		Log(Who(order.unitId) + ": " + order.answer + " placed again, attempt " + std::to_string(order.attempts) + " of "
-			+ std::to_string(PLACE_ATTEMPTS) + ": nothing started at " + refused + "; now " + order.place);
 		{
 			events::Event event(Id(), circuit->GetTeamId(), frame, events::Kind::placed_again);
 			UnitOf(event, order.unitId)
@@ -2356,8 +2317,6 @@ private:
 		const bool done = end == End::DONE
 			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
 		if (order.command != Command::WAIT) {
-			Log(Who(order.unitId) + ": " + order.answer + " ended " + EndName(end) + " after " + std::to_string(lasted)
-				+ " frames");
 			UnitOf(Event(events::Kind::order_ended), order.unitId)
 				.Str("answer", order.answer)
 				.Str("end", events::Code(EndName(end)))
@@ -2468,11 +2427,6 @@ private:
 			},
 			std::uniform_real_distribution<float>(0.f, 1.f)(random), CHOICE_THRESHOLD, opening ? OPENING_SHARE : 0.f);
 		if (position > 1) {
-			std::string line = Describe(builder) + ": order " + std::to_string(position) + " of the batch: ";
-			line += choice.outcome == Outcome::CHOSEN
-				? "then " + choice.chosen.name + " " + Rounded(choice.chosen.probability)
-				: std::string("none, ") + OutcomeName(choice.outcome);
-			Log(line);
 			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::batch_choice);
 			Unit(event, builder).Int("position", position).Str("outcome", events::Code(OutcomeName(choice.outcome)));
 			if (choice.outcome == Outcome::CHOSEN) {
@@ -2480,35 +2434,11 @@ private:
 			}
 			return choice.outcome == Outcome::CHOSEN ? choice.chosen.name : "";
 		}
-		std::string line = Describe(builder) + ": " + again + OutcomeName(choice.outcome);
-		if (choice.outcome == Outcome::CHOSEN) {
-			line += " " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
-		} else if (choice.outcome == Outcome::BELOW_THRESHOLD) {
-			line += ", best " + choice.chosen.name + " " + Rounded(choice.chosen.probability);
-		}
-		line += "; " + std::to_string(choice.candidates) + " of " + std::to_string(choice.possible.size())
-			+ " possible of " + std::to_string(answers.size()) + " at 10% or more"
-			+ (opening ? " and half the most likely (the opening)" : "");
-		if (!choice.possible.empty()) {
-			line += ":";
-			for (std::size_t index = 0; index < choice.possible.size() && index < LOGGED_ANSWERS; ++index) {
-				line += " " + choice.possible[index].name + " " + Rounded(choice.possible[index].probability);
-			}
-		}
 		const std::vector<std::string> heldBack = book.HeldBackAnswers(builder.unitId, builder.frame);
-		if (!heldBack.empty()) {
-			line += "; held back after it could not carry them out:";
-			for (const std::string& answer : heldBack) {
-				line += " " + answer;
-			}
-		}
 		lastOutcome = choice.outcome;
-		if (choice.outcome == Outcome::NO_ANSWERS) {
-			line += "; left to BARb";
-		} else if (choice.outcome != Outcome::CHOSEN) {
-			line += "; waits";
+		if (again.empty()) {
+			++outcomes[static_cast<int>(choice.outcome)];  // for the summary at the end
 		}
-		Log(line);
 		{
 			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::decision);
 			Unit(event, builder)
@@ -2562,9 +2492,6 @@ private:
 			return true;
 		}
 		openingInPlace = true;
-		Log("the opening is over at frame " + std::to_string(frame) + ": " + std::to_string(factories)
-			+ " factories and " + std::to_string(extractors)
-			+ " extractors; choices are drawn among every answer of 10% or more from now on");
 		Event(events::Kind::opening_over, frame).Int("factories", factories).Int("extractors", extractors);
 		return false;
 	}
@@ -2607,12 +2534,6 @@ private:
 	}
 	events::Event& UnitOf(events::Event&& event, int unitId) const { return UnitOf(event, unitId); }
 
-	std::string Describe(const IdleBuilder& builder) const
-	{
-		return "frame " + std::to_string(builder.frame) + ": " + builder.unit + " " + std::to_string(builder.unitId)
-			+ " " + builder.kind;
-	}
-
 	/* The AI's own folder, where `reason8 bot build` puts the model. */
 	std::string Folder() const
 	{
@@ -2629,8 +2550,6 @@ private:
 	{
 		const char* logged = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = logged != nullptr && std::string(logged) == "on";
-		Log(logInputs ? "the inputs of every few decisions are logged (the AI option log_inputs)"
-		              : "the inputs of decisions are not logged (the AI option log_inputs is off)");
 		Event(events::Kind::notice)
 			.Str("code", logInputs ? "inputs_on" : "inputs_off")
 			.Str("text", logInputs ? "the AI option log_inputs" : "the AI option log_inputs is off");
@@ -2834,22 +2753,6 @@ private:
 		return "skill " + Number(skill) + " (" + skillSource + ")";
 	}
 
-	/* "frame <now>: <unit> <id> <kind>" for a unit of the team, by its id; "frame
-	 * <now>: unit <id>" once it is gone. */
-	std::string Who(int unitId) const
-	{
-		CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
-		if (unit == nullptr) {
-			return "frame " + std::to_string(circuit->GetLastFrame()) + ": unit " + std::to_string(unitId);
-		}
-		IdleBuilder builder;
-		builder.unitId = unitId;
-		builder.unit = unit->GetCircuitDef()->GetDef()->GetName();
-		builder.kind = Kind(unit->GetCircuitDef());
-		builder.frame = circuit->GetLastFrame();
-		return Describe(builder);
-	}
-
 	void Fail(int unitId, const std::string& order, const std::string& reason, const std::string& then,
 		int holdFrames = COOL_DOWN_FRAMES)
 	{
@@ -2860,7 +2763,6 @@ private:
 				unit->second.busyFrom = -1;  // never given: it stayed idle
 			}
 		}
-		Log(Who(unitId) + ": cannot carry out " + order + ": " + reason + "; " + then);
 		const char* code = reason == SEARCH_REFUSED_REASON ? "search_refused"
 			: reason.rfind(AT_ONCE_REASON, 0) == 0         ? "ended_at_once"
 			                                               : "refused";
@@ -2882,14 +2784,13 @@ private:
 	void CarriedOut(const OrderBook::Order& order, int frame)
 	{
 		history.Record(order.unitId, order.answer, frame);
-		Log(Who(order.unitId) + ": carried out " + order.answer + ", chosen at frame " + std::to_string(order.frame));
+		++ordersCarried;
 		UnitOf(Event(events::Kind::carried_out), order.unitId)
 			.Str("answer", order.answer)
 			.Int("chosen_frame", order.frame)
 			.Bool("queued", false);
 		for (const std::string& answer : queuedAnswers.Take(order.unitId, order.frame)) {  // a drag counts each order
 			history.Record(order.unitId, answer, frame);
-			Log(Who(order.unitId) + ": carried out " + answer + ", queued at frame " + std::to_string(order.frame));
 			UnitOf(Event(events::Kind::carried_out), order.unitId)
 				.Str("answer", answer)
 				.Int("chosen_frame", order.frame)
@@ -3385,28 +3286,6 @@ private:
 	{
 		const PolicyInputs& inputs = policyModel->Current().inputs;
 		const EntitySlots& slots = policyModel->Current().slots;
-		std::string line = Describe(builder) + ": entities at " + Number(slots.centreX) + " " + Number(slots.centreZ)
-			+ "; units";
-		char text[96];
-		for (int slot = 0; slot < slots.units; ++slot) {
-			std::snprintf(text, sizeof(text), " %d:%d:%d:%d:%d:%d:%d:%d:%d:%d", slots.unitIds[slot], inputs.unitsType[slot],
-				inputs.unitsSide[slot], inputs.unitsTask[slot], inputs.unitsDx[slot], inputs.unitsDz[slot],
-				inputs.unitsHealth[slot], inputs.unitsBuild[slot], inputs.unitsAge[slot], inputs.unitsFlags[slot]);
-			line += text;
-		}
-		line += "; features";
-		for (int slot = 0; slot < slots.features; ++slot) {
-			std::snprintf(text, sizeof(text), " %d:%d:%d:%.6g:%.6g:%d", slots.featureIds[slot], inputs.featuresDx[slot],
-				inputs.featuresDz[slot], inputs.featuresMetal[slot], inputs.featuresEnergy[slot], inputs.featuresWreck[slot]);
-			line += text;
-		}
-		line += "; spots";
-		for (int slot = 0; slot < slots.spots; ++slot) {
-			std::snprintf(text, sizeof(text), " %d:%d:%d:%.6g:%d", slots.spotIndices[slot], inputs.spotsDx[slot],
-				inputs.spotsDz[slot], inputs.spotsMetal[slot], inputs.spotsState[slot]);
-			line += text;
-		}
-		Log(line);
 		{
 			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::entities);
 			Unit(event, builder).Array("centre").Item(slots.centreX).Item(slots.centreZ).End().Array("units");
@@ -3453,24 +3332,6 @@ private:
 	 * every number but zero, by the model's inputs; "?" for a missing one. */
 	void LogInputs(const IdleBuilder& builder, const Inputs& inputs)
 	{
-		std::string line = Describe(builder) + ": inputs";
-		const char* separator = " ";
-		for (const auto& [inputName, categorical] : inputNames) {
-			std::string value;
-			if (categorical) {
-				const std::string* name = inputs.Name(inputName);
-				value = name == nullptr ? "?" : *name;
-			} else {
-				const double* number = inputs.Number(inputName);
-				if (number != nullptr && *number == 0.0) {
-					continue;
-				}
-				value = number == nullptr ? "?" : Number(*number);
-			}
-			line += separator + inputName + "=" + value;
-			separator = "; ";
-		}
-		Log(line);
 		events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::inputs);
 		if (!event.On()) {
 			return;
@@ -3625,6 +3486,11 @@ private:
 	int lastVectorFrame = -1;
 	Inputs previousVector;  // the one of the last frame before that one's
 	int previousVectorFrame = -1;
+	static_assert(static_cast<int>(Outcome::NO_ANSWERS) == 3, "outcomes holds one count per Outcome");
+	int outcomes[4] = {};  // decisions by outcome (Choice.h), and what came of them, for the summary
+	long ordersGiven = 0;
+	long ordersCarried = 0;
+	long waitsGiven = 0;
 	TimeHistogram decisionTimes;  // milliseconds of every decision
 	TimeHistogram frameTimes;  // milliseconds of every frame's decisions, but the current frame's
 	int timedFrame = -1;

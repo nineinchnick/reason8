@@ -7,7 +7,10 @@ bot's orders.
 What the library did is read from the game's event file, found next to the engine log
 (``reason8/events/`` in the run's folder; --events names the files), or, for a game whose
 library wrote none, from the engine log (`reason8.bot.events.load`); ``log.source`` says
-which, and --engine-log reads the engine log even when there is a file. Every team played by
+which, and --engine-log reads the engine log even when there is a file. A game whose library
+wrote no file (the AI option ``event_file=off``) has only summaries in its engine log: every
+check that reads the records then says "not checked: this game has no event file", and
+none of them fails for it. Every team played by
 the AI (--ai, by short name) in the replay is checked in these ways:
 
 Model: the model decides the next order of every idle builder of
@@ -58,8 +61,8 @@ Live state: the state lines the scripts log every 30 s of game
   (`reason8.bot.live_state`).
 
 Log: whether the AI loaded, which version and scripts, and script
-  errors, from the engine log. An AI that fails to load or compile does not stop the game: its team
-  stands still. With our BARb library (`reason8 bot build`), also the command
+  errors, from the engine log. An AI that fails to load or compile does not stop the game:
+  its team stands still. With our BARb library (`reason8 bot build`), also the command
   governor of each team (`reason8.bot.budget`): that the library was built for
   the engine it ran in, that every command the AI gave was sent, replaced by a
   newer order to the same unit, or still held at the end (none dropped), and
@@ -170,6 +173,11 @@ def check_replay(
             side = ordered_side(replay, ai["teamId"]) or side
         result = {"team": ai["teamId"], "side": side, "version_in_replay": ai.get("version")}
         result["replay_budget"] = replay_budget(replay, ai["teamId"])
+        if isinstance(model_orders, str):  # not checked, and why
+            result["next_order"] = model_orders
+            result["matches"] = None  # no evidence either way
+            results.append(result)
+            continue
         team_orders = (model_orders or {}).get(ai["teamId"])
         result["next_order"] = dict(team_orders) if team_orders else None
         result["matches"] = bool(team_orders) and team_orders["idle_builders"] > 0
@@ -281,9 +289,45 @@ def check_infolog(
     if game is None:
         game = events.load(infolog, (ai_short_name, LOGGED_NAME), teams=teams_played)
     log = check_loading(infolog, ai_short_name, teams_played)
+    if reason := not_checked(game):
+        return {"source": game.summary(), **log, **dict.fromkeys(RECORD_CHECKS, reason)}
     found = check_events(game)
     log["errors"] += found.pop("errors")
     return {"source": game.summary(), **log, **found}
+
+
+#: What a check says it could not check for a game whose library wrote no event file
+#: (``event_file=off``): its engine log holds only summaries, so a missing fact there is no
+#: evidence, and such a check does not fail.
+NOT_CHECKED = "not checked: this game has no event file"
+#: The same for the engine log of a game that has its event file (--engine-log).
+SUMMARIES_ONLY = (
+    "not checked: read from the engine log, which holds only summaries; the game's event file "
+    "has the rest"
+)
+
+
+def not_checked(game: events.GameEvents) -> str | None:
+    """Why the checks that read the library's records are not made, or None when they are:
+    the records come from an engine log that holds only the library's summaries."""
+    if game.without_file:
+        return NOT_CHECKED
+    if game.summaries_only:
+        return SUMMARIES_ONLY
+    return None
+
+
+#: The checks that read the library's records.
+RECORD_CHECKS = (
+    "governor_by_team",
+    "live_state_by_team",
+    "reaction_waits_by_team",
+    "next_order_by_team",
+    "army_by_team",
+    "army",
+    "pings_by_team",
+    "pings",
+)
 
 
 def check_events(game: events.GameEvents) -> dict:
@@ -397,7 +441,16 @@ def run(args: argparse.Namespace) -> int:
     )
     log = check_infolog(args.infolog, args.ai, played, game)
     teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
-    by_team = game.by_team()
+    reason = not_checked(game)
+    by_team = {} if reason else game.by_team()
+    if reason:
+        requested = {
+            "army_inputs_by_team": args.state,
+            "model_inputs_by_team": args.model and args.state,
+            "policy_stops_by_team": args.policy,
+            "policy_inputs_by_team": args.state,
+        }
+        log |= {name: reason for name, wanted in requested.items() if wanted}
     if args.state and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 
@@ -427,18 +480,21 @@ def run(args: argparse.Namespace) -> int:
         }
     if (args.state or args.model or args.policy) and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
-    if args.state:
+    if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
             by_team, args.state, Replay(document).meta.get("map")
         )
     state_lines = log.pop("live_state_by_team")
-    if args.state:
+    if isinstance(state_lines, str):
+        log["live_state_by_team"] = state_lines
+    elif args.state:
         log["live_state_by_team"] = {
             team: live_state.compare(lines, read_records(args.state, snapshots=True), team)
             for team, lines in state_lines.items()
         }
     else:
         log["live_state_lines"] = {team: len(lines) for team, lines in state_lines.items()}
-    ok = bool(teams) and all(team["matches"] for team in teams) and not log["errors"]
+    # a check fails only on evidence: a team not checked (None) does not fail
+    ok = bool(teams) and all(team["matches"] is not False for team in teams) and not log["errors"]
     print(json.dumps({"teams": teams, "log": log, "ok": ok}, indent=1))
     return 0 if ok else 1

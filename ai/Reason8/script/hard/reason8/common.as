@@ -2,9 +2,9 @@
  * Reason8: what the scripts of the Reason8 AI share: splitting the tables that
  * reason8/bot/build.py generates, and the log.
  *
- * Lines of the reaction delays, the state log and the units ordered are logged
- * with the prefix "Reason8 bot:" (Log); those of the model's orders with
- * "Reason8 next order:" (next_order.as).
+ * What the scripts report (the state, the reaction delays, the start position,
+ * the first contact) goes to the library's event file (live_state.as); Log
+ * writes a line for people to the engine log, with the prefix "Reason8 bot:".
  */
 
 #include "../../define.as"

@@ -50,10 +50,9 @@ handle), and every line carries its team and AI.
   the rest of the process, and a later game in that process adds to it rather
   than starting its own.
 - A game's file stops at 256 MiB, with a last line of kind `capped`: at the
-  rates measured below, 175 game minutes with the army model on and its inputs
-  written (1,530 KB a minute), 333 without the army model (805 KB) and 472 for
-  the same game's file alone (568 KB), so a game of an hour or two is never
-  cut short.
+  rates measured below, 451 game minutes of a game with the army model off
+  (595 KB a minute) and 175 with it on and its inputs written (1,530 KB), so a
+  game of an hour or two is never cut short.
 - The AI option `event_file=off` writes no file; the first AI of the library
   to start decides it, and the folder, for all of them. When the folder cannot
   be written, or a write fails (a full disk), the library writes nothing more,
@@ -122,9 +121,41 @@ to the engine log when there are any (the files of the process that started
 nearest the replay's start when a folder holds several games), else from the
 engine log of a library that wrote no file, whose text lines
 `reason8.bot.engine_log` turns into the same records. Old runs, games of other
-builds and games with `event_file=off` are read that way. `reason8 bot check`
+builds are read that way. The library's engine log holds only its summaries
+now, so for a game with `event_file=off` (its log says there is no event file)
+every check of `reason8 bot check` that reads the records says
+`not checked: this game has no event file` and none fails for it: a check
+fails only on evidence. The same goes for `--engine-log` on a game that has
+its event file: those checks say they read only summaries. `reason8 bot check`
 says which (`log.source`), and `--engine-log` reads the engine log even when
 there is a file, to compare the two.
+
+## What it costs
+
+Measured in 20.5-minute games on Supreme Isthmus, seeds 1 and 2 from both
+sides, eight Reason8 teams with the neural policy (`batch_cap=1`,
+`log_inputs=on`, the team pings on, the limits off) against eight BARb teams.
+"Before" is main's logging in the same setting, a run of four games
+(`team-pings-final2-policy-cap1-no-limits-20`); "with the army model" is a
+game of seed 1 measured before the pings came, with the text lines still
+written:
+
+| game                               | games | event file, KB/min | the bot's engine log, KB/min | writing, ms/min | building lines, ms/min |
+| ---------------------------------- | ----: | -----------------: | ---------------------------: | --------------: | ---------------------: |
+| before: text lines only            |     4 |                  - |                          700 |               - |                      - |
+| the file, engine log summaries     |     4 |                595 |                          0.6 |            0.77 |                   14.3 |
+| `event_file=off`, summaries only   |     2 |                  - |                          0.6 |               - |                      - |
+| with the army model and its inputs |     1 |              1,530 |                        1,345 |            1.75 |                   25.6 |
+
+A game's engine log went from 13.5 MB to 0.6 MB. In every team of the four
+games with the file, the summaries the engine log keeps (decisions by outcome,
+orders given and carried out, waits, the pings and fights) equal the same
+counts from the event file. A decision of the builders takes a median of 2.67
+ms per team with the file, 2.48 ms without it and 2.87 ms with main's text
+lines (the teams' medians spread from 2.25 to 3.49 ms); no decision took 50 ms
+or more. The time is in building the lines, in the decisions themselves;
+writing the file is under a millisecond per game minute, at the start of
+frames.
 
 ## The kinds
 

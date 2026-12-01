@@ -46,11 +46,6 @@ float usualReach = 0.f;
 // Units BARb decides for, until it gives them something to do
 array<int> barbUnits;
 
-void OrderLog(const string& in message)
-{
-	AiLog("Reason8 next order: team " + ai.teamId + ": " + message);
-}
-
 /* Whether the model decides builders' next orders in this game: decided once, from the
  * AI option, by our library. */
 bool ModelOrdersMode()
@@ -58,8 +53,6 @@ bool ModelOrdersMode()
 	if (!isModeChecked) {
 		isModeChecked = true;
 		areModelOrders = ModelOrders();
-		if (areModelOrders)
-			OrderLog("the model decides the next orders of idle builders for the whole game");
 	}
 	return areModelOrders;
 }
@@ -121,11 +114,6 @@ void ChooseUsualSpots(const AIFloat3& in position)
 		if (fromStartX * fromStartX + fromStartZ * fromStartZ <= usualReach * usualReach)
 			UsualSpot(usualX[i], usualZ[i]);  // else the position's spot, far from where this AI started
 	}
-	OrderLog("map '" + mapName + "', start " + int(position.x) + " " + int(position.z) + ": "
-		+ (usualX.length() == 0 ? "no usual metal spots, extractors go to the nearest free spot"
-			: "position " + chosen + ", role " + (chosenRole.length() == 0 ? "unknown" : chosenRole) + ", "
-			+ usualX.length() + " usual metal spots, " + int(nearestDistance) + " from this start; "
-			+ "those within " + int(usualReach) + " of it are used"));
 	// no usual spots: no position near this start, so no distance to it
 	LogStartEvent(position.x, position.z, int(usualX.length()), usualX.length() == 0 ? -1 : int(nearestDistance),
 		int(usualReach));
@@ -186,7 +174,6 @@ void Update()
 	const int contactFrame = FirstContactFrame();
 	if (contactFrame >= 0 && !isContactLogged) {
 		isContactLogged = true;
-		OrderLog("first contact at frame " + contactFrame + ", " + FirstContact() + "; the model goes on");
 		LogContactEvent();
 	}
 }
