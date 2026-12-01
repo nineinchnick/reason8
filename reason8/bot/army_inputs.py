@@ -1,17 +1,19 @@
 """The army model's threats and inputs as the library had them in a game, checked against
 the army table built from the state export and the replay of the same game.
 
-The library logs every threat it sees and the inputs of every decision of the army model
-(``ai/native/ArmyAnswers.cpp``)::
+The library logs every threat it sees and the inputs of the first gesture of every moment
+of the army model (``ai/native/ArmyAnswers.cpp``)::
 
     frame 3600: threat 4 front begins at frame 3590 at 2350 4120; reaction 4.7 s
-    frame 3600: threat 4 front: inputs at 2350 4120; threat 1 0 0 0 1 0 0 2.3 ...;
-        base -1200 300; vector 1 4.5 0 1 3 2; army 101:52:-40:12:100:0:30:-8:2:0 ...;
-        enemies ...; hurt ...; remembered ...; allies ...
+    frame 3600: moment: inputs at 2350 4120; moment 0 0.69 0.69; threats
+        0:0:8:0.69:2.3:... 400:-120:1:...; base -1200 300; vector 1 4.5 0 1 3 2;
+        army 101:52:-40:12:100:0:30:-8:2:0 ...; enemies ...; hurt ...; remembered ...;
+        allies ...
 
-(an army unit is ``id:type:dx:dz:health:order:order_dx:order_dz:order_age:group``, an
-enemy ``id:type:dx:dz:health:flags``, a hurt unit ``id:class:dx:dz:age:flags``, a
-remembered enemy ``id:type:dx:dz:age:flags``, an ally ``id:type:dx:dz:health``.)
+(a threat is ``dx:dz:kinds`` and its numbers, an army unit is
+``id:type:dx:dz:health:order:order_dx:order_dz:order_age:group``, an enemy
+``id:type:dx:dz:health:flags``, a hurt unit ``id:class:dx:dz:age:flags``, a remembered
+enemy ``id:type:dx:dz:age:flags``, an ally ``id:type:dx:dz:health``.)
 
 `compare_game` builds what the army table would hold for the game from its state export
 and replay, with the code that builds the table (`reason8.analysis.army.hurt_events`,
@@ -21,10 +23,12 @@ and replay, with the code that builds the table (`reason8.analysis.army.hurt_eve
 
 - threats, by kind: the library's and the table's, and how many of each have one of the
   same kind on the other side beginning within `THREAT_FRAMES` of it;
-- for each decision, the table's threat of the same kind open at its frame: whether
-  there is one, and each of the threat's features computed again at its frame, with the
-  library's place of the threat and the table's;
-- for each group of entities, those in both (by unit id) and each field of them.
+- for each moment, the table's threats open at its frame, joined as the table joins them
+  (`reason8.context.army.merge_places`): whether there are as many, and of those in the
+  same order whether their places lie within 100 map units and their kinds agree;
+- for each group of entities, nearest to the library's threats, those in both (by unit
+  id) and each field of them. Radar blips are off by radar's error on both sides (the
+  table draws its own, `army_loader.radar_error`), so their places are counted apart.
 """
 
 from __future__ import annotations
@@ -42,16 +46,15 @@ from reason8.analysis import unit_classes as classes
 from reason8.army import samples
 from reason8.context import army as context_army
 from reason8.context import builders, entities
-from reason8.context.army_loader import CLASS_INDEX, THREAT_FEATURES, THREAT_KINDS, ArmyGame
+from reason8.context.army_loader import CLASS_INDEX, THREAT_KINDS, ArmyGame
 from reason8.headless import tables
 from reason8.paths import data_dir
-from reason8.policy.samples import _nearest, signed_log
 
 BEGINS = re.compile(r"frame (\d+): threat (\d+) (\w+) begins at frame (\d+) at (\S+) (\S+);")
 INPUTS = re.compile(
-    r"frame (\d+): threat (\d+) (\w+): inputs at (\S+) (\S+); threat ([^;]*); base (\S+) (\S+); "
-    r"vector (\d) (\S+)[^;]*; army([^;]*); enemies([^;]*); hurt([^;]*); remembered([^;]*); "
-    r"allies(.*)$"
+    r"frame (\d+): moment: inputs at (\S+) (\S+); moment ([^;]*); threats([^;]*); "
+    r"base (\S+) (\S+); vector (\d) (\S+)[^;]*; army([^;]*); enemies([^;]*); hurt([^;]*); "
+    r"remembered([^;]*); allies(.*)$"
 )
 FIELDS = {
     "army": ("type", "dx", "dz", "health", "order", "order_dx", "order_dz", "order_age", "group"),
@@ -68,8 +71,6 @@ PLACE_TOLERANCE = 2
 #: Ages in seconds (or units of 4 s) within this are the same: the library and the export
 #: do not see a step or an event in the same frame.
 AGE_TOLERANCE = 1
-#: A threat's features within this share (at least of 1) are the same.
-FEATURE_TOLERANCE = 0.02
 SPAN = analysis.SPAN_FRAMES
 
 
@@ -83,16 +84,26 @@ def parse_group(text: str, group: str) -> dict[int, dict[str, int]]:
 
 
 def parse_inputs(match: re.Match) -> dict[str, Any]:
+    threats = []
+    for item in match.group(5).split():
+        values = item.split(":")
+        threats.append(
+            {
+                "dx": int(values[0]),
+                "dz": int(values[1]),
+                "kinds": int(values[2]),
+                "numbers": [float(value) for value in values[3:]],
+            }
+        )
     return {
         "frame": int(match.group(1)),
-        "threat": int(match.group(2)),
-        "kind": match.group(3),
-        "centre": (float(match.group(4)), float(match.group(5))),
-        "features": [float(value) for value in match.group(6).split()],
-        "base": (int(match.group(7)), int(match.group(8))),
-        "has_vector": match.group(9) == "1",
+        "centre": (float(match.group(2)), float(match.group(3))),
+        "moment": [float(value) for value in match.group(4).split()],
+        "threats": threats,
+        "base": (int(match.group(6)), int(match.group(7))),
+        "has_vector": match.group(8) == "1",
         **{
-            group: parse_group(match.group(11 + index), group) for index, group in enumerate(FIELDS)
+            group: parse_group(match.group(10 + index), group) for index, group in enumerate(FIELDS)
         },
     }
 
@@ -201,7 +212,14 @@ class TableGame:
     def threats(self, team: int) -> pl.DataFrame:
         """The team's threats: kind, first frame, and every event's frame and place."""
         if team not in self._threats:
-            events = analysis.threat_events(self.game, self.hurt, self.visibility, [team], SPAN)
+            events = analysis.threat_events(
+                self.game,
+                self.hurt,
+                self.visibility,
+                [team],
+                SPAN,
+                sighted_senses=context_army.SIGHTED_SENSES,
+            )
             self._threats[team] = (
                 events.group_by("kind", "run", maintain_order=True)
                 .agg(
@@ -215,52 +233,52 @@ class TableGame:
         return self._threats[team]
 
 
-def _open_threat(threats: pl.DataFrame, kind: str, frame: int) -> dict | None:
-    """The table's threat of `kind` open at `frame`, by the events known then."""
-    for row in threats.filter(pl.col("kind") == kind).iter_rows(named=True):
+def table_moment_threats(threats: pl.DataFrame, frame: int) -> list[dict[str, Any]]:
+    """The table's threats open at `frame`, joined (`reason8.context.army.moment_rows`): for
+    each, its place, the bits of its kinds and its latest event's frame; most recent
+    first."""
+    present = []
+    for row in threats.iter_rows(named=True):
         frames = np.asarray(row["frames"])
-        known = int(np.searchsorted(frames, frame, side="right"))
-        if known == 0:
+        spans = context_army.open_spans(frames)
+        if not any(start <= frame <= end for start, end in spans):
             continue
-        end = min(
-            frames[known - 1] + context_army.OPEN_AFTER, row["first"] + context_army.OPEN_LONGEST
+        known = int(np.searchsorted(frames, frame, side="right"))
+        present.append((row, known))
+    xs = np.array([row["xs"][known - 1] for row, known in present], np.float64)
+    zs = np.array([row["zs"][known - 1] for row, known in present], np.float64)
+    groups = context_army.merge_places(xs, zs)
+    joined = []
+    for group in range(int(groups.max()) + 1 if groups.size else 0):
+        members = [present[k] for k in np.nonzero(groups == group)[0]]
+        row, known = max(members, key=lambda item: item[0]["frames"][item[1] - 1])
+        joined.append(
+            {
+                "x": float(row["xs"][known - 1]),
+                "z": float(row["zs"][known - 1]),
+                "kinds": sum(1 << THREAT_KINDS.index(r["kind"]) for r, _ in members),
+                "latest": max(r["frames"][k - 1] for r, k in members),
+            }
         )
-        if frame <= end:
-            return {**row, "known": known}
-    return None
+    joined.sort(key=lambda item: -item["latest"])
+    return joined[: samples.MAX_THREATS]
 
 
-def expected_features(
-    found: TableGame, team: int, threat: Mapping[str, Any], frame: int, x: float, z: float
-) -> np.ndarray:
-    """The threat's features at `frame` (`army_loader.threat_features`) of the table's
-    `threat`, its size around (x, z), as the samples store them."""
-    known = threat["known"]
-    values = np.zeros(len(THREAT_FEATURES), np.float32)
-    values[0] = 1
-    values[1 + THREAT_KINDS.index(threat["kind"])] = 1
-    index = 1 + len(THREAT_KINDS)
-    size = context_army.threat_size(found.game, team, frame, x, z)
-    values[index:] = [
-        (frame - threat["first"]) / context_army.SECOND,
-        known,
-        (frame - threat["frames"][known - 1]) / context_army.SECOND,
-        size["enemy_metal"],
-        size["enemy_units"],
-        size["enemy_radar"],
-        size["own_army_units"],
-        size["own_army_metal"],
-    ]
-    return signed_log(values).astype(np.float16).astype(np.float32)
-
-
-def expected_entities(view, centre: tuple[float, float]) -> dict[str, dict[int, dict[str, int]]]:
-    """The entities of `view` nearest `centre` as the samples encode them, by id."""
-    fields = samples.entity_fields(view, centre)
+def expected_entities(
+    view, centre: tuple[float, float], near: np.ndarray
+) -> dict[str, dict[int, dict[str, int]]]:
+    """The entities of `view` nearest any of the places `near`, placed relative to
+    `centre`, as the samples encode them, by id."""
+    fields = samples.entity_fields(view, centre, near)
     found: dict[str, dict[int, dict[str, int]]] = {}
     for group in FIELDS:
         source = getattr(view, group)
-        kept = _nearest(source["x"], source["z"], centre, samples.LIMITS[group])
+        kept = samples._nearest_any(
+            np.asarray(source["x"], np.float64),
+            np.asarray(source["z"], np.float64),
+            near,
+            samples.LIMITS[group],
+        )
         ids = source["unit_id"][kept]
         found[group] = {}
         for slot, unit in enumerate(ids.tolist()):
@@ -311,49 +329,37 @@ def compare_threats(lines: Iterable[str], threats: pl.DataFrame) -> dict[str, An
 
 
 def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str, Any]:
-    """A team's threats and decisions' inputs against the table's (module docs)."""
+    """A team's threats and moments' inputs against the table's (module docs)."""
     threats = found.threats(team)
     result: dict[str, Any] = {"threats": compare_threats(lines, threats)}
-    by_kind: dict[str, dict[str, Any]] = {}
+    moments = {"moments": 0, "same_count": 0, "compared": 0, "place_within_100": 0, "kinds": 0}
     groups = {
         group: {"logged": 0, "expected": 0, "in_both": 0, "equal": dict.fromkeys(fields, 0)}
         for group, fields in FIELDS.items()
     }
+    radar_places = {"compared": 0, "within_150": 0}
     for line in lines:
         match = INPUTS.match(line)
         if match is None:
             continue
         logged = parse_inputs(match)
-        frame, kind = logged["frame"], logged["kind"]
-        counts = by_kind.setdefault(
-            kind,
-            {
-                "decisions": 0,
-                "table_open": 0,
-                "place_within_100": 0,
-                "features_equal": dict.fromkeys(THREAT_FEATURES, 0),
-                "features_equal_library_place": dict.fromkeys(THREAT_FEATURES, 0),
-            },
+        frame = logged["frame"]
+        centre = logged["centre"]
+        table = table_moment_threats(threats, frame)
+        moments["moments"] += 1
+        moments["same_count"] += len(table) == len(logged["threats"])
+        for mine, theirs in zip(logged["threats"], table, strict=False):
+            moments["compared"] += 1
+            x, z = centre[0] + mine["dx"], centre[1] + mine["dz"]
+            moments["place_within_100"] += bool(np.hypot(x - theirs["x"], z - theirs["z"]) <= 100)
+            moments["kinds"] += mine["kinds"] == theirs["kinds"]
+        near = np.array(
+            [(centre[0] + item["dx"], centre[1] + item["dz"]) for item in logged["threats"]]
+            or [centre],
+            np.float64,
         )
-        counts["decisions"] += 1
-        threat = _open_threat(threats, kind, frame)
-        if threat is not None:
-            counts["table_open"] += 1
-            known = threat["known"]
-            x, z = threat["xs"][known - 1], threat["zs"][known - 1]
-            if np.hypot(x - logged["centre"][0], z - logged["centre"][1]) <= 100:
-                counts["place_within_100"] += 1
-            for name, places in (
-                ("features_equal", (x, z)),
-                ("features_equal_library_place", logged["centre"]),
-            ):
-                expected = expected_features(found, team, threat, frame, *places)
-                for index, feature in enumerate(THREAT_FEATURES):
-                    value = logged["features"][index]
-                    if abs(value - expected[index]) <= FEATURE_TOLERANCE * max(1.0, abs(value)):
-                        counts[name][feature] += 1
         view = found.army.at(frame - 1, team)
-        expected = expected_entities(view, logged["centre"])
+        expected = expected_entities(view, centre, near)
         for group in FIELDS:
             mine, theirs = logged[group], expected[group]
             totals = groups[group]
@@ -364,23 +370,21 @@ def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str,
                 if other is None:
                     continue
                 totals["in_both"] += 1
+                radar = group == "enemies" and not fields["flags"] & samples.IN_SIGHT
                 for name in FIELDS[group]:
+                    if radar and name in ("dx", "dz"):
+                        continue
                     totals["equal"][name] += _same(group, name, fields[name], other[name])
-    result["decisions_by_kind"] = {
-        kind: {
-            "decisions": counts["decisions"],
-            "table_open_share": _share(counts["table_open"], counts["decisions"]),
-            "place_within_100_share": _share(counts["place_within_100"], counts["table_open"]),
-            "features_equal_share": {
-                name: _share(value, counts["table_open"])
-                for name, value in counts["features_equal"].items()
-            },
-            "features_equal_share_library_place": {
-                name: _share(value, counts["table_open"])
-                for name, value in counts["features_equal_library_place"].items()
-            },
-        }
-        for kind, counts in sorted(by_kind.items())
+                if radar:
+                    radar_places["compared"] += 1
+                    radar_places["within_150"] += bool(
+                        np.hypot(fields["dx"] - other["dx"], fields["dz"] - other["dz"]) <= 150
+                    )
+    result["moments"] = {
+        "moments": moments["moments"],
+        "same_count_share": _share(moments["same_count"], moments["moments"]),
+        "place_within_100_share": _share(moments["place_within_100"], moments["compared"]),
+        "kinds_equal_share": _share(moments["kinds"], moments["compared"]),
     }
     result["entities"] = {
         group: {
@@ -394,6 +398,10 @@ def compare_team(lines: Sequence[str], found: TableGame, team: int) -> dict[str,
         }
         for group, totals in groups.items()
     }
+    # the places of radar blips in sight on neither side: both off by radar's error
+    result["entities"]["enemies"]["radar_places_within_150_share"] = _share(
+        radar_places["within_150"], radar_places["compared"]
+    )
     return result
 
 

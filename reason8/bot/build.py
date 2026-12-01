@@ -518,7 +518,7 @@ def find_policy(choice: str | None) -> Path | None:
 
 def find_army_model(choice: str | None) -> Path | None:
     """The army model to install: a file, or a name in the data directory's models/
-    (``army_v1_converged`` finds ``models/army_v1_converged.r8army``). None when the choice is
+    (``army_v2`` finds ``models/army_v2.r8army``). None when the choice is
     `NO_MODEL`, the default."""
     choice = choice or DEFAULT_ARMY_MODEL
     if choice == NO_MODEL:
@@ -623,7 +623,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--army-model",
         default=DEFAULT_ARMY_MODEL,
         help="the army model, which answers threats with the army (ADR 0017): a name in "
-        "<data dir>/models/ (army_v1_converged finds its .r8army file) or a .r8army file; "
+        "<data dir>/models/ (army_v2 finds its .r8army file) or a .r8army file; "
         f"default '{NO_MODEL}': BARb's military manager keeps the army",
     )
     parser.add_argument(

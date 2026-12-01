@@ -1,22 +1,27 @@
-"""The army model: how the player answers a threat, which units go, where and how.
+"""The army model: how a team answers all its open threats at a moment, gesture after
+gesture: which threat, which units go, where and how.
 
 Inputs are the arrays of `reason8.army.samples`, padded (`reason8.army.training`). Every
-entity of the five groups (own army, enemy seen, own units hurt, remembered enemy, allies'
-army) is encoded on its own by a small two-layer network, its place given relative to the
-threat and to the player's base; each group is pooled by mean and maximum, and with the
-threat, the team's vector and the place of the base that gives the torso. There is no
-attention between entities and no memory across decisions: the building blocks of the
-builders' policy (`reason8.policy.network`), so that the bot's library can evaluate both.
+entity of the six groups (own army, enemy seen, own units hurt, remembered enemy, allies'
+army, open threats) is encoded on its own by a small two-layer network, its place given
+relative to the most recent threat and to the player's base; each group is pooled by mean
+and maximum, and with the moment's features, the team's vector and the place of the base
+that gives the torso. There is no attention between entities and no memory across
+decisions: the building blocks of the builders' policy (`reason8.policy.network`), so that
+the bot's library can evaluate both.
 
 The heads are decided one after the other:
 
 ``what``
-    the answer: send army to the threat, pull army back, move army already there, another
-    army order, or nothing (`samples.ANSWERS`);
+    the answer: send army to a threat, pull army back, move army already there, another
+    army order, or nothing (`samples.ANSWERS`); nothing ends the moment;
+``threat``
+    for a send, pull back or move in place, a pointer at the open threat it answers;
 ``units``
-    for a send, pull back or move in place, one yes or no per own army unit, given the
-    answer: a dot product of a query with a key per unit, the key holding the mean of the
-    unit's kept group as well;
+    one yes or no per own army unit, given the answer and the threat: a dot product of a
+    query with a key per unit, the key holding the mean of the unit's kept group and the
+    unit's place against the threat; a unit an earlier gesture of the moment took cannot
+    go again;
 ``anchor``, ``cell``
     where: a pointer at an anchor (the threat's latest event, the player's base, the
     middle of the chosen units, the middle of their current orders, an own unit or
@@ -25,8 +30,8 @@ The heads are decided one after the other:
 ``command``
     a move or an attack-move.
 
-In training the heads after ``what`` are given the player's answer and units, and ``cell``
-the anchor the place is labelled with (`place_labels`).
+In training the heads after ``what`` are given the player's answer, threat and units, and
+``cell`` the anchor the place is labelled with (`place_labels`).
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from torch import nn
 from torch.nn import functional
 
 from reason8.army import samples
-from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_FEATURES
+from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_FEATURES, THREAT_KINDS
 from reason8.policy.network import _mlp, _pool
 
 DISTANCE_SCALE = 1000.0
@@ -56,9 +61,9 @@ HALF_GRID = GRID * CELL // 2
 #: chosen units' middle and the middle of their current orders.
 ANCHOR_THREAT, ANCHOR_BASE, ANCHOR_UNITS, ANCHOR_ORDERS = range(4)
 SPECIAL_ANCHORS = 4
-#: The threat's features that tell its events and the enemy seen near it; a model trained
-#: without them (`Shape.use_threat_events`) sees them as zeros.
-THREAT_EVENTS = ("events_known", "since_last_event_s", "enemy_metal", "enemy_units", "enemy_radar")
+#: The features of each open threat of a moment besides its place, kinds and whether it
+#: was answered (`reason8.army.samples.THREAT_NUMBERS`).
+THREAT_NUMBERS = ("members", *THREAT_FEATURES[1 + len(THREAT_KINDS) :])
 #: The groups whose entities are anchors, in this order after the special ones.
 ANCHOR_GROUPS = ("hurt", "enemies", "remembered")
 
@@ -84,7 +89,6 @@ class Shape:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
-    use_threat_events: bool = True  # `THREAT_EVENTS` among the threat's features
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -172,11 +176,12 @@ class Encoders(nn.Module):
         self.order = nn.Embedding(ORDERS, 4)
         typed = shape.type_embedding + shape.class_embedding + 8
         inputs = {
-            "army": typed + 2 + 4 + 8 + 3 + 1,
+            "army": typed + 2 + 4 + 8 + 3 + 1 + 1,
             "enemies": typed + 2 + 2,
             "hurt": shape.class_embedding + 8 + 1 + 2,
             "remembered": typed + 1 + 1,
             "allies": typed + 2,
+            "threats": len(THREAT_KINDS) + len(THREAT_NUMBERS) + 8 + 1,
         }
         self.networks = nn.ModuleDict(
             {
@@ -218,6 +223,7 @@ class Encoders(nn.Module):
                     has_place.float().unsqueeze(-1),
                     (batch["army_order_age"].float() / 60).unsqueeze(-1),
                     (batch["army_group"] >= 0).float().unsqueeze(-1),
+                    batch["army_given"].float().unsqueeze(-1),
                 ]
             elif group == "enemies":
                 flags = batch["enemies_flags"]
@@ -242,6 +248,17 @@ class Encoders(nn.Module):
                     self.typed(batch, group, base),
                     (batch["remembered_age"].float() / 30).unsqueeze(-1),
                     _flag(batch["remembered_flags"], samples.MOVES),
+                ]
+            elif group == "threats":
+                kinds = batch["threats_kinds"].int()
+                features = [
+                    *[
+                        ((kinds >> bit) & 1).float().unsqueeze(-1)
+                        for bit in range(len(THREAT_KINDS))
+                    ],
+                    *[batch[f"threats_{name}"].float().unsqueeze(-1) for name in THREAT_NUMBERS],
+                    offsets(batch["threats_dx"], batch["threats_dz"], base),
+                    batch["threats_answered"].float().unsqueeze(-1),
                 ]
             else:
                 features = [self.typed(batch, group, base), _health(batch["allies_health"])]
@@ -305,19 +322,16 @@ class ArmyModel(nn.Module):
             nn.ReLU(),
             nn.Linear(shape.cell_hidden, GRID * GRID),
         )
+        self.threat_query = nn.Linear(shape.torso, shape.query)
+        self.threat_key = nn.Linear(shape.entity, shape.query)
+        self.given_threat = nn.Linear(shape.torso + shape.entity, shape.torso)
+        # a unit's place against the chosen threat, into its key and bias
+        self.relation_key = nn.Linear(8, shape.query)
+        self.relation_bias = nn.Linear(8, 1)
 
     def set_normalisation(self, mean: torch.Tensor, scale: torch.Tensor) -> None:
         self.numeric_mean.copy_(mean)
         self.numeric_scale.copy_(scale)
-
-    def threat_features(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
-        found = batch["threat"].float()
-        if self.shape.use_threat_events:
-            return found
-        keep = torch.ones(found.shape[-1], device=found.device)
-        for name in THREAT_EVENTS:
-            keep[THREAT_FEATURES.index(name)] = 0.0
-        return found * keep
 
     def base(self, batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
         return torch.stack([batch["base_dx"], batch["base_dz"]], dim=-1).float() / DISTANCE_SCALE
@@ -337,7 +351,7 @@ class ArmyModel(nn.Module):
                 self.threat(
                     torch.cat(
                         [
-                            self.threat_features(batch),
+                            batch["threat"].float(),
                             (batch["frame"].float() / (60 * samples.SECOND) / 10).unsqueeze(-1),
                             base,
                             base_distance,
@@ -360,17 +374,55 @@ class ArmyModel(nn.Module):
             self.given(torch.cat([torso, self.answer(answer.long().clamp(min=0))], dim=-1))
         )
 
-    def units(self, given: torch.Tensor, entities: dict, batch) -> torch.Tensor:
-        """The logit of each own army unit going (samples, units)."""
+    def threats(self, given: torch.Tensor, entities: dict, batch) -> torch.Tensor:
+        """The logit of each open threat being the one answered (samples, threats)."""
+        keys = self.threat_key(entities["threats"])
+        logits = torch.einsum("bq,bnq->bn", self.threat_query(given), keys)
+        return logits.masked_fill(~batch["threats_mask"], NEGATIVE)
+
+    def threat_place(self, batch, threat: torch.Tensor) -> torch.Tensor:
+        """The place of each sample's `threat` (an index), in map units from the centre."""
+        places = torch.stack([batch["threats_dx"], batch["threats_dz"]], dim=-1).float()
+        index = threat.long().clamp(min=0).view(-1, 1, 1).expand(-1, 1, 2)
+        return torch.gather(places, 1, index).squeeze(1)
+
+    def given_threat_state(
+        self, given: torch.Tensor, entities: dict, threat: torch.Tensor
+    ) -> torch.Tensor:
+        """The state after the answer, given the threat it answers."""
+        encoded = entities["threats"]
+        index = threat.long().clamp(min=0).view(-1, 1, 1).expand(-1, 1, encoded.shape[-1])
+        chosen = torch.gather(encoded, 1, index).squeeze(1)
+        return functional.relu(self.given_threat(torch.cat([given, chosen], dim=-1)))
+
+    def units(
+        self, given: torch.Tensor, entities: dict, batch, threat_place: torch.Tensor
+    ) -> torch.Tensor:
+        """The logit of each own army unit going (samples, units), keyed by the units'
+        places against the threat at `threat_place` (samples, 2) as well; those an earlier
+        gesture of the moment took are left out."""
         army = entities["army"]
         present = batch["army_mask"]
         keyed = torch.cat([army, group_means(army, batch["army_group"], present)], dim=-1)
-        logits = torch.einsum("bq,bnq->bn", self.unit_query(given), self.unit_key(keyed))
-        logits = logits + self.unit_bias(keyed).squeeze(-1)
+        keys = self.unit_key(keyed)
+        bias = self.unit_bias(keyed).squeeze(-1)
+        relation = offsets(
+            batch["army_dx"].float() - threat_place[:, :1],
+            batch["army_dz"].float() - threat_place[:, 1:],
+            self.base(batch) - threat_place / DISTANCE_SCALE,
+        )
+        keys = keys + self.relation_key(relation)
+        bias = bias + self.relation_bias(relation).squeeze(-1)
+        present = present & (batch["army_given"] == 0)
+        logits = torch.einsum("bq,bnq->bn", self.unit_query(given), keys) + bias
         return logits.masked_fill(~present, NEGATIVE)
 
     def anchors(
-        self, batch, entities: dict, chosen: torch.Tensor
+        self,
+        batch,
+        entities: dict,
+        chosen: torch.Tensor,
+        threat_place: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """The anchors of each sample given the `chosen` units (samples, units; 0 or 1):
         their encodings, keys' inputs by group, places (map units from the threat) and
@@ -388,7 +440,7 @@ class ArmyModel(nn.Module):
         orders_middle = (orders * has_order.unsqueeze(-1)).sum(1) / ordered.clamp(min=1.0)
         base = torch.stack([batch["base_dx"], batch["base_dz"]], dim=-1).float()
         special_places = torch.stack(
-            [torch.zeros_like(base), base, middle, orders_middle], dim=1
+            [threat_place, base, middle, orders_middle], dim=1
         )  # (samples, 4, 2)
         special_valid = torch.stack(
             [
@@ -417,7 +469,14 @@ class ArmyModel(nn.Module):
             special,
         )
 
-    def where(self, given: torch.Tensor, batch, entities: dict, chosen: torch.Tensor) -> dict:
+    def where(
+        self,
+        given: torch.Tensor,
+        batch,
+        entities: dict,
+        chosen: torch.Tensor,
+        threat_place: torch.Tensor,
+    ) -> dict:
         """The anchor logits given the answer and the `chosen` units, with the state the
         cell and command heads take, and the anchors' encodings and places."""
         weight = chosen.float() * batch["army_mask"].float()
@@ -425,7 +484,7 @@ class ArmyModel(nn.Module):
             1, keepdim=True
         ).clamp(min=1.0)
         placed = functional.relu(self.placed(torch.cat([given, pooled], dim=-1)))
-        encodings, places, valid, special = self.anchors(batch, entities, chosen)
+        encodings, places, valid, special = self.anchors(batch, entities, chosen, threat_place)
         keys = [self.anchor_keys["special"](special)]
         for group in self.shape.anchor_groups():
             keys.append(self.anchor_keys[group](entities[group]))
@@ -448,8 +507,12 @@ class ArmyModel(nn.Module):
         player's units (``army_chosen``)."""
         torso, entities = self.encode(batch)
         given = self.given_answer(torso, batch["answer"])
-        out = {"what": self.what(torso), "units": self.units(given, entities, batch)}
-        out |= self.where(given, batch, entities, batch["army_chosen"])
+        out = {"what": self.what(torso)}
+        out["threat"] = self.threats(given, entities, batch)
+        threat_place = self.threat_place(batch, batch["threat_label"])
+        given = self.given_threat_state(given, entities, batch["threat_label"])
+        out["units"] = self.units(given, entities, batch, threat_place)
+        out |= self.where(given, batch, entities, batch["army_chosen"], threat_place)
         out["command"] = self.command(out["placed"])
         return out
 
@@ -469,6 +532,8 @@ def multiply_adds(shape: Shape) -> int:
     for group, network in model.encoders.networks.items():
         once = sum(m.in_features * m.out_features for m in network if isinstance(m, nn.Linear))
         total += once * (samples.LIMITS[group] - 1)
+    total += model.threat_key.in_features * shape.query * (samples.MAX_THREATS - 1)
+    total += (8 * shape.query + 8) * (samples.MAX_ARMY - 1)
     army = samples.MAX_ARMY
     total += (model.unit_key.in_features * model.unit_key.out_features + 2 * shape.entity) * (
         army - 1

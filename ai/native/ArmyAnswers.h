@@ -2,18 +2,26 @@
  * army model of ADR 0017, while BARb's military manager keeps the army
  * otherwise. GPL-2.0-or-later.
  *
- * The library watches what the team sees for threats (ArmyState.h). While a
- * threat is open the army model (ArmyModel.h, reason8/army.r8army in the AI's
- * folder) decides every 5 s from the inputs the army table defines: the
- * answer, drawn from its probabilities (send, pull back, move in place,
- * another order, nothing), and for an answer that moves units the most likely
- * units, place and command. The units are taken from BARb's military manager
- * into a task of BARb's player-controlled type, given the move or attack-move
- * in one frame (one action of the budget, through the governor), and handed
- * back to the manager's idle units when the threat closes or after
- * ANSWER_LONGEST. The first answer to a threat waits for a reaction delay
- * drawn from players' times (army_reactions.json). The AI option `army_model`
- * turns it off. Every line goes to the engine log with the prefix
+ * The library watches what the team sees for threats (ArmyState.h). At a
+ * moment, while any threat is open, when something happens (a threat opens, a
+ * sighting or a loss in an open one, the units of one of its gestures go idle
+ * or lose one of them) but no sooner than 1 s after the last, and 5 s after it
+ * otherwise, the army model
+ * (ArmyModel.h, reason8/army.r8army in the AI's folder) decides for all open
+ * threats together, those whose latest events lie within 800 joined into one,
+ * from the inputs the army table defines: gesture after gesture, an answer
+ * drawn from its probabilities (send, pull back, move in place, another
+ * order, nothing), and for one that moves units the most likely threat,
+ * units (none an earlier gesture of the moment took), place and command,
+ * until it answers nothing or has given three. A gesture's units are taken
+ * from BARb's military manager (or from another answer) into a task of BARb's
+ * player-controlled type for its threat, given the move or attack-move in one
+ * frame (one action of the budget, through the governor), and handed back to
+ * the manager's idle units when the threat closes (handed over to an open
+ * threat joined with it, if there is one) or after ANSWER_LONGEST. The first
+ * answer to a threat waits for a reaction delay drawn from players' times
+ * (army_reactions.json). The AI option `army_model` turns it on or off.
+ * Every line goes to the engine log with the prefix
  * "Reason8 army: team <id>: ". */
 
 #ifndef REASON8_ARMY_ANSWERS_H

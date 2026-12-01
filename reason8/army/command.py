@@ -2,31 +2,30 @@
 
 Usage::
 
-    uv run reason8 army prepare                  # -> data/cache/army_samples_v1/
-    uv run reason8 army train                    # -> data/models/army_v1.pt
-    uv run reason8 army train --without enemies --name army_v1_no_enemies
-    uv run reason8 army train --epochs 16 --patience 4 --name army_v1_converged
-    uv run reason8 army score data/models/army_v1.pt ... --split validation
-    uv run reason8 army rollout data/models/army_v1.pt --threshold 0.29 --tune-chunk 2
-    uv run reason8 army export data/models/army_v1_converged.pt   # -> .r8army next to it
+    uv run reason8 army prepare                  # -> data/cache/army_samples_v2/
+    uv run reason8 army train                    # -> data/models/army_v2.pt
+    uv run reason8 army train --without enemies --name army_v2_no_enemies
+    uv run reason8 army score data/models/army_v2.pt ... --split validation
+    uv run reason8 army rollout data/models/army_v2.pt --out rollout.json
+    uv run reason8 army export data/models/army_v2.pt   # -> .r8army next to it
     uv run reason8 army vectors                  # tests/models/army_vectors.json
-    uv run reason8 army vectors --model data/models/army_v1_converged.pt
+    uv run reason8 army vectors --model data/models/army_v2.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
 
-`prepare` turns every decision point of the army table into fixed-size arrays
-(`reason8.army.samples`), with the team's vector from the decision table; a stopped run
-goes on where it stopped. `train` fits the network (`reason8.army.network`) by imitation
-on the training split (`reason8.army.training`), optionally without some inputs or
-stopping early. `score` scores model files on a split with the protocol of ADR 0016, on
-the rows and with the measures of the rules in docs/research/army-baselines.md, and
-several models against the first (`reason8.army.scoring`). `rollout` decides held-out
-threats from start to end, feeding the model its own earlier orders, with the answer
-drawn, the most likely, or a send above thresholds (given, or tuned to the players' rate
-on a chunk apart), and sets how often and how soon it sends and pulls back beside the
-players (`reason8.army.rollout`). `export` writes a model to the file the bot's library
-reads, `vectors` the test vectors the library is checked with (`reason8.army.export`), and
-`reactions` the players' times to their first answer to a threat, which the bot draws its
-reaction delay from (`reason8.army.reactions`).
+`prepare` turns every moment of the army table into fixed-size arrays, one sample per
+gesture and one for "nothing more" (`reason8.army.samples`), with the team's vector from
+the decision table; a stopped run goes on where it stopped. `train` fits the network
+(`reason8.army.network`) by imitation on the training split (`reason8.army.training`),
+optionally without some groups of entities or stopping early. `score` scores model files
+on a split with the protocol of ADR 0016 against rules fitted on the training split
+(`reason8.army.scoring`). `rollout` decides the moments of held-out games from start to
+end, feeding the model its own earlier orders, with the answer drawn or the most likely,
+and sets how often and how soon it sends and pulls back beside the players and, with
+`--against`, beside another rollout on the same threats (`reason8.army.rollout`).
+`export` writes a model to the file the bot's library reads, `vectors` the test vectors
+the library is checked with (`reason8.army.export`), and `reactions` the players' times to
+their first answer to a threat, which the bot draws its reaction delay from
+(`reason8.army.reactions`).
 """
 
 from __future__ import annotations
@@ -40,13 +39,12 @@ from reason8.context import army
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
 
-NAME = "army_v1"
+NAME = "army_v2"
 #: The trees' file whose skill quantiles the army model's file records: the model shares
 #: the builders' team vector.
 TREES = "whole_game/builder_v2.json"
-#: What a model can be trained without: groups of entities, and the threat's events and
-#: the enemy seen near it among the threat's features (`network.THREAT_EVENTS`).
-LEAVE_OUT = ("enemies", "remembered", "hurt", "threat_events")
+#: The groups of entities a model can be trained without.
+LEAVE_OUT = ("enemies", "remembered", "hurt")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -80,14 +78,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scorer = commands.add_parser("score", help="score army models on held-out games")
     scorer.add_argument("models", type=Path, nargs="+")
     scorer.add_argument("--samples", type=Path, default=samples.cache_dir())
-    scorer.add_argument("--table", type=Path, default=army.dataset_dir())
     scorer.add_argument("--split", default="validation", choices=["validation", "test"])
     scorer.add_argument("--rounds", type=int, default=1000)
-    scorer.add_argument("--send-threshold", type=float, default=None)
-    scorer.add_argument("--pull-back-threshold", type=float, default=None)
     scorer.add_argument("--out", type=Path, default=None)
 
-    roller = commands.add_parser("rollout", help="decide held-out threats from the model's orders")
+    roller = commands.add_parser("rollout", help="decide held-out moments from the model's orders")
     roller.add_argument("model", type=Path)
     roller.add_argument("--table", type=Path, default=army.dataset_dir())
     roller.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -95,24 +90,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     roller.add_argument("--games", type=int, default=50)
     roller.add_argument("--seed", type=int, default=0)
     roller.add_argument(
-        "--threshold",
-        type=float,
-        action="append",
-        default=[],
-        help="also decide a send whenever its probability passes this",
-    )
-    roller.add_argument(
-        "--tune-chunk",
-        type=int,
-        default=None,
-        help="also roll out the threshold that sends as often as players, tuned on this chunk",
-    )
-    roller.add_argument("--tune-games", type=int, default=10)
-    roller.add_argument(
         "--against",
         type=Path,
         default=None,
-        help="the threats of another model's rollout (.threats.parquet) to compare with",
+        help="the threats of another rollout (.threats.parquet) to compare with",
     )
     roller.add_argument("--out", type=Path, default=None)
 
@@ -198,17 +179,7 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "rollout":
         from reason8.army import rollout
 
-        found = rollout.run(
-            args.model,
-            args.table,
-            args.samples,
-            args.split,
-            args.games,
-            args.seed,
-            [*rollout.MODES, *args.threshold],
-            args.tune_chunk,
-            args.tune_games,
-        )
+        found = rollout.run(args.model, args.table, args.samples, args.split, args.games, args.seed)
         rolled = found.pop("threats")
         if args.out is not None:
             rollout.save_threats(rolled, args.out.with_suffix(".threats.parquet"))
@@ -226,14 +197,5 @@ def run(args: argparse.Namespace) -> int:
         return 0
     from reason8.army import scoring
 
-    text = scoring.score(
-        args.samples,
-        args.table,
-        args.models,
-        args.split,
-        args.rounds,
-        args.send_threshold,
-        args.pull_back_threshold,
-    )
-    _write(text, args.out)
+    _write(scoring.score(args.samples, args.models, args.split, args.rounds), args.out)
     return 0

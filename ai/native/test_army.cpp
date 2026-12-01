@@ -68,8 +68,9 @@ int Fill(Array& to, const Json::Value& values)
 ArmyInputs ReadInputs(const Json::Value& given)
 {
 	ArmyInputs inputs;
-	for (int index = 0; index < army::THREAT_FEATURES; ++index) {
-		inputs.threat[index] = given["threat"][index].asFloat();
+	inputs.threat.clear();
+	for (const Json::Value& value : given["threat"]) {
+		inputs.threat.push_back(value.asFloat());
 	}
 	inputs.frame = given["frame"].asInt();
 	inputs.baseDx = static_cast<std::int16_t>(given["base_dx"].asInt());
@@ -110,6 +111,19 @@ ArmyInputs ReadInputs(const Json::Value& given)
 	Fill(inputs.alliesDx, given["allies_dx"]);
 	Fill(inputs.alliesDz, given["allies_dz"]);
 	Fill(inputs.alliesHealth, given["allies_health"]);
+	Fill(inputs.armyGiven, given["army_given"]);
+	inputs.counts[army::GROUP_THREATS] = Fill(inputs.threatsDx, given["threats_dx"]);
+	Fill(inputs.threatsDz, given["threats_dz"]);
+	Fill(inputs.threatsKinds, given["threats_kinds"]);
+	Fill(inputs.threatsAnswered, given["threats_answered"]);
+	const char* const numbers[army::THREAT_NUMBERS] = {"members", "since_threat_s", "events_known", "since_last_event_s",
+		"enemy_metal", "enemy_units", "enemy_radar", "own_army_units", "own_army_metal"};
+	for (int number = 0; number < army::THREAT_NUMBERS; ++number) {
+		const Json::Value& values = given[std::string("threats_") + numbers[number]];
+		for (int slot = 0; slot < inputs.counts[army::GROUP_THREATS]; ++slot) {
+			inputs.threatsNumbers[slot][number] = values[slot].asFloat();
+		}
+	}
 	return inputs;
 }
 
@@ -135,13 +149,16 @@ void CheckDecision(const ArmyNetwork& network, const Json::Value& decision, doub
 	const ArmyInputs inputs = ReadInputs(decision["inputs"]);
 	const ArmyNetwork::Encoded encoded = network.Encode(inputs);
 	Compare(network.What(encoded), decision["what"], tolerance, where + ": what");
-	const std::vector<float> given = network.Given(encoded, decision["answer"].asInt());
-	Compare(network.Units(encoded, given, inputs), decision["units"], tolerance, where + ": units");
+	std::vector<float> given = network.Given(encoded, decision["answer"].asInt());
+	Compare(network.Threats(encoded, given, inputs), decision["threats"], tolerance, where + ": threats");
+	given = network.GivenThreat(encoded, given, decision["threat"].asInt());
+	const std::pair<float, float> threat = ArmyNetwork::ThreatPlace(inputs, decision["threat"].asInt());
+	Compare(network.Units(encoded, given, inputs, threat), decision["units"], tolerance, where + ": units");
 	std::array<bool, army::MAX_ARMY> chosen{};
 	for (Json::ArrayIndex slot = 0; slot < decision["chosen"].size() && slot < chosen.size(); ++slot) {
 		chosen[slot] = decision["chosen"][slot].asInt() != 0;
 	}
-	const ArmyNetwork::Placed placed = network.Where(encoded, given, inputs, chosen);
+	const ArmyNetwork::Placed placed = network.Where(encoded, given, inputs, chosen, threat);
 	Compare(placed.anchorLogits, decision["anchors"], tolerance, where + ": anchors");
 	const int anchor = decision["anchor"].asInt();
 	const int best = static_cast<int>(std::max_element(placed.anchorLogits.begin(), placed.anchorLogits.end())
@@ -237,6 +254,19 @@ void TestMalformedFiles(const std::string& path)
 		}},
 		{"a third dimension", [](Json::Value& header) { TensorNamed(header, "command.weight")["shape"].append(1); }},
 		{"another format", [](Json::Value& header) { header["format"] = "reason8.neural-policy/1"; }},
+		{"other moment features", [](Json::Value& header) {
+			Json::Value removed;
+			header["inputs"]["threat_features"].removeIndex(3, &removed);
+		}},
+		{"no network for the threats", [](Json::Value& header) {
+			Json::Value kept(Json::arrayValue);
+			for (const Json::Value& tensor : header["tensors"]) {
+				if (tensor["name"].asString() != "threat_key.weight") {
+					kept.append(tensor);
+				}
+			}
+			header["tensors"] = kept;
+		}},
 	};
 	for (const auto& [what, change] : changes) {
 		error.clear();
@@ -263,10 +293,8 @@ void TestHelpers()
 	EXPECT(army::CellOffset(army::CELLS - 1).first == 480.f);
 	EXPECT(army::CellOffset(17).first == -416.f && army::CellOffset(17).second == -416.f);
 	ArmyInputs inputs;
-	std::array<float, army::THREAT_FEATURES> values{};
-	values[0] = 1.f;
-	values[8] = 2.f;
-	inputs.SetThreat(values);
+	inputs.SetMoment(1, 0, 2, 60.f);
+	EXPECT(inputs.threat.size() == army::MOMENT_FEATURES);
 	EXPECT(inputs.threat[0] == reason8::network::ToHalf(std::log1p(1.f)) && inputs.threat[1] == 0.f);
 	inputs.armyOrder[0] = 0;
 	inputs.armyOrderDx[0] = 0;
@@ -278,16 +306,9 @@ void TestHelpers()
 	EXPECT(!ArmyNetwork::OrderHasPlace(inputs, 0));
 }
 
-}  // namespace
-
-int main(int argc, char** argv)
+/* Checks the vectors at `vectorsPath`; 0 when they all hold. */
+int CheckVectors(const std::string& vectorsPath)
 {
-	if (argc != 2) {
-		std::fprintf(stderr, "usage: test_army <vectors.json>\n");
-		return 2;
-	}
-	TestHelpers();
-	const std::string vectorsPath = argv[1];
 	std::ifstream file(vectorsPath, std::ios::binary);
 	Json::CharReaderBuilder builder;
 	Json::Value vectors;
@@ -325,13 +346,17 @@ int main(int argc, char** argv)
 	for (int round = 0; round < rounds; ++round) {
 		for (const ArmyInputs& inputs : all) {
 			const ArmyNetwork::Encoded encoded = network->Encode(inputs);
-			const std::vector<float> given = network->Given(encoded, army::SEND);
-			const std::vector<float> units = network->Units(encoded, given, inputs);
+			std::vector<float> given = network->Given(encoded, army::SEND);
+			const std::vector<float> threats = network->Threats(encoded, given, inputs);
+			const int best = static_cast<int>(std::max_element(threats.begin(), threats.end()) - threats.begin());
+			given = network->GivenThreat(encoded, given, best);
+			const std::pair<float, float> threat = ArmyNetwork::ThreatPlace(inputs, best);
+			const std::vector<float> units = network->Units(encoded, given, inputs, threat);
 			std::array<bool, army::MAX_ARMY> chosen{};
 			for (int slot = 0; slot < army::MAX_ARMY; ++slot) {
 				chosen[slot] = units[slot] > 0.f && slot < inputs.counts[army::GROUP_ARMY];
 			}
-			const ArmyNetwork::Placed placed = network->Where(encoded, given, inputs, chosen);
+			const ArmyNetwork::Placed placed = network->Where(encoded, given, inputs, chosen, threat);
 			sink += network->What(encoded)[0] + network->Cells(placed, 0)[0] + network->Command(placed)[0];
 		}
 	}
@@ -345,4 +370,20 @@ int main(int argc, char** argv)
 	}
 	std::printf("test_army: all %u decisions of %s reproduced\n", decisions.size(), network->Name().c_str());
 	return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+	if (argc < 2) {
+		std::fprintf(stderr, "usage: test_army <vectors.json>...\n");
+		return 2;
+	}
+	TestHelpers();
+	int result = 0;
+	for (int file = 1; file < argc; ++file) {
+		result = std::max(result, CheckVectors(argv[file]));
+	}
+	return result;
 }

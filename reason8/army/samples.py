@@ -1,38 +1,46 @@
-"""The samples the army model learns from: one per decision point of the army table.
+"""The samples the army model learns from: one per gesture of every moment of the army
+table, and one for the "nothing more" after the last.
 
-A sample is one decision point of ``army_v1`` (`reason8.context.army`, ``decisions``): a
-moment, every 5 s while a threat to the player is open and once at a quiet moment, at
-which the model decides how the player answers. It holds:
+A team decides at a moment (`reason8.context.army`, ``moments``): while any threat to it is
+open, when something happens and every 5 s otherwise. Its answer for the moment is a few
+gestures, each a decision of its own (ADR 0004's action): one group of its own army units
+sent to one of the open threats, pulled back from one, or moved within one; then nothing
+more. The gestures of a moment are what the player did by hand about the open threats
+before the next moment (``moment_answers``), in order, each with its units less those an
+earlier gesture of the moment took, so no unit goes twice. A moment gives one sample per
+gesture and one for "nothing more" after the last (or for "nothing" when the player did
+nothing), up to `MAX_GESTURES`. Each sample holds:
 
-the threat
-    `army_loader.threat_features` (kind, age, events so far, the enemy seen and own army
-    near it), whether the point is at a quiet moment, the game minute, and where the
-    player's base is from the threat.
+the moment
+    its features (`MOMENT_FEATURES`: gestures before this one, threats, threats open and
+    seconds since the team's last moment), the game minute, and where the player's base is
+    from the most recent threat, every place's origin.
+the open threats
+    as entities of their own (``threats``: place, kinds joined, members, age, events, the
+    enemy and own army near, and whether an earlier gesture answered it; up to
+    `MAX_THREATS`, the most recent first).
 the team vector
     the team's state as the builders' policy has it (`reason8.policy.samples`): time,
     economy, the player's units by role done and being built, build power, skill, and the
-    faction, map, start position and its role. It is taken from the decision table's last
-    builder order of the player at or before the point (``context_v3``), with how old it
-    is; the points of one player share these rows, so each chunk keeps them once.
+    faction, map, start position and its role, from the decision table's last builder order
+    of the player at or before the moment (``context_v3``), with how old it is.
 the entities
-    as the team knew them at the point (`reason8.context.army_loader`), placed relative to
-    the threat's latest event, nearest to it first: the player's own army with each
-    unit's current order and kept group (`MAX_ARMY`), the enemy in sight or radar
-    (`MAX_ENEMIES`), own units and structures hurt in the last 30 s (`MAX_HURT`), the
-    remembered enemy at its last seen place (`MAX_REMEMBERED`), and the allies' army
-    (`MAX_ALLIES`).
-the answer
-    what the player did by hand in the next 5 s (`ANSWERS`), and for a send, pull back or
-    move in place, from the step that did it: which of the own army units it went to
-    (one yes or no per unit kept), where it pointed, and whether it was a move or an
-    attack-move (`COMMANDS`).
+    as the team knew them (`reason8.context.army_loader`), nearest to any open threat: the
+    player's own army with each unit's current order, kept group and whether an earlier
+    gesture of the moment gave it an order (that order is then its current one), the
+    enemy in sight or radar, own units and structures hurt in the last 30 s, the remembered
+    enemy, and the allies' army.
+the label
+    the gesture: its answer (`ANSWERS`: send, pull back, move in place, or nothing), the
+    threat it answers (``threat_label``), which of the own army units it went to (one yes
+    or no per unit kept), where it pointed, and whether it was a move or an attack-move
+    (`COMMANDS`).
 
 The entities are stored ragged, one flat array per field and group with the offsets of
-each sample's entities, since most points have far fewer entities than the limits; the
-training reads them into padded arrays (`reason8.army.training`). Where the step pointed
-is kept as a place relative to the threat: the network labels it with an anchor and a cell
-itself (`reason8.army.network.place_labels`), so that a model trained without some
-entities is labelled among the anchors it has.
+each sample's entities; the training reads them into padded arrays
+(`reason8.army.training`). Where the gesture pointed is kept as a place relative to the
+most recent threat: the network labels it with an anchor and a cell itself
+(`reason8.army.network.place_labels`).
 
 `prepare` writes the samples of every split into a directory, one sub-directory of NumPy
 files per chunk of `GAMES_PER_CHUNK` games, made by `workers` processes; a chunk that is
@@ -58,19 +66,20 @@ import polars as pl
 from reason8.context import army
 from reason8.context.army_loader import (
     ORDER_COMMANDS,
+    OTHER_ORDER,
+    THREAT_FEATURES,
     THREAT_KINDS,
     ArmyDataset,
     ArmyView,
-    threat_features,
 )
 from reason8.context.entities import RADAR_BLIP
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
-from reason8.policy.samples import _nearest, signed_log
+from reason8.policy.samples import signed_log
 
-FORMAT = "reason8.army-samples/1"
-NAME = "army_samples_v1"
+FORMAT = "reason8.army-samples/2"
+NAME = "army_samples_v2"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25
 WORKERS = 6
@@ -84,12 +93,16 @@ MAX_ENEMIES = 32
 MAX_HURT = 24
 MAX_REMEMBERED = 24
 MAX_ALLIES = 16
+#: The threats open at a moment, joined (`reason8.context.army.merge_places`): players
+#: have at most 5 (two games of each split); the most recent are kept.
+MAX_THREATS = 8
 LIMITS = {
     "army": MAX_ARMY,
     "enemies": MAX_ENEMIES,
     "hurt": MAX_HURT,
     "remembered": MAX_REMEMBERED,
     "allies": MAX_ALLIES,
+    "threats": MAX_THREATS,
 }
 GROUPS = tuple(LIMITS)
 #: The fields of each group, with their types.
@@ -104,6 +117,7 @@ FIELDS: dict[str, dict[str, type]] = {
         "order_dz": np.int16,
         "order_age": np.uint8,
         "group": np.int8,
+        "given": np.uint8,  # given an order earlier in the moment (`moment_samples`)
     },
     "enemies": {
         "type": np.int16,
@@ -126,6 +140,14 @@ FIELDS: dict[str, dict[str, type]] = {
         "dz": np.int16,
         "health": np.uint8,
     },
+    # every open threat of the moment
+    "threats": {
+        "dx": np.int16,
+        "dz": np.int16,
+        "kinds": np.uint8,  # a bit per kind of `THREAT_KINDS` among the joined threats
+        "answered": np.uint8,  # answered earlier in the moment
+        **{name: np.float16 for name in ("members", *THREAT_FEATURES[1 + len(THREAT_KINDS) :])},
+    },
 }
 HEALTH_UNKNOWN = 255
 IN_SIGHT, MOVES, LOST = 1, 2, 4
@@ -141,8 +163,6 @@ SEND, PULL_BACK, IN_PLACE, OTHER, NONE = range(len(ANSWERS))
 MOVING = (SEND, PULL_BACK, IN_PLACE)
 COMMANDS = ("move", "attack-move")
 ATTACK_MOVES = ("FIGHT", "PATROL", "ATTACK", "AREA_ATTACK")
-#: What a sample takes from the step that answered: its units, point and command.
-STEP_FIELDS = ("unit_ids", "point_x", "point_z", "command")
 
 #: The team's state from the decision table, as the builders' policy has it.
 ECONOMY = (
@@ -242,13 +262,35 @@ def kept_groups(groups: np.ndarray) -> np.ndarray:
     return found
 
 
-def entity_fields(view: ArmyView, centre: tuple[float, float]) -> dict[str, dict[str, np.ndarray]]:
-    """The entities of `view` nearest to `centre`, up to `LIMITS`, as the fields of
-    `FIELDS`; with ``unit_id`` of the army, which the labels need."""
+def _nearest_any(x: np.ndarray, z: np.ndarray, places: np.ndarray, limit: int) -> np.ndarray:
+    """The indices of the `limit` entities nearest to any of `places` (places, 2), nearest
+    first."""
+    squared = (
+        ((x[:, None] - places[None, :, 0]) ** 2 + (z[:, None] - places[None, :, 1]) ** 2).min(1)
+        if x.size
+        else np.zeros(0)
+    )
+    if squared.size <= limit:
+        return np.argsort(squared, kind="stable")
+    chosen = np.argpartition(squared, limit - 1)[:limit]
+    return chosen[np.argsort(squared[chosen], kind="stable")]
+
+
+def entity_fields(
+    view: ArmyView, centre: tuple[float, float], near: np.ndarray | None = None
+) -> dict[str, dict[str, np.ndarray]]:
+    """The entities of `view` nearest to `centre` (or to any of the places `near`), up to
+    `LIMITS`, as the fields of `FIELDS`, placed relative to `centre`; with ``unit_id`` of
+    the army, which the labels need."""
     x0, z0 = centre
+    places = np.array([centre], np.float64) if near is None else np.asarray(near, np.float64)
+
+    def nearest(x: np.ndarray, z: np.ndarray, limit: int) -> np.ndarray:
+        return _nearest_any(np.asarray(x, np.float64), np.asarray(z, np.float64), places, limit)
+
     found: dict[str, dict[str, np.ndarray]] = {}
     group = view.army
-    kept = _nearest(group["x"], group["z"], centre, MAX_ARMY)
+    kept = nearest(group["x"], group["z"], MAX_ARMY)
     has_order = np.isfinite(group["order_x"][kept])
     found["army"] = {
         "unit_id": group["unit_id"][kept],
@@ -263,9 +305,10 @@ def entity_fields(view: ArmyView, centre: tuple[float, float]) -> dict[str, dict
             group["order_age"][kept] >= 0, _byte(group["order_age"][kept] / SECOND), 255
         ).astype(np.uint8),
         "group": kept_groups(group["group"][kept]),
+        "given": np.zeros(kept.size, np.uint8),
     }
     group = view.enemies
-    kept = _nearest(group["x"], group["z"], centre, MAX_ENEMIES)
+    kept = nearest(group["x"], group["z"], MAX_ENEMIES)
     found["enemies"] = {
         "type": group["type"][kept].astype(np.int16),
         "dx": _clip16(group["x"][kept] - x0),
@@ -277,7 +320,7 @@ def entity_fields(view: ArmyView, centre: tuple[float, float]) -> dict[str, dict
         ).astype(np.uint8),
     }
     group = view.hurt
-    kept = _nearest(group["x"], group["z"], centre, MAX_HURT)
+    kept = nearest(group["x"], group["z"], MAX_HURT)
     found["hurt"] = {
         "class": group["class"][kept].astype(np.int8),
         "dx": _clip16(group["x"][kept] - x0),
@@ -288,7 +331,7 @@ def entity_fields(view: ArmyView, centre: tuple[float, float]) -> dict[str, dict
         ).astype(np.uint8),
     }
     group = view.remembered
-    kept = _nearest(group["x"], group["z"], centre, MAX_REMEMBERED)
+    kept = nearest(group["x"], group["z"], MAX_REMEMBERED)
     found["remembered"] = {
         "type": group["type"][kept].astype(np.int16),
         "dx": _clip16(group["x"][kept] - x0),
@@ -297,13 +340,14 @@ def entity_fields(view: ArmyView, centre: tuple[float, float]) -> dict[str, dict
         "flags": np.where(group["moves"][kept], MOVES, 0).astype(np.uint8),
     }
     group = view.allies
-    kept = _nearest(group["x"], group["z"], centre, MAX_ALLIES)
+    kept = nearest(group["x"], group["z"], MAX_ALLIES)
     found["allies"] = {
         "type": group["type"][kept].astype(np.int16),
         "dx": _clip16(group["x"][kept] - x0),
         "dz": _clip16(group["z"][kept] - z0),
         "health": _health(group["health"][kept]),
     }
+    found["threats"] = {name: np.zeros(0, kind) for name, kind in FIELDS["threats"].items()}
     return found
 
 
@@ -351,6 +395,8 @@ class Writer:
         return found
 
 
+#: The fixed arrays of a sample. ``decision_index`` holds the moment's index;
+#: ``threat_index``, ``moment`` and ``kind`` are constants of the layout (-1, 1, -1).
 FIXED_TYPES: dict[str, type] = {
     "match_id": np.int64,
     "player_slot": np.int16,
@@ -373,63 +419,6 @@ FIXED_TYPES: dict[str, type] = {
     "army_total": np.int16,
     "every_jaccard": np.float32,
 }
-
-
-def decision_sample(
-    writer: Writer,
-    view: ArmyView,
-    row: dict[str, Any],
-    threat: np.ndarray,
-    base: tuple[float, float],
-    vector: tuple[int, float],
-    step: dict[str, Any] | None,
-) -> None:
-    """Add the sample of one decision point `row` (with its `threat` features, the
-    player's `base`, the index and age of its team vector, and the step that answered it)
-    to `writer`."""
-    centre = (float(row["x"]), float(row["z"]))
-    entities = entity_fields(view, centre)
-    answer = ANSWERS.index(row["answer"])
-    kept_ids = entities["army"]["unit_id"]
-    chosen = np.zeros(kept_ids.size, bool)
-    command, has_place, place = -1, 0, (0.0, 0.0)
-    truth: set = set()
-    if answer in MOVING and step is not None:
-        truth = set(step["unit_ids"] or [])
-        chosen = np.isin(kept_ids, list(truth))
-        command = int(step["command"] in ATTACK_MOVES)
-        if step["point_x"] is not None and np.isfinite(step["point_x"]):
-            has_place = 1
-            place = (step["point_x"] - centre[0], step["point_z"] - centre[1])
-    every = set(view.army["unit_id"].tolist())
-    writer.add(
-        entities,
-        chosen,
-        match_id=row["match_id"],
-        player_slot=row["player_slot"],
-        decision_index=row["decision_index"],
-        threat_index=row["threat_index"],
-        frame=row["frame"],
-        moment=int(row["moment"] == "threat"),
-        kind=army_kind(row["kind"]),
-        answer=answer,
-        threat=signed_log(threat).astype(np.float16),
-        base_dx=_clip16(base[0] - centre[0]),
-        base_dz=_clip16(base[1] - centre[1]),
-        vector_index=vector[0],
-        vector_age=vector[1],
-        command=command,
-        has_place=has_place,
-        place_dx=_clip16(place[0]),
-        place_dz=_clip16(place[1]),
-        true_units=len(truth),
-        army_total=len(every),
-        every_jaccard=_jaccard(every, truth) if truth else np.nan,
-    )
-
-
-def army_kind(kind: str | None) -> int:
-    return THREAT_KINDS.index(kind) if kind in THREAT_KINDS else -1
 
 
 def vector_rows(
@@ -471,6 +460,143 @@ def vector_arrays(rows: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
     }
 
 
+def complete(directory: Path) -> bool:
+    return (directory / "complete").is_file()
+
+
+def parts_of(directory: Path, split: str) -> list[Path]:
+    if not (directory / split).is_dir():
+        return []
+    return sorted(path for path in (directory / split).iterdir() if complete(path))
+
+
+#: Gestures of a moment learned from; players give at most 2 at 99.4% of moments and 3 at
+#: 99.9% (six games): later ones are left out.
+MAX_GESTURES = 3
+#: The features of a moment (the fixed ``threat`` array of a sample), in this order.
+MOMENT_FEATURES = ("gestures_before", "threats", "threats_open", "since_last_moment_s")
+#: The features of each open threat besides its place, kinds and whether it was answered.
+THREAT_NUMBERS = ("members", *THREAT_FEATURES[1 + len(THREAT_KINDS) :])
+MOMENT_TYPES = FIXED_TYPES | {"threat_label": np.int8, "position": np.int8}
+
+
+def threat_fields(
+    threats: Sequence[dict[str, Any]], centre: tuple[float, float]
+) -> dict[str, np.ndarray]:
+    """The open threats of a moment (``moment_threats`` rows, most recent first) as the
+    fields of the ``threats`` group, placed relative to `centre`."""
+    kept = threats[:MAX_THREATS]
+    kinds = [sum(1 << THREAT_KINDS.index(kind) for kind in row["kinds"]) for row in kept]
+
+    def numbers(name: str) -> np.ndarray:
+        values = np.array([row[name] or 0 for row in kept], np.float32)
+        return signed_log(values).astype(np.float16)
+
+    found = {
+        "dx": _clip16([row["x"] - centre[0] for row in kept]),
+        "dz": _clip16([row["z"] - centre[1] for row in kept]),
+        "kinds": np.array(kinds, np.uint8),
+        "answered": np.zeros(len(kept), np.uint8),
+        "members": signed_log(
+            np.array([len(row["threat_indices"]) for row in kept], np.float32)
+        ).astype(np.float16),
+    }
+    for name in THREAT_NUMBERS[1:]:
+        found[name] = numbers(name)
+    return found
+
+
+def order_index(command: str | None) -> int:
+    return ORDER_COMMANDS.index(command) if command in ORDER_COMMANDS else OTHER_ORDER
+
+
+def moment_samples(
+    writer: Writer,
+    entities: dict[str, dict[str, np.ndarray]],
+    moment: dict[str, Any],
+    answers: Sequence[dict[str, Any]],
+    centre: tuple[float, float],
+    fixed: dict[str, Any],
+) -> int:
+    """Add the samples of one moment (module docs) to `writer`: the gestures `answers`
+    (``moment_answers`` rows with their step's ``command``, ``point_x``, ``point_z``) on
+    the moment's `entities` (`entity_fields` with ``threats``); how many."""
+    army_fields = entities["army"]
+    kept_ids = army_fields["unit_id"]
+    threat_count = entities["threats"]["dx"].size
+    every = set(kept_ids.tolist())
+    given = np.zeros(kept_ids.size, bool)
+    answered = np.zeros(threat_count, bool)
+    order = {name: army_fields[name].copy() for name in FIELDS["army"]}
+    count = min(len(answers), MAX_GESTURES)
+    positions = count + (1 if len(answers) < MAX_GESTURES else 0)
+    for position in range(positions):
+        found = {group: dict(values) for group, values in entities.items()}
+        found["army"] = {
+            "unit_id": kept_ids,
+            **{name: values.copy() for name, values in order.items()},
+        }
+        found["army"]["given"] = given.astype(np.uint8)
+        found["threats"] = dict(entities["threats"])
+        found["threats"]["answered"] = answered.astype(np.uint8)
+        chosen = np.zeros(kept_ids.size, bool)
+        label = {
+            "answer": NONE,
+            "threat_label": -1,
+            "command": -1,
+            "has_place": 0,
+            "place_dx": 0,
+            "place_dz": 0,
+            "true_units": 0,
+            "every_jaccard": np.nan,
+        }
+        if position < count:
+            gesture = answers[position]
+            truth = set(gesture["unit_ids"] or [])
+            chosen = np.isin(kept_ids, list(truth))
+            number = int(gesture["threat_number"])
+            label.update(
+                answer=ANSWERS.index(gesture["answer"]),
+                threat_label=number if number < threat_count else -1,
+                command=int(gesture["command"] in ATTACK_MOVES),
+                true_units=len(truth),
+                every_jaccard=_jaccard(every - set(kept_ids[given].tolist()), truth),
+            )
+            point = (gesture["point_x"], gesture["point_z"])
+            if point[0] is not None and np.isfinite(point[0]):
+                label.update(
+                    has_place=1,
+                    place_dx=_clip16(point[0] - centre[0]),
+                    place_dz=_clip16(point[1] - centre[1]),
+                )
+        moment_features = np.array(
+            [position, threat_count, moment["threats_open"], moment["since_last_moment_s"]],
+            np.float32,
+        )
+        writer.add(
+            found,
+            chosen,
+            **fixed,
+            **label,
+            position=position,
+            threat=signed_log(moment_features).astype(np.float16),
+            army_total=len(every),
+        )
+        if position < count:
+            # the gesture's units now have its order; they and its threat are taken
+            gesture = answers[position]
+            new = chosen & ~given
+            order["order"][new] = order_index(gesture["command"])
+            if label["has_place"]:
+                order["order_dx"][new] = label["place_dx"]
+                order["order_dz"][new] = label["place_dz"]
+            order["order_age"][new] = 0
+            given |= chosen
+            if label["threat_label"] >= 0:
+                answered[label["threat_label"]] = True
+    return positions
+
+
 def chunk_samples(
     army_dir: Path,
     decision_dir: Path,
@@ -479,26 +605,24 @@ def chunk_samples(
     inputs: Inputs,
     out: Path,
 ) -> dict[str, Any]:
-    """The samples of the games `match_ids` of `split`, written to the directory `out` as
-    one NumPy file per array; their count and how long it took."""
+    """The samples of the moments of the games `match_ids` of `split`, written to the
+    directory `out` as one NumPy file per array; their count and how long it took."""
     started = time.monotonic()
     dataset = ArmyDataset(army_dir, split, match_ids=match_ids)
-    players = dataset.players.filter(pl.col("match_id").is_in(match_ids))
     bases = {
         (match_id, slot): (x, z)
-        for match_id, slot, x, z in players.select(
-            "match_id", "player_slot", "start_x", "start_z"
-        ).iter_rows()
+        for match_id, slot, x, z in dataset.players.filter(pl.col("match_id").is_in(match_ids))
+        .select("match_id", "player_slot", "start_x", "start_z")
+        .iter_rows()
     }
     vectors = vector_rows(decision_dir, split, match_ids, inputs)
-    decisions = (
-        dataset.decision_rows.with_columns(pl.col("player_slot").cast(pl.Int32))
-        .sort("match_id", "player_slot", "decision_index")
+    moments = (
+        dataset.moment_rows.with_columns(pl.col("player_slot").cast(pl.Int32))
+        .sort("match_id", "player_slot", "moment_index")
         .with_row_index("_row")
     )
-    # each point's team vector: the last builder order at or before its state frame
     joined = (
-        decisions.select("_row", "match_id", "player_slot", "state_frame")
+        moments.select("_row", "match_id", "player_slot", "state_frame")
         .sort("state_frame")
         .join_asof(
             vectors.select("match_id", "player_slot", "state_frame")
@@ -512,7 +636,6 @@ def chunk_samples(
         )
         .sort("_row")
     )
-    # only the rows the points use, numbered again
     used = joined["vector_index"].drop_nulls().unique().sort()
     vectors = vectors[used.to_numpy()]
     renumber = {int(old): new for new, old in enumerate(used.to_list())}
@@ -520,66 +643,87 @@ def chunk_samples(
         [renumber.get(index, -1) for index in joined["vector_index"].fill_null(-1).to_list()],
         np.int32,
     )
-    vector_age = ((joined["state_frame"] - joined["vector_frame"]) / SECOND).fill_null(0).to_numpy()
-    threats = threat_features(decisions)
+    vector_age = ((joined["state_frame"] - joined["vector_frame"]) / army.SECOND).fill_null(0)
+    vector_age = vector_age.to_numpy()
+    open_threats: dict[tuple, list[dict]] = {}
+    for row in dataset.moment_threat_rows.sort(
+        "match_id", "player_slot", "moment_index", "threat_number"
+    ).iter_rows(named=True):
+        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
+        open_threats.setdefault(key, []).append(row)
+    gestures: dict[tuple, list[dict]] = {}
+    for row in dataset.moment_answer_rows.sort(
+        "match_id", "player_slot", "moment_index", "position"
+    ).iter_rows(named=True):
+        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
+        gestures.setdefault(key, []).append(row)
     writer = Writer()
-    for (match_id,), rows in decisions.group_by("match_id", maintain_order=True):
+    written = 0
+    for (match_id,), rows in moments.group_by("match_id", maintain_order=True):
         game = dataset.game(match_id)
         steps = {
-            (slot, index): row
-            for slot, index, *row in dataset.steps(match_id)
-            .select("player_slot", "step_index", *STEP_FIELDS)
+            (slot, index): (command, x, z)
+            for slot, index, command, x, z in dataset.steps(match_id)
+            .select("player_slot", "step_index", "command", "point_x", "point_z")
             .iter_rows()
         }
-        views: dict[tuple[int, int], ArmyView] = {}
-        for row in rows.iter_rows(named=True):
-            key = (row["state_frame"], row["player_slot"])
-            if key not in views:
-                views = {key: game.at(*key)}
-            step = None
-            if row["answer_step"] is not None:
-                found = steps.get((row["player_slot"], row["answer_step"]))
-                if found is not None:
-                    step = dict(zip(STEP_FIELDS, found, strict=True))
-            position = row["_row"]
-            decision_sample(
+        for moment in rows.iter_rows(named=True):
+            key = (match_id, moment["player_slot"], moment["moment_index"])
+            threats = open_threats[key]
+            kept = threats[:MAX_THREATS]
+            centre = (float(kept[0]["x"]), float(kept[0]["z"]))
+            near = np.array([(row["x"], row["z"]) for row in kept], np.float64)
+            view = game.at(moment["state_frame"], moment["player_slot"])
+            entities = entity_fields(view, centre, near)
+            entities["threats"] = threat_fields(threats, centre)
+            answers = []
+            if key in gestures:
+                for gesture in gestures[key]:
+                    command, x, z = steps.get(
+                        (moment["player_slot"], gesture["step_index"]), (None, None, None)
+                    )
+                    answers.append({**gesture, "command": command, "point_x": x, "point_z": z})
+            position = moment["_row"]
+            base = bases.get((match_id, moment["player_slot"]), (np.nan, np.nan))
+            written += moment_samples(
                 writer,
-                views[key],
-                row,
-                threats[position],
-                bases.get((match_id, row["player_slot"]), (np.nan, np.nan)),
-                (int(vector_index[position]), float(vector_age[position])),
-                step,
+                entities,
+                moment,
+                answers,
+                centre,
+                {
+                    "match_id": match_id,
+                    "player_slot": moment["player_slot"],
+                    "decision_index": moment["moment_index"],
+                    "threat_index": -1,
+                    "frame": moment["frame"],
+                    "moment": 1,
+                    "kind": -1,
+                    "base_dx": _clip16(base[0] - centre[0]),
+                    "base_dz": _clip16(base[1] - centre[1]),
+                    "vector_index": int(vector_index[position]),
+                    "vector_age": float(vector_age[position]),
+                },
             )
         dataset.game.cache_clear()
-    arrays = writer.arrays(FIXED_TYPES)
+    arrays = writer.arrays(MOMENT_TYPES)
     arrays |= vector_arrays(vectors, inputs)
     out.mkdir(parents=True, exist_ok=True)
     for name, array in arrays.items():
         np.save(out / f"{name}.npy", array)
-    (out / "complete").write_text(f"{decisions.height}\n")
-    return {"part": out.name, "samples": decisions.height, "seconds": time.monotonic() - started}
-
-
-def complete(directory: Path) -> bool:
-    return (directory / "complete").is_file()
+    (out / "complete").write_text(f"{written}\n")
+    return {"part": out.name, "samples": written, "seconds": time.monotonic() - started}
 
 
 def chunks(army_dir: Path, split: str, games_per_chunk: int) -> list[list[int]]:
     match_ids = sorted(
-        pl.scan_parquet(army_dir / "decisions" / f"{split}.parquet")
+        pl.scan_parquet(army_dir / "moments" / f"{split}.parquet")
         .select("match_id")
         .unique()
         .collect()["match_id"]
         .to_list()
     )
     return [match_ids[k : k + games_per_chunk] for k in range(0, len(match_ids), games_per_chunk)]
-
-
-def parts_of(directory: Path, split: str) -> list[Path]:
-    if not (directory / split).is_dir():
-        return []
-    return sorted(path for path in (directory / split).iterdir() if complete(path))
 
 
 def prepare(
@@ -633,6 +777,10 @@ def prepare(
             "order_commands": list(ORDER_COMMANDS),
             "max_kept_groups": MAX_KEPT_GROUPS,
             "remembered_age_unit": REMEMBERED_AGE_UNIT,
+            "max_gestures": MAX_GESTURES,
+            "moment_features": list(MOMENT_FEATURES),
+            "threat_numbers": list(THREAT_NUMBERS),
+            "threat_kinds": list(THREAT_KINDS),
         },
         "samples": {
             split: sum(int((part / "complete").read_text()) for part in parts_of(out, split))

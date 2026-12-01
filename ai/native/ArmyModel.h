@@ -1,17 +1,20 @@
 /* Reason8 army model: the network of ADR 0017, read from its file (format
- * reason8.army-model/1, docs/reference/army-model-file.md) and evaluated in
+ * reason8.army-model/2, docs/reference/army-model-file.md) and evaluated in
  * plain C++, as reason8/army/network.py computes it, with the building blocks
  * of the builders' policy (Network.h). GPL-2.0-or-later.
  *
- * A decision is made head after head:
+ * A gesture of a moment is decided head after head:
  *
- *   1. Encode: the inputs of one decision point, encoded as
- *      reason8.army.samples stores a sample (ArmyInputs), give the torso and
- *      every entity's encoding;
+ *   1. Encode: the inputs of the moment, encoded as reason8.army.samples
+ *      stores a sample (ArmyInputs), give the torso and every entity's
+ *      encoding, the open threats among them;
  *   2. What: the answer's logits (send, pull back, move in place, another
  *      order, nothing);
  *   3. Given, once the answer is chosen: the state the other heads read;
- *   4. Units: one logit per own army unit;
+ *      Threats: one logit per open threat; GivenThreat, once it is chosen,
+ *      the state after it;
+ *   4. Units: one logit per own army unit, keyed by their places against the
+ *      chosen threat too, none an earlier gesture of the moment took;
  *   5. Where, once the units are chosen: the anchors' logits (the threat, the
  *      base, the units' middle, the middle of their current orders, then the
  *      hurt units, the enemies seen and the remembered enemies), their places
@@ -41,7 +44,7 @@
 
 namespace reason8 {
 
-inline const char* const ARMY_MODEL_FORMAT = "reason8.army-model/1";
+inline const char* const ARMY_MODEL_FORMAT = "reason8.army-model/2";
 
 namespace army {
 
@@ -51,6 +54,7 @@ constexpr int MAX_ENEMIES = 32;
 constexpr int MAX_HURT = 24;
 constexpr int MAX_REMEMBERED = 24;
 constexpr int MAX_ALLIES = 16;
+constexpr int MAX_THREATS = 8;
 constexpr int MAX_KEPT_GROUPS = 16;
 /* A remembered enemy's age is kept in units of this many seconds. */
 constexpr int REMEMBERED_AGE_UNIT = 4;
@@ -59,9 +63,15 @@ constexpr int HEALTH_UNKNOWN = 255;
 constexpr int IN_SIGHT = 1;
 constexpr int MOVES = 2;
 constexpr int LOST = 4;
-/* The threat's features (reason8.context.army_loader.THREAT_FEATURES). */
+/* The kinds of threats (reason8.context.army_loader.THREAT_KINDS). */
 constexpr int THREAT_KINDS = 6;
-constexpr int THREAT_FEATURES = 1 + THREAT_KINDS + 8;
+/* The moment's features (reason8.army.samples.MOMENT_FEATURES), and each open
+ * threat's numbers besides its place, kinds and whether it was answered
+ * (THREAT_NUMBERS). */
+constexpr int MOMENT_FEATURES = 4;
+constexpr int THREAT_NUMBERS = 9;
+/* The gestures of a moment, at most (reason8.army.samples.MAX_GESTURES). */
+constexpr int MAX_GESTURES = 3;
 /* The commands of a unit's current order (ORDER_COMMANDS), then another. */
 constexpr int ORDER_COMMANDS = 7;
 constexpr int OTHER_ORDER = ORDER_COMMANDS;
@@ -85,9 +95,9 @@ constexpr int ANCHOR_UNITS = 2;
 constexpr int ANCHOR_ORDERS = 3;
 constexpr int SPECIAL_ANCHORS = 4;
 /* The groups of entities, in the order the network pools them. */
-enum Group { GROUP_ARMY, GROUP_ENEMIES, GROUP_HURT, GROUP_REMEMBERED, GROUP_ALLIES, GROUPS };
-inline const char* const GROUP_NAMES[GROUPS] = {"army", "enemies", "hurt", "remembered", "allies"};
-constexpr int LIMITS[GROUPS] = {MAX_ARMY, MAX_ENEMIES, MAX_HURT, MAX_REMEMBERED, MAX_ALLIES};
+enum Group { GROUP_ARMY, GROUP_ENEMIES, GROUP_HURT, GROUP_REMEMBERED, GROUP_ALLIES, GROUP_THREATS, GROUPS };
+inline const char* const GROUP_NAMES[GROUPS] = {"army", "enemies", "hurt", "remembered", "allies", "threats"};
+constexpr int LIMITS[GROUPS] = {MAX_ARMY, MAX_ENEMIES, MAX_HURT, MAX_REMEMBERED, MAX_ALLIES, MAX_THREATS};
 /* The groups whose entities are anchors, in this order after the special ones. */
 constexpr Group ANCHOR_GROUPS[3] = {GROUP_HURT, GROUP_ENEMIES, GROUP_REMEMBERED};
 
@@ -105,7 +115,8 @@ inline std::pair<float, float> CellOffset(int cell)
  * every place an offset from the threat's latest event. Empty slots are as the
  * padded samples leave them. */
 struct ArmyInputs {
-	std::array<float, army::THREAT_FEATURES> threat{};  // as stored: half of the signed log
+	// the moment's features: as stored, half of the signed log
+	std::vector<float> threat = std::vector<float>(army::MOMENT_FEATURES, 0.f);
 	int frame = 0;
 	std::int16_t baseDx = 0;
 	std::int16_t baseDz = 0;
@@ -124,6 +135,7 @@ struct ArmyInputs {
 	std::array<std::int16_t, army::MAX_ARMY> armyOrderDz{};
 	std::array<std::uint8_t, army::MAX_ARMY> armyOrderAge{};
 	std::array<std::int8_t, army::MAX_ARMY> armyGroup{};
+	std::array<std::uint8_t, army::MAX_ARMY> armyGiven{};  // by an earlier gesture of the moment
 
 	std::array<std::int16_t, army::MAX_ENEMIES> enemiesType{};
 	std::array<std::int16_t, army::MAX_ENEMIES> enemiesDx{};
@@ -148,13 +160,21 @@ struct ArmyInputs {
 	std::array<std::int16_t, army::MAX_ALLIES> alliesDz{};
 	std::array<std::uint8_t, army::MAX_ALLIES> alliesHealth{};
 
-	/* The threat's features from their values (reason8.context.army_loader
-	 * .threat_features), as the samples store them. */
-	void SetThreat(const std::array<float, army::THREAT_FEATURES>& values)
+	std::array<std::int16_t, army::MAX_THREATS> threatsDx{};
+	std::array<std::int16_t, army::MAX_THREATS> threatsDz{};
+	std::array<std::uint8_t, army::MAX_THREATS> threatsKinds{};     // a bit per kind
+	std::array<std::uint8_t, army::MAX_THREATS> threatsAnswered{};  // by an earlier gesture
+	std::array<std::array<float, army::THREAT_NUMBERS>, army::MAX_THREATS> threatsNumbers{};  // as stored
+
+	/* A moment's features (reason8.army.samples.MOMENT_FEATURES): the gestures
+	 * before this one, the threats in the inputs, those open before joining, and
+	 * the seconds since the team's last moment (at most 60). */
+	void SetMoment(int gesturesBefore, int threats, int threatsOpen, float sinceLastMoment)
 	{
-		for (int index = 0; index < army::THREAT_FEATURES; ++index) {
-			threat[index] = network::ToHalf(network::SignedLog(values[index]));
-		}
+		threat = {network::ToHalf(network::SignedLog(static_cast<float>(gesturesBefore))),
+			network::ToHalf(network::SignedLog(static_cast<float>(threats))),
+			network::ToHalf(network::SignedLog(static_cast<float>(threatsOpen))),
+			network::ToHalf(network::SignedLog(sinceLastMoment))};
 	}
 
 	/* The vector's numbers from their values as the decision table has them (NaN
@@ -289,11 +309,7 @@ public:
 		const float baseZ = inputs.baseDz / network::DISTANCE_SCALE;
 		const float baseDistance = std::sqrt(baseX * baseX + baseZ * baseZ);
 		std::vector<float> threat(inputs.threat.begin(), inputs.threat.end());
-		if (!useThreatEvents) {
-			for (int index : threatEvents) {
-				threat[index] = 0.f;
-			}
-		}
+		threat.resize(army::MOMENT_FEATURES, 0.f);
 		threat.push_back(static_cast<float>(inputs.frame) / (60.f * 30.f) / 10.f);
 		threat.push_back(baseX);
 		threat.push_back(baseZ);
@@ -337,8 +353,46 @@ public:
 		return Relu(Linear("given", input));
 	}
 
-	/* The logit of each own army unit going; NEGATIVE where there is none. */
-	std::vector<float> Units(const Encoded& encoded, const std::vector<float>& given, const ArmyInputs& inputs) const
+	/* Whether it answers all open threats of a moment together. */
+	/* A model of moments: the logit of each open threat being the one answered;
+	 * NEGATIVE where there is none. */
+	std::vector<float> Threats(const Encoded& encoded, const std::vector<float>& given, const ArmyInputs& inputs) const
+	{
+		const std::vector<float> query = Linear("threat_query", given);
+		const int size = static_cast<int>(query.size());
+		const Tensor& weight = Get("threat_key.weight");
+		const Tensor& bias = Get("threat_key.bias");
+		std::vector<float> key(size);
+		std::vector<float> logits(army::MAX_THREATS, network::NEGATIVE);
+		for (int slot = 0; slot < inputs.counts[army::GROUP_THREATS]; ++slot) {
+			LinearInto(weight, bias, &encoded.encoded[army::GROUP_THREATS][static_cast<std::size_t>(slot) * entity], key.data());
+			logits[slot] = Dot(query.data(), key.data(), size);
+		}
+		return logits;
+	}
+
+	/* A model of moments: the state after the answer given the threat it answers. */
+	std::vector<float> GivenThreat(const Encoded& encoded, const std::vector<float>& given, int threat) const
+	{
+		std::vector<float> input = given;
+		const int slot = std::clamp(threat, 0, army::MAX_THREATS - 1);
+		const float* chosen = &encoded.encoded[army::GROUP_THREATS][static_cast<std::size_t>(slot) * entity];
+		input.insert(input.end(), chosen, chosen + entity);
+		return Relu(Linear("given_threat", input));
+	}
+
+	/* The place of an open threat, in map units from the centre. */
+	static std::pair<float, float> ThreatPlace(const ArmyInputs& inputs, int threat)
+	{
+		const int slot = std::clamp(threat, 0, army::MAX_THREATS - 1);
+		return {static_cast<float>(inputs.threatsDx[slot]), static_cast<float>(inputs.threatsDz[slot])};
+	}
+
+	/* The logit of each own army unit going, keyed by the units' places against
+	 * the threat at `threatPlace` as well; NEGATIVE where there is none and for
+	 * those an earlier gesture of the moment took. */
+	std::vector<float> Units(const Encoded& encoded, const std::vector<float>& given, const ArmyInputs& inputs,
+		const std::pair<float, float>& threatPlace) const
 	{
 		const int count = inputs.counts[army::GROUP_ARMY];
 		const std::vector<float>& army = encoded.encoded[army::GROUP_ARMY];
@@ -364,6 +418,12 @@ public:
 		std::vector<float> logits(army::MAX_ARMY, network::NEGATIVE);
 		std::vector<float> keyed(2 * static_cast<std::size_t>(entity));
 		std::vector<float> key(size);
+		std::vector<float> relation;
+		std::vector<float> relationKey(size);
+		const Tensor& relationWeight = Get("relation_key.weight");
+		const Tensor& relationBias = Get("relation_key.bias");
+		const Tensor& relationBiasWeight = Get("relation_bias.weight");
+		const Tensor& relationBiasBias = Get("relation_bias.bias");
 		for (int slot = 0; slot < count; ++slot) {
 			std::copy_n(&army[static_cast<std::size_t>(slot) * entity], entity, keyed.begin());
 			const int group = inputs.armyGroup[slot];
@@ -375,6 +435,23 @@ public:
 			LinearInto(keyWeight, keyBias, keyed.data(), key.data());
 			float bias = 0.f;
 			LinearInto(biasWeight, biasBias, keyed.data(), &bias);
+			if (inputs.armyGiven[slot] != 0) {
+				continue;  // an earlier gesture of the moment took it
+			}
+			// its place against the threat (reason8.army.network.ArmyModel.units)
+			const float x = (inputs.armyDx[slot] - threatPlace.first) / network::DISTANCE_SCALE;
+			const float z = (inputs.armyDz[slot] - threatPlace.second) / network::DISTANCE_SCALE;
+			const float baseX = inputs.baseDx / network::DISTANCE_SCALE - threatPlace.first / network::DISTANCE_SCALE;
+			const float baseZ = inputs.baseDz / network::DISTANCE_SCALE - threatPlace.second / network::DISTANCE_SCALE;
+			relation.clear();
+			OffsetsAround(relation, x, z, baseX, baseZ);
+			LinearInto(relationWeight, relationBias, relation.data(), relationKey.data());
+			for (int index = 0; index < size; ++index) {
+				key[index] += relationKey[index];
+			}
+			float relationLogit = 0.f;
+			LinearInto(relationBiasWeight, relationBiasBias, relation.data(), &relationLogit);
+			bias += relationLogit;
 			logits[slot] = Dot(query.data(), key.data(), size) + bias;
 		}
 		return logits;
@@ -383,7 +460,7 @@ public:
 	/* The anchors' logits and places and the state the cells and the command
 	 * read, given the answer's state and the `chosen` units (one per army slot). */
 	Placed Where(const Encoded& encoded, const std::vector<float>& given, const ArmyInputs& inputs,
-		const std::array<bool, army::MAX_ARMY>& chosen) const
+		const std::array<bool, army::MAX_ARMY>& chosen, const std::pair<float, float>& threatPlace) const
 	{
 		Placed placed;
 		const int count = inputs.counts[army::GROUP_ARMY];
@@ -414,7 +491,8 @@ public:
 		Append(input, pooled);
 		placed.state = Relu(Linear("placed", input));
 
-		const std::pair<float, float> special[army::SPECIAL_ANCHORS] = {{0.f, 0.f},
+		// the threat answered, the base, the chosen units' middle, their orders' middle
+		const std::pair<float, float> special[army::SPECIAL_ANCHORS] = {threatPlace,
 			{static_cast<float>(inputs.baseDx), static_cast<float>(inputs.baseDz)},
 			{middleX / std::max(total, 1.f), middleZ / std::max(total, 1.f)},
 			{ordersX / std::max(ordered, 1.f), ordersZ / std::max(ordered, 1.f)}};
@@ -491,10 +569,13 @@ private:
 	/* A place relative to the threat and to the base (reason8.army.network.offsets). */
 	static void Offsets(std::vector<float>& to, float dx, float dz, const ArmyInputs& inputs)
 	{
-		const float x = dx / network::DISTANCE_SCALE;
-		const float z = dz / network::DISTANCE_SCALE;
-		const float baseX = inputs.baseDx / network::DISTANCE_SCALE;
-		const float baseZ = inputs.baseDz / network::DISTANCE_SCALE;
+		OffsetsAround(to, dx / network::DISTANCE_SCALE, dz / network::DISTANCE_SCALE, inputs.baseDx / network::DISTANCE_SCALE,
+			inputs.baseDz / network::DISTANCE_SCALE);
+	}
+
+	/* Scaled offsets (x, z) from the centre, and from the base at (baseX, baseZ). */
+	static void OffsetsAround(std::vector<float>& to, float x, float z, float baseX, float baseZ)
+	{
 		for (const auto& [ox, oz] : {std::pair<float, float>{x, z}, std::pair<float, float>{x - baseX, z - baseZ}}) {
 			const float distance = std::sqrt(ox * ox + oz * oz + 1e-12f);
 			to.push_back(ox);
@@ -504,6 +585,27 @@ private:
 		}
 	}
 
+	/* The numbers of each open threat of a moment, in the order the library
+	 * writes them (reason8.army.network.THREAT_NUMBERS). */
+	static constexpr const char* MOMENT_FEATURE_NAMES[army::MOMENT_FEATURES] = {"gestures_before", "threats",
+		"threats_open", "since_last_moment_s"};
+	static constexpr const char* THREAT_NUMBER_NAMES[army::THREAT_NUMBERS] = {"members", "since_threat_s",
+		"events_known", "since_last_event_s", "enemy_metal", "enemy_units", "enemy_radar", "own_army_units",
+		"own_army_metal"};
+
+	static bool SameNames(const Json::Value& names, const char* const* expected, int count)
+	{
+		if (!names.isArray() || static_cast<int>(names.size()) != count) {
+			return false;
+		}
+		for (int index = 0; index < count; ++index) {
+			if (names[index].asString() != expected[index]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	static std::pair<float, float> Place(const ArmyInputs& inputs, int group, int slot)
 	{
 		switch (group) {
@@ -511,6 +613,7 @@ private:
 			case army::GROUP_ENEMIES: return {inputs.enemiesDx[slot], inputs.enemiesDz[slot]};
 			case army::GROUP_HURT: return {inputs.hurtDx[slot], inputs.hurtDz[slot]};
 			case army::GROUP_REMEMBERED: return {inputs.rememberedDx[slot], inputs.rememberedDz[slot]};
+			case army::GROUP_THREATS: return {inputs.threatsDx[slot], inputs.threatsDz[slot]};
 			default: return {inputs.alliesDx[slot], inputs.alliesDz[slot]};
 		}
 	}
@@ -562,8 +665,19 @@ private:
 				row.push_back(hasPlace ? 1.f : 0.f);
 				row.push_back(inputs.armyOrderAge[slot] / 60.f);
 				row.push_back(inputs.armyGroup[slot] >= 0 ? 1.f : 0.f);
+				row.push_back(inputs.armyGiven[slot] != 0 ? 1.f : 0.f);
 				return;
 			}
+			case army::GROUP_THREATS:
+				for (int bit = 0; bit < army::THREAT_KINDS; ++bit) {
+					row.push_back(((inputs.threatsKinds[slot] >> bit) & 1) != 0 ? 1.f : 0.f);
+				}
+				for (float value : inputs.threatsNumbers[slot]) {
+					row.push_back(value);
+				}
+				Offsets(row, inputs.threatsDx[slot], inputs.threatsDz[slot], inputs);
+				row.push_back(inputs.threatsAnswered[slot] != 0 ? 1.f : 0.f);
+				return;
 			case army::GROUP_ENEMIES:
 				Typed(row, inputs.enemiesType[slot], inputs.enemiesDx[slot], inputs.enemiesDz[slot], inputs);
 				AppendHealth(row, inputs.enemiesHealth[slot]);
@@ -618,11 +732,12 @@ private:
 			uses[army::GROUP_ENEMIES] = shape["use_enemies"].asBool();
 			uses[army::GROUP_REMEMBERED] = shape["use_remembered"].asBool();
 			uses[army::GROUP_HURT] = shape["use_hurt"].asBool();
-			useThreatEvents = shape["use_threat_events"].asBool();
+			uses[army::GROUP_THREATS] = true;
 			const Json::Value& inputs = header["inputs"];
 			const char* const answerNames[army::ANSWERS] = {"send", "pull_back", "in_place", "other", "none"};
 			if (inputs["answers"].size() != army::ANSWERS || inputs["commands"].size() != 2
-				|| inputs["threat_features"].size() != army::THREAT_FEATURES
+				|| !SameNames(inputs["threat_features"], MOMENT_FEATURE_NAMES, army::MOMENT_FEATURES)
+				|| !SameNames(inputs["threat_numbers"], THREAT_NUMBER_NAMES, army::THREAT_NUMBERS)
 				|| inputs["order_commands"].size() != army::ORDER_COMMANDS) {
 				error = "the army model file's answers, commands or threat features are not the library's";
 				return false;
@@ -631,14 +746,6 @@ private:
 				if (inputs["answers"][answer].asString() != answerNames[answer]) {
 					error = "the army model file's answers are not the library's";
 					return false;
-				}
-			}
-			const char* const events[] = {"events_known", "since_last_event_s", "enemy_metal", "enemy_units", "enemy_radar"};
-			for (const char* event : events) {
-				for (int index = 0; index < army::THREAT_FEATURES; ++index) {
-					if (inputs["threat_features"][index].asString() == event) {
-						threatEvents.push_back(index);
-					}
 				}
 			}
 			for (const Json::Value& number : inputs["numeric"]) {
@@ -697,7 +804,7 @@ private:
 				static_cast<int>(categorical[column].second.size()) + 2);
 			torsoInput += embedding == nullptr ? 0 : embedding->Columns();
 		}
-		const int threatHidden = check.Layer("threat", army::THREAT_FEATURES + 1 + 4 + 2);
+		const int threatHidden = check.Layer("threat", army::MOMENT_FEATURES + 1 + 4 + 2);
 		torsoInput += threatHidden;
 		// a row for every unit type and one for an unknown type; a class for each
 		const int types = static_cast<int>(unitTypes.size()) + 1;
@@ -720,8 +827,8 @@ private:
 			typeClassOfRow.push_back(std::isfinite(value) ? static_cast<int>(value) : -1);
 		}
 		const int typed = unitType->Columns() + unitClass->Columns() + 8;
-		const int inputs[army::GROUPS] = {typed + 2 + order->Columns() + 8 + 3 + 1, typed + 2 + 2,
-			unitClass->Columns() + 8 + 1 + 2, typed + 1 + 1, typed + 2};
+		const int inputs[army::GROUPS] = {typed + 2 + order->Columns() + 8 + 3 + 1 + 1, typed + 2 + 2,
+			unitClass->Columns() + 8 + 1 + 2, typed + 1 + 1, typed + 2, army::THREAT_KINDS + army::THREAT_NUMBERS + 8 + 1};
 		entity = special->Columns();
 		int groupsUsed = 0;
 		for (int group = 0; group < army::GROUPS; ++group) {
@@ -745,6 +852,12 @@ private:
 		}
 		const int given = check.Layer("given", torso + answer->Columns(), torso);
 		const int query = check.Layer("unit_query", given);
+		// the relation's key is added to the units' keys: as wide as their query
+		check.Layer("threat_query", given, query);
+		check.Layer("threat_key", entity, query);
+		check.Layer("given_threat", given + entity, torso);
+		check.Layer("relation_key", 8, query);
+		check.Layer("relation_bias", 8, 1);
 		check.Layer("unit_key", 2 * entity, query);
 		check.Layer("unit_bias", 2 * entity, 1);
 		const int placed = check.Layer("placed", given + entity, torso);
@@ -765,8 +878,6 @@ private:
 	std::string name;
 	int entity = 0;
 	std::array<bool, army::GROUPS> uses{};
-	bool useThreatEvents = true;
-	std::vector<int> threatEvents;
 	std::vector<std::string> numericNames;
 	std::vector<std::pair<std::string, std::vector<std::string>>> categorical;
 	std::vector<std::unordered_map<std::string, int>> categoryCodes;

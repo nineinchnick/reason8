@@ -2,10 +2,11 @@
 
 The samples (`reason8.army.samples`) are read a few chunks of games at a time, shuffled
 together, padded and fed to the GPU from a thread. Each head is trained where it applies
-(`losses`): the answer at every decision point; the units, the anchor and cell and the
-command at points the player sent army, pulled it back or moved it in place. The heads
-after the answer are given the player's answer and units, and the cell the anchor the
-place is labelled with among the anchors the model has (`network.place_labels`).
+(`losses`): the answer at every sample; the threat, the units (none an earlier gesture of
+the moment took), the anchor and cell and the command at gestures that sent army, pulled
+it back or moved it in place. The heads after the answer are given the player's answer,
+threat and units, and the cell the anchor the place is labelled with among the anchors
+the model has (`network.place_labels`).
 
 The weights at the end of the learning-rate schedule are kept, as for the builders'
 policy; the losses on a fixed part of the validation split are recorded on the way. With
@@ -31,11 +32,10 @@ import torch
 from torch.nn import functional
 
 from reason8.army import network, samples
-from reason8.context.army_loader import THREAT_FEATURES
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import autocast, prefetched, to_device
 
-FORMAT = "reason8.army-model/1"
+FORMAT = "reason8.army-model/2"
 #: The arrays of one sample, besides the entities and the team vector.
 FIXED = (
     "threat",
@@ -50,13 +50,14 @@ FIXED = (
     "place_dx",
     "place_dz",
     "true_units",
+    "threat_label",
 )
-HEADS = ("what", "units", "anchor", "cell", "command")
+HEADS = ("what", "threat", "units", "anchor", "cell", "command")
 
 
 @dataclass
 class Config:
-    name: str = "army_v1"
+    name: str = "army_v2"
     epochs: float = 4.0
     batch: int = 1024
     learning_rate: float = 1e-3
@@ -65,7 +66,6 @@ class Config:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
-    use_threat_events: bool = True
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 2  # chunks of the validation split the loss is watched on
@@ -196,16 +196,16 @@ def type_classes(inputs: Mapping[str, Any]) -> torch.Tensor:
 
 
 def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel:
+    """A model for the samples of `manifest`."""
     inputs = manifest["inputs"]
     shape = network.Shape(
         unit_types=len(inputs["unit_types"]),
         numeric=len(inputs["numeric"]),
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
-        threat=len(THREAT_FEATURES),
+        threat=len(manifest["settings"]["moment_features"]),
         use_enemies=config.use_enemies,
         use_remembered=config.use_remembered,
         use_hurt=config.use_hurt,
-        use_threat_events=config.use_threat_events,
     )
     return network.ArmyModel(shape, type_classes(inputs))
 
@@ -230,8 +230,12 @@ def losses(
     """The mean loss of each head over the samples it applies to, and their number."""
     out = model(batch)
     found = {"what": _cross_entropy(out["what"], batch["answer"], torch.ones_like(moving(batch)))}
+    found["threat"] = _cross_entropy(
+        out["threat"], batch["threat_label"], moving(batch) & (batch["threat_label"] >= 0)
+    )
     moved = moving(batch) & (batch["true_units"] > 0)
     present = batch["army_mask"] & moved.unsqueeze(-1)
+    present &= batch["army_given"] == 0
     if present.any():
         found["units"] = (
             functional.binary_cross_entropy_with_logits(
