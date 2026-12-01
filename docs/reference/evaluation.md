@@ -30,11 +30,12 @@ uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
 
-# Reason8 against stock BARb: 30 seeds, two games each, 7 games at a time
+# Reason8 against stock BARb: 10 seeds (the default), two games each, 7 games
+# at a time
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --seeds 30 --jobs 7 --out data/eval/reason8-vs-barb
+    --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb
 
 # the A/A test: stock BARb against itself, the same way
@@ -75,9 +76,10 @@ Pairs
   first ally team and the opponent (`--opponent`, stock BARb) the second; in
   game `b` they swap. So each AI plays every position once per seed, with the
   same faction, and the two games of a seed give 16 pairs: the evaluated AI's
-  team and the opponent's team on the same spot. BARb seeds its own random
-  numbers from the clock, so the two games differ in more than the AI; the A/A
-  test measures how much.
+  team and the opponent's team on the same spot. Neither BARb nor the bot
+  plays a seed the same way twice, so the games of a seed are no more alike
+  than any two ([Telling runs apart](#telling-runs-apart)); two runs are
+  compared by their games' means.
 
 Measures
 : The host spectates with the state export widget, which records every team's
@@ -118,8 +120,12 @@ Stock BARb against itself, 30 seeds, 60 games, all of them played to the end.
   team, which is why it takes fewer seeds than the 28 pairs Apex needed for
   the metal produced by minute 16
   ([`related-work.md`](../research/related-work.md)).
-- **30 seeds** (60 games) narrow the built-metal interval to about ±2%, and
-  are the default.
+- **30 seeds** (60 games) narrow the built-metal interval at 4:00 to about
+  ±2%. A comparison of two versions of the bot is 10 seeds (20 games) a run,
+  the default, decided on built metal at 10:00 and, for the army, the fights
+  at threats
+  ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
+  [Telling runs apart](#telling-runs-apart)).
 - 99.5% of the teams met the enemy before the end, at a median of 3:31 and
   3:34.
 
@@ -171,10 +177,14 @@ runs without the army model:
 | extractors standing at 10:00         | 15%                 | 11%      | 8%       |
 | built metal at 20:00, share          | ×1.57               | ×1.38    | ×1.25    |
 
-A run takes about a minute. Fighters' value at 10:00 and extractors standing
-over the minutes varied between repeats of one build more than their games
-explain (2 of 6 null tests each), so the run compared with belongs in the same
-batch.
+A run takes about a minute. As
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
+decides, a comparison is 20 games a run, on built metal at 10:00 and, for an
+army change, the share destroyed that was the enemy's and the value and
+extractors lost per threat; built metal at 20:00 is for information. The run
+compared with is played in the same batch: fighters' value at 10:00 and
+extractors standing over the minutes varied between repeats of one build more
+than their games explain (2 of 6 null tests each).
 
 ## The retired opening table
 

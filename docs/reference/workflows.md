@@ -558,12 +558,12 @@ To judge a change of the bot where it counts: its economy at fixed minutes
 against stock BARb on the same spots
 ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md);
 [`evaluation.md`](evaluation.md) has the commands of every comparison so far).
-Each seed is played twice with the sides swapped. The A/A test, stock BARb
-against itself, sets how many seeds a comparison needs. `eval breakdown` says
-where the economy went, minute by minute, and does the same for human games.
-`eval fights` compares two runs by the fights at every threat and the economy
-at 10:00, and says whether they differ; a run against its repeat is the null
-test ([`evaluation.md`](evaluation.md#telling-runs-apart)).
+Each seed is played twice with the sides swapped; a comparison is 10 seeds a
+run, the run without the change played in the same batch. `eval breakdown`
+says where the economy went, minute by minute, and does the same for human
+games. `eval fights` compares two runs by the fights at every threat and the
+economy at 10:00, and says whether they differ; a run against its repeat is
+the null test ([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
 ```mermaid
 sequenceDiagram
@@ -573,7 +573,7 @@ sequenceDiagram
     participant Out as eval folder
     participant Report as reason8 eval report
     participant Breakdown as reason8 eval breakdown
-    Person->>Games: --seeds 30 --jobs 7 --out DIR
+    Person->>Games: --seeds 10 --jobs 7 --out DIR
     loop each seed, games a and b, --jobs at once
         Games->>Engines: 8v8, Reason8 against BARb, host with the widget
         Engines-->>Out: replay, log, state file, result.json
@@ -590,7 +590,7 @@ sequenceDiagram
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --minutes 20.5 --timeout 1800 --seeds 30 --jobs 7 \
+    --minutes 20.5 --timeout 1800 --seeds 10 --jobs 7 \
     --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
 uv run reason8 eval breakdown data/eval/reason8-vs-barb \
