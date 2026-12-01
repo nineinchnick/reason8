@@ -12,7 +12,9 @@ at a unit, feature or area that the state tables have at the frame before the
 order. The builder's place is known for every order, at most 5 s old (median 2
 s). What is missing: the health of finished structures (no snapshot has it, so
 47% of repair targets have no known health), where a builder was between
-snapshots, and what was in a builder's queue.
+snapshots, and what was in a builder's queue. State format 8 records all
+three, and `policy_v2` uses the first two
+([`tables-of-format-8.md`](tables-of-format-8.md)).
 
 Simple baselines are weak on most targets, so there is a lot for a learned
 policy to win, but the orders come in batches that make single orders hard to
@@ -31,7 +33,7 @@ times larger (about 31 GB against 1.9 GB) for a faster read.
 What can be used:
 
 - The policy table `policy_v1` (`reason8 context policy`,
-  [`context-dataset.md`](../reference/context-dataset.md#the-policy-table-policy_v1)):
+  [`context-dataset.md`](../reference/context-dataset.md#the-policy-table-policy_v2)):
   the rows of `context_v3` with the same keys and splits, each with its target
   or place resolved, its builder's place, and its batch and queue; the
   per-game timelines of units, places, features, reclaim, sight and work; the

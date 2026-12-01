@@ -173,6 +173,10 @@ The models:
   for the whole game, against the model of the openings.
 - [`policy-table.md`](research/policy-table.md): what the re-simulated games
   give a policy that decides places and targets, and the rules it has to beat.
+- [`tables-of-format-8.md`](research/tables-of-format-8.md): the decision,
+  policy and army tables of whole games in state format 8 against those of
+  format 7, what rebuilding them costs, and what format 8 allows that they do
+  not use.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
   by imitation, against the trees and the nearest-candidate rules.
 - [`opening-draws.md`](research/opening-draws.md): which answers the opening's

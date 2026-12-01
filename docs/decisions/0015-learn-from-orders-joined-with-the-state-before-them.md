@@ -1,15 +1,17 @@
 # 0015. Learn from orders joined with the state just before them
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-01
 
 ## Context
 
 A replay records the orders players gave
 ([ADR 0011](0011-parse-replays-into-tables.md)); re-simulating it gives the
 game they were playing: every second each team's resources and the wind, and a
-line for every unit created, finished, given, destroyed and gone idle, and,
-from state format 7, what each ally team could see
+line for every unit created, finished, given, destroyed and gone idle, what
+each ally team could see, and, from state format 8, where every unit that
+moves was each second, structures' health, the damage between units and every
+unit's queue
 ([ADR 0012](0012-re-simulate-replays-headlessly-for-game-state.md)). The
 commands also say which units each order went to, and the re-simulated game
 says what those units were.
@@ -36,13 +38,16 @@ Models of builders' orders learn from and are scored on the **decision table**
 (`reason8 context build`,
 [`context-dataset.md`](../reference/context-dataset.md)):
 
-- **The rows are the orders players gave their builders** in the first 20
-  minutes of the re-simulated games, or until the game ended: build orders and
-  jobs (guard, repair, reclaim, resurrect), with the unit or the job as the
-  answer. Other commands, such as moves, are not answers.
+- **The rows are the orders players gave their builders** in the whole
+  re-simulated game: build orders and jobs (guard, repair, reclaim,
+  resurrect), with the unit or the job as the answer. Other commands, such as
+  moves, are not answers.
 - **Every order has the builders it went to**: the units the command reached
   that were the player's, alive and able to carry it out, one row per order
-  and builder.
+  and builder. They are read from the replay, not from the units' queues of
+  state format 8: the queues confirm them, but miss the line of an order for
+  one builder row in eleven
+  ([`tables-of-format-8.md`](../research/tables-of-format-8.md#queues)).
 - **The state of an order is the one just before it**: what the game wrote at
   the end of the frame before the order's, so nothing the order caused is in
   its context.
@@ -65,7 +70,9 @@ decides places and targets too, and learns from the **policy table**
   job was done on, found in the state just before the order.
 - **The units and features are kept once per game, over time**, and a loader
   rebuilds what a team had at the frame of an order, with enemy units only
-  while they were in its sight or radar. A copy per order is not stored.
+  while they were in its sight or radar. A unit is where it was in the last
+  second, with its health, and a finished structure has its health. A copy per
+  order is not stored.
 - **A map's metal spots are found the way the game finds them**, by grouping
   the squares of its metal map; when the map lists its spots in a layout file,
   the list is used instead.
@@ -82,7 +89,10 @@ splits and timelines:
   it.
 - **Threats and answers**: every threat to a player with its events, and what
   the player did by hand in the seconds after it and after a matched quiet
-  moment.
+  moment. Each threat also has what happened at it (lost, killed, damage taken
+  and dealt, the enemy and own army that came), measured as the bot's threats
+  are measured in the game; it is an outcome to learn from later, never an
+  input.
 - **Decision points** every 5 s while a threat is open, and one at each
   threat's quiet moment, labelled with what the player did in the next 5 s, so
   that doing nothing is learned with its true rate.
@@ -101,22 +111,27 @@ position.
 
 ## Consequences
 
-- The amount of training data is the number of games played again: 2,991 so
-  far. The whole-game table has 35 million rows of 735 columns, about 100 GB
-  as 32-bit numbers, so it is built and read a chunk of games at a time.
+- The amount of training data is the number of games played again: 2,991.
+  Whole games hold 81,900 game minutes against 55,600 in their first 20
+  minutes; the decision table of whole games is estimated at 81 million rows
+  of about 860 columns, so it is built a few games at a time, with each chunk
+  kept until the build is done, and read a chunk of games at a time
+  ([`tables-of-format-8.md`](../research/tables-of-format-8.md)).
 - Past first contact a model learns players' orders from its own side's state
   only. Adding the enemy as a player saw it needs the visibility of state
   format 7 as inputs.
 - The bot must compute the same inputs from the live game; our library does,
   and checks them against the state export
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- The policy table is 2.4 GB for 2,991 games and is built in about 6 minutes.
-  Rebuilding the units and features of an order takes about 0.5 ms, which a
-  copy per order would save at 17 times the size.
-- State format 7 leaves out the health of finished structures, where a builder
-  was between two snapshots (up to 5 s) and what was in a builder's queue.
-  Each needs a change of the export and a new re-simulation
-  ([`policy-table.md`](../research/policy-table.md)).
+- The policy table of whole games is estimated at 15.5 GB, most of it the
+  places of every unit each second. Rebuilding the units and features of an
+  order takes about 0.5 ms, which a copy per order would save at 17 times the
+  size.
+- The bot's library gives a model the entities of the state format its file
+  names: places each second and structures' health to one trained on the
+  tables of format 8, the places of the 5 s snapshots to the models of format
+  7 it plays today
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - Openings mostly end at the usual contact of the position, not at the game's
   own: a cutoff by position keeps 8 to 11% of orders given after the player's
   contact. Every re-simulated game replaces the estimate with a measurement. A
