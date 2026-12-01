@@ -193,6 +193,18 @@ def role_expression(column: str, roles: Sequence[str]) -> pl.Expr:
     return pl.when(role.is_in(list(roles))).then(role).otherwise(pl.lit(OTHER))
 
 
+def roles_of_trees(trees_file: Path) -> list[str]:
+    """The unit roles whose counts a trees' file (`reason8.models.trees`) reads: those of
+    its ``own_done_<role>`` features, in their order."""
+    features = json.loads(trees_file.read_text())["features"]
+    prefix = "own_done_"
+    return [
+        feature["name"].removeprefix(prefix)
+        for feature in features
+        if feature["name"].startswith(prefix)
+    ]
+
+
 def merged_roles(first: Sequence[str], second: Sequence[str]) -> list[str]:
     """The unit types of `first` (from `unit_roles`), then those of `second` it lacks, then
     the commander and `OTHER`."""
@@ -703,6 +715,7 @@ def build_table(
     map_list: Mapping[str, MapMetadata] | None = None,
     span_seconds: int | None = WHOLE_GAME_SECONDS,
     games_per_chunk: int = GAMES_PER_CHUNK,
+    keep_roles: Sequence[str] = (),
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
@@ -710,6 +723,9 @@ def build_table(
     The table holds every order given to builders in the first `span_seconds` of each
     game, cut at the end of its state (`WHOLE_GAME_SECONDS`: the whole game), or with
     `span_seconds` None the orders of each player's opening only.
+
+    `keep_roles` are unit roles the table has columns for whether or not its games make
+    them common (`roles_of_trees`: those a trees' file reads), before its own.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
     ``<out_dir>.building/parts`` before the next; a stopped build keeps the chunks it
@@ -791,6 +807,9 @@ def build_table(
                 span_units(included.filter(pl.col("split") == "train"), source, replay_source)
             ),
         )
+    if keep_roles and not roles_path.is_file():
+        # the earlier model's columns first, so that its inputs are all there
+        roles = merged_roles(keep_roles, roles)
     roles_path.write_text(json.dumps(roles))
     if types is None:
         types = builders.builder_types(included["game"].to_list(), content)
@@ -925,6 +944,7 @@ def build_table(
                 if whole_game
                 else ""
             ),
+            "kept": list(keep_roles),
             "roles": list(roles),
         },
         "answers": {
@@ -1119,6 +1139,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=GAMES_PER_CHUNK,
         help=f"games joined at a time, which bounds the memory (default: {GAMES_PER_CHUNK})",
     )
+    parser.add_argument(
+        "--keep-roles-of",
+        type=Path,
+        default=None,
+        help="a trees' file whose unit roles the table keeps columns for, so that the "
+        "samples of the neural policy can read its inputs from the table",
+    )
 
 
 def _span(value: str) -> int | None:
@@ -1138,6 +1165,7 @@ def run(args: argparse.Namespace) -> int:
         sample_path=args.sample,
         span_seconds=args.span,
         games_per_chunk=args.games_per_chunk,
+        keep_roles=roles_of_trees(args.keep_roles_of) if args.keep_roles_of else (),
     )
     print(json.dumps(manifest["counts"], indent=2))
     return 0

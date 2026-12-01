@@ -395,7 +395,7 @@ def write_replay_tables(directory):
     return write_tables(directory, {REPLAY: document})
 
 
-def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECONDS):
+def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECONDS, keep_roles=()):
     write_source(tmp_path / "source", {7: "train"}, cutoff_frame)
     write_state_tables(tmp_path / "state")
     write_replay_tables(tmp_path / "tables")
@@ -409,6 +409,7 @@ def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECO
         types=builder_types(),
         map_list=MAP_LIST,
         span_seconds=span_seconds,
+        keep_roles=keep_roles,
         log=lambda _: None,
     )
     return out, manifest
@@ -614,3 +615,13 @@ def test_span_orders_must_match_the_opening_dataset():
     assert found.columns == opening.columns
     with pytest.raises(builders.OrdersNotFound):
         table.span_orders(opening.with_columns(pl.lit("armpw").alias("unit")), commands)
+
+
+def test_kept_roles_get_columns_before_the_tables_own(tmp_path):
+    trees = tmp_path / "trees.json"
+    trees.write_text(json.dumps({"features": [{"name": "own_done_zzz"}, {"name": "metal"}]}))
+    assert table.roles_of_trees(trees) == ["zzz"]
+    out, manifest = build(tmp_path / "kept", SAMPLE, keep_roles=table.roles_of_trees(trees))
+    assert manifest["unit_roles"]["roles"][0] == "zzz"
+    assert manifest["unit_roles"]["kept"] == ["zzz"]
+    assert "own_done_zzz" in check.load_rows(out).columns
