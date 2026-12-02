@@ -139,3 +139,20 @@ def test_a_policy_table_with_positions_gives_entities_of_format_8(tmp_path):
     assert entities.state_format(tmp_path) == 7  # games of format 7 leave it empty
     tables(positions=((30, 160, 100),))["positions"].write_parquet(folder / "train.parquet")
     assert entities.state_format(tmp_path) == 8
+
+
+def test_among_is_membership_by_a_table_of_the_unit_ids():
+    sight = [
+        {"match_id": 1, "unit_id": unit_id, "ally_team": 1, "sense": "los"}
+        | {"from_frame": 0, "until_frame": None}
+        for unit_id in (2, 9)
+    ]
+    found = tables() | {"sight": pl.DataFrame(sight, schema=TIMELINES["sight"])}
+    game = GameEntities(found, {0: 0}, SPOTS, VOCABULARY, [])
+    for members in ([], [9], [2, 1], [1, 2, 9, 9]):
+        members = np.array(members, np.int32)
+        for ids in (game.unit_id, game.sight_unit, game.unit_id[:0]):
+            assert np.array_equal(game.among(ids, members), np.isin(ids, members))
+    # ids too far apart for a table are looked up as before
+    game._id_span = entities.ID_TABLE + 1
+    assert game.among(game.unit_id, np.array([2], np.int32)).tolist() == [False, True, True]

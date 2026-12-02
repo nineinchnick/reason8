@@ -61,6 +61,9 @@ from reason8.headless.tables import ARMY_FORMAT, LOADED_FORMAT, SENSES, WORK_TAS
 #: apart on the sample's maps, and players' extractors are within 64 of their spot.
 SPOT_RADIUS = 5 * METAL_SQUARE
 NEVER = np.iinfo(np.int32).max
+#: The widest span of unit ids `GameEntities.among` keeps a table for; the engine's ids
+#: are below 32,000.
+ID_TABLE = 1 << 22
 
 # sides of a unit seen from a team (`GameEntities.at`)
 OWN, ALLY, ENEMY = 0, 1, 2
@@ -582,6 +585,10 @@ class GameEntities:
         self.sight_los = (sight["sense"].cast(pl.String) == "los").to_numpy()
         self.sight_from = _array(sight, "from_frame", np.int32, 0)
         self.sight_until = _array(sight, "until_frame", np.int32, NEVER)
+        # the span of the unit ids of the units and the sight lines, for `among`
+        ids = np.concatenate([self.unit_id, self.sight_unit])
+        self._id_low = int(ids.min()) if ids.size else 0
+        self._id_span = int(ids.max()) - self._id_low + 1 if ids.size else 0
 
         features = tables["features"]
         self.feature_id = _array(features, "feature_id", np.int32, -1)
@@ -614,6 +621,16 @@ class GameEntities:
         self.spot_z = _array(spots, "z", np.float32, 0)
         self.spot_metal = _array(spots, "metal", np.float32, 0)
         self.teams = dict(teams)
+
+    def among(self, unit_ids: np.ndarray, members: np.ndarray) -> np.ndarray:
+        """Whether each of `unit_ids` is among `members`, both of them ids of the game's
+        units or sight lines: what ``np.isin`` gives, from a table over the ids instead of
+        a sort, which is what a view of every frame spent most of its time on."""
+        if self._id_span > ID_TABLE:
+            return np.isin(unit_ids, members)
+        table = np.zeros(self._id_span, bool)
+        table[members - self._id_low] = True
+        return table[unit_ids - self._id_low]
 
     def _last(self, keys: np.ndarray, unit_ids: np.ndarray, frame: int | np.ndarray) -> np.ndarray:
         """For each of `unit_ids`, the index of its last row in `keys` up to `frame` (one
@@ -736,8 +753,8 @@ class GameEntities:
 
         seen = (self.sight_ally == ally_team) & (self.sight_from <= frame)
         now = seen & (self.sight_until > frame)
-        in_los = np.isin(self.unit_id, self.sight_unit[now & self.sight_los])
-        on_radar = np.isin(self.unit_id, self.sight_unit[now & ~self.sight_los])
+        in_los = self.among(self.unit_id, self.sight_unit[now & self.sight_los])
+        on_radar = self.among(self.unit_id, self.sight_unit[now & ~self.sight_los])
         visible = enemy & (in_los | on_radar)
         chosen = friendly | visible
         index = np.nonzero(chosen)[0]
@@ -795,7 +812,7 @@ class GameEntities:
 
         state = np.full(self.spot.size, FREE, np.int8)
         if self.spot.size:
-            known_enemy = enemy & np.isin(self.unit_id, self.sight_unit[seen & self.sight_los])
+            known_enemy = enemy & self.among(self.unit_id, self.sight_unit[seen & self.sight_los])
             for owner, mask in (
                 (TAKEN_ENEMY, known_enemy),
                 (TAKEN_ALLY, friendly & (self.team != team)),
