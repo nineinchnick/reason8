@@ -54,6 +54,7 @@ import gzip
 import json
 import shutil
 import statistics
+import time
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -607,6 +608,31 @@ def scenario_names() -> list[str]:
     return sorted(path.stem for path in SCENARIO_DIR.glob("*.toml"))
 
 
+def available_gigabytes() -> float | None:
+    """The memory the system says is available, or None where it does not say (not Linux)."""
+    try:
+        text = Path("/proc/meminfo").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024**2
+    return None
+
+
+def wait_for_memory(gigabytes: float, log=print, sleep=time.sleep) -> None:
+    """Wait until `gigabytes` of memory are available: a game takes over 5 GB, and one that
+    starts without them slows every other program of the machine."""
+    told = False
+    while (available := available_gigabytes()) is not None and available < gigabytes:
+        if not told:
+            log(
+                f"waiting: {available:.1f} GB of memory available, {gigabytes:g} wanted", flush=True
+            )
+            told = True
+        sleep(30)
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "scenario",
@@ -624,6 +650,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--repeats", type=int, default=1, help="games per seed")
     parser.add_argument("--timeout", type=float, default=900, help="seconds per game")
+    parser.add_argument(
+        "--free-memory",
+        type=float,
+        default=8,
+        metavar="GB",
+        help="wait before each game until this much memory is available (default 8)",
+    )
     parser.add_argument(
         "--measure-again",
         action="store_true",
@@ -653,6 +686,8 @@ def play_scenario(
     for seed in parse_seeds(args.seeds):
         for repeat in range(1, args.repeats + 1):
             game_dir = out_dir / f"{seed:03d}-{repeat}"
+            if not (game_dir / RESULT_NAME).is_file():
+                wait_for_memory(args.free_memory)
             result = play_game(
                 scenario,
                 game_dir,
