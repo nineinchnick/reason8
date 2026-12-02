@@ -21,24 +21,60 @@ AFTER_SECONDS = 30
 ARRIVE_SECONDS = 30
 
 
-#: Points times events compared at once by `near_any`: 4 million pairs take 32 MB a
-#: array. A threat of a whole game can have thousands of events and its span a hundred
-#: thousand damage rows.
+#: Points times places compared at once by `_compared`: 4 million pairs take 32 MB a
+#: array.
 PAIRS_AT_ONCE = 4_000_000
+#: Pairs up to which `near_any` compares every point with every place. A threat of a whole
+#: game can have thousands of events and its span a hundred thousand damage rows, a
+#: billion pairs: beyond this a tree gives each point its nearest place instead.
+PAIRS_COMPARED = 200_000
+#: How much nearer or farther than the radius a point's nearest place must be for the
+#: tree's distance to decide, as a share of the radius and the largest coordinate; the
+#: tree's distances are off by a share of about 1e-15.
+TREE_MARGIN = 1e-6
 
 
-def near_any(
-    x: np.ndarray, z: np.ndarray, xs: np.ndarray, zs: np.ndarray, radius: float = AROUND
-) -> np.ndarray:
-    """Whether each point (`x`, `z`) lies within `radius` of any of the places (`xs`,
-    `zs`), a block of points at a time."""
-    places = np.unique(np.stack([xs, zs], axis=1).astype(np.float64), axis=0)
+def _compared(x: np.ndarray, z: np.ndarray, places: np.ndarray, radius: float) -> np.ndarray:
+    """Whether each point lies within `radius` of any of `places` (places, 2), every point
+    compared with every place, a block of points at a time."""
     found = np.zeros(x.size, bool)
     block = max(1, PAIRS_AT_ONCE // max(1, places.shape[0]))
     for start in range(0, x.size, block):
         dx = x[start : start + block, None] - places[None, :, 0]
         dz = z[start : start + block, None] - places[None, :, 1]
         found[start : start + block] = ((dx * dx + dz * dz) <= radius * radius).any(axis=1)
+    return found
+
+
+def near_any(
+    x: np.ndarray, z: np.ndarray, xs: np.ndarray, zs: np.ndarray, radius: float = AROUND
+) -> np.ndarray:
+    """Whether each point (`x`, `z`) lies within `radius` of any of the places (`xs`,
+    `zs`).
+
+    Few points and places are all compared (`_compared`). For many, a tree gives each
+    point's distance to its nearest place, which decides for the points clearly inside or
+    outside the radius (`TREE_MARGIN`); the points at the radius are compared with every
+    place, so the answer is the one comparing all of them gives.
+    """
+    places = np.unique(np.stack([xs, zs], axis=1).astype(np.float64), axis=0)
+    if x.size * places.shape[0] <= PAIRS_COMPARED:
+        return _compared(x, z, places, radius)
+    from sklearn.neighbors import KDTree
+
+    # a place or a point that is not finite is near nothing
+    places = places[np.isfinite(places).all(axis=1)]
+    points = np.stack([x, z], axis=1).astype(np.float64)
+    finite = np.isfinite(points).all(axis=1)
+    found = np.zeros(x.size, bool)
+    if places.shape[0] == 0 or not finite.any():
+        return found
+    distance = KDTree(places).query(points[finite], k=1, return_distance=True)[0][:, 0]
+    margin = TREE_MARGIN * (radius + max(np.abs(places).max(), np.abs(points[finite]).max()))
+    found[finite] = distance < radius - margin
+    unsure = np.nonzero(finite)[0][np.abs(distance - radius) <= margin]
+    if unsure.size:
+        found[unsure] = _compared(x[unsure], z[unsure], places, radius)
     return found
 
 
