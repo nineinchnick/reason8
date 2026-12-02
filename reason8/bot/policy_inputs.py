@@ -244,10 +244,12 @@ def compare_game(
     policy_dir: Path | None = None,
 ) -> dict[int, dict[str, Any]]:
     """`compare` for every team with logged entities, with the policy table's unit types and
-    metal spots (`policy_dir`, by default the data directory's ``policy_v1``)."""
+    metal spots (`policy_dir`, by default the table of the models the bot plays today,
+    `reason8.analysis.army.POLICY_TABLE`)."""
+    from reason8.analysis.army import POLICY_TABLE
     from reason8.context.policy import dataset_dir
 
-    directory = policy_dir or dataset_dir()
+    directory = policy_dir or dataset_dir(POLICY_TABLE)
     types = pl.read_parquet(directory / "unit_types.parquet").sort("type")
     vocabulary = types["unit_def"].to_list()
     extractors = types.filter("extractor")["unit_def"].to_list()
