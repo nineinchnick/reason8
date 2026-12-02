@@ -1,0 +1,101 @@
+# A push on the bot's front at a mid-game army size.
+#
+# Written by `reason8 eval scenario-from-state` from minute 11 of a
+# game between AIs.
+# The bot's team: 64 units, 31 of them structures and
+# 24 fighters worth 1,669. The enemy: 9 fighters
+# worth 1,677, sent at 45 s.
+
+description = "A push on the bot's front at a mid-game army size"
+map = "Supreme Isthmus v2.1"
+minutes = 5
+
+[bot]
+side = "Armada"
+start = [4388, 8216]
+units = [
+    ["armlab", 4672, 7408],
+    ["armmakr", 3832, 7944],
+    ["armmakr", 3880, 7896],
+    ["armmex", 4512, 7600],
+    ["armmex", 4528, 7216],
+    ["armmex", 4880, 7408],
+    ["armnanotc", 4248, 7512],
+    ["armnanotc", 4296, 7496],
+    ["armnanotc", 4344, 7384],
+    ["armnanotc", 4344, 7432],
+    ["armnanotc", 4344, 7480],
+    ["armnanotc", 4392, 7416],
+    ["armnanotc", 4392, 7464],
+    ["armwin", 3752, 7640],
+    ["armwin", 3928, 8024],
+    ["armwin", 3960, 7512],
+    ["armwin", 3976, 8312],
+    ["armwin", 4040, 7464],
+    ["armwin", 4312, 7576],
+    ["armwin", 4360, 7624],
+    ["armwin", 4360, 7672],
+    ["armwin", 4376, 7720],
+    ["armwin", 4392, 7352],
+    ["armwin", 4408, 7576],
+    ["armwin", 4408, 7624],
+    ["armwin", 4424, 7304],
+    ["armwin", 4424, 7672],
+    ["armwin", 4440, 7400],
+    ["armwin", 4456, 7608],
+    ["armwin", 4472, 7272],
+    ["armwin", 4488, 7352],
+    ["armck", 1899, 8549],
+    ["armck", 4057, 8392],
+    ["armck", 4130, 7227],
+    ["armcom", 4388, 8216],
+    ["armflea", 3700, 9233],
+    ["armflea", 3728, 9178],
+    ["armflea", 4296, 7846],
+    ["armflea", 4312, 8261],
+    ["armflea", 4463, 7044],
+    ["armflea", 4473, 9259],
+    ["armpw", 772, 6276],
+    ["armpw", 870, 6373],
+    ["armpw", 2077, 8612],
+    ["armpw", 4060, 8212],
+    ["armpw", 4432, 7256],
+    ["armpw", 4465, 7478],
+    ["armpw", 4520, 8917],
+    ["armpw", 4522, 7325],
+    ["armpw", 4542, 8904],
+    ["armpw", 4543, 8932],
+    ["armpw", 4558, 7150],
+    ["armpw", 4582, 8920],
+    ["armpw", 4657, 7165],
+    ["armpw", 4672, 7391],
+    ["armrectr", 605, 9953],
+    ["armrectr", 2033, 10555],
+    ["armrectr", 3289, 10031],
+    ["armrectr", 3782, 7960],
+    ["armrectr", 4728, 7291],
+    ["armrock", 4657, 6961],
+    ["armrock", 5215, 6972],
+    ["armrock", 5258, 7182],
+    ["armrock", 5284, 7113],
+]
+
+[enemy]
+side = "Cortex"
+start = [7634, 5015]
+units = [
+    ["corgarp", 6852, 4852],
+    ["corgator", 6900, 4852],
+    ["corraid", 6948, 4852],
+    ["corbw", 6852, 4900],
+    ["corraid", 6900, 4900],
+    ["corbw", 6948, 4900],
+    ["corbw", 6852, 4948],
+    ["corraid", 6900, 4948],
+    ["corwolv", 6948, 4948],
+]
+
+[[enemy.orders]]
+second = 45
+order = "fight"
+path = [[5720, 6184], [4595, 7440]]
