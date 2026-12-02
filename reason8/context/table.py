@@ -706,6 +706,62 @@ def join_chunk(
     ).drop("team")
 
 
+def _join_part(part: Path, chunk: pl.DataFrame, settings: Mapping[str, Any]) -> None:
+    """Join the games of `chunk` (rows of a build's games, with ``replay`` and
+    ``until_frame``) and write their rows to the file `part`, and next to it, as JSON, how
+    many orders were left out (`join_chunk`). `settings` are what every chunk of the build
+    needs: the opening dataset (``source``), the state tables (``states``), the replay
+    tables (``replay_source``), the span, the builder types, the unit roles and the map
+    list."""
+    states, replay_source = settings["states"], settings["replay_source"]
+    span_frames = settings["span_frames"]
+    left_out: Counter[str] = Counter()
+    names = chunk["replay"].to_list()
+    stems = [state_stem(states, name) for name in names]
+    orders = (
+        source_rows(settings["source"], chunk["match_id"].to_list())
+        .join(chunk.lazy().select("match_id", "replay", "until_frame"), on="match_id")
+        .with_columns(pl.coalesce("until_frame", "cutoff_frame").alias("until_frame"))
+        .collect()
+    )
+    commands = builders.command_units(
+        replay_source.scan(replay_tables.COMMANDS, names)
+        .filter(pl.col("frame").is_null() | (pl.col("frame") <= span_frames))
+        .select(builders.COMMAND_COLUMNS),
+        replay_source.scan(replay_tables.SELECTIONS, names).filter(
+            pl.col("frame").is_null() | (pl.col("frame") <= span_frames)
+        ),
+    ).collect()
+    if settings["whole_game"]:
+        orders = span_orders(orders, commands)
+    # games of different formats have different event columns
+    events = (
+        state_tables.scan_files(
+            [state_tables.table_path(stem, "events") for stem in stems], "events"
+        )
+        .with_columns(pl.col("replay").cast(pl.String))
+        .collect()
+    )
+    joined = join_chunk(
+        orders,
+        chunk,
+        commands,
+        state_tables.scan_files(
+            [state_tables.table_path(stem, "resources") for stem in stems], "resources"
+        ),
+        events,
+        settings["types"],
+        settings["roles"],
+        left_out,
+        settings["map_list"],
+    )
+    joined.drop("seq").with_columns(
+        (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
+    ).write_parquet(part.with_suffix(".tmp"))
+    os.replace(part.with_suffix(".tmp"), part)
+    part.with_suffix(".json").write_text(json.dumps(left_out))
+
+
 def build_table(
     out_dir: Path,
     sample: pl.DataFrame,
@@ -823,67 +879,35 @@ def build_table(
             shutil.rmtree(work_dir / stale)
         elif (work_dir / stale).exists():
             (work_dir / stale).unlink()
+    settings = {
+        "source": source,
+        "states": states,
+        "replay_source": replay_source,
+        "span_frames": span_frames,
+        "whole_game": whole_game,
+        "types": types,
+        "roles": roles,
+        "map_list": map_list,
+    }
     parts = []
-    left_out: Counter[str] = Counter()
-    replays = included["replay"].to_list()
-    for start in range(0, len(replays), games_per_chunk):
+    todo = []
+    for start in range(0, included.height, games_per_chunk):
         chunk = included.slice(start, games_per_chunk)
         ids = chunk["match_id"]
         part = work_dir / "parts" / f"part-{ids[0]}-{ids[-1]}.parquet"
-        counted = part.with_suffix(".json")
         parts.append(part)
-        if part.is_file() and counted.is_file():
-            left_out.update(json.loads(counted.read_text()))
-            log(f"{min(start + games_per_chunk, len(replays))} of {len(replays)} games joined")
-            continue
-        chunk_left_out: Counter[str] = Counter()
-        names = chunk["replay"].to_list()
-        stems = [state_stem(states, name) for name in names]
-        orders = (
-            source_rows(source, chunk["match_id"].to_list())
-            .join(chunk.lazy().select("match_id", "replay", "until_frame"), on="match_id")
-            .with_columns(pl.coalesce("until_frame", "cutoff_frame").alias("until_frame"))
-            .collect()
-        )
-        commands = builders.command_units(
-            replay_source.scan(replay_tables.COMMANDS, names)
-            .filter(pl.col("frame").is_null() | (pl.col("frame") <= span_frames))
-            .select(builders.COMMAND_COLUMNS),
-            replay_source.scan(replay_tables.SELECTIONS, names).filter(
-                pl.col("frame").is_null() | (pl.col("frame") <= span_frames)
-            ),
-        ).collect()
-        if whole_game:
-            orders = span_orders(orders, commands)
-        # games of different formats have different event columns
-        events = (
-            state_tables.scan_files(
-                [state_tables.table_path(stem, "events") for stem in stems], "events"
-            )
-            .with_columns(pl.col("replay").cast(pl.String))
-            .collect()
-        )
-        joined = join_chunk(
-            orders,
-            chunk,
-            commands,
-            state_tables.scan_files(
-                [state_tables.table_path(stem, "resources") for stem in stems], "resources"
-            ),
-            events,
-            types,
-            roles,
-            chunk_left_out,
-            map_list,
-        )
-        joined.drop("seq").with_columns(
-            (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
-        ).write_parquet(part.with_suffix(".tmp"))
-        os.replace(part.with_suffix(".tmp"), part)
-        counted.write_text(json.dumps(chunk_left_out))
-        left_out.update(chunk_left_out)
-        del joined, events, commands, orders
-        log(f"{min(start + games_per_chunk, len(replays))} of {len(replays)} games joined")
+        if not (part.is_file() and part.with_suffix(".json").is_file()):
+            todo.append((part, chunk))
+    joined = included.height - sum(chunk.height for _, chunk in todo)
+    if joined:
+        log(f"{joined} of {included.height} games joined before")
+    for part, chunk in todo:
+        _join_part(part, chunk, settings)
+        joined += chunk.height
+        log(f"{joined} of {included.height} games joined")
+    left_out: Counter[str] = Counter()
+    for part in parts:
+        left_out.update(json.loads(part.with_suffix(".json").read_text()))
 
     row_counts = write_splits(parts, work_dir)
 
