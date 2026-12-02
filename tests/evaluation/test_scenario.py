@@ -353,6 +353,17 @@ def test_god_mode_and_orders_are_read_from_the_engine_log(tmp_path):
     assert not scenario.god_mode_on(log) and scenario.orders_given(log) == 0
 
 
+def test_wait_for_memory(monkeypatch):
+    available = iter([3.0, 7.9, 8.5])
+    monkeypatch.setattr(scenario, "available_gigabytes", lambda: next(available))
+    said, slept = [], []
+    scenario.wait_for_memory(8, log=lambda text, **_: said.append(text), sleep=slept.append)
+    assert slept == [30, 30] and said == ["waiting: 3.0 GB of memory available, 8 wanted"]
+    monkeypatch.setattr(scenario, "available_gigabytes", lambda: None)  # not known: no wait
+    scenario.wait_for_memory(8, sleep=slept.append)
+    assert len(slept) == 2
+
+
 def test_all_names_every_scenario():
     assert "raid_on_extractors" in scenario.scenario_names()
     assert scenario.ALL not in scenario.scenario_names()
