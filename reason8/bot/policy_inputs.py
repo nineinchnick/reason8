@@ -98,7 +98,7 @@ def game_entities(
     else:
         from reason8.headless.state import read_lines
 
-        game = tables.to_tables(read_lines(state), tables.replay_name(state))
+        game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
     rows = game["game"]
     # the library places units as the 5 s snapshots of format 7 do: compare
     # with the same until it reads places each second and structures' health
