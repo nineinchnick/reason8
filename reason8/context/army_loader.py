@@ -163,6 +163,7 @@ class ArmyGame:
         self.order_x = orders["point_x"].fill_null(np.nan).to_numpy().astype(np.float32)
         self.order_z = orders["point_z"].fill_null(np.nan).to_numpy().astype(np.float32)
         self.order_group = orders["group_id"].to_numpy().astype(np.int32)
+        self._sight_ends: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         hurt = hurt.sort("frame")
         self.hurt = {
             "team": hurt["team"].to_numpy().astype(np.int32),
@@ -198,6 +199,23 @@ class ArmyGame:
             "order_age": np.where(valid, frame - self.order_frame[at], -1).astype(np.int32),
             "group": np.where(valid, self.order_group[at], -1).astype(np.int32),
         }
+
+    def _in_sight_ends(self, ally_team: int) -> tuple[np.ndarray, np.ndarray]:
+        """The stretches units spent in `ally_team`'s sight (not radar) by unit and end:
+        their keys (unit id << 32 | end frame), sorted and each once, and the first frame
+        of the earliest stretch of each key."""
+        if ally_team not in self._sight_ends:
+            game = self.entities
+            rows = (game.sight_ally == ally_team) & game.sight_los
+            keys = (game.sight_unit[rows].astype(np.int64) << 32) | game.sight_until[rows].astype(
+                np.int64
+            )
+            first = game.sight_from[rows]
+            order = np.lexsort((first, keys))
+            keys, first = keys[order], first[order]
+            once = np.r_[True, keys[1:] != keys[:-1]] if keys.size else np.zeros(0, bool)
+            self._sight_ends[ally_team] = (keys[once], first[once])
+        return self._sight_ends[ally_team]
 
     def remembered(self, frame: int, team: int) -> dict[str, np.ndarray]:
         """The enemy units the team's ally team saw before `frame` and does not see then
@@ -255,12 +273,14 @@ class ArmyGame:
             age[keep],
         )
         in_sight = game.among(unit_ids, game.sight_unit[seen & game.sight_los])
-        # whether the stretch that ended last was in sight, not on radar only
-        last_in_sight = np.isin(
-            (unit_ids.astype(np.int64) << 32) | until.astype(np.int64),
-            (game.sight_unit[seen & game.sight_los].astype(np.int64) << 32)
-            | game.sight_until[seen & game.sight_los].astype(np.int64),
-        )
+        # whether the stretch that ended last was in sight, not on radar only: a stretch
+        # in sight of that unit and end that had begun by the frame
+        ends, began = self._in_sight_ends(ally_team)
+        wanted = (unit_ids.astype(np.int64) << 32) | until.astype(np.int64)
+        last_in_sight = np.zeros(unit_ids.size, bool)
+        if ends.size:
+            at = np.minimum(np.searchsorted(ends, wanted), ends.size - 1)
+            last_in_sight = (ends[at] == wanted) & (began[at] <= frame)
         types = np.where(in_sight, game.unit_type[life], self.radar_type).astype(np.int32)
         x, z = game.unit_x[life].copy(), game.unit_z[life].copy()
         if moves.any():
