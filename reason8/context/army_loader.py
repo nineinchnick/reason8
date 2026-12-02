@@ -222,11 +222,11 @@ class ArmyGame:
         (`ArmyView.remembered`)."""
         game = self.entities
         ally_team = game.teams[team]
-        seen = (game.sight_ally == ally_team) & (game.sight_from <= frame)
-        now = seen & (game.sight_until > frame)
-        ended = seen & ~now & ~game.among(game.sight_unit, game.sight_unit[now])
-        unit_ids = game.sight_unit[ended]
-        until = game.sight_until[ended]
+        seen_unit, seen_los, seen_until = game.sight_begun(ally_team, frame)
+        now = seen_until > frame
+        ended = ~now & ~game.among(seen_unit, seen_unit[now])
+        unit_ids = seen_unit[ended]
+        until = seen_until[ended]
         empty = {
             "unit_id": np.zeros(0, np.int32),
             "type": np.zeros(0, np.int32),
@@ -272,7 +272,7 @@ class ArmyGame:
             moves[keep],
             age[keep],
         )
-        in_sight = game.among(unit_ids, game.sight_unit[seen & game.sight_los])
+        in_sight = game.among(unit_ids, seen_unit[seen_los])
         # whether the stretch that ended last was in sight, not on radar only: a stretch
         # in sight of that unit and end that had begun by the frame
         ends, began = self._in_sight_ends(ally_team)

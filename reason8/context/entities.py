@@ -585,6 +585,7 @@ class GameEntities:
         self.sight_los = (sight["sense"].cast(pl.String) == "los").to_numpy()
         self.sight_from = _array(sight, "from_frame", np.int32, 0)
         self.sight_until = _array(sight, "until_frame", np.int32, NEVER)
+        self._sight_of: dict[int, tuple[np.ndarray, ...]] = {}
         # the span of the unit ids of the units and the sight lines, for `among`
         ids = np.concatenate([self.unit_id, self.sight_unit])
         self._id_low = int(ids.min()) if ids.size else 0
@@ -621,6 +622,24 @@ class GameEntities:
         self.spot_z = _array(spots, "z", np.float32, 0)
         self.spot_metal = _array(spots, "metal", np.float32, 0)
         self.teams = dict(teams)
+
+    def sight_begun(self, ally_team: int, frame: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The sight lines of `ally_team` that began by `frame`: the unit of each, whether
+        it was in sight (not radar only) and the frame it ended. The lines of an ally team
+        are kept in the order they begin, so those begun by a frame are the first of them:
+        a view of a frame reads these and not every line of the game."""
+        if ally_team not in self._sight_of:
+            rows = np.nonzero(self.sight_ally == ally_team)[0]
+            rows = rows[np.argsort(self.sight_from[rows], kind="stable")]
+            self._sight_of[ally_team] = (
+                self.sight_from[rows],
+                self.sight_unit[rows],
+                self.sight_los[rows],
+                self.sight_until[rows],
+            )
+        begins, unit, los, until = self._sight_of[ally_team]
+        count = int(np.searchsorted(begins, frame, side="right"))
+        return unit[:count], los[:count], until[:count]
 
     def among(self, unit_ids: np.ndarray, members: np.ndarray) -> np.ndarray:
         """Whether each of `unit_ids` is among `members`, both of them ids of the game's
@@ -749,16 +768,16 @@ class GameEntities:
 
     def _units_at(self, frame: int, team: int) -> tuple[dict[str, np.ndarray], ...]:
         """The units of `at`, and what the metal spots need besides: the game's units that
-        are the team's side's and the enemy's at the frame, and the sight lines begun."""
+        are the team's side's and the enemy's at the frame."""
         ally_team = self.teams[team]
         alive = (self.from_frame <= frame) & (self.until_frame > frame)
         friendly = alive & (self.ally_team == ally_team)
         enemy = alive & (self.ally_team != ally_team) & (self.ally_team >= 0)
 
-        seen = (self.sight_ally == ally_team) & (self.sight_from <= frame)
-        now = seen & (self.sight_until > frame)
-        in_los = self.among(self.unit_id, self.sight_unit[now & self.sight_los])
-        on_radar = self.among(self.unit_id, self.sight_unit[now & ~self.sight_los])
+        seen_unit, seen_los, seen_until = self.sight_begun(ally_team, frame)
+        now = seen_until > frame
+        in_los = self.among(self.unit_id, seen_unit[now & seen_los])
+        on_radar = self.among(self.unit_id, seen_unit[now & ~seen_los])
         visible = enemy & (in_los | on_radar)
         chosen = friendly | visible
         index = np.nonzero(chosen)[0]
@@ -809,13 +828,13 @@ class GameEntities:
             "place_age": age,
             "task": task,
         }
-        return units, friendly, enemy, seen
+        return units, friendly, enemy
 
     def at(self, frame: int, team: int) -> TeamView:
         """What `team` had at `frame` (after that frame's events): its own and allied
         units, the enemy units in its ally team's sight or radar, the features and the
         metal spots."""
-        units, friendly, enemy, seen = self._units_at(frame, team)
+        units, friendly, enemy = self._units_at(frame, team)
         features = (self.feature_from <= frame) & (self.feature_until > frame)
         feature_index = np.nonzero(features)[0]
         # what the stretches of reclaiming that ended by now took off
@@ -835,7 +854,8 @@ class GameEntities:
 
         state = np.full(self.spot.size, FREE, np.int8)
         if self.spot.size:
-            known_enemy = enemy & self.among(self.unit_id, self.sight_unit[seen & self.sight_los])
+            seen_unit, seen_los, _ = self.sight_begun(self.teams[team], frame)
+            known_enemy = enemy & self.among(self.unit_id, seen_unit[seen_los])
             for owner, mask in (
                 (TAKEN_ENEMY, known_enemy),
                 (TAKEN_ALLY, friendly & (self.team != team)),
