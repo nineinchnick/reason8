@@ -42,7 +42,7 @@ whether and when its army model answered. Each game's folder keeps its start scr
 log, replay, state file and event file, and ``result.json``; a game that has one is not
 played again. The table printed at the end has each measure's mean and spread over the
 games of the folder: the spread between games of one setup is what a difference between two
-builds has to beat.
+builds has to beat, and `reason8 eval scenario-compare` says whether two folders differ.
 The seed does not make two games alike (the bot draws its orders anew in every game), so a
 comparison is 10 games a build, whatever their seeds.
 """
