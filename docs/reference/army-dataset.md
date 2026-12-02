@@ -411,10 +411,11 @@ remembered
   `type` and `class` (unknown unless the unit was once in sight), `x`, `z`
   (with radar's error when last seen on radar only), `age` (frames since last
   seen), `moves` (true unless once in sight). Rebuilt from the `sight`
-  timeline; a unit destroyed out of sight is still remembered, as a player
-  would, until in games of format 8 the coverage grid shows the team the place
-  of a destroyed structure again (sampled every 5 s at the middle of squares
-  of 192 map units on the slice's maps).
+  timeline: a unit destroyed while the team saw it is not remembered, one
+  destroyed out of sight still is, as a player would, until in games of format
+  8 the coverage grid shows the team the place of a destroyed structure again
+  (sampled every 5 s at the middle of squares of 192 map units on the slice's
+  maps).
 
 `pad` makes arrays of shape (rows, entities) with a `<group>_mask`, keeping
 the entities nearest the given centre up to 256 per group (64 hurt events, 128

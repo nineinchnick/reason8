@@ -1226,7 +1226,9 @@ The inputs
   gestures) and kept group, the enemy in sight or radar, own units hurt in the
   last 30 s, the enemy seen before and not now at its last seen place
   (structures always, mobile units for 2 minutes, a unit's type only if it was
-  once in sight), and the allies' army. Places are those of the state export's
+  once in sight; not one the team saw destroyed, which the engine tells it of
+  an enemy in its sight or on its radar, and which the table does not remember
+  either), and the allies' army. Places are those of the state export's
   snapshots, as for the policy; an enemy on radar only has no type, no health,
   and the place radar shows.
 

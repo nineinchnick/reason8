@@ -81,6 +81,11 @@ constexpr int RECENT_HURT = 30 * SECOND;
 /* A mobile enemy unit is remembered this long after it left sight and radar; a
  * structure as long as the game lasts. */
 constexpr int REMEMBER_MOBILE = 120 * SECOND;
+/* The engine goes on listing a destroyed unit until its death script ends, a
+ * frame to a few seconds; an enemy the team saw destroyed is left out of what
+ * it sees for at most this long. Its id cannot come back sooner: the engine
+ * frees a unit's id only when its pool of 32,000 has no other left. */
+constexpr int DYING_FRAMES = 10 * SECOND;
 /* A step joins the group of an earlier step, used at most GROUP_WINDOW before,
  * whose units it shares at least GROUP_OVERLAP of. */
 constexpr int GROUP_WINDOW = 60 * SECOND;
@@ -551,7 +556,8 @@ private:
 
 /* The enemy the team saw and does not see now, at the last place it saw it
  * (reason8.context.army_loader.ArmyGame.remembered): structures always, mobile
- * units for REMEMBER_MOBILE; the type known if it was ever in sight. */
+ * units for REMEMBER_MOBILE; the type known if it was ever in sight. One the
+ * team saw destroyed is not remembered (Destroyed). */
 class EnemyMemory {
 public:
 	struct Remembered {
@@ -567,6 +573,9 @@ public:
 	 * its type when in sight, -1 otherwise. */
 	void Seen(int unitId, int frame, float x, float z, bool inSight, int defId, bool moves)
 	{
+		if (Dying(unitId, frame)) {
+			return;  // the engine still lists a destroyed unit for a frame or more
+		}
 		Entry& entry = entries[unitId];
 		entry.visible = true;
 		entry.x = x;
@@ -589,21 +598,33 @@ public:
 				entry.until = frame;
 			}
 		}
-	}
-
-	/* An enemy was destroyed while the team saw it: remembered where it died, as
-	 * the table remembers a unit whose sight ended with its life. */
-	void Destroyed(int unitId, int frame)
-	{
-		const auto found = entries.find(unitId);
-		if (found != entries.end() && found->second.visible) {
-			found->second.visible = false;
-			found->second.until = frame;
+		for (auto unit = dying.begin(); unit != dying.end();) {
+			const bool listed = present.count(unit->first) > 0 && frame - unit->second <= army::DYING_FRAMES;
+			unit = listed ? std::next(unit) : dying.erase(unit);
 		}
 	}
 
-	/* A new unit got the id of one remembered: forget the old one. */
-	void Forget(int unitId) { entries.erase(unitId); }
+	/* The team saw the enemy destroyed, which the engine tells it of one in its
+	 * sight or on its radar: it is gone and not remembered, as the table has no
+	 * unit whose sight ended with its life. Also one the memory holds as no
+	 * longer seen: an aircraft that crashes is not among the enemies the
+	 * library is given while it falls, though the export has it in sight
+	 * until it hits the ground. The engine goes on listing a destroyed unit
+	 * until it is deleted, a frame or more later: until Present finds it gone,
+	 * and for DYING_FRAMES at most, Seen leaves it out. */
+	void Destroyed(int unitId, int frame)
+	{
+		entries.erase(unitId);
+		dying[unitId] = frame;
+	}
+
+	/* Whether the team saw the unit destroyed and the engine may still list it
+	 * at `frame`: not after DYING_FRAMES, when a unit under the id is another. */
+	bool Dying(int unitId, int frame) const
+	{
+		const auto found = dying.find(unitId);
+		return found != dying.end() && frame - found->second <= army::DYING_FRAMES;
+	}
 
 	/* Where the team last saw `unitId` and its type (-1 unless once in sight),
 	 * into `seen`; false for a unit it never saw. */
@@ -648,6 +669,7 @@ private:
 		int until = 0;
 	};
 	std::unordered_map<int, Entry> entries;
+	std::unordered_map<int, int> dying;  // seen destroyed, and perhaps still listed by the engine: the frame
 };
 
 /* The entities of a decision point as the army table's view has them
