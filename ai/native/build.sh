@@ -154,11 +154,9 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
 fi
 
-# 4. the tests of the command budget, of the choice, of the bot's own orders,
-#    of the event file, of the trees, of the neural policy and of the army model, with the same
-#    compiler (the last three with BARb's jsoncpp, against the test vectors of
-#    the builder model, the policy and the army model); then the engine tree
-#    configured for the AI only, the one target built and stripped
+# 4. the tests of the parts that need no engine (test.sh), with the same
+#    compiler and BARb's jsoncpp; then the engine tree configured for the AI
+#    only, the one target built and stripped
 cmake_options=(-G Ninja -Wno-dev
 	-DCMAKE_BUILD_TYPE=RELWITHDEBINFO
 	"-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O3 -g -DNDEBUG"
@@ -166,34 +164,9 @@ cmake_options=(-G Ninja -Wno-dev
 	-DAI_TYPES=NATIVE "-DAI_EXCLUDE_REGEX=^(CppTestAI|CircuitAI|NullAI.*|.*Test.*)$"
 	-DBUILD_TESTING=OFF -DBUILD_spring-legacy=OFF -DBUILD_spring-headless=OFF
 	-DBUILD_spring-dedicated=OFF)
-test_options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
-tests=(test_budget test_next_order test_own_orders)
-json_tests=(test_army_state test_team_pings)
-vectors=$(realpath "$here/../../tests/models/builder_vectors.json")
-policy_vectors=$(realpath "$here/../../tests/models/policy_vectors.json")
-army_vectors=$(realpath "$here/../../tests/models/army_vectors.json")
-json_lib=$barb/src/lib
+json_lib=$work_dir/$barb/src/lib
 if [ "$platform" = linux ]; then
-	for test in "${tests[@]}"; do
-		x86_64-conda-linux-gnu-g++ "${test_options[@]}" "$here/$test.cpp" -o "$test"
-		"./$test"
-	done
-	x86_64-conda-linux-gnu-g++ "${test_options[@]}" "$here/test_events.cpp" "$here/Events.cpp" -o test_events
-	./test_events
-	x86_64-conda-linux-gnu-g++ -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_trees.cpp" jsoncpp.o \
-		-o test_trees
-	./test_trees "$vectors"
-	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_policy.cpp" jsoncpp.o \
-		-o test_policy
-	./test_policy "$policy_vectors"
-	x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/test_army.cpp" jsoncpp.o \
-		-o test_army
-	./test_army "$army_vectors"
-	for test in "${json_tests[@]}"; do
-		x86_64-conda-linux-gnu-g++ "${test_options[@]}" -I "$json_lib" "$here/$test.cpp" jsoncpp.o -o "$test"
-		"./$test"
-	done
+	"$here/test.sh" "$work_dir" "$json_lib" x86_64-conda-linux-gnu-g++
 
 	export PKG_CONFIG_LIBDIR=$work_dir/spring-static-libs/lib/pkgconfig:$work_dir/tools/env/lib/pkgconfig
 	export CMAKE_PREFIX_PATH=$work_dir/spring-static-libs:$work_dir/tools/env
@@ -205,40 +178,10 @@ if [ "$platform" = linux ]; then
 	x86_64-conda-linux-gnu-strip --strip-unneeded -o "$library_name" \
 		"build/AI/Skirmish/BARb/data/$library_name"
 else
-	# the image cannot run what it builds: the test runs where Windows
-	# programs do (WSL), and is compiled everywhere
-	for test in "${tests[@]}"; do
-		"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" "$here/$test.cpp" \
-			-static -o "$test.exe"
-	done
-	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" "$here/test_events.cpp" \
-		"$here/Events.cpp" -static -o test_events.exe
-	"${container[@]}" x86_64-w64-mingw32-g++-posix -std=c++20 -O2 -I "$json_lib" \
-		-c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
-		"$here/test_trees.cpp" jsoncpp.o -static -o test_trees.exe
-	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
-		"$here/test_policy.cpp" jsoncpp.o -static -o test_policy.exe
-	"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
-		"$here/test_army.cpp" jsoncpp.o -static -o test_army.exe
-	for test in "${json_tests[@]}"; do
-		"${container[@]}" x86_64-w64-mingw32-g++-posix "${test_options[@]}" -I "$json_lib" \
-			"$here/$test.cpp" jsoncpp.o -static -o "$test.exe"
-	done
-	if [ -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
-		for test in "${tests[@]}"; do
-			"./$test.exe"
-		done
-		./test_events.exe
-		./test_trees.exe "$(wslpath -w "$vectors")"
-		./test_policy.exe "$(wslpath -w "$policy_vectors")"
-		./test_army.exe "$(wslpath -w "$army_vectors")"
-		for test in "${json_tests[@]}"; do
-			"./$test.exe"
-		done
-	else
-		echo "the tests' .exe built but not run: this system runs no Windows programs" >&2
-	fi
+	# the image cannot run what it builds: the tests run where Windows
+	# programs do (WSL), and are compiled everywhere
+	"$here/test.sh" --windows "$work_dir" "$json_lib" \
+		"${container[@]}" x86_64-w64-mingw32-g++-posix
 
 	# the image's CMAKE_TOOLCHAIN_FILE picks MinGW, its MINGWLIBS the libraries
 	# shellcheck disable=SC2016 # expanded in the container
