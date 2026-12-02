@@ -39,7 +39,7 @@ import sys
 import time
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +53,7 @@ from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.openings import dataset as openings
-from reason8.paths import data_dir
+from reason8.paths import data_dir, file_date
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
@@ -599,8 +599,14 @@ def join_chunk(
     ``games.parquet`` (with ``replay``)."""
     names = chunk["replay"].to_list()
     stems = [decision_table.state_stem(states, name) for name in names]
+    # only the days of the chunk's games: opening a source reads the files of each of its
+    # days, and a chunk is read from the days of its games alone
+    days = [file_date(name) for name in names]
+    dated = bool(days) and None not in days
     replay_source = replay_tables.open_source(
         tables,
+        since=min(days) if dated else None,
+        until=max(days) + timedelta(days=1) if dated else None,
         replays=names,
         tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
         log=lambda _: None,
