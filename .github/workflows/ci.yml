@@ -16,3 +16,21 @@ jobs:
       - run: uv sync --locked
       - run: sudo apt-get install -y shfmt
       - run: uv run pre-commit run --all-files --show-diff-on-failure
+
+  # The tests of the library's parts that need no engine, with the runner's
+  # g++, and again under the address and undefined behaviour sanitizers.
+  library-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/library-sources
+      - name: Tests
+        run: >-
+          ai/native/test.sh ~/native/tests
+          ~/native/recoil/AI/Skirmish/BARb/src/lib g++
+      - name: Tests under the sanitizers
+        run: >-
+          ai/native/test.sh ~/native/tests-sanitized
+          ~/native/recoil/AI/Skirmish/BARb/src/lib
+          g++ -g -fsanitize=address,undefined -fno-sanitize-recover=all

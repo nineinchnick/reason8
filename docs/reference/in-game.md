@@ -370,6 +370,24 @@ Engine version
   and an `engine mismatch` line when they differ. `build.sh` knows the commit
   of one tag; another needs `--engine-commit`.
 
+The tests
+
+: The parts of the library that need no engine have tests (`test_*.cpp`).
+  [`ai/native/test.sh`](../../ai/native/test.sh) names each one with what it
+  is compiled with and the vectors it reads, and takes the compiler's command:
+  `build.sh` runs it with the compiler of the library before every build, for
+  Windows too (the programs run only where Windows programs do, under WSL).
+
+In CI
+
+: Every pull request and every push to `main` runs `test.sh` with the runner's
+  g++, and again under the address and undefined behaviour sanitizers
+  ([`ci.yml`](../../.github/workflows/ci.yml)), in under 3 minutes. BARb's
+  jsoncpp comes with the engine's sources, which are kept in a cache from
+  `build.sh --sources-only`, before any file of ours goes into them, and
+  fetched again when `build.sh` changes. The vectors are the committed ones,
+  which the Python tests hold to what the exports write.
+
 The command governor
 
 : Every command the library sends goes through one engine callback
