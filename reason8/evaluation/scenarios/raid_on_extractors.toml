@@ -3,13 +3,14 @@
 # The bot holds a front position of the isthmus with a small base: commander,
 # bot lab, three extractors at home and four further out towards the enemy, a
 # radar next to those, two builders and eight fighters standing at home. Eight
-# raiders start out of its sight to the north-east and walk the four outlying
+# raiders wait out of its sight to the north-east, and at 45 s, when the bot
+# has had time to send its units where it wants them, walk the four outlying
 # extractors, the one nearest the enemy first, fighting what they meet. Left
-# alone they take all four; the bot's fighters are about 20 s away.
+# alone they take all four; the bot's base is about 20 s of walking away.
 
 description = "A raid on the bot's outlying extractors from the north-east"
 map = "Supreme Isthmus v2.1"
-minutes = 4
+minutes = 5
 
 [bot]
 side = "Armada"
@@ -62,6 +63,6 @@ units = [
 # Each order goes to every unit the enemy has at that second: the first place
 # of the path in place of what the units were doing, the others after it.
 [[enemy.orders]]
-second = 10
+second = 45
 order = "fight"
 path = [[5720, 6184], [6256, 6872], [5824, 7432], [5208, 6704]]
