@@ -37,3 +37,13 @@ def test_header_names_the_inputs(tmp_path):
         np.frombuffer(data, "<f4", offset=12 + length)[0],
         model.state_dict()[header["tensors"][0]["name"]].ravel()[0].item(),
     )
+
+
+def test_header_names_the_state_format_of_the_entities(tmp_path):
+    model, inputs = export.synthetic_model()
+    extra = {"name": "test", "skill_quantiles": {}}
+    export.write_file(tmp_path / "old.r8policy", model, inputs, extra)
+    export.write_file(tmp_path / "new.r8policy", model, inputs, extra, entities_format=8)
+    # a file that does not say is of format 7 to the library
+    assert "state_format" not in export.read_header(tmp_path / "old.r8policy")["settings"]
+    assert export.read_header(tmp_path / "new.r8policy")["settings"]["state_format"] == 8

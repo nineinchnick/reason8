@@ -55,7 +55,7 @@ import polars as pl
 
 from reason8.game.metal_spots import METAL_SQUARE
 from reason8.game.versions import UNIT_RENAMES, current_unit_name
-from reason8.headless.tables import SENSES, WORK_TASKS
+from reason8.headless.tables import ARMY_FORMAT, LOADED_FORMAT, SENSES, WORK_TASKS
 
 #: An extractor within this of a spot's middle is on it: spots are at least 167 map units
 #: apart on the sample's maps, and players' extractors are within 64 of their spot.
@@ -297,8 +297,6 @@ def health_rows(health: pl.DataFrame, units: pl.DataFrame, versions: pl.DataFram
     """The ``health`` timeline: the state's ``health`` lines (format 8), and full health
     at the frame each structure of `units` (from `unit_rows`) was finished, for the
     replays of `versions` (``replay``, ``version``: the state format) that write health."""
-    from reason8.headless.tables import ARMY_FORMAT
-
     written = versions.filter(pl.col("version") >= ARMY_FORMAT).select(
         pl.col("replay").cast(pl.String)
     )
@@ -438,6 +436,16 @@ def game_timelines(
         versions=rows.select("replay", "version"),
         coverage=found.get("coverage") if format_8 else None,
     )
+
+
+def state_format(directory: Path) -> int:
+    """The state format of the entities a policy table (`directory`) gives a model trained
+    on it: `ARMY_FORMAT` when its training games have the positions of that format (units
+    placed each second, structures' health), else the format before. The bot's library
+    gives a model the entities of the format its file names (`reason8.policy.export`)."""
+    path = directory / "timelines" / "positions" / "train.parquet"
+    rows = pl.scan_parquet(path).select(pl.len()).collect().item() if path.is_file() else 0
+    return ARMY_FORMAT if rows else LOADED_FORMAT
 
 
 def read_timelines(directory: Path, split: str, match_id: int) -> dict[str, pl.DataFrame]:

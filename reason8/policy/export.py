@@ -8,8 +8,10 @@ format ``reason8.neural-policy/1``:
   number;
 - the header, JSON: the network's shape, what its inputs are (the answers, the vector's
   numbers and categories by name, the unit types of the entities, the extractors, the
-  work tasks), the samples' sizes, the skill quantiles of training, and for every tensor
-  its name, shape and where its numbers start;
+  work tasks), the samples' sizes and the state format of their entities
+  (``state_format``, `reason8.context.entities.state_format`: the library gives the model
+  the entities of that format; a file without it is of format 7), the skill quantiles of
+  training, and for every tensor its name, shape and where its numbers start;
 - the numbers of every tensor, little-endian 32-bit floats, row-major.
 
 `write_vectors` writes test vectors: decisions with their inputs, encoded as
@@ -32,8 +34,9 @@ from typing import Any
 import numpy as np
 import torch
 
-from reason8.context.entities import RADAR_BLIP
+from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
+from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 
 FORMAT = "reason8.neural-policy/1"
@@ -45,8 +48,23 @@ DIGITS = 7
 TOLERANCE = 2e-4
 
 
+def table_state_format(table: str) -> int:
+    """The state format of the entities of the policy table named `table` in the data
+    directory, which says what the library must give a model trained on it."""
+    directory = data_dir() / "datasets" / table
+    if not (directory / "manifest.json").is_file():
+        raise SystemExit(
+            f"no policy table at {directory}: the model's file names the state format of the "
+            "entities it was trained on, which the table's timelines tell"
+        )
+    return state_format(directory)
+
+
 def _header(
-    model: network.Policy, inputs: Mapping[str, Any], extra: Mapping[str, Any]
+    model: network.Policy,
+    inputs: Mapping[str, Any],
+    extra: Mapping[str, Any],
+    entities_format: int | None = None,
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     tensors, arrays, offset = [], [], 0
     for name, tensor in model.state_dict().items():
@@ -79,15 +97,22 @@ def _header(
         "tensors": tensors,
         "floats": offset,
     }
+    if entities_format is not None:
+        header["settings"]["state_format"] = entities_format
     return header, arrays
 
 
 def write_file(
-    path: Path, model: network.Policy, inputs: Mapping[str, Any], extra: Mapping[str, Any]
+    path: Path,
+    model: network.Policy,
+    inputs: Mapping[str, Any],
+    extra: Mapping[str, Any],
+    entities_format: int | None = None,
 ) -> int:
-    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`;
-    the bytes written."""
-    header, arrays = _header(model, inputs, extra)
+    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`,
+    its entities of the state format `entities_format` (not said: format 7); the bytes
+    written."""
+    header, arrays = _header(model, inputs, extra, entities_format)
     text = json.dumps(header, separators=(",", ":")).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as file:
@@ -123,8 +148,14 @@ def export(model_path: Path, samples_dir: Path, trees_file: Path, out: Path) -> 
             "multiply_adds": document["training"]["multiply_adds"],
         },
     }
-    size = write_file(out, model, manifest["inputs"], extra)
-    return {"file": str(out), "bytes": size, "weights": network.weights(model)}
+    entities_format = table_state_format(manifest["policy_table"])
+    size = write_file(out, model, manifest["inputs"], extra, entities_format)
+    return {
+        "file": str(out),
+        "bytes": size,
+        "weights": network.weights(model),
+        "state_format": entities_format,
+    }
 
 
 # --- test vectors

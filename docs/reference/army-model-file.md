@@ -56,7 +56,11 @@ The header holds:
   grid of 16 × 16 cells of 64 map units; 16 kept groups; remembered ages in
   units of 4 s; 4 special anchors and the groups whose entities are anchors.
   The library refuses a file whose sizes, answers or threat features are not
-  its own.
+  its own. `state_format` is the state format of the entities the model was
+  trained on, as in the policy's file
+  ([`policy-file.md`](policy-file.md#the-format)): `reason8 army export` reads
+  it from the policy table the army table was built on. A file without it is
+  of format 7, as `army_v2`'s.
 
 `skill_quantiles`
 : The skill quantiles of training, from the trees' file whose team vector it
