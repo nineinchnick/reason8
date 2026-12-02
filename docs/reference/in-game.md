@@ -1705,6 +1705,72 @@ metal spots
   structures went to a cell it scored, 33% its most likely, and 773 to BARb's
   site finder near its place.
 
+### The entities by state format
+
+**Summary.** The library gives a model of state format 7 the entities it gave
+before, but for the enemy it saw destroyed, which it no longer remembers, and
+a model of format 8 the entities of the tables of format 8. In a 20-minute
+game each, the units it gave agreed with those made from the game's state
+export as often as before for format 7, and for format 8 more often for the
+enemy in sight (place 88% against 77%, health 96% against 78%); the remembered
+enemy agreed for 96% in both, against 59% before. Taking the export's lines
+each second costs an AI about 0.1 ms a second.
+
+One game each of Supreme Isthmus, seed 1, the bot against stock BARb, the
+limits off, the army model on, 20 minutes, checked with
+`reason8 bot check --state` and summed over the 8 Reason8 teams: a game of the
+library before it knew a model's format, a game of the models of format 7
+(`neural_policy_v1_no_strategy`, `army_v2`), and a game of the same weights in
+files that name format 8, so that the library gave them the entities of format
+8 and the check compared them with the export of format 8. The games differ,
+as every game does: where the first two columns agree, format 7 did not
+change. Shares of the units in both the library's and the export's inputs, and
+for the remembered enemy the share of the library's that the export remembers
+too:
+
+| agrees with the export             | format 7, before | format 7 | format 8 |
+| ---------------------------------- | ---------------: | -------: | -------: |
+| policy: units in the same slots    |            96.1% |    98.7% |    98.6% |
+| policy: place, within 2 map units  |            97.2% |    98.3% |    98.4% |
+| policy: health                     |            95.1% |    96.7% |    96.0% |
+| policy: build progress             |            96.0% |    97.1% |    96.2% |
+| policy: how long ago seen          |            93.3% |    94.6% |    95.7% |
+| own army: place                    |            96.9% |    99.0% |    98.4% |
+| own army: health                   |            99.8% |    99.9% |   100.0% |
+| enemy in sight that moves: place   |            73.1% |    76.5% |    88.0% |
+| the same, within 100 map units     |            85.1% |    84.7% |    99.3% |
+| enemy in sight that moves: health  |            78.9% |    78.2% |    95.7% |
+| radar blips, within 100 map units  |            78.6% |    78.5% |    85.7% |
+| remembered enemy, also the table's |            58.8% |    95.9% |    95.5% |
+
+- The policy's shares are of 137, 137 and 154 logged decisions, the army's of
+  2,050, 1,979 and 1,749 moments.
+- In format 8 the health of the enemy's structures in sight agreed for 89%; in
+  format 7 it is unknown on both sides.
+- The place of a unit that moves still differs by a few map units where the
+  library and the export read it in the same frame, in both formats; the cause
+  is not known.
+- The remembered enemy: while the library remembered an enemy where the team
+  saw it destroyed, 41% of the mobile units it gave in a format 7 game (17,715
+  of 43,052) and 62% in a format 8 game were such units, which the table never
+  has. Without them, of the mobile units it gives the table's memory lacks
+  0.4% (162 of 40,157) in the format 7 game and 1.2% (433 of 34,888) in the
+  format 8 game, all of them units the table still sees then; of the
+  structures, 1.0% in both (73 of 7,087 and 65 of 6,490). The other way, 96%
+  of the mobile units and 98% and 96% of the structures in the table's slots
+  are the library's too.
+- The table's forgetting of structures destroyed out of sight changed 10 of
+  5,114 of its structure slots in a format 8 game, so the library's is
+  measured by its tests only.
+- A game of the trial models trained on the 60-game sample of the tables of
+  format 8, exported with `reason8 policy export` and `reason8 army export`,
+  loads as format 8 and passes the check with `--policy-table` naming their
+  table; its policy, trained for 145 steps, builds too little for the shares
+  to mean much (16 logged decisions, no army).
+- Over the first 10 minutes of a format 8 game an AI spent 43 to 74 ms in all
+  on the 480 position lines and 14 to 22 ms on the 121 snapshots, following
+  1,139 units at the end; in a format 7 game, 14 to 25 ms on the snapshots.
+
 ### The bot's own orders
 
 **Summary.** With the library giving the commands, 92% of the orders it gives
