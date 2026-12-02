@@ -165,7 +165,7 @@ order and what each one talks to.
   them; with an army model, what it answered and every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
-`eval games|report|openings|breakdown|fights`
+`eval games|report|openings|breakdown|fights|scenario`
 : Play paired 8v8 games against stock BARb; compare their economy at fixed
   minutes (`--at-seconds`); tell the bot's builds until first contact from
   human openings with a classifier; break every team's game down by minute
@@ -174,7 +174,10 @@ order and what each one talks to.
   measures per AI (extractors, losses at home and at the front, fighters);
   measure the fights at every threat and the economy at 10:00 of one run, or
   compare two and say whether they differ
-  ([workflow](workflows.md#paired-evaluation-games)).
+  ([workflow](workflows.md#paired-evaluation-games)); play a short game from a
+  fixed situation, such as a raid on the bot's extractors, and measure what
+  the bot lost, killed and answered
+  ([workflow](workflows.md#scripted-scenarios)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|state-trial`
 : The measurements behind the research on balance patches, on the opening meta

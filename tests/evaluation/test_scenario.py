@@ -1,0 +1,321 @@
+"""Tests for `reason8 eval scenario` (no engine needed)."""
+
+import json
+import re
+
+import pytest
+
+from reason8.bot import events
+from reason8.evaluation import scenario
+from reason8.evaluation.scenario import (
+    BOT_TEAM,
+    ENEMY_TEAM,
+    MEASURES,
+    ScenarioError,
+    measure,
+    orders_setting,
+    parse_scenario,
+    scenario_script,
+    spread,
+    unit_loadout,
+)
+from reason8.game.maps import decode_option
+from reason8.game.unitdefs import UnitDef
+from reason8.headless import run as headless_run
+from tests.openings.test_contact import write_state
+
+TEXT = """
+description = "Two raiders at one extractor"
+map = "Some Map 1.0"
+minutes = 2
+
+[bot]
+side = "Armada"
+start = [1000, 2000]
+units = [["armcom", 1000, 2000], ["armmex", 1200, 2200], ["armpw", 1040, 2000]]
+
+[enemy]
+side = "Cortex"
+start = [5000, 6000]
+units = [["corak", 4000, 4000], ["CORAK", 4040, 4000]]
+
+[[enemy.orders]]
+second = 10
+order = "fight"
+path = [[1200, 2200], [1000, 2000]]
+
+[[enemy.orders]]
+second = 60.5
+order = "move"
+path = [[5000, 6000]]
+"""
+
+UNIT_DEFS = {
+    "armcom": UnitDef(
+        "armcom", {"metalcost": 2700, "energycost": 26000, "customparams": {"iscommander": True}}
+    ),
+    "armmex": UnitDef("armmex", {"metalcost": 50, "energycost": 500, "extractsmetal": 0.001}),
+    "armrad": UnitDef("armrad", {"metalcost": 60, "energycost": 630}),
+    "armck": UnitDef("armck", {"metalcost": 110, "energycost": 1600}),
+    "armpw": UnitDef("armpw", {"metalcost": 54, "energycost": 900}),
+    "corak": UnitDef("corak", {"metalcost": 43, "energycost": 820}),
+}
+#: The state header's unit types: 1 and 2 cannot move, 0 and 3 build.
+UNIT_NAMES = {"0": "armcom", "1": "armmex", "2": "armrad", "3": "armck", "4": "armpw", "5": "corak"}
+DEF_IDS = {name: int(number) for number, name in UNIT_NAMES.items()}
+
+
+def test_every_scenario_of_the_repo_parses():
+    files = sorted(scenario.SCENARIO_DIR.glob("*.toml"))
+    assert files
+    for path in files:
+        parsed = parse_scenario(path.stem, path.read_text(encoding="utf-8"))
+        assert parsed.enemy.orders, path.name
+        assert parsed is not None and scenario.load_scenario(path.stem.replace("_", "-")) == parsed
+
+
+def test_parse_scenario():
+    parsed = parse_scenario("two-raiders", TEXT)
+    assert (parsed.map_name, parsed.minutes, parsed.frames) == ("Some Map 1.0", 2.0, 3600)
+    assert parsed.bot.side == "Armada" and parsed.bot.start == (1000.0, 2000.0)
+    assert parsed.enemy.units == (("corak", 4000.0, 4000.0), ("corak", 4040.0, 4000.0))
+    assert [(order.second, order.kind, order.x, order.queued) for order in parsed.enemy.orders] == [
+        (10.0, "fight", 1200.0, False),
+        (10.0, "fight", 1000.0, True),
+        (60.5, "move", 5000.0, False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ('map = "Some Map 1.0"', "", "map"),
+        ("minutes = 2", "minutes = 0", "minutes"),
+        ('side = "Cortex"', 'side = "Raptors"', "enemy.side"),
+        ("start = [1000, 2000]", "start = [1000]", "bot.start"),
+        ('["armpw", 1040, 2000]', '["armpw", 1040]', "bot.units"),
+        ('order = "fight"', 'order = "dance"', "enemy.orders"),
+        ("second = 10", "second = 1.5", "second must be a number of at least 2"),
+        ("second = 60.5", "second = 120", "after the game's end"),
+        ("path = [[5000, 6000]]", "path = []", "path"),
+        ("[bot]", "[robot]", "[bot]"),
+        ("minutes = 2", "minutes = ", "Invalid value"),
+    ],
+)
+def test_a_scenario_that_cannot_be_played_says_why(old, new, message):
+    assert old in TEXT
+    with pytest.raises(ScenarioError, match=re.escape(message)):
+        parse_scenario("broken", TEXT.replace(old, new))
+
+
+def test_the_bot_gets_no_orders():
+    text = TEXT.replace("[[enemy.orders]]", "[[bot.orders]]", 1)
+    with pytest.raises(ScenarioError, match="the bot gives its own orders"):
+        parse_scenario("broken", text)
+
+
+def test_unknown_unit_types_stop_the_run():
+    parsed = parse_scenario("two-raiders", TEXT)
+    scenario.check_units(parsed, UNIT_DEFS)
+    with pytest.raises(SystemExit, match="no unit type armmex, armpw"):
+        scenario.check_units(parsed, {name: UNIT_DEFS[name] for name in ("armcom", "corak")})
+
+
+def test_script_carries_the_units_as_the_games_loadout():
+    parsed = parse_scenario("two-raiders", TEXT)
+    script = scenario_script(
+        parsed, game="Game 1", ai="Reason8", seed=7, options={"army_model": "on"}
+    )
+    assert "MapName=Some Map 1.0;" in script and "GameType=Game 1;" in script
+    assert "FixedRNGSeed=7;" in script
+    assert "[TEAM0] { Side=Armada; Handicap=0; AllyTeam=0; TeamLeader=0; StartPosX=1000;" in script
+    assert "[TEAM1] { Side=Cortex; Handicap=0; AllyTeam=1; TeamLeader=0; StartPosX=5000;" in script
+    assert "ShortName=Reason8; Team=0; [OPTIONS] { army_model=on; } }" in script
+    assert "ShortName=NullAI; Version=0.1; Team=1; }" in script
+    assert "debugcommands=1:cheat 1|2:godmode 3|3600:quitforce;" in script
+    # the game reads the option as base64url(zlib(json)), one unit per entry
+    encoded = re.search(r"scenariooptions=([A-Za-z0-9_-]+);", script)[1]
+    loadout = decode_option(encoded)["unitloadout"]
+    assert loadout == unit_loadout(parsed)
+    assert loadout[1] == {"name": "armmex", "x": 1200.0, "y": 0, "z": 2200.0, "rot": 0, "team": 0}
+    assert [unit["team"] for unit in loadout] == [BOT_TEAM] * 3 + [ENEMY_TEAM] * 2
+    # the speed the run adds goes into the same section
+    assert "MaxSpeed=100;" in headless_run.with_speed(script, 100)
+
+
+def test_orders_setting_is_what_the_widget_reads():
+    parsed = parse_scenario("two-raiders", TEXT)
+    setting = orders_setting(parsed)
+    assert setting == "300,1,fight,1200,2200,0|300,1,fight,1000,2000,1|1815,1,move,5000,6000,0"
+    # the pattern of readOrders() in the widget, as a regular expression
+    widget = scenario.ORDERS_WIDGET.read_text(encoding="utf-8")
+    assert '"^(%d+),(%d+),(%a+),(%-?[%d.]+),(%-?[%d.]+),([01])$"' in widget
+    for part in setting.split("|"):
+        assert re.fullmatch(r"\d+,\d+,[a-z]+,-?[\d.]+,-?[\d.]+,[01]", part)
+    assert scenario.ORDERS_SETTING in widget
+    for kind in scenario.ORDER_KINDS:
+        assert f"{kind} = CMD." in widget
+
+
+def destroyed(frame, team, name, built=True, **extra):
+    return {
+        "t": "destroyed",
+        "f": frame,
+        "u": frame,
+        "d": DEF_IDS[name],
+        "team": team,
+        "x": 0,
+        "z": 0,
+        "built": built,
+        "by_team": 1 - team,
+        "by": 1,
+        **extra,
+    }
+
+
+def damage(frame, *rows):
+    return {
+        "t": "dmg",
+        "f": frame,
+        "rows": [
+            [10, DEF_IDS[victim], team, 20, DEF_IDS[attacker], by_team, 1, amount, 0.0]
+            for victim, team, attacker, by_team, amount in rows
+        ],
+    }
+
+
+def resources(frame, income):
+    return {
+        "t": "r",
+        "f": frame,
+        "wind": 3.0,
+        "teams": [[BOT_TEAM, 100, 1000, income, 5], [ENEMY_TEAM, 0, 1000, 0, 0]],
+    }
+
+
+def state(tmp_path, records):
+    header = {
+        "t": "header",
+        "v": 8,
+        "unitdefs": UNIT_NAMES,
+        "static": [1, 2],
+        "builders": [0, 3],
+    }
+    return write_state(tmp_path / "state.jsonl.gz", [header, *records])
+
+
+def test_measure(tmp_path):
+    path = state(
+        tmp_path,
+        [
+            resources(30, 12.0),
+            {"t": "radar", "f": 450, "u": 30, "ally": BOT_TEAM, "in": True, "x": 0, "z": 0},
+            {"t": "los", "f": 300, "u": 5, "ally": ENEMY_TEAM, "in": True, "x": 0, "z": 0},
+            {"t": "los", "f": 600, "u": 30, "ally": BOT_TEAM, "in": True, "x": 0, "z": 0},
+            # the commander shoots first, an army unit later; the enemy hits an extractor
+            damage(630, ("corak", ENEMY_TEAM, "armcom", BOT_TEAM, 40.0)),
+            damage(
+                660,
+                ("armmex", BOT_TEAM, "corak", ENEMY_TEAM, 100.0),
+                ("corak", ENEMY_TEAM, "armpw", BOT_TEAM, 25.5),
+                ("armpw", BOT_TEAM, "armpw", BOT_TEAM, 3.0),  # its own side's: not counted
+            ),
+            destroyed(700, BOT_TEAM, "armmex"),
+            destroyed(710, BOT_TEAM, "armmex", built=False),  # not finished: not counted
+            destroyed(720, BOT_TEAM, "armrad"),
+            destroyed(730, BOT_TEAM, "armck"),
+            destroyed(740, BOT_TEAM, "armpw"),
+            destroyed(750, BOT_TEAM, "armmex", reclaimed=True),  # taken down by its owner
+            destroyed(800, ENEMY_TEAM, "corak"),
+            destroyed(810, ENEMY_TEAM, "corak"),
+            resources(3600, 4.25),
+        ],
+    )
+    records = [
+        events.make("threat_begins", frame=640, team=0, threat=1, threat_kind="economy"),
+        events.make("threat_begins", frame=900, team=0, threat=2, threat_kind="sighted"),
+        events.make("answer_given", frame=660, team=0, threat=2, answer="in_place", units=[1]),
+        events.make("answer_given", frame=1200, team=0, threat=2, answer="send", units=[7]),
+        events.make("answer_given", frame=690, team=0, threat=1, answer="send", units=[1, 2, 3]),
+    ]
+    measures = measure(path, records, UNIT_DEFS)
+    assert list(measures) == list(MEASURES)
+    assert measures == {
+        "extractors_lost": 1,
+        "structures_lost": 2,
+        "fighters_lost": 1,
+        "builders_lost": 1,
+        "commander_lost": 0,
+        "lost_value": round(50 + 500 / 60 + 60 + 630 / 60 + 110 + 1600 / 60 + 54 + 900 / 60, 1),
+        "enemy_killed": 2,
+        "killed_value": round(2 * (43 + 820 / 60), 1),
+        "damage_dealt": 65.5,
+        "damage_taken": 100.0,
+        "metal_income": 4.25,
+        "seen_s": 15.0,
+        "first_hurt_s": 22.0,
+        "first_loss_s": 23.3,
+        "fighters_hit_s": 22.0,
+        "threats": 2,
+        "first_threat_s": 21.3,
+        "answers": 3,
+        "first_answer_s": 22.0,
+        "sends": 2,
+        "first_send_s": 23.0,
+        "units_sent": 3,
+    }
+
+
+def test_measure_of_a_game_where_nothing_happened(tmp_path):
+    measures = measure(state(tmp_path, [resources(3600, 9.0)]), [], UNIT_DEFS)
+    assert measures["metal_income"] == 9.0
+    assert measures["extractors_lost"] == 0 and measures["threats"] == 0
+    for name in ("seen_s", "first_hurt_s", "first_loss_s", "fighters_hit_s", "first_send_s"):
+        assert measures[name] is None
+
+
+def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(tmp_path):
+    parsed = parse_scenario("two-raiders", TEXT)
+    game_dir = tmp_path / "001-1"
+    (game_dir / "run").mkdir(parents=True)
+    (game_dir / "run" / "infolog.txt").write_text("", encoding="utf-8")
+    write_state(
+        game_dir / scenario.STATE_NAME,
+        [
+            {"t": "header", "v": 8, "unitdefs": UNIT_NAMES, "static": [1, 2], "builders": [0, 3]},
+            destroyed(700, BOT_TEAM, "armmex"),
+        ],
+    )
+    before = {"game": "001-1", "ok": True, "measures": {"extractors_lost": 0}}
+    (game_dir / scenario.RESULT_NAME).write_text(json.dumps(before), encoding="utf-8")
+    arguments = {
+        "game": "Game 1",
+        "ai": "Reason8",
+        "seed": 1,
+        "data_dir": tmp_path,
+        "engine_dir": None,
+        "timeout": 1,
+        "unit_defs": UNIT_DEFS,
+    }
+    assert scenario.play_game(parsed, game_dir, **arguments) == before
+    again = scenario.play_game(parsed, game_dir, **arguments, measure_again=True)
+    assert again["measures"]["extractors_lost"] == 1 and list(again["measures"]) == list(MEASURES)
+    assert scenario.collect(tmp_path) == [again]
+
+
+def test_commander_lost(tmp_path):
+    measures = measure(state(tmp_path, [destroyed(900, BOT_TEAM, "armcom")]), [], UNIT_DEFS)
+    assert measures["commander_lost"] == 1 and measures["builders_lost"] == 1
+
+
+def test_spread_leaves_out_failed_games_and_missing_values():
+    def result(ok, lost, send):
+        measures = dict.fromkeys(MEASURES, 0) | {"extractors_lost": lost, "first_send_s": send}
+        return {"ok": ok, "measures": measures}
+
+    table = spread([result(True, 4, 30.0), result(True, 2, None), result(False, 0, 1.0)])
+    assert table["extractors_lost"] == {"games": 2, "mean": 3.0, "sd": 1.41, "min": 2, "max": 4}
+    assert table["first_send_s"] == {"games": 1, "mean": 30.0, "sd": None, "min": 30.0, "max": 30.0}
+    assert "extractors_lost      2         3     1.41        2        4" in scenario.spread_text(
+        table
+    )

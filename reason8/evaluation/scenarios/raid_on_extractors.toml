@@ -1,0 +1,67 @@
+# A raid on the extractors.
+#
+# The bot holds a front position of the isthmus with a small base: commander,
+# bot lab, three extractors at home and four further out towards the enemy, a
+# radar next to those, two builders and eight fighters standing at home. Eight
+# raiders start out of its sight to the north-east and walk the four outlying
+# extractors, the one nearest the enemy first, fighting what they meet. Left
+# alone they take all four; the bot's fighters are about 20 s away.
+
+description = "A raid on the bot's outlying extractors from the north-east"
+map = "Supreme Isthmus v2.1"
+minutes = 4
+
+[bot]
+side = "Armada"
+start = [4595, 7440]
+units = [
+    ["armcom", 4595, 7440],
+    ["armlab", 4368, 7408],
+    # extractors at home
+    ["armmex", 4520, 7208],
+    ["armmex", 4504, 7592],
+    ["armmex", 4872, 7400],
+    # extractors further out, in the order the raid reaches them
+    ["armmex", 5720, 6184],
+    ["armmex", 6256, 6872],
+    ["armmex", 5824, 7432],
+    ["armmex", 5208, 6704],
+    ["armrad", 5296, 6800],
+    ["armsolar", 4704, 7616],
+    ["armsolar", 4800, 7616],
+    ["armsolar", 4704, 7712],
+    ["armwin", 4224, 7248],
+    ["armwin", 4288, 7248],
+    ["armwin", 4224, 7312],
+    ["armck", 4300, 7560],
+    ["armck", 4340, 7560],
+    ["armpw", 4760, 7240],
+    ["armpw", 4800, 7240],
+    ["armpw", 4840, 7240],
+    ["armpw", 4880, 7240],
+    ["armpw", 4920, 7240],
+    ["armpw", 4960, 7240],
+    ["armrock", 4800, 7290],
+    ["armrock", 4860, 7290],
+]
+
+[enemy]
+side = "Cortex"
+start = [7729, 4835]
+units = [
+    ["corak", 6860, 4880],
+    ["corak", 6900, 4880],
+    ["corak", 6940, 4880],
+    ["corak", 6980, 4880],
+    ["corak", 6860, 4920],
+    ["corak", 6900, 4920],
+    ["corak", 6940, 4920],
+    ["corak", 6980, 4920],
+]
+
+# Each order goes to every unit the enemy has at that second: the first place
+# of the path in place of what the units were doing, the others after it.
+[[enemy.orders]]
+second = 10
+order = "fight"
+path = [[5720, 6184], [6256, 6872], [5824, 7432], [5208, 6704]]

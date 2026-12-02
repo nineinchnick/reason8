@@ -660,6 +660,57 @@ with the same command. A game needs about 6 GB of memory, which decides
 `--jobs`; what the games cost in time is in
 [`evaluation.md`](evaluation.md#what-the-games-cost).
 
+## Scripted scenarios
+
+To see one situation every time, next to the paired games, which show a raid
+or a push a few times a game at moments of their own: a short game that starts
+from a fixed base and a fixed enemy group
+([`evaluation.md`](evaluation.md#scripted-scenarios)). The paired games still
+judge a change; a scenario says whether the bot still defends.
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant Scenario as reason8 eval scenario
+    participant File as scenarios/NAME.toml
+    participant Engine as headless engine
+    participant Game as the game's loadout gadget
+    participant AI as Reason8 AI
+    participant Widget as orders widget
+    Person->>Scenario: NAME --seeds 3 --repeats 2 --out DIR
+    Scenario->>File: map, minutes, units, the enemy's orders
+    loop each seed and repeat, one game at a time
+        Scenario->>Engine: start script with the units as scenariooptions
+        Game->>Engine: place every unit before the first frame
+        Engine->>AI: its team's units, as in any game
+        Widget->>Engine: the enemy's orders at their seconds
+        Engine-->>Scenario: state file, event file, replay, log
+    end
+    Scenario-->>Person: each measure's mean and spread over the games
+```
+
+```sh
+# once: the AI in a copy of the engine, here with the neural policy and the
+# army model (the AI option army_model turns the model on)
+uv run reason8 bot build --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --policy neural_policy_v1_no_strategy --army-model army_v2 \
+    --engine-copy data/bar/engine-variants/reason8
+uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 --seeds 5 --repeats 3 \
+    --ai-option army_model=on --out data/eval/scenarios/raid-army-on
+```
+
+A scenario is a file in `reason8/evaluation/scenarios/`, or any path: the map,
+the game time, every unit of the bot's team and of the enemy's with its place,
+and the enemy's orders (move, fight or patrol along a path, from a second on).
+A game takes under a minute and 5.4 GB of memory, and the games are played one
+at a time. A game with a `result.json` is not played again; the command prints
+the table of all games in the folder, and writes it as `spread.json`. After a
+new measure, `--measure-again` measures the games played before again from the
+files they kept.
+
 ## Playing a lobby game with the bot
 
 To play with the bot yourself, in the BAR client, and look at the game
