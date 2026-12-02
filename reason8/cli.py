@@ -45,6 +45,7 @@ from reason8.evaluation import openings as evaluation_openings
 from reason8.evaluation import report as evaluation_report
 from reason8.evaluation import scenario as evaluation_scenario
 from reason8.evaluation import scenario_compare as evaluation_scenario_compare
+from reason8.evaluation import scenario_from_state as evaluation_scenario_from_state
 from reason8.game import maps, positions
 from reason8.headless import batch, batch_list, run, setup, state
 from reason8.headless import tables as state_tables
@@ -156,6 +157,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "scenario-compare",
                 evaluation_scenario_compare,
                 "compare two builds by their scenario games",
+            ),
+            (
+                "scenario-from-state",
+                evaluation_scenario_from_state,
+                "write a scenario from a minute of one of the bot's games",
             ),
         ],
     ),
