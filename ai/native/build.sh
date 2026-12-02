@@ -5,7 +5,7 @@
 # run in. See docs/reference/in-game.md, "Our own build of BARb's library".
 # `reason8 bot build` runs it.
 #
-#   ai/native/build.sh [--platform linux|windows] <work dir> [engine tag] [engine commit]
+#   ai/native/build.sh [--platform linux|windows] [--sources-only] <work dir> [engine tag] [engine commit]
 #
 # Linux (the default) builds with a conda-forge GCC 13 toolchain and BAR's
 # prebuilt static libraries. Windows cross-compiles in BAR's own build image,
@@ -23,6 +23,9 @@
 # commits recorded here. A different engine tag needs its commit as the third
 # argument; for Windows, check that windows_image is still the one that
 # engine's release used.
+#
+# --sources-only stops after downloading and checking the sources (step 2),
+# before any file of ours goes into them: the state to keep in a cache.
 set -euo pipefail
 
 micromamba_version=2.10.0-0
@@ -35,10 +38,20 @@ static_libs_commit=25a1f8685b3e60fc09aa111a70a1f6a8c89c8154
 windows_image=ghcr.io/beyond-all-reason/recoil-build-amd64-windows@sha256:3ba630ac0c181a95dde522c3a4a81df2302914c7c4e6674e6bde0d4f6bf058ef
 
 platform=linux
-if [ "${1:-}" = --platform ]; then
-	platform=${2:?--platform linux or windows}
-	shift 2
-fi
+sources_only=
+while :; do
+	case ${1:-} in
+	--platform)
+		platform=${2:?--platform linux or windows}
+		shift 2
+		;;
+	--sources-only)
+		sources_only=1
+		shift
+		;;
+	*) break ;;
+	esac
+done
 case $platform in
 linux) library_name=libSkirmishAI.so ;;
 windows) library_name=SkirmishAI.dll ;;
@@ -82,7 +95,9 @@ verify_commit() {
 #    each one's SHA-256. Windows: the build image, with MinGW GCC 13, CMake,
 #    Ninja and BAR's Windows libraries (mingwlibs64) inside; the container
 #    runtime checks it against the digest when it pulls it
-if [ "$platform" = windows ]; then
+if [ -n "$sources_only" ]; then
+	: # the sources need git only
+elif [ "$platform" = windows ]; then
 	if command -v podman >/dev/null; then
 		# rootless podman: keep our user id inside, so the files stay ours
 		container=(podman run --userns=keep-id)
@@ -105,7 +120,7 @@ elif [ ! -x tools/env/bin/x86_64-conda-linux-gnu-g++ ]; then
 	MAMBA_ROOT_PREFIX=$work_dir/tools/mamba tools/bin/micromamba create -y -q \
 		-p "$work_dir/tools/env" --file "$here/toolchain.lock"
 fi
-if [ "$platform" = linux ]; then
+if [ "$platform" = linux ] && [ -z "$sources_only" ]; then
 	export PATH=$work_dir/tools/env/bin:$PATH
 fi
 
@@ -129,6 +144,9 @@ if [ "$platform" = linux ]; then
 		mv spring-static-libs.download spring-static-libs
 	fi
 	verify_commit spring-static-libs "$static_libs_commit"
+fi
+if [ -n "$sources_only" ]; then
+	exit
 fi
 
 # 3. our changes: the governor, the live state, the next orders, the bot's
