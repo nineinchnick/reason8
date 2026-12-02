@@ -55,6 +55,11 @@ Pings: per team and in all, the map pings the bot gave its team about big fights
 Inputs: the comparisons with --state, --model and --policy need the full inputs the
   library logs only with the AI option log_inputs on, as evaluation games and
   `reason8 bot game` set it; a log without them says so in `notes` and compares nothing.
+  The entities the library gave the policy and the army model are compared with the
+  export's as the state format each model was trained on places them, which the model's
+  record names (`reason8.bot.events.state_format`); --policy-table names the policy
+  table whose unit types number the models' inputs, when it is not the table of the
+  models the bot plays today.
 
 Live state: the state lines the scripts log every 30 s of game
   time, counted per team; with --state compared with the state export
@@ -421,6 +426,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "inputs the library logged with the state export)",
     )
     parser.add_argument(
+        "--policy-table",
+        type=Path,
+        help="with --state: the policy table whose unit types number the inputs of the "
+        "policy and the army model the AI played (default: the table of the models the bot "
+        "plays today, <data dir>/datasets/policy_v1)",
+    )
+    parser.add_argument(
         "--policy",
         type=Path,
         help="the policy file the AI played (.r8policy): compute again the stop answers of "
@@ -454,7 +466,9 @@ def run(args: argparse.Namespace) -> int:
     if args.state and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 
-        log["army_inputs_by_team"] = army_inputs.compare_game(by_team, args.state, args.replay)
+        log["army_inputs_by_team"] = army_inputs.compare_game(
+            by_team, args.state, args.replay, policy_dir=args.policy_table
+        )
     if args.model and args.state:
         model = trees.load(args.model)
         records = list(read_records(args.state, snapshots=True))
@@ -482,7 +496,7 @@ def run(args: argparse.Namespace) -> int:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
-            by_team, args.state, Replay(document).meta.get("map")
+            by_team, args.state, Replay(document).meta.get("map"), policy_dir=args.policy_table
         )
     state_lines = log.pop("live_state_by_team")
     if isinstance(state_lines, str):
