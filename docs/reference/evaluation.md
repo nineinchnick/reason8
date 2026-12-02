@@ -15,7 +15,9 @@ trees or better with one order a decision and worse with batches
 model, one at a time or all open threats together, does not make it keep more
 of what it builds ([The army model](#the-army-model)), and built metal at
 20:00 cannot tell army changes apart in 10 games where the fights at threats
-can ([Telling runs apart](#telling-runs-apart));
+can ([Telling runs apart](#telling-runs-apart)); a short game from a fixed
+situation shows one raid every time, as a check next to those games
+([Scripted scenarios](#scripted-scenarios));
 [The model's bot](#the-models-bot-with-and-without-the-limits) measured its
 orders given as BARb's tasks, and the sections before that one the retired
 opening table.
@@ -55,6 +57,12 @@ uv run reason8 eval report data/eval/whole-game-no-limits-20 --at-seconds 1200
 # fights at every threat and the economy at 10:00 of one run, or two compared
 # (a run against its repeat is the null test)
 uv run reason8 eval fights data/eval/army-off data/eval/army-on
+
+# a scripted scenario: the raid on the extractors, 15 games, one at a time
+uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 --seeds 5 --repeats 3 \
+    --ai-option army_model=on --out data/eval/scenarios/raid-army-on
 ```
 
 `--ai-option KEY=VALUE` gives the evaluated AI an option of its
@@ -1045,6 +1053,155 @@ two at a time:
 - A gesture took 0.66 ms on average and 16 ms at most. A team decided at most
   once a second, by its definition, and gave about 4 gestures a minute.
 - `reason8 bot check` passed for all 20 games.
+
+## Scripted scenarios
+
+**Summary.** A short game can be started from a fixed situation with what the
+game ships, and it repeats: in 40 games of the raid on the extractors the bot
+first had the raid on radar at 15.4 to 15.6 s, and the army model's first
+threat began at 24.7 to 25.1 s. What the bot then does differs from game to
+game, the seed making no difference, so a scenario is compared like a run of
+games: 10 games a build find a difference of 0.7 extractors lost of the 4 at
+stake, 15 games 0.6. A game takes 42 s and 5.4 GB. In this scenario the bot
+loses 3 to 4 of the 4 outlying extractors with the army model on, with it off,
+and as stock BARb. Scenarios are checks to run next to the paired games, which
+still judge a change
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
+
+`reason8 eval scenario NAME` plays the scenario of
+`reason8/evaluation/scenarios/NAME.toml` and measures each game from its state
+export and the bot's event file ([`event-file.md`](event-file.md)).
+
+- **The situation comes from the game's own scenario support.** The gadget
+  "Scenario Loadout" places the units listed in the mod option
+  `scenariooptions` of the start script (unit type, place, team) before the
+  first frame, in place of the commanders, as it does for the game's
+  single-player scenarios. The bot's team gets its base that way and plays it
+  through the engine's interface for AIs as in any game: it is told of its
+  units, finds its start position among the map's and sees the enemy by sight
+  and radar only.
+- **The enemy group is ordered by a widget of ours**,
+  `reason8_scenario_orders.lua`, on the spectating host: at the seconds the
+  scenario says, every unit of the enemy's team gets a move, fight or patrol
+  order along a path. No AI plays that team (the engine's NullAI holds it), so
+  it does the same in every game. A spectator may give orders only in the
+  engine's god mode, so the start script turns cheats and god mode on in its
+  first two frames, with the game's `debugcommands` mod option. Neither
+  changes what an AI sees or may do.
+- **Not used:** the game's Mission API can spawn units and give orders from a
+  mission file, but loads that file through the game's file system, so a
+  mission of ours would have to be packed into an archive the game loads;
+  stock BARb given the enemy's units decides for itself where they go.
+- **A scenario is a file**: the map, the game time, each team's faction, start
+  point and units with their places, and the enemy's orders. The raid's file,
+  shortened:
+
+```toml
+description = "A raid on the bot's outlying extractors from the north-east"
+map = "Supreme Isthmus v2.1"
+minutes = 4
+
+[bot]
+side = "Armada"
+start = [4595, 7440]
+units = [
+    ["armcom", 4595, 7440],
+    ["armlab", 4368, 7408],
+    ["armmex", 5720, 6184],
+    ["armpw", 4760, 7240],
+]
+
+[enemy]
+side = "Cortex"
+start = [7729, 4835]
+units = [["corak", 6860, 4880], ["corak", 6900, 4880]]
+
+[[enemy.orders]]
+second = 10
+order = "fight"
+path = [[5720, 6184], [6256, 6872]]
+```
+
+**The raid on the extractors** (`raid_on_extractors`): the bot holds a front
+position of Supreme Isthmus (P5) with its commander, a bot lab, three
+extractors at home and four further out with a radar next to them, two
+builders, energy, and eight fighters at home (six `armpw`, two `armrock`).
+Eight `corak` start out of sight, 1,700 map units from the first of those
+extractors, and from second 10 walk the four outlying extractors with fight
+orders. The game lasts 4 minutes.
+
+The measures, per game:
+
+`extractors_lost`, `structures_lost`, `fighters_lost`, `builders_lost`,
+`commander_lost`, `lost_value` : The bot's finished units the game destroyed,
+by kind, and their value (metal plus a sixtieth of energy).
+
+`enemy_killed`, `killed_value`, `damage_dealt`, `damage_taken`
+: The enemy's units destroyed and their value; the damage each side's units
+  did to the other's.
+
+`metal_income`
+: The bot's metal income at the end, per second.
+
+`seen_s`, `first_hurt_s`, `first_loss_s`, `fighters_hit_s`
+: The game second the bot first had an enemy unit in sight or on radar, the
+  enemy first damaged a unit of the bot, the bot first lost a unit, and an
+  army unit of the bot first damaged an enemy unit.
+
+`threats`, `first_threat_s`, `answers`, `first_answer_s`, `sends`,
+`first_send_s`, `units_sent` : From the event file: the threats the library
+opened and when the first began; the orders the army model gave (send, pull
+back, move in place) and when it gave the first; the sends among them, the
+first send's second and how many units it ordered.
+
+Measured with the bot of
+`bot build --policy neural_policy_v1_no_strategy --army-model army_v2`, its
+options as `eval games` leaves them (the limits on), the AI option
+`army_model` on and off, seeds 1 to 5 with three games each, and stock BARb on
+the bot's team, seeds 1 to 5 with two games each; mean and standard deviation
+over the games:
+
+| per game              | army model off | army model on | stock BARb  |
+| --------------------- | -------------- | ------------- | ----------- |
+| games                 | 15             | 15            | 10          |
+| extractors lost       | 3.5 ± 0.5      | 3.6 ± 0.6     | 3.1 ± 1.0   |
+| structures lost       | 4.1 ± 1.0      | 4.2 ± 1.1     | 3.6 ± 1.4   |
+| fighters lost         | 5.7 ± 2.1      | 6.7 ± 2.2     | 4.8 ± 2.3   |
+| value lost            | 718 ± 234      | 777 ± 236     | 637 ± 283   |
+| enemy units killed    | 7.9 ± 0.3      | 8.0 ± 0.0     | 8.0 ± 0.0   |
+| metal income, end     | 28.7 ± 6.7     | 23.9 ± 7.9    | 25.6 ± 5.6  |
+| enemy first seen, s   | 15.5 ± 0.06    | 15.5 ± 0.05   | 15.5 ± 0.07 |
+| first hurt, s         | 27.9 ± 0.7     | 27.8 ± 0.7    | 26.9 ± 1.2  |
+| first loss, s         | 31.8 ± 1.4     | 31.1 ± 1.1    | 29.9 ± 1.1  |
+| fighters first hit, s | 29.9 ± 1.9     | 30.2 ± 4.1    | 29.0 ± 3.4  |
+| threats               |                | 3.2 ± 0.6     |             |
+| first threat, s       |                | 24.8 ± 0.13   |             |
+| first answer, s       |                | 32.3 ± 6.5    |             |
+| first send, s         |                | 37.6 ± 8.3    |             |
+| units of first send   |                | 2.7 ± 1.0     |             |
+
+- **The situation repeats.** Until the bot acts the games are the same: the
+  raid shows on the bot's radar at 15.4 to 15.6 s in all 40 games, and the
+  library's first threat begins at 24.7 to 25.1 s in all 15 with the army
+  model.
+- **The outcome does not, and the seed does not decide it.** Games of one seed
+  differ as much as games of different seeds (extractors lost: a standard
+  deviation of 0.5 within a seed, 0.6 over all games), as in the paired games
+  ([Telling runs apart](#telling-runs-apart)): the bot draws its orders and
+  its reaction delays anew in every game. Every game is an independent draw,
+  and more seeds or more repeats serve alike.
+- **What a comparison finds.** From these spreads, two builds played 10 games
+  each differ measurably (95%, 80% power) when they differ by 0.7 extractors
+  lost, 1.3 structures, 2.7 fighters, 290 of value lost (40% of it), 8 s of
+  the first answer and 10 s of the first send; with 15 games each by 0.6
+  extractors and 240 of value. With the army model on and off the bot loses
+  the same within those spreads.
+- **Cost.** A game takes 42 s (40 to 48), of which 30 s load the game and 8 s
+  play its 4 minutes, and 5.4 GB at most, on one core, measured on a machine
+  busy with other engines; its folder is 2.4 MB. The games are played one at a
+  time, so 15 games take 11 minutes.
+- **Not covered:** one scenario, one team against one, on one map; a
+  comparison of two folders with intervals, as `eval fights` has for runs.
 
 ## Our BARb library
 
