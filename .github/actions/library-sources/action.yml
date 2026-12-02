@@ -1,0 +1,26 @@
+name: Library sources
+description: >-
+  The engine's sources that ai/native/build.sh builds the library from, in
+  ~/native, from a cache when build.sh has not changed since they were
+  fetched. They are saved before any file of ours goes into them.
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/native/recoil
+          ~/native/spring-static-libs
+        key: library-sources-${{ hashFiles('ai/native/build.sh') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: ai/native/build.sh --sources-only ~/native
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/native/recoil
+          ~/native/spring-static-libs
+        key: ${{ steps.cache.outputs.cache-primary-key }}
