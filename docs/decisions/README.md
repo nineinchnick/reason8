@@ -26,6 +26,7 @@ number and add it to the list below, under its heading.
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
 - [0006. One policy decides what, where and on what](0006-one-policy-decides-what-where-and-on-what.md)
 - [0007. Play trees that decide each builder's next order, until the policy plays better](0007-play-trees-that-decide-each-builders-next-order.md)
+- [0021. Look for the cheapest cause of a failure before changing the model](0021-look-for-the-cheapest-cause-before-changing-the-model.md)
 
 ## The bot
 
