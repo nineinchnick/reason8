@@ -206,7 +206,7 @@ class ArmyGame:
         ally_team = game.teams[team]
         seen = (game.sight_ally == ally_team) & (game.sight_from <= frame)
         now = seen & (game.sight_until > frame)
-        ended = seen & ~now & ~np.isin(game.sight_unit, game.sight_unit[now])
+        ended = seen & ~now & ~game.among(game.sight_unit, game.sight_unit[now])
         unit_ids = game.sight_unit[ended]
         until = game.sight_until[ended]
         empty = {
@@ -254,7 +254,7 @@ class ArmyGame:
             moves[keep],
             age[keep],
         )
-        in_sight = np.isin(unit_ids, game.sight_unit[seen & game.sight_los])
+        in_sight = game.among(unit_ids, game.sight_unit[seen & game.sight_los])
         # whether the stretch that ended last was in sight, not on radar only
         last_in_sight = np.isin(
             (unit_ids.astype(np.int64) << 32) | until.astype(np.int64),
