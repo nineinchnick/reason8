@@ -353,6 +353,11 @@ def test_god_mode_and_orders_are_read_from_the_engine_log(tmp_path):
     assert not scenario.god_mode_on(log) and scenario.orders_given(log) == 0
 
 
+def test_all_names_every_scenario():
+    assert "raid_on_extractors" in scenario.scenario_names()
+    assert scenario.ALL not in scenario.scenario_names()
+
+
 def test_spread_leaves_out_failed_games_and_missing_values():
     def result(ok, lost, send):
         measures = dict.fromkeys(MEASURES, 0) | {"extractors_lost": lost, "first_send_s": send}
