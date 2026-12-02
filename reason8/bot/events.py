@@ -30,6 +30,9 @@ from typing import Any
 
 #: The schema version this reader knows: lines of a newer one are skipped.
 SCHEMA_VERSION = 1
+#: The state format of a model whose ``model`` record names none: units that move placed
+#: by the 5 s snapshots, no health of finished structures.
+SNAPSHOT_STATE_FORMAT = 7
 #: Where the library writes its files, under the engine's writable data directory.
 DIRECTORY = Path("reason8") / "events"
 SUFFIX = ".jsonl"
@@ -616,6 +619,17 @@ def load(
     if teams is not None:
         game.events = [event for event in game.events if event.team < 0 or event.team in teams]
     return game
+
+
+def state_format(events: Iterable[Any], role: str) -> int:
+    """The state format of the entities the library gave a team's model of `role`
+    (``policy`` or ``army``), from its ``model`` record among `events`; format 7, the 5 s
+    snapshots, when no record says, as before a model's file named its format."""
+    for event in events:
+        if isinstance(event, Event) and event.kind == "model" and event.role == role:
+            if event.state_format is not None:
+                return int(event.state_format)
+    return SNAPSHOT_STATE_FORMAT
 
 
 def numbers(values: Mapping[str, Any]) -> dict[str, Any]:

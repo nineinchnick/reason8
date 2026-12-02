@@ -585,6 +585,9 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
 #   --model data/models/whole_game/builder_v2.json
 # with the neural policy: compute its decisions again from the logged inputs
 #   --policy data/models/neural_policy_v1_no_strategy.r8policy
+# with models trained on another policy table than policy_v1: the table whose
+# unit types number their inputs
+#   --policy-table data/datasets/policy_v2
 ```
 
 With `--model` (the file the AI was built with) and the learned model playing,
@@ -592,7 +595,13 @@ With `--model` (the file the AI was built with) and the learned model playing,
 logged again from the state file and says which differ
 ([`in-game.md`](in-game.md#the-models-inputs)). `reason8 bot check` exits
 non-zero unless the AI loaded without errors, its command governor kept the
-budget and the model decided orders for every team.
+budget and the model decided orders for every team. With `--state` the
+entities the library gave the policy and the army model are compared with
+those the state export gives, placed as the state format each model was
+trained on places them: the game's event file names it for each model
+(`state_format` of its `model` record), so a game of the models of format 7
+and one of models trained on the tables of format 8 are checked by the same
+command.
 
 ## Paired evaluation games
 

@@ -29,6 +29,10 @@ and replay, with the code that builds the table (`reason8.analysis.army.hurt_eve
 - for each group of entities, nearest to the library's threats, those in both (by unit
   id) and each field of them. Radar blips are off by radar's error on both sides (the
   table draws its own, `army_loader.radar_error`), so their places are counted apart.
+
+The table is built with the entities of the state format the team's army model was trained
+on, which its ``model`` record names (`reason8.bot.events.state_format`): with the
+positions each second, structures' health and sight coverage of format 8, or without.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ import polars as pl
 from reason8.analysis import army as analysis
 from reason8.analysis import unit_classes as classes
 from reason8.army import samples
-from reason8.bot import engine_log
+from reason8.bot import engine_log, events
 from reason8.bot.events import Event
 from reason8.context import army as context_army
 from reason8.context import builders, entities
@@ -102,9 +106,9 @@ def _records(items: Iterable[Event | str]) -> list[Event]:
     return engine_log.records(items, engine_log.army)
 
 
-def _unit_classes(data: Path) -> tuple[dict, dict]:
-    """The unit classes of the army table (`reason8.analysis.army.load_settings`)."""
-    policy = data / "datasets" / analysis.POLICY_TABLE
+def _unit_classes(data: Path, policy: Path) -> tuple[dict, dict]:
+    """The unit classes of the army table (`reason8.analysis.army.load_settings`), with the
+    builders of the policy table `policy`."""
     found = pl.read_parquet(data / analysis.OUT / "unit_classes.parquet")
     kinds = (
         pl.read_parquet(policy / "builder_types.parquet")
@@ -128,15 +132,26 @@ def _unit_classes(data: Path) -> tuple[dict, dict]:
 
 
 class TableGame:
-    """One game of the bot as the army table would have it, from its state and replay."""
+    """One game of the bot as the army table would have it, from its state and replay: with
+    `format_8` as from state format 8, else as format 7 placed units. The unit types and
+    metal spots are those of the policy table `policy` (by default the table of the models
+    the bot plays today, `reason8.analysis.army.POLICY_TABLE`)."""
 
-    def __init__(self, state: Path, replay: Path, map_name: str | None, data: Path | None = None):
+    def __init__(
+        self,
+        state: Path,
+        replay: Path,
+        map_name: str | None,
+        data: Path | None = None,
+        policy: Path | None = None,
+        format_8: bool = False,
+    ):
         from reason8.replays.parse import default_parser, parse_replay
         from reason8.replays.replay import Replay
         from reason8.replays.tables import replay_tables
 
         data = data or data_dir()
-        policy = data / "datasets" / analysis.POLICY_TABLE
+        policy = policy or data / "datasets" / analysis.POLICY_TABLE
         types = pl.read_parquet(policy / "unit_types.parquet").sort("type")
         vocabulary = types["unit_def"].to_list()
         extractors = types.filter("extractor")["unit_def"].to_list()
@@ -145,7 +160,7 @@ class TableGame:
             .filter(pl.col("map") == map_name)
             .select("spot", "x", "z", "metal")
         )
-        unit_class, class_of = _unit_classes(data)
+        unit_class, class_of = _unit_classes(data, policy)
         if str(state).endswith(".parquet") or tables.converted(state):
             game = tables.read_game(state)
         else:
@@ -154,9 +169,7 @@ class TableGame:
             game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
         rows = game["game"]
         name = rows["replay"][0]
-        # the library places units as the 5 s snapshots of format 7 do: compare
-        # with the same until it reads places each second and structures' health
-        timelines = entities.game_timelines(game, format_8=False)
+        timelines = entities.game_timelines(game, format_8=format_8)
         teams = {
             int(row["team"]): int(row["ally_team"])
             for row in rows["teams"][0]
@@ -394,18 +407,38 @@ def compare_game(
     state: Path,
     replay: Path,
     map_name: str | None = None,
+    policy_dir: Path | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """`compare_team` for every team whose army logged inputs."""
+    """`compare_team` for every team whose army logged inputs, against the table of the
+    state format its army model reads (``state_format`` in the result), with the unit types
+    of the policy table `policy_dir` (`TableGame`)."""
     if map_name is None:
         from reason8.replays.parse import default_parser, parse_replay
         from reason8.replays.replay import Replay
 
         document, _ = parse_replay(default_parser(), replay)
         map_name = Replay(document).meta.get("map")
-    found = TableGame(state, replay, map_name)
     by_team = {team: _records(lines) for team, lines in sorted(lines_by_team.items())}
-    return {
-        team: compare_team(records, found, team)
+    by_team = {
+        team: records
         for team, records in by_team.items()
         if any(event.kind == "army_inputs" for event in records)
+    }
+    formats = {team: events.state_format(lines_by_team[team], "army") for team in by_team}
+    games = {
+        state_format: TableGame(
+            state,
+            replay,
+            map_name,
+            policy=policy_dir,
+            format_8=state_format >= tables.ARMY_FORMAT,
+        )
+        for state_format in sorted(set(formats.values()))
+    }
+    return {
+        team: {
+            "state_format": formats[team],
+            **compare_team(records, games[formats[team]], team),
+        }
+        for team, records in by_team.items()
     }

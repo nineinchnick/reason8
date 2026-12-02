@@ -17,7 +17,9 @@ feature and metal spot of the decision's slots, as the network got them::
 (`reason8.context.entities.GameEntities.at`, `reason8.policy.samples.entity_arrays`),
 around the same place, and counts where the two differ: which units and features are in the
 slots, and for those in both each field. Metal spots are matched by place, since BARb
-numbers them its own way.
+numbers them its own way. The export's entities are those of the state format the team's
+policy was trained on, which its ``model`` record names (`reason8.bot.events.state_format`):
+with the positions each second and structures' health of format 8, or without.
 """
 
 from __future__ import annotations
@@ -88,11 +90,16 @@ def parse_entities(text: str) -> dict[str, Any]:
 
 
 def game_entities(
-    state: Path, vocabulary: Sequence[str], extractors: Sequence[str], spots: pl.DataFrame
+    state: Path,
+    vocabulary: Sequence[str],
+    extractors: Sequence[str],
+    spots: pl.DataFrame,
+    format_8: bool = False,
 ) -> entities.GameEntities:
     """The entities of the game whose state is `state` (a state file or one of its tables),
     with the unit types `vocabulary` and the map's metal spots `spots` (``spot``, ``x``,
-    ``z``, ``metal``), as the policy table makes them from a re-simulated replay."""
+    ``z``, ``metal``), as the policy table makes them from a re-simulated replay: with
+    `format_8` as from state format 8, else as format 7 placed units."""
     if str(state).endswith(".parquet") or tables.converted(state):
         game = tables.read_game(state)
     else:
@@ -100,9 +107,7 @@ def game_entities(
 
         game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
     rows = game["game"]
-    # the library places units as the 5 s snapshots of format 7 do: compare
-    # with the same until it reads places each second and structures' health
-    lines = entities.game_timelines(game, format_8=False)
+    lines = entities.game_timelines(game, format_8=format_8)
     teams = {
         int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
     }
@@ -245,7 +250,8 @@ def compare_game(
 ) -> dict[int, dict[str, Any]]:
     """`compare` for every team with logged entities, with the policy table's unit types and
     metal spots (`policy_dir`, by default the table of the models the bot plays today,
-    `reason8.analysis.army.POLICY_TABLE`)."""
+    `reason8.analysis.army.POLICY_TABLE`), against the entities of the state format each
+    team's policy reads (``state_format`` in the result)."""
     from reason8.analysis.army import POLICY_TABLE
     from reason8.context.policy import dataset_dir
 
@@ -255,15 +261,32 @@ def compare_game(
     extractors = types.filter("extractor")["unit_def"].to_list()
     spots = pl.read_parquet(directory / "metal_spots.parquet").filter(pl.col("map") == map_name)
     type_moves = samples.type_moves_of(directory, vocabulary)
-    game = game_entities(state, vocabulary, extractors, spots.select("spot", "x", "z", "metal"))
     by_team = {
         team: engine_log.records(lines, engine_log.next_order)
         for team, lines in sorted(lines_by_team.items())
     }
-    return {
-        team: compare(found, game, team, type_moves)
+    by_team = {
+        team: found
         for team, found in by_team.items()
         if any(event.kind == "entities" for event in found)
+    }
+    formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
+    games = {
+        state_format: game_entities(
+            state,
+            vocabulary,
+            extractors,
+            spots.select("spot", "x", "z", "metal"),
+            format_8=state_format >= tables.ARMY_FORMAT,
+        )
+        for state_format in sorted(set(formats.values()))
+    }
+    return {
+        team: {
+            "state_format": formats[team],
+            **compare(found, games[formats[team]], team, type_moves),
+        }
+        for team, found in by_team.items()
     }
 
 

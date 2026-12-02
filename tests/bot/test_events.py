@@ -262,3 +262,15 @@ def test_the_engine_log_of_a_game_with_its_event_file_is_not_checked_either(tmp_
     found = check_infolog(log, "Reason8", {1}, game)
     assert found["pings_by_team"] == SUMMARIES_ONLY and found["governor_by_team"] == SUMMARIES_ONLY
     assert found["errors"] == []  # two pings in the totals and none in the log is no evidence
+
+
+def test_a_model_record_names_the_state_format_of_its_entities():
+    records = [
+        events.make("model", 0, 1, 0, role="policy", name="old"),
+        events.make("model", 0, 1, 0, role="army", name="new", state_format=8),
+        "a line of the engine log",
+    ]
+    # a record that does not say is of a model of format 7, the 5 s snapshots
+    assert events.state_format(records, "policy") == 7
+    assert events.state_format(records, "army") == 8
+    assert events.state_format([], "army") == 7
