@@ -342,6 +342,7 @@ def join_state(
     resources: pl.LazyFrame | pl.DataFrame,
     events: pl.LazyFrame | pl.DataFrame,
     roles: Sequence[str],
+    changes: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """The orders of some games with the state of their team and allies before each order.
 
@@ -351,6 +352,7 @@ def join_state(
     tables of the same games. The state of an order is the one written at the end of
     ``state_frame``, the frame before the order's: the last resources line up to it (at
     most a second old; its frame is ``resources_frame``) and the units after its events.
+    `changes` are the `unit_changes` of `events`, for a caller that has them already.
     Returns the rows in the order of `orders` with the columns of `groups(roles)`.
     """
     teams = (
@@ -387,7 +389,8 @@ def join_state(
         .sort("side_resources_frame")
     )
 
-    changes = unit_changes(events).collect()
+    if changes is None:
+        changes = unit_changes(events).collect()
     own_units = running_counts(changes, "team", "own", roles).rename({"frame": "units_frame"})
     side_changes = changes.join(teams, on=["replay", "team"]).drop("team")
     side_units = running_counts(side_changes, "ally_team", "side", roles).rename(
@@ -671,7 +674,9 @@ def join_chunk(
     )
     lives = builders.unit_lives(events).collect()
     decisions = builders.player_decisions(orders, commands, lives)
-    joined = join_state(with_times(decisions), games, resources, events, roles)
+    # the changes to the units of every team: the unit counts and the build power use them
+    changes = unit_changes(events).collect()
+    joined = join_state(with_times(decisions), games, resources, events, roles, changes)
     rows = builders.order_builders(joined, lives, types, games)
     # a job that went to no builder is an order to army units: not a decision of a builder
     if counts is not None:
@@ -689,7 +694,6 @@ def join_chunk(
 
     team_power = builders.power_columns("team_build_power")
     idle_power = builders.power_columns("idle_build_power")
-    changes = unit_changes(events).collect()
     rows = as_of(rows, builders.team_build_power(changes, types, games), team_power)
     transitions = builders.transitions_of(
         commands, events, builders.builder_unit_ids(lives, types, games)
