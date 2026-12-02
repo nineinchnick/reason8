@@ -662,11 +662,13 @@ with the same command. A game needs about 6 GB of memory, which decides
 
 ## Scripted scenarios
 
-To see one situation every time, next to the paired games, which show a raid
-or a push a few times a game at moments of their own: a short game that starts
-from a fixed base and a fixed enemy group
-([`evaluation.md`](evaluation.md#scripted-scenarios)). The paired games still
-judge a change; a scenario says whether the bot still defends.
+To see what the bot does in one situation every time, next to the paired
+games, which show a raid or a push a few times a game at moments of their own:
+short games that start from a fixed base and a fixed enemy group
+([ADR 0020](../decisions/0020-check-fixed-situations-with-scripted-scenarios.md),
+[`evaluation.md`](evaluation.md#scripted-scenarios)). The paired games still
+judge a change; the scenarios say whether the bot still defends. Do it before
+the 20 games of an army change, and after any change to see what it broke.
 
 ```mermaid
 sequenceDiagram
@@ -677,9 +679,10 @@ sequenceDiagram
     participant Game as the game's loadout gadget
     participant AI as Reason8 AI
     participant Widget as orders widget
-    Person->>Scenario: NAME --seeds 3 --repeats 2 --out DIR
+    participant Compare as reason8 eval scenario-compare
+    Person->>Scenario: all --out DIR, once per build
     Scenario->>File: map, minutes, units, the enemy's orders
-    loop each seed and repeat, one game at a time
+    loop each scenario, 10 games, one at a time
         Scenario->>Engine: start script with the units as scenariooptions
         Game->>Engine: place every unit before the first frame
         Engine->>AI: its team's units, as in any game
@@ -687,29 +690,59 @@ sequenceDiagram
         Engine-->>Scenario: state file, event file, replay, log
     end
     Scenario-->>Person: each measure's mean and spread over the games
+    Person->>Compare: DIR of one build, DIR of the other
+    Compare-->>Person: each measure's difference with its interval
 ```
 
 ```sh
-# once: the AI in a copy of the engine, here with the neural policy and the
-# army model (the AI option army_model turns the model on)
+# once per build: the AI in a copy of the engine, here with the neural policy
+# and the army model (the AI option army_model turns the model on)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --policy neural_policy_v1_no_strategy --army-model army_v2 \
     --engine-copy data/bar/engine-variants/reason8
-uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \
+
+# every scenario, 10 games each, with the options of the paired games
+uv run reason8 eval scenario all --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-dir data/bar/engine-variants/reason8 --seeds 5 --repeats 3 \
-    --ai-option army_model=on --out data/eval/scenarios/raid-army-on
+    --engine-dir data/bar/engine-variants/reason8 \
+    --ai-option reaction_delays=off --ai-option command_budget=off \
+    --ai-option batch_cap=1 --ai-option army_model=on \
+    --out data/eval/scenarios/army-on
+# one scenario only, into a folder of its own
+uv run reason8 eval scenario raid_on_extractors ... \
+    --out data/eval/scenarios/raid-army-on
+
+# two builds, or two settings of one: every scenario both played
+uv run reason8 eval scenario-compare data/eval/scenarios/army-off \
+    data/eval/scenarios/army-on
+
+# a new scenario from minute 11 of a game the bot played: team 4's base, and
+# as much of the army of teams 12 and 13 as the bot's own army is worth
+uv run reason8 eval scenario-from-state \
+    data/eval/reason8-vs-barb/006-a/state.jsonl.gz --data-dir data/bar \
+    --team 4 --minute 11 --enemy-team 12 --enemy-team 13 \
+    --enemy-at 6900 4900 --enemy-path 5720,6184 4595,7440 \
+    --description "A push on the bot's front at a mid-game army size" \
+    --out reason8/evaluation/scenarios/push_on_front.toml
 ```
 
 A scenario is a file in `reason8/evaluation/scenarios/`, or any path: the map,
 the game time, every unit of the bot's team and of the enemy's with its place,
 and the enemy's orders (move, fight or patrol along a path, from a second on).
-A game takes under a minute and 5.4 GB of memory, and the games are played one
-at a time. A game with a `result.json` is not played again; the command prints
-the table of all games in the folder, and writes it as `spread.json`. After a
-new measure, `--measure-again` measures the games played before again from the
-files they kept.
+A small one is written by hand; a base of the middle of a game is taken from
+the state file of a game between AIs with `eval scenario-from-state` (the
+state of a replay is refused: nothing of players' games goes into a scenario)
+and edited by hand where the situation should differ.
+
+A game takes under a minute and 5.4 GB of memory. The games are played one at
+a time, and each waits until 8 GB are available (`--free-memory`); 10 games of
+the three scenarios take 23 minutes. A game with a `result.json` is not played
+again; the command prints the table of all games in the folder, and writes it
+as `spread.json`. After a new measure, `--measure-again` measures the games
+played before again from the files they kept. Every scenario game runs with
+the engine's cheats and god mode on, which the host needs to order the enemy's
+units; `result.json` says so.
 
 ## Playing a lobby game with the bot
 
