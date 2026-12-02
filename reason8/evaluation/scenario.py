@@ -30,8 +30,9 @@ the engine's interface for AIs as in any game and sees the enemy only by its own
 radar. No AI plays the enemy's team (the engine's NullAI holds it): the host, a spectator,
 gives its units their orders with the widget ``reason8_scenario_orders.lua``, which a
 spectator may do only in the engine's god mode, so the start script turns cheats and god
-mode on in its first frames (the game's ``debugcommands`` mod option). The host also writes
-the state export, as in `reason8 eval games`.
+mode on in its first frames (the game's ``debugcommands`` mod option). Every scenario game
+runs that way, and its ``result.json`` says so (``god_mode``); only the host uses it, and
+only for those orders. The host also writes the state export, as in `reason8 eval games`.
 
 **What is measured**, per game, from the state export and the bot's event file
 (`MEASURES`): what the bot lost and killed, when it first saw and first hit the enemy, and
@@ -507,7 +508,14 @@ def play_game(
             target=str(script),
         )
     )
-    result: dict = {"scenario": scenario.name, "game": game_dir.name, "seed": seed, "run": played}
+    result: dict = {
+        "scenario": scenario.name,
+        "game": game_dir.name,
+        "seed": seed,
+        "ai": ai,
+        "options": dict(options or {}),
+        "run": played,
+    }
     ok = played["exit_code"] == 0 and not played["timed_out"]
     ok = ok and played["frames"] >= scenario.frames - 1 and state.is_file()
     if state.is_file():
@@ -517,14 +525,22 @@ def play_game(
     if ok:
         records = bot_events.load(run_dir / "infolog.txt", (ai,), teams={BOT_TEAM})
         result["events"] = records.summary()
+        # the game ran with cheats and god mode on, for the host's orders to the enemy only
+        result["god_mode"] = god_mode_on(run_dir / "infolog.txt")
         result["orders_given"] = orders_given(run_dir / "infolog.txt")
         result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
         # a scenario whose orders did not reach the enemy is another situation
-        ok = result["orders_given"] == len(scenario.enemy.orders)
+        ok = result["god_mode"] and result["orders_given"] == len(scenario.enemy.orders)
     shutil.rmtree(run_dir / "cache", ignore_errors=True)
     result["ok"] = ok
     result_path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
     return result
+
+
+def god_mode_on(infolog: Path) -> bool:
+    """Whether the engine turned god mode on for the host, by its line in the engine log."""
+    with infolog.open(encoding="utf-8", errors="replace") as file:
+        return any("[GodModeAction] god-mode enabled (all teams)" in line for line in file)
 
 
 def orders_given(infolog: Path) -> int:
