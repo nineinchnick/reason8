@@ -31,6 +31,10 @@ What can be used:
   ([reference](../reference/army-dataset.md#threats-and-answers)), measured as
   `reason8 eval fights` measures the bot's.
 - `reason8 context queues`, to measure the queues against any rebuilt table.
+- A model trained on these tables can be played: its exported file names state
+  format 8, and the bot's library gives such a model units placed each second,
+  structures' health and the forgetting of structures gone
+  ([`in-game.md`](../reference/in-game.md#the-entities-by-state-format)).
 - The list at the end of what format 8 records that no table uses yet, with
   what each would need.
 
