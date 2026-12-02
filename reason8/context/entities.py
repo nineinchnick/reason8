@@ -742,10 +742,14 @@ class GameEntities:
         found &= (at & 0xFFFFFFFF) > np.asarray(since)
         return found
 
-    def at(self, frame: int, team: int) -> TeamView:
-        """What `team` had at `frame` (after that frame's events): its own and allied
-        units, the enemy units in its ally team's sight or radar, the features and the
-        metal spots."""
+    def units_at(self, frame: int, team: int) -> dict[str, np.ndarray]:
+        """The ``units`` of what `team` had at `frame` (`at`), for a reader that needs
+        neither the features nor the metal spots."""
+        return self._units_at(frame, team)[0]
+
+    def _units_at(self, frame: int, team: int) -> tuple[dict[str, np.ndarray], ...]:
+        """The units of `at`, and what the metal spots need besides: the game's units that
+        are the team's side's and the enemy's at the frame, and the sight lines begun."""
         ally_team = self.teams[team]
         alive = (self.from_frame <= frame) & (self.until_frame > frame)
         friendly = alive & (self.ally_team == ally_team)
@@ -792,7 +796,26 @@ class GameEntities:
         types[(side == ENEMY) & ~sight] = self.unknown_type
         work = self._last(self.work_key, ids, frame)
         task = _pick(self.work_task, work, -1).astype(np.int8)
+        units = {
+            "unit_id": ids,
+            "type": types,
+            "side": side,
+            "x": x,
+            "z": z,
+            "health": health,
+            "build": build,
+            "finished": finished,
+            "in_sight": sight,
+            "place_age": age,
+            "task": task,
+        }
+        return units, friendly, enemy, seen
 
+    def at(self, frame: int, team: int) -> TeamView:
+        """What `team` had at `frame` (after that frame's events): its own and allied
+        units, the enemy units in its ally team's sight or radar, the features and the
+        metal spots."""
+        units, friendly, enemy, seen = self._units_at(frame, team)
         features = (self.feature_from <= frame) & (self.feature_until > frame)
         feature_index = np.nonzero(features)[0]
         # what the stretches of reclaiming that ended by now took off
@@ -827,19 +850,7 @@ class GameEntities:
                 state[(squared <= SPOT_RADIUS**2).any(axis=0)] = owner
 
         return TeamView(
-            units={
-                "unit_id": ids,
-                "type": types,
-                "side": side,
-                "x": x,
-                "z": z,
-                "health": health,
-                "build": build,
-                "finished": finished,
-                "in_sight": sight,
-                "place_age": age,
-                "task": task,
-            },
+            units=units,
             features={
                 "feature_id": self.feature_id[feature_index],
                 "x": self.feature_x[feature_index],

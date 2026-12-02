@@ -156,3 +156,12 @@ def test_among_is_membership_by_a_table_of_the_unit_ids():
     # ids too far apart for a table are looked up as before
     game._id_span = entities.ID_TABLE + 1
     assert game.among(game.unit_id, np.array([2], np.int32)).tolist() == [False, True, True]
+
+
+def test_units_at_are_the_units_of_the_whole_view():
+    game = GameEntities(tables(positions=[(120, 300, 80)]), {0: 0}, SPOTS, VOCABULARY, [])
+    for frame in (0, 200, 450):
+        whole, units = game.at(frame, 0).units, game.units_at(frame, 0)
+        assert list(units) == list(whole)
+        for name, values in whole.items():
+            assert np.array_equal(units[name], values, equal_nan=values.dtype.kind == "f")
