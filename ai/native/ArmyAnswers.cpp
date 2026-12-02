@@ -13,6 +13,7 @@
 #include "TeamPings.h"
 
 #include "CircuitAI.h"
+#include "map/MapManager.h"
 #include "module/MilitaryManager.h"
 #include "setup/SetupManager.h"
 #include "spring/SpringMap.h"
@@ -294,7 +295,9 @@ public:
 		}
 		const int stateFrame = frame - 1;
 		if (stateFrame >= 0 && stateFrame % SNAPSHOT_FRAMES == 0) {
-			Snapshot(stateFrame);
+			Snapshot(stateFrame, true);
+		} else if (eachSecond && stateFrame >= 0 && stateFrame % POSITION_FRAMES == 0) {
+			Snapshot(stateFrame, false);
 		}
 		std::vector<int> threatIds;
 		for (const Threat& threat : threats.All()) {
@@ -854,13 +857,17 @@ private:
 	}
 
 	/* The snapshot at the end of `frame`, as the state export takes it: health
-	 * drops of the team's units, where the enemy is, and massing enemy army. */
-	void Snapshot(int frame)
+	 * drops of the team's units, where the enemy is, and massing enemy army.
+	 * Without `whole`, the export's position line of state format 8 instead:
+	 * only where the enemy is. */
+	void Snapshot(int frame, bool whole)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<std::pair<int, int>> health;
 		std::vector<Valued> ownArmy, enemyArmy;  // for the pings: the army in sight, with its value
-		for (int id : TeamIds()) {
+		// health drops are found between snapshots only
+		const std::vector<int> own = whole ? TeamIds() : std::vector<int>();
+		for (int id : own) {
 			const int defId = engine->Unit_getDef(Id(), id);
 			if (defId < 0 || !FactsOf(defId).moves || engine->Unit_isBeingBuilt(Id(), id)) {
 				continue;
@@ -874,8 +881,10 @@ private:
 			const float now = engine->Unit_getHealth(Id(), id);
 			health.emplace_back(id, maxHealth > 0.f ? static_cast<int>(std::floor(100.f * now / maxHealth)) : 0);
 		}
-		for (const auto& [unitId, dropFrame] : hurt.Snapshot(frame, health)) {
-			AddHurt(unitId, dropFrame, HurtEvent::DAMAGED, -1);
+		if (whole) {
+			for (const auto& [unitId, dropFrame] : hurt.Snapshot(frame, health)) {
+				AddHurt(unitId, dropFrame, HurtEvent::DAMAGED, -1);
+			}
 		}
 
 		std::unordered_set<int> present;
@@ -907,6 +916,23 @@ private:
 		}
 		for (auto place = radarPlaces.begin(); place != radarPlaces.end();) {
 			place = present.count(place->first) > 0 ? std::next(place) : radarPlaces.erase(place);
+		}
+		if (!whole) {
+			return;
+		}
+		if (eachSecond) {
+			// the game no longer shows a structure gone from a place the team sees
+			// again. BARb refreshes its sight map every 10 frames at best, so a
+			// structure that left sight is looked for only a snapshot later
+			const circuit::CMapManager* sight = circuit->GetMapManager();
+			circuit::CMap* map = circuit->GetMap();
+			const float width = static_cast<float>(circuit::CTerrainManager::GetTerrainWidth());
+			const float height = static_cast<float>(circuit::CTerrainManager::GetTerrainHeight());
+			memory.ForgetGone(frame - SNAPSHOT_FRAMES, [&](float x, float z) {
+				// the sight map is read unchecked: only a place on the map
+				return x >= 0.f && z >= 0.f && x < width && z < height
+					&& sight->IsInLOS(springai::AIFloat3(x, map->GetElevationAt(x, z), z));
+			});
 		}
 		if (frame % army::MASSING_STEP == 0 && !armed.empty()) {
 			double value = 0.0, sumX = 0.0, sumZ = 0.0;
