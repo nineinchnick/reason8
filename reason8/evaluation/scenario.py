@@ -79,10 +79,13 @@ FIRST_ORDER_SECOND = 2
 #: The measures of a game, in the order they are printed, and what each one is.
 MEASURES = {
     "extractors_lost": "the bot's extractors destroyed",
+    "extractors_end": "its extractors standing at the end",
+    "extractors_mean": "its extractors standing, averaged over the game's time",
     "structures_lost": "its structures destroyed, extractors among them",
     "fighters_lost": "its army units destroyed",
     "builders_lost": "its builders destroyed, the commander among them",
     "commander_lost": "1 when its commander was destroyed",
+    "commander_health": "its commander's lowest health, in percent (0 when destroyed)",
     "lost_value": "the value of its finished units destroyed (metal + energy / 60)",
     "enemy_killed": "the enemy's units destroyed",
     "killed_value": "their value",
@@ -349,6 +352,24 @@ def measure(
         ("seen_s", "first_hurt_s", "first_loss_s", "fighters_hit_s")
     )
     metal_income = None
+    extractors: set[int] = set()  # the bot's finished extractors standing
+    extractor_frames, extractors_since, last_frame = 0, 0, 0
+    commanders: set[int] = set()
+    commander_health: float | None = None
+
+    def is_extractor(unit_def_id: int) -> bool:
+        unit = unit_defs.get(names.get(unit_def_id, ""))
+        return unit is not None and unit.number("extractsmetal") > 0
+
+    def is_commander(unit_def_id: int) -> bool:
+        unit = unit_defs.get(names.get(unit_def_id, ""))
+        return unit is not None and bool(unit.custom.get("iscommander"))
+
+    def extractors_change(frame: int, unit_id: int, standing: bool) -> None:
+        nonlocal extractor_frames, extractors_since
+        extractor_frames += len(extractors) * (frame - extractors_since)
+        extractors_since = frame
+        (extractors.add if standing else extractors.discard)(unit_id)
 
     def happened(name: str, frame: int) -> None:
         if first[name] is None:
@@ -356,6 +377,14 @@ def measure(
 
     for record in read_records(state_path, snapshots=True):
         kind = record["t"]
+        last_frame = max(last_frame, record.get("f", 0))
+        if record.get("team") == BOT_TEAM and kind in ("finished", "destroyed"):
+            if is_extractor(record["d"]):
+                extractors_change(record["f"], record["u"], kind == "finished")
+            if is_commander(record["d"]):
+                commanders.add(record["u"])
+                if kind == "destroyed":
+                    commander_health = 0.0
         if kind == "header":
             names = {int(unit_def_id): name for unit_def_id, name in record["unitdefs"].items()}
             static = set(record.get("static", ()))
@@ -374,7 +403,7 @@ def measure(
                         counts["extractors_lost"] += 1
                 elif record["d"] in builders:
                     counts["builders_lost"] += 1
-                    if unit is not None and unit.custom.get("iscommander"):
+                    if is_commander(record["d"]):
                         counts["commander_lost"] = 1
                 else:
                     counts["fighters_lost"] += 1
@@ -389,10 +418,17 @@ def measure(
                         happened("fighters_hit_s", record["f"])
         elif kind in ("los", "radar") and record["ally"] == BOT_TEAM and record["in"]:
             happened("seen_s", record["f"])
+        elif kind == "p":
+            for unit_id, _, _, health in record["units"]:
+                if unit_id in commanders and health is not None:
+                    commander_health = min(
+                        health, 100.0 if commander_health is None else commander_health
+                    )
         elif kind == "r":
             for row in record["teams"]:
                 if row[0] == BOT_TEAM:
                     metal_income = round(float(row[3]), 2)
+    extractors_change(last_frame, -1, False)
 
     threats = [event for event in events if event.kind == "threat_begins"]
     answers = [event for event in events if event.kind == "answer_given"]
@@ -403,6 +439,9 @@ def measure(
 
     measures: dict[str, float | None] = {
         **{name: round(value, 1) for name, value in counts.items()},
+        "extractors_end": len(extractors),
+        "extractors_mean": round(extractor_frames / last_frame, 2) if last_frame else None,
+        "commander_health": commander_health,
         "metal_income": metal_income,
         **first,
         "threats": len(threats),

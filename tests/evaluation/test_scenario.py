@@ -157,6 +157,18 @@ def test_orders_setting_is_what_the_widget_reads():
         assert f"{kind} = CMD." in widget
 
 
+def finished(frame, team, name, unit):
+    return {
+        "t": "finished",
+        "f": frame,
+        "u": unit,
+        "d": DEF_IDS[name],
+        "team": team,
+        "x": 0,
+        "z": 0,
+    }
+
+
 def destroyed(frame, team, name, built=True, **extra):
     return {
         "t": "destroyed",
@@ -208,7 +220,13 @@ def test_measure(tmp_path):
     path = state(
         tmp_path,
         [
+            finished(0, BOT_TEAM, "armcom", unit=5),
+            finished(0, BOT_TEAM, "armmex", unit=700),
+            finished(0, BOT_TEAM, "armmex", unit=2),
+            finished(0, ENEMY_TEAM, "armmex", unit=3),  # not the bot's
             resources(30, 12.0),
+            {"t": "p", "f": 900, "units": [[5, 0, 0, 62.5], [9, 0, 0, 10]]},
+            {"t": "p", "f": 930, "units": [[5, 0, 0, 80]]},
             {"t": "radar", "f": 450, "u": 30, "ally": BOT_TEAM, "in": True, "x": 0, "z": 0},
             {"t": "los", "f": 300, "u": 5, "ally": ENEMY_TEAM, "in": True, "x": 0, "z": 0},
             {"t": "los", "f": 600, "u": 30, "ally": BOT_TEAM, "in": True, "x": 0, "z": 0},
@@ -242,10 +260,13 @@ def test_measure(tmp_path):
     assert list(measures) == list(MEASURES)
     assert measures == {
         "extractors_lost": 1,
+        "extractors_end": 1,
+        "extractors_mean": round((2 * 700 + 2900) / 3600, 2),
         "structures_lost": 2,
         "fighters_lost": 1,
         "builders_lost": 1,
         "commander_lost": 0,
+        "commander_health": 62.5,
         "lost_value": round(50 + 500 / 60 + 60 + 630 / 60 + 110 + 1600 / 60 + 54 + 900 / 60, 1),
         "enemy_killed": 2,
         "killed_value": round(2 * (43 + 820 / 60), 1),
@@ -270,8 +291,10 @@ def test_measure_of_a_game_where_nothing_happened(tmp_path):
     measures = measure(state(tmp_path, [resources(3600, 9.0)]), [], UNIT_DEFS)
     assert measures["metal_income"] == 9.0
     assert measures["extractors_lost"] == 0 and measures["threats"] == 0
+    assert measures["extractors_end"] == 0 and measures["extractors_mean"] == 0
     for name in ("seen_s", "first_hurt_s", "first_loss_s", "fighters_hit_s", "first_send_s"):
         assert measures[name] is None
+    assert measures["commander_health"] is None
 
 
 def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(tmp_path):
@@ -304,8 +327,14 @@ def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(tmp_
 
 
 def test_commander_lost(tmp_path):
-    measures = measure(state(tmp_path, [destroyed(900, BOT_TEAM, "armcom")]), [], UNIT_DEFS)
+    records = [
+        finished(0, BOT_TEAM, "armcom", unit=900),
+        {"t": "p", "f": 600, "units": [[900, 0, 0, 40]]},
+        destroyed(900, BOT_TEAM, "armcom"),
+    ]
+    measures = measure(state(tmp_path, records), [], UNIT_DEFS)
     assert measures["commander_lost"] == 1 and measures["builders_lost"] == 1
+    assert measures["commander_health"] == 0
 
 
 def test_spread_leaves_out_failed_games_and_missing_values():
