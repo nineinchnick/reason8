@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   lint-and-test:
@@ -34,3 +35,70 @@ jobs:
           ai/native/test.sh ~/native/tests-sanitized
           ~/native/recoil/AI/Skirmish/BARb/src/lib
           g++ -g -fsanitize=address,undefined -fno-sanitize-recover=all
+
+  # Whether the library is to be built: a change under ai/ or .github/, or a
+  # run started by hand. The builds below are skipped otherwise, and a skipped
+  # job does not hold a pull request back the way a workflow that never ran
+  # does.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      library: ${{ steps.files.outputs.library }}
+    steps:
+      - name: Changed files
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # when the changed files cannot be listed, build
+          case $GITHUB_EVENT_NAME in
+          pull_request)
+            files=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/files" \
+              --jq '.[].filename') || files=ai/
+            ;;
+          push)
+            # the comparison lists 300 files at most: build past that
+            files=$(gh api \
+              "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" \
+              --jq 'if (.files | length) < 300 then .files[].filename else "ai/" end') ||
+              files=ai/
+            ;;
+          *) files=ai/ ;;
+          esac
+          if grep -qE '^(ai|\.github)/' <<<"$files"; then
+            echo "library=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "library=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  # The whole library, as `reason8 bot build` builds it. Nearly all of the
+  # time is compiling BARb; the toolchain and the Windows image download in
+  # seconds, so only the sources are cached.
+  library-linux:
+    needs: changes
+    if: needs.changes.outputs.library == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/library-sources
+      - run: JOBS=$(nproc) ai/native/build.sh ~/native
+      - run: cat ~/native/reason8_library.json
+
+  library-windows:
+    needs: changes
+    if: needs.changes.outputs.library == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/library-sources
+      - run: JOBS=$(nproc) ai/native/build.sh --platform windows ~/native
+      - run: cat ~/native/reason8_library.json

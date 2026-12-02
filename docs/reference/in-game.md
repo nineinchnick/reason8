@@ -382,11 +382,19 @@ In CI
 
 : Every pull request and every push to `main` runs `test.sh` with the runner's
   g++, and again under the address and undefined behaviour sanitizers
-  ([`ci.yml`](../../.github/workflows/ci.yml)), in under 3 minutes. BARb's
-  jsoncpp comes with the engine's sources, which are kept in a cache from
-  `build.sh --sources-only`, before any file of ours goes into them, and
-  fetched again when `build.sh` changes. The vectors are the committed ones,
-  which the Python tests hold to what the exports write.
+  ([`ci.yml`](../../.github/workflows/ci.yml)). When a file under `ai/` or
+  `.github/` changed, it also builds the whole library with `build.sh`, for
+  Linux and for Windows; otherwise the two builds are skipped, which does not
+  hold a pull request back; a run started by hand builds both. The tests take
+  under 3 minutes, each build 6 to 10 on the runner's four cores, nearly all
+  of it compiling BARb. BARb's jsoncpp for the tests comes with the engine's
+  sources, which are kept in a cache from `build.sh --sources-only`, before
+  any file of ours goes into them, and fetched again when `build.sh` changes;
+  the toolchain and the Windows image download in 10 s and are not cached. The
+  vectors are the committed ones, which the Python tests hold to what the
+  exports write. On the runner the Windows tests are compiled but not run. CI
+  plays no game: a library that builds and passes its tests can still play
+  badly, which only games show ([`evaluation.md`](evaluation.md)).
 
 The command governor
 
@@ -2505,8 +2513,8 @@ for anything the scripts can see, in either library.
 Done since: the governor defers commands over the budget instead of dropping
 them, `reason8 bot build` installs our library, and the scripts read the
 current wind, the team's economy and its standing units
-([Our BARb library](#our-barb-library)), for Linux and Windows. Still to do:
-build both in CI.
+([Our BARb library](#our-barb-library)), for Linux and Windows, and CI builds
+both.
 
 ## What we learned that the next step needs
 
