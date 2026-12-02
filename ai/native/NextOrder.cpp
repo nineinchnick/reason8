@@ -464,8 +464,13 @@ public:
 			// frame before, the one the export writes a resource line for
 			lastSecond = ReadEconomy(frame - 1);
 		}
-		if ((policyModel != nullptr || snapshots) && frame % SNAPSHOT_FRAMES == 1) {
-			Snapshot(frame - 1);  // likewise, the export's snapshot of the frame before
+		if (policyModel != nullptr || snapshots) {
+			// likewise, the export's snapshot of the frame before, or its position line
+			if (frame % SNAPSHOT_FRAMES == 1) {
+				Snapshot(frame - 1, true);
+			} else if (frame % POSITION_FRAMES == 1 && EachSecond()) {
+				Snapshot(frame - 1, false);
+			}
 		}
 	}
 
@@ -489,8 +494,13 @@ public:
 	bool IsOn() { return on; }
 
 	/* The army answers read the units as the state export has them: its
-	 * snapshots are kept from now on, with or without the policy. */
-	void KeepSnapshots() { snapshots = on; }
+	 * snapshots are kept from now on, with or without the policy, and its
+	 * position lines too for an army model of state format 8 (`eachSecond`). */
+	void KeepSnapshots(bool eachSecond) override
+	{
+		snapshots = on;
+		armyEachSecond = on && eachSecond;
+	}
 
 	// ArmyWorld
 	const Inputs* LastVector(int atOrBefore, int& stateFrame) const override
@@ -507,8 +517,8 @@ public:
 	void ReadUnits(int stateFrame, std::vector<LiveUnit>& friendly, std::vector<LiveUnit>& enemies) override
 	{
 		std::vector<Extractor> extractors;
-		ReadFriendly(friendly, extractors, stateFrame);
-		ReadEnemies(enemies, extractors, stateFrame, true);
+		ReadFriendly(friendly, extractors, stateFrame, armyEachSecond);
+		ReadEnemies(enemies, extractors, stateFrame, armyEachSecond, true);
 	}
 
 	std::string Decide(CCircuitUnit* unit)
@@ -2634,6 +2644,7 @@ private:
 					+ "; batches of at most " + std::to_string(batchCap));
 				events::Event event = Event(events::Kind::model);
 				ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
+				event.Int("state_format", found->StateFormat());
 				event.Int("weights", found->Weights())
 					.Int("answers", found->Answers().size())
 					.Int("inputs", found->NumericNames().size() + found->Categorical().size());
@@ -3083,15 +3094,29 @@ private:
 		const int stateFrame = builder.frame - 1;
 		std::vector<LiveUnit> units;
 		std::vector<Extractor> extractors;
-		ReadFriendly(units, extractors, stateFrame);
-		ReadEnemies(units, extractors, stateFrame);
+		ReadFriendly(units, extractors, stateFrame, PolicyEachSecond());
+		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond());
 		std::vector<LiveSpot> spots = ReadSpots();
 		MarkSpots(spots, extractors);
 		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
 	}
 
-	/* The team's and its allies' units, and their extractors. */
-	void ReadFriendly(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame)
+	/* Whether the policy was trained on the entities of state format 8, and
+	 * whether any model the AI plays was: the position lines are kept then. */
+	bool PolicyEachSecond() const { return policyNetwork && policyNetwork->EachSecond(); }
+	bool EachSecond() const { return PolicyEachSecond() || armyEachSecond; }
+
+	/* A unit's health as the export writes it, floor(100 * health / max), from
+	 * what the engine says now. */
+	int HealthPercent(int unitId, float health) const
+	{
+		const float maxHealth = Engine()->Unit_getMaxHealth(Id(), unitId);
+		return maxHealth > 0.f ? std::max(static_cast<int>(std::floor(100.f * health / maxHealth)), 0) : 0;
+	}
+
+	/* The team's and its allies' units, and their extractors; `eachSecond` for
+	 * a model of state format 8 (PlaceAsSeen). */
+	void ReadFriendly(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool eachSecond)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
@@ -3120,7 +3145,9 @@ private:
 			if (facts.isExtractor) {
 				extractors.push_back({unit.x, unit.z, unit.side == policy::OWN ? policy::SPOT_OWN : policy::SPOT_ALLY});
 			}
-			PlaceAsSeen(unit, stateFrame, seen.Find(id));
+			// a finished structure with no health line yet was finished since the
+			// last: at full health, as the table has it until its first line
+			PlaceAsSeen(unit, stateFrame, seen.Find(id), eachSecond, 100);
 			units.push_back(unit);
 		}
 	}
@@ -3130,7 +3157,8 @@ private:
 	 * knows. A unit on radar only has the radar blip's type. The engine's
 	 * getEnemyUnits lists the units in sight only: the policy reads those, as it
 	 * did when it was measured; the army reads both, as its samples have them. */
-	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool withRadar = false)
+	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool eachSecond,
+		bool withRadar = false)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
@@ -3140,7 +3168,8 @@ private:
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
 			const int defId = engine->Unit_getDef(Id(), id);
-			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;  // the engine tells health in sight only
+			const float health = engine->Unit_getHealth(Id(), id);
+			const bool inSight = health >= 0.f;  // the engine tells health in sight only
 			LiveUnit unit;
 			unit.id = id;
 			unit.defId = defId;
@@ -3164,7 +3193,12 @@ private:
 				unit.type = policyNetwork ? policyNetwork->RadarBlip() : -1;
 				unit.moves = true;  // as the samples have a blip's type
 			}
-			PlaceAsSeen(unit, stateFrame, seen.Find(id));
+			// a finished structure with no health line yet came into sight since
+			// the last: the health the engine tells now
+			const SeenPlaces::Seen* record = seen.Find(id);
+			const bool newlySeen = eachSecond && inSight && unit.finished && !unit.moves
+				&& (record == nullptr || record->positionFrame < 0);
+			PlaceAsSeen(unit, stateFrame, record, eachSecond, newlySeen ? HealthPercent(id, health) : policy::HEALTH_UNKNOWN);
 			units.push_back(unit);
 		}
 		circuit::CEnemyManager* enemies = circuit->GetEnemyManager();
@@ -3291,8 +3325,12 @@ private:
 
 	/* The export's snapshot at the end of `frame`: where every unit that moves or
 	 * is being built is, with its health and build progress, of the team, its
-	 * allies and the enemies in sight; an enemy on radar only, where it is. */
-	void Snapshot(int frame)
+	 * allies and the enemies in sight; an enemy on radar only, where it is.
+	 * Without `whole`, its position line of state format 8 instead: the
+	 * finished units that move among them, with their health. While a model of
+	 * that format plays, both also take the finished structures' health, the
+	 * export's health lines. */
+	void Snapshot(int frame, bool whole)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
@@ -3310,21 +3348,32 @@ private:
 				engine->Unit_getPos(Id(), id, position);
 				present.insert(id);
 				if (!inSight || defId < 0) {
-					seen.Line(id, frame, position[0], position[2]);  // on radar only: where, no health
+					if (whole) {
+						seen.Line(id, frame, position[0], position[2]);  // on radar only: where, no health
+					}
 					continue;
 				}
 				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
 				if (!FactsOf(defId).moves && !beingBuilt) {
+					if (EachSecond()) {
+						seen.Position(id, frame, position[0], position[2], HealthPercent(id, health));
+					}
 					continue;  // finished structures are in no snapshot
 				}
-				const float maxHealth = engine->Unit_getMaxHealth(Id(), id);
-				const int healthPercent = maxHealth > 0.f ? static_cast<int>(std::floor(100.f * health / maxHealth)) : 0;
+				if (!whole) {
+					if (!beingBuilt) {
+						seen.Position(id, frame, position[0], position[2], HealthPercent(id, health));
+					}
+					continue;
+				}
 				const float progress = beingBuilt ? engine->Unit_getBuildProgress(Id(), id) : 1.f;
-				seen.Snapshot(id, frame, position[0], position[2], std::max(healthPercent, 0),
+				seen.Snapshot(id, frame, position[0], position[2], HealthPercent(id, health),
 					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
 			}
 		}
-		seen.Retain(present);
+		if (whole) {
+			seen.Retain(present);  // a position line forgets none: the next snapshot does
+		}
 	}
 
 	/* A unit line of the export with the unit's place: created, idle. */
@@ -3540,6 +3589,7 @@ private:
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
 	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
 	bool snapshots = false;  // kept for the army answers without the policy
+	bool armyEachSecond = false;  // the army model reads the places of state format 8
 	Inputs lastVector;  // the vector of the last decision, and the frame of its state
 	int lastVectorFrame = -1;
 	Inputs previousVector;  // the one of the last frame before that one's
@@ -3611,9 +3661,7 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	if (result < 0) {
 		throw std::runtime_error("Reason8: cannot register the next order for the scripts");
 	}
-	if (StartArmy(circuit, object)) {
-		object->KeepSnapshots();
-	}
+	StartArmy(circuit, object);
 }
 
 }  // namespace reason8

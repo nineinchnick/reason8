@@ -91,6 +91,48 @@ void TestLiveEntities()
 	frame.build = 70;
 	reason8::PlaceAsSeen(frame, 299, nullptr);
 	EXPECT(frame.build == 0 && frame.health == policy::HEALTH_UNKNOWN);
+	// for a model of state format 8 a later position line gives the place and the
+	// health; a model of format 7 sees the same unit as before
+	seen.Position(7, 270, 130.f, 230.f, 60);
+	moving.x = 500.f;
+	reason8::PlaceAsSeen(moving, 299, seen.Find(7), true);
+	EXPECT(moving.x == 130.f && moving.z == 230.f && moving.ageFrames == 29 && moving.health == 60);
+	reason8::PlaceAsSeen(moving, 299, seen.Find(7));
+	EXPECT(moving.x == 110.f && moving.z == 210.f && moving.ageFrames == 99 && moving.health == 80);
+	// a later unit line gives the place again, the position line still the health
+	seen.Line(7, 280, 140.f, 240.f);
+	reason8::PlaceAsSeen(moving, 299, seen.Find(7), true);
+	EXPECT(moving.x == 140.f && moving.ageFrames == 19 && moving.health == 60);
+	// a unit first seen in a position line
+	seen.Position(8, 270, 10.f, 20.f, 90);
+	LiveUnit arrived;
+	arrived.moves = true;
+	arrived.x = 500.f;
+	reason8::PlaceAsSeen(arrived, 299, seen.Find(8), true);
+	EXPECT(arrived.x == 10.f && arrived.ageFrames == 29 && arrived.health == 90);
+	arrived.x = 500.f;
+	reason8::PlaceAsSeen(arrived, 299, seen.Find(8));
+	EXPECT(arrived.x == 500.f && arrived.ageFrames == 0 && arrived.health == policy::HEALTH_UNKNOWN);
+	// a finished structure has the health of its last health line, for a model of
+	// format 8 only; before its first, what the game says now, if it says
+	reason8::PlaceAsSeen(structure, 299, nullptr, true, 37);
+	EXPECT(structure.x == 64.f && structure.health == 37 && structure.ageFrames == 0);
+	reason8::PlaceAsSeen(structure, 299, nullptr, false, 37);
+	EXPECT(structure.health == policy::HEALTH_UNKNOWN);
+	reason8::PlaceAsSeen(structure, 299, nullptr, true);
+	EXPECT(structure.health == policy::HEALTH_UNKNOWN);
+	seen.Snapshot(10, 150, 64.f, 64.f, 20, 95);  // while it was built: no health line
+	reason8::PlaceAsSeen(structure, 299, seen.Find(10), true, 37);
+	EXPECT(structure.health == 37);
+	seen.Position(10, 270, 64.f, 64.f, 52);
+	reason8::PlaceAsSeen(structure, 299, seen.Find(10), true, 37);
+	EXPECT(structure.x == 64.f && structure.health == 52 && structure.ageFrames == 0);
+	reason8::PlaceAsSeen(structure, 299, seen.Find(10), false, 37);
+	EXPECT(structure.health == policy::HEALTH_UNKNOWN);
+	// one being built keeps the snapshot's place and progress
+	seen.Snapshot(9, 150, 30.f, 40.f, 20, 45);
+	reason8::PlaceAsSeen(frame, 299, seen.Find(9), true, 99);
+	EXPECT(frame.x == 30.f && frame.build == 45 && frame.health == 20 && frame.ageFrames == 149);
 	seen.Retain(std::set<int>{});
 	EXPECT(seen.Size() == 0);
 
@@ -307,6 +349,21 @@ void TestMalformedFiles(const std::string& path)
 		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
 		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
 	}
+	// a file says which state format its entities are of; one that does not is of format 7
+	error.clear();
+	const auto plain = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(plain != nullptr && plain->StateFormat() == 7 && !plain->EachSecond());
+	const auto eachSecond =
+		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
+	EXPECT(eachSecond != nullptr && eachSecond->StateFormat() == 8 && eachSecond->EachSecond());
+	error.clear();
+	const auto later =
+		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 9; }), error);
+	EXPECT(later == nullptr && !error.empty());
+	error.clear();
+	const auto text =
+		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = "eight"; }), error);
+	EXPECT(text == nullptr && !error.empty());
 }
 
 int main(int argc, char** argv)

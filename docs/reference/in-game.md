@@ -1138,6 +1138,26 @@ Units
   progress of that snapshot; a finished structure is where it stands, its
   health unknown; a unit being built is at 0 until its first snapshot.
 
+By the model's state format
+: A model's file names the state format of the entities it was trained on
+  (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
+  the library gives each model the entities of its format (`LiveEntities.h`).
+  The above is format 7, which a file that names none is of: the models the
+  bot plays today. For a model of format 8, trained on the tables of whole
+  games
+  ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)), a
+  finished unit that moves is where the export's last position line saw it
+  (every 30 frames between the snapshots: the library takes the same), with
+  that line's health, and a finished structure has the health the export's
+  health lines leave known (the library reads it every 30 frames). A structure
+  with no line yet has full health when it is the team's or an ally's, as the
+  table has it from when it is finished, and the health the engine tells when
+  it is an enemy's that came into sight since. A unit being built keeps the
+  snapshots' place and progress in both formats. The library keeps the lines
+  of format 8 beside the snapshots while a model of format 8 plays, and each
+  model reads its own, so the policy and the army model can be of different
+  formats.
+
 Features
 : The 256 nearest of those the team sees (`getFeatures`), with the metal and
   energy left in them and the unit a wreck can be resurrected as.

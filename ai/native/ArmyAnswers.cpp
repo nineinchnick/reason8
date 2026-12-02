@@ -142,6 +142,10 @@ public:
 	{
 		metalId = Engine()->getResourceByName(Id(), "Metal");
 		answering = StartModel();
+		if (answering) {
+			eachSecond = network->EachSecond();
+			world->KeepSnapshots(eachSecond);
+		}
 		pinging = StartPings();
 		tracking = answering || pinging;
 		if (tracking && !answering) {
@@ -204,6 +208,7 @@ public:
 			+ "; reaction delays of the band " + (reactions.Band().empty() ? "none" : reactions.Band()));
 		events::Event model = Event(events::Kind::model);
 		model.Str("role", "army").Str("name", network->Name()).Str("file", ARMY_FILE);
+		model.Int("state_format", network->StateFormat());
 		if (model.On()) {
 			const FileHash hash = HashOf(path);
 			model.Str("sha256", hash.sha256).Int("bytes", hash.bytes);
@@ -1970,6 +1975,7 @@ private:
 	std::mt19937 random;
 	bool tracking = false;   // follows the threats to the team
 	bool answering = false;  // the army model answers them
+	bool eachSecond = false;  // it reads the entities of state format 8 (LiveEntities.h)
 	bool pinging = false;    // pings the team about big fights
 	int allyTeam = -1;
 	FightLedger ledger;
@@ -2061,11 +2067,9 @@ ArmyAnswers* Find(int skirmishAIId)
 
 }  // namespace
 
-bool StartArmy(CCircuitAI* circuit, ArmyWorld* world)
+void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
-	auto& answers = armies[circuit->GetSkirmishAIId()];
-	answers = std::make_unique<ArmyAnswers>(circuit, world);
-	return answers->Answering();
+	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 
 void ArmyUpdate(int skirmishAIId, int frame)
