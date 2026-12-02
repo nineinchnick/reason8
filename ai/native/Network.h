@@ -79,6 +79,14 @@ inline std::int16_t Offset(double value)
 	return static_cast<std::int16_t>(std::clamp<double>(rounded, -32000, 32000));
 }
 
+/* The state formats whose entities a model can be trained on: 7 places a unit
+ * that moves where the last 5 s snapshot saw it and does not know a finished
+ * structure's health; 8 places it each second and knows that health
+ * (LiveEntities.h). A model file says which in its settings ("state_format");
+ * one that does not is of format 7. */
+constexpr int SNAPSHOT_STATE_FORMAT = 7;
+constexpr int EACH_SECOND_STATE_FORMAT = 8;
+
 }  // namespace network
 
 class NetworkFile {
@@ -92,6 +100,10 @@ public:
 
 	std::size_t Bytes() const { return bytes; }
 	std::size_t Weights() const { return floats.size(); }
+	/* The state format of the entities the model was trained on. */
+	int StateFormat() const { return stateFormat; }
+	/* Whether those entities have units placed each second and structures' health. */
+	bool EachSecond() const { return stateFormat >= network::EACH_SECOND_STATE_FORMAT; }
 
 	/* The bytes of the file at `path`; false with `error` set when it cannot be read. */
 	static bool ReadBytes(const std::string& path, std::vector<char>& bytes, std::string& error)
@@ -139,6 +151,12 @@ protected:
 		try {
 			if (header["format"].asString() != format) {
 				error = "a " + kind + " file of format " + header["format"].asString() + ", not " + format;
+				return false;
+			}
+			stateFormat = header["settings"].get("state_format", network::SNAPSHOT_STATE_FORMAT).asInt();
+			if (stateFormat != network::SNAPSHOT_STATE_FORMAT && stateFormat != network::EACH_SECOND_STATE_FORMAT) {
+				error = "the " + kind + " file's entities are of state format " + std::to_string(stateFormat)
+					+ ", which the library cannot give";
 				return false;
 			}
 			const std::size_t count = static_cast<std::size_t>(header["floats"].asUInt64());
@@ -378,6 +396,7 @@ protected:
 
 private:
 	std::size_t bytes = 0;
+	int stateFormat = network::SNAPSHOT_STATE_FORMAT;
 };
 
 }  // namespace reason8

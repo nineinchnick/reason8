@@ -184,7 +184,9 @@ The file and the AIs:
   `weights`, `answers`, `inputs`, `skill`, `skill_source`, `batch_cap`,
   `metal_spots`, `first_spot_metal`; the trees' `trees`, `nodes`, `inputs`,
   `skill`, `skill_source`; the stand-in's `found`, `rows`, `units`; the army
-  model's `weights`, `reaction_band`.
+  model's `weights`, `reaction_band`; the policy's and the army model's
+  `state_format`, the state format of the entities the library gives it
+  ([`in-game.md`](in-game.md#the-entities)).
 
 `factory_counts`
 : `file`, `unit_types`.

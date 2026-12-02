@@ -273,6 +273,21 @@ void TestMalformedFiles(const std::string& path)
 		const bool refused = ArmyNetwork::FromBytes(Changed(path, change), error) == nullptr;
 		Expect(refused && !error.empty(), "an army model file with " + what + " is refused", __LINE__);
 	}
+	// a file says which state format its entities are of; one that does not is of format 7
+	error.clear();
+	const auto plain = ArmyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(plain != nullptr && plain->StateFormat() == 7 && !plain->EachSecond());
+	const auto eachSecond =
+		ArmyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
+	EXPECT(eachSecond != nullptr && eachSecond->StateFormat() == 8 && eachSecond->EachSecond());
+	error.clear();
+	const auto later =
+		ArmyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 9; }), error);
+	EXPECT(later == nullptr && !error.empty());
+	error.clear();
+	const auto text =
+		ArmyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = "eight"; }), error);
+	EXPECT(text == nullptr && !error.empty());
 	std::vector<char> bytes = Changed(path, [](Json::Value&) {});
 	std::vector<char> shorter(bytes.begin(), bytes.end() - 4);
 	error.clear();

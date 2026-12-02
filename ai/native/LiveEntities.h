@@ -7,10 +7,14 @@
  * (reason8.context.entities.GameEntities.at), so a unit that moves is where
  * the last snapshot (every SNAPSHOT_FRAMES) or unit line saw it, with its
  * health and build progress from the last snapshot, and a finished structure
- * is where it was created, its health unknown. SeenPlaces keeps the same in
- * the game, so that the network sees what it was trained on. This file needs
- * no engine: NextOrder.cpp reads the game and test_next_order.cpp tests the
- * rest. */
+ * is where it was created, its health unknown. From state format 8 the
+ * export also writes every finished unit that moves each second
+ * (POSITION_FRAMES), with its health, and a finished structure's health each
+ * second in which it changed.
+ * SeenPlaces keeps both in the game, and PlaceAsSeen gives a model the ones
+ * of the format it was trained on (NetworkFile::EachSecond), so that the
+ * network sees what it was trained on. This file needs no engine:
+ * NextOrder.cpp reads the game and test_policy.cpp tests the rest. */
 
 #ifndef REASON8_LIVE_ENTITIES_H
 #define REASON8_LIVE_ENTITIES_H
@@ -30,6 +34,10 @@ namespace reason8 {
 
 /* Frames between two snapshots of the state export (Reason8SnapshotFrames). */
 constexpr int SNAPSHOT_FRAMES = 150;
+/* Frames between two position lines of the export, from state format 8
+ * (Reason8PositionFrames; a snapshot frame has the snapshot instead), and
+ * between two health lines of its finished structures (Reason8HealthFrames). */
+constexpr int POSITION_FRAMES = 30;
 /* An extractor this close to a metal spot's middle is on it
  * (reason8.context.entities.SPOT_RADIUS: 5 squares of 16). */
 constexpr float SPOT_RADIUS = 80.f;
@@ -188,8 +196,10 @@ inline void FillEntities(PolicyInputs& inputs, EntitySlots& slots, float centreX
 
 /* Where the state export last saw each unit: the snapshots, every
  * SNAPSHOT_FRAMES, of the units that move or are being built, with health
- * and build progress; and the unit lines with a place (created, idle), which
- * have none. */
+ * and build progress; the unit lines with a place (created, idle), which
+ * have none; and, kept apart for the models of state format 8, the position
+ * lines of the finished units that move and the health of the finished
+ * structures, every POSITION_FRAMES. */
 class SeenPlaces {
 public:
 	struct Seen {
@@ -199,6 +209,10 @@ public:
 		int healthFrame = -1;  // the last snapshot, -1 for none
 		int health = policy::HEALTH_UNKNOWN;
 		int build = 0;
+		int positionFrame = -1;  // the last position line, or health line of a finished structure; -1 for none
+		float positionX = 0.f;
+		float positionZ = 0.f;
+		int positionHealth = policy::HEALTH_UNKNOWN;
 	};
 
 	/* A snapshot at `frame`: the export writes floor(100 * health / max) and
@@ -212,6 +226,18 @@ public:
 		seen.healthFrame = frame;
 		seen.health = health;
 		seen.build = build;
+	}
+
+	/* A position line at `frame`, of a finished unit that moves: where, and
+	 * floor(100 * health / max). Also a finished structure's health then: the
+	 * export writes it when it changed, which leaves the same health known. */
+	void Position(int unitId, int frame, float x, float z, int health)
+	{
+		Seen& seen = places[unitId];
+		seen.positionFrame = frame;
+		seen.positionX = x;
+		seen.positionZ = z;
+		seen.positionHealth = health;
 	}
 
 	/* A unit line with a place: where, but no health. */
@@ -253,8 +279,17 @@ private:
  * (`seen`, null for nothing): a unit that moves or is being built is where it
  * was last seen, with the health and build progress of the last snapshot (0
  * and unknown before the first); a finished structure is where it stands, its
- * health unknown (reason8.context.entities.GameEntities.at). */
-inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* seen)
+ * health unknown (reason8.context.entities.GameEntities.at).
+ *
+ * For a model of state format 8 (`eachSecond`) a position line later than the
+ * snapshot or unit line gives the place, one later than the snapshot the
+ * health, and a finished structure has the health of its last health line;
+ * one with no line yet (finished, or come into sight, since the last) has
+ * `healthNow`: full health for the team's and its allies', as the table has
+ * a structure from when it is finished, and what the game says for an enemy's
+ * (HEALTH_UNKNOWN when it does not say). */
+inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* seen, bool eachSecond = false,
+	int healthNow = policy::HEALTH_UNKNOWN)
 {
 	unit.health = policy::HEALTH_UNKNOWN;
 	unit.ageFrames = 0;
@@ -262,14 +297,38 @@ inline void PlaceAsSeen(LiveUnit& unit, int stateFrame, const SeenPlaces::Seen* 
 	if (!unit.finished) {
 		unit.build = 0;
 	}
-	if (!timed || seen == nullptr || seen->frame < 0) {
+	if (!timed) {
+		const int health = seen != nullptr && seen->positionFrame >= 0 ? seen->positionHealth : healthNow;
+		if (eachSecond && health != policy::HEALTH_UNKNOWN) {
+			unit.health = std::clamp(health, 0, 100);
+		}
 		return;
 	}
-	unit.x = seen->x;
-	unit.z = seen->z;
-	unit.ageFrames = std::max(stateFrame - seen->frame, 0);
-	if (seen->healthFrame >= 0) {
-		unit.health = std::clamp(seen->health, 0, 100);
+	if (seen == nullptr) {
+		return;
+	}
+	int placeFrame = seen->frame;
+	float x = seen->x;
+	float z = seen->z;
+	int healthFrame = seen->healthFrame;
+	int health = seen->health;
+	if (eachSecond && seen->positionFrame > placeFrame) {
+		placeFrame = seen->positionFrame;
+		x = seen->positionX;
+		z = seen->positionZ;
+	}
+	if (eachSecond && seen->positionFrame > healthFrame) {
+		healthFrame = seen->positionFrame;
+		health = seen->positionHealth;
+	}
+	if (placeFrame < 0) {
+		return;
+	}
+	unit.x = x;
+	unit.z = z;
+	unit.ageFrames = std::max(stateFrame - placeFrame, 0);
+	if (healthFrame >= 0) {
+		unit.health = std::clamp(health, 0, 100);
 		if (!unit.finished) {
 			unit.build = seen->build;
 		}

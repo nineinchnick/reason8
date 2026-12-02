@@ -67,6 +67,17 @@ model needs it, and no second process. The policy is a file of 32-bit weights
 behind a JSON header that `Policy.h` evaluates in plain C++, checked against
 test vectors PyTorch writes ([`policy-file.md`](../reference/policy-file.md)).
 
+**A model's file names the state format of the entities it was trained on, and
+the library gives each model the entities of that format**: where units are
+and what their health is, as the tables made them from the state export
+([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
+State format 7 places a unit that moves by the 5 s snapshots and knows no
+finished structure's health; format 8 places it each second and knows that
+health. The export writes the format from the table the model's samples were
+made from, a file that names none is of format 7, and the library refuses a
+format it cannot give. There is no AI option for it: a model cannot be played
+on inputs it was not trained on by a setting.
+
 **For what our models decide, the bot gives the engine's commands itself**
 (build this at this place, repair this unit, reclaim this wreck) instead of
 handing tasks to BARb's managers
@@ -127,6 +138,10 @@ that the model decided its builders' orders.
   replace has changed upstream.
 - The bot can finish a game while models cover only part of it, but it is not
   fully its own until fights have a model too.
+- A change of the tables that changes what a model's entities are needs the
+  same change in the library, under a new format number, before a model
+  trained on them plays. The library keeps an earlier format while a model of
+  it is played: today formats 7 and 8, side by side in `LiveEntities.h`.
 - We own what the managers did silently for builders, and handle it in the
   library: a build that started nothing is placed again elsewhere, an order
   ends when its target is gone or its builder idle or stuck, a metal spot,

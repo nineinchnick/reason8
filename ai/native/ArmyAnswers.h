@@ -59,13 +59,17 @@ public:
 	/* The units of the team and its allies, and the enemy in sight or radar,
 	 * where and as the state export had them at `stateFrame` (LiveEntities.h). */
 	virtual void ReadUnits(int stateFrame, std::vector<LiveUnit>& friendly, std::vector<LiveUnit>& enemies) = 0;
+	/* The army model answers threats: the export's snapshots are kept for
+	 * ReadUnits from now on, and its position lines too for a model of state
+	 * format 8 (`eachSecond`), which ReadUnits then places units by. */
+	virtual void KeepSnapshots(bool eachSecond) = 0;
 	/* The AI ends: its totals, before the army's. */
 	virtual void Released() {}
 };
 
 /* Starts the army answers and the pings of an AI whose builders' side is
- * `world`; whether the army model answers threats. */
-bool StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
+ * `world`. */
+void StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
 
 /* Called on every frame of an AI, after the governor and the next orders. */
 void ArmyUpdate(int skirmishAIId, int frame);
