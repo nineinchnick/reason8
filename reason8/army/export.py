@@ -11,8 +11,9 @@ building blocks of the builders' policy (``ai/native/Network.h``), without PyTor
 - the header, JSON: the network's shape, what its inputs are (the answers and commands, the
   threat's features, the vector's numbers and categories by name, the unit types of the
   entities and the class of each, the radar blip's type, the current orders' commands),
-  the samples' sizes, the skill quantiles of training, and for every tensor its name,
-  shape and where its numbers start;
+  the samples' sizes and the state format of their entities (``state_format``, as in the
+  policy's file), the skill quantiles of training, and for every tensor its name, shape
+  and where its numbers start;
 - the numbers of every tensor, little-endian 32-bit floats, row-major (the class of each
   unit type, an integer buffer, as floats too).
 
@@ -38,7 +39,8 @@ import torch
 
 from reason8.army import network, samples, training
 from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_KINDS
-from reason8.policy.export import skill_quantiles
+from reason8.paths import data_dir
+from reason8.policy.export import skill_quantiles, table_state_format
 
 FORMAT = "reason8.army-model/2"
 MAGIC = b"R8ARMYMD"
@@ -52,7 +54,10 @@ SAMPLE_FIXED = ("threat", "frame", "base_dx", "base_dz", "vector_index", "vector
 
 
 def _header(
-    model: network.ArmyModel, inputs: Mapping[str, Any], extra: Mapping[str, Any]
+    model: network.ArmyModel,
+    inputs: Mapping[str, Any],
+    extra: Mapping[str, Any],
+    entities_format: int | None = None,
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     tensors, arrays, offset = [], [], 0
     for name, tensor in model.state_dict().items():
@@ -94,15 +99,22 @@ def _header(
         "tensors": tensors,
         "floats": offset,
     }
+    if entities_format is not None:
+        header["settings"]["state_format"] = entities_format
     return header, arrays
 
 
 def write_file(
-    path: Path, model: network.ArmyModel, inputs: Mapping[str, Any], extra: Mapping[str, Any]
+    path: Path,
+    model: network.ArmyModel,
+    inputs: Mapping[str, Any],
+    extra: Mapping[str, Any],
+    entities_format: int | None = None,
 ) -> int:
-    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`;
-    the bytes written."""
-    header, arrays = _header(model, inputs, extra)
+    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`,
+    its entities of the state format `entities_format` (not said: format 7); the bytes
+    written."""
+    header, arrays = _header(model, inputs, extra, entities_format)
     text = json.dumps(header, separators=(",", ":")).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as file:
@@ -131,8 +143,21 @@ def export(model_path: Path, samples_dir: Path, trees_file: Path, out: Path) -> 
             "multiply_adds": network.multiply_adds(model.shape),
         },
     }
-    size = write_file(out, model, inputs, extra)
-    return {"file": str(out), "bytes": size, "weights": network.weights(model)}
+    # the army table's entities are those of the policy table it was built on
+    army_table = json.loads((samples_dir / "manifest.json").read_text())["army_table"]
+    army_manifest = data_dir() / "datasets" / army_table / "manifest.json"
+    if not army_manifest.is_file():
+        raise SystemExit(f"no army table at {army_manifest.parent}: it names its policy table")
+    entities_format = table_state_format(
+        json.loads(army_manifest.read_text())["policy_table"]["name"]
+    )
+    size = write_file(out, model, inputs, extra, entities_format)
+    return {
+        "file": str(out),
+        "bytes": size,
+        "weights": network.weights(model),
+        "state_format": entities_format,
+    }
 
 
 def read_header(path: Path) -> dict[str, Any]:

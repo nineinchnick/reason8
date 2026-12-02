@@ -46,3 +46,13 @@ def test_vectors_cover_every_group_and_a_point_without_a_vector():
         assert any(decision["inputs"][f"{group}_dx"] for decision in decisions), group
     assert any(decision["inputs"]["vector_index"] < 0 for decision in decisions)
     assert any(any(decision["chosen"]) for decision in decisions)
+
+
+def test_header_names_the_state_format_of_the_entities(tmp_path):
+    model, inputs = export.synthetic_model()
+    extra = {"name": "test", "skill_quantiles": {}}
+    export.write_file(tmp_path / "old.r8army", model, inputs, extra)
+    export.write_file(tmp_path / "new.r8army", model, inputs, extra, entities_format=8)
+    # a file that does not say is of format 7 to the library
+    assert "state_format" not in export.read_header(tmp_path / "old.r8army")["settings"]
+    assert export.read_header(tmp_path / "new.r8army")["settings"]["state_format"] == 8

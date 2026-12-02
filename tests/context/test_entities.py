@@ -129,3 +129,13 @@ def test_a_unit_given_on_twice_in_one_frame_has_no_life_with_the_middle_owner():
     moving = pl.DataFrame({"replay": ["a"], "unit_def": ["armfido"], "moves": [True]})
     rows = entities.unit_rows(events, moving)
     assert rows.select("team", "from_frame", "until_frame").rows() == [(1, 0, 50), (3, 50, None)]
+
+
+def test_a_policy_table_with_positions_gives_entities_of_format_8(tmp_path):
+    assert entities.state_format(tmp_path) == 7  # no positions timeline: format 7
+    folder = tmp_path / "timelines" / "positions"
+    folder.mkdir(parents=True)
+    pl.DataFrame(schema=TIMELINES["positions"]).write_parquet(folder / "train.parquet")
+    assert entities.state_format(tmp_path) == 7  # games of format 7 leave it empty
+    tables(positions=((30, 160, 100),))["positions"].write_parquet(folder / "train.parquet")
+    assert entities.state_format(tmp_path) == 8

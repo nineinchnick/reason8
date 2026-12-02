@@ -47,6 +47,13 @@ The header holds:
 : The sizes of a sample: 128 units, 256 features, 160 metal spots, 16 orders
   of a batch, a grid of 24 × 24 cells of 32 map units, offsets in thousands of
   map units. The library refuses a file whose sizes are not its own.
+  `state_format` is the state format of the entities the policy was trained
+  on, which `reason8 policy export` reads from the policy table the samples
+  were made from: 8 when the table's training games have positions each
+  second, else 7. The library gives the policy the entities of that format
+  ([`in-game.md`](in-game.md#the-entities)); a file without it is of format 7,
+  as `neural_policy_v1_no_strategy`'s, and a format the library cannot give is
+  refused.
 
 `skill_quantiles`
 : The skill quantiles of training, from the trees' file the vector comes from:
