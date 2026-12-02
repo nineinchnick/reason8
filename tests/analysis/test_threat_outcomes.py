@@ -1,5 +1,6 @@
 """Tests for what happened at a threat (`reason8.analysis.threat_outcomes`)."""
 
+import numpy as np
 import polars as pl
 
 from reason8.analysis import army as analysis
@@ -65,3 +66,25 @@ def test_damage_taken_and_dealt_near_the_threat_in_its_span():
     assert found.select("damage_taken", "damage_dealt").rows() == [(50.0, 20.0)]
     without = threat_outcomes.threat_rows(game(), events, deaths, 3000)
     assert without.select("damage_taken", "damage_dealt").rows() == [(None, None)]
+
+
+def test_near_any_of_many_points_is_what_comparing_all_gives():
+    random = np.random.default_rng(1)
+    radius = 100.0
+    xs, zs = np.round(random.random(300) * 40) * 50, np.round(random.random(300) * 40) * 50
+    x, z = random.random(4000) * 2400 - 200, random.random(4000) * 2400 - 200
+    # points at the radius of a place, some exactly, where a nearest distance cannot decide
+    place = random.integers(0, 300, 1000)
+    angle = random.random(1000) * 2 * np.pi
+    x[:1000], z[:1000] = xs[place] + radius * np.cos(angle), zs[place] + radius * np.sin(angle)
+    x[:500:2], z[:500:2] = xs[place[:500:2]] + radius, zs[place[:500:2]]
+    x[-2:], z[-2:], xs[-1] = [np.nan, 5.0], [1.0, np.inf], np.nan
+    assert x.size * xs.size > threat_outcomes.PAIRS_COMPARED
+
+    found = threat_outcomes.near_any(x, z, xs, zs, radius)
+
+    places = np.unique(np.stack([xs, zs], axis=1), axis=0)
+    expected = threat_outcomes._compared(x, z, places, radius)
+    assert np.array_equal(found, expected)
+    assert expected[:500:2].all() and 0 < expected[1000:].sum() < 3000
+    assert not found[-2:].any()
