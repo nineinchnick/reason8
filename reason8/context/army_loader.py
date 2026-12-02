@@ -305,7 +305,7 @@ class ArmyGame:
 
     def at(self, frame: int, team: int) -> ArmyView:
         """What `team` knew at `frame` (`ArmyView`)."""
-        view = self.entities.at(frame, team).units
+        view = self.entities.units_at(frame, team)
         unit_class = self._classes(view["type"])
         army = np.isin(unit_class, ARMY_CLASSES) & view["finished"]
         own = army & (view["side"] == OWN)
