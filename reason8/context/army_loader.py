@@ -133,6 +133,8 @@ class ArmyGame:
         self.entities = entities
         self.type_class = type_class
         self.radar_type = entities.unknown_type
+        # whether each unit id moves (its last life's type), for the enemies of a view
+        self.moves_of = dict(zip(entities.unit_id.tolist(), entities.moves.tolist(), strict=False))
         self.life_order = np.lexsort((entities.from_frame, entities.unit_id))
         self.life_key = (
             entities.unit_id[self.life_order].astype(np.int64) << 32
@@ -289,8 +291,6 @@ class ArmyGame:
         own = army & (view["side"] == OWN)
         allied = army & (view["side"] == ALLY)
         enemy = view["side"] == ENEMY
-        game = self.entities
-        moves_of = dict(zip(game.unit_id.tolist(), game.moves.tolist(), strict=False))
 
         def pick(mask: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
             found = {name: view[name][mask] for name in names}
@@ -301,7 +301,7 @@ class ArmyGame:
         own_units.update(self._orders(own_units["unit_id"], frame))
         enemies = pick(enemy, ("unit_id", "type", "x", "z", "health", "in_sight"))
         enemies["moves"] = np.array(
-            [moves_of.get(int(unit), True) for unit in enemies["unit_id"]], bool
+            [self.moves_of.get(int(unit), True) for unit in enemies["unit_id"]], bool
         )
         # on radar only the team knows neither health nor whether it moves, and radar
         # shows it off its place (`radar_error`)
