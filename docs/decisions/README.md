@@ -47,3 +47,4 @@ number and add it to the list below, under its heading.
 ## Evaluation
 
 - [0016. Evaluate on held-out games, split by match, one step per decision](0016-evaluate-on-held-out-games.md)
+- [0020. Check fixed situations with scripted scenarios](0020-check-fixed-situations-with-scripted-scenarios.md)

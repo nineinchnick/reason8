@@ -83,6 +83,10 @@ and picks those worth playing, but it is not the goal.
 - Every model that is a candidate for the bot is played in the game, not only
   scored on replays; the paired games and their report
   ([`evaluation.md`](../reference/evaluation.md)) are the harness.
+- Fixed situations (a raid, a push, the commander in danger) are checked with
+  scripted scenarios next to the comparison
+  ([ADR 0020](0020-check-fixed-situations-with-scripted-scenarios.md)); they
+  do not decide.
 - Each game is checked from its engine log and replay before its result is
   used, because a broken AI leaves its team standing still while the game runs
   on.

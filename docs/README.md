@@ -85,6 +85,8 @@ The [index](decisions/README.md) lists every record under its subject.
   pings to its team about big fights, and their limits.
 - [0019](decisions/0019-report-through-an-event-file.md): how the bot reports
   what it did in a game, and what the engine log is for.
+- [0020](decisions/0020-check-fixed-situations-with-scripted-scenarios.md):
+  short games from fixed situations as local checks next to the 20 games.
 
 ## Reference
 
