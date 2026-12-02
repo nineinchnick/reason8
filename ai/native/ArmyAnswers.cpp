@@ -442,6 +442,9 @@ public:
 		if (facts != nullptr && facts->critter) {
 			return;
 		}
+		if (memory.Dying(enemyId, frame)) {
+			return;  // a destroyed unit the engine has not deleted yet
+		}
 		const bool sighted = engine->Unit_getHealth(Id(), enemyId) >= 0.f;
 		memory.Seen(enemyId, frame, position[0], position[2], sighted, defId, facts == nullptr || facts->moves);
 		// a sighting: enemy army entering sight or radar near the team's structures,
@@ -464,11 +467,9 @@ public:
 		if (pinging) {
 			EnemyLost(enemyId, frame);
 		}
-		if (answering) {
-			memory.Destroyed(enemyId, frame);  // the model's inputs remember it where it died
-		} else {
-			memory.Forget(enemyId);  // nothing reads it, and a new unit may get its id
-		}
+		// the engine tells the team of an enemy destroyed in its sight or on its
+		// radar only: it knows that one is gone (after the pings read where it was)
+		memory.Destroyed(enemyId, frame);
 	}
 
 	void UnitCreated(int unitId)
@@ -882,8 +883,8 @@ private:
 			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;
 			const int defId = engine->Unit_getDef(Id(), id);
 			const DefFacts* facts = defId >= 0 ? &FactsOf(defId) : nullptr;
-			if (facts != nullptr && facts->critter) {
-				continue;
+			if ((facts != nullptr && facts->critter) || memory.Dying(id, frame)) {
+				continue;  // also a destroyed unit the engine still lists: no enemy any more
 			}
 			memory.Seen(id, frame, position[0], position[2], inSight, defId, facts == nullptr || facts->moves);
 			radarPlaces[id] = {position[0], position[2]};
@@ -1272,8 +1273,8 @@ private:
 			}
 		}
 		for (const LiveUnit& unit : enemies) {
-			if (unit.defId >= 0 && FactsOf(unit.defId).critter) {
-				continue;  // Gaia's, which the samples leave out
+			if ((unit.defId >= 0 && FactsOf(unit.defId).critter) || memory.Dying(unit.id, stateFrame)) {
+				continue;  // Gaia's, which the samples leave out, and a destroyed unit the engine still lists
 			}
 			ArmyEntities::Enemy enemy;
 			enemy.id = unit.id;
