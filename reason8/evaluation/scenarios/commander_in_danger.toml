@@ -1,0 +1,54 @@
+# The commander in danger.
+#
+# Three minutes into a game the bot has its commander, a bot lab, three
+# extractors, some energy, a builder and three fighters at a front position
+# of the isthmus. Ten enemy units wait out of sight to the north-east and at
+# 20 s walk into the base with fight orders, to where the commander starts
+# and then round the lab and the extractors, where it works. Six of them
+# outrange the commander's laser: a commander that stays and fights dies.
+
+description = "An early enemy group walks into the base, where the commander works"
+map = "Supreme Isthmus v2.1"
+minutes = 4
+
+[bot]
+side = "Armada"
+start = [4595, 7440]
+units = [
+    ["armcom", 4595, 7440],
+    ["armlab", 4368, 7408],
+    ["armmex", 4520, 7208],
+    ["armmex", 4504, 7592],
+    ["armmex", 4872, 7400],
+    ["armsolar", 4704, 7616],
+    ["armsolar", 4800, 7616],
+    ["armwin", 4224, 7248],
+    ["armwin", 4288, 7248],
+    ["armwin", 4224, 7312],
+    ["armck", 4300, 7560],
+    ["armpw", 4760, 7240],
+    ["armpw", 4800, 7240],
+    ["armpw", 4840, 7240],
+]
+
+[enemy]
+side = "Cortex"
+start = [7729, 4835]
+units = [
+    ["corthud", 6060, 5880],
+    ["corthud", 6108, 5880],
+    ["corthud", 6156, 5880],
+    ["corthud", 6060, 5928],
+    ["corthud", 6108, 5928],
+    ["corthud", 6156, 5928],
+    ["corak", 6060, 5976],
+    ["corak", 6108, 5976],
+    ["corak", 6156, 5976],
+    ["corak", 6204, 5976],
+]
+
+# To the commander's start, then round the base and back to its start.
+[[enemy.orders]]
+second = 20
+order = "fight"
+path = [[4595, 7440], [4368, 7408], [4504, 7592], [4872, 7400], [4520, 7208], [4595, 7440]]
