@@ -2,11 +2,13 @@
 
 Usage::
 
-    # the raid on the extractors, seeds 1 to 3, each played twice, one game at a time
+    # the raid on the extractors: 10 games (seeds 1 to 10), one at a time
     uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \\
         --game "Beyond All Reason test-32018-ad135b9" \\
-        --engine-dir data/bar/engine-variants/reason8 --seeds 3 --repeats 2 \\
+        --engine-dir data/bar/engine-variants/reason8 \\
         --ai-option army_model=on --out data/eval/scenarios/raid-army-on
+    # every scenario of the repo, each into its own folder of --out
+    uv run reason8 eval scenario all ... --out data/eval/scenarios/army-on
     # the games of a folder played before, measured again from their files
     uv run reason8 eval scenario raid_on_extractors ... --measure-again \\
         --out data/eval/scenarios/raid-army-on
@@ -41,6 +43,8 @@ log, replay, state file and event file, and ``result.json``; a game that has one
 played again. The table printed at the end has each measure's mean and spread over the
 games of the folder: the spread between games of one setup is what a difference between two
 builds has to beat.
+The seed does not make two games alike (the bot draws its orders anew in every game), so a
+comparison is 10 games a build, whatever their seeds.
 """
 
 from __future__ import annotations
@@ -68,6 +72,9 @@ ORDERS_WIDGET = headless_run.STATE_WIDGET.with_name("reason8_scenario_orders.lua
 ORDERS_SETTING = "Reason8ScenarioOrders"
 STATE_NAME = "state.jsonl.gz"
 RESULT_NAME = "result.json"
+SPREAD_NAME = "spread.json"
+#: In place of a scenario's name: every scenario of the repo.
+ALL = "all"
 BOT_TEAM, ENEMY_TEAM = 0, 1
 ORDER_KINDS = ("move", "fight", "patrol")
 FRAMES_PER_SECOND = 30
@@ -595,13 +602,26 @@ def spread_text(table: Mapping[str, Mapping]) -> str:
     return "\n".join(lines)
 
 
+def scenario_names() -> list[str]:
+    """The scenarios of the repo, by name."""
+    return sorted(path.stem for path in SCENARIO_DIR.glob("*.toml"))
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("scenario", help="a scenario's name (reason8/evaluation/scenarios) or file")
+    parser.add_argument(
+        "scenario",
+        help=f"a scenario's name (reason8/evaluation/scenarios), a file, or '{ALL}' for every "
+        "scenario of the repo, each into its own folder of --out",
+    )
     parser.add_argument("--data-dir", required=True, help="content dir (reason8 headless setup)")
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine-dir", help="engine with the AI installed (reason8 bot build)")
     parser.add_argument("--ai", default="Reason8", help="the AI that plays the bot's team")
-    parser.add_argument("--seeds", default="1", help="3 (1 to 3), 5-12 or 1,4,9")
+    parser.add_argument(
+        "--seeds",
+        default="10",
+        help="10 (1 to 10, the default: the games of a comparison), 5-12 or 1,4,9",
+    )
     parser.add_argument("--repeats", type=int, default=1, help="games per seed")
     parser.add_argument("--timeout", type=float, default=900, help="seconds per game")
     parser.add_argument(
@@ -619,21 +639,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, required=True, help="folder of the games")
 
 
-def run(args: argparse.Namespace) -> int:
-    scenario = load_scenario(args.scenario)
+def play_scenario(
+    scenario: Scenario, out_dir: Path, args: argparse.Namespace, unit_defs: Mapping[str, UnitDef]
+) -> list[str]:
+    """Play the games of one scenario into `out_dir`, print its table and return the names
+    of the games that failed."""
     data_dir = Path(args.data_dir).resolve()
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
-    unit_defs = game_unit_defs(data_dir, args.game)
-    check_units(scenario, unit_defs)
     options = parse_options(args.ai_option)
-    args.out.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     failed = []
     # one game at a time: a scenario is short, and its numbers are compared between games
     for seed in parse_seeds(args.seeds):
         for repeat in range(1, args.repeats + 1):
+            game_dir = out_dir / f"{seed:03d}-{repeat}"
             result = play_game(
                 scenario,
-                args.out / f"{seed:03d}-{repeat}",
+                game_dir,
                 game=args.game,
                 ai=args.ai,
                 seed=seed,
@@ -646,17 +668,31 @@ def run(args: argparse.Namespace) -> int:
             )
             run_facts = result["run"]
             print(
-                f"{result['game']} {'ok' if result['ok'] else 'FAILED'}: "
+                f"{scenario.name} {result['game']} {'ok' if result['ok'] else 'FAILED'}: "
                 f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
                 flush=True,
             )
             if not result["ok"]:
-                failed.append(result["game"])
-    results = collect(args.out)
+                failed.append(f"{scenario.name} {result['game']}")
+    results = collect(out_dir)
     table = spread(results)
-    (args.out / "spread.json").write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
+    (out_dir / SPREAD_NAME).write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
     print(f"{scenario.name}: {sum(1 for result in results if result.get('ok'))} games")
     print(spread_text(table))
+    return failed
+
+
+def run(args: argparse.Namespace) -> int:
+    unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
+    if args.scenario == ALL:
+        scenarios = [(load_scenario(name), args.out / name) for name in scenario_names()]
+    else:
+        scenarios = [(load_scenario(args.scenario), args.out)]
+    for scenario, _ in scenarios:
+        check_units(scenario, unit_defs)
+    failed = []
+    for scenario, out_dir in scenarios:
+        failed += play_scenario(scenario, out_dir, args, unit_defs)
     if failed:
-        print("failed: " + " ".join(failed))
+        print("failed: " + ", ".join(failed))
     return 1 if failed else 0
