@@ -284,6 +284,30 @@ void TestMemory()
 	// mobile units are forgotten after two minutes, structures are not
 	found = memory.At(160 + army::REMEMBER_MOBILE + 1);
 	EXPECT(found.size() == 1 && found[0].unitId == 3);
+	// a structure out of sight long enough whose place the team sees is gone; one
+	// that left sight since, a mobile unit and one whose place it does not see stay
+	EnemyMemory gone;
+	gone.Seen(1, 100, 10.f, 20.f, true, 7, true);
+	gone.Seen(3, 100, 500.f, 500.f, true, 9, false);
+	gone.Seen(4, 100, 900.f, 900.f, true, 9, false);
+	gone.Seen(5, 100, 500.f, 600.f, true, 9, false);
+	gone.Present(std::set<int>{5}, 160);
+	gone.Present(std::set<int>{}, 400);
+	int asked = 0;
+	const auto sees = [&](float x, float) {
+		++asked;
+		return x == 500.f;
+	};
+	gone.ForgetGone(159, sees);  // 3 left sight at 160: a frame short
+	EXPECT(asked == 0 && gone.At(450).size() == 4);
+	gone.ForgetGone(160, sees);
+	found = gone.At(450);
+	EXPECT(asked == 2 && found.size() == 3);
+	for (const auto& enemy : found) {
+		EXPECT(enemy.unitId != 3);
+	}
+	gone.ForgetGone(400, sees);  // 5 left at 400, and its place is in sight
+	EXPECT(asked == 4 && gone.At(450).size() == 2);
 	// seen again: no longer remembered
 	memory.Seen(3, 9000, 500.f, 500.f, true, 9, false);
 	EXPECT(memory.At(9000).empty());

@@ -555,9 +555,10 @@ private:
 };
 
 /* The enemy the team saw and does not see now, at the last place it saw it
- * (reason8.context.army_loader.ArmyGame.remembered): structures always, mobile
- * units for REMEMBER_MOBILE; the type known if it was ever in sight. One the
- * team saw destroyed is not remembered (Destroyed). */
+ * (reason8.context.army_loader.ArmyGame.remembered): structures always (for a
+ * model of state format 8, until the team sees their place without them:
+ * ForgetGone), mobile units for REMEMBER_MOBILE; the type known if it was ever
+ * in sight. One the team saw destroyed is not remembered (Destroyed). */
 class EnemyMemory {
 public:
 	struct Remembered {
@@ -624,6 +625,23 @@ public:
 	{
 		const auto found = dying.find(unitId);
 		return found != dying.end() && frame - found->second <= army::DYING_FRAMES;
+	}
+
+	/* Forgets the remembered structures out of sight since `before` or earlier
+	 * whose place `inSight(x, z)` says the team sees, as the table forgets a
+	 * structure destroyed out of sight at the first coverage grid of state
+	 * format 8 after its death that has its square in sight. The team cannot
+	 * know of that death and takes the structure for gone, since it is not
+	 * where the team looks; that also forgets one that still stands unseen
+	 * there, cloaked. */
+	template <typename InSight>
+	void ForgetGone(int before, InSight inSight)
+	{
+		for (auto entry = entries.begin(); entry != entries.end();) {
+			const Entry& seen = entry->second;
+			const bool gone = !seen.visible && !seen.moves && seen.until <= before && inSight(seen.x, seen.z);
+			entry = gone ? entries.erase(entry) : std::next(entry);
+		}
 	}
 
 	/* Where the team last saw `unitId` and its type (-1 unless once in sight),

@@ -1250,7 +1250,16 @@ The inputs
   an enemy in its sight or on its radar, and which the table does not remember
   either), and the allies' army. Places are those of the state export's
   snapshots, as for the policy; an enemy on radar only has no type, no health,
-  and the place radar shows.
+  and the place radar shows. For a model of state format 8
+  ([By the model's state format](#the-entities)) units are placed each second,
+  structures in sight have their health, the enemy is followed each second
+  (where radar shows a blip and where a remembered enemy was last seen), and a
+  remembered structure is forgotten once the team sees its place without it,
+  looked for at each snapshot in BARb's sight map when it has been out of
+  sight for 5 s or more. The table forgets a structure destroyed out of sight
+  at the first 5 s coverage grid that has its square in sight; the library
+  cannot know of that death, only that the place is in sight and the structure
+  is not, so it also forgets one that stands there cloaked.
 
 The answer
 : Gestures, one after the other, each one action: an answer drawn from the
