@@ -151,7 +151,7 @@ class TableGame:
         else:
             from reason8.headless.state import read_lines
 
-            game = tables.to_tables(read_lines(state), tables.replay_name(state))
+            game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
         rows = game["game"]
         name = rows["replay"][0]
         # the library places units as the 5 s snapshots of format 7 do: compare
