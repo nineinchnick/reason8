@@ -337,6 +337,22 @@ def test_commander_lost(tmp_path):
     assert measures["commander_health"] == 0
 
 
+def test_god_mode_and_orders_are_read_from_the_engine_log(tmp_path):
+    log = tmp_path / "infolog.txt"
+    log.write_text(
+        "[f=0000030] [GodModeAction] god-mode enabled (all teams)\n"
+        "[f=0000300] [R8] scenario order: frame 300, team 1, 8 units, fight to 5720, 6184\n"
+        "[f=0000300] [R8] scenario order: frame 300, team 1, 8 units, fight to 1, 2, queued\n"
+        "[f=0000900] [R8] scenario order: frame 900, team 1, 0 units, move to 1, 2\n",
+        encoding="utf-8",
+    )
+    assert scenario.god_mode_on(log) and scenario.orders_given(log) == 2
+    log.write_text(
+        "[f=0000030] [GodModeAction] god-mode enabled (allied teams)\n", encoding="utf-8"
+    )
+    assert not scenario.god_mode_on(log) and scenario.orders_given(log) == 0
+
+
 def test_spread_leaves_out_failed_games_and_missing_values():
     def result(ok, lost, send):
         measures = dict.fromkeys(MEASURES, 0) | {"extractors_lost": lost, "first_send_s": send}
