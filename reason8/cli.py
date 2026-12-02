@@ -43,6 +43,7 @@ from reason8.evaluation import fights as evaluation_fights
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation import openings as evaluation_openings
 from reason8.evaluation import report as evaluation_report
+from reason8.evaluation import scenario as evaluation_scenario
 from reason8.game import maps, positions
 from reason8.headless import batch, batch_list, run, setup, state
 from reason8.headless import tables as state_tables
@@ -149,6 +150,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("openings", evaluation_openings, "tell the bot's openings from human ones"),
             ("breakdown", evaluation_breakdown, "break each team's game down by minute"),
             ("fights", evaluation_fights, "measure every threat's fight and compare two runs"),
+            ("scenario", evaluation_scenario, "play a short game from a fixed situation"),
         ],
     ),
     (
