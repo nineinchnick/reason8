@@ -625,3 +625,33 @@ def test_kept_roles_get_columns_before_the_tables_own(tmp_path):
     assert manifest["unit_roles"]["roles"][0] == "zzz"
     assert manifest["unit_roles"]["kept"] == ["zzz"]
     assert "own_done_zzz" in check.load_rows(out).columns
+
+
+def test_split_parts_reads_each_part_once_into_every_target(tmp_path):
+    first = pl.DataFrame({"split": ["train", "test"], "rows": [1, 2], "more": [0.5, 1.5]})
+    second = pl.DataFrame({"split": ["test", "test"], "rows": [3, 4]})
+    none = pl.DataFrame(schema=first.schema)
+    for name, frame in (("a", first), ("b", second), ("c", none)):
+        frame.write_parquet(tmp_path / f"{name}.parquet")
+    parts = [tmp_path / f"{name}.parquet" for name in "abc"]
+    targets = {split: tmp_path / f"{split}.parquet" for split in ("train", "test", "validation")}
+
+    written = table.split_parts(
+        parts,
+        {
+            target: lambda frame, split=split: frame.filter(pl.col("split") == split).drop("split")
+            for split, target in targets.items()
+        },
+    )
+
+    assert [written[targets[split]] for split in targets] == [1, 3, 0]
+    # every target has the columns and types of the first part, null where a part lacks one
+    assert pl.read_parquet(targets["test"]).to_dict(as_series=False) == {
+        "rows": [2, 3, 4],
+        "more": [1.5, None, None],
+    }
+    assert pl.read_parquet(targets["validation"]).schema == {"rows": pl.Int64, "more": pl.Float64}
+    one = tmp_path / "one.parquet"
+    assert table.append_parts(parts, one, lambda frame: frame.drop("split")) == 4
+    assert pl.read_parquet(one)["rows"].to_list() == [1, 2, 3, 4]
+    assert not list(tmp_path.glob("*.tmp"))

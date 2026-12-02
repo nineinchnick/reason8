@@ -992,61 +992,77 @@ def build_table(
 DECISION = ["match_id", "player_slot", "decision_index"]
 
 
+def split_parts(
+    parts: Sequence[Path],
+    targets: Mapping[Path, Callable[[pl.DataFrame], pl.DataFrame]],
+) -> dict[Path, int]:
+    """Write the rows of the Parquet files `parts`, in their order, into the files of
+    `targets`, each of which gets every part passed through its function; the rows written
+    to each. Every part is read once and only one is in memory at a time: streaming the
+    hundreds of columns of the whole-game table took 11 GB with 4 threads, and a sort of
+    all of them more. Columns a part lacks are null, and every part takes the types of the
+    first."""
+    writers: dict[Path, pq.ParquetWriter] = {}
+    schemas: dict[Path, dict[str, pl.DataType]] = {}
+    written = dict.fromkeys(targets, 0)
+    temporary = {target: target.with_name(target.name + ".tmp") for target in targets}
+    try:
+        for part in parts:
+            read = pl.read_parquet(part)
+            for target, rows in targets.items():
+                frame = rows(read)
+                schema = schemas.setdefault(target, dict(frame.schema))
+                frame = frame.select(
+                    [
+                        (pl.col(name) if name in frame.columns else pl.lit(None))
+                        .cast(dtype)
+                        .alias(name)
+                        for name, dtype in schema.items()
+                    ]
+                )
+                if frame.height == 0:
+                    continue
+                table = frame.to_arrow()
+                if target not in writers:
+                    writers[target] = pq.ParquetWriter(
+                        temporary[target], table.schema, compression="zstd"
+                    )
+                writers[target].write_table(table.cast(writers[target].schema))
+                written[target] += frame.height
+                del frame, table
+            del read
+    finally:
+        for writer in writers.values():
+            writer.close()
+    for target in targets:
+        if target not in writers:
+            pl.DataFrame(schema=schemas.get(target, {})).write_parquet(temporary[target])
+        os.replace(temporary[target], target)
+    return written
+
+
 def append_parts(
     parts: Sequence[Path],
     target: Path,
     rows: Callable[[pl.DataFrame], pl.DataFrame] = lambda frame: frame,
 ) -> int:
     """Write the rows of the Parquet files `parts`, in their order and each passed through
-    `rows`, into one file `target`, one part at a time; the rows written. Only one part is
-    in memory at once: streaming the hundreds of columns of the whole-game table took 11 GB
-    with 4 threads, and a sort of all of them more. Columns a part lacks are null, and
-    every part takes the types of the first."""
-    writer: pq.ParquetWriter | None = None
-    schema: dict[str, pl.DataType] | None = None
-    written = 0
-    temporary = target.with_name(target.name + ".tmp")
-    try:
-        for part in parts:
-            frame = rows(pl.read_parquet(part))
-            if schema is None:
-                schema = dict(frame.schema)
-            frame = frame.select(
-                [
-                    (pl.col(name) if name in frame.columns else pl.lit(None))
-                    .cast(dtype)
-                    .alias(name)
-                    for name, dtype in schema.items()
-                ]
-            )
-            if frame.height == 0:
-                continue
-            table = frame.to_arrow()
-            if writer is None:
-                writer = pq.ParquetWriter(temporary, table.schema, compression="zstd")
-            writer.write_table(table.cast(writer.schema))
-            written += frame.height
-            del frame, table
-    finally:
-        if writer is not None:
-            writer.close()
-    if writer is None:
-        pl.DataFrame(schema=schema or {}).write_parquet(temporary)
-    os.replace(temporary, target)
-    return written
+    `rows`, into one file `target`, one part at a time (`split_parts`); the rows written."""
+    return split_parts(parts, {target: rows})[target]
 
 
 def write_splits(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
     """Write the rows of the `parts` into one file per split in `work_dir`, a part at a
-    time (`append_parts`); the rows of each."""
-    return {
-        split: append_parts(
-            parts,
-            work_dir / f"{split}.parquet",
-            lambda frame, split=split: frame.filter(pl.col("split") == split).drop("split"),
-        )
-        for split, _ in openings.SPLITS
-    }
+    time, each read once (`split_parts`); the rows of each."""
+    targets = {split: work_dir / f"{split}.parquet" for split, _ in openings.SPLITS}
+    written = split_parts(
+        parts,
+        {
+            target: lambda frame, split=split: frame.filter(pl.col("split") == split).drop("split")
+            for split, target in targets.items()
+        },
+    )
+    return {split: written[target] for split, target in targets.items()}
 
 
 def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
