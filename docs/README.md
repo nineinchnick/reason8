@@ -87,6 +87,9 @@ The [index](decisions/README.md) lists every record under its subject.
   what it did in a game, and what the engine log is for.
 - [0020](decisions/0020-check-fixed-situations-with-scripted-scenarios.md):
   short games from fixed situations as local checks next to the 20 games.
+- [0021](decisions/0021-look-for-the-cheapest-cause-before-changing-the-model.md):
+  the order in which the causes of a failure are looked for, and the checks a
+  change passes.
 
 ## Reference
 
