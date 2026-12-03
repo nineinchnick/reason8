@@ -54,7 +54,7 @@ PEAK_GB = {
     "policy": 3.1,
     "policy samples": 1.6,
     "army": 1.2,
-    "army samples": 1.5,
+    "army samples": 4.5,
 }
 TREES = Path("whole_game") / "builder_v2.json"
 
