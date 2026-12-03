@@ -48,11 +48,11 @@ which the estimates add back (a factor of 50.5).
 
 | step           |  sample | 2,991 games | worker-hours | peak per process |
 | -------------- | ------: | ----------: | -----------: | ---------------: |
-| decision table |   48 MB |      2.4 GB | 2.6 (1 only) |           3.0 GB |
+| decision table |   48 MB |      2.4 GB | 2.6 (1 only) |           3.5 GB |
 | policy table   |  307 MB |     15.5 GB |          1.9 |           3.1 GB |
 | policy samples | 1.69 GB |       85 GB |          7.0 |           1.6 GB |
 | army table     |  124 MB |      6.3 GB |          7.6 |           1.2 GB |
-| army samples   |  468 MB |     23.6 GB |           22 |           1.5 GB |
+| army samples   |  468 MB |     23.6 GB |           22 |           4.5 GB |
 | all            |         |      133 GB |           41 |                  |
 
 The decision table is joined in one process, 4 games at a time; the other
