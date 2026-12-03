@@ -1,0 +1,332 @@
+/* Tests of Sharing.h: who gets the next builder, which builder the giver
+ * keeps, whom a team pays, how much and when, who paid, and who takes the
+ * tech role of a side. ai/native/build.sh compiles and runs it before it
+ * builds the library:
+ *
+ *   g++ -std=c++20 -O2 -I ai/native ai/native/test_sharing.cpp -o test_sharing
+ *
+ * GPL-2.0-or-later. */
+
+#include "Sharing.h"
+
+#include <cstdio>
+#include <limits>
+#include <string>
+
+using namespace reason8;
+using namespace reason8::sharing;
+
+namespace {
+
+int failures = 0;
+
+void Expect(bool condition, const std::string& what, int line)
+{
+	if (!condition) {
+		if (failures < 20) {
+			std::fprintf(stderr, "test_sharing.cpp:%d: %s\n", line, what.c_str());
+		}
+		++failures;
+	}
+}
+
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+/* A builder's price for the tests: the game's are near it. */
+constexpr float PRICE = 450.f;
+
+Teammate Mate(int team, bool backSeat, float distance)
+{
+	Teammate teammate;
+	teammate.team = team;
+	teammate.backSeat = backSeat;
+	teammate.distance = distance;
+	return teammate;
+}
+
+/* One side of a map as players' games have it: a tech seat and an air seat at
+ * the back, a second tech seat and two fronts ahead; and the other side's
+ * tech seat far away. */
+std::vector<Seat> Seats()
+{
+	return {
+		{"P1", 1000.f, 1000.f, "tech"},
+		{"P2", 2000.f, 500.f, "air"},
+		{"P3", 3000.f, 2000.f, "front/tech"},
+		{"P4", 3500.f, 1000.f, "front"},
+		{"P5", 3500.f, 3000.f, "front"},
+		{"P6", 9000.f, 9000.f, "tech"},
+	};
+}
+
+void TestNextToServe()
+{
+	EXPECT(NextToServe({}) == -1);
+	// back seats first, then the nearest
+	std::vector<Teammate> team = {Mate(1, false, 500.f), Mate(2, true, 3000.f), Mate(3, false, 400.f), Mate(4, true, 2000.f)};
+	EXPECT(NextToServe(team) == 4);
+	team[3].served = true;
+	EXPECT(NextToServe(team) == 2);
+	team[1].holdsOne = true;  // whoever gave it
+	EXPECT(NextToServe(team) == 3);
+	team[2].makesOwn = true;  // builds its own factory
+	EXPECT(NextToServe(team) == 1);
+	team[0].served = true;
+	EXPECT(NextToServe(team) == -1);
+
+	// one that paid comes before a back seat that did not, and the nearest of two that paid
+	std::vector<Teammate> payers = {Mate(1, true, 100.f), Mate(2, false, 900.f), Mate(3, false, 800.f)};
+	payers[1].paid = true;
+	EXPECT(NextToServe(payers) == 2);
+	payers[2].paid = true;
+	EXPECT(NextToServe(payers) == 3);
+	payers[0].paid = true;
+	EXPECT(NextToServe(payers) == 1);
+	// paying does not get a second builder
+	payers[0].holdsOne = true;
+	EXPECT(NextToServe(payers) == 3);
+
+	// as near: the lower team, in either order
+	EXPECT(NextToServe({Mate(5, false, 700.f), Mate(2, false, 700.f)}) == 2);
+	EXPECT(NextToServe({Mate(2, false, 700.f), Mate(5, false, 700.f)}) == 2);
+	// a teammate whose start is not known comes after those whose is
+	const float unknown = std::numeric_limits<float>::max();
+	EXPECT(NextToServe({Mate(1, false, unknown), Mate(4, false, 9000.f)}) == 4);
+	EXPECT(NextToServe({Mate(3, false, unknown), Mate(1, false, unknown)}) == 1);
+}
+
+void TestGives()
+{
+	// nobody waits: the team's own
+	EXPECT(!Gives(1, 0, false));
+	EXPECT(!Gives(7, 2, false));
+	// the first ones made are given away
+	for (int made = 1; made < OWN_BUILDER_AT; ++made) {
+		EXPECT(Gives(made, 0, true));
+	}
+	// then one is kept, and the later ones given again
+	EXPECT(!Gives(OWN_BUILDER_AT, 0, true));
+	EXPECT(Gives(OWN_BUILDER_AT + 1, 1, true));
+	// the kept one died: the next is kept
+	EXPECT(!Gives(OWN_BUILDER_AT + 2, 0, true));
+	// a builder it got from someone else counts as its own
+	EXPECT(Gives(OWN_BUILDER_AT, 1, true));
+	EXPECT(Gives(1, 1, true));
+}
+
+void TestPayTo()
+{
+	EXPECT(PayTo({}) == -1);  // nobody started a factory: nobody is paid
+	const Payee front{3, false, 500.f};
+	const Payee tech{7, true, 4000.f};
+	const Payee other{5, false, 300.f};
+	EXPECT(PayTo({front}) == 3);
+	EXPECT(PayTo({front, tech, other}) == 7);  // the tech seat's, however far
+	EXPECT(PayTo({front, other}) == 5);        // else the nearest
+	EXPECT(PayTo({{6, false, 300.f}, {2, false, 300.f}}) == 2);
+}
+
+void TestPayment()
+{
+	EXPECT(Room(100.f, 1000.f, 0.99f) == 890.f);
+	// the payment is the builder's price, whatever the game says it is
+	for (const float price : {PRICE, 310.f, 590.f}) {
+		EXPECT(SpareFrom(price) == price + KEPT_METAL);  // what is left is players' reserve
+		EXPECT(Payment(SpareFrom(price), 1000.f, price) == price);
+		EXPECT(Payment(SpareFrom(price) - 1.f, 1000.f, price) == 0.f);  // cannot spare it yet
+		EXPECT(Payment(2000.f, price - 1.f, price) == 0.f);  // would not fit: the game would cut it
+		EXPECT(Payment(2000.f, price, price) == price);
+	}
+	// a dearer builder is paid for later, with the same metal held
+	EXPECT(Payment(600.f, 1000.f, 310.f) == 310.f);
+	EXPECT(Payment(600.f, 1000.f, 590.f) == 0.f);
+	EXPECT(Payment(0.f, 0.f, PRICE) == 0.f);
+	// a builder without a price is not paid for
+	EXPECT(Payment(2000.f, 1000.f, 0.f) == 0.f);
+	EXPECT(Payment(2000.f, 1000.f, -1.f) == 0.f);
+
+	// the payment left: the stored metal dropped by most of it, whatever came in meanwhile
+	EXPECT(HasLeft(700.f, 250.f, PRICE));
+	EXPECT(HasLeft(700.f, 330.f, PRICE));
+	// refused: the metal only moved as income and spending move it
+	EXPECT(!HasLeft(700.f, 760.f, PRICE));
+	EXPECT(!HasLeft(700.f, 600.f, PRICE));
+}
+
+void TestPayers()
+{
+	using Teams = std::vector<int>;
+	const float least = SeenFrom(PRICE);
+	EXPECT(least > 0.f && least < PRICE);
+	EXPECT(Payers(0.f, {{1, 450.f}}, PRICE).empty());  // sent to someone else
+	EXPECT(Payers(450.f, {}, PRICE).empty());
+	EXPECT(Payers(450.f, {{1, 450.f}, {2, 3.f}}, PRICE) == Teams{1});
+	EXPECT(Payers(least, {{1, least}}, PRICE) == Teams{1});
+	EXPECT(Payers(least - 1.f, {{1, 450.f}}, PRICE).empty());
+	EXPECT(Payers(450.f, {{1, least - 1.f}}, PRICE).empty());  // the game's share of a full storage
+	// what counts follows the price: the same metal pays for a cheap builder, not for a dear one
+	EXPECT(Payers(200.f, {{1, 200.f}}, 310.f) == Teams{1});
+	EXPECT(Payers(200.f, {{1, 200.f}}, 590.f).empty());
+	// without a price nothing is a payment
+	EXPECT(Payers(450.f, {{1, 450.f}}, 0.f).empty());
+	// two in one second: both, the larger first, the lower team of two as large
+	EXPECT((Payers(900.f, {{1, 400.f}, {2, 500.f}}, PRICE) == Teams{2, 1}));
+	EXPECT((Payers(900.f, {{4, 450.f}, {2, 450.f}}, PRICE) == Teams{2, 4}));
+	// one of two sent its metal to someone else: what arrived is explained by one
+	EXPECT((Payers(450.f, {{4, 450.f}, {2, 450.f}}, PRICE) == Teams{2}));
+	// three in a second, one of them to someone else: the two largest
+	EXPECT((Payers(950.f, {{3, 450.f}, {5, 500.f}, {6, 300.f}}, PRICE) == Teams{5, 3}));
+}
+
+void TestSeats()
+{
+	const std::vector<Seat> seats = Seats();
+	EXPECT(NearestSeat({}, 0.f, 0.f) == -1);
+	EXPECT(NearestSeat(seats, 1100.f, 900.f) == 0);
+	EXPECT(NearestSeat(seats, 3400.f, 2900.f) == 4);
+	EXPECT(IsBackSeat("air") && IsBackSeat("front/tech") && IsBackSeat("tech"));
+	EXPECT(!IsBackSeat("front") && !IsBackSeat("sea") && !IsBackSeat(""));
+
+	// the side's tech seat, not the other side's
+	const std::vector<Start> side = {{0, 2000.f, 500.f}, {1, 3500.f, 1000.f}, {2, 3500.f, 3000.f}};
+	EXPECT(TechSeat(seats, side) == 0);
+	EXPECT(TechSeat(seats, {{8, 8000.f, 9000.f}}) == 5);
+	EXPECT(TechSeat(seats, {}) == -1);
+	EXPECT(TechSeat({{"P1", 0.f, 0.f, "front"}}, side) == -1);  // a map without one
+	// two tech seats on the side: the one nearer its middle
+	std::vector<Seat> two = seats;
+	two.push_back({"P7", 3000.f, 1400.f, "tech"});
+	EXPECT(TechSeat(two, side) == 6);
+}
+
+void TestTechRoleTaker()
+{
+	const std::vector<Seat> seats = Seats();
+	// nobody in the tech seat: the bot nearest to it, here the air seat's
+	const std::vector<Start> side = {{0, 2000.f, 500.f}, {1, 3500.f, 1000.f}, {2, 3500.f, 3000.f}};
+	EXPECT(TechRoleTaker(seats, 0, side, {0, 1, 2}) == 0);
+	EXPECT(TechRoleTaker(seats, 0, side, {1, 2}) == 1);  // team 0 is no bot
+	EXPECT(TechRoleTaker(seats, 0, side, {}) == -1);
+	// a teammate in the seat, a bot or not: nobody takes the role
+	std::vector<Start> held = side;
+	held.push_back({3, 1050.f, 950.f});
+	EXPECT(TechRoleTaker(seats, 0, held, {0, 1, 2}) == -1);
+	EXPECT(TechRoleTaker(seats, 0, held, {0, 1, 2, 3}) == -1);
+	// no tech seat
+	EXPECT(TechRoleTaker(seats, -1, side, {0, 1, 2}) == -1);
+	// as near: the lower team, in either order
+	const std::vector<Start> twins = {{4, 2000.f, 500.f}, {2, 2000.f, 500.f}};
+	EXPECT(TechRoleTaker(seats, 0, twins, {2, 4}) == 2);
+	EXPECT(TechRoleTaker(seats, 0, {twins[1], twins[0]}, {2, 4}) == 2);
+}
+
+void TestBoard()
+{
+	const std::vector<Seat> seats = Seats();
+	SideBoard board;
+	board.Join(0);
+	board.Join(1);
+	EXPECT(!board.Empty());
+	const std::vector<Start> seen = {{0, 2010.f, 510.f}, {1, 3500.f, 1000.f}, {2, 3500.f, 3000.f}};
+	// too early, then a bot that does not know its start yet
+	board.Started(1, 3500.f, 1000.f);
+	EXPECT(board.TechRole(ROLE_AFTER - 1, seats, seen) == SideBoard::UNDECIDED);
+	EXPECT(board.TechRole(ROLE_AFTER, seats, seen) == SideBoard::UNDECIDED);
+	board.Started(0, 2000.f, 500.f);
+	EXPECT(board.TechRole(ROLE_AFTER, seats, seen) == 0);
+	EXPECT(board.DecidedSeat() == 0);
+	// decided once: a later view does not change it
+	EXPECT(board.TechRole(ROLE_AFTER + SECOND, seats, {{0, 9000.f, 9000.f}}) == 0);
+
+	// a bot that never learns its start does not hold the others up for ever,
+	// and does not take the role, however near the others see it
+	SideBoard late;
+	late.Join(0);
+	late.Join(1);
+	late.Started(1, 3500.f, 1000.f);
+	EXPECT(late.IsBot(0) && late.IsBot(1) && !late.IsBot(2));
+	EXPECT(late.TechRole(ROLE_LATEST - 1, seats, seen) == SideBoard::UNDECIDED);
+	EXPECT(late.TechRole(ROLE_LATEST, seats, seen) == 1);
+
+	// a bot that left before the decision takes no part in it
+	SideBoard left;
+	left.Join(0);
+	left.Join(1);
+	left.Started(0, 2000.f, 500.f);
+	left.Started(1, 3500.f, 1000.f);
+	left.Leave(0);
+	EXPECT(left.TechRole(ROLE_AFTER, seats, {{1, 3500.f, 1000.f}, {2, 3500.f, 3000.f}}) == 1);
+
+	// a teammate that is no bot sits in the tech seat
+	SideBoard held;
+	held.Join(1);
+	held.Started(1, 3500.f, 1000.f);
+	EXPECT(held.TechRole(ROLE_AFTER, seats, {{1, 3500.f, 1000.f}, {5, 1000.f, 1000.f}}) == SideBoard::NOBODY);
+
+	// the asking bot did not see a bot of its side: the board's own start counts
+	SideBoard unseen;
+	unseen.Join(0);
+	unseen.Join(3);
+	unseen.Started(0, 2000.f, 500.f);
+	unseen.Started(3, 1000.f, 1000.f);
+	EXPECT(unseen.TechRole(ROLE_AFTER, seats, {{0, 2000.f, 500.f}}) == SideBoard::NOBODY);
+
+	// two bots pay one teammate in the same second: the second waits for room
+	SideBoard paying;
+	EXPECT(paying.Reserve(100, 7, 800.f, PRICE));
+	EXPECT(!paying.Reserve(100, 7, 800.f, PRICE));
+	EXPECT(paying.Reserve(100, 8, 800.f, PRICE));  // another teammate's storage
+	EXPECT(!paying.Reserve(100 + PAYMENT_LANDS - 1, 7, 800.f, PRICE));
+	// landed: the engine's room says what is left
+	EXPECT(!paying.Reserve(100 + PAYMENT_LANDS, 7, 350.f, PRICE));
+	EXPECT(paying.Reserve(100 + PAYMENT_LANDS, 7, 900.f, PRICE));
+	EXPECT(paying.Reserve(100 + PAYMENT_LANDS, 7, 900.f, PRICE));
+	EXPECT(!paying.Reserve(100 + PAYMENT_LANDS, 7, 900.f, PRICE));
+	EXPECT(!paying.Reserve(999, 7, 900.f, 0.f));
+	// each payee's room on its own, and each forgotten when it has landed
+	EXPECT(paying.Reserve(2000, 7, 500.f, PRICE));
+	EXPECT(paying.Reserve(2030, 8, 500.f, PRICE));
+	EXPECT(!paying.Reserve(2000 + PAYMENT_LANDS, 8, 500.f, PRICE));
+	EXPECT(paying.Reserve(2000 + PAYMENT_LANDS, 7, 500.f, PRICE));
+	EXPECT(paying.Reserve(2030 + PAYMENT_LANDS, 8, 500.f, PRICE));
+
+	// who paid whom, as the bots say
+	EXPECT(paying.PaidTo(7).empty());
+	paying.Paid(3, 7);
+	paying.Paid(5, 7);
+	paying.Paid(4, 8);
+	EXPECT((paying.PaidTo(7) == std::vector<int>{3, 5}));
+	EXPECT(paying.PaidTo(8) == std::vector<int>{4});
+
+	// two givers, one teammate: the second waits until the first gift is through
+	SideBoard giving;
+	EXPECT(giving.ReserveGift(600, 2));
+	EXPECT(!giving.ReserveGift(600, 2));
+	EXPECT(giving.ReserveGift(600, 3));
+	EXPECT(!giving.ReserveGift(600 + GIFT_WITHIN - 1, 2));
+	EXPECT(giving.ReserveGift(600 + GIFT_WITHIN, 2));
+
+	board.Leave(0);
+	board.Leave(1);
+	EXPECT(board.Empty());
+}
+
+}  // namespace
+
+int main()
+{
+	TestNextToServe();
+	TestGives();
+	TestPayTo();
+	TestPayment();
+	TestPayers();
+	TestSeats();
+	TestTechRoleTaker();
+	TestBoard();
+	if (failures > 0) {
+		std::fprintf(stderr, "test_sharing: %d failed\n", failures);
+		return 1;
+	}
+	std::printf("test_sharing: ok\n");
+	return 0;
+}
