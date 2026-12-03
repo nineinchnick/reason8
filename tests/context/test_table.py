@@ -395,7 +395,14 @@ def write_replay_tables(directory):
     return write_tables(directory, {REPLAY: document})
 
 
-def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECONDS, keep_roles=()):
+def build(
+    tmp_path,
+    sample,
+    cutoff_frame=180,
+    span_seconds=table.WHOLE_GAME_SECONDS,
+    keep_roles=(),
+    workers=1,
+):
     write_source(tmp_path / "source", {7: "train"}, cutoff_frame)
     write_state_tables(tmp_path / "state")
     write_replay_tables(tmp_path / "tables")
@@ -410,6 +417,7 @@ def build(tmp_path, sample, cutoff_frame=180, span_seconds=table.WHOLE_GAME_SECO
         map_list=MAP_LIST,
         span_seconds=span_seconds,
         keep_roles=keep_roles,
+        workers=workers,
         log=lambda _: None,
     )
     return out, manifest
@@ -625,6 +633,15 @@ def test_kept_roles_get_columns_before_the_tables_own(tmp_path):
     assert manifest["unit_roles"]["roles"][0] == "zzz"
     assert manifest["unit_roles"]["kept"] == ["zzz"]
     assert "own_done_zzz" in check.load_rows(out).columns
+
+
+def test_worker_processes_build_the_same_table(tmp_path):
+    here, _ = build(tmp_path / "here", SAMPLE)
+    there, manifest = build(tmp_path / "there", SAMPLE, workers=2)
+    assert manifest["counts"]["jobs_to_army_units_only"] == 1
+    for name in ("train", "validation", "test", "games", "builder_types"):
+        rows = pl.read_parquet(there / f"{name}.parquet")
+        assert rows.equals(pl.read_parquet(here / f"{name}.parquet"), null_equal=True), name
 
 
 def test_split_parts_reads_each_part_once_into_every_target(tmp_path):

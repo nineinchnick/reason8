@@ -56,11 +56,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -776,6 +778,7 @@ def build_table(
     span_seconds: int | None = WHOLE_GAME_SECONDS,
     games_per_chunk: int = GAMES_PER_CHUNK,
     keep_roles: Sequence[str] = (),
+    workers: int = 1,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
@@ -788,8 +791,9 @@ def build_table(
     them common (`roles_of_trees`: those a trees' file reads), before its own.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
-    ``<out_dir>.building/parts`` before the next; a stopped build keeps the chunks it
-    wrote and goes on with the rest.
+    ``<out_dir>.building/parts``; a stopped build keeps the chunks it wrote and goes on
+    with the rest. With `workers` above 1 that many processes join a chunk each at a time,
+    and each takes the memory of a chunk; with 1 the chunks are joined in this process.
 
     `sample` has a row per game (``match_id``, ``replay_file_name``, ``map``, ``split``);
     `source` is the opening dataset whose rows are used, `states` the directory of the
@@ -901,10 +905,21 @@ def build_table(
     joined = included.height - sum(chunk.height for _, chunk in todo)
     if joined:
         log(f"{joined} of {included.height} games joined before")
-    for part, chunk in todo:
-        _join_part(part, chunk, settings)
-        joined += chunk.height
-        log(f"{joined} of {included.height} games joined")
+    if workers > 1 and todo:
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(workers, mp_context=context) as pool:
+            futures = {
+                pool.submit(_join_part, part, chunk, settings): chunk.height for part, chunk in todo
+            }
+            for future in as_completed(futures):
+                future.result()
+                joined += futures[future]
+                log(f"{joined} of {included.height} games joined")
+    else:
+        for part, chunk in todo:
+            _join_part(part, chunk, settings)
+            joined += chunk.height
+            log(f"{joined} of {included.height} games joined")
     left_out: Counter[str] = Counter()
     for part in parts:
         left_out.update(json.loads(part.with_suffix(".json").read_text()))
@@ -1184,6 +1199,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"games joined at a time, which bounds the memory (default: {GAMES_PER_CHUNK})",
     )
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="processes that join a chunk each at a time (default: 1, in this process)",
+    )
+    parser.add_argument(
         "--keep-roles-of",
         type=Path,
         default=None,
@@ -1210,6 +1231,7 @@ def run(args: argparse.Namespace) -> int:
         span_seconds=args.span,
         games_per_chunk=args.games_per_chunk,
         keep_roles=roles_of_trees(args.keep_roles_of) if args.keep_roles_of else (),
+        workers=args.workers,
     )
     print(json.dumps(manifest["counts"], indent=2))
     return 0
