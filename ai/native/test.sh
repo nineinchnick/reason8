@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
-# army's state and pings, and the trees, the neural policy and the army model
-# against their test vectors (tests/models). build.sh runs it with the
+# army's state and pings, the sharing of builders, and the trees, the neural
+# policy and the army model against their test vectors (tests/models). build.sh runs it with the
 # compiler of the library before every build, CI with the system's compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
@@ -76,6 +76,7 @@ check test_policy "$models/policy_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army "$models/army_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army_state "" -I "$json_lib" jsoncpp.o
 check test_team_pings "" -I "$json_lib" jsoncpp.o
+check test_sharing ""
 
 if [ -z "$run" ]; then
 	echo "the tests' .exe built but not run: this system runs no Windows programs" >&2
