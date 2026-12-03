@@ -468,23 +468,25 @@ The next order
   the engine's commands for the order and follows it to its end (null when the
   model has no answers for the unit), `Reason8UsualSpot(x, z)` (a usual metal
   spot of the AI's position, in order), `Reason8BarbOrdered(builder, task)`
-  (BARb gave a unit left to it a task: an order for the model's history) and
-  `Reason8SetStart(position, role)`. What became of each order is kept in
-  `OrderBook.h`. The model sits behind one interface (`AnswerModel` in
-  `Model.h`): given the builder the order is for, a probability per answer.
-  The place or target sits behind another (`PlacesAndTargets` in
-  `PlacesAndTargets.h`): given the order and the candidates the game allows,
-  the one chosen. The bookkeeping of the orders the bot gives (places and
-  targets taken, a builder stuck, an order placed again) is in `OwnOrders.h`.
-  The learned trees are read and evaluated by `Trees.h`, their inputs computed
-  in `NextOrder.cpp` with the rules of `ModelInputs.h`; the mask and the
-  choice are in `Choice.h`. The parts without the engine have tests that
-  `build.sh` runs before every build: `test_next_order.cpp` (mask, choice,
-  stand-in, order history, the export's rounding, orders carried out and held
-  back), `test_own_orders.cpp` (the stand-in for places and targets, a stuck
-  builder, places and targets taken and refused) and `test_trees.cpp` (every
-  decision of the builder model's test vectors,
-  [`builder-model.md`](builder-model.md#test-vectors)).
+  (BARb gave a unit left to it a task: an order for the model's history),
+  `Reason8SetStart(position, role)` and `Reason8Seat(position, x, z, role)`
+  (every start position of the map, for
+  [Sharing second-tier builders](#sharing-second-tier-builders)). What became
+  of each order is kept in `OrderBook.h`. The model sits behind one interface
+  (`AnswerModel` in `Model.h`): given the builder the order is for, a
+  probability per answer. The place or target sits behind another
+  (`PlacesAndTargets` in `PlacesAndTargets.h`): given the order and the
+  candidates the game allows, the one chosen. The bookkeeping of the orders
+  the bot gives (places and targets taken, a builder stuck, an order placed
+  again) is in `OwnOrders.h`. The learned trees are read and evaluated by
+  `Trees.h`, their inputs computed in `NextOrder.cpp` with the rules of
+  `ModelInputs.h`; the mask and the choice are in `Choice.h`. The parts
+  without the engine have tests that `build.sh` runs before every build:
+  `test_next_order.cpp` (mask, choice, stand-in, order history, the export's
+  rounding, orders carried out and held back), `test_own_orders.cpp` (the
+  stand-in for places and targets, a stuck builder, places and targets taken
+  and refused) and `test_trees.cpp` (every decision of the builder model's
+  test vectors, [`builder-model.md`](builder-model.md#test-vectors)).
 
 The event file
 
@@ -1421,6 +1423,83 @@ What it logs
   busiest minute, the pings held back by kind and by limit, and the fights
   over and big; a team that pinged with the option off is an error.
 
+### Sharing second-tier builders
+
+Each bot gives second-tier builders to its team, pays for its own and takes
+the tech role of a side that has no teammate in its tech seat
+([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md));
+the AI option `share_builders` off turns all of it off. The rule and its
+numbers are in `ai/native/Sharing.h`, the game's side in
+`ai/native/SharingLive.cpp`; why these numbers is in
+[`sharing-second-tier-builders.md`](../research/sharing-second-tier-builders.md).
+The model still decides the factory: the sharing starts with a builder that a
+second-tier factory of the bot finished. A bot without a model, which BARb
+plays, does not share.
+
+What counts
+: A second-tier builder is a unit that moves, is no commander and builds a
+  metal extractor of the game's `techlevel` 2 or more; a second-tier factory
+  is a structure that builds one. The bot reads its teammates' units from the
+  engine once a second when it has a builder to give or metal to pay with: a
+  teammate holds a builder when it has a finished one, and techs when it has a
+  second-tier factory, built or being built.
+
+Seats
+: The script passes every start position of the map with its role
+  (`Reason8Seat`). A teammate's seat is the position nearest to where its
+  commander stands five seconds into the game; its role orders the gifts and
+  says which payee is the tech seat's.
+
+Giving
+: A builder the bot's factory finished goes to the next teammate that holds
+  none, does not tech and has had none from this bot: those that paid first,
+  then the back seats (air, tech, front/tech), then the nearest start. The bot
+  gives the first four it makes and keeps the fifth; while it holds one it
+  gives every following one that a teammate waits for. It sends one gift at a
+  time with the engine's send-units command and checks a second later that the
+  unit is the receiver's; a gift not carried out in 5 s goes to the next
+  teammate, and the refused one is tried again after a minute. After three
+  gifts in a row that the game did not carry out the bot gives no more in that
+  game: the game does not allow it, and each try stops the builder. Two bots
+  of a process do not give to the same teammate within 5 s.
+
+Paying
+: A bot without a second-tier builder or factory, that never had a builder,
+  pays once a teammate that techs (the tech seat's first, then the nearest).
+  It sends the price of the builder that teammate's factories make: the metal
+  cost in the game's unit definition, read while the bot plays, of the
+  cheapest second-tier builder among the build options of that teammate's
+  second-tier factories. It pays when it holds that price and 200 metal more
+  and the receiver's storage has room for the price below its share level,
+  counting the payments of the side's other bots still on their way. The
+  payment counts when the bot's stored metal has dropped by half of it 3 s
+  later; else the game refused it, and that teammate is not paid for a minute.
+
+Seeing a payment
+: The bots of a process tell each other who paid whom. A teammate that is no
+  bot of the process has paid when, in one second of the engine's counters,
+  the bot received at least 0.45 of its builder's price and that teammate sent
+  at least as much; its builder's price is that of the cheapest builder its
+  own second-tier factories make, built or being built, and without one that
+  of the game's cheapest second-tier builder. The counters hold only what the
+  engine moved itself: in a game with a tax on sharing the game moves the
+  metal, and a player's payment is not seen.
+
+The tech role
+: Five seconds into the game, when every bot of the side knows its start (or
+  after 30 s with those that do), the bots of a process decide once: if no
+  team of the side starts nearest to the side's tech seat, the bot nearest to
+  that seat sets its position and role as the model's inputs. The side's tech
+  seat is the position of role `tech` nearest to the middle of the side's
+  starts.
+
+What it logs
+: With the prefix `Reason8 sharing: team <id>:`, each gift, each gift the game
+  did not carry out, the payment sent, each payment seen and a tech role
+  taken; the same as events (`tech_role`, `unit_given`, `unit_not_given`,
+  `payment_sent`, `payment_not_sent`, `payment_seen`,
+  [`event-file.md`](event-file.md)).
+
 ### What a script can see and do
 
 Read from CircuitAI's script bindings (`src/circuit/script/*.cpp`).
@@ -1687,6 +1766,50 @@ model off) against stock BARb, 20.5 minutes each; per ally team of 8 bots:
   and every game passed `reason8 bot check`. With `team_pings=off` (seed 1
   from both sides, 20.5 minutes) each bot logged that it was off, followed no
   threats, and the replays hold no drawings.
+
+### Sharing second-tier builders
+
+Sixteen games of Supreme Isthmus, seeds 1 to 4 from both sides, with
+`share_builders` on and off: the bot (a trial neural policy of state format 8,
+`batch_cap` 1, the limits off, the army model off) against stock BARb, 20.5
+minutes each. Per team of the bot's side, next to players' games of 8 against
+8
+([`sharing-second-tier-builders.md`](../research/sharing-second-tier-builders.md)):
+
+| measure                                   |   on |  off | players |
+| ----------------------------------------- | ---: | ---: | ------: |
+| teams with a second-tier builder by 10:00 |  59% |   6% |     88% |
+| teams with a second-tier builder by 15:00 |  88% |   9% |     96% |
+| teams with a second-tier extractor, 10:00 |  27% |   3% |     65% |
+| teams with a second-tier extractor, 15:00 |  75% |  27% |     93% |
+| metal income at 10:00                     | 20.3 | 19.6 |    33.9 |
+| metal income at 15:00                     | 32.5 | 21.6 |    58.5 |
+| metal income at 20:00                     | 31.7 | 20.1 |    87.0 |
+| tech seat's factory, seconds to build     |  133 |  242 |      63 |
+| tech seat's factory finished, minute      |  5.7 |  8.4 |     5.2 |
+| built metal at 10:00, share of BARb's     | 104% |  99% |         |
+| built metal at 15:00, share of BARb's     | 103% |  84% |         |
+| built metal at 20:00, share of BARb's     |  75% |  52% |         |
+
+- With sharing on the tech seat gave a builder to all seven teammates in 7 of
+  8 games: the first a median of 42 s after its factory was finished (players
+  50 s), the seventh 6.4 minutes after it (players 5.0). In the eighth game
+  the tech seat built no factory, and a sea seat that did gave it a builder.
+  Two other teams with a factory of their own gave one builder each. No gift
+  and no payment was refused.
+- 26 teams paid, 3.3 a side, at a median of 4.2 minutes: half of the builders
+  given went to a team that had paid (players 25%). Every payment was seen by
+  the giver.
+- The players' shares of teams are of three maps, their metal income of
+  Supreme Isthmus; the factory's build time is the median of the tech seats
+  that built one. With 8 games a side the built metal's shares do not differ
+  beyond chance (`reason8 eval fights`).
+- Checked in single games of 14 minutes: with the tech seat's team started
+  elsewhere, the bot of the air seat took the tech role, built the factory and
+  served all seven teammates; with the game's tax on sharing (`easytax`) and a
+  stock BARb teammate, payments left the payers, the giver knew of them from
+  the bots and served those teams first; in another such game the BARb team
+  got a builder too.
 
 ### The neural policy's orders
 
