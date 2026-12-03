@@ -34,6 +34,7 @@ number and add it to the list below, under its heading.
 - [0017. Answer threats with a first army model](0017-answer-threats-with-a-first-army-model.md)
 - [0018. Ping the team about big fights on the map](0018-ping-the-team-about-big-fights.md)
 - [0019. Report what the bot did through an event file; keep the engine log for people](0019-report-through-an-event-file.md)
+- [0022. Share second-tier builders and pay for them as players do](0022-share-second-tier-builders-and-pay-for-them.md)
 
 ## Data
 

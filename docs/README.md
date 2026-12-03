@@ -90,6 +90,9 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0021](decisions/0021-look-for-the-cheapest-cause-before-changing-the-model.md):
   the order in which the causes of a failure are looked for, and the checks a
   change passes.
+- [0022](decisions/0022-share-second-tier-builders-and-pay-for-them.md): the
+  bot gives second-tier builders to its team, pays for its own, and takes the
+  tech role of a side without one.
 
 ## Reference
 
@@ -196,6 +199,9 @@ The models:
   tell two runs apart in how many games.
 - [`team-pings.md`](research/team-pings.md): how often players ping the map,
   their labels, and how pings follow threats and fights.
+- [`sharing-second-tier-builders.md`](research/sharing-second-tier-builders.md):
+  who of a team builds the second-tier factory, whom it gives builders to and
+  in what order, and who pays for them.
 
 Prior work:
 
