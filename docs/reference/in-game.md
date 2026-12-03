@@ -701,22 +701,25 @@ Carrying it out
     the unfinished structure) instead of starting another, a factory wherever
     it is, any other structure within 600 of the builder (the distance within
     which BARb's builders assist a factory);
-  - an extractor: build it on a metal spot without the team's own extractor,
-    or with its own finished extractor of a lower tier, which the new one
-    upgrades. An upgrade is ordered exactly on the place the old extractor was
-    built on, a few map units off the spot's own place, where the engine set
-    it down: the game takes an extractor ordered exactly where one of the side
-    stands for its upgrade and removes the old one when the new one is
-    finished, and refuses one ordered anywhere else on that spot. A spot with
-    an ally's extractor is ordered on at its own place, as one with none. The
-    spot is also not taken by another order of the bot or refused by the
-    engine in the last 30 s, not in an ally's area, one the game lets the
-    extractor be built on, and one the builder can reach safely. The usual
-    spots of its position come first (`metal_spots` in `next_order.json`,
-    those no further from the AI's own start than the farthest usual spot is
-    from its position's start: a lobby game with fewer players than positions
-    starts a team hundreds of units from the nearest position), then the
-    nearest;
+  - an extractor: build it on a metal spot without an extractor of the team's
+    side, or with one finished extractor of a lower tier, the team's own or an
+    ally's, which the new one upgrades. An upgrade is ordered exactly on the
+    place the old extractor was built on, a few map units off the spot's own
+    place, where the engine set it down: the game takes an extractor ordered
+    exactly where one of the side stands for its upgrade and removes the old
+    one when the new one is finished, and refuses one ordered anywhere else on
+    that spot. An extractor built on an ally's is the ally's from its start,
+    as the game hands a player's over; the order counts as done when it stands
+    there, though the team is not told of its creation. A spot whose extractor
+    is no worse than the new one, unfinished, or not the only one on it is not
+    offered. The spot is also not taken by another order of the bot or refused
+    by the engine in the last 30 s, not in an ally's area (near an ally's
+    factory), one the game lets the extractor be built on, and one the builder
+    can reach safely. The usual spots of its position come first
+    (`metal_spots` in `next_order.json`, those no further from the AI's own
+    start than the farthest usual spot is from its position's start: a lobby
+    game with fewer players than positions starts a team hundreds of units
+    from the nearest position), then the nearest;
   - a geothermal plant: build it on the nearest free vent, likewise;
   - any other structure: build it on the site BARb's site finder gives near
     the builder (within 1,600, facing the middle of the map, not overlapping a

@@ -742,7 +742,9 @@ public:
 		}
 		const auto previous = orders.find(unit->GetId());
 		if (previous != orders.end()) {  // idle again without our task hearing of it
-			EndOrder(unit, previous->second.order.startedUnit >= 0 ? End::UNFINISHED : End::NOTHING_STARTED);
+			const std::optional<End> forAlly = EndForAnAlly(previous->second.order);
+			EndOrder(unit, forAlly ? *forAlly
+				: previous->second.order.startedUnit >= 0 ? End::UNFINISHED : End::NOTHING_STARTED);
 		}
 		if (Kind(unit->GetCircuitDef()) == TOWER) {
 			// as players play them, left alone to find its own work; the model does not decide for it
@@ -1074,6 +1076,10 @@ public:
 			EndOrder(unit, End::DONE);
 			return;
 		}
+		if (const std::optional<End> forAlly = EndForAnAlly(order)) {
+			EndOrder(unit, *forAlly);
+			return;
+		}
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
 			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
@@ -1096,6 +1102,26 @@ public:
 		const SSkirmishAICallback* engine = Engine();
 		const bool exists = engine->Unit_getDef(Id(), order.startedUnit) >= 0;
 		EndOrder(unit, exists && engine->Unit_isBeingBuilt(Id(), order.startedUnit) ? End::UNFINISHED : End::DONE);
+	}
+
+	/* How an extractor's order placed on an ally's ended, when the team was told
+	 * of no unit it started: done, or unfinished, when the ally's new extractor
+	 * stands where the order put it (BuiltForAnAlly); nothing otherwise. */
+	std::optional<End> EndForAnAlly(const OwnOrder& order)
+	{
+		if (!order.forAlly || order.startedUnit >= 0 || order.spot < 0) {
+			return std::nullopt;
+		}
+		CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
+		if (built == nullptr) {
+			return std::nullopt;
+		}
+		const std::vector<StandingExtractor> extractors = FriendlyExtractors();
+		const StandingExtractor* made = BuiltForAnAlly(order.x, order.z, built->GetExtractsM(), extractors);
+		if (made == nullptr) {
+			return std::nullopt;
+		}
+		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
 	/* The unit of an order is gone. */
@@ -1236,6 +1262,7 @@ private:
 		order.x = candidate.x;
 		order.z = candidate.z;
 		order.targetId = candidate.id;
+		order.forAlly = candidate.forAlly;
 		if (pick == Pick::SPOT) {
 			order.spot = candidate.id;
 			order.targetId = -1;
@@ -1799,9 +1826,10 @@ private:
 		return extractors;
 	}
 
-	/* The metal spots an extractor `built` can go on: one without the team's
-	 * own extractor, or with its lesser one, which it then goes exactly on to
-	 * upgrade it (UseOfSpot); not taken by another of our orders or refused
+	/* The metal spots an extractor `built` can go on: one without an extractor
+	 * of the team's side, or with a lesser one, the team's own or an ally's,
+	 * which it then goes exactly on to upgrade it (UseOfSpot); not taken by
+	 * another of our orders or refused
 	 * lately, not in an ally's area, one the game lets it be built on and one
 	 * the builder can reach safely; each with its rank among the usual spots.
 	 * An extractor stands on the spot nearest to it, as the game and BARb have
@@ -1867,7 +1895,8 @@ private:
 				}
 			}
 			if (upgraded != nullptr) {
-				candidate.what += ", on its own extractor";
+				candidate.what += upgraded->own ? ", on its own extractor" : ", on an ally's extractor";
+				candidate.forAlly = !upgraded->own;
 			}
 			candidates.push_back(candidate);
 		}
@@ -2389,6 +2418,7 @@ private:
 				}
 				order.pick = Pick::SPOT;
 				order.spot = candidate.id;
+				order.forAlly = candidate.forAlly;
 				order.x = candidate.x;
 				order.z = candidate.z;
 				order.place = candidate.what + " at " + std::to_string(static_cast<int>(candidate.x)) + " "

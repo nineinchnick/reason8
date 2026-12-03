@@ -167,6 +167,7 @@ struct OwnOrder {
 	int units = 1;       // BUILD in a factory: how many units it queues
 	int targetId = -1;   // a unit or feature
 	int spot = -1;       // an extractor's metal spot
+	bool forAlly = false;  // an extractor ordered on an ally's: the ally's from its start
 	float x = 0.f;       // the place, or the target's position
 	float z = 0.f;
 	int facing = -1;

@@ -116,12 +116,31 @@ void AnExtractorIsOrderedExactlyOnTheOwnLesserOne()
 	EXPECT(UseOfSpot(second, {extractor(1352.f, second, true, true)}, found) == SpotUse::TAKEN);
 	// and while its own extractor is still being built
 	EXPECT(UseOfSpot(second, {extractor(1352.f, first, true, false)}, found) == SpotUse::TAKEN && found == nullptr);
-	// an ally's extractor leaves the spot as one with none
-	EXPECT(UseOfSpot(second, {extractor(1352.f, first, false, true)}, found) == SpotUse::FREE && found == nullptr);
-	// of several on a spot, the team's own lesser one
-	const std::vector<StandingExtractor> several = {
-		extractor(10.f, first, false, true), extractor(20.f, second, true, true), extractor(30.f, first, true, true)};
-	EXPECT(UseOfSpot(0.008f, several, found) == SpotUse::UPGRADE && found != nullptr && found->x == 30.f);
+	// an ally's finished first-tier extractor is upgraded as the team's own is, for the ally
+	const std::vector<StandingExtractor> allys = {extractor(1352.f, first, false, true)};
+	EXPECT(UseOfSpot(second, allys, found) == SpotUse::UPGRADE && found != nullptr && found->x == 1352.f && !found->own);
+	// an ally's that is no worse or unfinished takes the spot, as the team's own does
+	EXPECT(UseOfSpot(first, allys, found) == SpotUse::TAKEN && found == nullptr);
+	EXPECT(UseOfSpot(second, {extractor(1352.f, second, false, true)}, found) == SpotUse::TAKEN);
+	EXPECT(UseOfSpot(second, {extractor(1352.f, first, false, false)}, found) == SpotUse::TAKEN && found == nullptr);
+	// two extractors on a spot (an upgrade under way, the new one on the old): not another
+	const std::vector<StandingExtractor> under_way = {extractor(1352.f, first, true, true), extractor(1352.f, second, true, false)};
+	EXPECT(UseOfSpot(second, under_way, found) == SpotUse::TAKEN && found == nullptr);
+	EXPECT(UseOfSpot(0.008f, {extractor(10.f, first, false, true), extractor(30.f, first, true, true)}, found) == SpotUse::TAKEN);
+	// an order placed on an ally's extractor made the ally's one: the game hands it over at
+	// its start, and the old one stands under it until it is finished
+	using reason8::BuiltForAnAlly;
+	const std::vector<StandingExtractor> handed = {extractor(1352.f, first, false, true), extractor(1352.f, second, false, false)};
+	found = BuiltForAnAlly(1352.f, 2704.f, second, handed);
+	EXPECT(found != nullptr && !found->finished && found->extracts == second);
+	// the finished new one alone, the old one gone
+	const std::vector<StandingExtractor> finished_alone = {extractor(1352.f, second, false, true)};
+	found = BuiltForAnAlly(1352.f, 2704.f, second, finished_alone);
+	EXPECT(found != nullptr && found->finished);
+	// not while only the old one stands there, not at another place, and not the team's own
+	EXPECT(BuiltForAnAlly(1352.f, 2704.f, second, allys) == nullptr);
+	EXPECT(BuiltForAnAlly(1360.f, 2704.f, second, handed) == nullptr);
+	EXPECT(BuiltForAnAlly(1352.f, 2704.f, second, {extractor(1352.f, second, true, true)}) == nullptr);
 }
 
 void ABuilderThatNeitherMovesNorWorksIsStuck()
