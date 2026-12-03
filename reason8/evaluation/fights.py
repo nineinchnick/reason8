@@ -142,7 +142,7 @@ class Settings:
         self.vocabulary = types["unit_def"].to_list()
         self.extractors = types.filter("extractor")["unit_def"].to_list()
         self.spots = pl.read_parquet(policy / "metal_spots.parquet")
-        self.unit_class, _ = _unit_classes(data)
+        self.unit_class, _ = _unit_classes(data, policy)
         self.kinds = kinds
         self.metal = metal
 

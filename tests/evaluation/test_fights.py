@@ -10,6 +10,38 @@ from reason8.bot import army_answers
 from reason8.evaluation import fights
 
 
+def test_settings_load_from_the_tables(tmp_path):
+    from reason8.analysis import army as analysis
+    from reason8.analysis import unit_classes as classes
+
+    policy = tmp_path / "datasets" / analysis.POLICY_TABLE
+    policy.mkdir(parents=True)
+    (tmp_path / analysis.OUT).mkdir()
+    pl.DataFrame(
+        {"type": [0, 1], "unit_def": ["armmex", "armck"], "extractor": [True, False]}
+    ).write_parquet(policy / "unit_types.parquet")
+    pl.DataFrame({"map": ["m"], "spot": [0], "x": [1.0], "z": [2.0], "metal": [2.0]}).write_parquet(
+        policy / "metal_spots.parquet"
+    )
+    pl.DataFrame({"builder_unit": ["armck"], "builder_kind": ["builder"]}).write_parquet(
+        policy / "builder_types.parquet"
+    )
+    pl.DataFrame(
+        {
+            "unit_def": ["armmex", "armck"],
+            "class": ["economy", "other"],
+            "metal": [50.0, 110.0],
+            "moves": [False, True],
+            "extractor": [True, False],
+        }
+    ).write_parquet(tmp_path / analysis.OUT / "unit_classes.parquet")
+
+    settings = fights.Settings(tmp_path, pl.DataFrame(), {})
+
+    assert settings.extractors == ["armmex"]
+    assert settings.unit_class["armck"][0] == classes.BUILDER
+
+
 def test_built_metal_counts_finished_units_until_lost_or_given():
     events = pl.DataFrame(
         {
