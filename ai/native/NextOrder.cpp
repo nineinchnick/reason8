@@ -1772,9 +1772,40 @@ private:
 		return (2 * position.z > height) ? UNIT_FACING_NORTH : UNIT_FACING_SOUTH;
 	}
 
-	/* The metal spots an extractor `built` can go on: no extractor on it, not
-	 * taken by another of our orders or refused lately, not in an ally's area, and
-	 * one the builder can reach safely; each with its rank among the usual spots. */
+	/* The extractors of the team and its allies, at the places they were built on. */
+	std::vector<StandingExtractor> FriendlyExtractors()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_TEAM_UNITS);
+		const int count = std::min(engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const int team = circuit->GetTeamId();
+		std::vector<StandingExtractor> extractors;
+		for (int index = 0; index < count; ++index) {
+			const int defId = engine->Unit_getDef(Id(), ids[index]);
+			CCircuitDef* def = circuit->GetCircuitDefSafe(defId);
+			if (def == nullptr || !def->IsMex()) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), ids[index], position);
+			StandingExtractor extractor;
+			extractor.x = OnBuildGrid(position[0]);
+			extractor.z = OnBuildGrid(position[2]);
+			extractor.extracts = def->GetExtractsM();
+			extractor.own = engine->Unit_getTeam(Id(), ids[index]) == team;
+			extractor.finished = !engine->Unit_isBeingBuilt(Id(), ids[index]);
+			extractors.push_back(extractor);
+		}
+		return extractors;
+	}
+
+	/* The metal spots an extractor `built` can go on: one without the team's
+	 * own extractor, or with its lesser one, which it then goes exactly on to
+	 * upgrade it (UseOfSpot); not taken by another of our orders or refused
+	 * lately, not in an ally's area, one the game lets it be built on and one
+	 * the builder can reach safely; each with its rank among the usual spots.
+	 * An extractor stands on the spot nearest to it, as the game and BARb have
+	 * it, within the reach of an extractor. */
 	std::vector<Candidate> FreeSpots(CCircuitUnit* unit, CCircuitDef* built)
 	{
 		std::vector<Candidate> candidates;
@@ -1783,13 +1814,37 @@ private:
 		circuit::CMap* map = circuit->GetMap();
 		const int frame = circuit->GetLastFrame();
 		const auto& spots = metal->GetSpots();
+		const float onSpot = built->GetExtrRangeM() > 0.f ? built->GetExtrRangeM() : SPOT_RADIUS;
+		std::unordered_map<int, std::vector<StandingExtractor>> standing;  // by spot
+		for (const StandingExtractor& extractor : FriendlyExtractors()) {
+			const int index = metal->FindNearestSpot(springai::AIFloat3(extractor.x, 0.f, extractor.z));
+			if (index >= 0 && index < static_cast<int>(spots.size())
+				&& std::hypot(extractor.x - spots[index].position.x, extractor.z - spots[index].position.z) <= onSpot) {
+				standing[index].push_back(extractor);
+			}
+		}
+		static const std::vector<StandingExtractor> none;
 		for (int index = 0; index < static_cast<int>(spots.size()); ++index) {
-			const springai::AIFloat3& position = spots[index].position;
-			if (!metal->IsOpenSpot(index) || claims.TakenByOther(Pick::SPOT, index, unit->GetId())
+			const springai::AIFloat3& spot = spots[index].position;
+			if (claims.TakenByOther(Pick::SPOT, index, unit->GetId())
 				|| batchTaken.Has(Pick::SPOT, index)
 				|| claims.IsRefused(Pick::SPOT, index, frame)
-				|| (circuit->IsAllyAware() && terrain->IsZoneAlly(position))
-				|| !terrain->CanBeBuiltAt(built, position)
+				|| (circuit->IsAllyAware() && terrain->IsZoneAlly(spot))) {
+				continue;
+			}
+			const auto found = standing.find(index);
+			const StandingExtractor* upgraded = nullptr;
+			const SpotUse use = UseOfSpot(built->GetExtractsM(), found == standing.end() ? none : found->second, upgraded);
+			// BARb's own mark of a spot with an extractor on it is not what stops an upgrade
+			if (use == SpotUse::TAKEN || (use == SpotUse::FREE && !metal->IsOpenSpot(index))) {
+				continue;
+			}
+			springai::AIFloat3 position = spot;
+			if (upgraded != nullptr) {
+				position.x = upgraded->x;
+				position.z = upgraded->z;
+			}
+			if (!terrain->CanBeBuiltAt(built, position)
 				|| !map->IsPossibleToBuildAt(built->GetDef(), position, UNIT_NO_FACING)
 				|| !terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())) {
 				continue;
@@ -1801,8 +1856,8 @@ private:
 			candidate.what = "metal spot " + std::to_string(index);
 			candidate.kind = "metal_spot";
 			for (std::size_t rank = 0; rank < usualSpots.size(); ++rank) {
-				const float dx = usualSpots[rank].first - position.x;
-				const float dz = usualSpots[rank].second - position.z;
+				const float dx = usualSpots[rank].first - spot.x;
+				const float dz = usualSpots[rank].second - spot.z;
 				if (dx * dx + dz * dz <= USUAL_SPOT_RADIUS * USUAL_SPOT_RADIUS) {
 					candidate.usualRank = static_cast<int>(rank) + 1;
 					candidate.what = "usual spot " + std::to_string(rank + 1) + " of " + std::to_string(usualSpots.size())
@@ -1810,6 +1865,9 @@ private:
 					candidate.kind = "usual_spot";
 					break;
 				}
+			}
+			if (upgraded != nullptr) {
+				candidate.what += ", on its own extractor";
 			}
 			candidates.push_back(candidate);
 		}

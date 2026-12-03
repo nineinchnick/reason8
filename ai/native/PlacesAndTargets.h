@@ -13,6 +13,7 @@
 #ifndef REASON8_PLACES_AND_TARGETS_H
 #define REASON8_PLACES_AND_TARGETS_H
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,59 @@ struct Candidate {
 	std::string kind;      // what it is, for the events: usual_spot, metal_spot, geothermal_vent, site, unit,
 	                       // feature, under_construction
 };
+
+/* A coordinate of the place a structure was built on, from the coordinate
+ * the engine tells an AI of it. The engine sets a structure down on
+ * multiples of 16 map units, or 8 off them for a footprint of an odd number
+ * of squares: a multiple of 8 either way. It tells an AI the middle of the
+ * unit's model, which can lie off that place: by a fraction of a map unit
+ * for the first-tier extractor of Cortex, not at all for Armada's. Rounding
+ * finds the place while the middle is less than 4 map units off it. */
+constexpr float BUILD_GRID = 8.f;
+
+inline float OnBuildGrid(float coordinate)
+{
+	return std::round(coordinate / BUILD_GRID) * BUILD_GRID;
+}
+
+/* An extractor of the team or of an ally, at the place it was built on. */
+struct StandingExtractor {
+	float x = 0.f;
+	float z = 0.f;
+	float extracts = 0.f;  // what its type extracts: more for a higher tier
+	bool own = false;      // the team's own, not an ally's
+	bool finished = false;
+};
+
+/* What an order for an extractor does with a metal spot. */
+enum class SpotUse {
+	FREE,     // ordered at the spot's own place
+	UPGRADE,  // ordered exactly on the team's own lesser extractor
+	TAKEN,    // not ordered: the team's own extractor on it is no worse, or unfinished
+};
+
+/* What an order for an extractor that extracts `extracts` does with a metal
+ * spot that has the extractors `standing` of the team's side on it, and for
+ * an upgrade the extractor it goes on in `upgraded`: the team's own finished
+ * one that extracts less. The game takes an extractor ordered exactly where
+ * one of the side stands for its upgrade (it removes the old one when the new
+ * one is finished), and refuses one ordered anywhere else on that spot. The
+ * engine sets an extractor down some map units off the spot's own place, so
+ * an upgrade ordered at the spot's place is refused. A spot with only an
+ * ally's extractor on it is ordered on as one with none. */
+inline SpotUse UseOfSpot(float extracts, const std::vector<StandingExtractor>& standing, const StandingExtractor*& upgraded)
+{
+	upgraded = nullptr;
+	bool own = false;
+	for (const StandingExtractor& extractor : standing) {
+		own = own || extractor.own;
+		if (extractor.own && extractor.finished && extractor.extracts < extracts
+			&& (upgraded == nullptr || extractor.extracts < upgraded->extracts)) {
+			upgraded = &extractor;
+		}
+	}
+	return upgraded != nullptr ? SpotUse::UPGRADE : own ? SpotUse::TAKEN : SpotUse::FREE;
+}
 
 /* The order that needs a place or a target. */
 struct PlaceRequest {

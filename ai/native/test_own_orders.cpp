@@ -86,6 +86,44 @@ void AUsualSpotComesBeforeANearerOne()
 	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::SITE, spots) == 0);
 }
 
+void AnExtractorIsOrderedExactlyOnTheOwnLesserOne()
+{
+	using reason8::SpotUse;
+	using reason8::StandingExtractor;
+	using reason8::UseOfSpot;
+	auto extractor = [](float x, float extracts, bool own, bool finished) {
+		StandingExtractor standing;
+		standing.x = x;
+		standing.z = 2 * x;
+		standing.extracts = extracts;
+		standing.own = own;
+		standing.finished = finished;
+		return standing;
+	};
+	// the place a structure was built on, from the middle the engine tells of it
+	EXPECT(reason8::OnBuildGrid(11152.f) == 11152.f && reason8::OnBuildGrid(11151.7f) == 11152.f);
+	EXPECT(reason8::OnBuildGrid(1672.4f) == 1672.f && reason8::OnBuildGrid(-3.9f) == 0.f);
+	const float first = 0.001f, second = 0.004f;
+	const StandingExtractor other = extractor(0.f, first, true, true);
+	const StandingExtractor* found = &other;
+	// a free spot: the order keeps the spot's own place
+	EXPECT(UseOfSpot(second, {}, found) == SpotUse::FREE && found == nullptr);
+	// the team's own finished first-tier extractor is what a second-tier one goes on
+	const std::vector<StandingExtractor> own = {extractor(1352.f, first, true, true)};
+	EXPECT(UseOfSpot(second, own, found) == SpotUse::UPGRADE && found != nullptr && found->x == 1352.f && found->z == 2704.f);
+	// the spot is taken for another first-tier one, and when its extractor is as good as the new one
+	EXPECT(UseOfSpot(first, own, found) == SpotUse::TAKEN && found == nullptr);
+	EXPECT(UseOfSpot(second, {extractor(1352.f, second, true, true)}, found) == SpotUse::TAKEN);
+	// and while its own extractor is still being built
+	EXPECT(UseOfSpot(second, {extractor(1352.f, first, true, false)}, found) == SpotUse::TAKEN && found == nullptr);
+	// an ally's extractor leaves the spot as one with none
+	EXPECT(UseOfSpot(second, {extractor(1352.f, first, false, true)}, found) == SpotUse::FREE && found == nullptr);
+	// of several on a spot, the team's own lesser one
+	const std::vector<StandingExtractor> several = {
+		extractor(10.f, first, false, true), extractor(20.f, second, true, true), extractor(30.f, first, true, true)};
+	EXPECT(UseOfSpot(0.008f, several, found) == SpotUse::UPGRADE && found != nullptr && found->x == 30.f);
+}
+
 void ABuilderThatNeitherMovesNorWorksIsStuck()
 {
 	OwnOrder order;
@@ -449,6 +487,7 @@ int main()
 {
 	TheNearestCandidateIsChosen();
 	AUsualSpotComesBeforeANearerOne();
+	AnExtractorIsOrderedExactlyOnTheOwnLesserOne();
 	ABuilderThatNeitherMovesNorWorksIsStuck();
 	ASpotOrFeatureGoesToOneOrder();
 	PlannedSitesDoNotOverlap();
