@@ -16,6 +16,7 @@
 #include "PlacesAndTargets.h"
 #include "Policy.h"
 #include "Sha256.h"
+#include "SharingLive.h"
 #include "SiteSearch.h"
 #include "Timing.h"
 #include "StandIn.h"
@@ -420,6 +421,9 @@ public:
 		on = HasFile(POLICY_FILE) || HasFile(MODEL_FILE) || HasFile(STAND_IN_FILE);
 		if (on) {
 			LoadModel();  // at the start, while the game loads: reading the trees takes seconds
+			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
+				SetStart(position, role);  // the tech seat's, as the model's inputs have a player's who sits there
+			});
 		} else {
 			Log(std::string("no model in the AI's folder (") + POLICY_FILE + ", " + MODEL_FILE + " or "
 				+ STAND_IN_FILE + "): BARb decides every order");
@@ -436,6 +440,9 @@ public:
 			return;
 		}
 		Watch(frame);
+		if (sharer != nullptr) {
+			sharer->Update(frame);
+		}
 		for (const OrderBook::Order& order : book.Due(frame)) {
 			CarriedOut(order, frame);
 		}
@@ -625,6 +632,15 @@ public:
 		startRole = role;
 	}
 
+	/* A start position of the AI's map and its role, from the script's table
+	 * (next_order.as): the seats of the team, for the sharing (SharingLive.h). */
+	void Seat(const std::string& position, float x, float z, const std::string& role)
+	{
+		if (sharer != nullptr) {
+			sharer->Seat(position, x, z, role);
+		}
+	}
+
 	/* A usual metal spot of the AI's map and position, in the order players take
 	 * them, from the script (next_order.as): the stand-in takes them first. */
 	void UsualSpot(float x, float z) { usualSpots.push_back({x, z}); }
@@ -643,12 +659,16 @@ public:
 			.Int("usual_spots", spots)
 			.Int("distance", distance)
 			.Int("reach", reach);
+		if (sharer != nullptr) {
+			sharer->Started(x, z);
+		}
 	}
 
 	/* The AI ends: the decisions' times of the whole game in the events, and
 	 * one summary line in the engine log. */
 	void Released() override
 	{
+		sharer.reset();  // leaves its side's board before another game of the process joins it
 		if (!on) {
 			return;
 		}
@@ -1136,6 +1156,9 @@ public:
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
 	{
+		if (sharer != nullptr) {
+			sharer->UnitCreated(unitId, builderId);
+		}
 		// a new unit: nothing known of a gone one whose id it got
 		seen.Forget(unitId);
 		worked.erase(unitId);
@@ -3641,6 +3664,7 @@ private:
 	std::string faction;
 	std::string startPosition;
 	std::string startRole;
+	std::unique_ptr<Sharer> sharer;  // with the model on
 
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestStandIn>();
@@ -3742,6 +3766,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8SetStart(const string& in, const string& in)", asMETHOD(NextOrders, SetStart), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("void Reason8Seat(const string& in, float, float, const string& in)", asMETHOD(NextOrders, Seat), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8LogStart(float, float, int, int, int)", asMETHOD(NextOrders, LogStart), asCALL_THISCALL_ASGLOBAL, object);

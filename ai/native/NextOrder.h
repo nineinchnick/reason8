@@ -40,6 +40,9 @@ namespace reason8 {
  *       the task it is on
  *   void Reason8SetStart(const string& in position, const string& in role)
  *       the team's start position and its role, for the model's inputs
+ *   void Reason8Seat(const string& in position, float x, float z, const string& in role)
+ *       a start position of the AI's map and its role: the seats of the team,
+ *       for sharing second-tier builders (SharingLive.h)
  *
  * The model is the neural policy (Policy.h, ADR 0006), read from
  * reason8/policy.r8policy in the AI's folder when the AI starts: it decides

@@ -169,7 +169,8 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_model`, `team_pings`, `log_inputs`, `event_file`).
+  `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
+  `event_file`).
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
@@ -376,6 +377,45 @@ it), `own_at_most` (the own army then), `enemy_now`, `own_now`, `own_lost`,
 
 `ping_totals`
 : At the end: `pings` and `held_back` by kind, `fights` over, `big`.
+
+Sharing second-tier builders
+([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md)):
+
+`tech_role`
+: The team takes the tech role of its side, which has no teammate in its tech
+  seat: the seat's `position`, `x`, `z`, the `distance` from the team's start
+  to it, and the role the team's own seat has (`was`).
+
+The events of gifts and payments name the kind of unit given or paid for in
+`unit_kind`; the bot shares one kind, `second_tier_builder`.
+
+`unit_given`
+: A unit became a teammate's: `unit_kind`, `unit`, `unit_def`, the team it
+  went `to` and the role of that team's seat (`to_role`), whether that team
+  `paid`, and the giver's count of units of the kind `made` and `given` so
+  far.
+
+`unit_not_given`
+: The game did not carry out a gift within 5 s: `unit_kind`, `unit`,
+  `unit_def`, `to`. The unit goes to the next teammate or stays; `gives_up`
+  after three in a row, when the team gives no more in this game.
+
+`payment_sent`
+: The team's one payment left it: `unit_kind`, the type of the unit paid for
+  (`unit_def`, the builder the payee's factory makes), `to`, `to_role`, the
+  `metal` sent, which is that type's price in the game, and the metal `stored`
+  before.
+
+`payment_not_sent`
+: The team's metal did not drop within 3 s of a payment sent: `unit_kind`,
+  `unit_def`, `to`, `metal`. That teammate is not paid for a minute.
+
+`payment_seen`
+: A teammate paid the team: `unit_kind`, `payer`, and how the team knows
+  (`by`): `bot`, told by a bot of the same process, or `counters`, with what
+  the payer `sent` in a second of the engine's counters, what the team
+  `received` and the `price` of the team's builder: both count from 0.45 of
+  it.
 
 The army's answers
 ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)):

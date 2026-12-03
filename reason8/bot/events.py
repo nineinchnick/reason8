@@ -280,6 +280,12 @@ KINDS: dict[str, tuple[str, ...]] = {
     ),
     "fight_over": ("fight", "threat", "threat_kind", "seconds", "big", "tally"),
     "ping_totals": ("pings", "held_back", "fights", "big"),
+    "tech_role": ("position", "x", "z", "distance", "was"),
+    "unit_given": ("unit_kind", "unit", "unit_def", "to", "to_role", "paid", "made", "given"),
+    "unit_not_given": ("unit_kind", "unit", "unit_def", "to", "gives_up"),
+    "payment_sent": ("unit_kind", "unit_def", "to", "to_role", "metal", "stored"),
+    "payment_not_sent": ("unit_kind", "unit_def", "to", "metal"),
+    "payment_seen": ("unit_kind", "payer", "by", "sent", "received", "price"),
     "release": ("lines", "bytes", "flushes", "write_ms", "emit_ms", "dropped"),
     "capped": ("bytes",),
 }

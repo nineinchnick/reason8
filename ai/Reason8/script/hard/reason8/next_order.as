@@ -78,8 +78,11 @@ void ChooseUsualSpots(const AIFloat3& in position)
 		array<string> start = Split(parts[2], " ");
 		if (start.length() != 2)
 			continue;
-		const float dx = float(parseFloat(start[0])) - position.x;
-		const float dz = float(parseFloat(start[1])) - position.z;
+		const float startX = float(parseFloat(start[0]));
+		const float startZ = float(parseFloat(start[1]));
+		Seat(parts[1], startX, startZ, parts[4]);  // every seat of the map: who of the team sits where
+		const float dx = startX - position.x;
+		const float dz = startZ - position.z;
 		if (nearest < 0.f || dx * dx + dz * dz < nearest) {
 			nearest = dx * dx + dz * dz;
 			chosen = parts[1] + " (start " + parts[2] + ")";

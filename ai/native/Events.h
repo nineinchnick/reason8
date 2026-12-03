@@ -95,6 +95,12 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \
 	KIND(fight_over, "fight threat threat_kind seconds big tally") \
 	KIND(ping_totals, "pings held_back fights big") \
+	KIND(tech_role, "position x z distance was") \
+	KIND(unit_given, "unit_kind unit unit_def to to_role paid made given") \
+	KIND(unit_not_given, "unit_kind unit unit_def to gives_up") \
+	KIND(payment_sent, "unit_kind unit_def to to_role metal stored") \
+	KIND(payment_not_sent, "unit_kind unit_def to metal") \
+	KIND(payment_seen, "unit_kind payer by sent received price") \
 	KIND(release, "lines bytes flushes write_ms emit_ms dropped") \
 	KIND(capped, "bytes")
 

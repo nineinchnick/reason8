@@ -17,6 +17,10 @@
 --   army_model           Whether the army model answers threats (ADR 0017).
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
+--   share_builders       Whether the bot gives second-tier builders to its
+--                        team, pays for one and takes the tech role of a
+--                        side without a tech seat (ADR 0022); on unless
+--                        turned off.
 --   log_inputs           Whether the full inputs of every few decisions are
 --                        logged, for `reason8 bot check` to compare with a
 --                        state export; off in a lobby game.
@@ -196,6 +200,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'No markers',
+			},
+		},
+	},
+	{
+		key = 'share_builders',
+		name = 'Share builders',
+		desc = 'Whether the bot gives second-tier builders to teammates that have none, pays the teammate that techs for its own, and takes the tech role when no teammate starts in the tech seat.\nkey: share_builders',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'One builder for each teammate without one, and about a builder\'s price in metal for its own',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The bot keeps its builders and its metal',
 			},
 		},
 	},
