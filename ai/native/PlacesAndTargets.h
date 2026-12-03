@@ -43,6 +43,7 @@ struct Candidate {
 	std::string what;      // what it is, for the log: a unit or feature name
 	std::string kind;      // what it is, for the events: usual_spot, metal_spot, geothermal_vent, site, unit,
 	                       // feature, under_construction
+	bool forAlly = false;  // a metal spot with an ally's extractor, which the order upgrades for the ally
 };
 
 /* A coordinate of the place a structure was built on, from the coordinate
@@ -71,31 +72,55 @@ struct StandingExtractor {
 /* What an order for an extractor does with a metal spot. */
 enum class SpotUse {
 	FREE,     // ordered at the spot's own place
-	UPGRADE,  // ordered exactly on the team's own lesser extractor
-	TAKEN,    // not ordered: the team's own extractor on it is no worse, or unfinished
+	UPGRADE,  // ordered exactly on the lesser extractor of the team or of an ally
+	TAKEN,    // not ordered: the extractor on it is no worse, or unfinished, or not the only one
 };
 
 /* What an order for an extractor that extracts `extracts` does with a metal
  * spot that has the extractors `standing` of the team's side on it, and for
- * an upgrade the extractor it goes on in `upgraded`: the team's own finished
- * one that extracts less. The game takes an extractor ordered exactly where
- * one of the side stands for its upgrade (it removes the old one when the new
- * one is finished), and refuses one ordered anywhere else on that spot. The
- * engine sets an extractor down some map units off the spot's own place, so
- * an upgrade ordered at the spot's place is refused. A spot with only an
- * ally's extractor on it is ordered on as one with none. */
+ * an upgrade the extractor it goes on in `upgraded`: the only one on the
+ * spot, finished and extracting less, the team's own or an ally's. The game
+ * takes an extractor ordered exactly where one of the side stands for its
+ * upgrade, and refuses one ordered anywhere else on a spot with an extractor
+ * of the side. The engine sets an extractor down some map units off the
+ * spot's own place, so an upgrade ordered at the spot's place is refused.
+ *
+ * When the new extractor is finished the game removes the old one and gives
+ * its metal back; one built on an ally's extractor it hands to that ally as
+ * soon as it is started, as it does a player's: players place one order for a
+ * second-tier extractor in four on an ally's first-tier one. An unfinished
+ * extractor cannot be built on, nor a spot with a second one (an upgrade
+ * under way); one that is no worse could, and is left alone: the order would
+ * gain nothing. */
 inline SpotUse UseOfSpot(float extracts, const std::vector<StandingExtractor>& standing, const StandingExtractor*& upgraded)
 {
 	upgraded = nullptr;
-	bool own = false;
+	if (standing.empty()) {
+		return SpotUse::FREE;
+	}
+	if (standing.size() > 1 || !standing.front().finished || standing.front().extracts >= extracts) {
+		return SpotUse::TAKEN;
+	}
+	upgraded = &standing.front();
+	return SpotUse::UPGRADE;
+}
+
+/* The extractor an order for one that extracts `extracts`, placed on an
+ * ally's at (x, z), built for that ally, among the extractors `standing` of
+ * the team's side: an ally's at that place that extracts as much; null for
+ * none. The game hands an extractor started on an ally's to that ally before
+ * the engine tells of the new unit, so the team is not told of the unit its
+ * builder started, and its builder going idle would look like an order that
+ * started nothing. */
+inline const StandingExtractor* BuiltForAnAlly(float x, float z, float extracts, const std::vector<StandingExtractor>& standing)
+{
 	for (const StandingExtractor& extractor : standing) {
-		own = own || extractor.own;
-		if (extractor.own && extractor.finished && extractor.extracts < extracts
-			&& (upgraded == nullptr || extractor.extracts < upgraded->extracts)) {
-			upgraded = &extractor;
+		if (!extractor.own && std::fabs(extractor.x - x) < BUILD_GRID / 2 && std::fabs(extractor.z - z) < BUILD_GRID / 2
+			&& extractor.extracts >= extracts) {
+			return &extractor;
 		}
 	}
-	return upgraded != nullptr ? SpotUse::UPGRADE : own ? SpotUse::TAKEN : SpotUse::FREE;
+	return nullptr;
 }
 
 /* The order that needs a place or a target. */
