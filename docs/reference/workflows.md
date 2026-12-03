@@ -358,16 +358,14 @@ file the samples read (`--trees`, `whole_game/builder_v2.json` by default).
 `--suffix=-sample` with `--sample` builds the same into names ending in
 `-sample`, for a trial on a few games.
 
-For the 2,991 games it is estimated at 133 GB and about 41 worker-hours: with
-6 processes about 10 hours, of which the decision table, joined in one
-process, takes 2.6. `--memory` is what the processes of a step may take
-together, by the peak one was measured to take (at most 3.1 GB, the policy
-table's); the command's own process adds up to 4.7 GB, while the policy
-samples score the held-out steps with the trees, so leave that much more under
-the system's limit. The sizes and times of each step are in
+For the 2,991 games it is estimated at 133 GB and about 26 worker-hours: with
+6 processes in 19 GB about 6 hours. `--memory` is what the processes of a step
+may take together, by the peak one was measured to take (at most 3.5 GB, the
+decision table's); the command's own process adds up to 4.7 GB, while the
+policy samples score the held-out steps with the trees, so leave that much
+more under the system's limit. The sizes and times of each step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
-On 60 games the two commands took 14 and 22 minutes with one and two
-processes.
+On 60 games the five steps took 25 minutes, each with one or two processes.
 
 ## Building the decision table and measuring models on it
 

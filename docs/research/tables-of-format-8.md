@@ -14,7 +14,7 @@ same. Whole games hold 2.3 times the decisions and 1.6 times the army steps,
 and one epoch of the neural policy and of the army model trains on their
 samples.
 
-For the 2,991 games the rebuild is estimated at 133 GB and about 41
+For the 2,991 games the rebuild is estimated at 133 GB and about 26
 worker-hours, most of it the samples (85 GB for the policy, 24 GB for the
 army). The units' queues of format 8 confirm the units the tables take from
 the replay (91% of builder rows and 96% of army units at once, almost none
@@ -44,25 +44,35 @@ Measured on the 60 games of the sample with `reason8 context rebuild` (one or
 two processes, beside 5 to 7 game engines) and scaled to the 2,991 games by
 their game minutes: the sample has 1,721 of the 81,900, and scaling the format
 7 tables of the same games by their minutes undershoots the real ones by 7%,
-which the estimates add back (a factor of 50.5).
+which the estimates add back (a factor of 50.5). The worker-hours are of the
+steps as they run now: those first measured (1.9 for the policy table, 7.0,
+7.6 and 22) times what each step takes of its earlier time on the same games
+since it was made faster, and the decision table's (2.6 at first) from its
+parts, below.
 
 | step           |  sample | 2,991 games | worker-hours | peak per process |
 | -------------- | ------: | ----------: | -----------: | ---------------: |
-| decision table |   48 MB |      2.4 GB | 2.6 (1 only) |           3.5 GB |
-| policy table   |  307 MB |     15.5 GB |          1.9 |           3.1 GB |
-| policy samples | 1.69 GB |       85 GB |          7.0 |           1.6 GB |
-| army table     |  124 MB |      6.3 GB |          7.6 |           1.2 GB |
-| army samples   |  468 MB |     23.6 GB |           22 |           4.5 GB |
-| all            |         |      133 GB |           41 |                  |
+| decision table |   48 MB |      2.4 GB |          1.4 |           3.5 GB |
+| policy table   |  307 MB |     15.5 GB |          1.7 |           3.1 GB |
+| policy samples | 1.69 GB |       85 GB |          6.4 |           1.6 GB |
+| army table     |  124 MB |      6.3 GB |          6.1 |           1.2 GB |
+| army samples   |  468 MB |     23.6 GB |           10 |           4.5 GB |
+| all            |         |      133 GB |           26 |                  |
 
-The decision table is joined in one process, 4 games at a time; the other
-steps run as many processes as `--memory` allows. The policy samples' main
+Every step runs as many processes as `--memory` allows by its peak. Of the
+decision table's 1.4 hours, 1.0 is the join, 4 games at a time in each
+process; the command's own process then writes the split files (0.3 hours),
+after about 5 minutes of reading the unit files of the game versions, which
+the first measure scaled with the games though it does not grow with them. Of
+the policy samples' 6.4 hours, 0.8 are the command's own too: it writes the
+steps and scores the held-out ones with the trees. The policy samples' main
 process takes 4.7 GB while it scores the held-out steps with the trees, the
 army table's 3.2 GB while it writes the split files; neither grows with the
-number of games. With 6 processes the rebuild takes about 10 hours, the
-decision table's 2.6 of them alone. While the policy table writes its split
-files its parts are on disk too (15.5 GB more for a while), and the policy
-samples keep their steps (about 0.5 GB) until they are done.
+number of games. With 6 processes in 19 GB the rebuild takes about 6 hours: 5
+processes fit for the decision table and 4 for the army samples. While the
+policy table writes its split files its parts are on disk too (15.5 GB more
+for a while), and the policy samples keep their steps (about 0.5 GB) until
+they are done.
 
 The policy samples are most of it: 7 KB a step, 12.3 million steps. A third of
 the training steps come after 20:00; `--late-share 0.5` keeps half of those
