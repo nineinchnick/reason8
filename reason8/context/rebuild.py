@@ -19,8 +19,8 @@ remove its outputs and the same command builds only them.
 games in several processes run as many as fit in it by the peak one was measured to take
 (`PEAK_GB`), at most ``--workers``. The command's own process takes up to 4.7 GB besides,
 while the policy's samples score the held-out steps with the trees; the decision table is
-joined in it, at most 3 GB. For a hard bound, run the command under a memory limit of the
-system, such as ``systemd-run --user --scope -p MemoryMax=24G``.
+joined in it when only one process fits. For a hard bound, run the command under a memory
+limit of the system, such as ``systemd-run --user --scope -p MemoryMax=24G``.
 
 The decision table keeps the unit roles of the trees' file the policy's samples take their
 vector from (``--trees``), and adds those the whole games need: the samples read the
@@ -50,7 +50,7 @@ from reason8.replays import tables as replay_tables
 #: The most memory a worker of each step took on whole games, in GB, measured on 60 games
 #: with the default chunk sizes (docs/research/tables-of-format-8.md).
 PEAK_GB = {
-    "decisions": 3.0,
+    "decisions": 3.5,
     "policy": 3.1,
     "policy samples": 1.6,
     "army": 1.2,
@@ -86,7 +86,8 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     if complete(decisions):
         log(f"{decisions} is complete")
     else:
-        log(f"building {decisions}")
+        workers = workers_for("decisions", args.memory, args.workers)
+        log(f"building {decisions} with {workers} processes")
         decision_table.build_table(
             decisions,
             pl.read_parquet(args.sample),
@@ -95,6 +96,7 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             sample_path=args.sample,
             keep_roles=decision_table.roles_of_trees(trees),
             games_per_chunk=decision_table.GAMES_PER_CHUNK,
+            workers=workers,
             log=log,
         )
     if complete(tables):
