@@ -402,9 +402,9 @@ game. 30% of the decisions are in the openings.
 
 `context_v4`, the whole games, is estimated at 2.4 GB and 81 million rows of
 about 860 columns for the 2,991 games (2.3 times as many as the first 20
-minutes), built in about 2.6 hours: one process joins 4 games at a time, at
-most 3 GB, keeps each chunk until the build is done, and appends the chunks to
-the split files one at a time
+minutes), built in about 1.4 worker-hours: each process joins 4 games at a
+time, at most 3.5 GB, the build keeps each chunk until all are joined and then
+appends the chunks to the split files, one at a time and each read once
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild)).
 
 The openings-only table `context_v2` has about 3,000 rows per game: 2,700
