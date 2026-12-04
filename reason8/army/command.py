@@ -12,6 +12,7 @@ Usage::
     uv run reason8 army vectors --model data/models/army_v5.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
     uv run reason8 army outcomes                 # -> data/datasets/army_v4_outcomes/
+    uv run reason8 army outcome-scores --samples data/cache/army_samples_v5_uncleaned
 
 `prepare` turns every moment of the army table into fixed-size arrays, one sample per
 gesture and one for "nothing more" (`reason8.army.samples`), with the team's vector from
@@ -28,7 +29,10 @@ the library is checked with (`reason8.army.export`), and `reactions` the players
 their first answer to a threat, which the bot draws its reaction delay from
 (`reason8.army.reactions`). `outcomes` writes how the fight went after every moment of the
 army table: what the player's side destroyed and lost at the open threats
-(`reason8.army.outcomes`).
+(`reason8.army.outcomes`). `outcome-scores` measures on test games how much of that can be
+told from the state at the moment and from the state with the player's answer, and sets
+answered moments beside those left alone (`reason8.army.outcome_scores`); it wants samples
+of every gesture.
 """
 
 from __future__ import annotations
@@ -141,6 +145,26 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     outcomes.add_argument("--split", action="append", choices=samples.SPLITS, default=None)
     outcomes.add_argument("--games", type=int, default=None, help="of each split, for a try")
 
+    outcome_scores = commands.add_parser(
+        "outcome-scores", help="how much of the fights' outcomes the state and the answer tell"
+    )
+    outcome_scores.add_argument("--table", type=Path, default=army.dataset_dir())
+    outcome_scores.add_argument(
+        "--samples", type=Path, default=samples.cache_dir(samples.name_of(samples.TARGETS[1]))
+    )
+    outcome_scores.add_argument("--outcomes", type=Path, default=None)
+    outcome_scores.add_argument(
+        "--training-parts", type=int, default=None, help="chunks of the training samples"
+    )
+    outcome_scores.add_argument("--validation-parts", type=int, default=4)
+    outcome_scores.add_argument("--test-parts", type=int, default=None)
+    outcome_scores.add_argument("--threads", type=int, default=4)
+    outcome_scores.add_argument("--rounds", type=int, default=500)
+    outcome_scores.add_argument(
+        "--kept", type=Path, default=None, help="keep each fit's predictions here, to go on"
+    )
+    outcome_scores.add_argument("--out", type=Path, default=None)
+
 
 def _write(text: str, out: Path | None) -> None:
     print(text)
@@ -182,6 +206,24 @@ def run(args: argparse.Namespace) -> int:
             games=args.games,
         )
         print(f"{out}: {found}")
+        return 0
+    if args.action == "outcome-scores":
+        from reason8.army import outcome_scores, outcomes
+
+        if samples.targets_of(args.samples) != samples.TARGETS[1]:
+            raise SystemExit(f"{args.samples} does not hold the samples of every gesture")
+        text = outcome_scores.measure(
+            args.samples,
+            args.outcomes or outcomes.default_dir(),
+            args.table,
+            args.training_parts,
+            args.validation_parts,
+            args.test_parts,
+            args.threads,
+            args.rounds,
+            args.kept,
+        )
+        _write(text, args.out)
         return 0
     if args.action == "prepare":
         if args.share < 1.0 and args.out is None:
