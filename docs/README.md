@@ -197,6 +197,9 @@ The models:
 - [`army-targets.md`](research/army-targets.md): the army model without the
   gestures that only pass by a threat, with a memory of its answers and with
   moves in formation, on held-out games and in the scripted scenarios.
+- [`army-outcomes.md`](research/army-outcomes.md): how the fight goes after
+  each moment of the army table, how much of it the state and the player's
+  answer tell, and answered moments beside those left alone.
 - [`measuring-fights.md`](research/measuring-fights.md): why runs of the same
   bot differ, and which measures (the fights at threats, the economy at 10:00)
   tell two runs apart in how many games.

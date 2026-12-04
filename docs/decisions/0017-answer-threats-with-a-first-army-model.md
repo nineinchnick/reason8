@@ -153,6 +153,11 @@ the bot's own games, by what its answers win and lose. What the model is:
   orders, a drawn model at 20% to 23%), nor did moving in place in formation,
   nor rules that hold an answer, keep scouts out and refuse a send at a
   stronger enemy: those lost 10 in the push. None of these is in the code.
+- How players' fights went does not add what imitation lacks. The outcome of
+  the fight after a moment, the metal the side destroyed and lost at the open
+  threats, is explained to 12% by what the model is shown and to 0.2 points
+  more by the player's answer, so weighting players' answers by it would
+  reward their states ([`army-outcomes.md`](../research/army-outcomes.md)).
 - Moments on the clock alone (a threat opening and every 5 s) were measured
   first, with the same model otherwise: offline as good on their own rows;
   from its own orders 1.2 points fewer threats sent to; in the game 99%, 87%,

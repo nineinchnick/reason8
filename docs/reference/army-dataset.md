@@ -419,7 +419,9 @@ table's `hurt` rows, and the threats and inputs made from them, still count
 these as losses.
 
 The exchange of a moment is `(killed - lost_side) / (killed + lost_side)`, 0
-when nothing was destroyed (`outcomes.exchange`).
+when nothing was destroyed (`outcomes.exchange`). What the outcomes hold and
+how much of them can be told at the moment is in
+[`army-outcomes.md`](../research/army-outcomes.md).
 
 ## Hurt events, players and unit classes
 
