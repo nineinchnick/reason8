@@ -141,10 +141,12 @@ order and what each one talks to.
   place); decide the moments of held-out games from the model's own earlier
   orders, drawn and most likely, set them beside the players' and, with
   `--against`, beside another rollout on the same threats, with how often a
-  unit order took the unit from another threat's answer; write a model to the
-  file the bot's library reads and the test vectors the library is checked
-  with ([`army-model-file.md`](army-model-file.md)); export the players' times
-  to their first answer to a threat, the bot's reaction delays
+  unit order took the unit from another threat's answer, how many moments have
+  no answer and how often an answer turns a unit to another kind of answer
+  within 7 s, for the model and the players; write a model to the file the
+  bot's library reads and the test vectors the library is checked with
+  ([`army-model-file.md`](army-model-file.md)); export the players' times to
+  their first answer to a threat, the bot's reaction delays
   (`ai/Reason8/army_reactions.json`)
   ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
   [`army-model.md`](../research/army-model.md)).

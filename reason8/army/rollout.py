@@ -19,7 +19,10 @@ it is open at, the answer to it is the strongest of the gestures to the joined t
 part of (a send, else a pull back, else a move in place, else nothing), for the model and
 for the player, so that `summary` sets it beside the players' answers and `paired` beside
 another rollout's on the same threats. Each unit order also records whether it took the
-unit from another threat's answer (`churn`), the churn answering one threat at a time made.
+unit from another threat's answer (`churn`), the churn answering one threat at a time made,
+and whether it turned the unit round: an answer of another kind than the unit's last one,
+within `FLIP_WITHIN` of it (`steadiness`, beside the players' own gestures, every one the
+table has).
 """
 
 from __future__ import annotations
@@ -52,6 +55,24 @@ DRAWN, MOST_LIKELY = "drawn", "most likely"
 #: other threat this recently.
 PASSED_WITHIN = 30 * samples.SECOND
 MODES = (DRAWN, MOST_LIKELY)
+#: An answer of another kind this soon after a unit's last one turns the unit round:
+#: players' units keep a send for a median of 7.1 s before a pull back.
+FLIP_WITHIN = 7 * samples.SECOND
+
+
+class Turns:
+    """The answers each unit of a team got, to count the turns among them."""
+
+    def __init__(self) -> None:
+        self.last: dict[tuple, tuple[int, int]] = {}
+
+    def add(self, key: tuple, answer: int, frame: int) -> dict[str, bool]:
+        """The unit `key` got `answer` at `frame`: whether it had another answer within
+        `FLIP_WITHIN` before, and whether that was of another kind."""
+        earlier = self.last.get(key)
+        self.last[key] = (answer, frame)
+        soon = earlier is not None and frame - earlier[1] <= FLIP_WITHIN
+        return {"again": soon, "turned": soon and earlier[0] != answer}
 
 
 def _army_arrays(fields: Sequence[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -212,6 +233,7 @@ def roll(
         run_of: dict[int, int] = {}
         last_moment: dict[int, int] = {}
         answers: dict[tuple[int, int], dict[str, list]] = {}
+        turns, player_turns = Turns(), Turns()
         windows = points.with_columns(
             ((pl.col("frame") - pl.col("frame").min()) // ORDER_DELAY).alias("_window")
         )
@@ -298,7 +320,13 @@ def roll(
                             and item["frame"] - earlier[1] <= PASSED_WITHIN
                         )
                         unit_orders.append(
-                            {"match_id": match_id, "player_slot": slot, "passed": passed}
+                            {
+                                "match_id": match_id,
+                                "player_slot": slot,
+                                "who": "model",
+                                "passed": passed,
+                                **turns.add((slot, unit), answer, item["frame"]),
+                            }
                         )
                         last_threat[(slot, unit)] = (members, item["frame"])
                     chosen = np.isin(kept_ids, units)
@@ -319,6 +347,31 @@ def roll(
                     (samples.ANSWERS.index(row["answer"]), row["threat_number"])
                     for row in gestures_of.get(key, [])
                 ]
+                for row in gestures_of.get(key, []):
+                    for unit in row["unit_ids"] or []:
+                        unit_orders.append(
+                            {
+                                "match_id": match_id,
+                                "player_slot": item["player_slot"],
+                                "who": "player",
+                                "passed": False,
+                                **player_turns.add(
+                                    (item["player_slot"], unit),
+                                    samples.ANSWERS.index(row["answer"]),
+                                    int(row["step_frame"]),
+                                ),
+                            }
+                        )
+                unit_orders.append(
+                    {
+                        "match_id": match_id,
+                        "player_slot": item["player_slot"],
+                        "who": "moment",
+                        "passed": bool(item["model"]),  # the model answered
+                        "again": bool(player),  # the player answered
+                        "turned": False,
+                    }
+                )
                 for number, threat in enumerate(item["threats"]):
                     model_answer = max(
                         (a for a, n in item["model"] if n == number),
@@ -502,6 +555,8 @@ def run(
     for mode, threats in rolled.items():
         found[f"model, {mode}"] = summary(threats, "model")
         found[f"model, {mode}"]["churn"] = churn(orders[mode])
+        found[f"model, {mode}"]["steadiness"] = steadiness(orders[mode], "model")
+    found["players"]["steadiness"] = steadiness(orders[modes[0]], "player")
     found["seconds"] = time.monotonic() - started
     found["threats"] = rolled
     return found
@@ -509,9 +564,9 @@ def run(
 
 def churn(unit_orders: Sequence[dict[str, Any]], rounds: int = 200) -> dict[str, Any]:
     """How many of the model's unit orders took the unit from another threat's answer."""
-    if not unit_orders:
+    frame = pl.DataFrame(unit_orders).filter(pl.col("who") == "model") if unit_orders else None
+    if frame is None or frame.height == 0:
         return {"unit orders": 0}
-    frame = pl.DataFrame(unit_orders)
     passed = frame["passed"].to_numpy().astype(np.float64)
     return {
         "unit orders": frame.height,
@@ -519,6 +574,38 @@ def churn(unit_orders: Sequence[dict[str, Any]], rounds: int = 200) -> dict[str,
             frame["match_id"].to_numpy(), lambda rows: float(passed[rows].mean()), rounds
         ),
     }
+
+
+def steadiness(unit_orders: Sequence[dict[str, Any]], who: str, rounds: int = 200) -> dict:
+    """How steady the answers of `who` (the model or the player) are: the share of moments
+    without an answer, and of the unit orders of answers, those to a unit answered within
+    `FLIP_WITHIN` before and those that turned it to another kind of answer."""
+    if not unit_orders:
+        return {}
+    frame = pl.DataFrame(unit_orders)
+    moments = frame.filter(pl.col("who") == "moment")
+    answered = moments["passed" if who == "model" else "again"].to_numpy().astype(np.float64)
+    found: dict[str, Any] = {
+        "moments": moments.height,
+        "moments without an answer": by_games(
+            moments["match_id"].to_numpy(), lambda rows: float(1 - answered[rows].mean()), rounds
+        ),
+    }
+    orders = frame.filter(pl.col("who") == who)
+    if orders.height:
+        match_ids = orders["match_id"].to_numpy()
+        again = orders["again"].to_numpy().astype(np.float64)
+        turned = orders["turned"].to_numpy().astype(np.float64)
+        found |= {
+            "unit orders": orders.height,
+            "to a unit answered within 7 s": by_games(
+                match_ids, lambda rows: float(again[rows].mean()), rounds
+            ),
+            "turning it to another kind within 7 s": by_games(
+                match_ids, lambda rows: float(turned[rows].mean()), rounds
+            ),
+        }
+    return found
 
 
 def save_threats(rolled: dict[str, list], path: Path) -> None:
