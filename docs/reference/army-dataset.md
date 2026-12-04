@@ -377,6 +377,50 @@ samples of the other. A directory without the file was written before the
 cleaning and holds every gesture (`data/cache/army_samples_v4` and the model
 `army_v4` trained on it).
 
+## The outcome of each moment
+
+`reason8 army outcomes` writes, for every moment, how the fight went after it
+(`reason8/army/outcomes.py`), one file per 25 games under
+`data/datasets/army_v4_outcomes/<split>/`, keyed by `match_id`, `player_slot`
+and `moment_index`. It reads the table only: `hurt` for the units destroyed,
+`threats` for the events of each threat, `moments` and `moment_threats`, and
+the policy table's teams. All 3.0 thousand games take 7 minutes with 2
+processes.
+
+`killed`, `lost`, `lost_side`
+: Metal cost of the units destroyed after the moment while a threat open at it
+  stays open (from each event until 30 s after it, at most 120 s after the
+  threat's first), within 1,000 map units of an event of that threat up to
+  then: enemy units the player's side destroyed, the player's own units, and
+  the units of the player's side, the player's among them. A unit near two
+  open threats counts once. It is the rest, from the moment on, of what the
+  threat's `outcome_*` columns measure for the whole threat; those value a
+  unit by metal and energy and an unfinished one by its progress, these by its
+  metal cost.
+
+`until_s`
+: How long after the moment its last open threat closes.
+
+`killed_after`, `lost_after`, `lost_side_after`
+: The same sums over the 60 s after the moment within 1,000 map units of where
+  an open threat was at the moment (`moment_threats`): a time of the same
+  length for every moment and a place known at it.
+
+A `lost` row of `hurt` is any unit destroyed other than by its own side, and
+45% of them name no destroyer (`by_team` of -1; 40 validation games): crashed
+aircraft, and units their owner blew up, replaced by an upgrade or took apart.
+The outcome gives such a unit to the enemy team that last hurt it within 30 s
+(89% of the aircraft without a destroyer) and leaves it out when none did (91%
+of such structures). Structures are where it matters most: four in five of
+those lost name no destroyer (279,786 of 351,129 in the 299 validation games),
+extractors replaced by their upgrade among them, and between minutes 10 and
+20, when teams move to the second tier, 38% of the metal lost names none. The
+table's `hurt` rows, and the threats and inputs made from them, still count
+these as losses.
+
+The exchange of a moment is `(killed - lost_side) / (killed + lost_side)`, 0
+when nothing was destroyed (`outcomes.exchange`).
+
 ## Hurt events, players and unit classes
 
 `hurt/<split>.parquet`

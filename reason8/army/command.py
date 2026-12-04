@@ -11,6 +11,7 @@ Usage::
     uv run reason8 army vectors                  # tests/models/army_vectors.json
     uv run reason8 army vectors --model data/models/army_v5.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
+    uv run reason8 army outcomes                 # -> data/datasets/army_v4_outcomes/
 
 `prepare` turns every moment of the army table into fixed-size arrays, one sample per
 gesture and one for "nothing more" (`reason8.army.samples`), with the team's vector from
@@ -25,7 +26,9 @@ and sets how often and how soon it sends and pulls back beside the players and, 
 `export` writes a model to the file the bot's library reads, `vectors` the test vectors
 the library is checked with (`reason8.army.export`), and `reactions` the players' times to
 their first answer to a threat, which the bot draws its reaction delay from
-(`reason8.army.reactions`).
+(`reason8.army.reactions`). `outcomes` writes how the fight went after every moment of the
+army table: what the player's side destroyed and lost at the open threats
+(`reason8.army.outcomes`).
 """
 
 from __future__ import annotations
@@ -129,6 +132,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     reacter.add_argument("--table", type=Path, default=army.dataset_dir())
     reacter.add_argument("--out", type=Path, default=None)
 
+    outcomes = commands.add_parser(
+        "outcomes", help="how the fight went after every moment of the army table"
+    )
+    outcomes.add_argument("--table", type=Path, default=army.dataset_dir())
+    outcomes.add_argument("--out", type=Path, default=None)
+    outcomes.add_argument("--workers", type=int, default=2, help="processes at once")
+    outcomes.add_argument("--split", action="append", choices=samples.SPLITS, default=None)
+    outcomes.add_argument("--games", type=int, default=None, help="of each split, for a try")
+
 
 def _write(text: str, out: Path | None) -> None:
     print(text)
@@ -157,6 +169,19 @@ def run(args: argparse.Namespace) -> int:
 
         out = args.out or reactions.default_path()
         print(json.dumps(reactions.write(args.table, out), indent=1))
+        return 0
+    if args.action == "outcomes":
+        from reason8.army import outcomes
+
+        out = args.out or outcomes.default_dir()
+        found = outcomes.build(
+            args.table,
+            out,
+            workers=args.workers,
+            splits=tuple(args.split or samples.SPLITS),
+            games=args.games,
+        )
+        print(f"{out}: {found}")
         return 0
     if args.action == "prepare":
         if args.share < 1.0 and args.out is None:
