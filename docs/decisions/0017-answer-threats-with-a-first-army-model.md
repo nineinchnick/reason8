@@ -1,7 +1,7 @@
 # 0017. Answer threats with a first army model
 
 - **Status:** Accepted
-- **Date:** 2026-12-01
+- **Date:** 2026-12-04
 
 ## Context
 
@@ -35,8 +35,11 @@ unit from another threat's answer.
 
 ## Decision
 
-The army model answers threats, and BARb's military manager keeps everything
-else:
+An army model answers threats, and BARb's military manager keeps everything
+else. The model is trained by imitation of players and is off by default: it
+does not command the army as well as BARb's manager does, and no more is to be
+gained by tuning it or by rules on top of it. The army is to be learned from
+the bot's own games, by what its answers win and lose. What the model is:
 
 - **What it decides:** for all the threats open to the player (an attack on
   the front, a raid on the economy, a hurt commander, an enemy seen near the
@@ -87,10 +90,14 @@ else:
   entity, pooling, pointer heads, no memory), so that the library's evaluator
   serves both.
 - **It learns from players' gestures** in the re-simulated games: what they
-  did by hand (clicks and formation moves), not what widgets ordered. It is
-  scored on held-out games ([ADR 0016](0016-evaluate-on-held-out-games.md))
-  against simple rules and against the first army model, which decided one
-  threat at a time, and in the game by whether the bot keeps what it builds.
+  did by hand (clicks and formation moves), not what widgets ordered, and not
+  the gestures that only pass by a threat: those of scouts alone, and the
+  sends whose units are ordered away within 20 s
+  ([`army-dataset.md`](../reference/army-dataset.md#the-samples-and-their-targets)).
+  It is scored on held-out games
+  ([ADR 0016](0016-evaluate-on-held-out-games.md)) against simple rules and
+  against the first army model, which decided one threat at a time, and in the
+  game by whether the bot keeps what it builds.
 - **In the game its answer is drawn** from its probabilities, as the library
   draws the builders' answers; the threat, the units, the anchor and the cell
   are the most likely ones. A gesture's units stay with its threat until a
@@ -110,7 +117,7 @@ else:
   which players answer 31%, an eighth of those with more than one gesture. The
   next one learns from `army_v4`, the whole games of state format 8, whose
   threats also record what each side lost, killed and damaged there, as the
-  bot's are measured in the game, for learning from results later.
+  bot's are measured in the game, for learning from results.
 - On held-out games it beats the rules
   ([`answering-threats-together.md`](../research/answering-threats-together.md)):
   whether to answer at a moment at a log-loss of 0.403 against 0.594 (AUC 0.87
@@ -132,6 +139,20 @@ else:
   first model in its run), but it answers more threats than players (61%
   against 45%) and pulls back more, and the bot keeps fewer fighters. The AI
   option `army_model` turns it on; it is off by default.
+- In scripted scenarios it loses more fighters than BARb's own army. Trained
+  on every gesture it lost 22 a game in a push on the bot's front, where
+  BARb's army lost 4, more than half of them scouts it had learned to send
+  from scouts passing by. Trained on the cleaned targets it lost 13, and was
+  level with BARb's army in a raid and with the commander in danger, within
+  the intervals of 10 games
+  ([`army-targets.md`](../research/army-targets.md)).
+- Imitation does not reach BARb's army in a push. A player's send is a plain
+  move, 90% of them, and the player then fights with the units by hand; the
+  bot gives the move and nothing after it. Showing the model its own last
+  answers did not change that (players turn a unit round at 19% of their unit
+  orders, a drawn model at 20% to 23%), nor did moving in place in formation,
+  nor rules that hold an answer, keep scouts out and refuse a send at a
+  stronger enemy: those lost 10 in the push. None of these is in the code.
 - Moments on the clock alone (a threat opening and every 5 s) were measured
   first, with the same model otherwise: offline as good on their own rows;
   from its own orders 1.2 points fewer threats sent to; in the game 99%, 87%,
@@ -150,7 +171,7 @@ else:
   enemy structure destroyed out of sight once the team has seen its place
   again; the bot's library gives a model of that format the same
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- Revisit when the bot holds its expansions against stock BARb, or when a
-  model of the army can be judged by what its fights win rather than by
-  players' gestures: the next parts of the army (attacking, scouting, fights)
-  then need their own decision.
+- The model stays as the starting point and the comparison for a model that
+  learns from the bot's own games. Revisit this record when such a model is
+  decided on: what it decides, what it is rewarded for, and the next parts of
+  the army (attacking, scouting, fights) then need their own decision.

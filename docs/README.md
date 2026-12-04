@@ -79,8 +79,8 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0016](decisions/0016-evaluate-on-held-out-games.md): how models are scored
   on held-out games.
 - [0017](decisions/0017-answer-threats-with-a-first-army-model.md): what the
-  first army model decides, for all open threats at once, and what stays with
-  BARb.
+  first army model decides, for all open threats at once, what stays with
+  BARb, and why it is off: imitation does not reach BARb's army.
 - [0018](decisions/0018-ping-the-team-about-big-fights.md): the bot's map
   pings to its team about big fights, and their limits.
 - [0019](decisions/0019-report-through-an-event-file.md): how the bot reports
@@ -194,6 +194,9 @@ The models:
 - [`answering-threats-together.md`](research/answering-threats-together.md):
   the army model that answers all open threats at once, from what the team
   could know, against rules, the model of single threats and in the game.
+- [`army-targets.md`](research/army-targets.md): the army model without the
+  gestures that only pass by a threat, with a memory of its answers and with
+  moves in formation, on held-out games and in the scripted scenarios.
 - [`measuring-fights.md`](research/measuring-fights.md): why runs of the same
   bot differ, and which measures (the fights at threats, the economy at 10:00)
   tell two runs apart in how many games.

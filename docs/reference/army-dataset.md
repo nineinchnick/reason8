@@ -362,7 +362,8 @@ gestures of scouts alone of every answer as well, the samples of 629 games
 leave out 64,235 of 870,252 gestures (7.4%), and players answer 24.5% of the
 moments of 61 test games instead of 26.3%. A send whose units are nowhere near
 the threat 20 s later (23.3% of the sends) is not dropped: most of them are
-still on the way.
+still on the way. What the cleaning changes in the model and in the game is in
+[`army-targets.md`](../research/army-targets.md).
 
 ```sh
 uv run reason8 army prepare                # -> data/cache/army_samples_v5/
