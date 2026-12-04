@@ -7,7 +7,10 @@ gestures, each a decision of its own (ADR 0004's action): one group of its own a
 sent to one of the open threats, pulled back from one, or moved within one; then nothing
 more. The gestures of a moment are what the player did by hand about the open threats
 before the next moment (``moment_answers``), in order, each with its units less those an
-earlier gesture of the moment took, so no unit goes twice. A moment gives one sample per
+earlier gesture of the moment took, so no unit goes twice. The table finds a gesture at a
+threat by where its order points, so some are not answers to it: those of scouts alone and
+the sends whose units are ordered away at once are dropped (`passes_by`), unless every
+gesture is asked for (`TARGETS`). A moment gives one sample per
 gesture and one for "nothing more" after the last (or for "nothing" when the player did
 nothing), up to `MAX_GESTURES`. Each sample holds:
 
@@ -53,7 +56,7 @@ import json
 import multiprocessing
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -63,8 +66,10 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from reason8.analysis import unit_classes as classes
 from reason8.context import army
 from reason8.context.army_loader import (
+    CLASS_INDEX,
     ORDER_COMMANDS,
     OTHER_ORDER,
     THREAT_FEATURES,
@@ -78,8 +83,10 @@ from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 from reason8.policy.samples import signed_log
 
-FORMAT = "reason8.army-samples/2"
-NAME = "army_samples_v4"
+FORMAT = "reason8.army-samples/3"
+#: The samples of the cleaned targets; those of every gesture have `UNCLEANED` after it.
+NAME = "army_samples_v5"
+UNCLEANED = "_uncleaned"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25
 WORKERS = 6
@@ -154,6 +161,18 @@ IN_SIGHT, MOVES, LOST = 1, 2, 4
 #: Ages are kept in seconds (army orders, hurt events) or in 4 s (remembered enemies), up
 #: to 255.
 REMEMBERED_AGE_UNIT = 4
+#: Which gestures are learned from: those left when the ones that only pass by a threat
+#: are dropped (`passes_by`), or all the table has, to compare with.
+TARGETS = ("clean", "all")
+#: The file of a samples directory that says which of `TARGETS` it holds; a directory
+#: without it was written before the cleaning and holds all.
+TARGETS_FILE = "targets"
+#: The file of a chunk with how many gestures it saw and how many of them it dropped.
+GESTURES_FILE = "gestures"
+#: A send's units ordered beyond this distance of the threat within this time passed by.
+PASSES_WITHIN = 20 * SECOND
+PASSED_BEYOND = 800.0
+SCOUT_CLASS = CLASS_INDEX[classes.SCOUT]
 #: Kept groups of a point, numbered by their nearest unit to the threat; more are none.
 MAX_KEPT_GROUPS = 16
 
@@ -189,6 +208,19 @@ CATEGORICAL = ("faction", "map", "position", "role")
 
 def cache_dir(name: str = NAME) -> Path:
     return data_dir() / "cache" / name
+
+
+def name_of(targets: str) -> str:
+    """The name of the samples of `targets` (`TARGETS`): never one directory for both."""
+    return NAME if targets == TARGETS[0] else NAME + UNCLEANED
+
+
+def targets_of(directory: Path) -> str | None:
+    """Which of `TARGETS` the samples in `directory` hold; None when it has none yet."""
+    marker = directory / TARGETS_FILE
+    if marker.is_file():
+        return marker.read_text().strip()
+    return TARGETS[1] if (directory / "inputs.json").is_file() else None
 
 
 @dataclass
@@ -349,6 +381,64 @@ def entity_fields(
     }
     found["threats"] = {name: np.zeros(0, kind) for name, kind in FIELDS["threats"].items()}
     return found
+
+
+class LaterOrders:
+    """A game's army steps given by hand, by player and frame: what a gesture's units were
+    ordered next."""
+
+    def __init__(self, steps: pl.DataFrame) -> None:
+        self.found: dict[int, tuple[np.ndarray, list, np.ndarray, np.ndarray]] = {}
+        by_hand = steps.filter(pl.col("origin").is_in(list(army.BY_HAND))).sort("frame")
+        for (slot,), part in by_hand.group_by("player_slot"):
+            self.found[int(slot)] = (
+                part["frame"].to_numpy().astype(np.int64),
+                [set(unit_ids or ()) for unit_ids in part["unit_ids"].to_list()],
+                part["point_x"].fill_null(np.nan).to_numpy().astype(np.float64),
+                part["point_z"].fill_null(np.nan).to_numpy().astype(np.float64),
+            )
+
+    def next_place(
+        self, slot: int, frame: int, unit_ids: Sequence[int], within: int
+    ) -> tuple[float, float] | None:
+        """Where the next step after `frame`, within `within` frames, to at least half of
+        `unit_ids` points; None without one or when it has no place."""
+        if slot not in self.found or not unit_ids:
+            return None
+        frames, units, xs, zs = self.found[slot]
+        wanted = set(unit_ids)
+        first = int(np.searchsorted(frames, frame, side="right"))
+        last = int(np.searchsorted(frames, frame + within, side="right"))
+        for index in range(first, last):
+            if 2 * len(wanted & units[index]) >= len(wanted):
+                return (xs[index], zs[index]) if np.isfinite(xs[index]) else None
+        return None
+
+
+def passes_by(
+    gesture: Mapping[str, Any],
+    view: ArmyView,
+    later: LaterOrders,
+    slot: int,
+    threat: tuple[float, float],
+) -> bool:
+    """Whether a gesture found at a threat by where its order points is not an answer to
+    it: all its units are scouts (they scout: a player picks 27% of their scouts for an
+    answer and 42% of their other army), or it is a send whose units are ordered away from
+    the threat, beyond `PASSED_BEYOND`, within `PASSES_WITHIN` (13.6% of players' sends,
+    a median of 1.6 s later: the units went on or the click was taken back)."""
+    unit_ids = gesture["unit_ids"] or []
+    if not unit_ids:
+        return False
+    chosen = np.isin(view.army["unit_id"], unit_ids)
+    if chosen.any() and (view.army["class"][chosen] == SCOUT_CLASS).all():
+        return True
+    if gesture["answer"] != ANSWERS[SEND]:
+        return False
+    place = later.next_place(slot, int(gesture["step_frame"]), unit_ids, PASSES_WITHIN)
+    if place is None:
+        return False
+    return bool(np.hypot(place[0] - threat[0], place[1] - threat[1]) > PASSED_BEYOND)
 
 
 def _jaccard(picked: set, truth: set) -> float:
@@ -604,10 +694,14 @@ def chunk_samples(
     match_ids: list[int],
     inputs: Inputs,
     out: Path,
+    targets: str = TARGETS[0],
 ) -> dict[str, Any]:
     """The samples of the moments of the games `match_ids` of `split`, written to the
-    directory `out` as one NumPy file per array; their count and how long it took."""
+    directory `out` as one NumPy file per array; their count and how long it took. With
+    `targets` ``"clean"`` the sends that only pass by (`passes_by`) are left out of the
+    labels."""
     started = time.monotonic()
+    dropped = seen = 0
     dataset = ArmyDataset(army_dir, split, match_ids=match_ids)
     bases = {
         (match_id, slot): (x, z)
@@ -661,12 +755,14 @@ def chunk_samples(
     written = 0
     for (match_id,), rows in moments.group_by("match_id", maintain_order=True):
         game = dataset.game(match_id)
+        game_steps = dataset.steps(match_id)
         steps = {
             (slot, index): (command, x, z)
-            for slot, index, command, x, z in dataset.steps(match_id)
-            .select("player_slot", "step_index", "command", "point_x", "point_z")
-            .iter_rows()
+            for slot, index, command, x, z in game_steps.select(
+                "player_slot", "step_index", "command", "point_x", "point_z"
+            ).iter_rows()
         }
+        later = LaterOrders(game_steps) if targets == "clean" else None
         for moment in rows.iter_rows(named=True):
             key = (match_id, moment["player_slot"], moment["moment_index"])
             threats = open_threats[key]
@@ -682,6 +778,13 @@ def chunk_samples(
                     command, x, z = steps.get(
                         (moment["player_slot"], gesture["step_index"]), (None, None, None)
                     )
+                    number = int(gesture["threat_number"])
+                    seen += 1
+                    if later is not None:
+                        place = (float(threats[number]["x"]), float(threats[number]["z"]))
+                        if passes_by(gesture, view, later, moment["player_slot"], place):
+                            dropped += 1
+                            continue
                     answers.append({**gesture, "command": command, "point_x": x, "point_z": z})
             position = moment["_row"]
             base = bases.get((match_id, moment["player_slot"]), (np.nan, np.nan))
@@ -711,8 +814,28 @@ def chunk_samples(
     out.mkdir(parents=True, exist_ok=True)
     for name, array in arrays.items():
         np.save(out / f"{name}.npy", array)
+    (out / GESTURES_FILE).write_text(f"{seen} {dropped}\n")
     (out / "complete").write_text(f"{written}\n")
-    return {"part": out.name, "samples": written, "seconds": time.monotonic() - started}
+    return {
+        "part": out.name,
+        "samples": written,
+        "gestures": seen,
+        "dropped": dropped,
+        "seconds": time.monotonic() - started,
+    }
+
+
+def gesture_counts(directory: Path) -> dict[str, int]:
+    """How many gestures the chunks of the samples in `directory` saw at their moments and
+    how many of them they dropped as passing by."""
+    seen = dropped = 0
+    for split in SPLITS:
+        for part in parts_of(directory, split):
+            if (part / GESTURES_FILE).is_file():
+                counts = (part / GESTURES_FILE).read_text().split()
+                seen += int(counts[0])
+                dropped += int(counts[1])
+    return {"seen": seen, "dropped": dropped}
 
 
 def chunks(army_dir: Path, split: str, games_per_chunk: int) -> list[list[int]]:
@@ -734,12 +857,19 @@ def prepare(
     games_per_chunk: int = GAMES_PER_CHUNK,
     splits: Sequence[str] = SPLITS,
     log=lambda message: print(message, file=sys.stderr, flush=True),
+    targets: str = TARGETS[0],
 ) -> dict[str, Any]:
     """Write the samples of `splits` of the army table `army_dir` to `out`, with the team
     vectors of the decision table `decision_dir`, using `workers` processes; the manifest
-    written next to them. Chunks already complete are kept."""
+    written next to them. Chunks already complete are kept. `targets` says which gestures
+    are learned from (`TARGETS`); a directory that holds samples of the other is refused,
+    so the chunks of one directory never mix the two."""
     started = time.monotonic()
+    held = targets_of(out)
+    if held is not None and held != targets:
+        raise SystemExit(f"{out} holds samples of the targets {held!r}, not {targets!r}")
     out.mkdir(parents=True, exist_ok=True)
+    (out / TARGETS_FILE).write_text(f"{targets}\n")
     inputs_path = out / "inputs.json"
     if inputs_path.is_file():
         inputs = Inputs(**json.loads(inputs_path.read_text()))
@@ -756,7 +886,14 @@ def prepare(
                     continue
                 futures.append(
                     pool.submit(
-                        chunk_samples, army_dir, decision_dir, split, match_ids, inputs, part
+                        chunk_samples,
+                        army_dir,
+                        decision_dir,
+                        split,
+                        match_ids,
+                        inputs,
+                        part,
+                        targets,
                     )
                 )
         log(f"{len(futures)} chunks to make")
@@ -781,7 +918,9 @@ def prepare(
             "moment_features": list(MOMENT_FEATURES),
             "threat_numbers": list(THREAT_NUMBERS),
             "threat_kinds": list(THREAT_KINDS),
+            "targets": targets,
         },
+        "gestures": gesture_counts(out),
         "samples": {
             split: sum(int((part / "complete").read_text()) for part in parts_of(out, split))
             for split in SPLITS

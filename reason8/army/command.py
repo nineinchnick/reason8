@@ -2,14 +2,14 @@
 
 Usage::
 
-    uv run reason8 army prepare                  # -> data/cache/army_samples_v4/
-    uv run reason8 army train                    # -> data/models/army_v4.pt
-    uv run reason8 army train --without enemies --name army_v4_no_enemies
-    uv run reason8 army score data/models/army_v4.pt ... --split validation
-    uv run reason8 army rollout data/models/army_v4.pt --out rollout.json
-    uv run reason8 army export data/models/army_v4.pt   # -> .r8army next to it
+    uv run reason8 army prepare                  # -> data/cache/army_samples_v5/
+    uv run reason8 army train                    # -> data/models/army_v5.pt
+    uv run reason8 army train --without enemies --name army_v5_no_enemies
+    uv run reason8 army score data/models/army_v5.pt ... --split validation
+    uv run reason8 army rollout data/models/army_v5.pt --out rollout.json
+    uv run reason8 army export data/models/army_v5.pt   # -> .r8army next to it
     uv run reason8 army vectors                  # tests/models/army_vectors.json
-    uv run reason8 army vectors --model data/models/army_v4.pt
+    uv run reason8 army vectors --model data/models/army_v5.pt
     uv run reason8 army reactions                # -> ai/Reason8/army_reactions.json
 
 `prepare` turns every moment of the army table into fixed-size arrays, one sample per
@@ -39,7 +39,7 @@ from reason8.context import army
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
 
-NAME = "army_v4"
+NAME = "army_v5"
 #: The trees' file whose skill quantiles the army model's file records: the model shares
 #: the builders' team vector.
 TREES = "whole_game/builder_v2.json"
@@ -52,10 +52,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer = commands.add_parser("prepare", help="write the samples the army model learns from")
     preparer.add_argument("--table", type=Path, default=army.dataset_dir())
     preparer.add_argument("--decision-table", type=Path, default=decision_table_dir())
-    preparer.add_argument("--out", type=Path, default=samples.cache_dir())
+    preparer.add_argument("--out", type=Path, default=None)
     preparer.add_argument("--workers", type=int, default=samples.WORKERS)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
     preparer.add_argument("--split", action="append", choices=samples.SPLITS, default=None)
+    preparer.add_argument(
+        "--targets",
+        choices=samples.TARGETS,
+        default=samples.TARGETS[0],
+        help="clean (the default): without the gestures that only pass by a threat; all: "
+        f"every gesture, to compare with, into {samples.NAME}{samples.UNCLEANED}",
+    )
 
     trainer = commands.add_parser("train", help="train the army model by imitation")
     trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -146,15 +153,20 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(reactions.write(args.table, out), indent=1))
         return 0
     if args.action == "prepare":
+        out = args.out or samples.cache_dir(samples.name_of(args.targets))
         manifest = samples.prepare(
             args.table,
             args.decision_table,
-            args.out,
+            out,
             args.workers,
             args.games_per_chunk,
             tuple(args.split or samples.SPLITS),
+            targets=args.targets,
         )
-        print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
+        print(
+            f"{out}: {manifest['samples']}, gestures {manifest['gestures']}, "
+            f"{manifest['seconds']:.0f} s"
+        )
         return 0
     if args.action == "train":
         from reason8.army import training
