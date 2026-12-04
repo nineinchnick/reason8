@@ -156,7 +156,7 @@ order and what each one talks to.
   measure on test games how much of that the state at the moment and the
   player's answer tell, with trees fitted on `--training-parts` chunks of the
   samples of every gesture, and set answered moments beside those left alone
-  (`reason8/army/outcome_scores.py`).
+  ([`army-outcomes.md`](../research/army-outcomes.md)).
 
 `bot export-reactions`, `bot export-factory-counts`, `bot export-next-order`, `bot build`
 : Export the bot's reaction delays, how many units a player's factory order
