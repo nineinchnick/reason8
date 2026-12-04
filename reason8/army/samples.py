@@ -81,7 +81,7 @@ from reason8.context.entities import RADAR_BLIP
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
-from reason8.policy.samples import signed_log
+from reason8.policy.samples import WRITING, signed_log, write_part
 
 FORMAT = "reason8.army-samples/3"
 #: The samples of the cleaned targets; those of every gesture have `UNCLEANED` after it.
@@ -551,7 +551,7 @@ def vector_arrays(rows: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
 
 
 def complete(directory: Path) -> bool:
-    return (directory / "complete").is_file()
+    return not directory.name.endswith(WRITING) and (directory / "complete").is_file()
 
 
 def parts_of(directory: Path, split: str) -> list[Path]:
@@ -811,11 +811,7 @@ def chunk_samples(
         dataset.game.cache_clear()
     arrays = writer.arrays(MOMENT_TYPES)
     arrays |= vector_arrays(vectors, inputs)
-    out.mkdir(parents=True, exist_ok=True)
-    for name, array in arrays.items():
-        np.save(out / f"{name}.npy", array)
-    (out / GESTURES_FILE).write_text(f"{seen} {dropped}\n")
-    (out / "complete").write_text(f"{written}\n")
+    write_part(out, arrays, {GESTURES_FILE: f"{seen} {dropped}\n", "complete": f"{written}\n"})
     return {
         "part": out.name,
         "samples": written,

@@ -59,3 +59,23 @@ def test_order_kinds():
     assert samples.order_kind({"kind": "factory", "answer": "armpw"}, extractors) == (
         samples.FACTORY
     )
+
+
+def test_a_chunk_is_there_whole_or_not_at_all(tmp_path):
+    out = tmp_path / "train" / "part-0000"
+    # what a machine going down left: the folder of a chunk half written
+    left = out.with_name(out.name + samples.WRITING)
+    left.mkdir(parents=True)
+    (left / f"{samples.LAST_ARRAY}.npy").write_bytes(b"")
+    assert not samples.complete(left)
+    assert not samples.complete(out)
+
+    samples.write_part(out, {samples.LAST_ARRAY: np.arange(3)}, {"note": "three\n"})
+
+    assert samples.complete(out)
+    assert not left.exists()
+    assert np.load(out / f"{samples.LAST_ARRAY}.npy").tolist() == [0, 1, 2]
+    assert (out / "note").read_text() == "three\n"
+    # written again, it replaces what was there
+    samples.write_part(out, {samples.LAST_ARRAY: np.arange(2)})
+    assert sorted(path.name for path in out.iterdir()) == [f"{samples.LAST_ARRAY}.npy"]

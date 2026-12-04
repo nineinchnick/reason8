@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -714,10 +715,47 @@ def part_samples(
     arrays |= meta_arrays(steps, inputs)
     strategies = pl.read_parquet(policy_dir / "strategies.parquet")
     arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    out.mkdir(parents=True, exist_ok=True)
-    for name, array in arrays.items():
-        np.save(out / f"{name}.npy", array)
+    write_part(out, arrays)
     return {"part": out.name, "samples": steps.height, "seconds": time.monotonic() - started}
+
+
+#: What the folder of a chunk is called while it is being written.
+WRITING = ".writing"
+
+
+def write_part(
+    out: Path, arrays: Mapping[str, np.ndarray], texts: Mapping[str, str] | None = None
+) -> None:
+    """Write `arrays` (as ``<name>.npy``) and `texts` (as files of their names) to the
+    folder `out` so that it is there whole or not at all. A machine that goes down while a
+    chunk is written otherwise leaves files that exist and are empty, which the next run
+    would take for a finished chunk: so the files go to a folder next to `out`, are flushed
+    to the disk, and only then does the folder get its name."""
+    writing = out.with_name(out.name + WRITING)
+    shutil.rmtree(writing, ignore_errors=True)
+    writing.mkdir(parents=True)
+    for name, array in arrays.items():
+        with open(writing / f"{name}.npy", "wb") as file:
+            np.save(file, array)
+            file.flush()
+            os.fsync(file.fileno())
+    for name, text in (texts or {}).items():
+        with open(writing / name, "w") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+    _flush_folder(writing)
+    shutil.rmtree(out, ignore_errors=True)
+    writing.rename(out)
+    _flush_folder(out.parent)
+
+
+def _flush_folder(folder: Path) -> None:
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def type_moves_of(policy_dir: Path, unit_types: Sequence[str]) -> np.ndarray:
@@ -753,7 +791,7 @@ LAST_ARRAY = "strategy_known"
 
 
 def complete(directory: Path) -> bool:
-    return (directory / f"{LAST_ARRAY}.npy").is_file()
+    return not directory.name.endswith(WRITING) and (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
 def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
