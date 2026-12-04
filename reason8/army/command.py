@@ -63,6 +63,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="clean (the default): without the gestures that only pass by a threat; all: "
         f"every gesture, to compare with, into {samples.NAME}{samples.UNCLEANED}",
     )
+    preparer.add_argument(
+        "--share",
+        type=float,
+        default=1.0,
+        help="this share of every split's games, for a trial (with --out)",
+    )
 
     trainer = commands.add_parser("train", help="train the army model by imitation")
     trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -153,6 +159,8 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(reactions.write(args.table, out), indent=1))
         return 0
     if args.action == "prepare":
+        if args.share < 1.0 and args.out is None:
+            raise SystemExit("--share needs --out: a trial's samples get a name of their own")
         out = args.out or samples.cache_dir(samples.name_of(args.targets))
         manifest = samples.prepare(
             args.table,
@@ -162,6 +170,7 @@ def run(args: argparse.Namespace) -> int:
             args.games_per_chunk,
             tuple(args.split or samples.SPLITS),
             targets=args.targets,
+            share=args.share,
         )
         print(
             f"{out}: {manifest['samples']}, gestures {manifest['gestures']}, "

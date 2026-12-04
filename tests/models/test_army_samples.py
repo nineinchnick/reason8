@@ -164,3 +164,15 @@ def test_the_gestures_seen_and_dropped_are_summed_over_the_chunks(tmp_path):
     older.mkdir(parents=True)
     (older / "complete").write_text("1\n")
     assert samples.gesture_counts(tmp_path) == {"seen": 22, "dropped": 5}
+
+
+def test_a_share_of_the_games_is_the_same_on_every_run(tmp_path):
+    (tmp_path / "moments").mkdir()
+    pl.DataFrame({"match_id": list(range(100, 140)) * 2}).write_parquet(
+        tmp_path / "moments" / "train.parquet"
+    )
+    every = samples.chunks(tmp_path, "train", 25)
+    assert [len(chunk) for chunk in every] == [25, 15]
+    some = samples.chunks(tmp_path, "train", 25, share=0.25)
+    assert some == samples.chunks(tmp_path, "train", 25, share=0.25)
+    assert len(some) == 1 and len(some[0]) == 10 and set(some[0]) < set(range(100, 140))

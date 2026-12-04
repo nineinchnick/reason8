@@ -838,7 +838,7 @@ def gesture_counts(directory: Path) -> dict[str, int]:
     return {"seen": seen, "dropped": dropped}
 
 
-def chunks(army_dir: Path, split: str, games_per_chunk: int) -> list[list[int]]:
+def chunks(army_dir: Path, split: str, games_per_chunk: int, share: float = 1.0) -> list[list[int]]:
     match_ids = sorted(
         pl.scan_parquet(army_dir / "moments" / f"{split}.parquet")
         .select("match_id")
@@ -846,6 +846,11 @@ def chunks(army_dir: Path, split: str, games_per_chunk: int) -> list[list[int]]:
         .collect()["match_id"]
         .to_list()
     )
+    if share < 1.0:
+        kept = np.random.default_rng(0).permutation(len(match_ids))[
+            : max(1, round(len(match_ids) * share))
+        ]
+        match_ids = sorted(match_ids[index] for index in kept.tolist())
     return [match_ids[k : k + games_per_chunk] for k in range(0, len(match_ids), games_per_chunk)]
 
 
@@ -858,12 +863,14 @@ def prepare(
     splits: Sequence[str] = SPLITS,
     log=lambda message: print(message, file=sys.stderr, flush=True),
     targets: str = TARGETS[0],
+    share: float = 1.0,
 ) -> dict[str, Any]:
     """Write the samples of `splits` of the army table `army_dir` to `out`, with the team
     vectors of the decision table `decision_dir`, using `workers` processes; the manifest
     written next to them. Chunks already complete are kept. `targets` says which gestures
     are learned from (`TARGETS`); a directory that holds samples of the other is refused,
-    so the chunks of one directory never mix the two."""
+    so the chunks of one directory never mix the two. `share` below 1 keeps that share of
+    every split's games, the same ones for every run (a trial)."""
     started = time.monotonic()
     held = targets_of(out)
     if held is not None and held != targets:
@@ -880,7 +887,7 @@ def prepare(
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
         futures = []
         for split in splits:
-            for index, match_ids in enumerate(chunks(army_dir, split, games_per_chunk)):
+            for index, match_ids in enumerate(chunks(army_dir, split, games_per_chunk, share)):
                 part = out / split / f"part-{index:04d}"
                 if complete(part):
                     continue
@@ -919,6 +926,7 @@ def prepare(
             "threat_numbers": list(THREAT_NUMBERS),
             "threat_kinds": list(THREAT_KINDS),
             "targets": targets,
+            "share": share,
         },
         "gestures": gesture_counts(out),
         "samples": {
