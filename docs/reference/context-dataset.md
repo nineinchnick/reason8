@@ -400,11 +400,11 @@ which 4,900 build orders and the rest jobs, most of them reclaims of single
 features and repairs sent by widgets; they make 8.0 million steps, 2,700 per
 game. 30% of the decisions are in the openings.
 
-`context_v4`, the whole games, is estimated at 2.4 GB and 81 million rows of
-about 860 columns for the 2,991 games (2.3 times as many as the first 20
-minutes), built in about 1.4 worker-hours: each process joins 4 games at a
-time, at most 3.5 GB, the build keeps each chunk until all are joined and then
-appends the chunks to the split files, one at a time and each read once
+`context_v4`, the whole games, is 2.2 GB and 81.7 million rows of about 860
+columns for the 2,986 games (2.3 times as many as the first 20 minutes), built
+in 26 minutes with 5 processes: each process joins 4 games at a time, at most
+3.5 GB, the build keeps each chunk until all are joined and then appends the
+chunks to the split files, one at a time and each read once
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild)).
 
 The openings-only table `context_v2` has about 3,000 rows per game: 2,700
@@ -453,8 +453,11 @@ format 7 lacks the positions, health and coverage timelines), and the maps and
 game versions in `data/bar` (`7z` reads the map archives). `policy_v1` is the
 same table of `context_v3`, the first 20 minutes of format 7, which took 6
 minutes for the 2,991 games with 8 processes of 50 games each. `policy_v2` is
-estimated at 15.5 GB, most of it the positions, and about 1.9 process-hours,
-10 games at a time in each process (`--games-per-chunk`), at most 3.1 GB each;
+14 GB for the 2,986 games, most of it the positions, built in 15 minutes with
+6 processes, 10 games at a time in each (`--games-per-chunk`). A chunk's
+memory grows with its rows: 2.4 GB for the median chunk, at most 4.5 GB for
+all but one, and 14 GB for the heaviest
+([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild));
 the chunks are kept until the build is done.
 
 ### Rows

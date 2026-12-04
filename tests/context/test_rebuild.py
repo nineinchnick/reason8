@@ -10,6 +10,19 @@ def test_workers_fit_in_the_memory_and_at_least_one_runs():
     assert rebuild.workers_for("army", 0.5 * peak, 8) == 1
 
 
+def test_the_policy_table_leaves_room_for_its_heaviest_chunk():
+    peak, largest = rebuild.PEAK_GB["policy"], rebuild.LARGEST_GB["policy"]
+    assert largest > 2 * peak
+    # one process with the heaviest chunk and the others with a usual one
+    assert rebuild.workers_for("policy", largest + 2 * peak, 8) == 3
+    assert rebuild.workers_for("policy", largest + 2 * peak - 0.1, 8) == 2
+    assert rebuild.workers_for("policy", largest, 8) == 1
+    assert rebuild.workers_for("policy", 1, 8) == 1
+    # under the documented 19 GB the processes fit with the heaviest chunk among them
+    workers = rebuild.workers_for("policy", 19, 6)
+    assert largest + (workers - 1) * peak <= 19
+
+
 def test_the_decision_table_gets_the_processes_that_fit(monkeypatch, tmp_path):
     asked = {}
 

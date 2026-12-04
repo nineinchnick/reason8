@@ -17,10 +17,13 @@ remove its outputs and the same command builds only them.
 
 ``--memory`` is what the processes of a step may take together, in GB: the steps that join
 games in several processes run as many as fit in it by the peak one was measured to take
-(`PEAK_GB`), at most ``--workers``. The command's own process takes up to 4.7 GB besides,
+(`PEAK_GB`), at most ``--workers``; where one chunk of games takes far more than the others
+(`LARGEST_GB`), as many as fit beside that one. The command's own process takes up to 4.7 GB
+besides,
 while the policy's samples score the held-out steps with the trees; the decision table is
 joined in it when only one process fits. For a hard bound, run the command under a memory
-limit of the system, such as ``systemd-run --user --scope -p MemoryMax=24G``.
+limit of the system, such as ``systemd-run --user --scope -p MemoryMax=24G``: the limit
+counts the files the steps have just written too, so it is reached without harm.
 
 The decision table keeps the unit roles of the trees' file the policy's samples take their
 vector from (``--trees``), and adds those the whole games need: the samples read the
@@ -47,21 +50,29 @@ from reason8.paths import data_dir
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 
-#: The most memory a worker of each step took on whole games, in GB, measured on 60 games
-#: with the default chunk sizes (docs/research/tables-of-format-8.md).
+#: The most memory a worker of each step took on whole games, in GB, with the default
+#: chunk sizes (docs/research/tables-of-format-8.md): measured on 60 games, and for the
+#: policy table on the heaviest chunks of the 2,986 games but one.
 PEAK_GB = {
     "decisions": 3.5,
-    "policy": 3.1,
+    "policy": 4.5,
     "policy samples": 1.6,
     "army": 1.2,
     "army samples": 4.5,
 }
+#: What the one heaviest chunk of a step took, where it is far above `PEAK_GB`: the policy
+#: table's memory grows with a chunk's rows, and one chunk of 10 games of the 2,986 has
+#: 1.34 million rows where the next has 0.6 million and the median 0.25 million.
+LARGEST_GB = {"policy": 14.0}
 TREES = Path("whole_game") / "builder_v2.json"
 
 
 def workers_for(step: str, memory_gb: float, most: int) -> int:
-    """The processes of `step` that fit in `memory_gb`, at least one and at most `most`."""
-    return max(1, min(most, math.floor(memory_gb / PEAK_GB[step])))
+    """The processes of `step` that fit in `memory_gb`, at least one and at most `most`:
+    each with the step's usual peak, and one of them with its heaviest chunk."""
+    peak = PEAK_GB[step]
+    spare = LARGEST_GB.get(step, peak) - peak
+    return max(1, min(most, math.floor((memory_gb - spare) / peak)))
 
 
 def complete(directory: Path) -> bool:
