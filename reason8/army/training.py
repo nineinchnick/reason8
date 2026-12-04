@@ -57,7 +57,7 @@ HEADS = ("what", "threat", "units", "anchor", "cell", "command")
 
 @dataclass
 class Config:
-    name: str = "army_v4"
+    name: str = "army_v5"
     epochs: float = 4.0
     batch: int = 1024
     learning_rate: float = 1e-3

@@ -334,6 +334,48 @@ moments on the clock alone (a threat opening and every 5 s) there were
 players gave no gesture at 65.7%
 ([`answering-threats-together.md`](../research/answering-threats-together.md#moments-that-follow-events)).
 
+## The samples and their targets
+
+`reason8 army prepare` turns the moments into the army model's samples
+(`reason8/army/samples.py`), one per gesture of a moment and one for "nothing
+more" after the last. A sample's target is the gesture: its answer, the threat
+it answers, its units and where it pointed.
+
+The table finds a gesture at a threat by where its order points, so some of
+its gestures are no answer to the threat. The samples drop two kinds:
+
+scouts alone
+: A gesture, of any answer, whose units are all scouts. They scout: a player
+  picks 27% of their scouts for an answer and 42% of their other army. A scout
+  in a gesture with other units stays.
+
+sends ordered away
+: A send of which at least half the units get another order by hand within 20
+  s that points more than 800 map units from the threat: the units went on, or
+  the click was taken back. 13.6% of players' sends, a median of 1.6 s later.
+
+In 40 validation games (51,951 gestures), scouts are 6.8% of the units of all
+gestures and 8.0% of the units of sends; sends of scouts alone are 3.7% of the
+sends. Without the sends of either kind (15.9% of the sends), scouts are 4.9%
+of the units of all gestures and 2.0% of the units of sends. Dropping the
+gestures of scouts alone of every answer as well, the samples of 629 games
+leave out 64,235 of 870,252 gestures (7.4%), and players answer 24.5% of the
+moments of 61 test games instead of 26.3%. A send whose units are nowhere near
+the threat 20 s later (23.3% of the sends) is not dropped: most of them are
+still on the way.
+
+```sh
+uv run reason8 army prepare                # -> data/cache/army_samples_v5/
+uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_samples_v5_uncleaned/
+```
+
+A samples directory holds one or the other: its file `targets` and the
+manifest's `settings.targets` say which, the manifest's `gestures` how many
+the moments had and how many were dropped, and `prepare` refuses to add
+samples of the other. A directory without the file was written before the
+cleaning and holds every gesture (`data/cache/army_samples_v4` and the model
+`army_v4` trained on it).
+
 ## Hurt events, players and unit classes
 
 `hurt/<split>.parquet`

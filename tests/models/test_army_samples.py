@@ -2,6 +2,8 @@
 `reason8.army.network`)."""
 
 import numpy as np
+import polars as pl
+import pytest
 import torch
 
 from reason8.army import export, samples, training
@@ -88,3 +90,77 @@ def test_network_learns_and_leaves_given_units_out():
     given = (batch["army_given"] > 0) & batch["army_mask"]
     assert (out["units"][given] < -1e8).all()
     assert (out["threat"][~batch["threats_mask"]] < -1e8).all()
+
+
+class _View:
+    def __init__(self, unit_ids, classes):
+        self.army = {"unit_id": np.array(unit_ids), "class": np.array(classes)}
+
+
+def _steps(rows):
+    return pl.DataFrame(
+        rows,
+        schema={
+            "player_slot": pl.Int16,
+            "frame": pl.Int32,
+            "origin": pl.String,
+            "unit_ids": pl.List(pl.Int32),
+            "point_x": pl.Float64,
+            "point_z": pl.Float64,
+        },
+        orient="row",
+    )
+
+
+def test_scouts_alone_and_sends_ordered_away_pass_by():
+    other = samples.CLASS_INDEX["raider"]
+    view = _View([11, 12, 13, 15], [samples.SCOUT_CLASS, samples.SCOUT_CLASS, other, other])
+    later = samples.LaterOrders(
+        _steps(
+            [
+                (0, 400, "clicked", [13, 14], 5000.0, 0.0),  # away from the threat, 100 frames on
+                (0, 380, "widget", [15], 5000.0, 0.0),  # not by hand
+                (0, 2000, "clicked", [16], 5000.0, 0.0),  # too late
+                (0, 420, "clicked", [17], 300.0, 0.0),  # still at the threat
+            ]
+        )
+    )
+    threat = (0.0, 0.0)
+
+    def passes(answer, units):
+        row = {"answer": answer, "unit_ids": units, "step_frame": 300}
+        return samples.passes_by(row, view, later, 0, threat)
+
+    assert passes("send", [11, 12])  # scouts alone
+    assert passes("in_place", [11])
+    assert not passes("send", [11, 15])  # a scout with another unit, never ordered by hand again
+    assert passes("send", [13])  # ordered away within the time
+    assert not passes("pull_back", [13])  # only a send passes by
+    assert not passes("send", [15]) and not passes("send", [16]) and not passes("send", [17])
+    assert not passes("send", [13, 15, 16])  # the later order took less than half of them
+
+
+def test_cleaned_and_uncleaned_samples_never_share_a_directory(tmp_path):
+    clean, every = samples.TARGETS
+    assert samples.name_of(clean) != samples.name_of(every)
+    assert samples.targets_of(tmp_path) is None
+    # samples written before the cleaning have no marker: they hold every gesture
+    (tmp_path / "inputs.json").write_text("{}")
+    assert samples.targets_of(tmp_path) == every
+    with pytest.raises(SystemExit, match="holds samples of the targets 'all'"):
+        samples.prepare(tmp_path, tmp_path, tmp_path, targets=clean)
+    (tmp_path / samples.TARGETS_FILE).write_text(f"{clean}\n")
+    assert samples.targets_of(tmp_path) == clean
+
+
+def test_the_gestures_seen_and_dropped_are_summed_over_the_chunks(tmp_path):
+    for split, part, counts in (("train", 0, "10 2"), ("train", 1, "5 0"), ("test", 0, "7 3")):
+        directory = tmp_path / split / f"part-{part:04d}"
+        directory.mkdir(parents=True)
+        (directory / "complete").write_text("1\n")
+        (directory / samples.GESTURES_FILE).write_text(counts + "\n")
+    # a chunk written before the counts were kept adds none
+    older = tmp_path / "validation" / "part-0000"
+    older.mkdir(parents=True)
+    (older / "complete").write_text("1\n")
+    assert samples.gesture_counts(tmp_path) == {"seen": 22, "dropped": 5}
