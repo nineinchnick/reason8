@@ -176,6 +176,62 @@ void TestLiveEntities()
 	EXPECT(inputs.spotsMetal[0] == 9.015625f && inputs.spotsState[1] == policy::SPOT_ENEMY && inputs.spotsState[2] == -1);
 }
 
+/* The danger at the spots, as the tiny game of tests/context/test_team_views_sql.py
+ * has it at frame 1000 for team 0. */
+void TestSpotDanger()
+{
+	namespace policy = reason8::policy;
+	std::vector<LiveSpot> spots(3);
+	for (int index = 0; index < 3; ++index) {
+		spots[index].index = index;
+		spots[index].x = 1000.f + 4000.f * index;
+		spots[index].z = 1000.f;
+	}
+	spots[0].state = policy::SPOT_OWN;
+	spots[2].state = policy::SPOT_ENEMY;
+	const auto unitAt = [](float x, float z, int side, bool moves, bool finished = true) {
+		LiveUnit unit;
+		unit.x = x;
+		unit.z = z;
+		unit.side = side;
+		unit.moves = moves;
+		unit.finished = finished;
+		unit.inSight = side != policy::ENEMY || moves;
+		return unit;
+	};
+	const std::vector<LiveUnit> units = {
+		unitAt(1100.f, 1000.f, policy::ALLY, true),
+		unitAt(5200.f, 1000.f, policy::ENEMY, true),
+		unitAt(5300.f, 1100.f, policy::ENEMY, true),     // on radar only: taken to move
+		unitAt(5100.f, 1000.f, policy::ENEMY, false),    // a structure: no army
+		unitAt(1000.f, 1050.f, policy::ENEMY, true, false),  // not finished
+		unitAt(6001.f, 1000.f, policy::ENEMY, true),     // just too far from B
+		unitAt(6000.f, 1000.f, policy::OWN, true),       // just near enough
+		unitAt(1000.f, 1000.f, policy::OWN, false),      // its extractor
+	};
+	reason8::MarkDanger(spots, units, {{900.f, 1000.f}}, 1000.f);
+	EXPECT(spots[0].enemies == 0 && spots[1].enemies == 2 && spots[2].enemies == 0);
+	EXPECT(spots[0].remembered == 1 && spots[1].remembered == 0);
+	EXPECT(spots[0].allies == 1 && spots[1].allies == 1 && spots[2].allies == 0);
+	EXPECT(spots[0].ownLand == 0.f && spots[1].ownLand == 4000.f && spots[2].ownLand == 8000.f);
+	EXPECT(spots[0].enemyLand == 8000.f && spots[1].enemyLand == 4000.f && spots[2].enemyLand == 0.f);
+	for (LiveSpot& spot : spots) {
+		spot.state = policy::SPOT_FREE;
+	}
+	spots[1].enemies = 300;
+	reason8::MarkDanger(spots, {}, {}, 1000.f);
+	EXPECT(spots[1].enemies == 0 && spots[1].enemyLand == -1.f && spots[1].ownLand == -1.f);
+	spots[1].enemies = 300;
+	spots[1].ownLand = 40000.4f;
+	spots[1].enemyLand = 12.6f;
+	PolicyInputs inputs;
+	EntitySlots slots;
+	reason8::FillEntities(inputs, slots, 0.f, 0.f, {}, {}, spots);
+	EXPECT(inputs.spotsEnemies[1] == policy::MOST_UNITS && inputs.spotsOwnLand[1] == policy::FARTHEST_LAND);
+	EXPECT(inputs.spotsEnemyLand[1] == 13 && inputs.spotsEnemyLand[0] == policy::NO_LAND);
+	EXPECT(inputs.spotsEnemyLand[3] == policy::NO_LAND && inputs.spotsEnemies[3] == 0);  // no spot
+}
+
 double Seconds(std::chrono::steady_clock::time_point since)
 {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
@@ -217,6 +273,11 @@ PolicyInputs ReadInputs(const Json::Value& values)
 	Fill(inputs.spotsDz, values["spots_dz"]);
 	Fill(inputs.spotsMetal, values["spots_metal"]);
 	Fill(inputs.spotsState, values["spots_state"]);
+	Fill(inputs.spotsEnemies, values["spots_enemies"]);  // none in vectors of a policy without the danger
+	Fill(inputs.spotsRemembered, values["spots_remembered"]);
+	Fill(inputs.spotsAllies, values["spots_allies"]);
+	Fill(inputs.spotsEnemyLand, values["spots_enemy_land"]);
+	Fill(inputs.spotsOwnLand, values["spots_own_land"]);
 	return inputs;
 }
 
@@ -373,6 +434,7 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	TestLiveEntities();
+	TestSpotDanger();
 	const std::string vectorsPath = argv[1];
 	std::ifstream file(vectorsPath, std::ios::binary);
 	Json::CharReaderBuilder builder;

@@ -74,6 +74,18 @@ struct LiveSpot {
 	float z = 0.f;
 	float metal = 0.f;
 	int state = policy::SPOT_FREE;
+	// the danger there (MarkDanger)
+	int enemies = 0;     // enemy units that move, finished, in sight or on radar near it
+	int remembered = 0;  // enemy units that move the team saw lately near it
+	int allies = 0;      // the team's and its allies' finished units that move near it
+	float enemyLand = -1.f;  // how far the nearest spot an enemy holds is, -1 for none
+	float ownLand = -1.f;    // and the nearest the team or an ally holds
+};
+
+/* Where the team last saw an enemy unit that moves and does not see now. */
+struct RememberedPlace {
+	float x = 0.f;
+	float z = 0.f;
 };
 
 /* Which unit, feature or metal spot each slot of a decision's inputs holds,
@@ -141,6 +153,59 @@ std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, 
 	return order;
 }
 
+/* How far a side's land is as the samples store it: whole map units up to
+ * FARTHEST_LAND, NO_LAND for none. */
+inline std::int16_t LandOffset(float distance)
+{
+	if (distance < 0.f) {
+		return static_cast<std::int16_t>(policy::NO_LAND);
+	}
+	return static_cast<std::int16_t>(std::min(std::rint(distance), static_cast<float>(policy::FARTHEST_LAND)));
+}
+
+/* The danger at each spot (reason8/context/sql/team_views/spot_danger.sql):
+ * the army of each kind within `radius` of it, from `units` (the team's, its
+ * allies' and the enemy in sight or on radar, where the samples have them) and
+ * `remembered` (the enemy that moves it saw lately); and how far the nearest
+ * spot an enemy holds is, and the nearest the team or an ally holds (the
+ * spot itself included), by the spots' states (MarkSpots). Only finished
+ * units that move count; an enemy on radar only is taken to move. */
+inline void MarkDanger(std::vector<LiveSpot>& spots, const std::vector<LiveUnit>& units,
+	const std::vector<RememberedPlace>& remembered, float radius)
+{
+	const float reach = radius * radius;
+	const auto within = [&](const LiveSpot& spot, float x, float z) {
+		const float dx = x - spot.x;
+		const float dz = z - spot.z;
+		return dx * dx + dz * dz <= reach;
+	};
+	for (LiveSpot& spot : spots) {
+		spot.enemies = spot.remembered = spot.allies = 0;
+		for (const LiveUnit& unit : units) {
+			if (!unit.finished || !unit.moves || !within(spot, unit.x, unit.z)) {
+				continue;
+			}
+			++(unit.side == policy::ENEMY ? spot.enemies : spot.allies);
+		}
+		for (const RememberedPlace& place : remembered) {
+			spot.remembered += within(spot, place.x, place.z) ? 1 : 0;
+		}
+		spot.enemyLand = spot.ownLand = -1.f;
+		for (const LiveSpot& held : spots) {
+			if (held.state == policy::SPOT_FREE) {
+				continue;
+			}
+			const float dx = held.x - spot.x;
+			const float dz = held.z - spot.z;
+			const float distance = std::sqrt(dx * dx + dz * dz);
+			float& land = held.state == policy::SPOT_ENEMY ? spot.enemyLand : spot.ownLand;
+			if (land < 0.f || distance < land) {
+				land = distance;
+			}
+		}
+	}
+}
+
 /* The entities of a decision into `inputs` and `slots`, around the builder at
  * (centreX, centreZ), as reason8.policy.samples.game_samples encodes them. */
 inline void FillEntities(PolicyInputs& inputs, EntitySlots& slots, float centreX, float centreZ,
@@ -191,6 +256,11 @@ inline void FillEntities(PolicyInputs& inputs, EntitySlots& slots, float centreX
 		inputs.spotsDz[slot] = policy::Offset(spot.z - centreZ);
 		inputs.spotsMetal[slot] = policy::ToHalf(spot.metal);
 		inputs.spotsState[slot] = static_cast<std::int8_t>(spot.state);
+		inputs.spotsEnemies[slot] = static_cast<std::uint8_t>(std::min(spot.enemies, policy::MOST_UNITS));
+		inputs.spotsRemembered[slot] = static_cast<std::uint8_t>(std::min(spot.remembered, policy::MOST_UNITS));
+		inputs.spotsAllies[slot] = static_cast<std::uint8_t>(std::min(spot.allies, policy::MOST_UNITS));
+		inputs.spotsEnemyLand[slot] = LandOffset(spot.enemyLand);
+		inputs.spotsOwnLand[slot] = LandOffset(spot.ownLand);
 	}
 }
 

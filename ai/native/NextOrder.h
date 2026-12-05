@@ -77,6 +77,10 @@ void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);
  * captured, and the order of the unit ends as given, not destroyed. */
 void NextOrderUnitCaptured(int skirmishAIId, int unitId);
 
+/* Called with every enemy-destroyed event of an AI: an enemy the team saw
+ * destroyed is not remembered for the danger at the metal spots. */
+void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
+
 }  // namespace reason8
 
 #endif  // REASON8_NEXT_ORDER_H

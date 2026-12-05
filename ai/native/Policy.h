@@ -72,6 +72,16 @@ constexpr int SPOT_FREE = 0;
 constexpr int SPOT_OWN = 1;
 constexpr int SPOT_ALLY = 2;
 constexpr int SPOT_ENEMY = 3;
+/* The danger at a metal spot (reason8.policy.samples): counts of units, at
+ * most MOST_UNITS; how far the nearest land of a side is in map units, at
+ * most FARTHEST_LAND, NO_LAND for a side that holds no spot. The network
+ * reads DANGER_INPUTS numbers of it, the lands in thousands of map units up to
+ * READ_LAND (reason8.policy.network.danger_inputs). */
+constexpr int MOST_UNITS = 255;
+constexpr int FARTHEST_LAND = 32000;
+constexpr int NO_LAND = -1;
+constexpr int DANGER_INPUTS = 5;
+constexpr float READ_LAND = 10.f;
 /* Map units an offset is divided by, and what a masked logit is set to
  * (Network.h). */
 constexpr float DISTANCE_SCALE = network::DISTANCE_SCALE;
@@ -118,6 +128,12 @@ struct PolicyInputs {
 	std::array<std::int16_t, policy::MAX_SPOTS> spotsDz{};
 	std::array<float, policy::MAX_SPOTS> spotsMetal{};  // as a half
 	std::array<std::int8_t, policy::MAX_SPOTS> spotsState{};
+	// the danger at each spot, for a policy that reads it (PolicyNetwork::SpotDanger)
+	std::array<std::uint8_t, policy::MAX_SPOTS> spotsEnemies{};
+	std::array<std::uint8_t, policy::MAX_SPOTS> spotsRemembered{};
+	std::array<std::uint8_t, policy::MAX_SPOTS> spotsAllies{};
+	std::array<std::int16_t, policy::MAX_SPOTS> spotsEnemyLand{};
+	std::array<std::int16_t, policy::MAX_SPOTS> spotsOwnLand{};
 
 	PolicyInputs()
 	{
@@ -125,6 +141,8 @@ struct PolicyInputs {
 		unitsHealth.fill(policy::HEALTH_UNKNOWN);
 		featuresWreck.fill(-1);
 		spotsState.fill(-1);
+		spotsEnemyLand.fill(policy::NO_LAND);
+		spotsOwnLand.fill(policy::NO_LAND);
 	}
 
 	/* The vector's numbers from their values as the decision table has them (NaN
@@ -220,6 +238,12 @@ public:
 		return found == typeIndex.end() ? radarBlip : found->second;
 	}
 	int RadarBlip() const { return radarBlip; }
+	/* Whether the policy reads the danger at each metal spot, and what the samples
+	 * counted for it: the army within DangerRadius of a spot, and the enemy seen
+	 * within DangerMemory frames (`settings.spot_danger` of the file). */
+	bool SpotDanger() const { return spotDanger; }
+	float DangerRadius() const { return dangerRadius; }
+	int DangerMemory() const { return dangerMemory; }
 	int AnswerIndex(const std::string& answer) const
 	{
 		const auto found = answerIndex.find(answer);
@@ -313,6 +337,9 @@ public:
 			AppendRow(row, spotState, std::max<int>(inputs.spotsState[slot], 0));
 			AppendOffsets(row, inputs.spotsDx[slot], inputs.spotsDz[slot]);
 			row.push_back(inputs.spotsMetal[slot] * 0.5f);
+			if (spotDanger) {
+				AppendDanger(row, inputs, slot);
+			}
 			Mlp("entities.spots", row, &encoded.spotEncoded[slot * entity]);
 		}
 		Pool(parts, encoded.unitEncoded, encoded.unitPresent.data(), policy::MAX_UNITS, entity);
@@ -463,6 +490,19 @@ public:
 private:
 	PolicyNetwork() = default;
 
+	/* The danger at the spot in `slot` as the network reads it
+	 * (reason8.policy.network.danger_inputs). */
+	static void AppendDanger(std::vector<float>& row, const PolicyInputs& inputs, int slot)
+	{
+		for (const int count : {inputs.spotsEnemies[slot], inputs.spotsRemembered[slot], inputs.spotsAllies[slot]}) {
+			row.push_back(std::log1p(static_cast<float>(count)) / 2.f);
+		}
+		for (const int land : {inputs.spotsEnemyLand[slot], inputs.spotsOwnLand[slot]}) {
+			row.push_back(land >= 0 ? std::min(static_cast<float>(land) / policy::DISTANCE_SCALE, policy::READ_LAND)
+			                        : policy::READ_LAND);
+		}
+	}
+
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
 		Json::Value header;
@@ -482,6 +522,16 @@ private:
 				return false;
 			}
 			name = header["name"].asString();
+			spotDanger = header["shape"].get("spot_danger", false).asBool();
+			if (spotDanger) {
+				const Json::Value& danger = settings["spot_danger"];
+				dangerRadius = danger["radius"].asFloat();
+				dangerMemory = danger["memory_frames"].asInt();
+				if (!(dangerRadius > 0.f) || dangerMemory < 0) {
+					error = "the policy reads the danger at metal spots, and its file does not say how it was counted";
+					return false;
+				}
+			}
 			const Json::Value& inputs = header["inputs"];
 			for (const Json::Value& answer : inputs["answers"]) {
 				answerIndex[answer.asString()] = static_cast<int>(answers.size());
@@ -565,7 +615,8 @@ private:
 		const int unitHidden = layer("entities.units.0", unitType->Columns() + side->Columns() + task->Columns() + offsets + 7);
 		const int entity = layer("entities.units.2", unitHidden);
 		layer("entities.features.2", layer("entities.features.0", unitType->Columns() + offsets + 3), entity);
-		layer("entities.spots.2", layer("entities.spots.0", spotState->Columns() + offsets + 1), entity);
+		const int danger = spotDanger ? policy::DANGER_INPUTS : 0;
+		layer("entities.spots.2", layer("entities.spots.0", spotState->Columns() + offsets + 1 + danger), entity);
 		const int torso = layer("torso.2", layer("torso.0", torsoInput + 6 * entity));
 		const Tensor* answer = need("answer.weight", any, any, answerCount + 1);
 		const Tensor* position = need("position.weight", any, any, policy::SEQUENCE);
@@ -606,6 +657,9 @@ private:
 	std::vector<std::string> extractors;
 	std::vector<std::string> workTasks;
 	std::map<std::string, double> skillQuantiles;
+	bool spotDanger = false;
+	float dangerRadius = 0.f;
+	int dangerMemory = 0;
 };
 
 }  // namespace reason8

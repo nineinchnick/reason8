@@ -335,7 +335,9 @@ gone only `unit`:
 : The policy's entities of every 32nd decision: `centre` (`[x, z]`), `units`
   (`[id, type, side, task, dx, dz, health, build, age, flags]`), `features`
   (`[id, dx, dz, metal, energy, wreck]`), `spots`
-  (`[index, dx, dz, metal, state]`), in the order of their slots.
+  (`[index, dx, dz, metal, state]`, and with a policy that reads the danger
+  `enemies, remembered, allies, enemy_land, own_land` after them; a distance
+  is -1 when no spot of that side is held), in the order of their slots.
 
 `decision_times`
 : Every 512 decisions of a team and at the end (`final`): `decisions`,

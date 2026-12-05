@@ -3,6 +3,7 @@
 #include "NextOrder.h"
 
 #include "ArmyAnswers.h"
+#include "ArmyState.h"
 #include "Choice.h"
 #include "Events.h"
 #include "FactoryCounts.h"
@@ -405,6 +406,7 @@ struct UnitFacts {
 	float buildPower = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
 	bool isExtractor = false;  // among the policy's extractors
+	bool critter = false;      // Gaia's animals: no enemy's, and none of the samples' entities
 };
 
 /* A feature that does not move: read once, and again when the id has another
@@ -433,6 +435,14 @@ public:
 			Log(std::string("no model in the AI's folder (") + POLICY_FILE + ", " + MODEL_FILE + " or "
 				+ STAND_IN_FILE + "): BARb decides every order");
 			Event(events::Kind::notice).Str("code", "no_model").Str("text", "no model in the AI's folder: BARb decides every order");
+		}
+	}
+
+	/* The team saw an enemy destroyed: not remembered (EnemyMemory::Destroyed). */
+	void EnemyDestroyed(int enemyId)
+	{
+		if (policyNetwork && policyNetwork->SpotDanger()) {
+			enemyMemory.Destroyed(enemyId, circuit->GetLastFrame());
 		}
 	}
 
@@ -485,6 +495,11 @@ public:
 			} else if (frame % POSITION_FRAMES == 1 && EachSecond()) {
 				Snapshot(frame - 1, false);
 			}
+		}
+		// the memory of the danger at the spots sees the enemy each second, and again
+		// at each decision, whatever the policy's state format
+		if (policyNetwork && policyNetwork->SpotDanger() && frame % POSITION_FRAMES == 1) {
+			SeeEnemies(frame - 1);
 		}
 	}
 
@@ -3150,6 +3165,7 @@ private:
 		const char* name = engine->UnitDef_getName(Id(), defId);
 		facts.name = name == nullptr ? "" : name;
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
+		facts.critter = facts.name.rfind("critter_", 0) == 0;
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
@@ -3290,10 +3306,74 @@ private:
 		std::vector<LiveUnit> units;
 		std::vector<Extractor> extractors;
 		ReadFriendly(units, extractors, stateFrame, PolicyEachSecond());
-		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond());
+		const bool danger = policyNetwork->SpotDanger();
+		const std::size_t friendly = units.size();
+		// the danger counts the enemy on radar as well; the entities have the enemy in
+		// sight, as the policies before it were given
+		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond(), danger);
 		std::vector<LiveSpot> spots = ReadSpots();
 		MarkSpots(spots, extractors);
+		if (danger) {
+			std::vector<LiveUnit> counted;
+			for (std::size_t index = 0; index < units.size(); ++index) {
+				const LiveUnit& unit = units[index];
+				if (index < friendly || unit.defId < 0 || !FactsOf(unit.defId).critter) {
+					counted.push_back(unit);
+				}
+			}
+			SeeEnemies(stateFrame);
+			MarkDanger(spots, counted, Remembered(stateFrame), policyNetwork->DangerRadius());
+			units.erase(std::remove_if(units.begin() + static_cast<std::ptrdiff_t>(friendly), units.end(),
+				            [](const LiveUnit& unit) { return !unit.inSight; }),
+				units.end());
+		}
 		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
+	}
+
+	/* The enemy that moves the team saw within the policy's memory of the danger
+	 * and does not see now, where it last saw it (spot_danger.sql): one it saw
+	 * on radar only is taken to move, one it saw destroyed is gone. The memory
+	 * keeps a unit that moves for army::REMEMBER_MOBILE, longer than the
+	 * policies' memory of the danger. */
+	std::vector<RememberedPlace> Remembered(int stateFrame)
+	{
+		std::vector<RememberedPlace> places;
+		for (const EnemyMemory::Remembered& enemy : enemyMemory.At(stateFrame)) {
+			if (enemy.moves && stateFrame - enemy.until <= policyNetwork->DangerMemory()) {
+				places.push_back({enemy.x, enemy.z});
+			}
+		}
+		return places;
+	}
+
+	/* What the team sees of the enemy at `frame`, for the memory of the danger
+	 * at the spots: every enemy in sight or on radar where it is now, the type
+	 * of one in sight. Once a frame: the decisions of a frame share it. */
+	void SeeEnemies(int frame)
+	{
+		if (frame == enemiesSeenFrame) {
+			return;
+		}
+		enemiesSeenFrame = frame;
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_TEAM_UNITS);
+		const int count = std::min(engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		std::unordered_set<int> present;
+		for (int index = 0; index < count; ++index) {
+			const int id = ids[index];
+			const int defId = engine->Unit_getDef(Id(), id);
+			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;
+			const UnitFacts* facts = defId >= 0 ? &FactsOf(defId) : nullptr;
+			if (facts != nullptr && facts->critter) {
+				continue;
+			}
+			present.insert(id);
+			float position[3];
+			engine->Unit_getPos(Id(), id, position);
+			enemyMemory.Seen(id, frame, position[0], position[2], inSight, inSight ? defId : -1,
+				facts == nullptr || facts->moves);
+		}
+		enemyMemory.Present(present, frame);
 	}
 
 	/* Whether the policy was trained on the entities of state format 8, and
@@ -3623,8 +3703,15 @@ private:
 					.Item(inputs.spotsDx[slot])
 					.Item(inputs.spotsDz[slot])
 					.Item(inputs.spotsMetal[slot])
-					.Item(inputs.spotsState[slot])
-					.End();
+					.Item(inputs.spotsState[slot]);
+				if (policyNetwork->SpotDanger()) {
+					event.Item(inputs.spotsEnemies[slot])
+						.Item(inputs.spotsRemembered[slot])
+						.Item(inputs.spotsAllies[slot])
+						.Item(inputs.spotsEnemyLand[slot])
+						.Item(inputs.spotsOwnLand[slot]);
+				}
+				event.End();
 			}
 			event.End();
 		}
@@ -3760,6 +3847,8 @@ private:
 	std::unordered_map<int, Given> orders;  // by unit: the order it is on
 	int leaving = -1;  // the unit the engine is moving to another team, until BARb ends its task
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
+	EnemyMemory enemyMemory;  // the enemy the team saw, for the danger at the spots
+	int enemiesSeenFrame = -1;  // the frame enemyMemory last saw the enemy
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
 	bool openingInPlace = false;  // the team had its opening's factory and extractors (InOpening)
@@ -3836,6 +3925,14 @@ void NextOrderUnitCaptured(int skirmishAIId, int unitId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitLeaving(unitId);
+	}
+}
+
+void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->EnemyDestroyed(enemyId);
 	}
 }
 

@@ -1217,7 +1217,14 @@ Metal spots
   use scales a byte of 255 to 1; without it the policy built dragon's teeth
   instead of extractors) and who has an extractor within 80 of it: the team,
   an ally, or an enemy, once the team has seen it and while BARb's enemy
-  manager knows it.
+  manager knows it. A policy whose file has `settings.spot_danger` also gets
+  the danger at each spot, counted as the samples count it
+  ([`context-dataset.md`](context-dataset.md#the-danger-at-a-spot)): the enemy
+  units that move in sight or on radar (`getEnemyUnitsInRadarAndLos`, critters
+  left out) and the team's and its allies' finished ones within the file's
+  radius, the enemies it remembers (the army's enemy memory, fed each second
+  and at every decision, and forgetting a unit destroyed), and how far the
+  nearest spot of the enemy and of its own side lie.
 
 Larger maps
 : The library reads at most 30,000 features (the buffer of `getFeatures`)
