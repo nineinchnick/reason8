@@ -40,6 +40,9 @@ from reason8.context.policy_loader import _pad_group
 #: The classes, numbered as in `classes.CLASSES`; -1 for an enemy on radar only.
 CLASS_INDEX = {name: index for index, name in enumerate(classes.CLASSES)}
 ARMY_CLASSES = np.array([CLASS_INDEX[name] for name in classes.ARMY])
+#: Whether a class is one of the army's, by its index; the last entry is for no class (-1).
+IS_ARMY_CLASS = np.zeros(len(CLASS_INDEX) + 1, bool)
+IS_ARMY_CLASS[ARMY_CLASSES] = True
 #: A unit's current order: the command of the last step that went to it, numbered so.
 ORDER_COMMANDS = ("MOVE", "FIGHT", "PATROL", "ATTACK", "UNIT_SET_TARGET", "GUARD", "STOP")
 OTHER_ORDER = len(ORDER_COMMANDS)
@@ -362,7 +365,7 @@ class ArmyGame:
         """What `team` knew at `frame` (`ArmyView`)."""
         view = self.entities.units_at(frame, team)
         unit_class = self._classes(view["type"])
-        army = np.isin(unit_class, ARMY_CLASSES) & view["finished"]
+        army = IS_ARMY_CLASS[unit_class] & view["finished"]
         own = army & (view["side"] == OWN)
         allied = army & (view["side"] == ALLY)
         enemy = view["side"] == ENEMY
