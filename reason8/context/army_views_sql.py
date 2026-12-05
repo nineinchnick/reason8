@@ -254,33 +254,51 @@ ENTITY_ORDER = {
 }
 
 
+class MomentRows:
+    """The rows of one game in a table that has some for every moment (``match_id``,
+    ``team``, ``frame``), read once and given a moment at a time: the `fields` of the
+    moment's rows as NumPy arrays, in the order of `order` (columns of the table)."""
+
+    def __init__(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        table: str,
+        fields: Sequence[str],
+        order: str,
+        match_id: int,
+    ) -> None:
+        columns = ", ".join(f'"{name}"' for name in ("team", "frame", *fields))
+        rows = connection.execute(
+            f"select {columns} from {table} where match_id = ? order by team, frame, {order}",
+            [match_id],
+        ).fetchnumpy()
+        self.fields = {name: rows[name] for name in fields}
+        # where each moment's rows begin and end: they are sorted by moment
+        moment = (rows["team"].astype(np.int64) << 32) | rows["frame"].astype(np.int64)
+        keys, first, counts = np.unique(moment, return_index=True, return_counts=True)
+        self.ranges = {
+            (int(key) >> 32, int(key) & 0xFFFFFFFF): (int(begin), int(begin + count))
+            for key, begin, count in zip(keys, first, counts, strict=True)
+        }
+
+    def at(self, frame: int, team: int) -> dict[str, np.ndarray]:
+        """The rows of the moment of `team` at `frame`; none for a moment without any."""
+        begin, end = self.ranges.get((team, frame), (0, 0))
+        return {name: values[begin:end] for name, values in self.fields.items()}
+
+
 class GameViews:
     """The views of one game's moments from the tables `run_queries` made, each given as
     `ArmyGame.at` gives it: the same fields, types and order of entities."""
 
     def __init__(self, connection: duckdb.DuckDBPyConnection, match_id: int) -> None:
-        self.fields: dict[str, dict[str, np.ndarray]] = {}
-        self.ranges: dict[str, dict[tuple[int, int], tuple[int, int]]] = {}
-        for group in GROUPS:
-            columns = ", ".join(f'"{name}"' for name in ("team", "frame", *FIELDS[group]))
-            rows = connection.execute(
-                f"select {columns} from view_{group} where match_id = ? "
-                f"order by team, frame, {ENTITY_ORDER[group]}",
-                [match_id],
-            ).fetchnumpy()
-            self.fields[group] = {name: rows[name] for name in FIELDS[group]}
-            # where each moment's entities begin and end: the rows are sorted by moment
-            moment = (rows["team"].astype(np.int64) << 32) | rows["frame"].astype(np.int64)
-            keys, first, counts = np.unique(moment, return_index=True, return_counts=True)
-            self.ranges[group] = {
-                (int(key) >> 32, int(key) & 0xFFFFFFFF): (int(begin), int(begin + count))
-                for key, begin, count in zip(keys, first, counts, strict=True)
-            }
+        self.groups = {
+            group: MomentRows(
+                connection, f"view_{group}", FIELDS[group], ENTITY_ORDER[group], match_id
+            )
+            for group in GROUPS
+        }
 
     def at(self, frame: int, team: int) -> ArmyView:
         """What `team` knew at `frame`, a moment that was loaded."""
-        found = {}
-        for group in GROUPS:
-            begin, end = self.ranges[group].get((team, frame), (0, 0))
-            found[group] = {name: values[begin:end] for name, values in self.fields[group].items()}
-        return ArmyView(**found)
+        return ArmyView(**{group: rows.at(frame, team) for group, rows in self.groups.items()})

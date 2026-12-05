@@ -69,6 +69,7 @@ import numpy as np
 import polars as pl
 
 from reason8.analysis import unit_classes as classes
+from reason8.army import sample_entities
 from reason8.context import army, army_views_sql
 from reason8.context.army_loader import (
     CLASS_INDEX,
@@ -164,6 +165,12 @@ FIELDS: dict[str, dict[str, type]] = {
         "answered": np.uint8,  # answered earlier in the moment
         **{name: np.float16 for name in ("members", *THREAT_FEATURES[1 + len(THREAT_KINDS) :])},
     },
+}
+#: The columns of each group the samples' entities are read with: its fields, and the
+#: army's unit ids, which the labels need.
+ENTITY_COLUMNS = {
+    group: (*(("unit_id",) if group == "army" else ()), *FIELDS[group])
+    for group in sample_entities.GROUPS
 }
 HEALTH_UNKNOWN = 255
 IN_SIGHT, MOVES, LOST = 1, 2, 4
@@ -444,7 +451,16 @@ def passes_by(
     chosen = np.isin(view.army["unit_id"], unit_ids)
     if chosen.any() and (view.army["class"][chosen] == SCOUT_CLASS).all():
         return True
-    if gesture["answer"] != ANSWERS[SEND]:
+    return ordered_away(gesture, later, slot, threat)
+
+
+def ordered_away(
+    gesture: Mapping[str, Any], later: LaterOrders, slot: int, threat: tuple[float, float]
+) -> bool:
+    """Whether a gesture is a send whose units are ordered away from the threat soon after
+    (`passes_by`)."""
+    unit_ids = gesture["unit_ids"] or []
+    if not unit_ids or gesture["answer"] != ANSWERS[SEND]:
         return False
     place = later.next_place(slot, int(gesture["step_frame"]), unit_ids, PASSES_WITHIN)
     if place is None:
@@ -735,6 +751,9 @@ def chunk_samples(
     temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
     temporary.mkdir(parents=True, exist_ok=True)
     connection = army_views_sql.connect(sql_threads, sql_memory, temporary)
+    sample_entities.set_settings(
+        connection, LIMITS, MAX_KEPT_GROUPS, SCOUT_CLASS, SECOND, SECOND * REMEMBERED_AGE_UNIT
+    )
     dropped = seen = 0
     dataset = ArmyDataset(army_dir, split, match_ids=match_ids)
     bases = {
@@ -795,9 +814,11 @@ def chunk_samples(
             together = [key[0] for key in list(games)[index : index + GAMES_PER_RUN]]
             army_views_sql.load_games(connection, dataset, together)
             army_views_sql.run_queries(connection)
+            sample_entities.load_moments(connection, dataset, together)
+            sample_entities.run_queries(connection)
         open_threats = by_moment(dataset.moment_threat_rows, match_id, "threat_number")
         gestures = by_moment(dataset.moment_answer_rows, match_id, "position")
-        game = army_views_sql.GameViews(connection, match_id)
+        game = sample_entities.GameEntities(connection, match_id, ENTITY_COLUMNS)
         game_steps = dataset.steps(match_id)
         steps = {
             (slot, index): (command, x, z)
@@ -811,9 +832,7 @@ def chunk_samples(
             threats = open_threats[key]
             kept = threats[:MAX_THREATS]
             centre = (float(kept[0]["x"]), float(kept[0]["z"]))
-            near = np.array([(row["x"], row["z"]) for row in kept], np.float64)
-            view = game.at(moment["state_frame"], moment["player_slot"])
-            entities = entity_fields(view, centre, near)
+            entities = game.at(moment["state_frame"], moment["player_slot"])
             entities["threats"] = threat_fields(threats, centre)
             answers = []
             if key in gestures:
@@ -825,7 +844,9 @@ def chunk_samples(
                     seen += 1
                     if later is not None:
                         place = (float(threats[number]["x"]), float(threats[number]["z"]))
-                        if passes_by(gesture, view, later, moment["player_slot"], place):
+                        slot = moment["player_slot"]
+                        scouts = (slot, moment["moment_index"], gesture["position"]) in game.scouts
+                        if scouts or ordered_away(gesture, later, slot, place):
                             dropped += 1
                             continue
                     answers.append({**gesture, "command": command, "point_x": x, "point_z": z})

@@ -70,13 +70,14 @@ army table takes a sixth less time (26 s where it took 31 s for 4 games) and
 the policy samples a sixteenth less (177 s where they took 189 s for 25
 games); the files of each are the same as before.
 
-**The army samples now take what the teams knew from DuckDB, in three fifths
-of the time and half as much memory again.** A usual chunk of 25 validation
-games takes 130 s and 2.7 GB where today's code before it took 217 s and 1.8
-GB, with four threads and 1 GB for DuckDB in the process; the training chunk
-with the most moments takes 3.0 GB, which the rebuild now counts per process.
-The files are the same as before
-([`army-dataset.md`](../reference/army-dataset.md#every-moment-of-some-games-at-once)).
+**The army samples now take what the teams knew, and the entities they keep of
+it, from DuckDB, in under half the time and a sixth more memory.** A usual
+chunk of 25 validation games takes 89 s and 2.1 GB where today's code before
+it took 198 s and 1.8 GB, with four threads and 1 GB for DuckDB in the
+process; the training chunk with the most moments takes 2.2 GB, and the
+rebuild counts 2.5 GB per process. The files are the same as before but for
+which of the entities as near as each other a sample keeps
+([`army-dataset.md`](../reference/army-dataset.md#the-entities-of-the-samples)).
 
 Every step runs as many processes as `--memory` allows by its peak. Of the
 decision table's 26 minutes, 19 are the join, 4 games at a time in each

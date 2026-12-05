@@ -40,14 +40,16 @@ the differences are counted and explained. The loaders stay, for a view of one
 moment (rollouts, baselines, the checks of the bot's inputs) and as what the
 tests compare the queries with.
 
-Python keeps what is a sequence within one moment or one file: a moment's
-gestures in order, the layout of the samples and writing them.
+What a sample keeps of a view, the entities nearest to a place up to a limit,
+is a query over the views too. Python keeps what is a sequence within one
+moment or one file: a moment's gestures in order, the layout of the samples
+and writing them.
 
 ## Consequences
 
 - Each view has two implementations, kept equal by tests on a tiny game; a
   change to what a view holds is made in both.
-- A worker of a sample step takes more memory (3.0 GB where the army samples
+- A worker of a sample step takes more memory (2.5 GB where the army samples
   took 2.1 GB) and several threads; the rebuild sizes its processes by that
   peak.
 - DuckDB's memory limit, threads and temporary directory are set explicitly in
