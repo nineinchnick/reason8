@@ -133,6 +133,9 @@ GESTURE_CLASSES = (
 
 #: A threat begins when nothing of its kind happened to the player for this long.
 EPISODE_GAP = 60 * GAME_SPEED
+#: A unit destroyed with no destroyer named was lost to the enemy that hurt it this
+#: long before, at most.
+HIT_BEFORE = 30 * GAME_SPEED
 #: An enemy seen this close to one of the player's structures is near its base.
 NEAR_BASE = 1200
 #: A unit hurt this close to one of its player's structures is hurt at home (the front).
@@ -355,6 +358,35 @@ class Game:
         return lives[first], x[first], z[first]
 
 
+def lost_to_the_enemy(hurt: pl.DataFrame) -> pl.DataFrame:
+    """`hurt` without the units that were not lost to the enemy. The game names no destroyer
+    (``by_team`` of -1) for a crashed aircraft and for a unit its owner blew up, took apart
+    or replaced by its upgrade, which is most structures that go. Such a ``lost`` row goes
+    to the enemy team that last hurt the unit within `HIT_BEFORE`, and is dropped when none
+    did: an extractor replaced in peace is no loss."""
+    hits = (
+        hurt.filter((pl.col("how") != "lost") & (pl.col("by_team") >= 0))
+        .select("unit_id", pl.col("frame").alias("_hit"), pl.col("by_team").alias("_by"))
+        .sort("_hit")
+    )
+    found = hurt.sort("frame").join_asof(
+        hits,
+        left_on="frame",
+        right_on="_hit",
+        by="unit_id",
+        tolerance=HIT_BEFORE,
+        check_sortedness=False,
+    )
+    unnamed = (pl.col("how") == "lost") & (pl.col("by_team") < 0)
+    return (
+        found.filter(~unnamed | pl.col("_by").is_not_null())
+        .with_columns(
+            pl.when(unnamed).then(pl.col("_by")).otherwise(pl.col("by_team")).alias("by_team")
+        )
+        .drop("_hit", "_by")
+    )
+
+
 def hurt_events(
     game: Game,
     hits: pl.DataFrame,
@@ -365,8 +397,8 @@ def hurt_events(
     """Every time a unit was hurt by an enemy: its first hit by each enemy team (``hit``),
     a drop of a mobile unit's health between snapshots while an enemy team damaged its
     team (``damaged``, at the first second of that damage), and its destruction by an enemy
-    (``lost``). Columns: frame, unit life, team, x, z, attacker team and type (when known),
-    lost."""
+    (``lost``, `lost_to_the_enemy`). Columns: frame, unit life, team, x, z, attacker team
+    and type (when known), lost."""
     ally = game.teams
     rows: list[pl.DataFrame] = []
     if hits.height:
@@ -468,7 +500,7 @@ def hurt_events(
                     schema_overrides={"by_team": pl.Int32},
                 )
             )
-    hurt = pl.concat(rows, how="vertical_relaxed").sort("frame")
+    hurt = lost_to_the_enemy(pl.concat(rows, how="vertical_relaxed").sort("frame"))
     lives = game.life_at(hurt["unit_id"].to_numpy(), hurt["frame"].to_numpy() - 1)
     lost = hurt["how"].to_numpy() == "lost"
     # a destroyed unit's life ends in its frame
