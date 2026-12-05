@@ -214,7 +214,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "army_base": ("x", "z"),
     "threat_begins": ("threat", "threat_kind", "first_frame", "x", "z", "reaction_s"),
     "threat_over": ("threat", "threat_kind", "decisions", "answers"),
-    "gesture": ("open", "threats", "position", "answer", "probabilities", "threat", "ms"),
+    "gesture": ("open", "threats", "position", "answer", "drawn", "probabilities", "threat", "ms"),
     "army_inputs": (
         "centre",
         "moment",

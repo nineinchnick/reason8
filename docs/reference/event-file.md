@@ -433,8 +433,10 @@ The army's answers
 `gesture`
 : A gesture decided at a moment: `open` (threats open), `threats`
   (`[threat, slot]` of the threats joined), `position`, `answer` (`send`,
-  `pull_back`, `in_place`, `other`, `none`), `probabilities` (by answer),
-  `threat` (the one answered, `null` for none), `ms`.
+  `pull_back`, `in_place`, `other`, `none`), `drawn` (the answer chance gave
+  from the `probabilities`: `answer` is `none` instead when the model would
+  move no unit for it), `probabilities` (by answer), `threat` (the one
+  answered, `null` for none), `ms`.
 
 `army_inputs`
 : A moment's inputs at its first gesture: `centre`, `moment`, `threats`
