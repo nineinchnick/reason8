@@ -348,7 +348,9 @@ def _empty(count: int) -> dict[str, np.ndarray]:
 
 
 def _clip16(values: np.ndarray) -> np.ndarray:
-    return np.clip(np.round(values), -32000, 32000).astype(np.int16)
+    # the element-wise calls ``np.round`` and ``np.clip`` end in, without what those do
+    # first: a sample calls this six times on at most a few hundred values
+    return np.minimum(np.maximum(np.rint(values), -32000), 32000).astype(np.int16)
 
 
 @dataclass
@@ -383,7 +385,7 @@ def entity_arrays(
     arrays["units_dz"][sample, :count] = _clip16(units["z"][chosen_units] - centre[1])
     health = units["health"][chosen_units]
     arrays["units_health"][sample, :count] = np.where(
-        np.isnan(health), HEALTH_UNKNOWN, np.round(np.nan_to_num(health) * 100)
+        np.isnan(health), HEALTH_UNKNOWN, np.rint(health * 100)
     ).astype(np.uint8)
     arrays["units_build"][sample, :count] = np.round(
         np.clip(units["build"][chosen_units], 0, 1) * 100
