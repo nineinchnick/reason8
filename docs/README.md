@@ -187,6 +187,9 @@ The models:
   not use.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
   by imitation, against the trees and the nearest-candidate rules.
+- [`policy-on-whole-games.md`](research/policy-on-whole-games.md): the policy
+  trained on whole games of state format 8, three trainings of it against the
+  first policy in the game, and what more games add.
 - [`opening-draws.md`](research/opening-draws.md): which answers the opening's
   orders are drawn among, and when the opening ends.
 - [`army-model.md`](research/army-model.md): the first army model, trained by

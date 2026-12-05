@@ -61,6 +61,13 @@ draw and two runs are compared by their games' means.
   That finds a ratio of 1.10 in built metal at 10:00 and 10% to 20% in the
   fights. The run without the change is played in the same batch as the run
   with it.
+- **A candidate model is trained at least twice**, from different seeds, and
+  each training is played as a run of its own. Trainings of one recipe that
+  score the same on held-out replays play as far apart as the changes being
+  measured, so one training says little about the recipe. The training that is
+  shipped is the one that played best, confirmed against the bot before it on
+  game seeds it was not chosen on: the best of several runs on one batch owes
+  part of its lead to chance.
 - **Win rate** is the goal measure. It needs whole games and many more of
   them, so it is reported when the bot plays games to the end, and it is what
   learning by playing optimises
@@ -99,5 +106,10 @@ and picks those worth playing, but it is not the goal.
   at 20:00, as far apart as any army change measured; `reason8 eval fights`
   compares two runs, and a run against its repeat is the null test
   ([`measuring-fights.md`](../research/measuring-fights.md)).
+- Three trainings of the policy on whole games, alike but for the seed, scored
+  67.1% to 67.2% on held-out replays and built ×0.92, ×1.03 and ×1.07 of the
+  metal of the policy before them at 10:00; on fresh game seeds and two more
+  maps the order of the best two turned round
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 - Revisit when win rate can be measured cheaply enough to decide on, or when
   economy at fixed minutes stops telling better bots from worse.
