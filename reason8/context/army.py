@@ -439,11 +439,29 @@ class Surroundings:
             team: np.nonzero(structures & (game.life_team == team))[0]
             for team in np.unique(game.life_team)
         }
+        # the structures of each team's allies together, so that a step asks once for
+        # those standing and not once per ally
+        none = np.zeros(0, np.int64)
+        self.allied_structures = {
+            team: np.concatenate(
+                [
+                    none,
+                    *(
+                        self.structures.get(other, none)
+                        for other, other_ally in game.teams.items()
+                        if other_ally == ally_team and other != team
+                    ),
+                ]
+            )
+            for team, ally_team in game.teams.items()
+        }
 
     def standing(self, team: int, frame: int) -> np.ndarray:
         """The lives of the finished structures of `team` standing at `frame`."""
+        return self._standing(self.structures.get(team, np.zeros(0, np.int64)), frame)
+
+    def _standing(self, lives: np.ndarray, frame: int) -> np.ndarray:
         game = self.game
-        lives = self.structures.get(team, np.zeros(0, np.int64))
         keep = (
             (game.life_from[lives] <= frame)
             & (game.life_until[lives] > frame)
@@ -550,16 +568,10 @@ class Surroundings:
             own = self.standing(team, frame)
             if own.size:
                 out["own_distance"][row], _ = _nearest(x, z, game.life_x[own], game.life_z[own])
-            allied = [
-                life
-                for other, other_ally in game.teams.items()
-                if other_ally == ally_team and other != team
-                for life in self.standing(other, frame)
-            ]
-            if allied:
-                index_array = np.array(allied)
+            allied = self._standing(self.allied_structures[team], frame)
+            if allied.size:
                 out["ally_distance"][row], _ = _nearest(
-                    x, z, game.life_x[index_array], game.life_z[index_array]
+                    x, z, game.life_x[allied], game.life_z[allied]
                 )
             if team in self.starts:
                 sx, sz = self.starts[team]
