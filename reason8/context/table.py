@@ -169,10 +169,15 @@ def state_dir() -> Path:
 # --- the unit types
 
 
-def unit_roles(units: Iterable[str], coverage: float = ROLE_COVERAGE) -> list[str]:
+def unit_roles(units: Iterable[str] | pl.Series, coverage: float = ROLE_COVERAGE) -> list[str]:
     """The unit types (names without faction prefix) that make up `coverage` of `units`,
     most frequent first, then the commander and `OTHER`."""
-    counts = Counter(unit_role(unit) for unit in units)
+    names = units if isinstance(units, pl.Series) else pl.Series("unit", list(units), pl.String)
+    # each name once with how often it comes: the units are tens of millions, their names
+    # a few hundred
+    counts: Counter[str] = Counter()
+    for name, count in names.cast(pl.String).value_counts().iter_rows():
+        counts[unit_role(name)] += count
     total = sum(counts.values())
     roles: list[str] = []
     covered = 0
@@ -477,11 +482,11 @@ def source_rows(source: Path, match_ids: Iterable[int]) -> pl.LazyFrame:
     )
 
 
-def span_units(games: pl.DataFrame, source: Path, replay_source: replay_tables.Source) -> list[str]:
+def span_units(games: pl.DataFrame, source: Path, replay_source: replay_tables.Source) -> pl.Series:
     """The units added by the build orders of `games` (with ``match_id``, ``replay`` and
     ``until_frame``) up to their ``until_frame``, of the players of the opening dataset
     `source`."""
-    found: list[str] = []
+    found = [pl.Series("unit", [], pl.String)]
     for start in range(0, games.height, GAMES_PER_CHUNK * 4):
         chunk = games.slice(start, GAMES_PER_CHUNK * 4)
         players = (
@@ -496,8 +501,8 @@ def span_units(games: pl.DataFrame, source: Path, replay_source: replay_tables.S
             pl.col("command") == "BUILD"
         )
         orders = openings.numbered_orders(openings.window_orders(commands, players, None))
-        found += orders.filter(pl.col("count") > 0)["unit"].to_list()
-    return found
+        found.append(orders.filter(pl.col("count") > 0)["unit"].cast(pl.String))
+    return pl.concat(found)
 
 
 def as_of(
