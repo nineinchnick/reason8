@@ -31,7 +31,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,39 @@
+@@ -77,6 +84,41 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -54,6 +54,8 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::UnitDamaged(skirmishAIId, static_cast<const SUnitDamagedEvent*>(data));
 +			reason8::ArmyUnitDamaged(skirmishAIId, static_cast<const SUnitDamagedEvent*>(data));
 +		}
++		if (topic == EVENT_UNIT_CAPTURED)  // Reason8: an order's unit given away is not destroyed
++			reason8::NextOrderUnitCaptured(skirmishAIId, static_cast<const SUnitCapturedEvent*>(data)->unitId);
 +		if (topic == EVENT_UNIT_DESTROYED)  // Reason8: threats to the team
 +			reason8::ArmyUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data));
 +		if (topic == EVENT_ENEMY_ENTER_LOS)  // Reason8: what the team sees of the enemy

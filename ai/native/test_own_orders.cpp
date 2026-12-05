@@ -593,6 +593,14 @@ void AnIdleRezbotWaitsLongerEachTime()
 	EXPECT(reason8::EnteredReach(before, std::set<std::pair<int, int>>{{0, 12}, {1, 41}}));
 }
 
+void ABuilderGivenAwayIsGoneButNotDestroyed()
+{
+	EXPECT(std::string(reason8::EndName(reason8::End::GIVEN)) == "given");
+	EXPECT(reason8::Gone(reason8::End::GIVEN));
+	EXPECT(reason8::Gone(reason8::End::DESTROYED));
+	EXPECT(!reason8::Gone(reason8::End::NOTHING_STARTED));
+}
+
 }  // namespace
 
 int main()
@@ -623,6 +631,7 @@ int main()
 	UnitsAreQueuedAsAPlayerClicksThem();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	AnIdleRezbotWaitsLongerEachTime();
+	ABuilderGivenAwayIsGoneButNotDestroyed();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

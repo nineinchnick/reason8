@@ -441,6 +441,7 @@ public:
 	 * long enough to be carried out. */
 	void Update(int frame)
 	{
+		leaving = -1;  // a unit given away that had no task of ours
 		if (!on) {
 			return;
 		}
@@ -1173,14 +1174,22 @@ public:
 		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
-	/* The unit of an order is gone. */
+	/* The unit of an order is gone: destroyed, or given to another team,
+	 * which BARb reports to the unit's task as destroyed. */
 	void Destroyed(CCircuitUnit* unit, IUnitTask* task)
 	{
+		const bool given = unit->GetId() == leaving;
+		leaving = -1;
 		const auto found = orders.find(unit->GetId());
 		if (found != orders.end() && found->second.task == task) {
-			EndOrder(unit, End::DESTROYED);
+			EndOrder(unit, given ? End::GIVEN : End::DESTROYED);
 		}
 	}
+
+	/* The engine is moving `unitId` to another team: given away (the tech
+	 * seat's second-tier builders, Sharing.h) or captured. BARb's handling of
+	 * the event, which follows at once, ends the unit's task as destroyed. */
+	void UnitLeaving(int unitId) { leaving = unitId; }
 
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
@@ -2534,14 +2543,14 @@ private:
 			if (end == End::NOTHING_STARTED && order.command != Command::BUILD && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (end != End::DESTROYED && order.command != Command::FIGHT && EndedAtOnce(order.answer, done, lasted)) {
+			if (!Gone(end) && order.command != Command::FIGHT && EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}
 		}
 		task->GetManager()->TaskRemoved(task, done);
 		endedTask = nullptr;  // asked for only within TaskRemoved; the address may be reused
-		if (end != End::DESTROYED && unit->GetTask() == task) {
+		if (!Gone(end) && unit->GetTask() == task) {
 			task->RemoveAssignee(unit);  // to its manager's idle units: decided for again
 		}
 		released.push_back(task);  // not from within its own event
@@ -3749,6 +3758,7 @@ private:
 	int endedUnits = 1;
 	Claims claims;  // metal spots, sites and features taken or refused
 	std::unordered_map<int, Given> orders;  // by unit: the order it is on
+	int leaving = -1;  // the unit the engine is moving to another team, until BARb ends its task
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
@@ -3818,6 +3828,14 @@ void NextOrderCommandFinished(int skirmishAIId, int unitId, int commandTopic)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->CommandFinished(unitId, commandTopic);
+	}
+}
+
+void NextOrderUnitCaptured(int skirmishAIId, int unitId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitLeaving(unitId);
 	}
 }
 
