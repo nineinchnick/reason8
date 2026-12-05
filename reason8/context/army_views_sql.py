@@ -1,11 +1,12 @@
 """What every team knew at every moment of some games, as DuckDB SQL over whole games.
 
 `reason8.context.army_loader.ArmyGame.at` gives one moment's view at a time; the queries of
-``sql/army_views`` give the same five groups (`ArmyView`) for all the moments of one game
-or several at once, one row per moment and entity:
+``sql/army_views``, with those every view of a team shares (`reason8.context.views_sql`),
+give the same five groups (`ArmyView`) for all the moments of one game or several at once,
+one row per moment and entity:
 
     dataset = ArmyDataset(army_directory, "validation", match_ids=match_ids)
-    connection = connect(threads=1, memory_limit="4GB")
+    connection = views_sql.connect(threads=1, memory_limit="4GB")
     load_games(connection, dataset, match_ids)
     views = moment_views(connection)        # {"army": pyarrow.Table, "allies": ..., ...}
 
@@ -53,38 +54,25 @@ from reason8.context.army_loader import (
     ArmyView,
 )
 from reason8.context.entities import NEVER, RADAR_BLIP
+from reason8.context.views_sql import SHARED_SQL, MomentRows, table_of
 
 SQL_DIRECTORY = Path(__file__).parent / "sql" / "army_views"
+#: The files of the queries in the order they run: the lives and states of units every
+#: view of a team is made of (`reason8.context.views_sql`), and what the army's views add.
+QUERY_FILES = (
+    SHARED_SQL / "lives.sql",
+    SHARED_SQL / "enemy_sightings.sql",
+    SQL_DIRECTORY / "radar_error.sql",
+    SQL_DIRECTORY / "units_in_view.sql",
+    SHARED_SQL / "unit_states.sql",
+    SQL_DIRECTORY / "army_allies_enemies.sql",
+    SQL_DIRECTORY / "hurt.sql",
+    SQL_DIRECTORY / "remembered.sql",
+)
 #: The groups of a view, each a table ``view_<group>`` of the connection.
 GROUPS = ("army", "allies", "enemies", "hurt", "remembered")
 #: The timelines of the policy table the queries read.
 TIMELINES = ("units", "places", "positions", "health", "coverage", "sight")
-
-
-def connect(
-    threads: int = 1, memory_limit: str = "4GB", temp_directory: Path | None = None
-) -> duckdb.DuckDBPyConnection:
-    """A database in memory with its threads and memory set, not left to the machine's."""
-    connection = duckdb.connect()
-    connection.execute(f"set threads = {int(threads)}")
-    connection.execute(f"set memory_limit = '{memory_limit}'")
-    connection.execute("set enable_progress_bar = false")
-    if temp_directory is not None:
-        connection.execute(f"set temp_directory = '{temp_directory}'")
-    return connection
-
-
-def _table_of(
-    connection: duckdb.DuckDBPyConnection, name: str, frame: pl.DataFrame, append: bool = False
-) -> None:
-    """A table of `connection` with the rows of a data frame, or with `append` its rows
-    added to the table there is."""
-    connection.register("loaded_frame", frame.to_arrow())
-    if append:
-        connection.execute(f"insert into {name} by name select * from loaded_frame")
-    else:
-        connection.execute(f"create or replace temp table {name} as select * from loaded_frame")
-    connection.unregister("loaded_frame")
 
 
 def set_numbering(
@@ -120,9 +108,9 @@ def set_numbering(
         {"command": list(ORDER_COMMANDS), "order_index": list(range(len(ORDER_COMMANDS)))},
         schema={"command": pl.String, "order_index": pl.Int32},
     )
-    _table_of(connection, "unit_types", unit_types)
-    _table_of(connection, "class_numbers", class_numbers)
-    _table_of(connection, "order_commands", order_commands)
+    table_of(connection, "unit_types", unit_types)
+    table_of(connection, "class_numbers", class_numbers)
+    table_of(connection, "order_commands", order_commands)
     variables = {
         "never_frame": int(NEVER),
         "radar_type": radar_type,
@@ -168,7 +156,7 @@ def load_frames(
         schema={"state_frame": pl.Int32, "team": pl.Int32},
     ).with_columns(game)
     for name, frame in frames.items():
-        _table_of(connection, name, frame, append)
+        table_of(connection, name, frame, append)
 
 
 def load_games(
@@ -212,7 +200,7 @@ def load_games(
 
 def queries() -> list[tuple[str, str]]:
     """The files of the queries in the order they run, with their text."""
-    return [(path.name, path.read_text()) for path in sorted(SQL_DIRECTORY.glob("*.sql"))]
+    return [(path.name, path.read_text()) for path in QUERY_FILES]
 
 
 def run_queries(connection: duckdb.DuckDBPyConnection) -> None:
@@ -252,39 +240,6 @@ ENTITY_ORDER = {
     "hurt": "age desc, hurt_order",
     "remembered": "unit_id",
 }
-
-
-class MomentRows:
-    """The rows of one game in a table that has some for every moment (``match_id``,
-    ``team``, ``frame``), read once and given a moment at a time: the `fields` of the
-    moment's rows as NumPy arrays, in the order of `order` (columns of the table)."""
-
-    def __init__(
-        self,
-        connection: duckdb.DuckDBPyConnection,
-        table: str,
-        fields: Sequence[str],
-        order: str,
-        match_id: int,
-    ) -> None:
-        columns = ", ".join(f'"{name}"' for name in ("team", "frame", *fields))
-        rows = connection.execute(
-            f"select {columns} from {table} where match_id = ? order by team, frame, {order}",
-            [match_id],
-        ).fetchnumpy()
-        self.fields = {name: rows[name] for name in fields}
-        # where each moment's rows begin and end: they are sorted by moment
-        moment = (rows["team"].astype(np.int64) << 32) | rows["frame"].astype(np.int64)
-        keys, first, counts = np.unique(moment, return_index=True, return_counts=True)
-        self.ranges = {
-            (int(key) >> 32, int(key) & 0xFFFFFFFF): (int(begin), int(begin + count))
-            for key, begin, count in zip(keys, first, counts, strict=True)
-        }
-
-    def at(self, frame: int, team: int) -> dict[str, np.ndarray]:
-        """The rows of the moment of `team` at `frame`; none for a moment without any."""
-        begin, end = self.ranges.get((team, frame), (0, 0))
-        return {name: values[begin:end] for name, values in self.fields.items()}
 
 
 class GameViews:

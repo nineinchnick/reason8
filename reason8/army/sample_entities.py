@@ -33,7 +33,7 @@ import duckdb
 import numpy as np
 import polars as pl
 
-from reason8.context import army_views_sql
+from reason8.context import views_sql
 from reason8.context.army_loader import ArmyDataset
 
 SQL_DIRECTORY = Path(__file__).parent / "sql" / "sample_entities"
@@ -121,7 +121,7 @@ class GameEntities:
     ) -> None:
         """`fields` names the columns of each group to read."""
         self.groups = {
-            group: army_views_sql.MomentRows(
+            group: views_sql.MomentRows(
                 connection, f"sample_{group}", fields[group], "position", match_id
             )
             for group in GROUPS

@@ -4,7 +4,7 @@
 import numpy as np
 import polars as pl
 
-from reason8.context import army_views_sql
+from reason8.context import army_views_sql, views_sql
 from reason8.context.army import SECOND
 from reason8.context.army_loader import CLASS_INDEX, REMEMBER_MOBILE, ArmyGame
 from reason8.context.entities import TIMELINES, GameEntities
@@ -266,7 +266,7 @@ def test_sql_views_are_the_loaders_at_every_moment():
     game = ArmyGame(
         GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS
     )
-    connection = army_views_sql.connect()
+    connection = views_sql.connect()
     army_views_sql.load_frames(
         connection, timelines(), TEAMS, steps(), hurt(), moments(), VOCABULARY, TYPE_CLASS
     )
@@ -278,7 +278,7 @@ def test_two_games_in_one_run_do_not_mix():
         1: (timelines(), steps(), hurt()),
         2: (other_timelines(), other_steps(), other_hurt()),
     }
-    connection = army_views_sql.connect()
+    connection = views_sql.connect()
     for match_id, (tables, game_steps, game_hurt) in games.items():
         army_views_sql.load_frames(
             connection,
@@ -304,7 +304,7 @@ def test_the_tiny_game_shows_what_it_is_meant_to():
     game = ArmyGame(
         GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS
     )
-    connection = army_views_sql.connect()
+    connection = views_sql.connect()
     army_views_sql.load_frames(
         connection, timelines(), TEAMS, steps(), hurt(), moments(), VOCABULARY, TYPE_CLASS
     )
@@ -334,7 +334,7 @@ def test_a_game_read_moment_by_moment_lists_entities_as_the_loader_does():
     game = ArmyGame(
         GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS
     )
-    connection = army_views_sql.connect()
+    connection = views_sql.connect()
     army_views_sql.load_frames(
         connection, timelines(), TEAMS, steps(), hurt(), moments(), VOCABULARY, TYPE_CLASS
     )
