@@ -520,16 +520,21 @@ def vector_rows(
     decision_dir: Path, split: str, match_ids: Sequence[int], inputs: Inputs
 ) -> pl.DataFrame:
     """The team's state at every builder order of the players of `match_ids`, one row per
-    player and state frame."""
-    columns = ["match_id", "player_slot", "state_frame", *inputs.numeric, *CATEGORICAL]
-    return (
-        pl.scan_parquet(decision_dir / f"{split}.parquet")
-        .filter(pl.col("match_id").is_in(list(match_ids)))
-        .select(columns)
-        .unique(["match_id", "player_slot", "state_frame"])
-        .sort("match_id", "player_slot", "state_frame")
-        .collect()
-    )
+    player and state frame. The table has a row per builder order, about six of them with
+    the same state, and hundreds of columns: a game is read at a time, first the players
+    and frames of its orders alone, then the columns of one order of each state, so that a
+    process never holds every order of a game, or of a chunk of them, at that width."""
+    keys = ["match_id", "player_slot", "state_frame"]
+    columns = [*keys, *inputs.numeric, *CATEGORICAL]
+    orders = pl.scan_parquet(decision_dir / f"{split}.parquet", row_index_name="_order")
+
+    def states(of_games: Sequence[int]) -> pl.DataFrame:
+        of_games = orders.filter(pl.col("match_id").is_in(list(of_games)))
+        first = of_games.select("_order", *keys).unique(keys).collect()["_order"]
+        return of_games.filter(pl.col("_order").is_in(first.implode())).select(columns).collect()
+
+    games = [states([match_id]) for match_id in sorted(set(match_ids))]
+    return pl.concat(games or [states([])]).sort(keys)
 
 
 def vector_arrays(rows: pl.DataFrame, inputs: Inputs) -> dict[str, np.ndarray]:
