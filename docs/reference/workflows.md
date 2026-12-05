@@ -352,7 +352,7 @@ uv run reason8 context queues
 
 A step whose output has its manifest is skipped, and a stopped step keeps the
 chunks it wrote: after a stop or a crash, run the same command again. The
-policy samples keep their steps in `data/scratch/policy_samples_v2-steps`
+policy samples keep their steps in `data/scratch/policy_samples_v3-steps`
 until they are done. The decision table keeps the unit roles of the trees'
 file the samples read (`--trees`, `whole_game/builder_v2.json` by default).
 `--suffix=-sample` with `--sample` builds the same into names ending in
@@ -436,7 +436,7 @@ flowchart LR
     decisions[("context_v4")]
     trees[("whole_game/builder_v2")]
     policy_table[("policy_v2")]
-    samples[("cache/policy_samples_v2")]
+    samples[("cache/policy_samples_v3")]
     model[("neural_policy_v2*.pt")]
     file[(".r8policy")]
     bot["Reason8 AI"]
@@ -449,7 +449,7 @@ flowchart LR
 
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v2/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v3/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --name neural_policy_v2_no_strategy
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy.pt --split test

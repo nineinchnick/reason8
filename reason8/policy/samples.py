@@ -16,7 +16,9 @@ the entities
     as the team had them at the step's state frame (`reason8.context.entities`; made for
     all the steps of some games at once by `reason8.context.team_views_sql`), placed
     relative to the builder: the `MAX_UNITS` units and `MAX_FEATURES` features nearest to
-    it, and every metal spot of the map with who holds it.
+    it, and every metal spot of the map with who holds it and the danger there
+    (`TeamView.danger`): the army of each side the team knows near it and how far the land
+    of each side is.
 the orders
     the orders of the batch the step starts, from it to the batch's end, at most
     `SEQUENCE` of them: each one's answer, what its target is among the entities, its
@@ -56,14 +58,14 @@ import polars as pl
 
 from reason8.context import builders, team_views_sql, views_sql
 from reason8.context.builder_measure import load_builder_steps
-from reason8.context.entities import ALLY, FREE, OWN, TAKEN_OWN
+from reason8.context.entities import ALLY, DANGER_MEMORY, DANGER_RADIUS, FREE, OWN, TAKEN_OWN
 from reason8.context.policy_loader import PolicyDataset
 from reason8.context.table import PLAYER
 from reason8.models.ngram import UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 
-FORMAT = "reason8.policy-samples/1"
+FORMAT = "reason8.policy-samples/2"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -141,6 +143,11 @@ ANCHORS = ANCHOR_SPOTS + MAX_SPOTS
 
 UNIT_PRESENT, UNIT_FINISHED, UNIT_IN_SIGHT, UNIT_MOVES = 1, 2, 4, 8
 HEALTH_UNKNOWN = 255
+#: The danger at a spot: counts of units, at most this many; how far the nearest land of a
+#: side is in map units, at most this far, and `NO_LAND` when no spot is held by that side.
+MOST_UNITS = 255
+FARTHEST_LAND = 32000
+NO_LAND = -1
 
 POLICY_COLUMNS = [
     *PLAYER,
@@ -183,7 +190,7 @@ STEP_COLUMNS = [
 ]
 
 
-def cache_dir(name: str = "policy_samples_v2") -> Path:
+def cache_dir(name: str = "policy_samples_v3") -> Path:
     return data_dir() / "cache" / name
 
 
@@ -248,6 +255,12 @@ def make_inputs(trees_file: Path, policy_dir: Path) -> Inputs:
         extractors=list(manifest["extractors"]),
         maps=maps,
     )
+
+
+def spot_danger_settings() -> dict[str, float | int]:
+    """What the danger at each spot counts (`reason8.context.entities.DANGER_RADIUS`,
+    `DANGER_MEMORY`), as the samples' manifest and the policy's file record it."""
+    return {"radius": DANGER_RADIUS, "memory_frames": DANGER_MEMORY}
 
 
 def signed_log(values: np.ndarray) -> np.ndarray:
@@ -341,6 +354,11 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "spots_dz": np.zeros((count, MAX_SPOTS), np.int16),
         "spots_metal": np.zeros((count, MAX_SPOTS), np.float16),
         "spots_state": np.full((count, MAX_SPOTS), -1, np.int8),
+        "spots_enemies": np.zeros((count, MAX_SPOTS), np.uint8),
+        "spots_remembered": np.zeros((count, MAX_SPOTS), np.uint8),
+        "spots_allies": np.zeros((count, MAX_SPOTS), np.uint8),
+        "spots_enemy_land": np.full((count, MAX_SPOTS), NO_LAND, np.int16),
+        "spots_own_land": np.full((count, MAX_SPOTS), NO_LAND, np.int16),
         "orders_what": np.full(sequence, -1, np.int16),
         "orders_kind": np.zeros(sequence, np.int8),
         "orders_target": np.full(sequence, -1, np.int16),
@@ -430,6 +448,16 @@ def entity_arrays(
     arrays["spots_dz"][sample, :count] = _clip16(spots["z"][:count] - centre[1])
     arrays["spots_metal"][sample, :count] = spots["metal"][:count]
     arrays["spots_state"][sample, :count] = spots["state"][:count]
+    if view.danger is not None:
+        for name in ("enemies", "remembered", "allies"):
+            arrays[f"spots_{name}"][sample, :count] = np.minimum(
+                view.danger[name][:count], MOST_UNITS
+            )
+        for name in ("enemy_land", "own_land"):
+            land = view.danger[name][:count]
+            arrays[f"spots_{name}"][sample, :count] = np.where(
+                np.isnan(land), NO_LAND, np.minimum(np.rint(land), FARTHEST_LAND)
+            )
     spot_slot = {int(spot): k for k, spot in enumerate(spots["spot"][:count])}
     return EntitySlots(chosen_units, unit_slot, feature_slot, spot_slot, count)
 
@@ -956,6 +984,7 @@ def prepare(
             "cell": CELL,
             "late_frame": LATE_FRAME,
             "late_share": late_share,
+            "spot_danger": spot_danger_settings(),
         },
         "samples": {
             split: sum(
