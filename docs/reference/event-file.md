@@ -169,13 +169,14 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `batch_cap`, `army_model`, `answer_hold`, `team_pings`, `share_builders`,
+  `log_inputs`, `event_file`).
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
   `trees_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
-  `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
+  `army_unreadable`, `no_reaction_delays`, `answer_hold` (an answer holds its
+  units, the AI option `answer_hold`), `engine_mismatch`, `inputs_on`,
   `inputs_off` (the AI option `log_inputs`)) and `text`.
 
 `model`
@@ -436,7 +437,9 @@ The army's answers
   `pull_back`, `in_place`, `other`, `none`), `drawn` (the answer chance gave
   from the `probabilities`: `answer` is `none` instead when the model would
   move no unit for it), `probabilities` (by answer), `threat` (the one
-  answered, `null` for none), `ms`.
+  answered, `null` for none), `on_hold` (units of the moment an earlier answer
+  still holds, the AI option `answer_hold`: no gesture may re-order them),
+  `ms`.
 
 `army_inputs`
 : A moment's inputs at its first gesture: `centre`, `moment`, `threats`

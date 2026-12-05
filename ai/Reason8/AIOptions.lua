@@ -15,6 +15,9 @@
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
 --   army_model           Whether the army model answers threats (ADR 0017).
+--   answer_hold          How long, in seconds, a unit the army model gave an
+--                        order keeps it before a later moment may re-order
+--                        it; 0: no hold.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -183,6 +186,16 @@ local options = {
 				desc = 'BARb\'s military manager keeps the army',
 			},
 		},
+	},
+	{
+		key = 'answer_hold',
+		name = 'Answer hold',
+		desc = 'How long, in seconds, a unit the army model gave an order keeps it before a later moment may re-order it; 0: no hold.\nkey: answer_hold',
+		type = 'number',
+		def = 0,
+		min = 0,
+		max = 120,
+		step = 1,
 	},
 	{
 		key = 'team_pings',

@@ -29,10 +29,12 @@
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -75,6 +77,9 @@ const std::vector<std::string> ENGINE_CLASS_NAMES = {
 /* Units taken for an answer go back to BARb's manager at the latest this long
  * after they were first taken, whether or not the threat is still open. */
 constexpr int ANSWER_LONGEST = 150 * army::SECOND;
+/* The longest an answer may hold its units (the AI option answer_hold, in
+ * seconds; 0, the default, holds none). */
+constexpr int ANSWER_HOLD_LONGEST_SECONDS = 120;
 /* Besides every DECISION_STEP, a team decides when something happens, but never
  * sooner than this after its last moment (reason8.context.army.MOMENT_GAP). */
 constexpr int MOMENT_GAP = army::SECOND;
@@ -199,6 +204,17 @@ public:
 					.Str("code", "no_reaction_delays")
 					.Str("text", hasReactions ? reactionsError : std::string(REACTIONS_FILE) + " missing");
 			}
+		}
+		// an answer holds its units: later moments do not re-order them while it holds
+		const char* hold = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "answer_hold");
+		if (hold != nullptr && *hold != '\0') {
+			holdFrames = std::clamp(std::atoi(hold), 0, ANSWER_HOLD_LONGEST_SECONDS) * army::SECOND;
+		}
+		if (holdFrames > 0) {
+			Log("an answer holds its units for " + std::to_string(holdFrames / army::SECOND) + " s (the AI option answer_hold)");
+			Event(events::Kind::notice)
+				.Str("code", "answer_hold")
+				.Str("text", std::to_string(holdFrames / army::SECOND) + " s (the AI option answer_hold)");
 		}
 		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
@@ -434,6 +450,7 @@ public:
 		}
 		hurt.Forget(event->unit);
 		orders.Forget(event->unit);
+		heldUntil.erase(event->unit);
 	}
 
 	void EnemySeen(int enemyId, bool inSight)
@@ -1472,6 +1489,19 @@ private:
 				}
 			}
 		}
+		// units an answer still holds (the AI option answer_hold): the model sees them
+		// as they are, but no gesture of the moment may re-order them
+		for (auto holding = heldUntil.begin(); holding != heldUntil.end();) {
+			holding = frame < holding->second ? std::next(holding) : heldUntil.erase(holding);
+		}
+		std::array<bool, army::MAX_ARMY> onHoldSlot{};
+		int onHold = 0;
+		for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
+			if (heldUntil.count(slots.ids[army::GROUP_ARMY][slot]) > 0 && inputs.armyGiven[slot] == 0) {
+				onHoldSlot[slot] = true;
+				++onHold;
+			}
+		}
 		std::string ids;
 		for (int slot = 0; slot < threatCount; ++slot) {
 			for (const Threat* member : joined[slot].members) {
@@ -1514,7 +1544,7 @@ private:
 				// those with more than an even chance; with none the moment ends, as in
 				// reason8.army.rollout
 				for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
-					chosen[slot] = inputs.armyGiven[slot] == 0 && unitLogits[slot] > 0.f;
+					chosen[slot] = inputs.armyGiven[slot] == 0 && !onHoldSlot[slot] && unitLogits[slot] > 0.f;
 				}
 				for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
 					if (chosen[slot]) {
@@ -1564,7 +1594,7 @@ private:
 				} else {
 					event.Int("threat", planned.threatId);
 				}
-				event.Num("ms", milliseconds);
+				event.Int("on_hold", onHold).Num("ms", milliseconds);
 			}
 			if (position == 0 && logInputs) {
 				LogInputs(frame, inputs, slots);
@@ -1703,6 +1733,11 @@ private:
 				members += (members.empty() ? "" : ",") + std::to_string(member);
 			}
 		}
+		if (holdFrames > 0) {
+			for (CCircuitUnit* unit : given) {
+				heldUntil[unit->GetId()] = frame + holdFrames;
+			}
+		}
 		AnsweringGroup group;
 		group.given = frame;
 		for (CCircuitUnit* unit : given) {
@@ -1780,6 +1815,7 @@ private:
 			if (owner != unitThreat.end() && owner->second == threat.id) {
 				unitThreat.erase(owner);  // another answer may have it now
 			}
+			heldUntil.erase(unitId);  // the hold ends with the answer
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
 			if (unit == nullptr || unit->IsDead()) {
 				++gone;
@@ -2042,6 +2078,8 @@ private:
 	std::set<int> wasOpen;                  // the threats open at the last frame
 	std::vector<Planned> pending;           // gestures waiting for the reaction delay
 	std::unordered_map<int, int> unitThreat;  // a unit taken: the threat whose answer has it
+	int holdFrames = 0;                     // how long an answer holds its units (answer_hold)
+	std::unordered_map<int, int> heldUntil;  // a unit an answer gave an order: until when it holds it
 	std::vector<IUnitTask*> released;       // tasks given back, released next frame
 	std::vector<Structure> ownStructures;
 	int ownStructuresFrame = -1;

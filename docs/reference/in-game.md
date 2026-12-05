@@ -1319,7 +1319,10 @@ The answer
   is more likely. The next gesture sees those units with their new order and
   the threat answered; a moment has at most 3. A place no chosen unit can
   reach becomes, for each unit, the nearest place it can (BARb's terrain
-  manager).
+  manager). With the AI option `answer_hold` set to a number of seconds (0,
+  the default, holds none; at most 120), a unit given an order is held for
+  that long while its answer has it: the model still sees it with its order,
+  but no gesture re-orders it.
 
 Taking units and handing them back
 : A gesture's units are taken from BARb's military manager into a task of
