@@ -58,6 +58,18 @@ The estimate from the sample, scaled by game minutes, was 133 GB and 26
 worker-hours, about 6 hours: the sizes came out 6% to 8% below it, the time an
 hour below. The processes took 28 CPU-hours together.
 
+**The army samples now take half the memory and three quarters of the time, so
+the rebuild gives them 6 processes in 19 GB, not 4.** The table has the
+rebuild as it ran; measured since on the same chunks of 25 training games, the
+code of that run beside today's: the chunk with the most builder orders takes
+376 s and 1.8 GB where it took 527 s and 4.8 GB, a usual chunk 258 s and 1.5
+GB where it took 348 s and 3.0 GB, and the chunk with the most moments 2.0 GB.
+The memory was the team's states read from the decision table, every order of
+the chunk at 419 columns; they are now read a game and a state at a time. The
+army table takes a sixth less time (26 s where it took 31 s for 4 games) and
+the policy samples a sixteenth less (177 s where they took 189 s for 25
+games); the files of each are the same as before.
+
 Every step runs as many processes as `--memory` allows by its peak. Of the
 decision table's 26 minutes, 19 are the join, 4 games at a time in each
 process; the command's own process then writes the split files. The policy

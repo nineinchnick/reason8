@@ -51,14 +51,15 @@ from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 
 #: The most memory a worker of each step took on whole games, in GB, with the default
-#: chunk sizes (docs/research/tables-of-format-8.md): measured on 60 games, and for the
-#: policy table on the heaviest chunks of the 2,986 games but one.
+#: chunk sizes (docs/research/tables-of-format-8.md): measured on 60 games, for the policy
+#: table on the heaviest chunks of the 2,986 games but one, and for the army samples on
+#: their chunks with the most moments and the most builder orders.
 PEAK_GB = {
     "decisions": 3.5,
     "policy": 4.5,
     "policy samples": 1.6,
     "army": 1.2,
-    "army samples": 4.5,
+    "army samples": 2.1,
 }
 #: What the one heaviest chunk of a step took, where it is far above `PEAK_GB`: the policy
 #: table's memory grows with a chunk's rows, and one chunk of 10 games of the 2,986 has

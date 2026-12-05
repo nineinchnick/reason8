@@ -360,13 +360,13 @@ file the samples read (`--trees`, `whole_game/builder_v2.json` by default).
 
 For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
-was measured to take (at most 4.5 GB, the policy table's and the army
-samples'); the policy table gets as many processes as fit beside its one
-heaviest chunk of games, which takes 14 GB, so 2 in 19 GB. The command's own
-process adds up to 4.7 GB, while the policy samples score the held-out steps
-with the trees, so leave that much more under the system's limit. The limit
-counts the files just written as well, so the rebuild may reach it without
-harm. The sizes and times of each step are in
+was measured to take (at most 4.5 GB, the policy table's); the policy table
+gets as many processes as fit beside its one heaviest chunk of games, which
+takes 14 GB, so 2 in 19 GB. The command's own process adds up to 4.7 GB, while
+the policy samples score the held-out steps with the trees, so leave that much
+more under the system's limit. The limit counts the files just written as
+well, so the rebuild may reach it without harm. The sizes and times of each
+step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
 On 60 games the five steps took 25 minutes, each with one or two processes.
 
