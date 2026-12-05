@@ -310,16 +310,13 @@ def kept_groups(groups: np.ndarray) -> np.ndarray:
 
 def _nearest_any(x: np.ndarray, z: np.ndarray, places: np.ndarray, limit: int) -> np.ndarray:
     """The indices of the `limit` entities nearest to any of `places` (places, 2), nearest
-    first."""
+    first; of entities as near as each other, the one that comes first in the view."""
     squared = (
         ((x[:, None] - places[None, :, 0]) ** 2 + (z[:, None] - places[None, :, 1]) ** 2).min(1)
         if x.size
         else np.zeros(0)
     )
-    if squared.size <= limit:
-        return np.argsort(squared, kind="stable")
-    chosen = np.argpartition(squared, limit - 1)[:limit]
-    return chosen[np.argsort(squared[chosen], kind="stable")]
+    return np.argsort(squared, kind="stable")[:limit]
 
 
 def entity_fields(
