@@ -613,6 +613,59 @@ spots
 up to 512 units and 256 features per order, those nearest to the given centre
 first. A game takes 0.05 s to load and 0.5 ms per order to rebuild.
 
+#### Many frames of some games at once
+
+`reason8.context.team_views_sql` gives the same three groups for many frames
+of one game or several from DuckDB queries over the games' timelines
+([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)):
+
+```python
+from reason8.context import team_views_sql, views_sql
+
+connection = views_sql.connect(threads=4, memory_limit="1GB")
+# moments: a data frame of match_id, state_frame and team
+team_views_sql.load_games(
+    connection,
+    dataset.directory,
+    dataset.split,
+    match_ids,
+    moments,
+    dataset.vocabulary,
+    dataset.extractors,
+)
+team_views_sql.run_queries(connection)
+game = team_views_sql.GameViews(connection, match_id)
+view = game.at(frame, team)  # a TeamView
+```
+
+The queries are files of `reason8/context/sql` run in order
+(`team_views_sql.QUERY_FILES`): those of `shared`, which the army's views are
+made of as well (the lives of units, the stretches the enemy is seen, where
+each unit of a view is and how healthy), and those of `team_views`. The units
+are a row per frame, team and unit; the metal spots a row per frame, team and
+spot someone has; the features are kept as stretches of frames each is there
+with the same metal and energy left, and a frame's features are the stretches
+it falls in, because a map has thousands of features and few ever change. The
+views equal `GameEntities.at`'s field by field, types and order included (a
+test on a tiny game), and the policy samples made from them are the same
+files, byte for byte, on 25 validation and 25 training games.
+
+They are no faster than the loader, which builds a view of about 700 units in
+a few array calls. The policy samples of 25 validation games (67,605 samples),
+one process, the times of two runs each:
+
+| views from                     | seconds | peak memory |
+| ------------------------------ | ------- | ----------- |
+| `GameEntities.at`              | 66      | 1.8 GB      |
+| SQL, 1 thread, 1 GB for DuckDB | 172     | 2.9 GB      |
+| SQL, 2 threads, 1 GB           | 111     | 2.9 GB      |
+| SQL, 4 threads, 1 GB           | 65      | 2.9 GB      |
+
+A chunk of 25 training games, which are longer (101,947 samples), takes 165 s
+and 3.7 GB where the loader takes 124 s and 3.0 GB. The queries run two games
+at a time: five at a time do not fit 1 GB and take longer (72 s and more for
+the validation chunk).
+
 ### Strategies
 
 `strategies.parquet` has one row per player: `opening` (the first ten units

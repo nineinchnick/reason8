@@ -59,6 +59,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the share of the training steps after 20:00 kept "
         f"(default: {samples.LATE_SHARE}; 1 keeps all)",
     )
+    preparer.add_argument(
+        "--sql-threads",
+        type=int,
+        default=samples.SQL_THREADS,
+        help="DuckDB's threads in each worker, for what the teams had at the steps",
+    )
+    preparer.add_argument(
+        "--sql-memory", default=samples.SQL_MEMORY, help="DuckDB's memory in each worker"
+    )
 
     trainer = commands.add_parser("train", help="train the policy by imitation")
     trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -122,6 +131,8 @@ def run(args: argparse.Namespace) -> int:
             args.games_per_chunk,
             args.steps,
             args.late_share,
+            sql_threads=args.sql_threads,
+            sql_memory=args.sql_memory,
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
