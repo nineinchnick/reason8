@@ -450,7 +450,8 @@ flowchart LR
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
 uv run reason8 policy prepare    # -> data/cache/policy_samples_v2/
-uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v2_no_strategy
+uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
+    --name neural_policy_v2_no_strategy
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy.pt --split test
 # the batches it gives when it decides them from its own orders, as in the game
 uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
@@ -460,8 +461,11 @@ uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.p
 ```
 
 The bot plays a policy when built with `--policy <name>` (next section; today
-`neural_policy_v1_no_strategy`, trained on `policy_v1`, the first 20 minutes
-of format 7); without `--policy` the trees play
+`neural_policy_v2_no_strategy`, the training of seed 1 of three:
+[`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). A
+candidate to replace it is trained at least twice and each training played
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
+Without `--policy` the trees play
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ## Exporting for the bot and building it
@@ -585,7 +589,7 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
 # with the learned model: also compare its logged inputs with the state
 #   --model data/models/whole_game/builder_v2.json
 # with the neural policy: compute its decisions again from the logged inputs
-#   --policy data/models/neural_policy_v1_no_strategy.r8policy
+#   --policy data/models/neural_policy_v2_no_strategy.r8policy
 # with models trained on another policy table than policy_v1: the table whose
 # unit types number their inputs
 #   --policy-table data/datasets/policy_v2
