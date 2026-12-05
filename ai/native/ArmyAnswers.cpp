@@ -1497,6 +1497,7 @@ private:
 			}
 			std::discrete_distribution<int> draw(probabilities.begin(), probabilities.end());
 			int answer = draw(random);
+			const int drawn = answer;  // what chance gave, before a gesture with no unit turns to none
 			const bool moves = answer == army::SEND || answer == army::PULL_BACK || answer == army::IN_PLACE;
 			Planned planned;
 			planned.answer = answer;
@@ -1552,7 +1553,8 @@ private:
 						event.Array(nullptr).Item(member->id).Item(slot).End();
 					}
 				}
-				event.End().Int("position", position).Str("answer", ANSWER_NAMES[answer]).Object("probabilities");
+				event.End().Int("position", position).Str("answer", ANSWER_NAMES[answer]);
+				event.Str("drawn", ANSWER_NAMES[drawn]).Object("probabilities");
 				for (int index = 0; index < army::ANSWERS; ++index) {
 					event.Num(ANSWER_NAMES[index], probabilities[index]);
 				}
