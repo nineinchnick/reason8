@@ -504,9 +504,10 @@ Our changes to BARb's own files
 : A few lines in `AIExport.cpp` (install and release the governor, call it on
   every update and unit-finished event; pass each unit-damaged event to the
   live state; pass every update and each idle event to the next order, for the
-  model's inputs, and each unit-created event, for what the bot's own build
-  orders started) and four in `InitScript.cpp` (register the live state and
-  the next order), as patches in `ai/native`; the rest is new files.
+  model's inputs, each unit-created event, for what the bot's own build orders
+  started, and each command-finished event, for the commands that reached
+  their units) and four in `InitScript.cpp` (register the live state and the
+  next order), as patches in `ai/native`; the rest is new files.
 
 What it measured is in
 [`command-governor.md`](../research/command-governor.md) and
@@ -864,11 +865,16 @@ Following it
   builder has neither moved 32 nor been within reach of its place or target
   for 20 s: stuck, it is stopped. A build that started nothing (a site or spot
   the engine refused, or an order it dropped) is placed again without that
-  place, up to three times. The engine can deliver an idle event a few frames
-  late, after the next order was given, so an idle event within half a second
-  of the commands is not taken for the end of the order; a builder that has no
-  command a second after its commands were sent, the governor holding none, is
-  idle all the same.
+  place, up to three times. An order's command reaches its builder some frames
+  after it is given: the governor may hold it for seconds, and the engine
+  applies an AI's command some frames after it gets it, 25 to 34 in the
+  evaluation's games, which run as fast as the machine plays them. So the
+  library follows the command: an idle event ends the order only once its
+  command was seen in the builder's queue, or the engine said it finished it;
+  before that the event is from before the command. A command the game denies
+  never shows (the game's Lua denies an extractor on a spot where another
+  stands elsewhere): a builder with no command 3 s after the governor let its
+  commands go is idle all the same.
 
 Carried out
 
@@ -1980,7 +1986,8 @@ builder destroyed 1,655, unfinished 323, stuck 179.
   and from 30% to 31%.
 - **Jobs on the nearest target turn into work.** Ended at once fell from 17.5%
   of the decisions to 4.9%: an idle event within half a second of the commands
-  is taken for a late one, and a target is chosen among those that exist.
+  was then taken for a late one, and a target is chosen among those that
+  exist.
 - **Construction units' builds still end at once one time in eight**, mostly
   extractors and structures whose site the engine refused, which are then
   placed again.

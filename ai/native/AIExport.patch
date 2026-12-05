@@ -31,7 +31,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,36 @@
+@@ -77,6 +84,39 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -42,6 +42,9 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +		}
 +		if (topic == EVENT_UNIT_IDLE)  // Reason8: the model's idle build power
 +			reason8::NextOrderUnitIdle(skirmishAIId, static_cast<const SUnitIdleEvent*>(data)->unit);
++		if (topic == EVENT_COMMAND_FINISHED)  // Reason8: an order's command was with its unit
++			reason8::NextOrderCommandFinished(skirmishAIId, static_cast<const SCommandFinishedEvent*>(data)->unitId,
++				static_cast<const SCommandFinishedEvent*>(data)->commandTopicId);
 +		if (topic == EVENT_UNIT_CREATED) {  // Reason8: what the bot's own build orders started
 +			reason8::NextOrderUnitCreated(skirmishAIId, static_cast<const SUnitCreatedEvent*>(data)->unit,
 +				static_cast<const SUnitCreatedEvent*>(data)->builder);
