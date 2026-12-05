@@ -116,10 +116,14 @@ now.
   extractors far better than the nearest candidate; it places the first
   structure of a step no better than at the builder.
 - **The library plays it**, trained without the strategy summary
-  (`neural_policy_v1_no_strategy`, `bot build --policy`): a file of 32-bit
-  weights it evaluates in plain C++, its inputs gathered from the game as the
-  samples hold them, matching the state export of the same game
-  ([`policy-file.md`](../reference/policy-file.md),
+  (`bot build --policy`): first `neural_policy_v1_no_strategy`, on the first
+  20 minutes of the games; now `neural_policy_v2_no_strategy`, on 2,402 whole
+  games in state format 8, which builds more by 10:00 on Supreme Isthmus and
+  no less on two other maps
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). It is
+  a file of 32-bit weights it evaluates in plain C++, its inputs gathered from
+  the game as the samples hold them, matching the state export of the same
+  game ([`policy-file.md`](../reference/policy-file.md),
   [`in-game.md`](../reference/in-game.md#the-neural-policys-orders)). A
   target, metal spot or place is the one it scores highest among those the
   game allows, a place keeping the gap BARb keeps around structures that blow

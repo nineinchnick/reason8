@@ -28,7 +28,7 @@ opening table.
 ```sh
 # once: the AI with the learned trees, in a copy of the engine, on our BARb
 # library (built the first time, 5 to 7 minutes); add --policy
-# neural_policy_v1_no_strategy for the neural policy (`reason8 policy export`)
+# neural_policy_v2_no_strategy for the neural policy (`reason8 policy export`)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
@@ -653,6 +653,15 @@ their decisions instead of 57%, rezbots after 61% instead of 67%. The drags
 are not what holds it back: deciding one order at a time it builds about what
 the trees build and is as weak (22% at 20:00), and the batches follow the
 players' when decided from its own orders ([Its batches](#its-batches)).
+
+The numbers of this section are those of the first policy,
+`neural_policy_v1_no_strategy`. The policy to build with now,
+`neural_policy_v2_no_strategy`, is trained on whole games of state format 8;
+with one order a decision and the limits off it built ×1.05 of the first
+policy's metal at 10:00 (×1.01 to ×1.09) over Supreme Isthmus, All That
+Glitters and Rosetta, and ×1.09, ×1.20 and ×1.36 at 10:00, 15:00 and 20:00 on
+Supreme Isthmus
+([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 
 The bot with the neural policy of
 [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)

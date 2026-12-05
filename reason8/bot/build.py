@@ -94,7 +94,7 @@ FACTORY_COUNTS = "reason8/factory_counts.txt"  # read by our library (ai/native/
 MODEL = "reason8/builder_model.json"  # the learned model, read by our library instead
 POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library before the trees
 # none by default: the trees stay until the policy plays better (ADR 0006, ADR 0007); the
-# policy measured is neural_policy_v1_no_strategy in <REASON8_DATA_DIR>/models/
+# policy to build with is neural_policy_v2_no_strategy in <REASON8_DATA_DIR>/models/
 DEFAULT_POLICY = "none"
 POLICY_SUFFIX = ".r8policy"
 ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0017)
@@ -514,7 +514,7 @@ def find_model(choice: str | None) -> Path | None:
 
 def find_policy(choice: str | None) -> Path | None:
     """The neural policy to install: a file, or a name in the data directory's models/
-    (``neural_policy_v1_no_strategy`` finds ``models/neural_policy_v1_no_strategy.r8policy``).
+    (``neural_policy_v2_no_strategy`` finds ``models/neural_policy_v2_no_strategy.r8policy``).
     None when the choice is `NO_MODEL`, the default: the trees then answer. A policy asked
     for by name or path must exist."""
     choice = choice or DEFAULT_POLICY
@@ -628,7 +628,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy",
         default=DEFAULT_POLICY,
         help="the neural policy, played instead of the trees: a name in <data dir>/models/ "
-        "(neural_policy_v1_no_strategy finds its .r8policy file) or a .r8policy file; "
+        "(neural_policy_v2_no_strategy finds its .r8policy file) or a .r8policy file; "
         f"default '{NO_MODEL}': the trees (--model) play, as ADR 0007 decides",
     )
     parser.add_argument(

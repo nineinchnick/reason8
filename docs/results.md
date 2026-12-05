@@ -23,14 +23,16 @@ the neural policy gets 62.7%, a little more. On the openings alone, counting
 sets a high bar: the best n-gram gets 48.1% of the next build orders right,
 and repeating the previous step 32.3%.
 
-| table                                  | model                             | top-1 |
-| -------------------------------------- | --------------------------------- | ----- |
-| whole game (`context_v3`)              | 4-gram, faction, map and position | 50.8% |
-| whole game (`context_v3`)              | trees `builder_v2` (the bot's)    | 61.8% |
-| whole game (`context_v3`)              | neural policy `neural_policy_v1`  | 62.7% |
-| openings, builders (`context_v2`)      | 4-gram, faction, map and position | 52.8% |
-| openings, builders (`context_v2`)      | trees `builder_v1`                | 62.2% |
-| openings, build orders (`openings_v2`) | 4-gram, faction, map and position | 48.1% |
+| table                                  | model                                        | top-1 |
+| -------------------------------------- | -------------------------------------------- | ----- |
+| whole game (`context_v3`)              | 4-gram, faction, map and position            | 50.8% |
+| whole game (`context_v3`)              | trees `builder_v2` (the bot's)               | 61.8% |
+| whole game (`context_v3`)              | neural policy `neural_policy_v1`             | 62.7% |
+| whole game, all minutes (`policy_v2`)  | trees `builder_v2`                           | 65.2% |
+| whole game, all minutes (`policy_v2`)  | neural policy `neural_policy_v2_no_strategy` | 67.1% |
+| openings, builders (`context_v2`)      | 4-gram, faction, map and position            | 52.8% |
+| openings, builders (`context_v2`)      | trees `builder_v1`                           | 62.2% |
+| openings, build orders (`openings_v2`) | 4-gram, faction, map and position            | 48.1% |
 
 ## The whole game (`context_v3`)
 
@@ -69,6 +71,30 @@ Top-3, the orders players clicked, game minutes and kinds of builder for the
 trees: [`whole-game-model.md`](research/whole-game-model.md); for the policy,
 and its targets, places and stop answer:
 [`neural-policy.md`](research/neural-policy.md).
+
+## The whole game, all minutes (`policy_v2`)
+
+Measured on
+: The policy table `policy_v2`
+  ([`context-dataset.md`](reference/context-dataset.md#the-policy-table-policy_v2)):
+  the orders of whole games in state format 8, not only their first 20
+  minutes. Test split: the same 285 games, 1,107,569 steps.
+
+```sh
+uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt --split test
+```
+
+| model                                              | top-1             | log-loss            |
+| -------------------------------------------------- | ----------------- | ------------------- |
+| trees `builder_v2`                                 | 65.2% (64.6–65.9) |                     |
+| neural policy `neural_policy_v2_no_strategy`       | 67.1% (66.4–67.8) | 1.022 (1.002–1.040) |
+| neural policy `neural_policy_v2_no_strategy_seed0` | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
+| neural policy `neural_policy_v2_no_strategy_seed2` | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
+
+The three policies are trainings of one recipe from seeds 1, 0 and 2. They
+score alike here and play differently; `neural_policy_v2_no_strategy` is the
+one the bot is built with
+([`policy-on-whole-games.md`](research/policy-on-whole-games.md)).
 
 ## The openings, with builders and jobs (`context_v2`)
 

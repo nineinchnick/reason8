@@ -8,13 +8,13 @@ network and its training are in
 `reason8/policy/export.py` and `ai/native/Policy.h`.
 
 ```sh
-# the file the bot plays: data/models/neural_policy_v1_no_strategy.r8policy
-uv run reason8 policy export data/models/neural_policy_v1_no_strategy.pt
+# the file the bot plays: data/models/neural_policy_v2_no_strategy.r8policy
+uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 policy vectors
 # the same for the trained policy, on 64 validation steps, next to its file
-uv run reason8 policy vectors --model data/models/neural_policy_v1_no_strategy.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
 ```
 
 ## The format
@@ -67,8 +67,8 @@ The header holds:
 : Every tensor's name (as PyTorch's `state_dict` names it), shape and offset
   in floats from the start of the numbers, and how many floats there are.
 
-`neural_policy_v1_no_strategy.r8policy` is 2.26 MB: 554,175 floats (the
-553,171 weights and the vector's normalisation) and a 39 KB header.
+`neural_policy_v2_no_strategy.r8policy` is 2.26 MB: 554,631 floats (the
+553,627 weights and the vector's normalisation) and a 39 KB header.
 
 ## Evaluating it
 
@@ -115,15 +115,15 @@ take; the Python tests check that the committed file still gives the committed
 logits. With `--model` the vectors are the first 64 steps of the validation
 samples, written next to the model with its file.
 
-For `neural_policy_v1_no_strategy`, all 74 orders of the 64 validation steps
-are reproduced. Reading the file takes 5 ms; a decision (the encoding and one
-order with every head) 0.65 ms on one core of the development machine, built
-with `-O2`, against 1.7 ms for the trees of `builder_v2`, whose file takes 7.3
-s to read.
+For `neural_policy_v2_no_strategy`, all 74 orders of the 64 validation steps
+are reproduced. For the policy before it, `neural_policy_v1_no_strategy`,
+reading the file takes 5 ms; a decision (the encoding and one order with every
+head) 0.65 ms on one core of the development machine, built with `-O2`,
+against 1.7 ms for the trees of `builder_v2`, whose file takes 7.3 s to read.
 
 ## In the bot
 
-`reason8 bot build --policy neural_policy_v1_no_strategy` copies the file to
+`reason8 bot build --policy neural_policy_v2_no_strategy` copies the file to
 `reason8/policy.r8policy` in the AI folder (without `--policy` the trees play,
 as ADR 0007 decides). The library then reads it instead of the trees, gathers
 its inputs from the game as the samples hold them, masks and draws its

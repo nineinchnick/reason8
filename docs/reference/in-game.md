@@ -312,7 +312,7 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `reason8/stand_in.txt`, which our library reads.
    `script/hard/reason8/live_state.as` is generated for the library installed;
 5. with `--policy` (a file `reason8 policy export` writes, or its name in the
-   data directory's `models/`, such as `neural_policy_v1_no_strategy`), the
+   data directory's `models/`, such as `neural_policy_v2_no_strategy`), the
    neural policy, copied to `reason8/policy.r8policy`; without it the learned
    trees (`--model`, by default `whole_game/builder_v2`), copied to
    `reason8/builder_model.json` when it is there. Both are built from players'
@@ -611,17 +611,19 @@ The model
 : With `bot build --policy`, the neural policy of
   [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
   `reason8/policy.r8policy` in the AI folder
-  ([`policy-file.md`](policy-file.md)): `neural_policy_v1_no_strategy`, the
-  policy trained without the strategy summary, is the one measured. It decides
-  the answer, and for it the target, the metal spot or the place and facing,
-  and whether another order of the batch follows. The library reads the 2.3 MB
-  file once per process in a few milliseconds and takes about 1.5 ms a
-  decision, 0.8 ms of it reading the game ([Cost](#cost)). Without the policy,
-  the default, the learned trees of ADR 0007 answer,
-  `reason8/builder_model.json` ([`builder-model.md`](builder-model.md)):
-  `builder_v2`, 6.4 to 8.1 s to read the 221 MB file and about 1.7 ms a
-  decision ([Loading and deciding](#loading-and-deciding)); they decide only
-  the answer, and the stand-in below the place or target. Without either a
+  ([`policy-file.md`](policy-file.md)): `neural_policy_v2_no_strategy`,
+  trained without the strategy summary on whole games of state format 8
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), is the
+  one to build with. It decides the answer, and for it the target, the metal
+  spot or the place and facing, and whether another order of the batch
+  follows. The library reads the 2.3 MB file once per process in a few
+  milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
+  game ([Cost](#cost)). Without the policy, the default, the learned trees of
+  ADR 0007 answer, `reason8/builder_model.json`
+  ([`builder-model.md`](builder-model.md)): `builder_v2`, 6.4 to 8.1 s to read
+  the 221 MB file and about 1.7 ms a decision
+  ([Loading and deciding](#loading-and-deciding)); they decide only the
+  answer, and the stand-in below the place or target. Without either a
   **stand-in** answers: NOT the learned model, but a fixed table of how often
   players' builders of each unit got each answer in each of the first 20
   minutes, measured on the training split of the decision table `context_v3`
