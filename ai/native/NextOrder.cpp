@@ -45,6 +45,7 @@
 #include "Unit.h"
 #include "WrappFeature.h"
 
+#include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
 #include "angelscript/include/angelscript.h"
@@ -130,6 +131,10 @@ constexpr float JOB_RADIUS = 1500.f;
 /* A builder is at its work when it is this much further than its build range
  * from the place or target: the target's own size. */
 constexpr float REACH_MARGIN = 64.f;
+/* How many of a unit's commands are read to see whether its order's command
+ * is with it: the engine may put a command of its own before it (a feature
+ * to reclaim on the site, a move out of another builder's way). */
+constexpr int FOLLOWED_COMMANDS = 8;
 /* The reason logged for an order that ended within a second. */
 const char* const AT_ONCE_REASON = "its order ended at once";
 /* The policy's entities of every this many decisions of a team are logged,
@@ -439,6 +444,7 @@ public:
 		if (!on) {
 			return;
 		}
+		FollowCommands(frame);
 		Watch(frame);
 		if (sharer != nullptr) {
 			sharer->Update(frame);
@@ -463,7 +469,7 @@ public:
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
 			const auto found = orders.find(unitId);
 			if (unit != nullptr && found != orders.end() && unit->GetTask() == found->second.task) {
-				OrderIdle(unit, found->second.task);
+				OrderOver(unit, found->second.task);
 			}
 		}
 		if (frame % ECONOMY_FRAMES == 1) {
@@ -478,6 +484,19 @@ public:
 			} else if (frame % POSITION_FRAMES == 1 && EachSecond()) {
 				Snapshot(frame - 1, false);
 			}
+		}
+	}
+
+	/* The engine finished a command of `unitId`, told by its topic among the
+	 * AI's commands (the event has no other id): when it is of the unit's order,
+	 * the order's command was with the unit, however briefly (a job with nothing
+	 * to do, a place the engine refuses at once), so the idle event that follows
+	 * is the order's. */
+	void CommandFinished(int unitId, int topic)
+	{
+		const auto found = orders.find(unitId);
+		if (found != orders.end()) {
+			reason8::CommandFinished(found->second.order, found->second.batch, CommandIdOfTopic(topic));
 		}
 	}
 
@@ -1059,6 +1078,7 @@ public:
 			return;
 		}
 		SendBatch(unit, found->second.batch, priority - 1);
+		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
 	}
 
 	/* The orders of the batch, queued after the first in the same frame: one
@@ -1079,19 +1099,28 @@ public:
 		}
 	}
 
-	/* The unit of an order is idle: the order is done, or the engine refused or
-	 * dropped it. A build that started nothing is placed again, up to
-	 * PLACE_ATTEMPTS times. */
+	/* An idle event of the unit of an order. Before the order's command was seen
+	 * with the unit it is from before the command (the governor still holds it,
+	 * or it is on its way to the engine): not the order's end. Watch finds a
+	 * unit whose command never shows. */
 	void OrderIdle(CCircuitUnit* unit, IUnitTask* task)
+	{
+		const auto found = orders.find(unit->GetId());
+		if (found != orders.end() && found->second.task == task && found->second.order.arrived) {
+			OrderOver(unit, task);
+		}
+	}
+
+	/* The unit of an order has nothing left to do: the order is done, or the
+	 * engine refused or dropped it. A build that started nothing is placed
+	 * again, up to PLACE_ATTEMPTS times. */
+	void OrderOver(CCircuitUnit* unit, IUnitTask* task)
 	{
 		const auto found = orders.find(unit->GetId());
 		if (found == orders.end() || found->second.task != task || found->second.order.command == Command::WAIT) {
 			return;
 		}
 		OwnOrder& order = found->second.order;
-		if (circuit->GetLastFrame() - order.sentFrame < IDLE_GRACE_FRAMES) {
-			return;  // late, from before the commands; Watch finds a builder with nothing to do
-		}
 		if (!order.IsBuild()) {
 			EndOrder(unit, End::DONE);
 			return;
@@ -2222,12 +2251,13 @@ private:
 	 * its target is gone. */
 	bool Send(CCircuitUnit* unit, OwnOrder& order, short options = 0, bool setsPriority = true)
 	{
-		order.sentFrame = circuit->GetLastFrame();
+		CCircuitDef* builtDef = order.IsBuild() ? circuit->GetCircuitDef(order.built.c_str()) : nullptr;
+		CommandsGiven(order, EngineCommandId(order.command, builtDef != nullptr ? builtDef->GetId() : 0));
 		springai::Unit* engineUnit = unit->GetUnit();
 		const springai::AIFloat3 at(order.x, circuit->GetMap()->GetElevationAt(order.x, order.z), order.z);
 		switch (order.command) {
 			case Command::BUILD: {
-				CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
+				CCircuitDef* built = builtDef;
 				if (built == nullptr) {
 					return false;
 				}
@@ -2422,6 +2452,7 @@ private:
 		if (!Send(unit, order)) {
 			return Placed::NOT;
 		}
+		CommandsOnTheirWay(order, {}, QueuedCommands(order.unitId));  // its batch is gone (OrderOver)
 		return Placed::AGAIN;
 	}
 
@@ -2516,9 +2547,54 @@ private:
 		released.push_back(task);  // not from within its own event
 	}
 
+	/* The commands of the orders that have not reached their units yet: whether
+	 * the governor still holds them, and whether the unit has one now
+	 * (OwnOrders.h, FollowCommands). */
+	void FollowCommands(int frame)
+	{
+		for (auto& [unitId, given] : orders) {
+			if (given.order.arrived || given.order.command == Command::WAIT) {
+				continue;
+			}
+			reason8::FollowCommands(given.order, given.batch, frame, GovernorHolds(Id(), unitId), QueuedCommands(unitId));
+		}
+	}
+
+	/* The ids of the first commands `unitId` has. */
+	std::vector<int> QueuedCommands(int unitId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> queued;
+		const int commands = std::min(engine->Unit_getCurrentCommands(Id(), unitId), FOLLOWED_COMMANDS);
+		for (int index = 0; index < commands; ++index) {
+			queued.push_back(engine->Unit_CurrentCommand_getId(Id(), unitId, index));
+		}
+		return queued;
+	}
+
+	/* The engine's command id of a topic of the AI's commands, as the
+	 * command-finished event names a command: ANY_BUILD for a build, 0 for a
+	 * command no order is given as. */
+	static int CommandIdOfTopic(int topic)
+	{
+		switch (topic) {
+			case COMMAND_UNIT_BUILD: return ANY_BUILD;
+			case COMMAND_UNIT_REPAIR: return EngineCommandId(Command::REPAIR, 0);
+			case COMMAND_UNIT_GUARD: return EngineCommandId(Command::GUARD, 0);
+			case COMMAND_UNIT_FIGHT: return EngineCommandId(Command::FIGHT, 0);
+			case COMMAND_UNIT_RECLAIM_UNIT:
+			case COMMAND_UNIT_RECLAIM_FEATURE:
+			case COMMAND_UNIT_RECLAIM_AREA: return EngineCommandId(Command::RECLAIM, 0);
+			case COMMAND_UNIT_RESURRECT:
+			case COMMAND_UNIT_RESURRECT_AREA: return EngineCommandId(Command::RESURRECT, 0);
+			default: return 0;
+		}
+	}
+
 	/* Once a second: guards and waits that have lasted, builders stuck, and
-	 * orders whose builder has nothing to do although no idle event came (the
-	 * engine dropped the command). */
+	 * orders whose builder has nothing to do although no idle event said so
+	 * (the engine dropped the command, or the game denied it and it never
+	 * showed: IsLost). */
 	void Watch(int frame)
 	{
 		for (IUnitTask* task : released) {
@@ -2561,8 +2637,7 @@ private:
 					continue;
 				}
 			}
-			if (frame - order.sentFrame >= LOST_FRAMES && !circuit->GetCallback()->Unit_HasCommands(unitId)
-				&& !GovernorHolds(Id(), unitId)) {
+			if (IsLost(order, frame) && !circuit->GetCallback()->Unit_HasCommands(unitId) && !GovernorHolds(Id(), unitId)) {
 				idle.push_back(unit);
 				continue;
 			}
@@ -2578,7 +2653,7 @@ private:
 		for (CCircuitUnit* unit : idle) {
 			const auto found = orders.find(unit->GetId());
 			if (found != orders.end()) {
-				OrderIdle(unit, found->second.task);
+				OrderOver(unit, found->second.task);
 			}
 		}
 		for (auto& [unit, end] : ending) {
@@ -3735,6 +3810,14 @@ void NextOrderUnitIdle(int skirmishAIId, int unitId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitIdle(unitId);
+	}
+}
+
+void NextOrderCommandFinished(int skirmishAIId, int unitId, int commandTopic)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->CommandFinished(unitId, commandTopic);
 	}
 }
 

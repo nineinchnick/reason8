@@ -63,6 +63,11 @@ void NextOrderUpdate(int skirmishAIId, int frame);
  * the model's inputs. */
 void NextOrderUnitIdle(int skirmishAIId, int unitId);
 
+/* Called with every command-finished event of an AI's own units, before the
+ * AI handles it, with the event's topic of the command: the command of an
+ * order was with its unit. */
+void NextOrderCommandFinished(int skirmishAIId, int unitId, int commandTopic);
+
 /* Called with every unit-created event of an AI: what a build order of the
  * bot's started. */
 void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <unordered_map>
 #include <string>
@@ -118,15 +119,18 @@ bool EnteredReach(const Set& before, const Set& now)
  * chosen again each time without the ones refused: the engine drops a build
  * order now and then (BARb gives it twice) and a site can be blocked. */
 constexpr int PLACE_ATTEMPTS = 3;
-/* The engine can deliver a unit's idle event a few frames late, after the
- * next order was given (BARb's idle units wait 20 frames for it): an idle
- * event this soon after the commands were sent is not taken for the end of
- * the order. A builder that really has nothing to do is found by LOST_FRAMES. */
-constexpr int IDLE_GRACE_FRAMES = 15;
-/* An order whose builder has no command this long after its commands were
- * sent, the governor holding none, is over although no idle event said so: 1 s
- * of game time. */
-constexpr int LOST_FRAMES = 30;
+/* An order's commands reach its unit some frames after the library gives
+ * them: the governor holds what does not fit the budget (Budget.h), for
+ * seconds when the team is busy, and the engine applies an AI's command some
+ * frames after it got it, 25 to 34 in the evaluation's games, which run as
+ * fast as the machine plays them. An idle unit therefore says nothing of an
+ * order whose command has not been seen with it (FollowCommands), or
+ * finished by the engine (CommandFinished): the idle event is from before the
+ * command. A command the game denies never shows
+ * (the game's Lua denies an extractor on a spot where another stands
+ * elsewhere): a unit that has no command this long after the governor let
+ * its commands go is idle all the same, 3 s of game time. */
+constexpr int LOST_FRAMES = 3 * 30;
 /* A place or target the engine refused is not offered to the same order
  * again, and to no order for this long: 30 s of game time. */
 constexpr int REFUSED_FRAMES = 30 * 30;
@@ -175,7 +179,10 @@ struct OwnOrder {
 	std::string place;   // how the place or target was chosen, for the log
 	PlaceFacts placed;   // the same, for the events
 	int givenFrame = 0;
-	int sentFrame = 0;     // when its commands were last sent
+	int commandId = 0;     // the engine's id of its command (EngineCommandId), 0 for none
+	int letGoFrame = -1;   // when the governor held none of the commands last given any more
+	bool arrived = false;  // its command, or one of its batch, was seen with its unit since
+	bool olderCommand = false;  // a command like its own was with the unit before: not its own
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused
@@ -397,6 +404,104 @@ inline bool Stuck(OwnOrder& order, int frame, float x, float z, bool working)
 		return false;
 	}
 	return frame - order.progressFrame >= STUCK_FRAMES;
+}
+
+/* The engine's id of the command an order is given as, as the unit's queue
+ * has it: for a build the negated id of the unit type built (`builtDefId`),
+ * 0 for an order without a command. */
+inline int EngineCommandId(Command command, int builtDefId)
+{
+	switch (command) {
+		case Command::BUILD: return -builtDefId;
+		case Command::HELP_BUILD:
+		case Command::REPAIR: return 40;
+		case Command::RECLAIM: return 90;
+		case Command::RESURRECT: return 125;
+		case Command::GUARD: return 25;
+		case Command::FIGHT: return 16;
+		case Command::WAIT: return 0;
+	}
+	return 0;
+}
+
+/* A build of any type, for IsCommandOf: the engine's command-finished event
+ * tells a build without what it built. */
+constexpr int ANY_BUILD = std::numeric_limits<int>::min();
+
+/* The commands of `order` are given, as the engine's `commandId`: they are on
+ * their way, nothing of them seen yet. */
+inline void CommandsGiven(OwnOrder& order, int commandId)
+{
+	order.commandId = commandId;
+	order.letGoFrame = -1;
+	order.arrived = false;
+	order.olderCommand = false;
+}
+
+/* Whether the engine's `commandId` is the command of `order` or of an order
+ * queued after it. */
+inline bool IsCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batch, int commandId)
+{
+	if (commandId == 0) {
+		return false;
+	}
+	const auto isIt = [commandId](const OwnOrder& given) {
+		return given.commandId == commandId || (commandId == ANY_BUILD && given.commandId < 0);
+	};
+	return isIt(order) || std::any_of(batch.begin(), batch.end(), isIt);
+}
+
+/* Whether one of the commands `queued` with a unit is of `order` or its batch. */
+inline bool HasCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
+{
+	return std::any_of(queued.begin(), queued.end(), [&](int commandId) { return IsCommandOf(order, batch, commandId); });
+}
+
+/* The commands of `order` and its batch were all given just now, and the unit
+ * has the commands `queued`, none of them theirs yet. One like theirs among
+ * them is an older one (a stop the library sent takes as long to arrive as
+ * any command, and the command it ends stays until then): it is not taken for
+ * the order's, whose own is looked for once the older one is gone. */
+inline void CommandsOnTheirWay(OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
+{
+	order.olderCommand = HasCommandOf(order, batch, queued);
+}
+
+/* Follows the commands of `order` and its batch on their way to the unit, at
+ * every frame until they arrived: `held` tells whether the governor holds a
+ * command of the unit, `queued` the ids of the commands the unit has. One of
+ * the batch counts as well: a unit that works on a later order after the game
+ * denied the first is on its order. */
+inline void FollowCommands(OwnOrder& order, const std::vector<OwnOrder>& batch, int frame, bool held,
+	const std::vector<int>& queued)
+{
+	if (order.letGoFrame < 0 && !held) {
+		order.letGoFrame = frame;
+	}
+	const bool with = HasCommandOf(order, batch, queued);
+	if (order.olderCommand) {
+		order.olderCommand = with;
+	} else if (with) {
+		order.arrived = true;
+	}
+}
+
+/* The engine finished a command `commandId` of the unit of `order` (ANY_BUILD
+ * for a build): one of the order's was with the unit, however briefly, unless
+ * it is the older one that was there before. */
+inline void CommandFinished(OwnOrder& order, const std::vector<OwnOrder>& batch, int commandId)
+{
+	if (!order.olderCommand && IsCommandOf(order, batch, commandId)) {
+		order.arrived = true;
+	}
+}
+
+/* Whether the unit of `order`, which has no command and none held at `frame`,
+ * is idle: its command was with it and is gone, or never showed LOST_FRAMES
+ * after the governor let it go. */
+inline bool IsLost(const OwnOrder& order, int frame)
+{
+	return order.arrived || (order.letGoFrame >= 0 && frame - order.letGoFrame >= LOST_FRAMES);
 }
 
 /* Metal spots, features and sites taken by the orders of the bot's builders,

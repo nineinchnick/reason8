@@ -160,6 +160,99 @@ void ABuilderThatNeitherMovesNorWorksIsStuck()
 	EXPECT(order.progressFrame == 1000 + reason8::STUCK_FRAMES);
 }
 
+void AnIdleUnitEndsNoOrderWhoseCommandHasNotArrived()
+{
+	using reason8::FollowCommands;
+	using reason8::IsLost;
+	const int build = reason8::EngineCommandId(reason8::Command::BUILD, 170);
+	EXPECT(build == -170);
+	OwnOrder order;
+	order.command = reason8::Command::BUILD;
+	reason8::CommandsGiven(order, build);
+	// the governor holds the command: however long, the unit is not idle
+	FollowCommands(order, {}, 101, true, {});
+	EXPECT(!order.arrived && order.letGoFrame < 0);
+	EXPECT(!IsLost(order, 101 + 10 * reason8::LOST_FRAMES));
+	// let go at 160 and on its way: a command from before (the move out of the
+	// factory) is not the order's
+	FollowCommands(order, {}, 160, false, {10});
+	EXPECT(!order.arrived && order.letGoFrame == 160);
+	EXPECT(!IsLost(order, 160 + reason8::LOST_FRAMES - 1));
+	// with the unit, behind a command the engine put before it
+	FollowCommands(order, {}, 190, false, {90, build});
+	EXPECT(order.arrived);
+	EXPECT(IsLost(order, 191));  // and gone again: the unit is idle
+	// placed again: on its way anew
+	reason8::CommandsGiven(order, build);
+	EXPECT(!order.arrived && order.letGoFrame < 0 && !IsLost(order, 200));
+	// a command the game denies never shows: idle LOST_FRAMES after it was let go
+	FollowCommands(order, {}, 201, false, {});
+	EXPECT(!IsLost(order, 201 + reason8::LOST_FRAMES - 1));
+	EXPECT(IsLost(order, 201 + reason8::LOST_FRAMES));
+}
+
+void ACommandFromBeforeIsNotTheOrders()
+{
+	const int guard = reason8::EngineCommandId(reason8::Command::GUARD, 0);
+	OwnOrder order;
+	order.command = reason8::Command::GUARD;
+	reason8::CommandsGiven(order, guard);
+	// the guard before timed out and its stop is on its way: the unit still has it
+	reason8::CommandsOnTheirWay(order, {}, {guard});
+	reason8::FollowCommands(order, {}, 101, false, {guard});
+	EXPECT(!order.arrived);
+	// the engine finishes the old guard when the stop lands: not this order's
+	reason8::CommandFinished(order, {}, guard);
+	EXPECT(!order.arrived);
+	reason8::FollowCommands(order, {}, 120, false, {});
+	EXPECT(!order.arrived && !order.olderCommand);
+	// its own
+	reason8::FollowCommands(order, {}, 130, false, {guard});
+	EXPECT(order.arrived);
+}
+
+void AFinishedCommandWasWithTheUnit()
+{
+	OwnOrder order;
+	order.command = reason8::Command::REPAIR;
+	reason8::CommandsGiven(order, reason8::EngineCommandId(reason8::Command::REPAIR, 0));
+	reason8::CommandsOnTheirWay(order, {}, {});
+	reason8::CommandFinished(order, {}, 25);  // a guard: not it
+	EXPECT(!order.arrived);
+	reason8::CommandFinished(order, {}, reason8::ANY_BUILD);
+	EXPECT(!order.arrived);
+	// a repair with nothing to repair comes and goes within a frame
+	reason8::CommandFinished(order, {}, 40);
+	EXPECT(order.arrived && reason8::IsLost(order, 0));
+	// the event tells a build without its type: any build is the order's
+	OwnOrder build;
+	build.command = reason8::Command::BUILD;
+	reason8::CommandsGiven(build, reason8::EngineCommandId(reason8::Command::BUILD, 1));
+	reason8::CommandFinished(build, {}, 40);
+	EXPECT(!build.arrived);
+	reason8::CommandFinished(build, {}, reason8::ANY_BUILD);
+	EXPECT(build.arrived);
+}
+
+void ACommandOfTheBatchIsTheOrdersToo()
+{
+	OwnOrder first;
+	first.command = reason8::Command::BUILD;
+	reason8::CommandsGiven(first, reason8::EngineCommandId(reason8::Command::BUILD, 170));
+	OwnOrder queued;
+	queued.command = reason8::Command::RECLAIM;
+	reason8::CommandsGiven(queued, reason8::EngineCommandId(reason8::Command::RECLAIM, 0));
+	EXPECT(reason8::IsCommandOf(first, {queued}, -170));
+	EXPECT(reason8::IsCommandOf(first, {queued}, 90));
+	EXPECT(!reason8::IsCommandOf(first, {queued}, 40));
+	EXPECT(!reason8::IsCommandOf(first, {queued}, 0));  // an order without a command has none
+	// the game denied the first, the unit works on the second: on its order
+	reason8::FollowCommands(first, {queued}, 130, false, {90});
+	EXPECT(first.arrived);
+	EXPECT(reason8::EngineCommandId(reason8::Command::WAIT, 0) == 0);
+	EXPECT(reason8::EngineCommandId(reason8::Command::HELP_BUILD, 0) == reason8::EngineCommandId(reason8::Command::REPAIR, 0));
+}
+
 void ASpotOrFeatureGoesToOneOrder()
 {
 	Claims claims;
@@ -508,6 +601,10 @@ int main()
 	AUsualSpotComesBeforeANearerOne();
 	AnExtractorIsOrderedExactlyOnTheOwnLesserOne();
 	ABuilderThatNeitherMovesNorWorksIsStuck();
+	AnIdleUnitEndsNoOrderWhoseCommandHasNotArrived();
+	ACommandFromBeforeIsNotTheOrders();
+	AFinishedCommandWasWithTheUnit();
+	ACommandOfTheBatchIsTheOrdersToo();
 	ASpotOrFeatureGoesToOneOrder();
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();
