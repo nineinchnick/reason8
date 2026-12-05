@@ -4,18 +4,26 @@
 ``sql/army_views`` give the same five groups (`ArmyView`) for all the moments of one game
 or several at once, one row per moment and entity:
 
+    dataset = ArmyDataset(army_directory, "validation", match_ids=match_ids)
     connection = connect(threads=1, memory_limit="4GB")
-    load_games(connection, army_directory, "validation", match_ids)
+    load_games(connection, dataset, match_ids)
     views = moment_views(connection)        # {"army": pyarrow.Table, "allies": ..., ...}
 
+or, for a reader that takes one moment at a time as from `ArmyGame.at`:
+
+    run_queries(connection)
+    game = GameViews(connection, match_id)
+    view = game.at(frame, team)             # an ArmyView
+
 Each table has the moment (``match_id``, ``frame``, ``team``) and the fields of its group
-in `ArmyView`, with the same types. Nothing reads these yet: the army samples
-(`reason8.army.samples`) still take their views from `ArmyGame.at`.
+in `ArmyView`, with the same types. The army samples (`reason8.army.samples`) take their
+views from here.
 
 The queries read the games' rows from tables of the connection, each with ``match_id``:
 the timelines of the policy table (``units``, ``places``, ``positions``, ``health``,
-``coverage``, ``sight``), the army table's ``steps`` (with ``step_order``, their order in
-the table) and ``hurt``, ``game_moments`` (``state_frame``, ``team``), ``teams``
+``coverage``, ``sight``), the army table's ``steps`` and ``hurt`` (``units``, ``steps``
+and ``hurt`` with their rows' order in the table: ``unit_order``, ``step_order``,
+``hurt_order``), ``game_moments`` (``state_frame``, ``team``), ``teams``
 (``team``, ``ally_team``), and the numbering of types, classes and orders
 (`set_numbering`). `load_games` has DuckDB read them from the Parquet files of the tables
 on disk; `load_frames` takes one game's from data frames.
@@ -42,6 +50,7 @@ from reason8.context.army_loader import (
     RADAR_ERROR_FRAMES,
     REMEMBER_MOBILE,
     ArmyDataset,
+    ArmyView,
 )
 from reason8.context.entities import NEVER, RADAR_BLIP
 
@@ -59,6 +68,7 @@ def connect(
     connection = duckdb.connect()
     connection.execute(f"set threads = {int(threads)}")
     connection.execute(f"set memory_limit = '{memory_limit}'")
+    connection.execute("set enable_progress_bar = false")
     if temp_directory is not None:
         connection.execute(f"set temp_directory = '{temp_directory}'")
     return connection
@@ -146,8 +156,9 @@ def load_frames(
     set_numbering(connection, vocabulary, type_class)
     game = pl.lit(match_id, pl.Int64).alias("match_id")
     frames = {name: timelines[name].with_columns(game) for name in TIMELINES}
+    frames["units"] = frames["units"].with_row_index("unit_order")
     frames["steps"] = steps.with_row_index("step_order").with_columns(game)
-    frames["hurt"] = hurt.with_columns(game)
+    frames["hurt"] = hurt.with_row_index("hurt_order").with_columns(game)
     frames["teams"] = pl.DataFrame(
         {"team": list(teams), "ally_team": list(teams.values())},
         schema={"team": pl.Int32, "ally_team": pl.Int32},
@@ -161,36 +172,39 @@ def load_frames(
 
 
 def load_games(
-    connection: duckdb.DuckDBPyConnection,
-    army_directory: Path,
-    split: str,
-    match_ids: Sequence[int],
+    connection: duckdb.DuckDBPyConnection, dataset: ArmyDataset, match_ids: Sequence[int]
 ) -> None:
-    """The rows of the games `match_ids` of a split, read by DuckDB from the Parquet files
-    of the army table `army_directory` and of the policy table it names, with every moment
-    of those games to view."""
-    dataset = ArmyDataset(army_directory, split, match_ids=[])
+    """The rows of the games `match_ids` of the split of `dataset`, read by DuckDB from the
+    Parquet files of the army table and of the policy table it names, with every moment of
+    those games to view."""
     set_numbering(connection, dataset.vocabulary, dataset.type_class)
-    policy = dataset.policy_directory
+    army, policy, split = dataset.directory, dataset.policy_directory, dataset.split
     games = ", ".join(str(int(match_id)) for match_id in match_ids)
 
-    def rows_of(path: Path, columns: str = "*", options: str = "") -> str:
+    def rows_of(path: Path, columns: str = "*", row_order: str | None = None) -> str:
+        """The games' rows of a file; with `row_order`, a column of that name with each
+        row's place in the file."""
+        options = ""
+        if row_order is not None:
+            options = ", file_row_number = true"
+            columns = f"{columns}, file_row_number as {row_order}"
+            columns = columns.replace("*", "* exclude (file_row_number)")
         return f"select {columns} from read_parquet('{path}'{options}) where match_id in ({games})"
 
-    queries = {
-        name: rows_of(policy / "timelines" / name / f"{split}.parquet") for name in TIMELINES
-    }
+    def timeline(name: str) -> Path:
+        return policy / "timelines" / name / f"{split}.parquet"
+
+    queries = {name: rows_of(timeline(name)) for name in TIMELINES}
+    queries["units"] = rows_of(timeline("units"), row_order="unit_order")
     queries["steps"] = rows_of(
-        army_directory / "steps" / f"{split}.parquet",
-        "match_id, unit_ids, frame, command, point_x, point_z, group_id, "
-        "file_row_number as step_order",
-        ", file_row_number = true",
+        army / "steps" / f"{split}.parquet",
+        "match_id, unit_ids, frame, command, point_x, point_z, group_id",
+        row_order="step_order",
     )
-    queries["hurt"] = rows_of(army_directory / "hurt" / f"{split}.parquet")
+    queries["hurt"] = rows_of(army / "hurt" / f"{split}.parquet", row_order="hurt_order")
     queries["teams"] = rows_of(policy / "teams.parquet", "match_id, team, ally_team")
     queries["game_moments"] = rows_of(
-        army_directory / "moments" / f"{split}.parquet",
-        "match_id, state_frame, player_slot as team",
+        army / "moments" / f"{split}.parquet", "match_id, state_frame, player_slot as team"
     )
     for name, query in queries.items():
         connection.execute(f"create or replace temp table {name} as {query}")
@@ -201,12 +215,72 @@ def queries() -> list[tuple[str, str]]:
     return [(path.name, path.read_text()) for path in sorted(SQL_DIRECTORY.glob("*.sql"))]
 
 
+def run_queries(connection: duckdb.DuckDBPyConnection) -> None:
+    """Make the tables ``view_<group>`` of every moment loaded into `connection`
+    (`load_games`, `load_frames`)."""
+    for _, text in queries():
+        connection.execute(text)
+
+
 def moment_views(connection: duckdb.DuckDBPyConnection) -> dict[str, pyarrow.Table]:
     """The views of every moment loaded into `connection` (`load_games`, `load_frames`): a
     table per group of `ArmyView`, one row per moment (``match_id``, ``frame``, ``team``) and
     entity."""
-    for _, text in queries():
-        connection.execute(text)
+    run_queries(connection)
     return {
         group: connection.sql(f"select * from view_{group}").to_arrow_table() for group in GROUPS
     }
+
+
+#: The fields of each group of an `ArmyView`, and what orders a moment's entities as
+#: `ArmyGame.at` does: the units as the units table has them, the hurt events by frame, the
+#: remembered by unit.
+FIELDS = {
+    "army": (
+        *("unit_id", "type", "class", "x", "z", "health", "place_age"),
+        *("order", "order_x", "order_z", "order_age", "group"),
+    ),
+    "allies": ("unit_id", "type", "class", "x", "z", "health"),
+    "enemies": ("unit_id", "type", "class", "x", "z", "health", "in_sight", "moves"),
+    "hurt": ("unit_id", "class", "x", "z", "age", "lost", "moves"),
+    "remembered": ("unit_id", "type", "class", "x", "z", "age", "moves"),
+}
+ENTITY_ORDER = {
+    "army": "unit_order",
+    "allies": "unit_order",
+    "enemies": "unit_order",
+    "hurt": "age desc, hurt_order",
+    "remembered": "unit_id",
+}
+
+
+class GameViews:
+    """The views of one game's moments from the tables `run_queries` made, each given as
+    `ArmyGame.at` gives it: the same fields, types and order of entities."""
+
+    def __init__(self, connection: duckdb.DuckDBPyConnection, match_id: int) -> None:
+        self.fields: dict[str, dict[str, np.ndarray]] = {}
+        self.ranges: dict[str, dict[tuple[int, int], tuple[int, int]]] = {}
+        for group in GROUPS:
+            columns = ", ".join(f'"{name}"' for name in ("team", "frame", *FIELDS[group]))
+            rows = connection.execute(
+                f"select {columns} from view_{group} where match_id = ? "
+                f"order by team, frame, {ENTITY_ORDER[group]}",
+                [match_id],
+            ).fetchnumpy()
+            self.fields[group] = {name: rows[name] for name in FIELDS[group]}
+            # where each moment's entities begin and end: the rows are sorted by moment
+            moment = (rows["team"].astype(np.int64) << 32) | rows["frame"].astype(np.int64)
+            keys, first, counts = np.unique(moment, return_index=True, return_counts=True)
+            self.ranges[group] = {
+                (int(key) >> 32, int(key) & 0xFFFFFFFF): (int(begin), int(begin + count))
+                for key, begin, count in zip(keys, first, counts, strict=True)
+            }
+
+    def at(self, frame: int, team: int) -> ArmyView:
+        """What `team` knew at `frame`, a moment that was loaded."""
+        found = {}
+        for group in GROUPS:
+            begin, end = self.ranges[group].get((team, frame), (0, 0))
+            found[group] = {name: values[begin:end] for name, values in self.fields[group].items()}
+        return ArmyView(**found)

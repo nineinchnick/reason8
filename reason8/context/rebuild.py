@@ -59,7 +59,7 @@ PEAK_GB = {
     "policy": 4.5,
     "policy samples": 1.6,
     "army": 1.2,
-    "army samples": 2.1,
+    "army samples": 3.0,
 }
 #: What the one heaviest chunk of a step took, where it is far above `PEAK_GB`: the policy
 #: table's memory grows with a chunk's rows, and one chunk of 10 games of the 2,986 has

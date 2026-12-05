@@ -45,6 +45,7 @@ number and add it to the list below, under its heading.
 - [0013. Re-simulate replays in bulk on spot instances fed by a queue](0013-re-simulate-in-bulk-on-spot-instances.md)
 - [0014. Take positions from BAR's map metadata](0014-take-positions-from-the-map-metadata.md)
 - [0015. Learn from orders joined with the state just before them](0015-learn-from-orders-joined-with-the-state-before-them.md)
+- [0023. Compute what teams knew at many moments with DuckDB SQL](0023-compute-what-teams-knew-with-duckdb-sql.md)
 
 ## Evaluation
 

@@ -41,6 +41,7 @@ with latest_lines as (
 with_life as (
     select
         latest_lines.*,
+        life.unit_order,
         life.type,
         life.class_index,
         life.created_x,
@@ -69,6 +70,7 @@ select
     side,
     in_sight,
     unit_id,
+    unit_order,
     type,
     class_index,
     moves_in_last_life,

@@ -529,9 +529,15 @@ one row per moment and entity instead of one view per call:
 ```python
 from reason8.context import army_views_sql
 
-connection = army_views_sql.connect(threads=1, memory_limit="4GB")
-army_views_sql.load_games(connection, army_directory, "validation", match_ids)
+dataset = ArmyDataset(army_directory, "validation", match_ids=match_ids)
+connection = army_views_sql.connect(threads=4, memory_limit="1GB")
+army_views_sql.load_games(connection, dataset, match_ids)
 views = army_views_sql.moment_views(connection)  # {"army": pyarrow.Table, ...}
+
+# or a moment at a time, as from ArmyGame.at
+army_views_sql.run_queries(connection)
+game = army_views_sql.GameViews(connection, match_id)
+view = game.at(frame, team)  # an ArmyView
 ```
 
 DuckDB reads the games' rows from the Parquet files into tables of its own;
@@ -544,8 +550,12 @@ again, forgotten after 2 minutes or seen gone), and the moments are joined to
 the stretches they fall in. The rows equal `ArmyGame.at`'s at every moment
 (checked field by field on six games of the three splits, 31,904 moments and
 26 million entities, and by a test on a tiny game), and are the same whether
-the games are run one at a time or together. Nothing reads them yet: the
-samples take their views from `ArmyGame.at`.
+the games are run one at a time or together. `GameViews` lists a moment's
+entities in `ArmyGame.at`'s order as well. The army samples take their views
+from here, five games to a run of the queries
+([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md));
+the samples of a chunk of 25 games are the same files, byte for byte, as with
+`ArmyGame.at`.
 
 The views of 20 validation games (90,299 moments, 69 million entities), in
 seconds, without the 2 to 4 s of loading the games; `ArmyGame.at` takes 88.8:
@@ -570,3 +580,19 @@ Keeping only the entities the samples keep (the nearest to the open threats,
 rows, the same as `entity_fields` keeps but for ties at the cut, and takes 85
 s for the 20 games with loading, one thread, against 108 s for `ArmyGame.at`
 with `entity_fields`; it does not lower the peak memory.
+
+The samples of a usual chunk of 25 validation games (126,833 moments, 160,682
+samples), one process:
+
+| views from                         | seconds | peak memory |
+| ---------------------------------- | ------- | ----------- |
+| `ArmyGame.at`                      | 217     | 1.8 GB      |
+| SQL, 1 thread, 2 GB for DuckDB     | 181     | 3.6 GB      |
+| SQL, 4 threads, 4 GB               | 104     | 5.0 GB      |
+| SQL, 4 threads, 2 GB               | 111     | 3.6 GB      |
+| SQL, 4 threads, 1 GB (the default) | 130     | 2.7 GB      |
+
+The training chunk with the most moments (142,768) takes 157 s and 3.0 GB with
+the default. Of the default's 130 s the queries take 62, reading their rows a
+game at a time 13, and the rest is as before: picking and encoding the nearest
+entities 27, the gestures 7, the threats 5.
