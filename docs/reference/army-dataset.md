@@ -464,8 +464,7 @@ match_id = dataset.match_ids[0]
 rows = dataset.decisions(match_id)
 game = dataset.game(match_id)
 views = [
-    game.at(frame, team)
-    for frame, team in rows.select("state_frame", "player_slot").iter_rows()
+    game.at(frame, team) for frame, team in rows.select("state_frame", "player_slot").iter_rows()
 ]
 batch = pad(views, centres=list(zip(rows["x"], rows["z"])))
 threat = threat_features(rows)
@@ -553,9 +552,7 @@ the stretches they fall in. The rows equal `ArmyGame.at`'s at every moment
 the games are run one at a time or together. `GameViews` lists a moment's
 entities in `ArmyGame.at`'s order as well. The army samples take their views
 from here, five games to a run of the queries
-([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md));
-the samples of a chunk of 25 games are the same files, byte for byte, as with
-`ArmyGame.at`.
+([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)).
 
 The views of 20 validation games (90,299 moments, 69 million entities), in
 seconds, without the 2 to 4 s of loading the games; `ArmyGame.at` takes 88.8:
@@ -575,24 +572,35 @@ with 2 GB (55% slower, four threads). Dropping each table of the queries after
 its last use does not lower it, and reading the Parquet files in every query
 instead of copying the games' rows first is no faster.
 
-Keeping only the entities the samples keep (the nearest to the open threats,
-`reason8.army.samples.LIMITS`) with a query after the views leaves 14% of the
-rows, the same as `entity_fields` keeps but for ties at the cut, and takes 85
-s for the 20 games with loading, one thread, against 108 s for `ArmyGame.at`
-with `entity_fields`; it does not lower the peak memory.
+### The entities of the samples
 
-The samples of a usual chunk of 25 validation games (126,833 moments, 160,682
-samples), one process:
+The samples keep of each view the entities nearest to any of the moment's open
+threats (`reason8.army.samples.LIMITS`), written as small whole numbers.
+`reason8.army.sample_entities` makes them for every moment loaded with the
+queries of `reason8/army/sql/sample_entities`, run after the views': one table
+`sample_<group>` per group, a row per moment and entity kept, the nearest
+first. `entity_fields` makes the same from one `ArmyView`, for the bot's
+inputs and the rollouts. Of entities as near as each other both keep the one
+that comes first in the view (of hurt events at one place, the earlier): the
+samples of a chunk of 25 validation games are the same files, byte for byte,
+either way.
 
-| views from                         | seconds | peak memory |
-| ---------------------------------- | ------- | ----------- |
-| `ArmyGame.at`                      | 217     | 1.8 GB      |
-| SQL, 1 thread, 2 GB for DuckDB     | 181     | 3.6 GB      |
-| SQL, 4 threads, 4 GB               | 104     | 5.0 GB      |
-| SQL, 4 threads, 2 GB               | 111     | 3.6 GB      |
-| SQL, 4 threads, 1 GB (the default) | 130     | 2.7 GB      |
+The samples of that chunk (126,833 moments, 160,682 samples) in one process
+with 4 threads for Polars, as `reason8 army prepare` runs its workers; each
+time is the mean of two runs:
 
-The training chunk with the most moments (142,768) takes 157 s and 3.0 GB with
-the default. Of the default's 130 s the queries take 62, reading their rows a
-game at a time 13, and the rest is as before: picking and encoding the nearest
-entities 27, the gestures 7, the threats 5.
+| views and entities from               | seconds | peak memory |
+| ------------------------------------- | ------- | ----------- |
+| `ArmyGame.at` and `entity_fields`     | 198     | 1.8 GB      |
+| SQL views, `entity_fields`, 4 threads | 108     | 2.7 GB      |
+| SQL, 1 thread, 1 GB for DuckDB        | 161     | 2.1 GB      |
+| SQL, 2 threads, 1 GB                  | 120     | 2.1 GB      |
+| SQL, 4 threads, 1 GB (the default)    | 89      | 2.1 GB      |
+| SQL, 4 threads, 2 GB                  | 72      | 3.1 GB      |
+
+The training chunk with the most moments (142,768) takes 96 s and 2.2 GB with
+the default. Of the default's time the views' queries take about 55 s and the
+entities' 22 s, most of it ranking each group's entities by distance; the
+gestures take 6 s and the threats 4 s. The times move by a tenth with what
+else the machine runs, and without the 4 threads for Polars a process takes
+0.7 GB more.
