@@ -310,7 +310,9 @@ gone only `unit`:
 
 `order_ended`
 : `answer`, `end` (`done`, `unfinished`, `nothing_started`, `stuck`,
-  `timed_out`, `destroyed`), `lasted` (frames).
+  `timed_out`, `not_needed`, `destroyed`, `given`), `lasted` (frames).
+  `given`: the builder went to another team, given away (the tech seat's
+  second-tier builders) or captured.
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,

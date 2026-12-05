@@ -995,9 +995,10 @@ Events
   (`not_carried_out`, `fell_back`), the orders carried out (`carried_out`) and
   how they ended (`order_ended`: `done`, `unfinished`, the builder idle and
   what it started still under construction, `nothing_started`, `stuck`,
-  `timed_out`, a guard of a minute, or `destroyed`), waits (`order_wait`),
-  BARb's orders to units left to it (`barb_ordered`) and the team's first
-  contact (`contact`). An order the policy placed says so in its `place`:
+  `timed_out`, a guard of a minute, `not_needed`, `destroyed` or `given`),
+  waits (`order_wait`), BARb's orders to units left to it (`barb_ordered`) and
+  the team's first contact (`contact`). An order the policy placed says so in
+  its `place`:
 
   ```json
   {
@@ -1061,14 +1062,14 @@ Events
   An order ends `done`, `unfinished` (the builder is idle and what it started
   is still under construction), `nothing_started`, `stuck`, `timed_out` (a
   guard of a minute), `not_needed` (a guard of a factory that is no longer the
-  bottleneck) or `destroyed` (`order_ended`). A wait has its length
-  (`order_wait`); when something enters a waiting rezbot's reach, a
-  `rezbot_woken` follows. A construction turret put on fight next to its own
-  place is a `tower_on_fight`, which `reason8 bot check` counts as
-  `towers_on_fight`, the end of that order not among the own orders' ends; a
-  turret takes no decisions, so `by_kind` has none for `tower`. When the
-  opening is over (`opening_over`: its factories and extractors), choices are
-  drawn among every answer of 10% or more.
+  bottleneck), `destroyed` or `given` (the builder went to a teammate)
+  (`order_ended`). A wait has its length (`order_wait`); when something enters
+  a waiting rezbot's reach, a `rezbot_woken` follows. A construction turret
+  put on fight next to its own place is a `tower_on_fight`, which
+  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
+  among the own orders' ends; a turret takes no decisions, so `by_kind` has
+  none for `tower`. When the opening is over (`opening_over`: its factories
+  and extractors), choices are drawn among every answer of 10% or more.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model

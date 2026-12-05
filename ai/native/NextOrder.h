@@ -72,6 +72,11 @@ void NextOrderCommandFinished(int skirmishAIId, int unitId, int commandTopic);
  * bot's started. */
 void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);
 
+/* Called with every unit-captured event of an AI, before the AI handles it:
+ * the engine is moving one of its units to another team, given away or
+ * captured, and the order of the unit ends as given, not destroyed. */
+void NextOrderUnitCaptured(int skirmishAIId, int unitId);
+
 }  // namespace reason8
 
 #endif  // REASON8_NEXT_ORDER_H

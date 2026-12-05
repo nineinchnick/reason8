@@ -63,7 +63,14 @@ enum class End {
 	TIMED_OUT,        // a guard that lasted GUARD_FRAMES, a wait that was waited out
 	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
 	DESTROYED,        // the builder is gone
+	GIVEN,            // the builder is another team's: given away (or captured)
 };
+
+/* Whether the builder of an order that ended so is no longer the AI's. */
+inline bool Gone(End end)
+{
+	return end == End::DESTROYED || end == End::GIVEN;
+}
 
 inline const char* EndName(End end)
 {
@@ -75,6 +82,7 @@ inline const char* EndName(End end)
 		case End::TIMED_OUT: return "timed out";
 		case End::NOT_NEEDED: return "not needed";
 		case End::DESTROYED: return "destroyed";
+		case End::GIVEN: return "given";
 	}
 	return "?";
 }
