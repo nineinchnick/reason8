@@ -800,10 +800,7 @@ def threat_size(game: analysis.Game, team: int, frame: int, x: float, z: float) 
     lives, ex, ez, los = game.visible_enemies(ally_team, frame)
     near = np.hypot(ex - x, ez - z) <= THREAT_REACH
     armed = near & los & game.is_army[lives]
-    own = np.nonzero(
-        game.alive(frame) & game.is_army & (game.life_team == team) & (game.life_finished <= frame)
-    )[0]
-    ox, oz = game.places(own, frame)
+    own, ox, oz = game.finished_army(team, frame)
     close = own[np.hypot(ox - x, oz - z) <= AROUND_THREAT]
     return {
         "enemy_metal": float(game.life_metal[lives[armed]].sum()),

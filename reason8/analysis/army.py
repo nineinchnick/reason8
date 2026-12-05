@@ -253,6 +253,7 @@ class Game:
         self.sight_life = self.life_at(self.sight_unit, self.sight_from)
         self._visible: dict[tuple[int, int], tuple] = {}
         self._recent: dict[tuple[int, int, int], tuple] = {}
+        self._army: dict[tuple[int, int], tuple] = {}
 
     def life_at(self, unit_ids: np.ndarray, frames: np.ndarray) -> np.ndarray:
         """The index of the life of each unit id at each frame, or -1."""
@@ -291,6 +292,20 @@ class Game:
 
     def alive(self, frame: int) -> np.ndarray:
         return (self.life_from <= frame) & (self.life_until > frame)
+
+    def finished_army(self, team: int, frame: int) -> tuple:
+        """The finished army units of `team` alive at `frame`: life indices, x, z (kept per
+        team and frame: every threat open at a moment asks for the same)."""
+        key = (team, frame)
+        if key not in self._army:
+            lives = np.nonzero(
+                self.alive(frame)
+                & self.is_army
+                & (self.life_team == team)
+                & (self.life_finished <= frame)
+            )[0]
+            self._army[key] = (lives, *self.places(lives, frame))
+        return self._army[key]
 
     def visible_enemies(self, ally_team: int, frame: int) -> tuple:
         """The enemy units in `ally_team`'s sight or radar at `frame` (cached per second):
