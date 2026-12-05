@@ -1240,7 +1240,10 @@ Checked against training
   of the same game, the way the policy table and `policy prepare` do, around
   the same place, and counts per team (`policy_inputs_by_team`) how many of
   the units and features logged are in the expected slots, how often each of
-  their fields and each metal spot's state and worth agree.
+  their fields and each metal spot's state and worth agree. With a policy that
+  reads the danger, it also counts the spots whose five danger fields all
+  agree (`spot_danger_equal_share`; the distances within twice the spot
+  match).
 
 ### Answering threats
 

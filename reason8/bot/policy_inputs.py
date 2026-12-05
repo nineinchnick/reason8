@@ -10,16 +10,19 @@ feature and metal spot of the decision's slots, as the network got them::
     spots 0:5745:-6903:9.01562:0 ...
 
 (a unit is ``id:type:side:task:dx:dz:health:build:age:flags``, a feature
-``id:dx:dz:metal:energy:wreck``, a metal spot ``index:dx:dz:metal:state``.)
+``id:dx:dz:metal:energy:wreck``, a metal spot ``index:dx:dz:metal:state``, followed for a
+policy that reads the danger at the spots by ``enemies:remembered:allies:enemy_land:
+own_land``; the event file has the same as arrays.)
 
 `compare` makes the entities the team had at the decision's state frame from the export, as
-``reason8 policy prepare`` makes them from a re-simulated replay
-(`reason8.context.entities.GameEntities.at`, `reason8.policy.samples.entity_arrays`),
-around the same place, and counts where the two differ: which units and features are in the
-slots, and for those in both each field. Metal spots are matched by place, since BARb
-numbers them its own way. The export's entities are those of the state format the team's
-policy was trained on, which its ``model`` record names (`reason8.bot.events.state_format`):
-with the positions each second and structures' health of format 8, or without.
+``reason8 policy prepare`` makes them from a re-simulated replay (the views of
+`reason8.context.team_views_sql`, `reason8.policy.samples.entity_arrays`), around the same
+place, and counts where the two differ: which units and features are in the slots, for
+those in both each field, and each metal spot's state, worth and danger. Metal spots are
+matched by place, since BARb numbers them its own way. The export's entities are those of
+the state format the team's policy was trained on, which its ``model`` record names
+(`reason8.bot.events.state_format`): with the positions each second and structures' health
+of format 8, or without.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ import polars as pl
 
 from reason8.bot import engine_log, events
 from reason8.bot.events import Event
-from reason8.context import entities
+from reason8.context import entities, team_views_sql, views_sql
 from reason8.headless import tables
 from reason8.policy import samples
 
@@ -46,6 +49,12 @@ PLACE_TOLERANCE = 2
 AMOUNT_TOLERANCE = 0.01
 #: A metal spot of BARb's within this of one of the map metadata's is that spot.
 SPOT_MATCH = 48
+#: The danger at a spot (`reason8.policy.samples`): the counts are the same when equal,
+#: how far a side's land is when within this many map units, as BARb's spots and the map
+#: metadata's lie up to `SPOT_MATCH` apart.
+DANGER_COUNTS = ("enemies", "remembered", "allies")
+DANGER_LANDS = ("enemy_land", "own_land")
+LAND_TOLERANCE = 2 * SPOT_MATCH
 
 
 def entities_of(event: Event) -> dict[str, Any]:
@@ -63,16 +72,19 @@ def entities_of(event: Event) -> dict[str, Any]:
             "energy": float(row[4]),
             "wreck": int(row[5]),
         }
-    spots = [
-        {
+    spots = []
+    for row in event.spots or []:
+        spot = {
             "index": int(row[0]),
             "dx": int(row[1]),
             "dz": int(row[2]),
             "metal": float(row[3]),
             "state": int(row[4]),
         }
-        for row in event.spots or []
-    ]
+        if len(row) >= 10:  # the danger, from a policy that reads it
+            names = (*DANGER_COUNTS, *DANGER_LANDS)
+            spot |= {name: int(value) for name, value in zip(names, row[5:10], strict=True)}
+        spots.append(spot)
     return {
         "centre": (float(event.centre[0]), float(event.centre[1])),
         "units": units,
@@ -114,19 +126,49 @@ def game_entities(
     return entities.GameEntities(lines, teams, spots, vocabulary, extractors)
 
 
+def game_views(
+    state: Path,
+    vocabulary: Sequence[str],
+    extractors: Sequence[str],
+    spots: pl.DataFrame,
+    moments: Sequence[tuple[int, int]],
+    format_8: bool = False,
+) -> team_views_sql.GameViews:
+    """What each team had at the `moments` (frame, team) of the game whose state is `state`,
+    as `game_entities` reads it, from the SQL the policy samples are made with
+    (`reason8.context.team_views_sql`): with the danger at the metal spots."""
+    if str(state).endswith(".parquet") or tables.converted(state):
+        game = tables.read_game(state)
+    else:
+        from reason8.headless.state import read_lines
+
+        game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
+    rows = game["game"]
+    lines = entities.game_timelines(game, match_id=1, format_8=format_8)
+    teams = {
+        int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
+    }
+    connection = views_sql.connect(threads=4, memory_limit="4GB")
+    team_views_sql.load_frames(
+        connection, lines, teams, spots, sorted(set(moments)), vocabulary, extractors
+    )
+    team_views_sql.run_queries(connection)
+    return team_views_sql.GameViews(connection, 1)
+
+
 def _share(found: int, total: int) -> float | None:
     return round(found / total, 3) if total else None
 
 
 def compare(
     lines: Iterable[Event | str],
-    game: entities.GameEntities,
+    game: entities.GameEntities | team_views_sql.GameViews,
     team: int,
     type_moves: np.ndarray,
 ) -> dict[str, Any]:
     """Where the entities of a team's logged decisions (`lines`, its records or its log
     lines) differ from those of `game` at each decision's state frame, around the same
-    place."""
+    place. The danger at the spots is compared where both have it."""
     decisions = 0
     totals: dict[str, Any] = {
         "units_logged": 0,
@@ -141,6 +183,8 @@ def compare(
         "spots_matched": 0,
         "spot_states_equal": 0,
         "spot_metal_equal": 0,
+        "spots_with_danger": 0,
+        "spot_danger_equal": dict.fromkeys((*DANGER_COUNTS, *DANGER_LANDS), 0),
     }
     differences: dict[str, int] = {}
     for event in engine_log.records(lines, engine_log.next_order):
@@ -223,6 +267,22 @@ def compare(
             totals["spot_metal_equal"] += (
                 abs(float(arrays["spots_metal"][0, nearest]) - spot["metal"]) <= 0.05
             )
+            if view.danger is None or "enemies" not in spot:
+                continue
+            totals["spots_with_danger"] += 1
+            for name in DANGER_COUNTS:
+                same = int(arrays[f"spots_{name}"][0, nearest]) == spot[name]
+                totals["spot_danger_equal"][name] += same
+                if not same:
+                    differences[f"spot {name}"] = differences.get(f"spot {name}", 0) + 1
+            for name in DANGER_LANDS:
+                expected = int(arrays[f"spots_{name}"][0, nearest])
+                same = (expected < 0) == (spot[name] < 0) and (
+                    abs(expected - spot[name]) <= LAND_TOLERANCE
+                )
+                totals["spot_danger_equal"][name] += same
+                if not same:
+                    differences[f"spot {name}"] = differences.get(f"spot {name}", 0) + 1
     both = totals["units_in_both"]
     features_both = totals["features_in_both"]
     return {
@@ -239,6 +299,10 @@ def compare(
         },
         "spot_states_equal_share": _share(totals["spot_states_equal"], totals["spots_matched"]),
         "spot_metal_equal_share": _share(totals["spot_metal_equal"], totals["spots_matched"]),
+        "spot_danger_equal_share": {
+            name: _share(value, totals["spots_with_danger"])
+            for name, value in totals["spot_danger_equal"].items()
+        },
     }
 
 
@@ -272,11 +336,18 @@ def compare_game(
     }
     formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
     games = {
-        state_format: game_entities(
+        state_format: game_views(
             state,
             vocabulary,
             extractors,
             spots.select("spot", "x", "z", "metal"),
+            [
+                (event.frame - 1, team)
+                for team, found in by_team.items()
+                if formats[team] == state_format
+                for event in found
+                if event.kind == "entities"
+            ],
             format_8=state_format >= tables.ARMY_FORMAT,
         )
         for state_format in sorted(set(formats.values()))
@@ -316,8 +387,9 @@ def decision_arrays(
             arrays[f"features_{name}"][0, slot] = fields[name]
         arrays["features_present"][0, slot] = 1
     for slot, spot in enumerate(logged["spots"]):
-        for name in ("dx", "dz", "metal", "state"):
-            arrays[f"spots_{name}"][0, slot] = spot[name]
+        for name in ("dx", "dz", "metal", "state", *DANGER_COUNTS, *DANGER_LANDS):
+            if name in spot:
+                arrays[f"spots_{name}"][0, slot] = spot[name]
     return arrays
 
 
