@@ -129,9 +129,9 @@ order and what each one talks to.
 : Write the samples the army model learns from (one per gesture of every
   moment of the army table and one for "nothing more", with the open threats,
   the team's vector from the decision table, the entities near the threats and
-  the player's gesture, into `data/cache/army_samples_v5`; without the
+  the player's gesture, into `data/cache/army_samples_v6`; without the
   gestures that only pass by a threat, or with `--targets all` every gesture,
-  into `army_samples_v5_uncleaned`
+  into `army_samples_v6_uncleaned`
   ([`army-dataset.md`](army-dataset.md#the-samples-and-their-targets)); a
   stopped run goes on where it stopped); train the model by imitation on the
   GPU (`--without enemies|remembered|hurt` for the ablations, `--epochs`,
@@ -151,7 +151,7 @@ order and what each one talks to.
   ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
   [`army-model.md`](../research/army-model.md)); write how the fight went
   after every moment of the army table, the metal the player's side destroyed
-  and lost at the open threats, into `data/datasets/army_v4_outcomes`
+  and lost at the open threats, into `data/datasets/army_v5_outcomes`
   ([`army-dataset.md`](army-dataset.md#the-outcome-of-each-moment)); and
   measure on test games how much of that the state at the moment and the
   player's answer tell, with trees fitted on `--training-parts` chunks of the

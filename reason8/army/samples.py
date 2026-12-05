@@ -86,7 +86,7 @@ from reason8.policy.samples import WRITING, signed_log, write_part
 
 FORMAT = "reason8.army-samples/3"
 #: The samples of the cleaned targets; those of every gesture have `UNCLEANED` after it.
-NAME = "army_samples_v5"
+NAME = "army_samples_v6"
 UNCLEANED = "_uncleaned"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25

@@ -9,7 +9,7 @@ Usage::
 
 The steps, each built from the ones before: the decision table (`reason8.context.table`,
 context_v4), the policy table (`reason8.context.policy`, policy_v2), the neural policy's
-samples (`reason8.policy.samples`), the army table (`reason8.context.army`, army_v4) and
+samples (`reason8.policy.samples`), the army table (`reason8.context.army`, army_v5) and
 the army model's samples (`reason8.army.samples`). Each step whose output is complete (its
 manifest written) is skipped, and each step keeps the chunks it wrote, so a stopped
 rebuild goes on where it stopped when run again; after a change to the army table alone,

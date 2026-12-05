@@ -115,7 +115,7 @@ the bot's own games, by what its answers win and lose. What the model is:
   ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md),
   `army_v2`): 8.9 million moments of the first 20 minutes of the games, of
   which players answer 31%, an eighth of those with more than one gesture. The
-  next one learns from `army_v4`, the whole games of state format 8, whose
+  next one learns from `army_v5`, the whole games of state format 8, whose
   threats also record what each side lost, killed and damaged there, as the
   bot's are measured in the game, for learning from results.
 - On held-out games it beats the rules
@@ -172,7 +172,7 @@ the bot's own games, by what its answers win and lose. What the model is:
 - What the team could not know is left out where the state export allows, and
   drawn where it does not: radar's error on a blip's place, as large as the
   game's, which state format 8 does not record either. A model trained on
-  `army_v4` sees places each second and structures' health, and no longer an
+  `army_v5` sees places each second and structures' health, and no longer an
   enemy structure destroyed out of sight once the team has seen its place
   again; the bot's library gives a model of that format the same
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).

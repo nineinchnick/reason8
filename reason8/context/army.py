@@ -3,7 +3,7 @@ and what they did about them, and the moments a model decides whether to send an
 
 Usage::
 
-    uv run reason8 context army                  # policy_v2's games -> data/datasets/army_v4/
+    uv run reason8 context army                  # policy_v2's games -> data/datasets/army_v5/
     uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 
 The policy table (`reason8.context.policy`, ``policy_v2``) holds the orders of builders and
@@ -103,7 +103,7 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "army_v4"
+NAME = "army_v5"
 FORMAT = "reason8.army/4"
 #: The policy table whose games, splits and entity timelines this table uses.
 POLICY_TABLE = policy.NAME

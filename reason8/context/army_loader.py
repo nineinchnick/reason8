@@ -2,7 +2,7 @@
 team knew of both armies just before them.
 
     from reason8.context.army_loader import ArmyDataset, pad
-    dataset = ArmyDataset("data/datasets/army_v4", "validation")
+    dataset = ArmyDataset("data/datasets/army_v5", "validation")
     for match_id in dataset.match_ids:
         rows = dataset.decisions(match_id)          # the decision points of the game
         game = dataset.game(match_id)               # its army over time (ArmyGame)

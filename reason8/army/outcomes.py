@@ -105,9 +105,11 @@ class Deaths:
         """From the ``hurt`` rows of one game; `sides` gives each team's ally team. A team
         without one is on no side (-1 the unit's, -2 the destroyer's).
 
-        The table's ``lost`` rows are every unit destroyed other than by its own side, and
-        45% of them name no destroyer (40 validation games): such a unit goes to the enemy
-        team that last hurt it within `HIT_BEFORE`, and is left out when none did."""
+        In tables built before `reason8.analysis.army.lost_to_the_enemy`, the ``lost`` rows
+        are every unit destroyed other than by its own side, and 45% of them name no
+        destroyer (40 validation games): such a unit goes to the enemy team that last hurt
+        it within `HIT_BEFORE`, and is left out when none did. Tables built since hold only
+        the rows this keeps."""
         hits = (
             hurt.filter((pl.col("how") != "lost") & (pl.col("by_team") >= 0))
             .select("unit_id", pl.col("frame").alias("_hit"), pl.col("by_team").alias("_by"))

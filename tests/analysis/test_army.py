@@ -1,6 +1,7 @@
 """Tests for the answers to threats (`reason8.analysis.army.response_counts`)."""
 
 import numpy as np
+import polars as pl
 
 from reason8.analysis import army
 
@@ -103,3 +104,25 @@ def test_other_players_and_far_places_do_not_count():
     assert result["army"] == [1, 1, 1, 1]
     assert result["army_toward"] == [0, 0, 0, 0]
     assert result["answer_s"] is None
+
+
+def test_a_unit_gone_without_a_destroyer_is_lost_only_when_an_enemy_hurt_it_before():
+    def row(frame: int, unit_id: int, how: str, by_team: int) -> dict:
+        return {"frame": frame, "unit_id": unit_id, "how": how, "by_team": by_team}
+
+    hurt = pl.DataFrame(
+        [
+            row(100, 1, "hit", 5),
+            row(100 + 10 * SECOND, 1, "lost", -1),  # a crashed aircraft, shot just before
+            row(200, 2, "hit", 5),
+            row(200 + 40 * SECOND, 2, "lost", -1),  # hurt too long ago
+            row(300, 3, "lost", -1),  # an extractor replaced by its upgrade
+            row(400, 4, "lost", 6),  # destroyed by a named enemy
+        ],
+        schema_overrides={"by_team": pl.Int32},
+    )
+    found = army.lost_to_the_enemy(hurt)
+    assert found.columns == hurt.columns
+    lost = found.filter(pl.col("how") == "lost")
+    assert dict(zip(lost["unit_id"], lost["by_team"], strict=True)) == {1: 5, 4: 6}
+    assert found.filter(pl.col("how") == "hit").height == 2

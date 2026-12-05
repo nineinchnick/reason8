@@ -1,4 +1,4 @@
-# The army table (`army_v4`)
+# The army table (`army_v5`)
 
 What a first army model learns from. The model answers threats: it sends
 groups of army units to a front attack, a raid, a hurt commander or an enemy
@@ -18,14 +18,14 @@ threats come from
 threats and hurt events of `reason8/analysis/army.py` and what happened at
 each threat of `reason8/analysis/threat_outcomes.py`.
 
-`army_v4` holds whole games of state format 8: units placed each second,
+`army_v5` holds whole games of state format 8: units placed each second,
 structures' health, destroyed structures forgotten once seen gone, and each
 threat's outcome. `army_v2`, built from the first 20 minutes of format 7, is
 the table the army model the bot plays was trained on; `army_v3` is a table of
 format 7 of the same kind (the data directory's `army_v2` points to it).
 
 ```sh
-uv run reason8 context army              # policy_v2 + data/state-v8 -> data/datasets/army_v4/
+uv run reason8 context army              # policy_v2 + data/state-v8 -> data/datasets/army_v5/
 uv run reason8 context army --limit 3 --out data/datasets/army_try   # a quick try
 uv run reason8 context army-baselines    # the rules to beat, on the validation games
 ```
@@ -33,7 +33,7 @@ uv run reason8 context army-baselines    # the rules to beat, on the validation 
 The build reads, per game, the policy table's timelines, the state tables'
 `hits`, `events`, `damage`, `visibility`, `units` and `unit_damage`, and the
 replay's commands and selections. It writes chunks of 10 games
-(`--games-per-chunk`) to `data/datasets/army_v4.building/parts/` and keeps
+(`--games-per-chunk`) to `data/datasets/army_v5.building/parts/` and keeps
 them, so a stopped build goes on where it stopped; then it appends them by
 split, one at a time. The numbers below are of `army_v2`, the first 20 minutes
 of format 7; those of whole games are in
@@ -366,8 +366,8 @@ still on the way. What the cleaning changes in the model and in the game is in
 [`army-targets.md`](../research/army-targets.md).
 
 ```sh
-uv run reason8 army prepare                # -> data/cache/army_samples_v5/
-uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_samples_v5_uncleaned/
+uv run reason8 army prepare                # -> data/cache/army_samples_v6/
+uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_samples_v6_uncleaned/
 ```
 
 A samples directory holds one or the other: its file `targets` and the
@@ -381,7 +381,7 @@ cleaning and holds every gesture (`data/cache/army_samples_v4` and the model
 
 `reason8 army outcomes` writes, for every moment, how the fight went after it
 (`reason8/army/outcomes.py`), one file per 25 games under
-`data/datasets/army_v4_outcomes/<split>/`, keyed by `match_id`, `player_slot`
+`data/datasets/army_v5_outcomes/<split>/`, keyed by `match_id`, `player_slot`
 and `moment_index`. It reads the table only: `hurt` for the units destroyed,
 `threats` for the events of each threat, `moments` and `moment_threats`, and
 the policy table's teams. All 3.0 thousand games take 7 minutes with 2
@@ -406,17 +406,10 @@ processes.
   an open threat was at the moment (`moment_threats`): a time of the same
   length for every moment and a place known at it.
 
-A `lost` row of `hurt` is any unit destroyed other than by its own side, and
-45% of them name no destroyer (`by_team` of -1; 40 validation games): crashed
-aircraft, and units their owner blew up, replaced by an upgrade or took apart.
-The outcome gives such a unit to the enemy team that last hurt it within 30 s
-(89% of the aircraft without a destroyer) and leaves it out when none did (91%
-of such structures). Structures are where it matters most: four in five of
-those lost name no destroyer (279,786 of 351,129 in the 299 validation games),
-extractors replaced by their upgrade among them, and between minutes 10 and
-20, when teams move to the second tier, 38% of the metal lost names none. The
-table's `hurt` rows, and the threats and inputs made from them, still count
-these as losses.
+A `lost` row of `hurt` is a unit lost to the enemy
+([Hurt events](#hurt-events-players-and-unit-classes)), so the outcome counts
+no unit that was replaced by its upgrade, taken apart or blown up by its
+owner.
 
 The exchange of a moment is `(killed - lost_side) / (killed + lost_side)`, 0
 when nothing was destroyed (`outcomes.exchange`). What the outcomes hold and
@@ -426,21 +419,34 @@ how much of them can be told at the moment is in
 ## Hurt events, players and unit classes
 
 `hurt/<split>.parquet`
+
 : Every time an enemy hurt a player's unit (`reason8.analysis.army`): its
   first hit by each enemy team (`how` `hit`), a drop of a mobile unit's health
   between snapshots (`damaged`), or its loss (`lost`), with `frame`,
   `unit_id`, `team`, `x`, `z`, `class`, `metal`, `moves` and the attacking
   team.
 
+  The game names no destroyer for a crashed aircraft, nor for a unit its owner
+  blew up, took apart or replaced by its upgrade: 45% of the units that go,
+  and four in five of the structures. Such a unit is `lost` to the enemy team
+  that last hurt it within 30 s (89% of the aircraft) and has no row when none
+  did (91% of the structures), so an extractor replaced in peace is no loss
+  and opens no threat. On 40 validation games this leaves out 29% of the
+  `lost` rows and 13% of the threats: 26% of those to the economy, 20% of
+  those at the front and 15% of those to the commander.
+
 `players.parquet`
+
 : Every player of the games with `role`, `position`, `skill`, `faction` and
   start, from the decision table.
 
 `unit_classes.parquet`
+
 : The class of every unit type (`reason8.analysis.unit_classes`), with the
   builders' and factories' kinds as the decision table has them.
 
 `games.parquet`, `manifest.json`
+
 : The games with their split; the policy table the build used, every setting
   (radii, windows, the decision step), the rows of every table by split, the
   games that failed, the size of every file and the build time.
@@ -453,7 +459,7 @@ the team knew of both armies:
 ```python
 from reason8.context.army_loader import ArmyDataset, pad, threat_features
 
-dataset = ArmyDataset("data/datasets/army_v4", "validation")
+dataset = ArmyDataset("data/datasets/army_v5", "validation")
 match_id = dataset.match_ids[0]
 rows = dataset.decisions(match_id)
 game = dataset.game(match_id)
