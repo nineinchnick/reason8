@@ -70,7 +70,7 @@ import polars as pl
 
 from reason8.analysis import unit_classes as classes
 from reason8.army import sample_entities
-from reason8.context import army, army_views_sql
+from reason8.context import army, army_views_sql, views_sql
 from reason8.context.army_loader import (
     CLASS_INDEX,
     ORDER_COMMANDS,
@@ -750,7 +750,7 @@ def chunk_samples(
     # a directory of this chunk's own: the workers' databases must not share one
     temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
     temporary.mkdir(parents=True, exist_ok=True)
-    connection = army_views_sql.connect(sql_threads, sql_memory, temporary)
+    connection = views_sql.connect(sql_threads, sql_memory, temporary)
     sample_entities.set_settings(
         connection, LIMITS, MAX_KEPT_GROUPS, SCOUT_CLASS, SECOND, SECOND * REMEMBERED_AGE_UNIT
     )

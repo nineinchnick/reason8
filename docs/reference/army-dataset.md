@@ -526,10 +526,10 @@ moments of one game or several from DuckDB queries over the games' timelines,
 one row per moment and entity instead of one view per call:
 
 ```python
-from reason8.context import army_views_sql
+from reason8.context import army_views_sql, views_sql
 
 dataset = ArmyDataset(army_directory, "validation", match_ids=match_ids)
-connection = army_views_sql.connect(threads=4, memory_limit="1GB")
+connection = views_sql.connect(threads=4, memory_limit="1GB")
 army_views_sql.load_games(connection, dataset, match_ids)
 views = army_views_sql.moment_views(connection)  # {"army": pyarrow.Table, ...}
 
@@ -540,18 +540,20 @@ view = game.at(frame, team)  # an ArmyView
 ```
 
 DuckDB reads the games' rows from the Parquet files into tables of its own;
-the queries are the files of `reason8/context/sql/army_views`, run in order,
-each making tables named for what they hold. Units alive, places, health and
-orders are joins of the moments to stretches of frames and to the latest line
-before them; what a team remembers is worked out once per ally team as
-stretches of frames (from a stretch of sight ending until the unit is seen
-again, forgotten after 2 minutes or seen gone), and the moments are joined to
-the stretches they fall in. The rows equal `ArmyGame.at`'s at every moment
-(checked field by field on six games of the three splits, 31,904 moments and
-26 million entities, and by a test on a tiny game), and are the same whether
-the games are run one at a time or together. `GameViews` lists a moment's
-entities in `ArmyGame.at`'s order as well. The army samples take their views
-from here, five games to a run of the queries
+the queries are files of `reason8/context/sql` run in order
+(`army_views_sql.QUERY_FILES`: those of `shared`, which every view of a team
+is made of, and those of `army_views`), each making tables named for what they
+hold. Units alive, places, health and orders are joins of the moments to
+stretches of frames and to the latest line before them; what a team remembers
+is worked out once per ally team as stretches of frames (from a stretch of
+sight ending until the unit is seen again, forgotten after 2 minutes or seen
+gone), and the moments are joined to the stretches they fall in. The rows
+equal `ArmyGame.at`'s at every moment (checked field by field on six games of
+the three splits, 31,904 moments and 26 million entities, and by a test on a
+tiny game), and are the same whether the games are run one at a time or
+together. `GameViews` lists a moment's entities in `ArmyGame.at`'s order as
+well. The army samples take their views from here, five games to a run of the
+queries
 ([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)).
 
 The views of 20 validation games (90,299 moments, 69 million entities), in

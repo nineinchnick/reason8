@@ -5,7 +5,7 @@ import numpy as np
 import polars as pl
 
 from reason8.army import sample_entities, samples
-from reason8.context import army_views_sql
+from reason8.context import army_views_sql, views_sql
 from reason8.context.army_loader import CLASS_INDEX, ArmyGame
 from reason8.context.entities import GameEntities
 from tests.context.test_army_views_sql import (
@@ -97,7 +97,7 @@ def moment_frames() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
 
 
 def connection_with_samples():
-    connection = army_views_sql.connect()
+    connection = views_sql.connect()
     army_views_sql.load_frames(
         connection, timelines(), TEAMS, game_steps(), game_hurt(), moments(), VOCABULARY, TYPE_CLASS
     )
