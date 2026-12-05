@@ -575,6 +575,7 @@ class GameEntities:
         self.health_key = (health["unit_id"].to_numpy().astype(np.int64) << 32) | health[
             "frame"
         ].to_numpy().astype(np.int64)
+        self.health_frame = self.health_key & 0xFFFFFFFF
         self.health_value = _array(health, "health_pct", np.float32, np.nan) / 100
         self._coverage = tables.get("coverage", pl.DataFrame(schema=COVERAGE_SCHEMA))
         self._sighted: dict[int, tuple[np.ndarray, float, int]] = {}
@@ -654,8 +655,7 @@ class GameEntities:
     def _last(self, keys: np.ndarray, unit_ids: np.ndarray, frame: int | np.ndarray) -> np.ndarray:
         """For each of `unit_ids`, the index of its last row in `keys` up to `frame` (one
         frame, or one per unit), or -1."""
-        frames = np.broadcast_to(np.asarray(frame, np.int64), unit_ids.shape)
-        wanted = (unit_ids.astype(np.int64) << 32) | frames
+        wanted = (unit_ids.astype(np.int64) << 32) | np.asarray(frame, np.int64)
         found = np.searchsorted(keys, wanted, side="right") - 1
         valid = found >= 0
         valid[valid] = (keys[found[valid]] >> 32) == unit_ids[valid]
@@ -669,7 +669,6 @@ class GameEntities:
         first frame): ``found``, ``x``, ``z``, ``seen`` (the frame), ``health`` (0..1, NaN
         unknown) and ``build`` (NaN unknown) as of the last line that had them."""
         unit_ids = np.asarray(unit_ids)
-        since = np.broadcast_to(np.asarray(since, np.int64), unit_ids.shape)
         place = self._last(self.place_key, unit_ids, frame)
         place_seen = _pick(self.place_frame, place, -1)
         place[place_seen < since] = -1
@@ -712,8 +711,8 @@ class GameEntities:
         state format 8)."""
         unit_ids = np.asarray(unit_ids)
         found = self._last(self.health_key, unit_ids, frame)
-        seen = _pick(self.health_key & 0xFFFFFFFF, found, -1)
-        found[seen < np.broadcast_to(np.asarray(since), unit_ids.shape)] = -1
+        seen = _pick(self.health_frame, found, -1)
+        found[seen < since] = -1
         return _pick(self.health_value, found, np.nan).astype(np.float32)
 
     def _sighted_squares(self, ally_team: int) -> tuple[np.ndarray, float, int]:

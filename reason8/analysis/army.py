@@ -273,11 +273,13 @@ class Game:
         lives = np.asarray(lives, np.int64)
         x = self.life_x[lives].copy()
         z = self.life_z[lives].copy()
-        frames = np.broadcast_to(np.asarray(frame, np.int64), lives.shape)
+        frames = np.asarray(frame, np.int64)
         timed = self.life_moves[lives] | (self.life_finished[lives] > frames)
         if timed.any():
             found = self.entities.track(
-                self.life_id[lives[timed]], frames[timed], self.life_from[lives[timed]]
+                self.life_id[lives[timed]],
+                frames[timed] if frames.ndim else frames,
+                self.life_from[lives[timed]],
             )
             ok = found["found"]
             sub_x, sub_z = x[timed], z[timed]
