@@ -67,6 +67,7 @@ QUERY_FILES = (
     SHARED_SQL / "unit_states.sql",
     SQL_DIRECTORY / "army_allies_enemies.sql",
     SQL_DIRECTORY / "hurt.sql",
+    SHARED_SQL / "unseen_enemies.sql",
     SQL_DIRECTORY / "remembered.sql",
 )
 #: The groups of a view, each a table ``view_<group>`` of the connection.

@@ -16,6 +16,10 @@ game's rows a moment at a time.
     where each unit of ``units_in_view`` is at its moment and how healthy, from
     ``places``, ``positions`` and ``health``. A view's own query makes ``units_in_view``
     before it: the units it shows at each moment.
+``unseen_enemies.sql``
+    the stretches an ally team has each enemy out of sight and radar after it saw it,
+    with where and when it last saw it, from ``sight_lines``, ``lives``, ``places`` and
+    ``positions``: what the team can remember of the enemy.
 """
 
 from __future__ import annotations
