@@ -222,6 +222,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "base",
         "has_vector",
         "vector_age",
+        "numeric",
         "categorical",
         "army",
         "enemies",
