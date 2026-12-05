@@ -513,3 +513,54 @@ point (`THREAT_FEATURES`: whether a threat is open, its kind, time since it
 began and since its last event, its events so far, the enemy seen and own army
 near it), all zero at a quiet moment. A game takes 0.1 s to load and a point
 about 2 ms to rebuild.
+
+### Every moment of some games at once
+
+`reason8.context.army_views_sql` gives the same five groups for all the
+moments of one game or several from DuckDB queries over the games' timelines,
+one row per moment and entity instead of one view per call:
+
+```python
+from reason8.context import army_views_sql
+
+connection = army_views_sql.connect(threads=1, memory_limit="4GB")
+army_views_sql.load_games(connection, army_directory, "validation", match_ids)
+views = army_views_sql.moment_views(connection)  # {"army": pyarrow.Table, ...}
+```
+
+DuckDB reads the games' rows from the Parquet files into tables of its own;
+the queries are the files of `reason8/context/sql/army_views`, run in order,
+each making tables named for what they hold. Units alive, places, health and
+orders are joins of the moments to stretches of frames and to the latest line
+before them; what a team remembers is worked out once per ally team as
+stretches of frames (from a stretch of sight ending until the unit is seen
+again, forgotten after 2 minutes or seen gone), and the moments are joined to
+the stretches they fall in. The rows equal `ArmyGame.at`'s at every moment
+(checked field by field on six games of the three splits, 31,904 moments and
+26 million entities, and by a test on a tiny game), and are the same whether
+the games are run one at a time or together. Nothing reads them yet: the
+samples take their views from `ArmyGame.at`.
+
+The views of 20 validation games (90,299 moments, 69 million entities), in
+seconds, without the 2 to 4 s of loading the games; `ArmyGame.at` takes 88.8:
+
+| games per run of the queries | DuckDB 1 thread | 4 threads |
+| ---------------------------- | --------------- | --------- |
+| 1                            | 60.5            | 29.9      |
+| 5                            | 61.4            | 23.1      |
+| 20                           | 91.3            | 27.7      |
+
+More games per run gain nothing on one thread and a quarter on four. The peak
+memory follows DuckDB's `memory_limit`: a game at a time, the largest of the
+slice (12,290 moments) takes 2.7 GB with a limit of 4 GB, 1.2 GB with 1 GB
+(13% slower) and 1.1 GB with 512 MB (25% slower), against 0.9 GB for
+`ArmyGame.at`; five games a run take 8.4 GB with a limit of 8 GB and 3.7 GB
+with 2 GB (55% slower, four threads). Dropping each table of the queries after
+its last use does not lower it, and reading the Parquet files in every query
+instead of copying the games' rows first is no faster.
+
+Keeping only the entities the samples keep (the nearest to the open threats,
+`reason8.army.samples.LIMITS`) with a query after the views leaves 14% of the
+rows, the same as `entity_fields` keeps but for ties at the cut, and takes 85
+s for the 20 games with loading, one thread, against 108 s for `ArmyGame.at`
+with `entity_fields`; it does not lower the peak memory.
