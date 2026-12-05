@@ -262,20 +262,25 @@ def make_inputs(army_dir: Path, decision_dir: Path) -> Inputs:
 # --- one game
 
 
+def _rounded(values, low: int, high: int) -> np.ndarray:
+    """`values` rounded to whole numbers from `low` to `high`, 0 where they are NaN. A
+    moment calls this some twenty times on a few dozen values, where what NumPy's own
+    ``nan_to_num``, ``round`` and ``clip`` do before they reach the numbers took a sixth of
+    the samples' time: these are the same steps as bare element-wise calls."""
+    found = np.minimum(np.maximum(np.rint(np.asarray(values, np.float64)), low), high)
+    return np.where(np.isnan(found), 0.0, found)
+
+
 def _clip16(values) -> np.ndarray:
-    return np.clip(np.round(np.nan_to_num(np.asarray(values, np.float64))), -32000, 32000).astype(
-        np.int16
-    )
+    return _rounded(values, -32000, 32000).astype(np.int16)
 
 
 def _byte(values) -> np.ndarray:
-    return np.clip(np.round(np.nan_to_num(np.asarray(values, np.float64))), 0, 255).astype(np.uint8)
+    return _rounded(values, 0, 255).astype(np.uint8)
 
 
 def _health(values: np.ndarray) -> np.ndarray:
-    return np.where(np.isnan(values), HEALTH_UNKNOWN, _byte(np.nan_to_num(values) * 100)).astype(
-        np.uint8
-    )
+    return np.where(np.isnan(values), HEALTH_UNKNOWN, _byte(values * 100)).astype(np.uint8)
 
 
 def kept_groups(groups: np.ndarray) -> np.ndarray:
