@@ -65,9 +65,9 @@ from sight_lines
 where in_sight
 group by all;
 
--- The unseen units with the life they had when last seen, an enemy's and not over before
--- then, and where they were last seen: a unit that moves at its latest place or position
--- up to then, a structure where it was created.
+-- The unseen units with the life they had when last seen, an enemy's (Gaia's too, whose
+-- ally team is -1) and not over before then, and where they were last seen: a unit that
+-- moves at its latest place or position up to then, a structure where it was created.
 create or replace temp table unseen_enemies as
 with with_life as (
     select
@@ -78,7 +78,8 @@ with with_life as (
         life.class_index,
         life.moves,
         life.created_x,
-        life.created_z
+        life.created_z,
+        life.ally_team as owner_ally_team
     from unseen_stretches as stretch
     asof join lives as life
         on life.match_id = stretch.match_id
@@ -129,6 +130,7 @@ select
     moves,
     created_x,
     created_z,
+    owner_ally_team,
     case
         when not was_placed then created_x
         when position_is_later then position_x::float

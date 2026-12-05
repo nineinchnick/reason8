@@ -71,6 +71,14 @@ SIDES = ("own", "ally", "enemy")
 # who has a metal spot
 FREE, TAKEN_OWN, TAKEN_ALLY, TAKEN_ENEMY = 0, 1, 2, 3
 SPOT_STATES = ("free", "own", "ally", "enemy")
+#: The danger at a metal spot (`TeamView.danger`) counts the army within this of it, and
+#: the enemy that moves the team saw within `DANGER_MEMORY` frames and does not see now.
+DANGER_RADIUS = 1000.0
+DANGER_MEMORY = 120 * 30
+#: The fields of the danger at each spot: the enemy army in sight or on radar, the enemy
+#: army seen lately, the own side's army, and how far the nearest spot the team takes for
+#: an enemy's and the nearest its own side has are (NaN for none).
+DANGER_FIELDS = ("enemies", "remembered", "allies", "enemy_land", "own_land")
 #: The type of an enemy unit seen on radar only.
 RADAR_BLIP = "<radar>"
 
@@ -494,11 +502,14 @@ class TeamView:
     reclaim lines tell), ``wreck_of`` (type index, -1 for features that are not wrecks).
     ``spots``: ``spot``, ``x``, ``z``, ``metal``, ``state`` (`SPOT_STATES`: whose
     extractor is on it, an enemy's only once the team has seen it).
+    ``danger``: the danger at each spot of ``spots`` (`DANGER_FIELDS`), which only the
+    views from SQL give (`reason8.context.team_views_sql`); None from `GameEntities`.
     """
 
     units: dict[str, np.ndarray]
     features: dict[str, np.ndarray]
     spots: dict[str, np.ndarray]
+    danger: dict[str, np.ndarray] | None = None
 
 
 class GameEntities:

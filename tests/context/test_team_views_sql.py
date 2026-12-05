@@ -6,12 +6,14 @@ import polars as pl
 
 from reason8.context import team_views_sql, views_sql
 from reason8.context.entities import (
+    DANGER_MEMORY,
     FEATURE_SCHEMA,
     PLACE_SCHEMA,
     RECLAIM_SCHEMA,
     TAKEN_ALLY,
     TAKEN_ENEMY,
     TAKEN_OWN,
+    TIMELINES,
     UNIT_SCHEMA,
     WORK_SCHEMA,
     GameEntities,
@@ -233,3 +235,66 @@ def test_the_tiny_game_has_what_makes_a_view_hard():
     # the enemy's own view: units built in part, and one not begun by any snapshot
     partly = np.unique(game.at(160, 2).units["build"])
     np.testing.assert_allclose(partly, [0.0, 0.1, 0.3, 1.0])
+
+
+def test_the_danger_at_a_spot_is_the_army_the_team_knows_near_it():
+    # spots A, B and C along a line; the team (0, with ally 1) holds A, the enemy (2) C
+    spots = pl.DataFrame(
+        {"spot": [0, 1, 2], "x": [1000.0, 5000.0, 9000.0], "z": [1000.0] * 3, "metal": [2.0] * 3},
+        schema=SPOTS.schema,
+    )
+    units = [
+        unit(1, "armpw", 1, 1100, 1000, True),  # the ally's, near A
+        unit(2, "corak", 2, 5200, 1000, True),  # in sight near B
+        unit(3, "corak", 2, 5300, 1100, True),  # on radar only near B
+        unit(4, "corak", 2, 900, 1000, True),  # seen near A until frame 100
+        unit(5, "corsolar", 2, 5100, 1000, False),  # a structure: no army
+        unit(6, "corak", 2, 1000, 1050, True, finished=None),  # not finished: no army
+        unit(7, "corak", 2, 1000, 1200, True, until=50),  # seen destroyed: not remembered
+        unit(8, "corak", 2, 6001, 1000, True),  # just too far from B
+        unit(20, "armmex", 0, 1000, 1000, False),
+        unit(21, "cormex", 2, 9000, 1000, False),
+    ]
+    lines = [
+        sight(1, 0, "los", 0, None),
+        sight(2, 0, "los", 0, None),
+        sight(3, 0, "radar", 0, None),
+        sight(4, 0, "los", 0, 100),
+        sight(5, 0, "los", 0, None),
+        sight(6, 0, "los", 0, None),
+        sight(7, 0, "los", 0, None),  # the export ends no sight with a death
+        sight(8, 0, "los", 0, None),
+        sight(21, 0, "los", 0, None),
+    ]
+    tables = {
+        name: pl.DataFrame(
+            {"units": units, "sight": lines}.get(name, []), schema=schema, strict=False
+        )
+        for name, schema in TIMELINES.items()
+    }
+    late = 100 + DANGER_MEMORY
+    connection = views_sql.connect()
+    team_views_sql.load_frames(
+        connection,
+        tables,
+        TEAMS,
+        spots,
+        [(1000, 0), (late, 0), (late + 1, 0), (1000, 2)],
+        VOCABULARY,
+        EXTRACTORS,
+    )
+    team_views_sql.run_queries(connection)
+    views = team_views_sql.GameViews(connection, 1)
+    danger = views.at(1000, 0).danger
+    assert danger["enemies"].tolist() == [0, 2, 0]
+    assert danger["remembered"].tolist() == [1, 0, 0]
+    assert danger["allies"].tolist() == [1, 0, 0]
+    np.testing.assert_allclose(danger["own_land"], [0, 4000, 8000])
+    np.testing.assert_allclose(danger["enemy_land"], [8000, 4000, 0])
+    assert views.at(late, 0).danger["remembered"].tolist() == [1, 0, 0]
+    assert views.at(late + 1, 0).danger["remembered"].tolist() == [0, 0, 0]
+    # the enemy sees none of the team: its own army near A and B, no land of its enemy's
+    enemy = views.at(1000, 2).danger
+    assert enemy["allies"].tolist() == [1, 2, 0] and enemy["enemies"].tolist() == [0, 0, 0]
+    assert np.isnan(enemy["enemy_land"]).all()
+    np.testing.assert_allclose(enemy["own_land"], [8000, 4000, 0])

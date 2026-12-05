@@ -666,6 +666,35 @@ and 3.7 GB where the loader takes 124 s and 3.0 GB. The queries run two games
 at a time: five at a time do not fit 1 GB and take longer (72 s and more for
 the validation chunk).
 
+#### The danger at a spot
+
+The SQL views also give the danger at each metal spot (`TeamView.danger`, one
+array per field in the order of `view.spots`; `GameEntities.at` has none).
+Everything in it is what the team knows (`team_views/spot_danger.sql`):
+
+`enemies`
+: Enemy units that move, in the team's sight or on its radar, within
+  `DANGER_RADIUS` (1,000 map units) of the spot.
+
+`remembered`
+: Enemy units that move and that the team saw within `DANGER_MEMORY` (two
+  minutes) but does not see now, within the radius of where it last saw them.
+  A unit the team once had in sight and that does not move is not counted.
+
+`allies`
+: The finished units that move of the team and its allies within the radius.
+
+`enemy_land`, `own_land`
+: How far the spot lies from the nearest spot the team takes to be an enemy's
+  (`state` 3) and from the nearest of its own side's (1 or 2, itself
+  included). NaN when there is none.
+
+Gaia's units are not counted. The radius and the memory were chosen on
+players' extractor orders in 40 validation games. A conditional logit over
+each order's spots of the map gains most with these settings: of 6,958
+second-tier extractor orders, the held-out log-likelihood per order goes from
+-3.300 to -3.228, and the two distances carry most of that.
+
 ### Strategies
 
 `strategies.parquet` has one row per player: `opening` (the first ten units

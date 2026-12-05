@@ -15,9 +15,12 @@ asked for, of one game or several at once:
 ``view_units`` has one row per moment (``match_id``, ``frame``, ``team``) and unit, with
 the fields of `TeamView.units` and the same types; ``view_spots`` a row per moment and
 metal spot someone has; ``feature_states`` a row per feature and stretch of frames it is
-there with the same metal and energy left, which a moment's features are read from.
-`GameViews` lists a moment's entities in `GameEntities.at`'s order. The policy samples
-(`reason8.policy.samples`) take their views from here.
+there with the same metal and energy left, which a moment's features are read from;
+``view_spot_danger`` a row per moment and metal spot with army near it or a spot held
+(`TeamView.danger`, which `GameEntities` does not give). `GameViews` lists a moment's
+entities in `GameEntities.at`'s order. The policy samples (`reason8.policy.samples`) and
+the check of the library's inputs (`reason8.bot.policy_inputs`) take their views from
+here.
 
 The queries read the games' rows from tables of the connection, each with ``match_id``:
 the timelines of the policy table (`TIMELINES`; ``units``, ``features`` and ``reclaim``
@@ -39,7 +42,16 @@ import numpy as np
 import polars as pl
 
 from reason8.context import entities
-from reason8.context.entities import FREE, NEVER, RADAR_BLIP, SPOT_RADIUS, TeamView
+from reason8.context.entities import (
+    DANGER_FIELDS,
+    DANGER_MEMORY,
+    DANGER_RADIUS,
+    FREE,
+    NEVER,
+    RADAR_BLIP,
+    SPOT_RADIUS,
+    TeamView,
+)
 from reason8.context.views_sql import SHARED_SQL, MomentRows, table_of
 from reason8.headless.tables import WORK_TASKS
 
@@ -53,6 +65,8 @@ QUERY_FILES = (
     SQL_DIRECTORY / "units.sql",
     SQL_DIRECTORY / "features.sql",
     SQL_DIRECTORY / "spots.sql",
+    SHARED_SQL / "unseen_enemies.sql",
+    SQL_DIRECTORY / "spot_danger.sql",
 )
 #: The timelines of the policy table the queries read, and the column that keeps the order
 #: of the rows of those a view lists in it.
@@ -98,9 +112,15 @@ def set_numbering(
     )
     table_of(connection, "unit_types", unit_types)
     table_of(connection, "work_tasks", work_tasks)
-    for name, value in {"never_frame": int(NEVER), "radar_type": radar_type}.items():
+    variables = {
+        "never_frame": int(NEVER),
+        "radar_type": radar_type,
+        "danger_memory_frames": DANGER_MEMORY,
+    }
+    for name, value in variables.items():
         connection.execute(f"set variable {name} = {int(value)}::integer")
     connection.execute(f"set variable spot_radius_squared = {float(SPOT_RADIUS**2)}::float")
+    connection.execute(f"set variable danger_radius = {float(DANGER_RADIUS)}::double")
 
 
 def load_games(
@@ -233,6 +253,10 @@ class GameViews:
         self.taken = MomentRows(
             connection, "view_spots", ("spot_index", "state"), "spot_index", match_id
         )
+        #: The danger at the spots with army near or a spot held, at each moment.
+        self.danger = MomentRows(
+            connection, "view_spot_danger", ("spot_index", *DANGER_FIELDS), "spot_index", match_id
+        )
 
     def at(self, frame: int, team: int) -> TeamView:
         """What `team` had at `frame`, a moment that was loaded."""
@@ -240,8 +264,17 @@ class GameViews:
         taken = self.taken.at(frame, team)
         state[taken["spot_index"]] = taken["state"]
         there = (self.features["from_frame"] <= frame) & (self.features["until_frame"] > frame)
+        spots = self.spots["spot"].size
+        danger = {
+            name: np.full(spots, np.nan if name.endswith("_land") else 0, np.float32)
+            for name in DANGER_FIELDS
+        }
+        found = self.danger.at(frame, team)
+        for name in DANGER_FIELDS:
+            danger[name][found["spot_index"]] = found[name]
         return TeamView(
             units=self.units.at(frame, team),
             features={name: self.features[name][there] for name in FEATURE_FIELDS},
             spots={**self.spots, "state": state},
+            danger=danger,
         )
