@@ -164,6 +164,8 @@ class ArmyGame:
         self.order_z = orders["point_z"].fill_null(np.nan).to_numpy().astype(np.float32)
         self.order_group = orders["group_id"].to_numpy().astype(np.int32)
         self._sight_ends: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._sight_ended: dict[int, tuple[np.ndarray, ...]] = {}
+        self._sight_first: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         hurt = hurt.sort("frame")
         self.hurt = {
             "team": hurt["team"].to_numpy().astype(np.int32),
@@ -217,16 +219,66 @@ class ArmyGame:
             self._sight_ends[ally_team] = (keys[once], first[once])
         return self._sight_ends[ally_team]
 
+    def _ended_sight(self, ally_team: int) -> tuple[np.ndarray, ...]:
+        """The sight lines of `ally_team` in the order they are over (begun and ended):
+        the frame each is over, its unit, the latest end of the unit's lines over by then,
+        and where the unit's next line is in this order (past the last without one). The
+        lines over by a frame are the first of them, and of those the last of each unit is
+        the one whose next line is not among them: so a view finds when each unit was last
+        seen without sorting every line that ended before it."""
+        if ally_team not in self._sight_ended:
+            game = self.entities
+            rows = game.sight_ally == ally_team
+            lines = (
+                pl.DataFrame(
+                    {
+                        "unit": game.sight_unit[rows],
+                        "until": game.sight_until[rows],
+                        "over": np.maximum(game.sight_from[rows], game.sight_until[rows]),
+                    }
+                )
+                .sort("over", maintain_order=True)
+                .with_row_index("at")
+                .with_columns(
+                    pl.col("until").cum_max().over("unit").alias("last_end"),
+                    pl.col("at").shift(-1).over("unit").fill_null(pl.len()).alias("next"),
+                )
+            )
+            self._sight_ended[ally_team] = (
+                lines["over"].to_numpy(),
+                lines["unit"].to_numpy(),
+                lines["last_end"].to_numpy(),
+                lines["next"].to_numpy().astype(np.int64),
+            )
+        return self._sight_ended[ally_team]
+
+    def _first_in_sight(self, ally_team: int) -> tuple[np.ndarray, np.ndarray]:
+        """The units `ally_team` ever had in sight (not radar only), sorted, and the first
+        frame of each in sight."""
+        if ally_team not in self._sight_first:
+            game = self.entities
+            rows = (game.sight_ally == ally_team) & game.sight_los
+            units, first = game.sight_unit[rows], game.sight_from[rows]
+            order = np.lexsort((first, units))
+            units, first = units[order], first[order]
+            once = np.r_[True, units[1:] != units[:-1]] if units.size else np.zeros(0, bool)
+            self._sight_first[ally_team] = (units[once], first[once])
+        return self._sight_first[ally_team]
+
     def remembered(self, frame: int, team: int) -> dict[str, np.ndarray]:
         """The enemy units the team's ally team saw before `frame` and does not see then
         (`ArmyView.remembered`)."""
         game = self.entities
         ally_team = game.teams[team]
-        seen_unit, seen_los, seen_until = game.sight_begun(ally_team, frame)
-        now = seen_until > frame
-        ended = ~now & ~game.among(seen_unit, seen_unit[now])
-        unit_ids = seen_unit[ended]
-        until = seen_until[ended]
+        seen_unit, _, seen_until = game.sight_begun(ally_team, frame)
+        # each unit with a line that is over, with the latest end of those, less the units
+        # in sight or on radar now; by unit
+        over, over_unit, last_end, following = self._ended_sight(ally_team)
+        count = int(np.searchsorted(over, frame, side="right"))
+        last = np.nonzero(following[:count] >= count)[0]
+        unit_ids, until = over_unit[last], last_end[last]
+        ended = ~game.among(unit_ids, seen_unit[seen_until > frame])
+        unit_ids, until = unit_ids[ended], until[ended]
         empty = {
             "unit_id": np.zeros(0, np.int32),
             "type": np.zeros(0, np.int32),
@@ -238,10 +290,8 @@ class ArmyGame:
         }
         if unit_ids.size == 0:
             return empty
-        order = np.lexsort((-until, unit_ids))
+        order = np.argsort(unit_ids)
         unit_ids, until = unit_ids[order], until[order]
-        first = np.r_[True, unit_ids[1:] != unit_ids[:-1]]
-        unit_ids, until = unit_ids[first], until[first]
         # the life of each unit when it was last seen: its last row created before then
         wanted = (unit_ids.astype(np.int64) << 32) | (until.astype(np.int64) - 1)
         found = np.searchsorted(self.life_key, wanted, side="right") - 1
@@ -272,7 +322,12 @@ class ArmyGame:
             moves[keep],
             age[keep],
         )
-        in_sight = game.among(unit_ids, seen_unit[seen_los])
+        # once in sight: the unit's first line in sight had begun by the frame
+        sighted, first_sighted = self._first_in_sight(ally_team)
+        in_sight = np.zeros(unit_ids.size, bool)
+        if sighted.size:
+            at = np.minimum(np.searchsorted(sighted, unit_ids), sighted.size - 1)
+            in_sight = (sighted[at] == unit_ids) & (first_sighted[at] <= frame)
         # whether the stretch that ended last was in sight, not on radar only: a stretch
         # in sight of that unit and end that had begun by the frame
         ends, began = self._in_sight_ends(ally_team)
