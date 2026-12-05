@@ -13,7 +13,8 @@ the strategy
     first ten units of the opening and the first four factories as role indices, and which
     roles the team had at minutes 10 and 20, with whether the game reached that minute.
 the entities
-    as the team had them at the step's state frame (`reason8.context.entities`), placed
+    as the team had them at the step's state frame (`reason8.context.entities`; made for
+    all the steps of some games at once by `reason8.context.team_views_sql`), placed
     relative to the builder: the `MAX_UNITS` units and `MAX_FEATURES` features nearest to
     it, and every metal spot of the map with who holds it.
 the orders
@@ -53,7 +54,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from reason8.context import builders
+from reason8.context import builders, team_views_sql, views_sql
 from reason8.context.builder_measure import load_builder_steps
 from reason8.context.entities import ALLY, FREE, OWN, TAKEN_OWN
 from reason8.context.policy_loader import PolicyDataset
@@ -80,6 +81,15 @@ FACTORIES = 4
 STRATEGY_MINUTES = (10, 20)
 #: Games whose samples a process makes at a time: 25 games take about 1 GB.
 GAMES_PER_CHUNK = 25
+#: The entities a team had at each step come from DuckDB (`reason8.context.team_views_sql`),
+#: this many games to a run of its queries, each worker with these threads and this memory.
+#: More games a run do not fit the memory and take longer: 5 a run 72 s and more where 2
+#: take 63 s for 25 games.
+GAMES_PER_RUN = 2
+SQL_THREADS = 4
+SQL_MEMORY = "1GB"
+#: Where DuckDB puts what does not fit in its memory, in the samples' directory.
+SQL_TEMPORARY = "duckdb-temporary"
 #: Steps of the training split after this frame (20 minutes) can be kept at a share
 #: (`--late-share`): a step is 7 KB of samples, every step of the 2,991 whole games about
 #: 85 GB, and a third of the training steps come after 20:00, so half of those saves about
@@ -675,10 +685,14 @@ def part_samples(
     out: Path,
     type_moves: np.ndarray,
     late_share: float = 1.0,
+    sql_threads: int = SQL_THREADS,
+    sql_memory: str = SQL_MEMORY,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
     directory `out` as one NumPy file per array; their count and how long it took. The
-    training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`)."""
+    training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`). What
+    a team had at each step comes from DuckDB, `GAMES_PER_RUN` games at a time, with
+    `sql_threads` threads and `sql_memory` of memory."""
     started = time.monotonic()
     columns = list(dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical]))
     steps = kept_steps(
@@ -698,10 +712,34 @@ def part_samples(
         .select(POLICY_COLUMNS)
         .collect()
     )
+    # the frames each team's entities are looked at: the state frames of the steps' orders
+    keys = ["match_id", "player_slot", "decision_index"]
+    moments = (
+        steps.select(keys)
+        .join(orders.select(*keys, "state_frame"), on=keys)
+        .select("match_id", "state_frame", pl.col("player_slot").alias("team"))
+        .unique()
+    )
+    # a directory of this chunk's own: the workers' databases must not share one
+    temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
+    temporary.mkdir(parents=True, exist_ok=True)
+    connection = views_sql.connect(sql_threads, sql_memory, temporary)
     arrays = _empty(steps.height)
     offset = 0
-    for match_id, game_steps in steps.group_by("match_id", maintain_order=True):
-        game = dataset.game(match_id[0])
+    for index, (match_id, game_steps) in enumerate(steps.group_by("match_id", maintain_order=True)):
+        if index % GAMES_PER_RUN == 0:
+            together = games[index : index + GAMES_PER_RUN]
+            team_views_sql.load_games(
+                connection,
+                policy_dir,
+                split,
+                together,
+                moments.filter(pl.col("match_id").is_in(together)),
+                dataset.vocabulary,
+                dataset.extractors,
+            )
+            team_views_sql.run_queries(connection)
+        game = team_views_sql.GameViews(connection, match_id[0])
         game_samples(
             game_steps,
             orders.filter(pl.col("match_id") == match_id[0]),
@@ -713,6 +751,8 @@ def part_samples(
         )
         offset += game_steps.height
         del game
+    connection.close()
+    shutil.rmtree(temporary, ignore_errors=True)
     arrays |= vector_arrays(steps, inputs)
     arrays |= meta_arrays(steps, inputs)
     strategies = pl.read_parquet(policy_dir / "strategies.parquet")
@@ -826,11 +866,14 @@ def prepare(
     steps_dir: Path | None = None,
     late_share: float = LATE_SHARE,
     log=lambda message: print(message, file=sys.stderr, flush=True),
+    sql_threads: int = SQL_THREADS,
+    sql_memory: str = SQL_MEMORY,
 ) -> dict[str, Any]:
     """Write the samples of every split of the decision table `table_dir` and the policy
     table `policy_dir` to `out`, with the inputs of `trees_file`, using `workers`
     processes; the manifest written next to them. The training split keeps its steps
-    after `LATE_FRAME` at `late_share`.
+    after `LATE_FRAME` at `late_share`. Each process has `sql_threads` threads and
+    `sql_memory` of memory for DuckDB besides.
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
@@ -876,6 +919,8 @@ def prepare(
                     out / split / part.stem,
                     type_moves,
                     late_share,
+                    sql_threads,
+                    sql_memory,
                 )
             )
         for future in futures:
@@ -893,6 +938,7 @@ def prepare(
     for part in parts:
         part.unlink()
     scratch.rmdir()
+    shutil.rmtree(out / SQL_TEMPORARY, ignore_errors=True)
     manifest = {
         "format": FORMAT,
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),

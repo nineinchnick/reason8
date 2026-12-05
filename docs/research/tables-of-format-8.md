@@ -79,6 +79,15 @@ rebuild counts 2.5 GB per process. The files are the same as before but for
 which of the entities as near as each other a sample keeps
 ([`army-dataset.md`](../reference/army-dataset.md#the-entities-of-the-samples)).
 
+**The policy samples take what the teams had from DuckDB as well, and are no
+faster for it.** Their files are the same, byte for byte; a chunk of 25
+validation games takes 65 s as before, with four threads where it had one core
+and 2.9 GB where it took 1.8 GB, and a chunk of 25 training games 165 s and
+3.7 GB where it took 124 s and 3.0 GB. The loader builds a view of about 700
+units in a few array calls, which the queries' joins do not beat
+([`context-dataset.md`](../reference/context-dataset.md#many-frames-of-some-games-at-once)).
+The rebuild counts 3.7 GB per process for them.
+
 Every step runs as many processes as `--memory` allows by its peak. Of the
 decision table's 26 minutes, 19 are the join, 4 games at a time in each
 process; the command's own process then writes the split files. The policy
