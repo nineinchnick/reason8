@@ -266,7 +266,12 @@ def first_order_probabilities(
     masks[:, answers.index(samples.UNKNOWN)] = False
     names = list(
         dict.fromkeys(
-            [*training.array_names(model.shape.use_entities, model.shape.use_strategy), *META]
+            [
+                *training.array_names(
+                    model.shape.use_entities, model.shape.use_strategy, model.shape.spot_danger
+                ),
+                *META,
+            ]
         )
     )
     found: list[np.ndarray] = []

@@ -61,6 +61,14 @@ ENTITIES = [
     "spots_metal",
     "spots_state",
 ]
+#: The danger at each metal spot (`reason8.policy.samples`), for a network that reads it.
+SPOT_DANGER = [
+    "spots_enemies",
+    "spots_remembered",
+    "spots_allies",
+    "spots_enemy_land",
+    "spots_own_land",
+]
 ORDERS = [
     "orders_what",
     "orders_kind",
@@ -93,6 +101,7 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
+    spot_danger: bool = True  # reads the danger at each metal spot (with the entities)
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -103,11 +112,12 @@ class Config:
         return dataclasses.asdict(self)
 
 
-def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
+def array_names(use_entities: bool, use_strategy: bool, spot_danger: bool = False) -> list[str]:
     return [
         *VECTOR,
         *(STRATEGY if use_strategy else []),
         *(ENTITIES if use_entities else []),
+        *(SPOT_DANGER if use_entities and spot_danger else []),
         *ORDERS,
     ]
 
@@ -286,6 +296,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         use_entities=config.use_entities,
         use_strategy=config.use_strategy,
+        spot_danger=config.use_entities and config.spot_danger,
     )
     return network.Policy(shape)
 
@@ -342,7 +353,7 @@ def train(
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
     validation_parts = parts_of(directory, "validation")[:: max(1, 12 // config.validation_parts)]
     validation_parts = validation_parts[: config.validation_parts]
-    names = array_names(config.use_entities, config.use_strategy)
+    names = array_names(config.use_entities, config.use_strategy, config.spot_danger)
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
     )

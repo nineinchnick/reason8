@@ -112,10 +112,11 @@ order and what each one talks to.
 `policy prepare|train|score|export|vectors|rollout`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, and the
-  trees' scores of the held-out steps, into `data/cache/policy_samples_v2`);
-  train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`
-  for the ablations, `--epochs`, `--training-games`); score saved policies on
-  a split against the trees and the nearest-candidate baselines
+  trees' scores of the held-out steps, into `data/cache/policy_samples_v3`);
+  train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`,
+  `--no-spot-danger` for the ablations, `--epochs`, `--training-games`); score
+  saved policies on a split against the trees and the nearest-candidate
+  baselines
   ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test

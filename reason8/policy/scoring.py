@@ -85,7 +85,9 @@ def predict(
     """What `model` gives on every sample of `parts`, in their order; with `strategies`
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
     samples' own."""
-    names = training.array_names(model.shape.use_entities, model.shape.use_strategy)
+    names = training.array_names(
+        model.shape.use_entities, model.shape.use_strategy, model.shape.spot_danger
+    )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
 

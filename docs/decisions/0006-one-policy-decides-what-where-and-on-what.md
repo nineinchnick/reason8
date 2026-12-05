@@ -105,6 +105,14 @@ now.
     and decides with heads one after the other, the targets as pointers. It
     has no attention between entities and no memory between decisions: 0.6
     million weights, about 3.3 million multiply-adds a decision.
+  - **Each metal spot's inputs include what the team knows about the danger at
+    it** (`spot_danger`, in the samples from `policy_samples_v3` on): the
+    enemy army near it (in sight, on radar, and seen in the last two minutes),
+    the own side's army near it, and how far it lies from the nearest spot of
+    the enemy and of the own side
+    ([`context-dataset.md`](../reference/context-dataset.md#the-danger-at-a-spot)).
+    The model learns from it which spots players avoid; no rule on top keeps
+    the bot away from them.
   - **It is consulted once per step** (ADR 0016) and decides the orders of the
     batch one after the other until a stop answer, at most 16.
   - **The strategy summary** is the first ten units of the opening, the first

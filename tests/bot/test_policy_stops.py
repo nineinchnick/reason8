@@ -24,6 +24,7 @@ def test_logged_stops_are_computed_again(tmp_path):
     with torch.no_grad():
         out = export.read_file(path)({name: torch.from_numpy(a) for name, a in arrays.items()})
     first, second = torch.sigmoid(out["stop"][0, :2]).numpy()
+    wrong = (float(second) + 0.5) % 1  # a stop the policy does not give
     names = inputs["answers"]
     lines = [
         f"frame 31: armcom 7 commander: inputs {inputs_text}",
@@ -31,10 +32,10 @@ def test_logged_stops_are_computed_again(tmp_path):
         f"frame 31: armcom 7 commander: order 2 of the batch follows {names[2]} at 64 0 "
         f"(placed), whose stop is {first:.4f}",
         f"frame 31: armcom 7 commander: order 3 of the batch follows {names[0]} at 0 0 "
-        f"(no place), whose stop is 0.9999; the batch ends",
+        f"(no place), whose stop is {wrong:.4f}; the batch ends",
     ]
     found = policy_inputs.compare_stops(lines, path)
     assert found["orders"] == 2 and found["by_order"] == {1: 1, 2: 1}
     # the first is the one computed here, the second a stop the policy does not give
-    assert np.isclose(found["largest_difference"], abs(0.9999 - float(second)), atol=1e-4)
+    assert np.isclose(found["largest_difference"], abs(wrong - float(second)), atol=1e-4)
     assert found["within_0.001"] == 0.5

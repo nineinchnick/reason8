@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v2/
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v3/
     uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
@@ -78,6 +78,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--learning-rate", type=float, default=None)
     trainer.add_argument("--training-games", type=int, default=None)
     trainer.add_argument("--no-entities", action="store_true")
+    trainer.add_argument(
+        "--no-spot-danger",
+        action="store_true",
+        help="leave out the danger at each metal spot, as the policies before it did",
+    )
     trainer.add_argument("--no-strategy", action="store_true")
     trainer.add_argument("--seed", type=int, default=None)
 
@@ -152,6 +157,7 @@ def run(args: argparse.Namespace) -> int:
                 setattr(config, field, value)
         config.use_entities = not args.no_entities
         config.use_strategy = not args.no_strategy
+        config.spot_danger = not args.no_spot_danger
         path = training.train(args.samples, args.out, config)
         print(path)
         return 0

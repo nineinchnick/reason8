@@ -40,6 +40,11 @@ from reason8.policy import samples
 DISTANCE_SCALE = 1000.0  # map units: offsets are given in thousands
 TASKS = 8  # `WORK_TASKS` and none
 SPOT_STATES = 4
+#: The danger at a metal spot as the network reads it (`danger_inputs`): the army of each
+#: kind near it, and how far the land of each side is, in thousands of map units up to
+#: `FARTHEST_LAND`, where a side that holds no spot is.
+DANGER_INPUTS = 5
+FARTHEST_LAND = 10.0
 FACINGS = 4
 NEGATIVE = -1e9
 
@@ -64,6 +69,9 @@ class Shape:
     cell_hidden: int = 64
     use_entities: bool = True
     use_strategy: bool = True
+    #: Each metal spot's encoding reads the danger there (`DANGER_INPUTS` numbers); a
+    #: network recorded without the field does not.
+    spot_danger: bool = False
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -96,6 +104,27 @@ def _pool(encoded: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
     return torch.cat([mean, largest], dim=-1)
 
 
+def danger_inputs(batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
+    """The danger at each metal spot (samples, spots, `DANGER_INPUTS`): the logarithm of
+    the enemy army in view, of the enemy army seen lately and of the own side's army near
+    it, and how far the nearest land of the enemy and of the own side is."""
+    counts = [
+        torch.log1p(batch[f"spots_{name}"].float()) / 2
+        for name in ("enemies", "remembered", "allies")
+    ]
+    lands = []
+    for name in ("enemy_land", "own_land"):
+        land = batch[f"spots_{name}"].float()
+        lands.append(
+            torch.where(
+                land >= 0,
+                (land / DISTANCE_SCALE).clamp(max=FARTHEST_LAND),
+                torch.full_like(land, FARTHEST_LAND),
+            )
+        )
+    return torch.stack([*counts, *lands], dim=-1)
+
+
 class EntityEncoders(nn.Module):
     """The per-entity networks of units, features and spots, and their keys."""
 
@@ -107,7 +136,8 @@ class EntityEncoders(nn.Module):
         self.spot_state = nn.Embedding(SPOT_STATES, 4)
         unit_inputs = shape.type_embedding + 8 + 4 + 7
         feature_inputs = shape.type_embedding + 4 + 3
-        spot_inputs = 4 + 4 + 1
+        spot_inputs = 4 + 4 + 1 + (DANGER_INPUTS if shape.spot_danger else 0)
+        self.spot_danger = shape.spot_danger
         self.units = _mlp(unit_inputs, shape.entity_hidden, shape.entity)
         self.features = _mlp(feature_inputs, shape.entity_hidden, shape.entity)
         self.spots = _mlp(spot_inputs, shape.entity_hidden, shape.entity)
@@ -153,14 +183,14 @@ class EntityEncoders(nn.Module):
         )
         spot_state = batch["spots_state"].long()
         spot_present = spot_state >= 0
-        spots = torch.cat(
-            [
-                self.spot_state(spot_state.clamp(min=0)),
-                _offsets(batch["spots_dx"], batch["spots_dz"]),
-                (batch["spots_metal"].float() * 0.5).unsqueeze(-1),
-            ],
-            dim=-1,
-        )
+        spot_parts = [
+            self.spot_state(spot_state.clamp(min=0)),
+            _offsets(batch["spots_dx"], batch["spots_dz"]),
+            (batch["spots_metal"].float() * 0.5).unsqueeze(-1),
+        ]
+        if self.spot_danger:
+            spot_parts.append(danger_inputs(batch))
+        spots = torch.cat(spot_parts, dim=-1)
         return {
             "units": self.units(units),
             "units_present": present,

@@ -10,8 +10,10 @@ format ``reason8.neural-policy/1``:
   numbers and categories by name, the unit types of the entities, the extractors, the
   work tasks), the samples' sizes and the state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
-  the entities of that format; a file without it is of format 7), the skill quantiles of
-  training, and for every tensor its name, shape and where its numbers start;
+  the entities of that format; a file without it is of format 7), for a network that
+  reads the danger at each metal spot what it counts (``spot_danger``: the radius and the
+  memory, `reason8.policy.samples.spot_danger_settings`), the skill quantiles of training,
+  and for every tensor its name, shape and where its numbers start;
 - the numbers of every tensor, little-endian 32-bit floats, row-major.
 
 `write_vectors` writes test vectors: decisions with their inputs, encoded as
@@ -65,6 +67,7 @@ def _header(
     inputs: Mapping[str, Any],
     extra: Mapping[str, Any],
     entities_format: int | None = None,
+    spot_danger: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[np.ndarray]]:
     tensors, arrays, offset = [], [], 0
     for name, tensor in model.state_dict().items():
@@ -99,6 +102,8 @@ def _header(
     }
     if entities_format is not None:
         header["settings"]["state_format"] = entities_format
+    if model.shape.spot_danger:
+        header["settings"]["spot_danger"] = dict(spot_danger or samples.spot_danger_settings())
     return header, arrays
 
 
@@ -108,11 +113,13 @@ def write_file(
     inputs: Mapping[str, Any],
     extra: Mapping[str, Any],
     entities_format: int | None = None,
+    spot_danger: Mapping[str, Any] | None = None,
 ) -> int:
     """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`,
-    its entities of the state format `entities_format` (not said: format 7); the bytes
-    written."""
-    header, arrays = _header(model, inputs, extra, entities_format)
+    its entities of the state format `entities_format` (not said: format 7) and, for a
+    model that reads the danger at each spot, what the samples counted for it
+    (`spot_danger`, by default today's settings); the bytes written."""
+    header, arrays = _header(model, inputs, extra, entities_format, spot_danger)
     text = json.dumps(header, separators=(",", ":")).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as file:
@@ -149,7 +156,10 @@ def export(model_path: Path, samples_dir: Path, trees_file: Path, out: Path) -> 
         },
     }
     entities_format = table_state_format(manifest["policy_table"])
-    size = write_file(out, model, manifest["inputs"], extra, entities_format)
+    spot_danger = manifest["settings"].get("spot_danger")
+    if model.shape.spot_danger and spot_danger is None:
+        raise ValueError(f"{samples_dir}: samples without the danger at the spots")
+    size = write_file(out, model, manifest["inputs"], extra, entities_format, spot_danger)
     return {
         "file": str(out),
         "bytes": size,
@@ -183,6 +193,7 @@ SAMPLE_ARRAYS = (
     "spots_dz",
     "spots_metal",
     "spots_state",
+    *training.SPOT_DANGER,
 )
 
 
@@ -274,6 +285,7 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
         query=4,
         cell_hidden=6,
         use_strategy=False,
+        spot_danger=True,
     )
     torch.manual_seed(seed)
     model = network.Policy(shape)
@@ -327,6 +339,14 @@ def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dic
         arrays["spots_dz"][sample, :spots] = random.integers(-5000, 5000, spots)
         arrays["spots_metal"][sample, :spots] = random.uniform(1, 20, spots)
         arrays["spots_state"][sample, :spots] = random.integers(0, 4, spots)
+        for name in ("enemies", "remembered", "allies"):
+            counts = random.integers(0, 40, spots)
+            counts[random.random(spots) < 0.5] = 0
+            arrays[f"spots_{name}"][sample, :spots] = counts
+        for name in ("enemy_land", "own_land"):
+            land = random.integers(0, 14000, spots)
+            land[random.random(spots) < 0.2] = samples.NO_LAND
+            arrays[f"spots_{name}"][sample, :spots] = land
         orders = int(random.integers(1, 4))
         arrays["orders_what"][sample, :orders] = random.integers(0, len(inputs["answers"]), orders)
         has = random.random(orders) < 0.7
@@ -340,7 +360,14 @@ def validation_batch(samples_dir: Path, count: int) -> dict[str, np.ndarray]:
     """The first `count` steps of the first validation chunk of the samples."""
     part = sorted((samples_dir / "validation").iterdir())[0]
     names = [*SAMPLE_ARRAYS, "orders_what", "orders_dx", "orders_dz", "orders_has_place"]
-    return {name: np.load(part / f"{name}.npy", mmap_mode="r")[:count].copy() for name in names}
+    # samples from before the danger at the spots have none: as `_empty` leaves it
+    empty = samples._empty(count)
+    return {
+        name: np.load(part / f"{name}.npy", mmap_mode="r")[:count].copy()
+        if (part / f"{name}.npy").exists()
+        else empty[name]
+        for name in names
+    }
 
 
 def write_vectors(
@@ -433,7 +460,7 @@ def batch_of(decisions: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
     arrays["categorical"] = np.array([d["inputs"]["categorical"] for d in decisions], np.int16)
     for sample, decision in enumerate(decisions):
         for name in SAMPLE_ARRAYS[2:]:
-            values = decision["inputs"][name]
+            values = decision["inputs"].get(name, [])  # older vectors: no danger
             arrays[name][sample, : len(values)] = values
         for order, given in enumerate(decision["orders"]):
             arrays["orders_what"][sample, order] = given["answer"]

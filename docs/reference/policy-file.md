@@ -34,7 +34,9 @@ The header holds:
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
-  only a policy with entities and without the strategy summary.
+  only a policy with entities and without the strategy summary. `spot_danger`
+  says whether each metal spot's encoding also reads the danger at it (see
+  `settings`); a file without it does not.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the
@@ -53,7 +55,11 @@ The header holds:
   second, else 7. The library gives the policy the entities of that format
   ([`in-game.md`](in-game.md#the-entities)); a file without it is of format 7,
   as `neural_policy_v1_no_strategy`'s, and a format the library cannot give is
-  refused.
+  refused. `spot_danger`, in a file whose network reads the danger, holds the
+  `radius` (1,000 map units) and `memory_frames` (3,600, two minutes) the
+  danger at a spot was counted with
+  ([`context-dataset.md`](context-dataset.md#the-danger-at-a-spot)); the
+  library counts it with them and refuses such a file without them.
 
 `skill_quantiles`
 : The skill quantiles of training, from the trees' file the vector comes from:

@@ -97,7 +97,7 @@ def test_the_network_stays_small():
 def test_every_loss_is_finite(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     model = training.make_model(manifest, training.Config())
-    names = training.array_names(True, True)
+    names = training.array_names(True, True, spot_danger=True)
     batch = next(
         training.batches(
             training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
