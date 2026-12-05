@@ -472,6 +472,17 @@ class Writer:
         for name, value in fixed.items():
             self.fixed.setdefault(name, []).append(value)
 
+    def compact(self) -> None:
+        """Join what was added so far into one array per field. A sample adds some forty
+        arrays of a few dozen values, each several times the size of its values in memory:
+        joined after every game, a chunk holds its samples at about their size on disk."""
+        for fields in self.ragged.values():
+            for name, parts in fields.items():
+                if len(parts) > 1:
+                    fields[name] = [np.concatenate(parts)]
+        if len(self.chosen) > 1:
+            self.chosen = [np.concatenate(self.chosen)]
+
     def arrays(self, types: dict[str, type]) -> dict[str, np.ndarray]:
         found: dict[str, np.ndarray] = {}
         for name, values in self.fixed.items():
@@ -749,21 +760,25 @@ def chunk_samples(
     )
     vector_age = ((joined["state_frame"] - joined["vector_frame"]) / army.SECOND).fill_null(0)
     vector_age = vector_age.to_numpy()
-    open_threats: dict[tuple, list[dict]] = {}
-    for row in dataset.moment_threat_rows.sort(
-        "match_id", "player_slot", "moment_index", "threat_number"
-    ).iter_rows(named=True):
-        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
-        open_threats.setdefault(key, []).append(row)
-    gestures: dict[tuple, list[dict]] = {}
-    for row in dataset.moment_answer_rows.sort(
-        "match_id", "player_slot", "moment_index", "position"
-    ).iter_rows(named=True):
-        key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
-        gestures.setdefault(key, []).append(row)
+
+    def by_moment(rows: pl.DataFrame, match_id: int, order: str) -> dict[tuple, list[dict]]:
+        """The rows of one game by moment, in `order`: a game at a time, as the rows of
+        a chunk as dictionaries take several times the samples made from them."""
+        found: dict[tuple, list[dict]] = {}
+        for row in (
+            rows.filter(pl.col("match_id") == match_id)
+            .sort("player_slot", "moment_index", order)
+            .iter_rows(named=True)
+        ):
+            key = (row["match_id"], int(row["player_slot"]), row["moment_index"])
+            found.setdefault(key, []).append(row)
+        return found
+
     writer = Writer()
     written = 0
     for (match_id,), rows in moments.group_by("match_id", maintain_order=True):
+        open_threats = by_moment(dataset.moment_threat_rows, match_id, "threat_number")
+        gestures = by_moment(dataset.moment_answer_rows, match_id, "position")
         game = dataset.game(match_id)
         game_steps = dataset.steps(match_id)
         steps = {
@@ -819,6 +834,7 @@ def chunk_samples(
                 },
             )
         dataset.game.cache_clear()
+        writer.compact()
     arrays = writer.arrays(MOMENT_TYPES)
     arrays |= vector_arrays(vectors, inputs)
     write_part(out, arrays, {GESTURES_FILE: f"{seen} {dropped}\n", "complete": f"{written}\n"})
