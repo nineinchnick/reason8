@@ -252,6 +252,7 @@ class Game:
         self.sight_until = sight["until_frame"].fill_null(2**31 - 1).to_numpy().astype(np.int64)
         self.sight_life = self.life_at(self.sight_unit, self.sight_from)
         self._visible: dict[tuple[int, int], tuple] = {}
+        self._recent: dict[tuple[int, int, int], tuple] = {}
 
     def life_at(self, unit_ids: np.ndarray, frames: np.ndarray) -> np.ndarray:
         """The index of the life of each unit id at each frame, or -1."""
@@ -318,7 +319,13 @@ class Game:
 
     def recent_enemies(self, ally_team: int, frame: int, seconds: int = 60) -> tuple:
         """Enemy units `ally_team` had in sight or radar in the last `seconds`, at the last
-        place it saw them (sampled every 5 s)."""
+        place it saw them (sampled every 5 s; cached per second, as what was visible is)."""
+        key = (ally_team, frame // SECOND, seconds)
+        if key not in self._recent:
+            self._recent[key] = self._recent_enemies(ally_team, frame, seconds)
+        return self._recent[key]
+
+    def _recent_enemies(self, ally_team: int, frame: int, seconds: int) -> tuple:
         found = [
             self.visible_enemies(ally_team, frame - step * SECOND)
             for step in range(0, seconds + 1, 5)
