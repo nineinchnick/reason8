@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -905,6 +906,9 @@ def prepare(
     else:
         inputs = make_inputs(army_dir, decision_dir)
         inputs_path.write_text(json.dumps(inputs.to_json(), indent=1) + "\n")
+    # the work is mostly Python, one moment at a time: Polars' threads in every worker would
+    # only crowd the machine, and each takes memory while it reads the tables
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
         futures = []
