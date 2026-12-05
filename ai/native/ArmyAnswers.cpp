@@ -1931,6 +1931,7 @@ private:
 			.End()
 			.Bool("has_vector", inputs.hasVector)
 			.Num("vector_age", inputs.vectorAge)
+			.Items("numeric", inputs.numeric)
 			.Items("categorical", inputs.categorical)
 			.Array("army");
 		for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {

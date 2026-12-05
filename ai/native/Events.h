@@ -79,7 +79,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(threat_begins, "threat threat_kind first_frame x z reaction_s") \
 	KIND(threat_over, "threat threat_kind decisions answers") \
 	KIND(gesture, "open threats position answer drawn probabilities threat ms") \
-	KIND(army_inputs, "centre moment threats base has_vector vector_age categorical army enemies hurt remembered " \
+	KIND(army_inputs, "centre moment threats base has_vector vector_age numeric categorical army enemies hurt remembered " \
 		"allies") \
 	KIND(answer_waits, "threat answer until") \
 	KIND(answer_given, "threat threat_kind members answer units x z command decided_frame after_frames unreachable " \

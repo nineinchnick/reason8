@@ -441,7 +441,8 @@ The army's answers
 `army_inputs`
 : A moment's inputs at its first gesture: `centre`, `moment`, `threats`
   (`[dx, dz, kinds, numbers...]`), `base`, `has_vector`, `vector_age`,
-  `categorical`, `army`
+  `numeric` (the team's numbers of the builders' last decision, as the samples
+  store them), `categorical`, `army`
   (`[id, type, dx, dz, health, order, order_dx, order_dz, order_age, group]`),
   `enemies` (`[id, type, dx, dz, health, flags]`), `hurt`
   (`[id, class, dx, dz, age, flags]`), `remembered`
