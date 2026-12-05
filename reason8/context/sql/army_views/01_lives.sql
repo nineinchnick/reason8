@@ -1,10 +1,12 @@
 -- The lives of the games' units: one row per unit and owner (a unit given to another team
 -- starts a new life), with its type and class numbered and its owner's ally team. A life
--- without an end lasts for ever.
+-- without an end lasts for ever. `unit_order` is the life's place in the units table: a
+-- view lists its units in that order.
 create or replace temp table lives as
 select
     units.match_id,
     units.unit_id,
+    units.unit_order,
     units.team,
     coalesce(teams.ally_team, -1) as ally_team,
     case

@@ -1,5 +1,5 @@
 -- The viewer's own units and structures hurt in the `recent_hurt_frames` up to the moment
--- (`ArmyView.hurt`), one row per time.
+-- (`ArmyView.hurt`), one row per time. `hurt_order` is the event's place in the hurt table.
 create or replace temp table view_hurt as
 select
     moments.match_id,
@@ -11,7 +11,8 @@ select
     hurt.z::float as z,
     (moments.frame - hurt.frame)::integer as age,
     hurt.how = 'lost' as lost,
-    hurt.moves
+    hurt.moves,
+    hurt.hurt_order
 from moments
 join hurt
     on hurt.match_id = moments.match_id

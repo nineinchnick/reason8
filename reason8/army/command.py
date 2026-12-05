@@ -76,6 +76,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=1.0,
         help="this share of every split's games, for a trial (with --out)",
     )
+    preparer.add_argument(
+        "--sql-threads",
+        type=int,
+        default=samples.SQL_THREADS,
+        help="DuckDB's threads in each worker, for what the teams knew at the moments",
+    )
+    preparer.add_argument(
+        "--sql-memory", default=samples.SQL_MEMORY, help="DuckDB's memory in each worker"
+    )
 
     trainer = commands.add_parser("train", help="train the army model by imitation")
     trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
@@ -238,6 +247,8 @@ def run(args: argparse.Namespace) -> int:
             tuple(args.split or samples.SPLITS),
             targets=args.targets,
             share=args.share,
+            sql_threads=args.sql_threads,
+            sql_memory=args.sql_memory,
         )
         print(
             f"{out}: {manifest['samples']}, gestures {manifest['gestures']}, "

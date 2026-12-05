@@ -38,7 +38,8 @@ select
     coalesce(last_order.order_x, 'nan'::float) as order_x,
     coalesce(last_order.order_z, 'nan'::float) as order_z,
     coalesce(unit.frame - last_order.frame, -1)::integer as order_age,
-    coalesce(last_order.group_id, -1) as "group"
+    coalesce(last_order.group_id, -1) as "group",
+    unit.unit_order
 from unit_states as unit
 asof left join unit_orders as last_order
     on last_order.match_id = unit.match_id
@@ -57,7 +58,8 @@ select
     class_index::smallint as class,
     x,
     z,
-    health
+    health,
+    unit_order
 from unit_states
 where side = 'ally';
 
@@ -82,5 +84,6 @@ select
     if(in_sight, z, z + error.z) as z,
     if(in_sight, health, 'nan'::float) as health,
     in_sight,
-    moves_in_last_life or not in_sight as moves
+    moves_in_last_life or not in_sight as moves,
+    unit_order
 from enemies;

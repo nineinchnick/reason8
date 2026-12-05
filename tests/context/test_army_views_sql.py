@@ -328,3 +328,22 @@ def test_the_tiny_game_shows_what_it_is_meant_to():
     assert 8 in units("remembered", 699, 0)
     assert 8 not in units("remembered", 700, 0)
     assert game.at(700, 0).remembered["unit_id"].tolist() == units("remembered", 700, 0)
+
+
+def test_a_game_read_moment_by_moment_lists_entities_as_the_loader_does():
+    game = ArmyGame(
+        GameEntities(timelines(), TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS
+    )
+    connection = army_views_sql.connect()
+    army_views_sql.load_frames(
+        connection, timelines(), TEAMS, steps(), hurt(), moments(), VOCABULARY, TYPE_CLASS
+    )
+    army_views_sql.run_queries(connection)
+    views = army_views_sql.GameViews(connection, 1)
+    for frame, team in moments():
+        expected, found = game.at(frame, team), views.at(frame, team)
+        for group in army_views_sql.GROUPS:
+            for name, values in getattr(expected, group).items():
+                rows = getattr(found, group)[name]
+                assert rows.dtype == values.dtype, (group, name)
+                np.testing.assert_array_equal(rows, values, f"{group}.{name} at {frame}")

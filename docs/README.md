@@ -93,6 +93,9 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0022](decisions/0022-share-second-tier-builders-and-pay-for-them.md): the
   bot gives second-tier builders to its team, pays for its own, and takes the
   tech role of a side without one.
+- [0023](decisions/0023-compute-what-teams-knew-with-duckdb-sql.md): what
+  teams knew at the many moments of whole games comes from DuckDB SQL, and how
+  such a step is checked.
 
 ## Reference
 

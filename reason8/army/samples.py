@@ -55,6 +55,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -68,7 +69,7 @@ import numpy as np
 import polars as pl
 
 from reason8.analysis import unit_classes as classes
-from reason8.context import army
+from reason8.context import army, army_views_sql
 from reason8.context.army_loader import (
     CLASS_INDEX,
     ORDER_COMMANDS,
@@ -91,6 +92,13 @@ UNCLEANED = "_uncleaned"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25
 WORKERS = 6
+#: The views of a chunk's moments come from DuckDB (`reason8.context.army_views_sql`), this
+#: many games to a run of its queries, each worker with these threads and this memory.
+GAMES_PER_RUN = 5
+SQL_THREADS = 4
+SQL_MEMORY = "1GB"
+#: Where DuckDB puts what does not fit in its memory, in the samples' directory.
+SQL_TEMPORARY = "duckdb-temporary"
 SECOND = army.SECOND
 
 #: The 64 own army units nearest the threat hold 93.7% of the units players send, answer
@@ -717,12 +725,19 @@ def chunk_samples(
     inputs: Inputs,
     out: Path,
     targets: str = TARGETS[0],
+    sql_threads: int = SQL_THREADS,
+    sql_memory: str = SQL_MEMORY,
 ) -> dict[str, Any]:
     """The samples of the moments of the games `match_ids` of `split`, written to the
     directory `out` as one NumPy file per array; their count and how long it took. With
     `targets` ``"clean"`` the sends that only pass by (`passes_by`) are left out of the
-    labels."""
+    labels. What a team knew at each moment comes from DuckDB, `GAMES_PER_RUN` games at a
+    time, with `sql_threads` threads and `sql_memory` of memory."""
     started = time.monotonic()
+    # a directory of this chunk's own: the workers' databases must not share one
+    temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
+    temporary.mkdir(parents=True, exist_ok=True)
+    connection = army_views_sql.connect(sql_threads, sql_memory, temporary)
     dropped = seen = 0
     dataset = ArmyDataset(army_dir, split, match_ids=match_ids)
     bases = {
@@ -777,10 +792,15 @@ def chunk_samples(
 
     writer = Writer()
     written = 0
-    for (match_id,), rows in moments.group_by("match_id", maintain_order=True):
+    games = moments.partition_by("match_id", maintain_order=True, as_dict=True)
+    for index, ((match_id,), rows) in enumerate(games.items()):
+        if index % GAMES_PER_RUN == 0:
+            together = [key[0] for key in list(games)[index : index + GAMES_PER_RUN]]
+            army_views_sql.load_games(connection, dataset, together)
+            army_views_sql.run_queries(connection)
         open_threats = by_moment(dataset.moment_threat_rows, match_id, "threat_number")
         gestures = by_moment(dataset.moment_answer_rows, match_id, "position")
-        game = dataset.game(match_id)
+        game = army_views_sql.GameViews(connection, match_id)
         game_steps = dataset.steps(match_id)
         steps = {
             (slot, index): (command, x, z)
@@ -834,8 +854,9 @@ def chunk_samples(
                     "vector_age": float(vector_age[position]),
                 },
             )
-        dataset.game.cache_clear()
         writer.compact()
+    connection.close()
+    shutil.rmtree(temporary, ignore_errors=True)
     arrays = writer.arrays(MOMENT_TYPES)
     arrays |= vector_arrays(vectors, inputs)
     write_part(out, arrays, {GESTURES_FILE: f"{seen} {dropped}\n", "complete": f"{written}\n"})
@@ -887,6 +908,8 @@ def prepare(
     log=lambda message: print(message, file=sys.stderr, flush=True),
     targets: str = TARGETS[0],
     share: float = 1.0,
+    sql_threads: int = SQL_THREADS,
+    sql_memory: str = SQL_MEMORY,
 ) -> dict[str, Any]:
     """Write the samples of `splits` of the army table `army_dir` to `out`, with the team
     vectors of the decision table `decision_dir`, using `workers` processes; the manifest
@@ -927,12 +950,15 @@ def prepare(
                         inputs,
                         part,
                         targets,
+                        sql_threads,
+                        sql_memory,
                     )
                 )
         log(f"{len(futures)} chunks to make")
         for future in futures:
             result = future.result()
             log(f"{result['part']}: {result['samples']} samples in {result['seconds']:.0f} s")
+    shutil.rmtree(out / SQL_TEMPORARY, ignore_errors=True)
     manifest = {
         "format": FORMAT,
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
