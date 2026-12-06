@@ -3,7 +3,7 @@
 One player of a team builds the second-tier factory and gives a builder to
 each teammate. This is how a team of players reaches the second tier, and what
 the bot follows
-([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md)).
+([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)).
 Measured on 2,097 players' games of 8 against 8 on three maps (All That
 Glitters, Supreme Isthmus, Rosetta), from the units given and the resources
 sent in the replays and the state of each team.

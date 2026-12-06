@@ -26,7 +26,7 @@ What can be used:
 - What players' gestures are (below): how long a unit keeps an answer, how
   scouts are used, and what a move in place is.
 - The verdict on imitation for the army, which
-  [ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
   records.
 
 ## What was tried

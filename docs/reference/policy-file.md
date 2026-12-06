@@ -1,7 +1,7 @@
 # The neural policy's file
 
 The file the bot's library reads the neural policy of
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 from, how the library evaluates it, and the test vectors that check it. The
 network and its training are in
 [`neural-policy.md`](../research/neural-policy.md); the code is

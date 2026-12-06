@@ -1,4 +1,4 @@
-"""Prepare the samples of, train and score the army model of ADR 0017.
+"""Prepare the samples of, train and score the army model of ADR 0006.
 
 Usage::
 

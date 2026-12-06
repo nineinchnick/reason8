@@ -38,7 +38,7 @@ players while playing under the constraints they have
 interesting for the strategies it uses. It is a player of its own, not BARb
 with a learned start. Team games come first; PvE modes and free-for-all games
 are out of scope for now
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)).
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)).
 
 Whether it succeeds is judged in the game, against stock BARb, in headless
 games: every seed played twice with the sides swapped, so that each AI plays
@@ -97,7 +97,7 @@ and picks those worth playing, but it is not the goal.
   ([`evaluation.md`](../reference/evaluation.md)) are the harness.
 - Fixed situations (a raid, a push, the commander in danger) are checked with
   scripted scenarios next to the comparison
-  ([ADR 0020](0020-check-fixed-situations-with-scripted-scenarios.md)); they
+  ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)); they
   do not decide.
 - Each game is checked from its engine log and replay before its result is
   used, because a broken AI leaves its team standing still while the game runs

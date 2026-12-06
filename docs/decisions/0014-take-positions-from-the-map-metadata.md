@@ -7,7 +7,7 @@
 
 Players open differently by where they start, and team games are played on
 maps with established start positions
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)), so "position"
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)), so "position"
 needs one definition that the data, the measurements and the bot share.
 
 BAR already defines start positions. Its

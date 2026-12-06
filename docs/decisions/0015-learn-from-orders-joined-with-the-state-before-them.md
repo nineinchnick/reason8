@@ -61,7 +61,7 @@ Models of builders' orders learn from and are scored on the **decision table**
   was clicked, not what the game looked like, and in the game the bot decides
   when a builder is idle.
 
-The policy of [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)
+The policy of [ADR 0006](0006-one-network-decides-building-and-the-army.md)
 decides places and targets too, and learns from the **policy table**
 (`reason8 context policy`), which has the same rows, keys and splits:
 
@@ -79,8 +79,9 @@ decides places and targets too, and learns from the **policy table**
 - **Orders are numbered by batch and by queue**, since half of them are not
   the first of the batch they were sent in.
 
-The army model of [ADR 0017](0017-answer-threats-with-a-first-army-model.md)
-learns from the **army table** (`reason8 context army`,
+The army model of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md) learns from the
+**army table** (`reason8 context army`,
 [`army-dataset.md`](../reference/army-dataset.md)), built on the same games,
 splits and timelines:
 

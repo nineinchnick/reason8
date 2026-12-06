@@ -50,7 +50,7 @@ reads (economy, wind, units, first contact, and for the policy the units,
 features and metal spots the team has), and the model itself.
 
 The library's model decides whenever the AI's folder holds one: the neural
-policy of [ADR 0006](0006-one-policy-decides-what-where-and-on-what.md), or
+policy of [ADR 0006](0006-one-network-decides-building-and-the-army.md), or
 without it the trees of ADR 0007, or without either a stand-in that knows only
 the builder and the minute. There is no other mode.
 `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
@@ -81,7 +81,7 @@ on inputs it was not trained on by a setting.
 **For what our models decide, the bot gives the engine's commands itself**
 (build this at this place, repair this unit, reclaim this wreck) instead of
 handing tasks to BARb's managers
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)). That holds
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)). That holds
 for every builder and factory the model decides for: the order becomes a task
 of BARb's player-controlled type, which BARb's managers leave alone, and the
 library sends the commands and follows the order to its end. The library's
@@ -112,18 +112,19 @@ not say:
 
 Whatever no model decides yet stays with BARb's manager for it, the army and
 unit micro at first, and is replaced the same way when a model for it exists.
-The army model of [ADR 0017](0017-answer-threats-with-a-first-army-model.md)
-is the first such model for the army, read from `reason8/army.r8army` when the
-AI's folder holds one and the AI option `army_model` is on: for the time of an
-answer to a threat the library takes the units it chose from BARb's military
-manager into a task of BARb's player-controlled type, as BARb's own
-`UnitControl` does, gives them their order itself, and hands them back to the
-manager's idle units when the threat closes; BARb's manager commands them
-otherwise. Units the bot's factories make reach BARb's military manager as
-BARb's own do: it takes them by their unit type, not by the order that made
-them. The bot never hands a layer back to BARb during a game: a builder for
-which nothing can be given waits and is decided for again; only a unit the
-model has no answers for at all is left to BARb.
+The army model of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md) is the first
+such model for the army, read from `reason8/army.r8army` when the AI's folder
+holds one and the AI option `army_model` is on: for the time of an answer to a
+threat the library takes the units it chose from BARb's military manager into
+a task of BARb's player-controlled type, as BARb's own `UnitControl` does,
+gives them their order itself, and hands them back to the manager's idle units
+when the threat closes; BARb's manager commands them otherwise. Units the
+bot's factories make reach BARb's military manager as BARb's own do: it takes
+them by their unit type, not by the order that made them. The bot never hands
+a layer back to BARb during a game: a builder for which nothing can be given
+waits and is decided for again; only a unit the model has no answers for at
+all is left to BARb.
 
 **Every game a result is taken from** is checked from its engine log and
 recorded replay with `reason8 bot check` first: that the AI loaded cleanly

@@ -664,7 +664,7 @@ Supreme Isthmus
 ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 
 The bot with the neural policy of
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 (`neural_policy_v1_no_strategy`, `bot build --policy`,
 [`in-game.md`](in-game.md#when-the-model-decides)) against stock BARb,
 20.5-minute games, seeds 1 to 5, 80 pairs of teams, Supreme Isthmus, the
@@ -947,9 +947,9 @@ its land scouts in 73 to 89%; about half its army stands there at 16:00.
 ## The army model
 
 **Summary.** Answering threats with the army model of
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md) does
-not help the bot keep what it builds, whether it answers one threat at a time
-or, as now, all open threats together. With `army_v2`, the model the bot
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
+does not help the bot keep what it builds, whether it answers one threat at a
+time or, as now, all open threats together. With `army_v2`, the model the bot
 plays, which decides when something happens and every 5 s otherwise, the bot
 has built 100% of BARb's metal value at 4:00, 91% at 10:00, 70% at 15:00 and
 37% at 20:00, against 101%, 90%, 63% and 32% without it from the same build,
@@ -1085,7 +1085,7 @@ fighters, and half of the commander's health: whether the commander lives is
 too coarse for 10 games. A game takes 44 s and 5.4 GB, the three scenarios 23
 minutes a build. Scenarios are checks to run next to the paired games, which
 still judge a change
-([ADR 0020](../decisions/0020-check-fixed-situations-with-scripted-scenarios.md)).
+([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `reason8 eval scenario NAME` plays the scenario of
 `reason8/evaluation/scenarios/NAME.toml`, 10 games by default, and measures

@@ -1,5 +1,5 @@
 /* Reason8 army answers: the bot, as one player, answers threats to it with the
- * army model of ADR 0017, while BARb's military manager keeps the army
+ * army model of ADR 0006, while BARb's military manager keeps the army
  * otherwise. GPL-2.0-or-later.
  *
  * The library watches what the team sees for threats (ArmyState.h). At a

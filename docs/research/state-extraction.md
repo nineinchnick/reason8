@@ -664,7 +664,7 @@ start.
 ### Features, reclaim and builders' work (format 6)
 
 A policy that decides on what a builder works
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md))
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
 chooses what to reclaim, resurrect and assist. Reclaim and resurrection are
 among the decisions that set experienced players apart, so format 6 records
 what a spectator widget can read of them. What each item comes from, read in
@@ -1190,8 +1190,8 @@ games, and more of them.
 Every new re-simulation of all games costs a night of engines, so after the
 trial each thing the next models are to learn was checked against what format
 8 records: the army model that answers threats
-([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)) and
-after it attacks, scouting and orders to single units; the builders' and
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
+and after it attacks, scouting and orders to single units; the builders' and
 factories' answers to the enemy; learning to win by playing
 ([ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md));
 and the map and the team. What

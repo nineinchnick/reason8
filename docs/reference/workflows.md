@@ -421,7 +421,7 @@ uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ## Training the neural policy
 
 After the decision table, to train the policy of
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
 which decides places and targets too. The policy table adds to the decision
 table's orders where each went and what it was done on, and the game's
 entities over time
@@ -670,7 +670,7 @@ with the same command. A game needs about 6 GB of memory, which decides
 To see what the bot does in one situation every time, next to the paired
 games, which show a raid or a push a few times a game at moments of their own:
 short games that start from a fixed base and a fixed enemy group
-([ADR 0020](../decisions/0020-check-fixed-situations-with-scripted-scenarios.md),
+([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md),
 [`evaluation.md`](evaluation.md#scripted-scenarios)). The paired games still
 judge a change; the scenarios say whether the bot still defends. Do it before
 the 20 games of an army change, and after any change to see what it broke.

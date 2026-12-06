@@ -1,7 +1,7 @@
 /* Reason8 sharing, the part that reads the game: who of the team holds a
  * second-tier builder or builds a second-tier factory, the gift of a builder
  * and the payment for one through the engine, and the tech role of a side
- * without a teammate in its tech seat. The rule is Sharing.h (ADR 0022); the
+ * without a teammate in its tech seat. The rule is Sharing.h (ADR 0021); the
  * AI option `share_builders` (on by default) turns all of it off. Its lines
  * in the engine log have the prefix
  * "Reason8 sharing: team <id>: ". GPL-2.0-or-later. */

@@ -7,7 +7,7 @@
 
 Replays record player commands, not the game state
 ([ADR 0011](0011-parse-replays-into-tables.md)). Learning decisions with their
-context ([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)),
+context ([ADR 0006](0006-one-network-decides-building-and-the-army.md)),
 finding first contact
 ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)) and
 measuring the bot ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md))

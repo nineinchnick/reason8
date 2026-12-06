@@ -58,7 +58,7 @@ The honest numbers:
 
 The next model is one policy that decides what, where and on what together and
 reads single units and the map
-([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
 Its first version runs in the library and plays whole games
 (`bot build --policy`); deciding one order at a time, its orders carried out
 as a player's, it plays as well as the trees or better (56% of BARb's built
@@ -170,7 +170,7 @@ the commands of each usual task in order. What is being worked on is in the
 1. **A bot of its own for builders.** The bot gives its own orders instead of
    BARb's tasks (done), and one policy decides what to build, where, and on
    what to work (it plays, but not yet better than the trees)
-   ([ADR 0006](docs/decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+   ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
 2. **React to the enemy and win fights.** The bot loses what it builds: at
    minute 20 it has two extractors standing where BARb has seven. So before
    anything else it learns to see the enemy and answer it: defend what it has,

@@ -52,7 +52,7 @@ What can be used:
   next model was set against. `data/models/army_v1_converged.pt` and
   `data/cache/army_samples_v1` (12.3 GB) remain: 414,776 weights and 1.34
   million multiply-adds a decision, 1.7 ms on one CPU thread in PyTorch.
-- The design points ADR 0017 left open, as the record now states them: the
+- The design points ADR 0006 left open, as the record now states them: the
   anchors and grid of "where", and the answer drawn from the model's
   probabilities in the game, chosen over the most likely answer and over a
   threshold by the rollout.
@@ -61,7 +61,7 @@ What can be used:
 
 ## What was built
 
-The design is ADR 0017's, with two measured changes (below).
+The design is ADR 0006's, with two measured changes (below).
 
 ```mermaid
 flowchart LR

@@ -14,12 +14,12 @@
 --                        trained on.
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
---   army_model           Whether the army model answers threats (ADR 0017).
+--   army_model           Whether the army model answers threats (ADR 0006).
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
 --                        team, pays for one and takes the tech role of a
---                        side without a tech seat (ADR 0022); on unless
+--                        side without a tech seat (ADR 0021); on unless
 --                        turned off.
 --   log_inputs           Whether the full inputs of every few decisions are
 --                        logged, for `reason8 bot check` to compare with a

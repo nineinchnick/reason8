@@ -4,7 +4,7 @@ The bot decides the next order of each of its builders and factories with a
 model that imitates players: gradient-boosted trees by default
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
 or a neural policy that also decides where and on what
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
 This document collects what prior work says about five questions that raises,
 and what Reason8 takes from it:
 
@@ -50,7 +50,7 @@ transfers is cheap:
 
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 records the mask, the skill check and the drift measures;
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 chooses targets and places by pointing at candidates. A wider skill filter is
 still a proposal ([below](#what-the-records-took-from-this)).
 
@@ -426,7 +426,7 @@ Hand-written AIs
 Score candidates around the asking builder, with local features per candidate
 and the player's choice as the label, rather than cells of a grid over the
 map: with trees as a ranking model, with a network as pointers.
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 takes the network's way: the policy points at a target, a metal spot, or an
 anchor and a cell around it.
 
@@ -539,7 +539,7 @@ is below half and the team has more than two fusion reactors
 [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
 states the mask, the condition that keeps skill as an input and the measures
 of drift, and
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 chooses targets and places among candidates. This doc keeps the evidence for
 them.
 

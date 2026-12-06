@@ -1,4 +1,4 @@
-# 0018. Ping the team about big fights on the map
+# 0017. Ping the team about big fights on the map
 
 - **Status:** Accepted
 - **Date:** 2026-12-01
@@ -6,7 +6,7 @@
 ## Context
 
 The bot plays in teams
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)) and says
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and says
 nothing to them: a teammate cannot tell where its fights go badly, where the
 enemy just lost an army, or where a side is open. Players tell each other with
 map pings, a marker at a place with a short label, and seldom in chat about a
@@ -17,9 +17,9 @@ than chance, more for the big ones
 would ping ten times as often as a player and be ignored.
 
 The library already follows every threat to its team from what the team sees
-([ADR 0017](0017-answer-threats-with-a-first-army-model.md)). The engine sends
-an AI's map marker as the marker of the player who hosts the AI: that player's
-allies see it, or only spectators when the host spectates.
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)). The engine
+sends an AI's map marker as the marker of the player who hosts the AI: that
+player's allies see it, or only spectators when the host spectates.
 
 ## Decision
 
@@ -36,7 +36,7 @@ option `team_pings` is off, with the army model on or off:
   the bot's losses at least twice the enemy's (and at least 2,500). "Bot:"
   comes first because the engine shows a marker as its host's: teammates of a
   human host must tell the bot's pings from the host's. A fight is the events
-  of a threat of ADR 0017 at one place (within 1,000 map units), until 30 s
+  of a threat of ADR 0006 at one place (within 1,000 map units), until 30 s
   after its latest; it is big when the most enemy army seen there, the value
   lost there and the enemy's value seen destroyed there add up to 5,000 metal,
   about one of a player's fights in five.
