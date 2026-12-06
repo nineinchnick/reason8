@@ -510,8 +510,9 @@ economy, own units, allies, wind) added 3.2 points of top-1 (2.6 to 3.8) and
 economy and own units most and overlapping, the wind nothing. Trees on the
 order history of 411 training games (48.1%) matched the saved 4-gram trained
 on the 33,657 games of `openings_v2` (48.3%): the n-gram needs the data, the
-trees use it better. It is still checked and measured by
-`reason8 context measure --table data/datasets/context_v1`.
+trees use it better. It was measured by
+`reason8 context measure --table data/datasets/context_v1`; the table is no
+longer kept.
 
 ## In the game
 

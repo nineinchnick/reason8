@@ -21,15 +21,15 @@ scores as well, and from its own orders it answers a little more often.**
 
 What can be used:
 
-- The army table `army_v2`
-  ([reference](../reference/army-dataset.md#moments)): moments that follow
+- The army table `army_v2`, no longer kept, and the current one built the same
+  way ([reference](../reference/army-dataset.md#moments)): moments that follow
   events, the threats open at each joined within 800, and the players'
   gestures; its sightings in sight only and the loader's radar blips without
   what radar does not tell.
 - `reason8 army prepare`, `train`, `score` and `rollout`
-  ([commands](../reference/commands.md)); the samples in
-  `data/cache/army_samples_v2` (13 GB); `data/models/army_v2.pt` and its file
-  for the library, `army_v2.r8army`
+  ([commands](../reference/commands.md)); the samples it was trained on
+  (`data/cache/army_samples_v2`) are no longer kept; `data/models/army_v2.pt`
+  and its file for the library, `army_v2.r8army`
   ([`army-model-file.md`](../reference/army-model-file.md)), which the bot
   plays with the AI option `army_model` on.
 - The churn measure of both rollouts: how many unit orders take a unit from

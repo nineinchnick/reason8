@@ -60,11 +60,11 @@ table built from them (the decision, policy and army tables of
 them by default. The JSON lines are kept next to the tables, so a new table
 layout is a conversion of seconds instead of playing the games again.
 
-The games played in format 7 (`data/state-v7`, the first 20 minutes) and the
-evaluation games of builds before format 8 stay readable: the state reader
-gives a game of an older format the newest schema with the newer tables empty,
-and every table built from it falls back to what format 7 holds (places every
-5 s, no structure health, no damage per unit).
+The evaluation games of builds before format 8 stay readable (the games
+re-simulated in format 7, `data/state-v7`, are no longer kept): the state
+reader gives a game of an older format the newest schema with the newer tables
+empty, and every table built from it falls back to what format 7 holds (places
+every 5 s, no structure health, no damage per unit).
 
 ## Consequences
 

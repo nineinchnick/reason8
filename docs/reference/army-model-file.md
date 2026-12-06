@@ -10,17 +10,18 @@ what the bot does with it in experiments is in
 `reason8/army/export.py`, `ai/native/Network.h` and `ai/native/ArmyModel.h`.
 
 ```sh
-# export the optional army_v2 model using the samples it was trained on
-uv run reason8 army export data/models/army_v2.pt --samples data/cache/army_samples_v2
+# export the army model using the samples it was trained on (the default)
+uv run reason8 army export data/models/army_v6.pt
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 army vectors
 # the same for the trained model, on 64 validation points, next to its file
-uv run reason8 army vectors --model data/models/army_v2.pt --samples data/cache/army_samples_v2
+uv run reason8 army vectors --model data/models/army_v6.pt
 ```
 
 When exporting another trained file, pass the sample directory it used. The
-current preparation command defaults to `data/cache/army_samples_v6`.
+commands default to `data/cache/army_samples_v6`; the samples of `army_v2`,
+whose file is described below, are no longer kept.
 
 ## The format
 

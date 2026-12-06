@@ -78,9 +78,10 @@ uv run reason8 analysis army --report   # every table below
 
 The command now reads the current policy and decision tables, whole games of
 state format 8, so a run from scratch measures the first 20 minutes of the
-same games from other tables, and its numbers can differ from those here. Keep
-`data/answering/unit_classes.parquet`, which the army table and the evaluation
-read.
+same games from other tables, and its numbers can differ from those here. The
+parts the tables here were printed from are no longer kept, so `--report`
+needs a new run first. Keep `data/answering/unit_classes.parquet`, which the
+army table and the evaluation read.
 
 Unit classes
 : Each unit type has a class from its unit file

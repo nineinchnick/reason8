@@ -33,7 +33,8 @@ times larger (about 31 GB against 1.9 GB) for a faster read.
 
 What can be used:
 
-- The policy table `policy_v1` (`reason8 context policy`,
+- The policy table `policy_v1`, no longer kept, and its successor built the
+  same way (`reason8 context policy`,
   [`context-dataset.md`](../reference/context-dataset.md#the-policy-table-policy_v2)):
   the rows of `context_v3` with the same keys and splits, each with its target
   or place resolved, its builder's place, and its batch and queue; the

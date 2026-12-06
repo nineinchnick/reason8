@@ -42,8 +42,9 @@ bot's pings become noise. Code: `reason8/analysis/pings.py`.
 ## Method
 
 Games
-: The 2,991 games of the army table `army_v2`
-  ([`army-dataset.md`](../reference/army-dataset.md)), 8 against 8, 47,856
+: The 2,991 games of the army table `army_v2` (no longer kept;
+  `reason8 analysis pings` now reads the current army table,
+  [`army-dataset.md`](../reference/army-dataset.md)), 8 against 8, 47,856
   player-games, their first 20 minutes.
 
 Pings

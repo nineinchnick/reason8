@@ -256,10 +256,10 @@ sample without `--force`. Each list starts with `#` lines naming the sample it
 came from, which the batch skips. An engine needs 5 to 6 GB of memory, which
 decides `--jobs`. A batch can be stopped and run again: replays with a state
 file are skipped. To share out what is left, write the lists again. The tables
-read `data/state-v8`, the whole games re-simulated in state format 8;
-`data/state-v7` holds the first 20 minutes of the same games in format 7. A
-new state format gets an area of its own (`state-<name>`), so two formats
-never mix.
+read `data/state-v8`, the whole games re-simulated in state format 8; the
+first 20 minutes of the same games in format 7 (`data/state-v7`) are no longer
+kept. A new state format gets an area of its own (`state-<name>`), so two
+formats never mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
@@ -580,10 +580,9 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     data/runs/team-isthmus/demos/*.sdfz
 uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
-    --state data/runs/team-isthmus.state.jsonl \
-    --policy-table data/datasets/policy_v2
-# --policy-table: pass policy_v2 for the shipped policy; the command defaults
-# to policy_v1, the table the first policy used
+    --state data/runs/team-isthmus.state.jsonl
+# --policy-table names another policy table than the current one, for a
+# policy trained on an earlier table
 # --state also compares the logged vector of the decision table's inputs,
 # named by the definition of the inputs and answers (--inputs to name another)
 # compute the policy's stop answers again from the logged inputs
@@ -793,9 +792,8 @@ decisions, the reaction waits and the command governor's budget. To compare
 the model's inputs, set the AI option `log_inputs=on` before starting the
 lobby game. Then play the replay again headlessly
 (`reason8 headless setup --replay`, then
-`reason8 headless run --snapshots --out STATE`) and add `--state STATE` and
-`--policy-table data/datasets/policy_v2`; the vector of the decision table's
-inputs is then compared too.
+`reason8 headless run --snapshots --out STATE`) and add `--state STATE`; the
+vector of the decision table's inputs is then compared too.
 
 The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and

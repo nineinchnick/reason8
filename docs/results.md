@@ -52,7 +52,8 @@ Measured on
 
 ```sh
 # the trees and the n-grams were scored with `reason8 model score`, removed
-# with the trees
+# with the trees; the policies on their samples, policy_samples_v1, which are
+# no longer kept: the command now reads the current samples
 uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
 ```
 

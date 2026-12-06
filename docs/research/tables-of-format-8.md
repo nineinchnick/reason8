@@ -128,10 +128,10 @@ Measured on 60 games of the sample (36 training, 12 validation, 12 test; 1,721
 game minutes, 1,116 of them in the first 20), built both ways with the same
 code: the tables of format 7 from `data/state-v7` with the code before the
 change, those of format 8 from `data/state-v8` with the change, joined row by
-row on their keys over the first 20 minutes. The comparison is a one-off: once
-the tables of format 7 are retired there is nothing to compare with, and
-`reason8 context check` and `reason8 context queues` repeat on any table the
-checks that last.
+row on their keys over the first 20 minutes. The comparison is a one-off: the
+tables of format 7 and `data/state-v7` are no longer kept, so there is nothing
+to compare with, and `reason8 context check` and `reason8 context queues`
+repeat on any table the checks that last.
 
 The decision table
 : In the first 20 minutes the two hold the same 702,317 rows with the same

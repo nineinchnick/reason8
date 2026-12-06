@@ -251,7 +251,8 @@ uv run reason8 army outcome-scores --training-parts 24 \
 ```
 
 The numbers here are from the samples of every gesture of `army_v4` (18.1
-million samples, 14.0 million moments) and its 2,986 games. The outcomes take
-7 minutes with 2 processes, the scores an hour with 4 threads and under 8 GB:
-24 of the 97 chunks of training samples are as many as fit in that, and the 23
+million samples, 14.0 million moments) and its 2,986 games; that table is no
+longer kept, and the commands above read the current one. The outcomes take 7
+minutes with 2 processes, the scores an hour with 4 threads and under 8 GB: 24
+of the 97 chunks of training samples are as many as fit in that, and the 23
 fits are kept so that a stopped run goes on.

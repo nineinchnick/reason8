@@ -23,7 +23,8 @@ each threat of `reason8/analysis/threat_outcomes.py`.
 structures' health, destroyed structures forgotten once seen gone, and each
 threat's outcome. `army_v2`, built from the first 20 minutes of format 7, is
 the table used to train `army_v2`, the model from the experiments on answering
-threats together. `army_v3` is a later table of the same format.
+threats together. `army_v3` is a later table of the same format. Neither, nor
+`army_v1` and `army_v4`, is kept.
 [`answering-threats-together.md`](../research/answering-threats-together.md).
 
 ```sh
@@ -38,7 +39,7 @@ replay's commands and selections. It writes chunks of 10 games
 (`--games-per-chunk`) to `data/datasets/army_v5.building/parts/` and keeps
 them, so a stopped build goes on where it stopped; then it appends them by
 split, one at a time. The numbers below are of `army_v2`, the first 20 minutes
-of format 7; those of whole games are in
+of format 7 (no longer kept); those of whole games are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md). It took about 45
 minutes for the 2,991 games with 2 to 6 processes beside 5 to 7 game
 simulations, under 1.5 GB of memory each: 16.4 million steps, 727,000 threats,
@@ -378,8 +379,8 @@ A samples directory holds one or the other: its file `targets` and the
 manifest's `settings.targets` say which, the manifest's `gestures` how many
 the moments had and how many were dropped, and `prepare` refuses to add
 samples of the other. A directory without the file was written before the
-cleaning and holds every gesture (`data/cache/army_samples_v4` and the model
-`army_v4` trained on it).
+cleaning and holds every gesture (`data/cache/army_samples_v4`, no longer
+kept, and the model `army_v4` trained on it).
 
 ## The outcome of each moment
 
