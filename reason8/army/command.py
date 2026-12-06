@@ -42,14 +42,17 @@ import json
 from pathlib import Path
 
 from reason8.army import samples
-from reason8.context import army
+from reason8.context import army, inputs_and_answers
 from reason8.context.table import dataset_dir as decision_table_dir
 from reason8.models.ngram import models_dir
 
 NAME = "army_v6"
-#: The trees' file whose skill quantiles the army model's file records: the model shares
-#: the builders' team vector.
-TREES = "whole_game/builder_v2.json"
+#: The army model's file records the skill quantiles of the definition of the inputs and
+#: answers (`reason8.context.inputs_and_answers`): the model shares the builders' vector.
+INPUTS_HELP = (
+    "the definition of the inputs and answers the models share "
+    f"(default: <models>/{inputs_and_answers.RELATIVE_PATH})"
+)
 #: The groups of entities a model can be trained without.
 LEAVE_OUT = ("enemies", "remembered", "hurt")
 
@@ -129,13 +132,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     exporter = commands.add_parser("export", help="write an army model for the bot's library")
     exporter.add_argument("model", type=Path)
     exporter.add_argument("--samples", type=Path, default=samples.cache_dir())
-    exporter.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    exporter.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
 
     vectors = commands.add_parser("vectors", help="write test vectors for the library")
     vectors.add_argument("--model", type=Path, default=None, help="default: a small random network")
     vectors.add_argument("--samples", type=Path, default=samples.cache_dir())
-    vectors.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    vectors.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     vectors.add_argument("--out", type=Path, default=None)
     vectors.add_argument("--decisions", type=int, default=None)
 
@@ -188,13 +191,13 @@ def run(args: argparse.Namespace) -> int:
 
         if args.action == "export":
             out = args.out or args.model.with_suffix(export.SUFFIX)
-            print(json.dumps(export.export(args.model, args.samples, args.trees, out), indent=1))
+            print(json.dumps(export.export(args.model, args.samples, out, args.inputs), indent=1))
             return 0
         if args.model is None:
             out = args.out or export.VECTORS
         else:
             out = args.out or args.model.with_suffix(".vectors.json")
-        found = export.write_vectors(out, args.model, args.samples, args.trees, args.decisions)
+        found = export.write_vectors(out, args.model, args.samples, args.inputs, args.decisions)
         print(json.dumps(found, indent=1))
         return 0 if export.check_vectors(out) else 1
     if args.action == "reactions":

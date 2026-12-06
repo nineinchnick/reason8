@@ -30,13 +30,14 @@ def test_the_decision_table_gets_the_processes_that_fit(monkeypatch, tmp_path):
         asked.update(settings)
 
     monkeypatch.setattr(rebuild.decision_table, "build_table", build_table)
-    monkeypatch.setattr(rebuild.decision_table, "roles_of_trees", lambda trees: [])
+    definition = rebuild.inputs_and_answers.InputsAndAnswers("t", [], "?", [], {}, {})
+    monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
     monkeypatch.setattr(rebuild.pl, "read_parquet", lambda path: None)
     monkeypatch.setattr(rebuild, "complete", lambda directory: directory.name != "context_v4-t")
     parser = rebuild.argparse.ArgumentParser()
     rebuild.add_arguments(parser)
     peak = rebuild.PEAK_GB["decisions"]
-    arguments = ["--suffix=-t", "--trees", str(tmp_path / "trees.json"), "--workers", "6"]
+    arguments = ["--suffix=-t", "--inputs", str(tmp_path / "inputs.json"), "--workers", "6"]
     rebuild.rebuild_policy(parser.parse_args([*arguments, "--memory", str(3 * peak)]), print)
     assert asked["workers"] == 3
     rebuild.rebuild_policy(parser.parse_args([*arguments, "--memory", "1"]), print)

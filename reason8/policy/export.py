@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from reason8.context import inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
@@ -124,22 +125,24 @@ def write_file(
     return path.stat().st_size
 
 
-def skill_quantiles(trees_file: Path) -> dict[str, float]:
-    """The skill quantiles of training recorded in the trees' file, which the policy shares
-    its vector with (the bot plays with the 0.9 quantile by default)."""
-    document = json.loads(trees_file.read_text())
-    quantiles = document["training"]["skill_quantiles"]
-    return {str(key): float(value) for key, value in quantiles.items()}
+def skill_quantiles(inputs_file: Path | None = None) -> dict[str, float]:
+    """The skill quantiles of the definition of the policy's inputs and answers
+    (`reason8.context.inputs_and_answers`; the bot plays with the 0.9 quantile by
+    default)."""
+    return dict(inputs_and_answers.load(inputs_file).skill_quantiles)
 
 
-def export(model_path: Path, samples_dir: Path, trees_file: Path, out: Path) -> dict[str, Any]:
+def export(
+    model_path: Path, samples_dir: Path, out: Path, inputs_file: Path | None = None
+) -> dict[str, Any]:
     """Write the policy `model_path` (with the inputs of the samples in `samples_dir` and
-    the skill quantiles of `trees_file`) to `out`; what was written."""
+    the skill quantiles of `inputs_file`, by default the one the models share) to `out`;
+    what was written."""
     model, document = training.load(model_path, torch.device("cpu"))
     manifest = json.loads((samples_dir / "manifest.json").read_text())
     extra = {
         "name": document["name"],
-        "skill_quantiles": skill_quantiles(trees_file),
+        "skill_quantiles": skill_quantiles(inputs_file),
         "training": {
             "trained_at": document["training"]["trained_at"],
             "code": document["training"]["code"],
@@ -347,7 +350,7 @@ def write_vectors(
     out: Path,
     model_path: Path | None = None,
     samples_dir: Path | None = None,
-    trees_file: Path | None = None,
+    inputs_file: Path | None = None,
     count: int | None = None,
 ) -> dict[str, Any]:
     """Test vectors at `out`: with `model_path`, its decisions on the first steps of the
@@ -360,9 +363,9 @@ def write_vectors(
         model_file = out.with_suffix(SUFFIX)
         write_file(model_file, model, inputs, {"name": "synthetic", "skill_quantiles": {}})
     else:
-        assert samples_dir is not None and trees_file is not None
+        assert samples_dir is not None
         model_file = model_path.with_suffix(SUFFIX)
-        export(model_path, samples_dir, trees_file, model_file)
+        export(model_path, samples_dir, model_file, inputs_file)
         model, _ = training.load(model_path, torch.device("cpu"))
         batch = validation_batch(samples_dir, count or 64)
     document = {

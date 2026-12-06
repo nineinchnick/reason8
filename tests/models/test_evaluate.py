@@ -7,6 +7,7 @@ from reason8.models.evaluate import (
     choose_model,
     fit_models,
     fit_raw,
+    minute_buckets,
     paired_difference,
     report,
     score,
@@ -86,3 +87,8 @@ def test_score_probabilities_scores_like_score():
         scores, expected, np.ones(len(rows), dtype=bool), 20, metric="log_loss"
     )
     assert low == high == 0.0
+
+
+def test_minute_buckets():
+    frames = np.array([0, 7199, 7200, 30 * 60 * 19, 36000, 40000, 30 * 60 * 41, 30 * 60 * 95])
+    assert minute_buckets(frames).tolist() == [0, 0, 1, 4, 5, 5, 7, 7]

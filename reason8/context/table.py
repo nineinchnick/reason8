@@ -70,7 +70,7 @@ from typing import Any
 import polars as pl
 import pyarrow.parquet as pq
 
-from reason8.context import builders
+from reason8.context import builders, inputs_and_answers
 from reason8.context.sample import description_path, sample_file
 from reason8.game.maps import MapMetadata, load_map_list
 from reason8.game.positions import position_of, spot_radii
@@ -198,18 +198,6 @@ def role_expression(column: str, roles: Sequence[str]) -> pl.Expr:
         .otherwise(pl.col(column).cast(pl.String))
     )
     return pl.when(role.is_in(list(roles))).then(role).otherwise(pl.lit(OTHER))
-
-
-def roles_of_trees(trees_file: Path) -> list[str]:
-    """The unit roles whose counts a trees' file (`reason8.models.trees`) reads: those of
-    its ``own_done_<role>`` features, in their order."""
-    features = json.loads(trees_file.read_text())["features"]
-    prefix = "own_done_"
-    return [
-        feature["name"].removeprefix(prefix)
-        for feature in features
-        if feature["name"].startswith(prefix)
-    ]
 
 
 def merged_roles(first: Sequence[str], second: Sequence[str]) -> list[str]:
@@ -793,7 +781,8 @@ def build_table(
     `span_seconds` None the orders of each player's opening only.
 
     `keep_roles` are unit roles the table has columns for whether or not its games make
-    them common (`roles_of_trees`: those a trees' file reads), before its own.
+    them common (those of the definition of the inputs and answers the models share,
+    `reason8.context.inputs_and_answers`), before its own.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
     ``<out_dir>.building/parts``; a stopped build keeps the chunks it wrote and goes on
@@ -1213,8 +1202,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--keep-roles-of",
         type=Path,
         default=None,
-        help="a trees' file whose unit roles the table keeps columns for, so that the "
-        "samples of the neural policy can read its inputs from the table",
+        help="a definition of the inputs and answers (format reason8.inputs-and-answers/1) "
+        "whose unit roles the table keeps columns for, so that the samples of the neural "
+        "policy can read its inputs from the table",
     )
 
 
@@ -1235,7 +1225,7 @@ def run(args: argparse.Namespace) -> int:
         sample_path=args.sample,
         span_seconds=args.span,
         games_per_chunk=args.games_per_chunk,
-        keep_roles=roles_of_trees(args.keep_roles_of) if args.keep_roles_of else (),
+        keep_roles=inputs_and_answers.load(args.keep_roles_of).roles if args.keep_roles_of else (),
         workers=args.workers,
     )
     print(json.dumps(manifest["counts"], indent=2))
