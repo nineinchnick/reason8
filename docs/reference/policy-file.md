@@ -54,9 +54,8 @@ The header holds:
   on, which `reason8 policy export` reads from the policy table the samples
   were made from: 8 when the table's training games have positions each
   second, else 7. The library gives the policy the entities of that format
-  ([`in-game.md`](in-game.md#the-entities)); a file without it is of format 7,
-  as `neural_policy_v1_no_strategy`'s, and a format the library cannot give is
-  refused.
+  ([`in-game.md`](in-game.md#the-entities)). If the setting is missing, the
+  reader uses format 7. It refuses formats the library cannot give.
 
 `skill_quantiles`
 : The skill quantiles of training, from the definition of the inputs and
@@ -121,9 +120,7 @@ logits. With `--model` the vectors are the first 64 steps of the validation
 samples, written next to the model with its file.
 
 For `neural_policy_v2_no_strategy`, all 74 orders of the 64 validation steps
-are reproduced. For the policy before it, `neural_policy_v1_no_strategy`,
-reading the file takes 5 ms; a decision (the encoding and one order with every
-head) 0.65 ms on one core of the development machine, built with `-O2`.
+are reproduced.
 
 ## In the bot
 
@@ -135,7 +132,4 @@ without the file the build stops. The library reads it, gathers its inputs
 from the game as the samples hold them, masks and draws its answers, takes the
 target, metal spot or place it scores highest among those the game allows, and
 queues the later orders of a batch until its stop answer
-([`in-game.md`](in-game.md#when-the-model-decides)). In an 8v8 game a decision
-took about 0.8 ms to gather the inputs and 0.9 ms in the network on one core,
-against the 0.65 ms of the test, because the game's decisions have more
-entities than the first validation steps.
+([`in-game.md`](in-game.md#when-the-model-decides)).

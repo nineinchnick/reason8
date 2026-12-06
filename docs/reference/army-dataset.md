@@ -21,11 +21,7 @@ each threat of `reason8/analysis/threat_outcomes.py`.
 
 `army_v5` holds whole games of state format 8: units placed each second,
 structures' health, destroyed structures forgotten once seen gone, and each
-threat's outcome. `army_v2`, built from the first 20 minutes of format 7, is
-the table used to train `army_v2`, the model from the experiments on answering
-threats together. `army_v3` is a later table of the same format. Neither, nor
-`army_v1` and `army_v4`, is kept.
-[`answering-threats-together.md`](../research/answering-threats-together.md).
+threat's outcome.
 
 ```sh
 uv run reason8 context army              # policy_v2 + data/state-v8 -> data/datasets/army_v5/
@@ -38,14 +34,9 @@ The build reads, per game, the policy table's timelines, the state tables'
 replay's commands and selections. It writes chunks of 10 games
 (`--games-per-chunk`) to `data/datasets/army_v5.building/parts/` and keeps
 them, so a stopped build goes on where it stopped; then it appends them by
-split, one at a time. The numbers below are of `army_v2`, the first 20 minutes
-of format 7 (no longer kept); those of whole games are in
-[`tables-of-format-8.md`](../research/tables-of-format-8.md). It took about 45
-minutes for the 2,991 games with 2 to 6 processes beside 5 to 7 game
-simulations, under 1.5 GB of memory each: 16.4 million steps, 727,000 threats,
-1.1 million answers, 11.4 million decision points, 8.9 million moments with
-12.4 million open threats and 3.2 million gestures, and 17.5 million hurt
-events. The baselines take 1.5 minutes.
+split, one at a time. The full format 8 rebuild measured 25.1 million army
+steps, 1.04 million threats and 14.0 million moments
+([`tables-of-format-8.md`](../research/tables-of-format-8.md)).
 
 ## Steps
 
@@ -182,11 +173,10 @@ first of a run of events of a kind with no gap of a minute.
   `outcome_enemy_value` (the enemy army in sight near the last event), of it
   `outcome_enemy_died_value` and `outcome_enemy_left_value` 30 s later,
   `outcome_army_before` and `outcome_army_after` (the player's fighters near
-  the first event at it and 30 s later), and from state format 8
-  `outcome_damage_taken` and `outcome_damage_dealt` (damage to the player's
-  units by the enemy, and by the player's side to the enemy, at the damaged
-  unit's place that second; null in games of format 7). Outcomes, not inputs:
-  the loader does not read them into a sample.
+  the first event at it and 30 s later), `outcome_damage_taken` and
+  `outcome_damage_dealt` (damage to the player's units by the enemy, and by
+  the player's side to the enemy, at the damaged unit's place that second).
+  Outcomes, not inputs: the loader does not read them into a sample.
 
 `answers/<split>.parquet` has, for each threat with a whole minute of game
 after it, what the player did after it (`moment` `threat`) and after its
@@ -378,9 +368,7 @@ uv run reason8 army prepare --targets all  # every gesture -> data/cache/army_sa
 A samples directory holds one or the other: its file `targets` and the
 manifest's `settings.targets` say which, the manifest's `gestures` how many
 the moments had and how many were dropped, and `prepare` refuses to add
-samples of the other. A directory without the file was written before the
-cleaning and holds every gesture (`data/cache/army_samples_v4`, no longer
-kept, and the model `army_v4` trained on it).
+samples of the other.
 
 ## The outcome of each moment
 
@@ -481,8 +469,7 @@ entity (`ArmyView`):
 army
 : The team's own finished army units: `unit_id`, `type`, `class` (index in
   `unit_classes.CLASSES`), `x`, `z`, `health` (NaN unknown), `place_age` (up
-  to 30 frames in games of format 8, which place units each second; up to 150
-  in format 7), and the unit's current order, from the last step that went to
+  to 30 frames), and the unit's current order, from the last step that went to
   it: `order` (an index of `ORDER_COMMANDS`, -1 for none), `order_x`,
   `order_z`, `order_age` (frames), `group` (the step's `group_id`).
 

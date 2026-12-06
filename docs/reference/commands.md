@@ -69,7 +69,7 @@ order and what each one talks to.
   re-simulated games and their state, whole games by default (`--span`,
   `--games-per-chunk`, `--keep-roles-of`; a stopped build goes on where it
   stopped); check the join; measure what the state adds
-  ([workflow](workflows.md#building-the-decision-table-and-measuring-models-on-it)).
+  ([workflow](workflows.md#building-the-decision-table)).
 
 `context policy`
 : Build the policy table: the decision table's orders with their place or

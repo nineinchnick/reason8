@@ -20,8 +20,7 @@ uv run reason8 army vectors --model data/models/army_v6.pt
 ```
 
 When exporting another trained file, pass the sample directory it used. The
-commands default to `data/cache/army_samples_v6`; the samples of `army_v2`,
-whose file is described below, are no longer kept.
+commands default to `data/cache/army_samples_v6`.
 
 ## The format
 
@@ -64,8 +63,8 @@ The header holds:
   its own. `state_format` is the state format of the entities the model was
   trained on, as in the policy's file
   ([`policy-file.md`](policy-file.md#the-format)): `reason8 army export` reads
-  it from the policy table the army table was built on. A file without it is
-  of format 7, as `army_v2`'s.
+  it from the policy table the army table was built on. If the setting is
+  missing, the reader uses format 7.
 
 `skill_quantiles`
 : The skill quantiles of training, from the definition of the inputs and
@@ -82,11 +81,8 @@ The header holds:
   class of every unit type, an integer buffer of the network, is written as
   floats too.
 
-`army_v2.r8army` is 2.03 MB: 501,116 floats (the 499,841 weights, the vector's
-normalisation and the classes of the unit types) and a 22 KB header. A file of
-format 1, such as `army_v1_converged.r8army`, the model that answered one
-threat at a time, or one whose moment features or sizes are not the library's,
-is refused when it is read.
+The reader requires file format 2 with the supported moment features and
+sample sizes.
 
 ## Evaluating it
 
@@ -147,7 +143,3 @@ checks them on every build of the library, for Linux and Windows, and that
 malformed files are refused; the Python tests check that the committed file
 still gives the committed logits. With `--model` the vectors are the first 64
 points of the validation samples, written next to the model with its file.
-
-For `army_v2`, all 64 validation points are reproduced. Reading the file takes
-7 ms; a gesture (the encoding and every head once) 0.48 ms on one core of the
-development machine, built with `-O2`, beside 7 game simulations.

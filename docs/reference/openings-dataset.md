@@ -27,8 +27,7 @@ The players and the splits
 
 The counting baselines
 : `reason8 baseline` fits the counting models of the next build order on the
-  training split and scores them on the held-out ones
-  ([`results.md`](../results.md)).
+  training split and scores them on the held-out ones.
 
 The usual metal spots
 : `reason8 bot export-next-order` finds, for each map and start position, the
@@ -70,8 +69,7 @@ for the game and its players, and the build commands of the first 8 minutes
 from the commands table, turned into the rows of the dataset with Polars (14 s
 for two weeks of replays in one process).
 
-`--cutoff window` builds the openings as they were before they ended at first
-contact (`openings_v1`: every order of the first 8 minutes),
+`--cutoff window` uses a fixed eight-minute window in place of first contact.
 `--window-seconds` changes the 8 minutes, `--contact` names the file with the
 measured first contacts, and `--widgets` the directory `reason8 widgets`
 wrote.
