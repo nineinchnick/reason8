@@ -44,12 +44,17 @@ Learn in two stages:
    record, is the signal; economy and what a team has built are earlier, less
    noisy ones.
 
-The second stage starts once the imitation policy plays whole games with its
-own orders ([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and
-holds its ground against the enemy: it sees the enemy, defends what it builds
-and controls its army. Learning from outcomes on top of a bot that loses what
-it builds would mostly learn that it loses. It does not wait until imitation
-"works" by a prediction score.
+When the second stage starts depends on the kind of game. Short games from a
+fixed situation with a narrow outcome, such as what a fight cost
+([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)), can
+teach the army at once: the outcome follows from the army's answer within a
+minute or two, whatever the rest of the bot does. Learning from who wins whole
+games starts once the imitation policy plays them with its own orders
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and holds its
+ground against the enemy: it sees the enemy, defends what it builds and
+controls its army. Learning from whole-game outcomes on top of a bot that
+loses what it builds would mostly learn that it loses. Neither waits until
+imitation "works" by a prediction score.
 
 ## Consequences
 
