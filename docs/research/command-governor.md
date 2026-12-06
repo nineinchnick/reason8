@@ -186,9 +186,6 @@ kind of order in a frame instead, as ADR 0004 does now. Code:
 
 ```sh
 uv run reason8 analysis orders --every 16 --jobs 1 --out data/orders
-uv run reason8 analysis orders --out data/orders \
-    --bot lobby=data/runs/lobby-2026-11-27 --bot lobby=data/runs/lobby-2026-11-28 \
-    --bot headless=data/eval/end-opening/after
 uv run reason8 analysis orders --out data/orders --report
 ```
 

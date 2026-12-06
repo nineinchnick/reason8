@@ -33,25 +33,18 @@ times larger (about 31 GB against 1.9 GB) for a faster read.
 
 What can be used:
 
-- The policy table `policy_v1`, no longer kept, and its successor built the
-  same way (`reason8 context policy`,
-  [`context-dataset.md`](../reference/context-dataset.md#the-policy-table-policy_v2)):
-  the rows of `context_v3` with the same keys and splits, each with its target
-  or place resolved, its builder's place, and its batch and queue; the
-  per-game timelines of units, places, features, reclaim, sight and work; the
-  metal spots; and a strategy summary per player. Built in 6 minutes, 2.4 GB.
-- The loader `reason8.context.policy_loader` gives, for an order, the team's
-  own and allied units, the enemy units in its sight or radar, the features
-  and the metal spots with who holds them, as NumPy arrays padded for a batch.
-- `reason8.game.metal_spots` finds the metal spots of any installed map.
+- Resolve build places and job targets against the state before the order. The
+  current table and loader are in the
+  [reference](../reference/context-dataset.md#the-policy-table-policy_v2). The
+  measured `policy_v1` joined `context_v3` in 6 minutes and took 2.4 GB.
 - The baselines [below](#baselines) are what a learned policy must beat; the
   neural policy's comparison on the same orders is in
   [`neural-policy.md`](neural-policy.md#targets-and-spots).
 
 ## The data
 
-Measured on the 299 games of the validation split (2.74 million orders), the
-counts of resolution on all 2,991 games.
+Measured on `policy_v1` (state format 7). The validation split has 299 games
+and 2.74 million orders. Resolution counts cover all 2,991 games.
 
 ### Places of build orders
 
@@ -252,10 +245,9 @@ matter only if the loader, not the network, were the bottleneck.
 
 ## What state format 7 lacks
 
-The neural policy was trained without them. State format 8 records all of them
-but the features, which need nothing
-([`state-extraction.md`](state-extraction.md#damage-health-positions-queues-and-whole-games-format-8));
-the policy table does not read its new tables yet.
+These gaps explain which fields were added to state format 8. The policy uses
+the health and positions it records. Builders' queues are available in the
+state export, separate from the policy inputs.
 
 - **The health of finished structures.** Snapshots list only units that move
   or are being built, so a damaged building's health is unknown: 47% of the

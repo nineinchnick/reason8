@@ -78,18 +78,6 @@ own units, build power and skill, 510 inputs. It is trained like `builder_v1`
 on 1,200 of the 2,407 training games, drawn with seed 0. `builder_v2_no_skill`
 is the same without skill.
 
-The commands, `reason8 model train` and `reason8 model score`, were removed
-with the trees; to run them again, check out a commit from before. The state
-they read, `data/state-v7`, and the table `context_v3` are no longer kept:
-
-```sh
-uv run reason8 context build --state-dir data/state-v7     # -> data/datasets/context_v3/
-uv run reason8 model train --table data/datasets/context_v3 --out data/models/whole_game
-uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
-    data/models/whole_game/builder_v2_no_skill.json \
-    --table data/datasets/context_v3 --split test --reference builder_v1
-```
-
 Every step of every player is scored, not only the first 30 of each opening,
 with the protocol of
 [ADR 0016](../decisions/0016-evaluate-on-held-out-games.md) and the mask of

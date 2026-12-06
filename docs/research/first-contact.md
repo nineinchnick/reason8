@@ -314,8 +314,9 @@ this document early by a few seconds at most.
   times per engine were not compared.
 - **Contact is damage.** A player who has seen the enemy, or whose teammate
   called for help, counts as not yet in contact. The state files measured here
-  do not record what each team could see; state format 7 does
-  ([`state-extraction.md`](state-extraction.md#sight-radar-and-loaded-unit-types-format-7)).
+  studied lacked team-by-team sight and radar, which the
+  [state export](state-extraction.md#sight-radar-and-loaded-unit-types-format-7)
+  now records.
 - **One definition for every role.** For a front player the first hit on a
   raider is the start of the fight. For an air player it may be one drone shot
   at over the enemy base, which changes little of what they build next: air

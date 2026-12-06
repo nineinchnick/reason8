@@ -40,13 +40,6 @@ The same trees trained on the whole game, on `context_v3`, are measured in
 [`whole-game-model.md`](whole-game-model.md); the held-out scores of every
 model are listed in [`results.md`](../results.md). Code: `reason8/context/`.
 
-```sh
-uv run reason8 context build --span opening --out data/datasets/context_v2   # from data/state
-uv run reason8 context check --games 20        # the join, below
-uv run reason8 context measure                 # validation: compare
-uv run reason8 context measure --split test    # the tables below
-```
-
 ## The sample
 
 The table measured is `context_v2`: the build orders and jobs of the openings
@@ -510,9 +503,7 @@ economy, own units, allies, wind) added 3.2 points of top-1 (2.6 to 3.8) and
 economy and own units most and overlapping, the wind nothing. Trees on the
 order history of 411 training games (48.1%) matched the saved 4-gram trained
 on the 33,657 games of `openings_v2` (48.3%): the n-gram needs the data, the
-trees use it better. It was measured by
-`reason8 context measure --table data/datasets/context_v1`; the table is no
-longer kept.
+trees use it better.
 
 ## In the game
 
