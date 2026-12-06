@@ -15,21 +15,20 @@ RAM, which caps how many run at once. Only the exact engine and game version
 reproduce a game, and a wrong game version gives no error, just wrong state.
 The answers per question, with the numbers, are in sections 1 to 6.
 
-State format 8 adds the attacker of every damage, the health of structures,
-every unit's position each second, builders' queues and the overflow between
-allies, and plays games to their end. On a trial of 47 whole games it held
-every check, and a whole game cost 2.1 times its first 20 minutes and 5.2 MB
-of tables
+State format 8 improves damage attribution and records the health of
+structures, moving units' positions each second, builders' queues and the
+overflow between allies, and plays games to their end. On a trial of 47 whole
+games it held every check, and a whole game cost 2.1 times its first 20
+minutes and 5.2 MB of tables
 ([format 8](#damage-health-positions-queues-and-whole-games-format-8)).
 
 What to use: re-simulate each replay with the engine and game version named in
-its header, reject any run with a desync warning, and play 8v8 games only for
-the part being learned
-([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md);
-in bulk on spot instances,
-[ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
-[Section 4](#4-state-snapshots) describes the state files and tables the
-widget writes, in state format 8, and [section 7](#7-the-budget) the cost.
+its header, and reject runs with a desync warning
+([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)).
+The throughput measurements inform bulk runs on spot instances
+([ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
+[Run a replay](../reference/workflows.md#re-simulating-replays-for-game-state)
+or see [the state file](#4-state-snapshots) and [the budget](#7-the-budget).
 
 A replay records **commands**, not the world. To know what the game looked
 like at minute 7 (units, positions, resources) the replay has to run through
@@ -58,71 +57,8 @@ file, and does not write player names. We ran Apex's widget too, unchanged, on
 the same 1v1 replay: it works on the current game, costs the same time, and
 wrote 949 event lines (134 KB, 24 KB gzipped).
 
-### Tools
-
-All in `reason8/headless/`, run as `reason8 headless <command>`. Paths are
-arguments; nothing is committed from `data/`.
-
-`setup`
-: Downloads engine, game version and map into one data dir. `--replay X.sdfz`
-  fetches what X needs
-
-`run`
-: Runs a start script or plays a replay in its own write dir; prints time,
-  speed, memory, desyncs
-
-`batch`
-: Plays many replays, several engines at once: fetches what each needs, keeps
-  the state as `date=<day>/<replay name>.jsonl.gz` with its Parquet tables
-  next to it, skips the ones already done
-
-`list`
-: Writes the replay list of a batch from a sample, in parts for several
-  machines, leaving out the games already played (`batch_list.py`)
-
-`state`
-: Reads a state file; prints sizes and counts, and the first finished builds
-  per team
-
-`tables`
-: Converts state files to Parquet tables (`tables.py`); with `--check`
-  compares the units rebuilt from the events with every snapshot
-  (`standing.py`) and checks features, reclaim and work (`features.py`) and
-  sight and radar (`visibility.py`)
-
-`widgets/reason8_state_export.lua`
-: The widget that writes the state file
-
-`startscripts/barb_vs_barb.txt`, `startscripts/ai_vs_ai.txt`
-: start script templates: BARb against BARb, and any two AIs
-
-`reason8 header` (in `reason8/replays/sdfz.py`) reads a replay's header:
-engine version, game version, map, length.
-
-```sh
-# fetch what a replay needs (engine, game version, map)
-uv run reason8 headless setup --data-dir data/bar \
-    --replay data/replays/date=D/X.sdfz
-# play it and keep the state
-uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
-    --out X.jsonl data/replays/date=D/X.sdfz
-uv run reason8 headless state X.jsonl --builds
-# tables for the state files of a date range (those written before, too)
-uv run reason8 headless tables --state-dir data/state --since 2026-11-01
-# the first 12 game minutes of many replays, 4 engines at once
-uv run reason8 headless batch --data-dir data/bar --out-dir data/state \
-    --jobs 4 --max-frame 21600 data/replays/date=D/A.sdfz data/replays/date=D/B.sdfz
-
-# an AI vs AI game at full speed, 10 game minutes
-uv run reason8 headless run --data-dir data/bar --threads 1 \
-    --var "MAP=Supreme Isthmus v2.1" \
-    --var "GAME=Beyond All Reason test-32018-ad135b9" \
-    --var SEED=1 --var FRAMES=18000 \
-    reason8/headless/startscripts/barb_vs_barb.txt
-```
-
-`reason8 headless run` exits non-zero when the engine fails, times out, or
-reports a desync.
+For commands, see the
+[re-simulation workflow](../reference/workflows.md#re-simulating-replays-for-game-state).
 
 ## Test setup
 
@@ -448,16 +384,8 @@ the frame did, so a line of frame F shows the world after the unit lines up to
 frame F (`"sampled":"frame_end"`). An engine without that call-in gets them at
 the start of the frame (`"frame_start"`); every engine we use has it.
 
-Format 7 had the same lines without those of format 8 and the new fields of
-the header and `r`. Format 6 had them without sight and radar and the new
-fields of the header and `end`. Format 5 had them without the features,
-reclaim and work and the new fields of `created`, `destroyed`, the header and
-`end`. Up to format 4 the snapshot held the wind and the resources too, listed
-every unit, and was written in `GameFrame`, at the start of its frame (formats
-2 to 4 add the `hit` and `damage` lines and the wind, the exact attacker, and
-`idle`). `read_records()` in `state.py` reads every format the same way: the
-snapshots of format 5 come back whole, with the wind and resources of the same
-frame and the finished buildings rebuilt from the unit lines (health unknown).
+`read_records()` in `state.py` reconstructs snapshots with the resources of
+the same frame and the finished buildings rebuilt from unit events.
 
 The `finished` lines are the **finished builds**: what was actually built and
 when, not just what was ordered. `reason8 headless state --builds` prints them
@@ -486,20 +414,11 @@ Checked on two Supreme Isthmus 8v8 replays, first 6 game minutes:
   no attacker in any of 400 damage events, and `GetUnitLastAttacker` gave one,
   always an enemy unit, in 394.
 
-Older state files (format 2) used two other ways: wrapping the handler
-(`"attackers":"attacker"`, exact) and, in game versions from `test-31820`
-where that is no longer allowed, the nearest enemy unit within 1,300 map units
-(`"attackers":"nearest"`, a guess). How well the guess agrees with the real
-attacker is measured in [`first-contact.md`](first-contact.md).
+### Snapshot cost
 
-### Size per game
-
-Snapshots cost little time: a 1v1 took about 15 s without them, 16.3 s with a
-snapshot every 5 s and 19.1 s every 1 s, whose file is 4.5 times as big. The
-first 10 minutes of an 8v8 game in format 7 are 3.3 MB of JSON lines, 643 KB
-gzipped and 403 KB of tables
-([cost against format 6](#cost-against-format-6)). For comparison an 8v8
-replay is about 3 MB.
+In the original 1v1 test, simulation took about 15 s without snapshots, 16.3 s
+with one every 5 s and 19.1 s with one every second. Sampling each second made
+the file 4.5 times as big.
 
 ### The tables
 
@@ -603,13 +522,8 @@ fields, those before format 8 none of its ten tables and fewer `resources` and
 full schema, as empty tables and null columns. A state file of a format newer
 than the code is rejected.
 
-Format 5 made two changes for the tables: resources and wind, which change all
-the time and are small, come every second, and finished buildings, which do
-not move, are left out of the snapshots. In format 4 they were 62 to 67% of
-the snapshot rows of 8v8 games, and what stands follows from the unit lines
-(below). Their health is the only thing lost; the `hit` and `damage` lines
-still say when and how hard they were attacked. The widget's own time was the
-same in both formats (0.41 s for the first 10 minutes of an 8v8).
+Finished buildings are reconstructed from unit events, since they do not move.
+They accounted for 62–67% of snapshot rows in the format 4 tests.
 
 The JSON lines stay next to the tables: they are what the engine wrote, they
 are converted again in a fraction of a second when the layout changes, and
@@ -629,37 +543,14 @@ factory or builder that made it.
 the same units, of the same type and team, finished or not, and for units that
 cannot move at the same place.
 
-Results, on every state file there was (186 replays: 72 of format 2, 114 of
-format 4; 24,174 snapshots, 15.7 million unit rows) and on every fifth
-evaluation game (61 AI games of format 3; 6,283 snapshots, 3.0 million unit
-rows), comparing a snapshot with the units after the previous frame, and the
-last snapshot of a game over or shutdown with the units after its own frame:
-
-Units still dying
-: 5,624 rows (0.03%), in every game. A unit that was destroyed stays in the
-  engine's unit list while its death animation plays (up to 50 frames seen),
-  so the snapshot still has it. Format 5 leaves dying units out of snapshots
-
-Units made by the game at the start of the frame
-: 19 rows in 11 replays, all `legdrone`: drones that Legion units launch from
-  the game's scripts. Those run before the widget's `GameFrame`, so a format 4
-  snapshot already has the drones that the rebuilt units only get after the
-  frame
-
-A unit reported destroyed before it was created
-: 3 rows, one unit (a `corak` in one replay): its `destroyed` line came before
-  its `created` line in the same frame, so it is rebuilt as standing until the
-  end. Not seen anywhere else
-
-There were no differences of type, team, being finished or position.
-
-On the format 5 run of the replay above (121 snapshots, 27,551 unit rows) the
-snapshot at the end of the frame and the units rebuilt after the same frame
-differ in one row: a lab whose `created` line has the snapshot's frame but
-came after the snapshot, between two frames. Frame numbers alone cannot tell
-it apart. Everything else matches, including units given, units destroyed
-before they were finished, and the commanders created by the game at the
-start.
+Standing units rebuilt from the events had the right type, team, completion
+state and position in the format 2–4 tests (186 replays and 61 AI games, 18.7
+million unit rows). Timing differences were mostly dying units still present
+in the engine list (5,624 rows). Moving snapshots to the end of each frame and
+leaving dying units out resolved those differences. In the format 5 retest
+(121 snapshots, 27,551 rows), one creation arrived between frames under the
+same frame number, so its order relative to the snapshot could not be
+inferred.
 
 ### Features, reclaim and builders' work (format 6)
 
@@ -783,40 +674,10 @@ On the first game, with the work sampled every 1, 5, 15 and 30 frames:
 Five frames lose almost nothing against every frame and cost a third of the
 time; 30 frames start to miss short jobs and reclaim.
 
-#### Cost against format 5
-
-The same five games and first 10 minutes, each played with the format 5 and
-the format 6 widget, one engine at a time while 8 engines of another batch ran
-on the machine (which sets the wall and simulation times):
-
-| Per game (average of 5) | Format 5 | Format 6 | Change |
-| ----------------------- | -------- | -------- | ------ |
-| Simulation              | 120.9 s  | 118.6 s  | noise  |
-| Widget's own time       | 0.26 s   | 0.75 s   | +0.5 s |
-| JSON lines, raw         | 1.68 MB  | 2.69 MB  | +60%   |
-| JSON lines, gzip        | 355 KB   | 504 KB   | +42%   |
-| Tables                  | 275 KB   | 346 KB   | +26%   |
-
-The widget's own time (summed with `Spring.GetTimer` in its call-ins) grows by
-half a second, under 0.5% of the simulation. Of the 71 KB of tables added,
-`work` is 28 to 38 KB, `features` 11 to 36 KB and `reclaim` 5 to 16 KB; the
-features are mostly the trees and rocks a map starts with (2,638 on Supreme
-Isthmus, 30 KB), the same in every game of the map (below), so a table per map
-instead of per game would save about a tenth.
-
-#### What the games of format 5 can get without playing them again
-
-- **The features a map starts with:** yes. They were identical in type,
-  position, metal and energy in three Supreme Isthmus games from June to
-  November 2026, so one format 6 game per map (and game version, to be safe)
-  gives them to every game.
-- **Wrecks:** only approximately. The `destroyed` lines give the unit type,
-  place and frame, and the unit definition its wreck and metal, but not
-  whether a wreck was left (units destroyed unfinished, self-destructed or
-  blown apart leave a heap or nothing), when it appeared, or when it went.
-- **Reclaim, resurrection, builders' work, the attacker of a destroyed unit:**
-  no. They need the simulation. The replay's commands say what builders were
-  ordered to reclaim, repair or resurrect, not what they did or got.
+In the format 5 versus 6 comparison on five games, the tracking added half a
+second of widget time (under 0.5% of simulation) and 71 KB of tables per game.
+The starting features matched across three Supreme Isthmus games. Reclaim,
+resurrection and the identity of the next wreck need game state.
 
 ### Sight, radar and loaded unit types (format 7)
 
@@ -893,37 +754,11 @@ widget. Each has 16 players in two ally teams.
   frames a unit entered the sight of two ally teams at once, written as one
   line each.
 
-#### Cost against format 6
-
-The same five games, each played with the format 6 and the format 7 widget,
-one engine at a time while 8 engines of another batch ran on the machine:
-
-| Per game (average of 5) | Format 6 | Format 7 | Change  |
-| ----------------------- | -------- | -------- | ------- |
-| Simulation              | 150.7 s  | 148.1 s  | noise   |
-| Widget's own time       | 0.93 s   | 1.00 s   | +0.07 s |
-| JSON lines, raw         | 2.69 MB  | 3.30 MB  | +23%    |
-| JSON lines, gzip        | 504 KB   | 643 KB   | +28%    |
-| Tables                  | 351 KB   | 403 KB   | +15%    |
-
-Of the 52 KB of tables added, the `visibility` table is 37 to 77 KB per game
-(5,500 to 13,400 rows) and the unit types as loaded add 5 KB to the `game`
-table. The sight and radar lines are 49 to 112 KB gzipped. The unit types make
-the header 56 KB instead of 14 KB raw, 10 KB gzipped.
-
-The position of each row is about half of the `visibility` table: without it
-the table is 17 to 39 KB, close to the estimate of the probe below. It is kept
-because a unit that can move is otherwise only placed by the snapshots, every
-5 s, and where a scout was seen is what scouting is about. Sorting the table
-by unit and frame, as `units` and `work` are, makes it 18% smaller than in the
-order of the game.
-
-Before format 7, a probe widget measured three ways of recording sight on two
-of the games: events as above (13 to 14 KB of table for sight, 12 to 13 KB for
-radar, without positions), a mask of the ally teams that see each unit of each
-5 s snapshot (5.5 KB, but a scout that passes between two snapshots is lost),
-and the same mask for every unit, buildings too (7.5 to 8 KB). Events were
-chosen because scouting contacts are often shorter than a snapshot interval.
+In five format 6 versus 7 runs, recording sight and radar added 0.07 s of
+widget time and about 52 KB of tables per game, including 5 KB for the loaded
+unit types. Logging events catches scouting contacts that fall between 5 s
+snapshots. On two games the events without positions cost 25–27 KB, against
+5.5 KB for a sight mask sampled with snapshots.
 
 #### Unit types as the game loaded them
 
@@ -953,29 +788,12 @@ Compared with the unit files of the same game version as `reason8` reads them
   can move and repair as the engine counts it, which the decision table's rule
   that factories do no jobs already overrides.
 
-The decision table still reads the unit files: the games of the context sample
-are of formats 5 and 6.
+#### Recording queue changes
 
-#### Builder and factory queues: what they would cost
-
-Measured before format 8, which writes the queues of builders (not factories)
-as changes
-([below](#damage-health-positions-queues-and-whole-games-format-8)). The
-replay has every order a player gave, but not what is left of a queue when its
-unit finished, failed or skipped an order. A probe copy of the format 7 widget
-wrote a builder's or factory's whole queue at the end of each frame in which
-it got an order or finished one (`UnitCommand`, `UnitCmdDone`, `UnitIdle`,
-`UnitFinished`), when it changed; two of the games:
-
-- 7,600 to 9,100 lines from 238 units, 2.1 to 2.4 MB raw and 165 to 171 KB
-  gzipped: two thirds more JSON and a quarter more gzipped. Factories with
-  long repeat queues make most of it (up to 387 orders in one queue).
-- As a table of one row per order of each queue written, 101,000 rows and 128
-  KB: a third more tables.
-- The widget's own time doubles, from 1.0 s to 1.95 s per game; still about 1%
-  of the simulation.
-- Written as changes (orders added and removed against the previous queue of
-  the unit), the same queues are about 28,000 rows, a quarter of the above.
+In two format 7 probe games, recording full builder and factory queues at each
+change took 101,000 rows and 128 KB. Writing additions and removals took about
+28,000 rows. The longest repeating factory queue had 387 orders. This supports
+storing changes in format 8.
 
 ### Damage, health, positions, queues and whole games (format 8)
 
@@ -1498,11 +1316,6 @@ Simulation
 : whole games 42,913 × 430 to 670 s, 5,100 to 8,000 core-hours with 6 GB of
   RAM per engine; the first 10 minutes only 42,913 × 65 to 100 s, 800 to 1,200
   core-hours (the 100 s assumes the 1.5x slowdown of engines side by side)
-
-Replay files since 2023 still download, 2022 ones do not
-([`dataset.md`](../reference/dataset.md)). Engine 2025.06.24 logs a line about
-a texture atlas several hundred times per second, 23 MB of log for one 8v8
-game, so clean up run dirs.
 
 ## 7. The budget
 

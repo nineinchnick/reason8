@@ -23,14 +23,14 @@ the replay's units.
 
 What can be used:
 
-- `reason8 context rebuild`
-  ([workflow](../reference/workflows.md#rebuilding-the-tables-from-state-format-8)):
-  `context_v4`, `policy_v2`, `army_v4` and their samples, resumable, with a
-  memory bound.
-- The threats' outcome columns of `army_v4`
-  ([reference](../reference/army-dataset.md#threats-and-answers)), measured as
-  `reason8 eval fights` measures the bot's.
-- `reason8 context queues`, to measure the queues against any rebuilt table.
+- The
+  [rebuild workflow](../reference/workflows.md#rebuilding-the-tables-from-state-format-8)
+  uses the measured memory needs to schedule its work. The full rebuild below
+  measured `context_v4`, `policy_v2` and `army_v4`.
+- The threats' outcome columns use the same measures as `reason8 eval fights`
+  ([reference](../reference/army-dataset.md#threats-and-answers)).
+- `reason8 context queues` compares the recorded queues with the replay orders
+  in a rebuilt table.
 - A model trained on these tables can be played: its exported file names state
   format 8, and the bot's library gives such a model units placed each second,
   structures' health and the forgetting of structures gone
@@ -126,12 +126,8 @@ million steps, 1.1 million threats and 15 million moments.
 
 Measured on 60 games of the sample (36 training, 12 validation, 12 test; 1,721
 game minutes, 1,116 of them in the first 20), built both ways with the same
-code: the tables of format 7 from `data/state-v7` with the code before the
-change, those of format 8 from `data/state-v8` with the change, joined row by
-row on their keys over the first 20 minutes. The comparison is a one-off: the
-tables of format 7 and `data/state-v7` are no longer kept, so there is nothing
-to compare with, and `reason8 context check` and `reason8 context queues`
-repeat on any table the checks that last.
+code before and after the format 8 change. The comparison joins each table row
+by its key over the first 20 minutes.
 
 The decision table
 : In the first 20 minutes the two hold the same 702,317 rows with the same

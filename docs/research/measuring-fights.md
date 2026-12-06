@@ -48,10 +48,6 @@ on.
 
 ## The runs
 
-Of these runs, `data/eval` keeps `army-on`, `army-events-off`,
-`army-events-on`, `opening-draws-after` and `opening-draws-after1` (each with
-`-policy-cap1-no-limits-20`); the others are no longer kept.
-
 Supreme Isthmus, the bot (neural policy `neural_policy_v1_no_strategy`,
 `batch_cap` 1, the human-like limits off) against stock BARb, seeds 1 to 5
 from both sides, 20.5 minutes, 10 games a run:
@@ -256,13 +252,8 @@ run without the model, show neither.
 ## Reproduce
 
 ```sh
-# one run: every measure with its interval
-uv run reason8 eval fights data/eval/army-events-on-policy-cap1-no-limits-20
-# a comparison, or the null test of a run against its repeat
-uv run reason8 eval fights data/eval/army-events-off-policy-cap1-no-limits-20 \
-    data/eval/army-events-on-policy-cap1-no-limits-20
-# the threats and games of each run as tables
-uv run reason8 eval fights RUN_A RUN_B --out data/eval/fights
+uv run reason8 eval fights RUN_A
+uv run reason8 eval fights RUN_A RUN_B --out DIR
 ```
 
 A run takes about a minute (10 games, 2 to 6 s each with other engines

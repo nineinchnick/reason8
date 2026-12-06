@@ -36,14 +36,9 @@ answer; in the game they follow the policy's own.
 
 What can be used:
 
-- `reason8 policy prepare|train|score` and the samples in
-  `data/cache/policy_samples_v1` (54 GB): every step of the decision table
-  with its vector, strategy, entities and the orders of its batch, read fast
-  enough that a run of 10 epochs takes 52 minutes on the RTX 4090.
-- `data/models/neural_policy_v1.pt` and the two ablations: the first policy of
-  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md);
-  the one without the strategy runs in the bot's library
-  ([`policy-file.md`](../reference/policy-file.md)).
+- Measured on `policy_v1` and the `neural_policy_v1` trainings. The samples
+  held one step apiece with its input vector, strategy, entities and batch
+  orders (54 GB). Training for 10 epochs took 52 minutes on the RTX 4090.
 - The design points ADR 0006 left open, as the record now states them: a place
   as an anchor and a cell, the network's shape, the strategy summary, and one
   decision per step for the orders of its batch.
@@ -465,19 +460,3 @@ plus a sixtieth of energy):
 - The samples are one per step: the batches that make up the rest of a step
   (quick runs of clicks) and the orders after the 16th of a batch are not
   learned from.
-
-## Reproducing it
-
-The models were trained on the samples of `policy_v1`, which are no longer
-kept. The commands now prepare and read the current tables and samples, so
-they train other models than those measured here.
-
-```sh
-uv run reason8 policy prepare             # about 35 min with 6 processes
-uv run reason8 policy train --epochs 10   # -> data/models/neural_policy_v1.pt
-uv run reason8 policy train --epochs 10 --no-entities --name neural_policy_v1_no_entities
-uv run reason8 policy train --epochs 10 --no-strategy --name neural_policy_v1_no_strategy
-uv run reason8 policy score data/models/neural_policy_v1*.pt --split validation
-uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
-uv run reason8 policy rollout data/models/neural_policy_v1_no_strategy.pt
-```

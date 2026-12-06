@@ -241,18 +241,9 @@ the answer adds nothing to the prediction: with a quarter of the moments
 answered, a gain of 0.05 is 0.2% of the variance, which is what the trees
 found.
 
-## Reproducing
+## Measurement cost
 
-```sh
-uv run reason8 army outcomes                 # -> data/datasets/army_v4_outcomes/
-uv run reason8 army prepare --targets all    # the samples of every gesture
-uv run reason8 army outcome-scores --training-parts 24 \
-    --kept data/scratch/outcome-scores --out outcome-scores.md
-```
-
-The numbers here are from the samples of every gesture of `army_v4` (18.1
-million samples, 14.0 million moments) and its 2,986 games; that table is no
-longer kept, and the commands above read the current one. The outcomes take 7
-minutes with 2 processes, the scores an hour with 4 threads and under 8 GB: 24
-of the 97 chunks of training samples are as many as fit in that, and the 23
-fits are kept so that a stopped run goes on.
+Measured on the 2,986 games of `army_v4` and samples of every gesture (18.1
+million samples, 14.0 million moments). The outcomes took 7 minutes with 2
+processes, and the scores an hour with 4 threads and under 8 GB. Scoring used
+24 of 97 chunks of training samples to fit that memory.

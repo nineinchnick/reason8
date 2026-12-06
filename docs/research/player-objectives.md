@@ -40,8 +40,7 @@ What can be used:
 
 ## The data
 
-The 2,991 games of `data/state-v7` (state format 7, the first 20 minutes; no
-longer kept: the command now reads the whole games of `data/state-v8`): 1,346
+Measured on the first 20 minutes of 2,991 games in state format 7: 1,346
 Supreme Isthmus, 1,346 All That Glitters and 299 Rosetta games, all ranked
 8v8. The winner, each player's start position and role (front, tech, air, sea;
 a "front/tech" position counts as front) and the split come from the opening
@@ -395,6 +394,6 @@ What the state export lacks for better ones:
   s: front line, vision, radar coverage, idle build power), which would check
   the numbers here against the game's and give the front line as the game
   computes it.
-- **The whole game.** 2,047 of the 2,991 games are decided after the state
-  ends at 20:00; measures later in the game, when tech 3 and nukes come, need
-  longer re-simulations.
+- **Late game.** 2,047 of the 2,991 games ended after the measurement window
+  at 20:00. The study could only compare late-game milestones in the games
+  that reached them by then.

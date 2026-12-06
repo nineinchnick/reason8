@@ -31,14 +31,10 @@ the game here.
 
 ## How it was measured
 
-`uv run reason8 policy draws data/models/neural_policy_v1_no_strategy.pt`, on
-the samples of `policy_v1`, which are no longer kept (the command now reads
-the current samples, which need a model trained on them), takes every step of
-the validation split in the first 8 minutes (360,590 steps of 4,741 players),
-the policy's probabilities of its first order masked as the library masks
-them, and for each rule which answers it draws among. Each step is a decision
-as the library makes it with one order a decision (`batch_cap` 1); the later
-orders of a batch are drawn by the same rule. For each rule:
+Measured with `neural_policy_v1_no_strategy` on `policy_v1`: 360,590
+validation steps from the first eight minutes of 4,741 players' games. Each
+rule draws among the first order's probabilities after excluding answers the
+builder cannot give. The same rule is used for later orders in the batch.
 
 agree
 : the chance that the answer drawn is the player's.

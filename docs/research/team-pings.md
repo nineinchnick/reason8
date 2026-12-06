@@ -42,10 +42,8 @@ bot's pings become noise. Code: `reason8/analysis/pings.py`.
 ## Method
 
 Games
-: The 2,991 games of the army table `army_v2` (no longer kept;
-  `reason8 analysis pings` now reads the current army table,
-  [`army-dataset.md`](../reference/army-dataset.md)), 8 against 8, 47,856
-  player-games, their first 20 minutes.
+: The first 20 minutes of 2,991 ranked 8v8 games in `army_v2` (47,856
+  player-games).
 
 Pings
 : Replays keep every map drawing (the `drawings` table of
@@ -143,13 +141,7 @@ how early those begin:
 | 5,000                   |              1.12 |              5.2% |       14.9% |
 | 8,000                   |              0.85 |              6.2% |       17.8% |
 
-## Reproduce
+## Measuring new games
 
-```sh
-# the army table's games and threats with the replays' tables: every table above
-uv run reason8 analysis pings
-# a part of the games
-uv run reason8 analysis pings --splits validation test
-```
-
-It takes about 6 minutes for all splits.
+`reason8 analysis pings` reads the current army and replay tables. Use
+`--splits validation test` to report on held-out games.

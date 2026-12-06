@@ -7,14 +7,10 @@ when to send army, which and where. The rules it has to beat are weak at
 "whether" and "when to pull back" and fair at "which units" and "where".**
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
-Measured on the table's first version (`army_v1`, no longer kept: the commands
-below build and read the current table,
-[reference](../reference/army-dataset.md)), which counted a sighting when
-enemy army entered radar rather than sight; it holds the 2,991 games of the
-policy table: 16.4 million army steps (27.8 million gestures with held-button
-repeats), 720,000 threats, and 11.3 million decision points of a model
-consulted every 5 s while a threat is open, plus one quiet moment per threat.
-It is built in 22 minutes with 6 processes and takes 2.6 GB.
+Measured on `army_v1`, where radar contact counted as a sighting. It covers
+2,991 games, 16.4 million army steps (27.8 million gestures including
+repeats), 720,000 threats and 11.3 million decision points. The build took 22
+minutes with 6 processes and occupied 2.6 GB.
 
 At a decision point during a threat, players send army there from farther away
 in the next 5 s at 12.8% of points, pull army near it away at 9.3%, move army
@@ -44,8 +40,8 @@ The rules to beat, on the 299 validation games:
 
 What can be used:
 
-- `reason8 context army` builds the table; `reason8 context army-baselines`
-  prints every table below ([commands](../reference/commands.md)).
+- The same rules can be measured on the current table with
+  `reason8 context army-baselines` ([commands](../reference/commands.md)).
 - A model should first beat the log-loss of 0.351 on "whether", a Jaccard of
   60.1% on "which units", 53.9% within 400 on "where" and 35.7% within 10 s on
   "when to pull back", on the same rows.
@@ -61,11 +57,6 @@ threats and hurt events of
 [`answering-the-enemy.md`](answering-the-enemy.md#threats), and every command
 of their replays. Code: `reason8/context/army.py`, `army_loader.py`,
 `army_baselines.py`.
-
-```sh
-uv run reason8 context army              # -> data/datasets/army_v5/
-uv run reason8 context army-baselines    # every table below (1.5 min)
-```
 
 ## What the table holds
 
@@ -209,7 +200,7 @@ Players do not wait for a threat to go quiet before moving units on.
 
 ## What the data lacks
 
-None of these stops a first model.
+These limits describe the measured table.
 
 The units' orders
 : A unit's current order is the last step that went to it: 81 to 88% of own

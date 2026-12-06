@@ -47,20 +47,14 @@ shoots at which, and where units were between 5 s snapshots.
 
 What can be used:
 
-- **`reason8 analysis army`** writes, per game, every gesture with its units
-  by class, its resolved target and where its place lies; every threat with
-  what the player did after it and at a matched quiet moment; and every fight.
-  It takes 70 minutes with 6 processes for 2,991 games and fills 4.7 GB in
-  `data/answering/`; `--report` prints every table below.
-- **The threat definitions** ([below](#threats)), to give the builders' policy
-  and a first army model the events they should answer.
+- **The threat definitions** ([below](#threats)) feed the
+  [army table](../reference/army-dataset.md). The study extracted 4.7 GB of
+  gestures, threats and fights in 70 minutes with 6 processes.
 - **The rules to beat** ([below](#baselines)) for an army order's target and
   place, and for where defences go.
 - **A design for an army-order table** ([below](#an-army-order-table)), which
   is not built yet.
-- **What the bot should decide first** ([recommendation](#recommendation)):
-  send groups to threats and away from them, put defences where own units are
-  hurt, and move the commander and builders out of danger.
+- The timing and locations of players' responses to different threats.
 
 ## The data
 
@@ -71,17 +65,9 @@ command of their replays in the replay tables. 47,855 player-games, 47,682
 with a skill. Code: `reason8/analysis/army.py`, `army_report.py` and
 `unit_classes.py`.
 
-```sh
-uv run reason8 analysis army            # -> data/answering/parts/
-uv run reason8 analysis army --report   # every table below
-```
-
-The command now reads the current policy and decision tables, whole games of
-state format 8, so a run from scratch measures the first 20 minutes of the
-same games from other tables, and its numbers can differ from those here. The
-parts the tables here were printed from are no longer kept, so `--report`
-needs a new run first. Keep `data/answering/unit_classes.parquet`, which the
-army table and the evaluation read.
+For the current analysis command and its inputs, see the
+[command reference](../reference/commands.md). The army table and evaluation
+read the unit-class file written by this analysis.
 
 Unit classes
 : Each unit type has a class from its unit file

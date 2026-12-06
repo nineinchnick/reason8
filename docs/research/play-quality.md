@@ -90,10 +90,8 @@ score of how well someone played a game, computed from what they did in it:
 first what others use, then candidates measured on our re-simulated games.
 Code: `reason8/analysis/play_quality.py`.
 
-```sh
-uv run reason8 analysis play-quality             # data/state -> data/play-quality/
-uv run reason8 analysis play-quality --report    # the tables below
-```
+For a new measurement, run `reason8 analysis play-quality` with the current
+state tables and `reason8 analysis play-quality --report` to print its scores.
 
 ## 1. Prior work
 
