@@ -9,9 +9,10 @@ Usage::
     # the A/A test: stock BARb against itself, the same way
     uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 
-ADR 0003 judges the bot in the game: its economy at first contact must be at least that of
-stock BARb at the same position. A game is two teams of 8 AIs on the map's recommended
-positions (`reason8.bot.game`). Every seed is played twice: in game ``a`` the evaluated AI
+The bot is judged in the game: its economy at 10:00 and at 20:00 must be at least that of
+stock BARb at the same position, so a game runs to 20:30 by default. A game is two teams
+of 8 AIs on the map's recommended positions (`reason8.bot.game`). Every seed is played
+twice: in game ``a`` the evaluated AI
 (`--ai`) is the first ally team, with the first side (Armada), and the opponent
 (`--opponent`) the second; in game ``b`` they swap. So at every position and with every
 faction each AI plays once per seed, and the two games of a seed compare the AIs on the same
@@ -299,9 +300,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default="10",
         help="10 (1 to 10, the default: 20 games, ADR 0003), 5-12 or 1,4,9",
     )
-    parser.add_argument("--minutes", type=float, default=8.5, help="game time of each game")
+    parser.add_argument(
+        "--minutes", type=float, default=20.5, help="game time of each game (default 20.5)"
+    )
     parser.add_argument("--jobs", type=int, default=6, help="games at a time (about 6 GB each)")
-    parser.add_argument("--timeout", type=float, default=1800, help="seconds per game")
+    parser.add_argument("--timeout", type=float, default=3000, help="seconds per game")
     parser.add_argument(
         "--ai-option",
         action="append",

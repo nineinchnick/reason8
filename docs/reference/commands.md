@@ -176,16 +176,15 @@ order and what each one talks to.
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings|breakdown|fights`
-: Play 8v8 games against stock BARb. For a comparison, play to 20:30
-  (`--minutes 20.5`) and report built metal at 10:00 and 20:00 in separate
-  reports (`--at-seconds 600` and `--at-seconds 1200`). Tell the bot's builds
-  until first contact from human openings with a classifier; break every
-  team's game down by minute (made, lost and where, killed, standing, army,
-  stalls, idle build power), for the bot's games or for human games on a map,
-  with `--summary` the army's measures per AI (extractors, losses at home and
-  at the front, fighters); measure the fights at every threat and the economy
-  at 10:00 of one run, or compare two and say whether they differ
-  ([workflow](workflows.md#paired-evaluation-games)).
+: Play 8v8 games against stock BARb, to 20:30 (`--minutes` for another
+  length), and report built metal at 10:00 and 20:00 (`--at-seconds` for other
+  times). Tell the bot's builds until first contact from human openings with a
+  classifier; break every team's game down by minute (made, lost and where,
+  killed, standing, army, stalls, idle build power), for the bot's games or
+  for human games on a map, with `--summary` the army's measures per AI
+  (extractors, losses at home and at the front, fighters); measure the fights
+  at every threat and the economy at 10:00 of one run, or compare two and say
+  whether they differ ([workflow](workflows.md#paired-evaluation-games)).
 
 `eval scenario|scenario-compare|scenario-from-state`
 : Play short games from a fixed situation (a scenario file: a raid on the
