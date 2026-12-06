@@ -26,8 +26,7 @@ enemy is measured in
 orders go to the army, most are moves to a place with a few units, and after
 an attack on the front 52% of players send army within 15 s. Threats overlap,
 and a model that answered each on its own passed the same units from answer to
-answer
-([`answering-threats-together.md`](../research/answering-threats-together.md)).
+answer ([`army-model.md`](../research/army-model.md)).
 
 Two networks were built, one for builders and factories and one for the army,
 trained apart on tables of their own. That made each easy to train, test and

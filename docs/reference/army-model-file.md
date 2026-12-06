@@ -3,8 +3,8 @@
 The file the bot's library reads the army model of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 from, how the library evaluates it, and the test vectors that check it. The
-network and its training are in [`army-model.md`](../research/army-model.md);
-what the bot does with it in experiments is in
+[experiments on the network](../research/army-model.md) compare separate and
+joint answers; what the bot does with it in experiments is in
 [`in-game.md`](in-game.md#answering-threats).
 [Machine-learning terms](architecture.md#the-terms). The code is
 `reason8/army/export.py`, `ai/native/Network.h` and `ai/native/ArmyModel.h`.

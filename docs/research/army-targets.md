@@ -34,7 +34,7 @@ What can be used:
 
 Three changes, each on its own and together, to an army model that otherwise
 is the one that answers all open threats together
-([`answering-threats-together.md`](answering-threats-together.md)):
+([`army-model.md`](army-model.md)):
 
 cleaner targets
 : Gestures of units that only pass by a threat are not learned as answers to
