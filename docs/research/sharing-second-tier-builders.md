@@ -1,13 +1,5 @@
 # How players share second-tier builders
 
-One player of a team builds the second-tier factory and gives a builder to
-each teammate. This is how a team of players reaches the second tier, and what
-the bot follows
-([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)).
-Measured on 2,097 players' games of 8 against 8 on three maps (All That
-Glitters, Supreme Isthmus, Rosetta), from the units given and the resources
-sent in the replays and the state of each team.
-
 ## Summary
 
 **One teammate techs for the whole side, gives away the first builders it
@@ -30,6 +22,16 @@ What can be used from it:
 - **Paying.** About a builder's price (a median of 448 metal), sent once,
   before the gift, by a team that keeps about 200 metal after it.
 - **No request.** 93% of gifts follow no ping or chat of the receiver.
+
+## Context
+
+One player of a team builds the second-tier factory and gives a builder to
+each teammate. This is how a team of players reaches the second tier, and what
+the bot follows
+([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)).
+Measured on 2,097 players' games of 8 against 8 on three maps (All That
+Glitters, Supreme Isthmus, Rosetta), from the units given and the resources
+sent in the replays and the state of each team.
 
 ## The giver
 

@@ -11,6 +11,7 @@ by 0.03 to 0.06 of an exchange that runs from -1 to 1, but a pull back gains
 as much as a send, which is what a player who is looking at the fight would
 give, not what the order does. Weighting imitation by this outcome would
 reward the states players were in, not the answers they gave.**
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 

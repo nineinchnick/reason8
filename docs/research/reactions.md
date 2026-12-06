@@ -1,13 +1,5 @@
 # How long players take to answer an idle unit
 
-A factory that finishes its queue, or a builder that finishes its last task,
-goes idle. BAR's interface lists idle factories and builders, and players use
-the list to give them new orders. How long that takes is how long the bot
-waits before giving an idle unit orders
-([ADR 0004](../decisions/0004-play-under-human-like-limits.md)): attention,
-not reflexes, sets the pace of a real player. Code:
-`reason8/analysis/reactions.py`.
-
 ## Summary
 
 Players are slow to answer an idle unit, whatever their skill: attention, not
@@ -23,6 +15,16 @@ in the first 10 minutes of 300 games.
 Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): the bot
 waits a delay drawn from these, by kind of unit, game phase and skill band
 ([below](#what-the-bot-does-with-it)).
+
+## Context
+
+A factory that finishes its queue, or a builder that finishes its last task,
+goes idle. BAR's interface lists idle factories and builders, and players use
+the list to give them new orders. How long that takes is how long the bot
+waits before giving an idle unit orders
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)): attention,
+not reflexes, sets the pace of a real player. Code:
+`reason8/analysis/reactions.py`.
 
 ## Method
 
@@ -153,16 +155,12 @@ band and phase are in `--report`):
 
 ## What the bot does with it
 
-Decided in [ADR 0004](../decisions/0004-play-under-human-like-limits.md): an
-idle factory or builder of the bot waits a delay drawn from the clicked delays
-of its band (30-40) answered within the minute, by kind of unit and phase of
-the game, and one look then gives it as much work as a player's look: about
-six units for a factory and one or two orders for a builder, the mean a
-player's idle unit starts between two idle events.
-`reason8 bot export-reactions` writes both into `ai/Reason8/reactions.json`.
-The bot does not copy the share of idle units players leave without an order
-for a minute: drawn blindly, that left a bot's first factory idle for 182 of
-its first 223 seconds in a lobby game, with its commander assisting it.
+The measurements inform the delays and batch sizes in
+[ADR 0004](../decisions/0004-play-under-human-like-limits.md).
+`reason8 bot export-reactions` writes them into `ai/Reason8/reactions.json`.
+One lobby test also drew waits longer than a minute at the rate seen in
+replays. In that game a bot's first factory spent 182 of its first 223 seconds
+idle, with its commander assisting it.
 
 ## Limits
 

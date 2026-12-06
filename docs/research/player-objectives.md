@@ -17,6 +17,7 @@ at equal team economy. Their teams win 38 to 41% of games whether the front
 fell at 6:00 or at 17:00, 8 to 10 points fewer than the economy at 5:00
 predicts, and the odds ratio per minute held is 1.003 (0.992 to 1.015). Fronts
 that never fell won 4.8 points more than predicted.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 

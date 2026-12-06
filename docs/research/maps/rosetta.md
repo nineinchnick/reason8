@@ -1,10 +1,5 @@
 # Rosetta 1.4.4
 
-The small third map of the slice, played by much stronger lobbies than the
-other two: a dry asteroid, two teams of 8 on the long edges, a front line of
-five. Like All That Glitters it has three roles. Method, sample and the terms
-used in the tables are in [`README.md`](README.md).
-
 ## Summary
 
 Rosetta's meta, like All That Glitters', is the role: builds name the role in
@@ -19,6 +14,13 @@ three: 81 games, 73 to 82 openings per position.
 
 It is the slice's small test of whether what holds on the other two maps
 carries over to a third map and to stronger lobbies.
+
+## Context
+
+The small third map of the slice, played by much stronger lobbies than the
+other two: a dry asteroid, two teams of 8 on the long edges, a front line of
+five. Like All That Glitters it has three roles. Method, sample and the terms
+used in the tables are in [`README.md`](README.md).
 
 ## The map
 

@@ -13,10 +13,11 @@ to as many threats, a few seconds later, and pulls back a little less often.
 The enemy seen, the remembered enemy and the hurt units add nothing offline
 once the threat's own features are there, and a model without all three sends
 about 3% less when it decides from its own orders. Training four times longer
-moves the scores by a few tenths.** It decides each threat on its own; the
-model the bot plays now decides all open threats together, from inputs without
-what the team could not know
+moves the scores by a few tenths.** This model decided each threat on its own.
+A later experiment decided all open threats together using information
+available to the team
 ([`answering-threats-together.md`](answering-threats-together.md)).
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 On the 285 test games (ADR 0016), against the best rule on the same rows:
 
@@ -358,9 +359,9 @@ better at whether (log-loss −0.0022, −0.0025 to −0.0019; 0.2327 against
 and the same at where (−0.0, −0.2 to +0.1) and pull backs (+0.2, −0.1 to
 +0.5). The 4-epoch model's scores stand, within a few tenths.
 
-Scored once on the 285 test games, the converged model (the one the bot plays)
-has a log-loss of 0.2353 (0.2302–0.2400) at whether to send against 0.2374 for
-the 4-epoch model and 0.3554 for the best rule, an AUC of 0.899, a Jaccard of
+Scored once on the 285 test games, the model trained for 16 epochs has a
+log-loss of 0.2353 (0.2302–0.2400) at whether to send against 0.2374 for the
+4-epoch model and 0.3554 for the best rule, an AUC of 0.899, a Jaccard of
 72.7% for which units, 77.9% within 400 for where, and 39.4% of pull backs
 within 10 s (p > 0.10, chosen on this split); its most likely answer is the
 player's at 67.2% of points.

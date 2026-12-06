@@ -14,6 +14,7 @@ All That Glitters and Rosetta, both within chance; pooled over the three maps
 ×1.05 (×1.01 to ×1.09). The training of seed 2 was as good on Supreme Isthmus
 (×1.10) and no better elsewhere (×0.96 and ×1.01). Seed 1 is the policy the
 bot plays, `neural_policy_v2_no_strategy`.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 More games still help the score on replays, slowly: 63.6%, 65.8% and 67.2%
 from a quarter, a half and all of the training games, so another doubling is
@@ -91,7 +92,8 @@ and a run is compared with the run of the first policy in its batch
 
 ```sh
 uv run reason8 bot build --policy neural_policy_v2_no_strategy ...
-uv run reason8 eval games --seeds 10 --minutes 20.5 \
+uv run reason8 eval games --data-dir data/bar --game "<game version>" \
+    --engine-dir "<engine copy for this policy>" --seeds 10 --minutes 20.5 \
     --ai-option reaction_delays=off --ai-option command_budget=off \
     --ai-option batch_cap=1 --out data/runs/<run>
 uv run reason8 eval fights data/runs/<first policy> data/runs/<run>

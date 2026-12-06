@@ -12,6 +12,7 @@ games to the current ones helps a little; a cut at the last patch that changed
 openings would keep only 30% of the Isthmus slice. No unit was renamed; one
 Legion unit used in openings was removed. The sample is small and on one map:
 a shift under about a point of accuracy would not show.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What to use: train across patches, check each new patch with the
 [routine](#routine-after-a-patch) below, and record what a model was trained
@@ -55,10 +56,10 @@ versions; `reason8.game.versions.build_number()` reads it.
 
 Sources: the game's
 [`changelog.md`](https://github.com/beyond-all-reason/Beyond-All-Reason/blob/master/changelog.md)
-(`changelog.txt` until September 2026), the pull requests that changed it, and
-the pull requests labelled "Scheduled Balance Release". The version is the
-first release whose history contains the patch's merge commit; the date is
-that release. A patch merged without a changelog entry would be missing here.
+(`changelog.txt` until September 2026), the commits that changed it, and
+scheduled balance releases. The version and date are those of the first
+release whose history contains the patch's merge commit. A patch merged
+without a changelog entry would be missing here.
 
 "Changes openings" marks patches that touch the cost, build time or build
 power of what players order in the first minutes: first-tier economy,
@@ -69,7 +70,7 @@ their `Beyond All Reason` prefix.
 
 **Season 3** — `test-29241-5b8d492`, 2026-01-08
 : *Source:*
-  [pull request 6583](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6583)
+  [`f915b5e5`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/f915b5e550c87c4e9ceace25b7761b4f06174f8f)
 : *Changes:* T1 aircraft plants 60 metal cheaper, hovercraft platforms
   cheaper, construction turrets 210 → 230 metal, T2 factories 300 metal
   cheaper with twice the build power, T2 units take about 30% longer to build,
@@ -78,52 +79,52 @@ their `Beyond All Reason` prefix.
 
 **Shield rework** — `test-29251-74281f6`, 2026-01-10
 : *Source:*
-  [pull request 6625](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6625)
+  [`cc5cf5c6`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/cc5cf5c6d09c4d1224a56aba0ef75bcaaef17cd4)
 : *Changes:* shields block projectiles instead of bouncing them (a lobby
   option before that)
 : *Changes openings:* no
 
 **February balance patch** — `test-29466-a701d9c`, 2026-02-16
 : *Source:*
-  [pull request 6801](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6801)
+  [`8210aa6f`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/8210aa6f86afc45b4b256c0bf2f1989cc539b507)
 : *Changes:* radar health, mines, T2 units, idle auto-heal
 : *Changes openings:* no
 
 **Brake rate and sight distance** — `test-30051-5a2ce0d`, 2026-05-04
 : *Source:*
-  [pull request 7542](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7542)
+  [`07bfd5f7`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/07bfd5f797c7d3e382410c8c810c097ac93f3807)
 : *Changes:* minimum brake rate and sight distance for vehicles and bots
 : *Changes openings:* no
 
 **May balance patch** — `test-30236-cdfd0a0`, 2026-05-29
 : *Source:*
-  [pull request 7620](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7620)
+  [`26e923fe`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/26e923fee68d15f41f93b14bb90db03d58766275)
 : *Changes:* T1 bot constructors +70 health, Stout, Brute, Pounder and Rover
   take longer to build, Pawn and Blitz weaker against aircraft
 : *Changes openings:* yes
 
 **Commando patch** — `test-30299-e09aa5c`, 2026-06-05
 : *Source:*
-  [pull request 7853](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/7853)
+  [`ae231aea`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/ae231aea09a61c32040bcf65e46bd804a2395ca6)
 : *Changes:* Commando
 : *Changes openings:* no
 
 **July balance patch** — `test-30755-148afa8`, 2026-07-23
 : *Source:*
-  [pull request 8333](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8333)
+  [`0a07d1e2`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/0a07d1e22e8686928b783497cd47a1c89950a8ff)
 : *Changes:* Stout and Brute +10% build time, Rover 1000 → 1100 build time,
   Grunt 42 → 43 metal, stronger anti-air turrets, dearer T2 fighters
 : *Changes openings:* yes
 
 **Naval anti-air** — `test-30874-203ff94`, 2026-08-05
 : *Source:*
-  [pull request 8621](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8621)
+  [`06ee0d39`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/06ee0d39149d930ff3dbb1845bbc24cea38d68e4)
 : *Changes:* floating anti-air turrets match the land ones
 : *Changes openings:* no
 
 **August balance patch** — `test-31075-1913fe9`, 2026-08-25
 : *Source:*
-  [pull request 8726](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/8726)
+  [`fce4e376`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/fce4e3761141b24bd4b97fb7b4369970f236abdd)
 : *Changes:* T1 and seaplane air constructors 35% cheaper in energy, 35%
   faster to build and 35% slower; stronger nukes; Legion's basic metal
   extractor brought in line with the others and its T1.5 extractor removed
@@ -131,47 +132,46 @@ their `Beyond All Reason` prefix.
 
 **Air constructors and mobile jammers** — `test-31357-b06bb1a`, 2026-09-19
 : *Source:*
-  [pull request 9218](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9218)
+  [`901d8a61`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/901d8a618203d7deed6e5ea1cb1a3882de89124a)
 : *Changes:* T1 air constructors lose 10 build power; mobile jammer speeds and
   costs
 : *Changes openings:* yes
 
 **Vertical missile launchers** — `test-31479-433a460`, 2026-10-01
 : *Source:*
-  [pull request 9415](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9415),
+  [`61731fa4`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/61731fa4afb21c01e223011c63a83cb1d9892b56),
   follow-up
-  [9489](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9489) in
-  `test-31510-18d8f9a`
+  [`a036bba4`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/a036bba4572c064ccc57e532a3febf9fe039db6c)
+  in `test-31510-18d8f9a`
 : *Changes:* flight paths, damage and costs of missile units and buildings
 : *Changes openings:* no
 
 **Turrets, anti-air and missile flight** — `test-31720-0f97aa5`, 2026-10-23
-: *Source:* pull requests
-  [9752](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9752),
-  [9731](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9731),
-  [9505](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9505),
-  [9496](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/9496)
+: *Source:*
+  [`e3f1ff58`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/e3f1ff5878758d08e424c7648e90f1ad05f3520b),
+  [`8c45a4c9`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/8c45a4c9c38e06f88b38ed8bb0a4d759b60847b2),
+  [`69ca654a`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/69ca654adde150bded45bd5292b1027f100d3351),
+  [`283228f2`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/283228f24a787bb4f12b1b185c3a4bab079b2e13)
 : *Changes:* light laser turrets aim before the enemy is in range, anti-air
   missiles retarget, mobile missile flight reverted, minelayers brake faster
 : *Changes openings:* no
 
 **Navy standardisation** — `test-31891-0460365`, 2026-11-08
 : *Source:*
-  [pull request 10016](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/10016)
+  [`b3b1d632`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/b3b1d6327d5a654f4e8c3037d4fdd6201d923365)
 : *Changes:* naval mines, radars and nuclear submarines match the land ones
 : *Changes openings:* no
 
 Two older patches are in the list because the 12 months start under them: the
 **July 2025 balance patch** (`test-28407-2b4777c`,
-[pull request 5543](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/5543):
+[`18ed93d1`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/18ed93d1341704326d88aa044b46711cb4e266e7):
 T1 factories 150 metal cheaper with 100 → 150 build power, commander 25 → 30
 energy) and the **August 2025 balance patch** (`test-28548-1d44e99`,
-[pull request 5736](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/5736)).
+[`6a36d146`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/6a36d1469a47668a553497d4eda7c3607aee1c5c)).
 
-**Legion** gets its own patches almost every month (pull requests 6408, 6441,
-6586, 6754, 6926, 7003, 7276, 7902, 8266, 9258, 9519, 9995). They are not in
-`BALANCE_PATCHES`: Legion is 3% of players in the slice, too few to measure,
-and the faction is still behind a lobby option.
+**Legion** received separate patches almost every month in this period. They
+are outside `BALANCE_PATCHES`: Legion is 3% of players in the slice, too few
+to measure, and the faction is still behind a lobby option.
 
 ### Lobby options that change balance
 
@@ -190,7 +190,7 @@ the 142 sampled ranked games (below), **only 38 had none of them on**:
 
 Options come and go with releases: `community_balance_patch` was added in
 build 29214
-([pull request 6550](https://github.com/beyond-all-reason/Beyond-All-Reason/pull/6550))
+([`9089ea46`](https://github.com/beyond-all-reason/Beyond-All-Reason/commit/9089ea46e2b4cc622aa5cc92d75c7f9239a1fd81))
 and is last seen in the sample in build 31001; `shieldsrework` ended when the
 shield rework became part of the base game in build 29251. The match dumps
 don't have lobby options; the parsed replay does (`modoptions`).

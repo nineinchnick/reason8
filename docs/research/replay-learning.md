@@ -1,20 +1,5 @@
 # Learning a policy from replays, then improving it by play
 
-What the closest prior work says about learning a real-time strategy policy
-from human replays and then improving it by playing, and what Reason8's neural
-policy
-([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
-takes from it. Drift, masking and skill as an input, which apply to the trees
-as well, are in [`builder-model-prior-work.md`](builder-model-prior-work.md).
-
-**How it was read.** Every claim links its source. Papers were read in full
-text unless marked otherwise; AlphaStar's supplementary files
-(`detailed-architecture.txt`, `pseudocode.zip`) were read from the
-[Nature article's supplementary data](https://www.nature.com/articles/s41586-019-1724-z#Sec27);
-code was read at the commits linked. All figures are the sources' own.
-Statements marked *(our inference)* are our conclusions or estimates, not
-something a source says.
-
 ## Summary
 
 Nobody has learned a strong RTS policy from replays with compute like ours,
@@ -29,7 +14,7 @@ only the weakest built-in bots, and not reliably. Learning from outcomes on
 top worked offline only when it kept the policy close to the cloned one, and
 online only at a scale we cannot afford. Our data is about 2% of Unplugged's
 games, but our policy decides far less: only builders' orders, not every
-click.
+click. [Machine-learning terms](../reference/architecture.md#the-terms).
 
 What to use:
 
@@ -63,6 +48,23 @@ The first neural policy was built on the first four, with two sizes changed by
 measurement ([`neural-policy.md`](neural-policy.md#two-sizes-changed)), and
 ADR 0006 states the design as built. The steps after behaviour cloning are
 untried.
+
+## Context
+
+What the closest prior work says about learning a real-time strategy policy
+from human replays and then improving it by playing, and what Reason8's neural
+policy
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
+takes from it. Drift, masking and skill as an input, which apply to the trees
+as well, are in [`builder-model-prior-work.md`](builder-model-prior-work.md).
+
+**How it was read.** Every claim links its source. Papers were read in full
+text unless marked otherwise; AlphaStar's supplementary files
+(`detailed-architecture.txt`, `pseudocode.zip`) were read from the
+[Nature article's supplementary data](https://www.nature.com/articles/s41586-019-1724-z#Sec27);
+code was read at the commits linked. All figures are the sources' own.
+Statements marked *(our inference)* are our conclusions or estimates, not
+something a source says.
 
 ## The sources
 
@@ -177,14 +179,26 @@ conditioned on the ones before: action type, delay, queued, the units that
 act, then either a target unit or a target location
 (`detailed-architecture.txt`; Extended Data Table 2):
 
-| head           | how it chooses                                                          |
-| -------------- | ----------------------------------------------------------------------- |
-| action type    | 16 residual blocks, logits gated by scalar context                      |
-| delay          | one of 128 game steps to wait before the next observation               |
-| queued         | 2 logits: queue behind the current order or replace it                  |
-| selected units | a pointer over the entities, drawn up to 64 times, with an end token    |
-| target unit    | a pointer over the entities                                             |
-| location       | the map features upsampled to a 256×256 grid, masked by the action type |
+Action type
+: 16 residual blocks, with raw scores adjusted using the context numbers.
+
+Delay
+: One of 128 game steps to wait before the next observation.
+
+Queue
+: Two scores, one for queuing behind the current order and one for replacing
+  it.
+
+Selected units
+: One unit at a time from the entity list, up to 64. A stop answer ends the
+  selection.
+
+Target unit
+: One target from the entity list.
+
+Location
+: The map inputs scaled up to a 256×256 grid, with possible locations
+  restricted by the action type.
 
 A place is a cell of a grid over the whole map; a target is a pointer into the
 entity list. No action takes both. The pointer heads are masked to the units

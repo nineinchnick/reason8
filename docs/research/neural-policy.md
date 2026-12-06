@@ -19,6 +19,7 @@ structure of a step lands a median 225 map units from the player's place,
 about where building at the builder would (246); later structures of a drag
 land a median 80 away. Whether a batch goes on is right 92% of the time
 against 82% for the rate of its kind of order.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 The single entities are what helps: without them the network is 1.2 points
 worse at the answer and cannot point at anything. The strategy summary adds
