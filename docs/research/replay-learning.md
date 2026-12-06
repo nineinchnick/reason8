@@ -629,9 +629,10 @@ sources add three things:
   on Supreme Isthmus, economy at 10:00 only, for every candidate; the full
   comparison only for the finalists.
 - **A fixed panel at the end**: stock BARb, `BARbLimited`, the bot with the
-  trees of ADR 0007, and the first cloned policy, each kept as it is. Elo with
-  stock BARb at 0, and robustness as the worst result against any of them.
-  Losing to an older version of itself is the forgetting AlphaStar measured.
+  trees it played first (built from an older commit: the trees are removed),
+  and the first cloned policy, each kept as it is. Elo with stock BARb at 0,
+  and robustness as the worst result against any of them. Losing to an older
+  version of itself is the forgetting AlphaStar measured.
 - **Temperature as a setting of the evaluation**, tried at 1.0 and 0.8, next
   to the 10% threshold the trees use.
 

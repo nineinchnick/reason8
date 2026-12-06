@@ -18,16 +18,15 @@ remove its outputs and the same command builds only them.
 ``--memory`` is what the processes of a step may take together, in GB: the steps that join
 games in several processes run as many as fit in it by the peak one was measured to take
 (`PEAK_GB`), at most ``--workers``; where one chunk of games takes far more than the others
-(`LARGEST_GB`), as many as fit beside that one. The command's own process takes up to 4.7 GB
-besides,
-while the policy's samples score the held-out steps with the trees; the decision table is
+(`LARGEST_GB`), as many as fit beside that one. The command's own process took up to 4.7 GB
+besides when it also scored the trees, which it no longer does; the decision table is
 joined in it when only one process fits. For a hard bound, run the command under a memory
 limit of the system, such as ``systemd-run --user --scope -p MemoryMax=24G``: the limit
 counts the files the steps have just written too, so it is reached without harm.
 
-The decision table keeps the unit roles of the trees' file the policy's samples take their
-vector from (``--trees``), and adds those the whole games need: the samples read the
-trees' columns from it.
+The decision table keeps the unit roles of the definition of the inputs and answers the
+policy's samples take their vector from (``--inputs``, `reason8.context.inputs_and_answers`),
+and adds those the whole games need: the samples read the definition's columns from it.
 """
 
 from __future__ import annotations
@@ -41,10 +40,9 @@ from pathlib import Path
 import polars as pl
 
 from reason8.army import samples as army_samples
-from reason8.context import army, policy
+from reason8.context import army, inputs_and_answers, policy
 from reason8.context import table as decision_table
 from reason8.context.sample import sample_file
-from reason8.models.ngram import models_dir
 from reason8.openings import dataset as openings
 from reason8.paths import data_dir
 from reason8.policy import samples as policy_samples
@@ -66,7 +64,6 @@ PEAK_GB = {
 #: table's memory grows with a chunk's rows, and one chunk of 10 games of the 2,986 has
 #: 1.34 million rows where the next has 0.6 million and the median 0.25 million.
 LARGEST_GB = {"policy": 14.0}
-TREES = Path("whole_game") / "builder_v2.json"
 
 
 def workers_for(step: str, memory_gb: float, most: int) -> int:
@@ -95,7 +92,6 @@ def names(suffix: str) -> dict[str, Path]:
 def rebuild_policy(args: argparse.Namespace, log) -> None:
     found = names(args.suffix)
     decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
-    trees = args.trees or models_dir() / TREES
     if complete(decisions):
         log(f"{decisions} is complete")
     else:
@@ -107,7 +103,7 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             source=openings.dataset_dir(),
             states=args.state_dir,
             sample_path=args.sample,
-            keep_roles=decision_table.roles_of_trees(trees),
+            keep_roles=inputs_and_answers.load(args.inputs).roles,
             games_per_chunk=decision_table.GAMES_PER_CHUNK,
             workers=workers,
             log=log,
@@ -133,7 +129,9 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
         workers = workers_for("policy samples", args.memory, args.workers)
         steps = data_dir() / "scratch" / f"{cache.name}-steps"
         log(f"writing {cache} with {workers} processes (steps in {steps})")
-        policy_samples.prepare(decisions, tables, trees, cache, workers, steps_dir=steps, log=log)
+        policy_samples.prepare(
+            decisions, tables, args.inputs, cache, workers, steps_dir=steps, log=log
+        )
 
 
 def rebuild_army(args: argparse.Namespace, log) -> None:
@@ -166,7 +164,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workers", type=int, default=8, help="the most processes of a step")
     parser.add_argument("--sample", type=Path, default=sample_file(), help="the games")
     parser.add_argument("--state-dir", type=Path, default=decision_table.state_dir())
-    parser.add_argument("--trees", type=Path, default=None, help=f"default: <models>/{TREES}")
+    parser.add_argument(
+        "--inputs",
+        type=Path,
+        default=None,
+        help="the definition of the inputs and answers the models share "
+        f"(default: <models>/{inputs_and_answers.RELATIVE_PATH})",
+    )
     parser.add_argument(
         "--suffix", default="", help="added to every output's name, e.g. -sample for a trial"
     )

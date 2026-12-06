@@ -45,13 +45,12 @@ Measured on
   re-simulated games. Test split: 285 games, 773,483 steps, every step scored,
   one row per step (the order view), with the mask of the answers the builder
   can never give
-  ([ADR 0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
+  ([ADR 0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
   The n-grams are trained on the steps of the table's training games.
 
 ```sh
-uv run reason8 model score data/models/builder_v1.json data/models/whole_game/builder_v2.json \
-    data/models/whole_game/builder_v2_no_skill.json \
-    --table data/datasets/context_v3 --split test --reference builder_v1
+# the trees and the n-grams were scored with `reason8 model score`, removed
+# with the trees
 uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
 ```
 
@@ -67,9 +66,10 @@ uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
 | neural policy `neural_policy_v1_no_strategy` | 62.6% (62.2–62.9) | 1.145 (1.134–1.156) |
 | neural policy `neural_policy_v1_no_entities` | 61.5% (61.1–61.8) | 1.203 (1.193–1.213) |
 
-`builder_v2` is the trees' baseline; `neural_policy_v1_no_strategy` is the
-first policy the bot played, and its successor on whole games is below. Top-3,
-the orders players clicked, game minutes and kinds of builder for the trees:
+`builder_v2` is the trees the bot played before the policy;
+`neural_policy_v1_no_strategy` is the first policy the bot played, and its
+successor on whole games is below. Top-3, the orders players clicked, game
+minutes and kinds of builder for the trees:
 [`whole-game-model.md`](research/whole-game-model.md); for the policy, and its
 targets, places and stop answer:
 [`neural-policy.md`](research/neural-policy.md).
@@ -130,8 +130,7 @@ order view:
 
 ```sh
 uv run reason8 context measure --split test
-uv run reason8 model score data/models/builder_v1.json data/models/builder_v1_no_skill.json \
-    --table data/datasets/context_v2 --split test
+# the trees builder_v1 were scored with `reason8 model score`, removed with them
 ```
 
 The groups one by one, the kinds of builder, skill and the size of the file:

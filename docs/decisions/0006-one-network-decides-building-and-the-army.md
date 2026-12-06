@@ -11,12 +11,11 @@ their previous orders alone: queues depend on the resources and the wind of
 the game, a building's place matters as much as what it is, and after first
 contact orders answer raids and losses.
 
-The first model the bot played, trees over the team's totals
-([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)),
-answered only what an idle builder does next. It saw no positions and no
-single unit, wreck or metal spot, and could point at none; where to build and
-what to work on were left to a stand-in, and the bot ended at 39% of BARb's
-built metal at 20:00
+The first model the bot played, gradient-boosted trees over the team's totals
+(since removed), answered only what an idle builder does next. It saw no
+positions and no single unit, wreck or metal spot, and could point at none;
+where to build and what to work on were left to a stand-in, and the bot ended
+at 39% of BARb's built metal at 20:00
 ([`whole-game-model.md`](../research/whole-game-model.md)).
 
 The army was BARb's. Against stock BARb the bot builds about what BARb builds
@@ -154,11 +153,11 @@ the bot's own games, by what its answers win and lose.
   place where it can stand
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - **Where the builders' head stands.** On held-out games it predicts the next
-  order a little better than the trees and the targets of jobs and spots of
-  extractors far better than the nearest candidate
+  order a little better than the trees did and the targets of jobs and spots
+  of extractors far better than the nearest candidate
   ([`results.md`](../results.md),
   [`neural-policy.md`](../research/neural-policy.md)). In the game, deciding
-  one order at a time, it plays as well as the trees or better
+  one order at a time, it plays as well as the trees did or better
   ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players),
   [`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). It
   builds an economy with few extractors and loses its front positions once

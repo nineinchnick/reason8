@@ -78,7 +78,7 @@ orders. Models train on every player; the flag is for evaluation.
   tried later without rebuilding the data. The counting baselines are saved
   with the builds and units they were trained on (`TrainedOn`), which a check
   compares with a game's version; nothing runs that check when the bot is
-  built or plays, and the trees carry no such record.
+  built or plays, and the trees the bot played first carried no such record.
 - The widget flag is a lower bound: it misses players who turned off BAR's
   analytics widget and widgets not known by name. Built-in widgets are not
   flagged; the replay marks their orders (`via`).

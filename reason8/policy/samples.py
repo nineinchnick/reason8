@@ -1,12 +1,12 @@
 """The samples the neural policy learns from: one per decision step, as fixed-size arrays.
 
 A sample is one step of the decision table in the order view (ADR 0016: the order that
-starts a step, for the builder with the most build power), the unit the trees of ADR 0007
-are trained and scored on. It holds:
+starts a step, for the builder with the most build power). It holds:
 
 the vector
-    the inputs of the trees' file (``builder_v2``): the order history, the builder, the
-    time, the economy, the team's units and build power and skill. Numbers are kept as
+    the inputs of the definition the models share (``inputs_and_answers_v2``,
+    `reason8.context.inputs_and_answers`): the order history, the builder, the time, the
+    economy, the team's units and build power and skill. Numbers are kept as
     ``sign(x) * log(1 + |x|)``, categories as codes of the file's categories.
 the strategy
     the player's summary from ``strategies.parquet`` (`reason8.context.strategy`): the
@@ -32,8 +32,8 @@ team's and its allies' units in the set and the metal spots; the cell is one of 
 grid from every anchor has no cell.
 
 `prepare` writes the samples of every split into a directory, one sub-directory of NumPy
-files per chunk of games (those `reason8.models.builder.steps_file` writes); the samples of
-the held-out splits also get the trees' scores of the same steps.
+files per chunk of games (those `reason8.context.builder_measure.load_builder_steps`
+writes).
 """
 
 from __future__ import annotations
@@ -54,9 +54,10 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from reason8.context import builders, team_views_sql, views_sql
-from reason8.context.builder_measure import load_builder_steps
+from reason8.context import builders, inputs_and_answers, team_views_sql, views_sql
+from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
 from reason8.context.entities import ALLY, FREE, OWN, TAKEN_OWN
+from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
 from reason8.context.table import PLAYER
 from reason8.models.ngram import UNKNOWN
@@ -189,9 +190,10 @@ def cache_dir(name: str = "policy_samples_v2") -> Path:
 
 @dataclass
 class Inputs:
-    """What the samples encode and in which order: from the trees' file and the table."""
+    """What the samples encode and in which order: from the definition of the inputs and
+    answers and the table."""
 
-    answers: list[str]  # the trees' answers, `UNKNOWN` last
+    answers: list[str]  # the definition's answers, `UNKNOWN` last
     numeric: list[str]  # vector columns kept as numbers
     categorical: dict[str, list[str]]  # vector columns kept as codes, with their categories
     roles: list[str]  # the strategy's unit roles
@@ -209,17 +211,15 @@ class Inputs:
         return cls(**document)
 
 
-def make_inputs(trees_file: Path, policy_dir: Path) -> Inputs:
-    """The inputs of the trees' file `trees_file` and the policy table in `policy_dir`."""
-    document = json.loads(trees_file.read_text())
-    answers = list(document["answers"])
+def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
+    """The inputs of the `definition` and the policy table in `policy_dir`."""
+    answers = list(definition.answers)
     numeric, categorical = [], {}
-    for feature in document["features"]:
-        if feature["type"] == "categorical":
-            categorical[feature["name"]] = list(feature["categories"])
+    for entry in definition.inputs:
+        if entry.type == CATEGORICAL:
+            categorical[entry.name] = list(entry.categories)
         else:
-            numeric.append(feature["name"])
-    del document
+            numeric.append(entry.name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
     types = pl.read_parquet(policy_dir / "unit_types.parquet").sort("type")
     index = {answer: position for position, answer in enumerate(answers)}
@@ -812,22 +812,6 @@ def type_moves_of(policy_dir: Path, unit_types: Sequence[str]) -> np.ndarray:
     return np.array([bool(moves.get(name, True)) for name in unit_types], bool)
 
 
-def tree_scores(model, answers: pl.DataFrame, part: Path, out: Path) -> None:
-    """The masked scores (ADR 0007) the trees' `model` (`reason8.models.builder.FileModel`)
-    gets on the steps of `part`, in the samples' order, written next to the samples as
-    ``trees_top1``, ``trees_top3`` and ``trees_log_loss``. `answers` are the answers of each
-    builder type (`reason8.context.builders.answers_of`)."""
-    from reason8.models.builder import score_in_chunks
-
-    frame = pl.read_parquet(part).filter(pl.col("step_idx").is_not_null()).sort(*PLAYER, "step_idx")
-    scored = score_in_chunks(model, frame, answers) if frame.height else None
-    if scored is None:
-        return
-    np.save(out / "trees_top1.npy", scored.masked.top1.astype(np.uint8))
-    np.save(out / "trees_top3.npy", scored.masked.top3.astype(np.uint8))
-    np.save(out / "trees_log_loss.npy", scored.masked.log_loss.astype(np.float32))
-
-
 #: The last array `part_samples` writes: a chunk that has it is complete.
 LAST_ARRAY = "strategy_known"
 
@@ -859,7 +843,7 @@ def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.
 def prepare(
     table_dir: Path,
     policy_dir: Path,
-    trees_file: Path,
+    inputs_file: Path | None,
     out: Path,
     workers: int,
     games_per_chunk: int = GAMES_PER_CHUNK,
@@ -870,27 +854,26 @@ def prepare(
     sql_memory: str = SQL_MEMORY,
 ) -> dict[str, Any]:
     """Write the samples of every split of the decision table `table_dir` and the policy
-    table `policy_dir` to `out`, with the inputs of `trees_file`, using `workers`
-    processes; the manifest written next to them. The training split keeps its steps
-    after `LATE_FRAME` at `late_share`. Each process has `sql_threads` threads and
-    `sql_memory` of memory for DuckDB besides.
+    table `policy_dir` to `out`, with the inputs of `inputs_file` (by default the definition
+    the models share), using `workers` processes; the manifest written next to them. The
+    training split keeps its steps after `LATE_FRAME` at `late_share`. Each process has
+    `sql_threads` threads and `sql_memory` of memory for DuckDB besides.
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`: the steps files there are taken as they are, and the chunks whose
     samples are complete are kept, with their masks numbered again."""
-    from reason8.models import trees
-    from reason8.models.builder import GROUPS, FileModel, booster_of
-
     started = time.monotonic()
-    inputs = make_inputs(trees_file, policy_dir)
+    definition = inputs_and_answers.load(inputs_file)
+    inputs = make_inputs(definition, policy_dir)
+    groups = sorted({entry.group for entry in definition.inputs} - {HISTORY_GROUP})
     type_moves = type_moves_of(policy_dir, inputs.unit_types)
     scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"
     if not any(scratch.glob("part-*.parquet")):
         log(f"writing the steps to {scratch}")
         load_builder_steps(
             table_dir,
-            list(GROUPS),
+            groups,
             games_per_chunk=games_per_chunk,
             order_view=True,
             parts_dir=scratch,
@@ -927,14 +910,6 @@ def prepare(
             result = future.result()
             results.append(result)
             log(f"{result['part']}: {result['samples']} samples in {result['seconds']:.0f} s")
-    held_out = [part for part in parts if part.stem.split("-")[1] != "train"]
-    if held_out:
-        model = FileModel(trees.load(trees_file), booster_of(trees_file))
-        answers = builders.answers_of(pl.read_parquet(table_dir / "builder_types.parquet"))
-        for part in held_out:
-            tree_scores(model, answers, part, out / part.stem.split("-")[1] / part.stem)
-            log(f"{part.stem}: trees scored")
-        del model
     for part in parts:
         part.unlink()
     scratch.rmdir()
@@ -945,7 +920,7 @@ def prepare(
         "code": _code_version(),
         "decision_table": str(table_dir.name),
         "policy_table": str(policy_dir.name),
-        "trees": trees_file.name,
+        "inputs_and_answers": definition.name,
         "inputs": inputs.to_json(),
         "settings": {
             "max_units": MAX_UNITS,

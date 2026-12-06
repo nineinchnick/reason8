@@ -20,7 +20,7 @@ What to use: a player's position is the nearest recommended start position
 ([ADR 0014](../../decisions/0014-take-positions-from-the-map-metadata.md)),
 and a model takes the position as one input and shares everything else across
 positions, as the bot's model does
-([ADR 0007](../../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
+([ADR 0007](../../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
 On Supreme Isthmus the position says more than the role; on the other two maps
 the role says it all. The map pages say what players at each position open
 with. The detail is in [Findings](#findings).

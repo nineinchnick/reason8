@@ -4,20 +4,20 @@ The orders players gave their builders in their whole games, build orders and
 jobs, with the builders that got them and the game state just before each. It
 is built from the games of the context sample that have been re-simulated
 ([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)),
-and it is what the builders' model, which decides the next order for an idle
+and it is what the neural policy, which decides the next order for an idle
 builder
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
 learns from and is scored on
 ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 What the builders, the jobs and the context add to prediction is measured in
-[`context.md`](../research/context.md), the model trained on this table in
+[`context.md`](../research/context.md), the first models trained on it in
 [`whole-game-model.md`](../research/whole-game-model.md). Code:
 `reason8/context/`.
 
 ```sh
 uv run reason8 context sample                  # once: which games
 uv run reason8 context rebuild --only policy   # all of it, then the policy table and samples
-uv run reason8 context build --keep-roles-of data/models/whole_game/builder_v2.json
+uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
                                                # data/state-v8 -> data/datasets/context_v4/
 uv run reason8 context check --table data/datasets/context_v4   # the join, on 20 games
 uv run reason8 context build --span opening --state-dir data/state \
@@ -29,10 +29,12 @@ uv run reason8 context measure --split test    # on context_v2: docs/research/co
 the end of each game's state; 1200 seconds, the span the games of state format
 7 were re-simulated for, builds the earlier `context_v3` from `data/state-v7`;
 or `opening` for each player's opening only, up to their first contact.
-`--keep-roles-of` keeps a count column for every unit role a trees' file
-reads, which the neural policy's samples take from the table, besides the
-roles of the table's own games. The openings-only table, `context_v2`, built
-from the 10-minute format 5 games in `data/state`, is what
+`--keep-roles-of` keeps a count column for every unit role the definition of
+the inputs and answers counts
+([The inputs and answers the models share](#the-inputs-and-answers-the-models-share)),
+which the neural policy's samples take from the table, besides the roles of
+the table's own games. The openings-only table, `context_v2`, built from the
+10-minute format 5 games in `data/state`, is what
 [`context.md`](../research/context.md) measured; `reason8 context measure`,
 which holds every step in memory, reads it by default. The whole-game table's
 opening part (`in_opening`) holds the same orders with the same builders and
@@ -366,7 +368,7 @@ In `data/datasets/context_v4/`:
   `builder_moves`, `build_power`, `can_assist`, `can_reclaim`, `can_repair`,
   `can_resurrect` and `build_options` (today's names). The answers a builder
   can give, which the models' mask keeps
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+  ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
   are its build options and its jobs.
 
 `games.parquet`
@@ -426,6 +428,247 @@ the order's builders: for a structure, the unit named in the `created` line of
 the unit made on the spot; for a factory order, whether the factory created a
 unit of that type after it. The results are in
 [`context.md`](../research/context.md#the-join).
+
+## The inputs and answers the models share
+
+The neural policy and the army model read one vector of the decision table's
+inputs, and the policy chooses among one list of answers. A file defines both,
+`inputs_and_answers_v2.json` in the data directory's `models/whole_game/`
+(format `reason8.inputs-and-answers/1`, code:
+`reason8/context/inputs_and_answers.py`):
+
+`answers`
+: The 561 answers in order, `<unknown>` last: what an answer's index means in
+  the policy's samples, its file and the library.
+
+`inputs`
+: The 510 inputs in order, each with its `name`, `group` and `type` (`numeric`
+  or `categorical`), and for a categorical input its `categories` in the order
+  of their codes. Its `own_done_<role>` inputs are the unit roles the table
+  keeps (`--keep-roles-of`).
+
+`builders`
+: Per builder type: its `kind`, whether it `moves`, its `build_power` and the
+  indices of the `answers` it can give, from the newest game version that has
+  it.
+
+`skill_quantiles`
+: The 0.1, 0.5, 0.9 and 0.99 quantiles of the players' skill on the training
+  rows it was measured on; the bot plays with the 0.9 quantile, 45.5, when no
+  skill is chosen.
+
+`measured_on`
+: Where it comes from: the trees `builder_v2` measured it on `context_v3`
+  (answers seen often enough in 1,200 of its training games, the inputs of
+  their groups). The trees are gone; their file stays in the data directory,
+  and `reason8 context inputs-and-answers` writes the definition from it
+  again:
+
+```sh
+uv run reason8 context inputs-and-answers   # builder_v2.json -> inputs_and_answers_v2.json
+```
+
+`policy prepare`, the policy's and the army model's exports, `context rebuild`
+and `bot check` read it (`--inputs` names another). It is built from players'
+data and stays private like the other model files. A table with another
+vector, other answers or inputs, needs a new definition measured on that
+table, and the code that measures it, then new samples and models: the one
+here holds only for tables with the units and inputs of `context_v3` and
+`context_v4`.
+
+### The inputs
+
+What the library computes for every input when it decides the next order of an
+idle builder, and from where, for the policy's vector of these inputs. "The
+team" is the AI's own team, "the builder" the builder the order is for. The
+table takes the state at the end of the frame before the order; the library
+reads it when it decides, which is the same moment for the bot.
+
+Each entry gives what the input is in the table, how the library computes it,
+and whether that is exactly what the models were trained on.
+
+#### The order history (one step)
+
+`faction`
+: *Table:* the player's faction: `Armada`, `Cortex` or `Legion`.
+: *Library:* from the prefix of the team's commander's unit name at frame 0
+  (`UnitDef_getName`).
+: *Exact:* yes.
+
+`map`
+: *Table:* the map's name with its version, e.g. `Supreme Isthmus v2.1`.
+: *Library:* `Map_getName`. Any map not in `categories` is missing.
+: *Exact:* yes.
+
+`position`, `role`
+: *Table:* the start position (the nearest spawn point of the map's metadata,
+  `P1` …) and its role, from the opening dataset.
+: *Library:* the position whose usual metal spots start nearest to the
+  commander (`next_order.as`, from the table `reason8 bot build` writes from
+  `ai/Reason8/next_order.json`), and its role in the map list's layout for two
+  teams of eight, which `reason8 bot build` adds to the usual spots.
+: *Exact:* yes for the maps and positions of the metadata; elsewhere missing.
+
+`step_idx`
+: *Table:* how many steps the player had made before this one: their build
+  orders and jobs, a run of orders of one answer at most 6 frames apart being
+  one step ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
+: *Library:* the number of steps of the bot's earlier orders by the same rule:
+  the model's orders that were carried out (their task lasted a second, or
+  finished a build sooner; [`in-game.md`](in-game.md#when-the-model-decides)),
+  at the frame they were, and BARb's orders to the builders left to it.
+: *Exact:* the same rule, but on the bot's decisions, not a player's. Over the
+  whole game it grows to about 170 steps per player in 20 minutes (up to
+  1,250), and a player's widgets add steps of their own; it is kept because it
+  is worth 0.1 point of top-1
+  ([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)).
+
+`decision_index` (not in the definition)
+: *Table:* how many orders the player had given before this one, build orders
+  and jobs: each building of a drag and each reclaim of a feature a widget
+  sends counts.
+: *Library:* the number of the bot's earlier orders.
+: *Exact:* **no**; see below.
+
+`previous_1`
+: *Table:* the answer of the player's previous step, `<start>` before the
+  first.
+: *Library:* the answer of the bot's previous step; for an order of BARb, the
+  unit its task builds or the job it does (a guard task is `assist`).
+: *Exact:* yes when BARb's orders are named as answers.
+
+`ordered_<type>`, one per unit type of the table (`mex`, `win`, … `other`)
+: *Table:* how many earlier orders of the player added units of that type (the
+  unit name without the faction prefix; types not listed count as `other`); a
+  drag counts each building, a factory order counts once.
+: *Library:* the number of the bot's earlier build decisions per type.
+: *Exact:* yes for the bot's own decisions.
+
+`ordered_assist`, `ordered_reclaim`, `ordered_repair`, `ordered_resurrect` (not in the definition)
+: *Table:* how many earlier job orders of the player were of that job; a
+  widget's reclaim of an area counts once per feature.
+: *Library:* the number of the bot's earlier job decisions.
+: *Exact:* **no** for reclaim; see below.
+
+#### The builder
+
+`builder_kind`
+: *Table:* `commander` (`customparams.iscommander`), `factory` (does not move,
+  has a build list), `construction` (moves, has a build list), `tower` (does
+  not move, no build list), `other` (moves, no build list).
+: *Library:* from the builder's unit definition as BARb reads it: the
+  commander role, its build options and whether it moves.
+: *Exact:* yes; the table reads the unit files as written, the library as the
+  game loaded them, which differ for a few build lists.
+
+`builder_role`
+: *Table:* the builder's unit name without the faction prefix (`com`, `ck`,
+  `lab`, …).
+: *Library:* `UnitDef_getName` of the builder, prefix removed.
+: *Exact:* yes.
+
+`builder_moves`
+: *Table:* whether the builder's type moves (speed above 0), 1 or 0.
+: *Library:* `UnitDef_getSpeed` above 0, or `moves` in `builders`.
+: *Exact:* yes.
+
+`builder_previous`
+: *Table:* the answer of the previous order that went to this builder,
+  `<start>` for its first.
+: *Library:* kept per unit: the model's last answer to it, or the unit or job
+  of BARb's last order to it.
+: *Exact:* yes when BARb's orders are named as answers.
+
+#### Time
+
+`time_s`
+: *Table:* the game time of the order in seconds.
+: *Library:* the current frame divided by 30.
+: *Exact:* yes.
+
+#### Economy
+
+`metal`, `metal_storage`, `metal_income`, `metal_expense`, `energy`, `energy_storage`, `energy_income`, `energy_expense`
+: *Table:* the team's stored resource, storage, income and expense, as
+  `Spring.GetTeamResources` gives them, from the last line of the state
+  export, written every 30 frames: stored and storage rounded to whole
+  numbers, metal income and expense to one decimal, energy income and expense
+  to whole numbers.
+: *Library:* `Economy_getCurrent`, `Economy_getStorage`, `Economy_getIncome`,
+  `Economy_getUsage` (the live state of our library reads the same) of the
+  last whole second: read at the start of the frame after it, which is the
+  state the export writes at the end of that second's frame, and cut or
+  rounded as its format does (`%d` cuts stored and storage to whole numbers).
+  Read in the second's own frame, before the team's resources are updated,
+  income and expense were those of the second before.
+: *Exact:* yes: in two 8v8 games one value of 431 logged decisions differed,
+  an energy income by 1.
+
+#### Own units
+
+`own_done_<type>`, `own_building_<type>`
+: *Table:* the team's units of each type (as `ordered_<type>`, with `com` for
+  the commander), finished and under construction: 161 types and `other` in
+  the definition. The library takes the types from the policy file's
+  `own_done_<type>` inputs, which are the definition's.
+: *Library:* `getTeamUnits`, `Unit_getDef`, `UnitDef_getName` and
+  `Unit_isBeingBuilt`, as the live state's `Reason8Standing` does, counting
+  the units being built too.
+: *Exact:* yes.
+
+#### Build power
+
+`builder_build_power`
+: *Table:* the builder's build power (`workertime`).
+: *Library:* `UnitDef_getBuildSpeed`, or `build_power` in `builders`.
+: *Exact:* yes.
+
+`team_build_power`, `team_build_power_<kind>`
+: *Table:* the build power of the team's finished builders, in all and by kind
+  (as `builder_kind`).
+: *Library:* the same sum over `getTeamUnits` without the units being built.
+: *Exact:* yes.
+
+`idle_build_power`, `idle_build_power_<kind>` (not in the definition)
+: *Table:* the same over the builders that were idle: that went idle (an
+  `UnitIdle` line of the state export) and got no order since that gives them
+  work. A builder that has not gone idle yet counts as busy, however new.
+: *Library:* the same rule from the `UnitIdle` events the AI gets and the
+  orders it gives, a builder counting as idle until the frame after its next
+  order, as the table reads the state of the frame before.
+: *Exact:* the rule can be followed, but the builder the order is for is idle
+  at every decision of the bot and at few of the table's rows; see below.
+
+#### Skill
+
+`skill`
+: *Table:* the player's rating before the game.
+: *Library:* the AI option `skill`; when it is empty, the 0.9 quantile of the
+  definition's `skill_quantiles`, which the policy's file holds: high, but
+  inside the range seen in training.
+: *Exact:* not a measurement; chosen.
+
+#### Inputs the library cannot compute exactly
+
+Three inputs mean something else for the bot than for a player, so the library
+cannot give the value a model would learn from:
+
+- `decision_index` and the four `ordered_<job>` counts grow with every
+  building of a drag and every reclaim of a feature that a player's widget
+  sends; the bot gives one order per decision.
+- `idle_build_power` and its kinds follow a rule the library can apply, but
+  the builder the order is for is idle at every decision of the bot and at 7%
+  of the table's rows.
+
+So the definition leaves them out; only the first trees the bot played,
+`builder_v1`, had them. On the openings leaving all three out cost 0.1 point
+of top-1 (0.0 to 0.2) and 0.006 nats on validation
+([`context.md`](../research/context.md#inputs-the-game-cannot-give-exactly)).
+Over the whole game it costs 0.7 points (0.6 to 0.8) and 0.024 nats, but none
+of it on the orders players clicked (+0.0, −0.1 to +0.1): what the three hold
+is how many orders a player's widgets sent, which tells the model when the
+widgets send the next one
+([`whole-game-model.md`](../research/whole-game-model.md#the-inputs)).
 
 ## The policy table (`policy_v2`)
 

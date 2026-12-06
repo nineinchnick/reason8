@@ -66,9 +66,6 @@ def synthetic_part(count: int, match_id: int, generator: np.random.Generator) ->
     arrays["strategy_factories"] = np.full((count, samples.FACTORIES), -1, np.int16)
     arrays["strategy_roles"] = generator.integers(0, 2, (count, 2, 3)).astype(np.uint8)
     arrays["strategy_known"] = np.ones((count, 2), np.uint8)
-    arrays["trees_top1"] = generator.integers(0, 2, count).astype(np.uint8)
-    arrays["trees_top3"] = np.maximum(arrays["trees_top1"], generator.integers(0, 2, count))
-    arrays["trees_log_loss"] = generator.random(count).astype(np.float32)
     return arrays
 
 
@@ -130,6 +127,7 @@ def test_train_and_score(directory, tmp_path, entities):
     assert "tiny, strategy not shown" in text
     assert "tiny, strategy of another player" in text
     assert ("### Places of structures" in text) == entities
+    assert "top-1 vs tiny" in text  # paired against the first policy scored
 
 
 def test_training_resumes_from_its_checkpoint(directory, tmp_path):

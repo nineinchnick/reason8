@@ -46,7 +46,7 @@ struct IdleBuilder {
 };
 
 /* The inputs of one decision by name, as the decision table names them
- * (docs/reference/builder-model.md, "The inputs"): a number, or a name for a
+ * (docs/reference/context-dataset.md, "The inputs"): a number, or a name for a
  * categorical input. An input not set is missing. */
 class Inputs {
 public:

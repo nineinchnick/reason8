@@ -256,9 +256,11 @@ The rest of the data directory is local and made by the commands:
   ([`context-dataset.md`](context-dataset.md)).
 
 `models/`
-: The counting baselines, the builders' trees (`whole_game/builder_v2.json`,
-  [`builder-model.md`](builder-model.md)) and the neural policies
-  ([`policy-file.md`](policy-file.md)).
+: The counting baselines, the definition of the inputs and answers the models
+  share (`whole_game/inputs_and_answers_v2.json`,
+  [`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+  the files of the trees the bot played first, from which it was written, and
+  the neural policies ([`policy-file.md`](policy-file.md)).
 
 `cache/`, `scratch/`
 : The neural policy's samples (`cache/policy_samples_v1`), and temporary files

@@ -10,7 +10,7 @@ number but zero, ``?`` for a missing one::
     map=Supreme Isthmus v2.1; position=P3; role=front; step_idx=7; ...
 
 `compare` computes the same inputs again from what `reason8 bot check` has besides the log,
-as the decision table defines them (``docs/reference/builder-model.md``, "The inputs"), and
+as the decision table defines them (``docs/reference/context-dataset.md``), and
 counts where the two differ:
 
 - the economy: the last resource line of the state export before the decision's frame
@@ -18,7 +18,7 @@ counts where the two differ:
 - the team's units, finished and under construction, by type: the export's ``created``,
   ``finished``, ``given`` and ``destroyed`` lines before that frame;
 - the build power of the team's finished builders by kind, and of the idle ones: the
-  build power and kind of each builder type from the trees' file's ``builders``, and a
+  build power and kind of each builder type from the definition's ``builders``, and a
   builder idle from its export ``idle`` line until the bot's next order to it in the log
   (the model's when it was given, whether or not it was then carried out);
 - the builder: its kind, whether it moves and its build power from ``builders``, its
@@ -31,9 +31,9 @@ counts where the two differ:
 - the time: the frame over 30.
 
 Skill is chosen, not computed, and is only reported. The inputs compared, their kinds and
-the builders' facts are those of a trees' file of the same decision table (the bot no
-longer plays the trees, ADR 0007, but they read the same inputs); both rows are encoded as the
-trees read them (`reason8.models.trees.Feature.encode`) and compared too.
+the builders' facts are those of the definition of the inputs and answers the models share
+(`reason8.context.inputs_and_answers`); both rows are encoded as it encodes them
+(`Input.encode`) and compared too.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from typing import Any
 
 from reason8.bot import engine_log, events
 from reason8.bot.events import Event
-from reason8.models.trees import CATEGORICAL, TreeFile
+from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 
 MISSING = "?"
 START = "<start>"
@@ -288,7 +288,7 @@ class GameState:
 def expected_inputs(
     decision: dict,
     state: GameState,
-    model: TreeFile,
+    definition: InputsAndAnswers,
     types: Sequence[str],
     start: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -298,16 +298,16 @@ def expected_inputs(
     expected: dict[str, Any] = {**start, "time_s": frame / 30}
     if decision["history"] is not None:
         expected |= decision["history"].inputs(decision["unit_id"], types)
-    builder = model.builders.get(decision["unit"])
+    builder = definition.builders.get(decision["unit"])
     expected["builder_kind"] = decision["kind"] if builder is None else builder["kind"]
     expected["builder_role"] = unit_type(decision["unit"])
     if builder is not None:
         expected["builder_moves"] = float(builder["moves"])
         expected["builder_build_power"] = float(builder["build_power"])
     if state.resources is not None:
-        expected |= {
-            name: float(value) for name, value in zip(ECONOMY, state.resources[1:], strict=True)
-        }
+        # the line's first numbers after the team; later state formats add more after them
+        economy = state.resources[1 : 1 + len(ECONOMY)]
+        expected |= {name: float(value) for name, value in zip(ECONOMY, economy, strict=True)}
     done = Counter({name: 0 for name in types})
     building = Counter({name: 0 for name in types})
     team_power = dict.fromkeys(KINDS, 0.0)
@@ -319,7 +319,7 @@ def expected_inputs(
             building[kind] += 1
             continue
         done[kind] += 1
-        entry = model.builders.get(name)
+        entry = definition.builders.get(name)
         if entry is not None and entry["build_power"] > 0:
             team_power[entry["kind"]] += entry["build_power"]
             if unit_id in state.idle:
@@ -338,7 +338,7 @@ def expected_inputs(
 def start_of(
     records: Sequence[dict],
     team: int,
-    model: TreeFile,
+    definition: InputsAndAnswers,
     map_name: str | None,
     map_list: Mapping | None,
 ) -> dict[str, Any]:
@@ -351,7 +351,7 @@ def start_of(
     for record in records:
         if record.get("t") == "created" and record.get("team") == team:
             name = names.get(str(record.get("d")), "")
-            if model.builders.get(name, {}).get("kind") == "commander":
+            if definition.builders.get(name, {}).get("kind") == "commander":
                 found["faction"] = FACTIONS.get(name[:3])
                 start = (record["x"], record["z"])
                 break
@@ -380,7 +380,7 @@ def compare(
     lines: Sequence[Event | str],
     records: Sequence[dict],
     team: int,
-    model: TreeFile,
+    definition: InputsAndAnswers,
     *,
     map_name: str | None = None,
     map_list: Mapping | None = None,
@@ -393,11 +393,11 @@ def compare(
     decisions = logged_decisions(lines)
     types = [
         feature.name.removeprefix("own_done_")
-        for feature in model.features
+        for feature in definition.inputs
         if feature.name.startswith("own_done_")
     ]
     state = GameState(records, team)
-    team_start = start_of(records, team, model, map_name, map_list)
+    team_start = start_of(records, team, definition, map_name, map_list)
     # the bot's orders make its builders busy, as the library applies them
     busy = sorted(_orders(lines))
     differing: Counter[str] = Counter()
@@ -410,22 +410,22 @@ def compare(
         while busy and busy[0][0] < decision["frame"]:
             state.advance(busy[0][0] + 1)
             state.idle.discard(busy.pop(0)[1])
-        expected = expected_inputs(decision, state, model, types, team_start)
+        expected = expected_inputs(decision, state, definition, types, team_start)
         logged = decision["logged"]
         if isinstance(logged.get("skill"), float):
             skill.add(logged["skill"])
         compared += 1
-        row_logged = model.encode(
-            {name: logged.get(name, 0.0) for name in _names(model)} | _missing(logged)
+        row_logged = definition.encode(
+            {name: logged.get(name, 0.0) for name in _names(definition)} | _missing(logged)
         )
-        row_expected = model.encode(
+        row_expected = definition.encode(
             {
                 name: logged.get("skill") if name == "skill" else expected.get(name)
-                for name in _names(model)
+                for name in _names(definition)
             }
         )
         equal = True
-        for feature, left, right in zip(model.features, row_logged, row_expected, strict=True):
+        for feature, left, right in zip(definition.inputs, row_logged, row_expected, strict=True):
             if feature.name == "skill" or (math.isnan(left) and math.isnan(right)) or left == right:
                 continue
             equal = False
@@ -454,8 +454,8 @@ def compare(
     }
 
 
-def _names(model: TreeFile) -> list[str]:
-    return [feature.name for feature in model.features]
+def _names(definition: InputsAndAnswers) -> list[str]:
+    return definition.names
 
 
 def _missing(logged: Mapping[str, Any]) -> dict[str, Any]:

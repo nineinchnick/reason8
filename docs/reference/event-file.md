@@ -233,7 +233,7 @@ The scripts:
 : The team's first contact: `contact_frame`, `what` (`armck by corak`).
 
 The builders' next orders
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md),
 [ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
 A builder's fields are `unit`, `unit_def` and `builder_kind`; once a unit is
 gone only `unit`:

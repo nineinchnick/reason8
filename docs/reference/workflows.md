@@ -353,20 +353,21 @@ uv run reason8 context queues
 A step whose output has its manifest is skipped, and a stopped step keeps the
 chunks it wrote: after a stop or a crash, run the same command again. The
 policy samples keep their steps in `data/scratch/policy_samples_v2-steps`
-until they are done. The decision table keeps the unit roles of the trees'
-file the samples read (`--trees`, `whole_game/builder_v2.json` by default).
-`--suffix=-sample` with `--sample` builds the same into names ending in
-`-sample`, for a trial on a few games.
+until they are done. The decision table keeps the unit roles of the definition
+of the inputs and answers the samples read (`--inputs`,
+`whole_game/inputs_and_answers_v2.json` by default). `--suffix=-sample` with
+`--sample` builds the same into names ending in `-sample`, for a trial on a
+few games.
 
 For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
 was measured to take (at most 4.5 GB, the policy table's); the policy table
 gets as many processes as fit beside its one heaviest chunk of games, which
-takes 14 GB, so 2 in 19 GB. The command's own process adds up to 4.7 GB, while
-the policy samples score the held-out steps with the trees, so leave that much
-more under the system's limit. The limit counts the files just written as
-well, so the rebuild may reach it without harm. The sizes and times of each
-step are in
+takes 14 GB, so 2 in 19 GB. The command's own process added up to 4.7 GB when
+the policy samples still scored the held-out steps with the trees, which they
+no longer do; leave that much more under the system's limit until it is
+measured again. The limit counts the files just written as well, so the
+rebuild may reach it without harm. The sizes and times of each step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
 On 60 games the five steps took 25 minutes, each with one or two processes.
 
@@ -398,7 +399,7 @@ sequenceDiagram
 ```
 
 ```sh
-uv run reason8 context build --keep-roles-of data/models/whole_game/builder_v2.json
+uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
                                               # data/state-v8 -> data/datasets/context_v4/
 uv run reason8 context check                  # the join, on 20 games
 # what the state adds, on the openings-only table context.md measured
@@ -407,15 +408,13 @@ uv run reason8 context build --span opening --state-dir data/state \
 uv run reason8 context measure --split test   # reads context_v2 by default
 ```
 
-The trees of
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
-which the bot no longer plays, are trained on this table
-([`builder-model.md`](builder-model.md)); the policy's samples and export need
-their file:
+The policy's samples and the exports read the definition of the inputs and
+answers the models share
+([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+written once from the file of the trees the bot played first:
 
 ```sh
-uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
-uv run reason8 model score data/models/whole_game/builder_v2.json --split test
+uv run reason8 context inputs-and-answers   # builder_v2.json -> inputs_and_answers_v2.json
 ```
 
 ## Training the neural policy
@@ -426,22 +425,23 @@ which decides places and targets too. The policy table adds to the decision
 table's orders where each went and what it was done on, and the game's
 entities over time
 ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). The
-samples hold both with the trees' scores of the held-out steps, so the trees
-are trained first. Training runs on the GPU. The network and its scores are in
+samples hold both, with the inputs and answers of their definition
+([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)).
+Training runs on the GPU. The network and its scores are in
 [`neural-policy.md`](../research/neural-policy.md), the file the bot reads in
 [`policy-file.md`](policy-file.md).
 
 ```mermaid
 flowchart LR
     decisions[("context_v4")]
-    trees[("whole_game/builder_v2")]
+    definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     samples[("cache/policy_samples_v2")]
     model[("neural_policy_v2*.pt")]
     file[(".r8policy")]
     bot["Reason8 AI"]
     decisions -- "context policy" --> policy_table
-    decisions & policy_table & trees -- "policy prepare" --> samples
+    decisions & policy_table & definition -- "policy prepare" --> samples
     samples -- "policy train" --> model
     model -- "policy export" --> file
     file -- "bot build" --> bot
@@ -565,7 +565,7 @@ sequenceDiagram
     Engine-->>Person: demos/GAME.sdfz, infolog.txt, reason8/events/
     Person->>Run: --snapshots --out STATE GAME.sdfz
     Run-->>Person: the game's state, optional
-    Person->>Check: GAME.sdfz --infolog [--state --model TREES]
+    Person->>Check: GAME.sdfz --infolog [--state]
     Check-->>Person: per team: the model's orders, budget, inputs, verdict
 ```
 
@@ -586,16 +586,14 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --policy-table data/datasets/policy_v2
 # --policy-table: the table whose unit types number the models' inputs (the
 # default, policy_v1, is that of the first policy)
-# also compare the logged vector of the decision table's inputs with the
-# state, named by a trees' file of that table
-#   --model data/models/whole_game/builder_v2.json
+# --state also compares the logged vector of the decision table's inputs,
+# named by the definition of the inputs and answers (--inputs to name another)
 # compute the policy's stop answers again from the logged inputs
 #   --policy data/models/neural_policy_v2_no_strategy.r8policy
 ```
 
-With `--model` (a trees' file of the decision table, which names the inputs
-the policy reads), `reason8 bot check` also computes the inputs of each
-decision the library logged again from the state file and says which differ
+With `--state`, `reason8 bot check` also computes the inputs of each decision
+the library logged again from the state file and says which differ
 ([`in-game.md`](in-game.md#the-models-inputs)). `reason8 bot check` exits
 non-zero unless the AI loaded without errors, its command governor kept the
 budget and the model decided orders for every team. With `--state` the
@@ -795,8 +793,8 @@ decisions, the reaction waits and the command governor's budget. To compare
 the logged state and the model's inputs with the game, play the replay again
 headlessly (`reason8 headless setup --replay`, then
 `reason8 headless run --snapshots --out STATE`) and add `--state STATE` and
-`--policy-table data/datasets/policy_v2`, and `--model` with a trees' file of
-the decision table to compare the vector of its inputs.
+`--policy-table data/datasets/policy_v2`; the vector of the decision table's
+inputs is then compared too.
 
 The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and

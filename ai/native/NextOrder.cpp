@@ -3062,7 +3062,7 @@ private:
 	}
 
 	/* Every input of the model for the builder the order is for, as the decision
-	 * table defines it (docs/reference/builder-model.md, "The inputs"). */
+	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
 	Inputs GatherInputs(const IdleBuilder& builder)
 	{
 		const SSkirmishAICallback* engine = Engine();

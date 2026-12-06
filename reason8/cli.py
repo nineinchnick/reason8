@@ -31,6 +31,7 @@ from reason8.cloud import worker as cloud_worker
 from reason8.context import army as context_army
 from reason8.context import army_baselines
 from reason8.context import check as context_check
+from reason8.context import inputs_and_answers as context_inputs_and_answers
 from reason8.context import measure as context_measure
 from reason8.context import policy as context_policy
 from reason8.context import queues as context_queues
@@ -49,7 +50,6 @@ from reason8.evaluation import scenario_from_state as evaluation_scenario_from_s
 from reason8.game import maps, positions
 from reason8.headless import batch, batch_list, run, setup, state
 from reason8.headless import tables as state_tables
-from reason8.models import builder as builder_model
 from reason8.models import evaluate
 from reason8.openings import contact, dataset
 from reason8.paths import LayoutError
@@ -114,9 +114,13 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("army-baselines", army_baselines, "score the rules an army model has to beat"),
             ("queues", context_queues, "compare the tables' units of orders with their queues"),
             ("rebuild", context_rebuild, "rebuild the tables and samples, resumable, one command"),
+            (
+                "inputs-and-answers",
+                context_inputs_and_answers,
+                "write the definition of the inputs and answers the models share",
+            ),
         ],
     ),
-    ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
     ("policy", policy_command, "prepare, train and score the neural policy (ADR 0006)"),
     ("army", army_command, "prepare, train and score the army model (ADR 0006)"),
     (

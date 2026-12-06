@@ -33,9 +33,7 @@ ships with BAR, and the scripts mentioned here.
   better; with batches it drags long rows of wind turbines, metal makers and
   dragon's teeth
   ([`evaluation.md`](evaluation.md#orders-carried-out-as-a-players)). The
-  trees of
-  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-  are no longer played; the library no longer has them.
+  trees it played first are removed.
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -591,7 +589,7 @@ For the whole game, from its first second, the bot decides the next order for
 every unit with build power that has nothing to do (the commander, factories,
 construction units and the others) by consulting one model of the team's
 state, as
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
 decides. Construction turrets are played as players play them: once finished,
 a turret is given one fight next to its own place and left alone; the model
 does not decide for it (Construction turrets, below). The bot is one player:
@@ -626,9 +624,10 @@ The inputs
   the units, features and metal spots the team has, as its samples hold them
   ([The entities](#the-entities)). The AI option `skill` sets the skill the
   model is told; empty, it is the 90th percentile of the training players'
-  skill (45.5 for the policy, from the trees' file `builder_v2` it was
-  exported with), high but inside the range seen in training, as ADR 0007
-  asks.
+  skill (45.5, from the definition of the inputs and answers the policy was
+  exported with,
+  [`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+  high but inside the range seen in training, as ADR 0007 asks.
 
 The answer
 
@@ -1043,8 +1042,8 @@ Events
   written for the comparisons with a state export; the option is off by
   default, as in a lobby game, and evaluation games and `reason8 bot game`
   turn it on. A `notice` at the start says which (`inputs_off`, `inputs_on`);
-  `reason8 bot check` with `--state`, `--model` or `--policy` of a game
-  without inputs says so in `notes` and compares nothing.
+  `reason8 bot check` with `--state` or `--policy` of a game without inputs
+  says so in `notes` and compares nothing.
 
   An order ends `done`, `unfinished` (the builder is idle and what it started
   is still under construction), `nothing_started`, `stuck`, `timed_out` (a
@@ -1100,8 +1099,8 @@ Events
 ### The model's inputs
 
 The library computes every input of the decision table the policy reads when
-it decides, as [`builder-model.md`](builder-model.md#the-inputs) defines it,
-so that the model sees in the game what it saw in training:
+it decides, as [`context-dataset.md`](context-dataset.md#the-inputs) defines
+it, so that the model sees in the game what it saw in training:
 
 ```mermaid
 flowchart LR
@@ -1144,13 +1143,14 @@ Units and build power
   or not, as the table reads the state of the frame before the order.
 
 Checked against training
-: `reason8 bot check --model FILE`, with `--infolog` and `--state`
-  (`reason8/bot/model_inputs.py`), computes the inputs of every logged
-  decision again from the state export of the same game, the way the table
-  does, and lists every input that differs (`model_inputs_by_team`). `FILE` is
-  a trees' file of the same decision table, such as
-  `whole_game/builder_v2.json`: it names the inputs and the builders' kinds
-  and build power, and both rows are encoded as the trees read them.
+: `reason8 bot check` with `--infolog` and `--state`
+  (`reason8/bot/model_inputs.py`) computes the inputs of every logged decision
+  again from the state export of the same game, the way the table does, and
+  lists every input that differs (`model_inputs_by_team`). The definition of
+  the inputs and answers
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share),
+  `--inputs` names another) names the inputs and the builders' kinds and build
+  power, and both rows are encoded as it encodes them.
 
 #### The entities
 
@@ -1573,12 +1573,11 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
 
 # 4. check the game: the model decided, no script errors, the budget kept
 #    (from the event file in data/runs/reason8/reason8/events/ and the log);
-#    the inputs against the state export, named by the trees' file of the
-#    decision table and the policy table the policy was trained on
+#    the inputs against the state export, named by the definition of the
+#    inputs and answers and the policy table the policy was trained on
 uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
     --state data/runs/reason8.state.jsonl \
-    --model data/models/whole_game/builder_v2.json \
     --policy-table data/datasets/policy_v2 \
     --policy data/models/neural_policy_v2_no_strategy.r8policy
 ```
@@ -1986,9 +1985,8 @@ builder destroyed 1,655, unfinished 323, stuck 179.
 
 ### The whole-game model's orders
 
-Measured with the trees of ADR 0007, which the bot played then; the library no
-longer has them, and `test_trees` below was the test program of their
-evaluator.
+Measured with the gradient-boosted trees the bot played then, since removed;
+`test_trees` below was the test program of their evaluator.
 
 **Summary.** The bot played `builder_v2` for 20 minutes past first contact
 without errors, and every team keeps deciding until 20:00, but past the

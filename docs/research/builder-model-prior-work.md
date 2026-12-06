@@ -1,9 +1,10 @@
 # Prior work for the builder model
 
 The bot decides the next order of each of its builders and factories with a
-model that imitates players: gradient-boosted trees by default
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
-or a neural policy that also decides where and on what
+model that imitates players
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)):
+gradient-boosted trees when this was written, since replaced by a neural
+policy that also decides where and on what
 ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
 This document collects what prior work says about five questions that raises,
 and what Reason8 takes from it:
@@ -48,7 +49,7 @@ transfers is cheap:
 - for targets and placements, score candidates near the builder, on what
   hand-written AIs use: value, distance, danger and builders already sent.
 
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
 records the mask, the skill check and the drift measures;
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 chooses targets and places by pointing at candidates. A wider skill filter is
@@ -364,7 +365,7 @@ that do nothing. In imitation the case differs (our reading):
   its own model.
 - Mask impossibility (build list, builder kind, unit limits, no target), not
   cost.
-- [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+- [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
   records the rule.
 
 ## 4. What the model sees of the map
@@ -528,7 +529,7 @@ is below half and the team has more than two fusion reactors
 - BARb reclaims late: only when no other task fits, and then by its simplest
   rule, the nearest wreck anywhere on the map. The rule that chose targets for
   the trees was as simple, the nearest target the builder can reach
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+  ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
   and players rarely reclaim the nearest feature
   ([`policy-table.md`](policy-table.md#baselines)).
 - The features of section 4 follow from this list: value, distance, danger,
@@ -536,7 +537,7 @@ is below half and the team has more than two fusion reactors
 
 ## What the records took from this
 
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
 states the mask, the condition that keeps skill as an input and the measures
 of drift, and
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)

@@ -37,11 +37,13 @@ The header holds:
   only a policy with entities and without the strategy summary.
 
 `inputs`
-: What the inputs are, in the order the network reads them: `answers` (the
-  trees' 561 answers, `<unknown>` last), `numeric` (the names of the vector's
-  numbers, the inputs of the trees' file `builder_v2`), `categorical` (each
-  categorical input's name and categories), `unit_types` (the entities' types,
-  the radar blip's among them), `extractors`, `radar_blip` and `work_tasks`.
+: What the inputs are, in the order the network reads them: `answers` (the 561
+  answers, `<unknown>` last), `numeric` (the names of the vector's numbers),
+  `categorical` (each categorical input's name and categories), all as the
+  definition of the inputs and answers has them
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+  `unit_types` (the entities' types, the radar blip's among them),
+  `extractors`, `radar_blip` and `work_tasks`.
 
 `settings`
 : The sizes of a sample: 128 units, 256 features, 160 metal spots, 16 orders
@@ -56,7 +58,9 @@ The header holds:
   refused.
 
 `skill_quantiles`
-: The skill quantiles of training, from the trees' file the vector comes from:
+: The skill quantiles of training, from the definition of the inputs and
+  answers
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)):
   the bot is told the 0.9 quantile when the AI option `skill` is empty.
 
 `training`
@@ -126,7 +130,7 @@ against 1.7 ms for the trees of `builder_v2`, whose file took 7.3 s to read.
 `reason8 bot build` copies the file to `reason8/policy.r8policy` in the AI
 folder: by default `neural_policy_v2_no_strategy` from the data directory's
 `models/`, another with `--policy`. It is the only model the bot plays
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));
 without the file the build stops. The library reads it, gathers its inputs
 from the game as the samples hold them, masks and draws its answers, takes the
 target, metal spot or place it scores highest among those the game allows, and

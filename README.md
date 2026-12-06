@@ -31,7 +31,7 @@ its builders that has nothing to do, what it does next, where and on what: a
 unit or building to make and its place, or a job such as repair or reclaim and
 its target
 ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
-[ADR 0007](docs/decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
+[ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
 It reads the team's economy and single units, features and metal spots. Our
 build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
@@ -239,7 +239,7 @@ reason8/              # the Python package and the `reason8` command (cli.py)
   cloud/              #   re-simulating replays on spot instances
   openings/           #   openings, first contact, the opening dataset
   context/            #   the decision table and what the state adds
-  models/             #   counting baselines, the builders' trees, their evaluation
+  models/             #   counting baselines and how models are scored
   policy/             #   the neural policy: its samples, network, training, scores
   bot/                #   building and checking the Reason8 AI
   evaluation/         #   paired games between the AIs and their comparison

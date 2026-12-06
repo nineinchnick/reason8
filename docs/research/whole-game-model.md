@@ -25,11 +25,10 @@ clicked orders and on the openings it costs nothing.
 What can be used:
 
 - `builder_v2` (`data/models/whole_game/`) is the model the bot played for the
-  whole game until the neural policy replaced it, and stays offline as a
-  baseline
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
-  its file and inputs are in
-  [`builder-model.md`](../reference/builder-model.md).
+  whole game until the neural policy replaced it. The trees' code is gone; the
+  definition of the inputs and answers the policy shares was taken from its
+  file, and its inputs are in
+  [`context-dataset.md`](../reference/context-dataset.md#the-inputs).
 - The whole-game decision table `context_v3`
   ([`context-dataset.md`](../reference/context-dataset.md)) holds the
   openings' orders unchanged, so models of the openings and of the whole game
@@ -41,7 +40,7 @@ What can be used:
   players'.
 
 Recorded in
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
 and
 [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md).
 
@@ -77,6 +76,9 @@ own units, build power and skill, 510 inputs. It is trained like `builder_v1`
 (XGBoost, depth 6, 100 rounds, the order view, classes of at least 20 steps),
 on 1,200 of the 2,407 training games, drawn with seed 0. `builder_v2_no_skill`
 is the same without skill.
+
+The commands, `reason8 model train` and `reason8 model score`, were removed
+with the trees; to run them again, check out a commit from before:
 
 ```sh
 uv run reason8 context build --state-dir data/state-v7     # -> data/datasets/context_v3/
@@ -225,7 +227,7 @@ validation (order view):
 The bot played `builder_v2` for the whole game, past first contact and past
 the 20 minutes it was trained on; the library read the file as it is. It plays
 the neural policy now
-([`builder-model.md`](../reference/builder-model.md#in-the-bot)). Nothing the
+([`policy-file.md`](../reference/policy-file.md#in-the-bot)). Nothing the
 enemy did is an input: after first contact the model decides from its own
 side's state only. What state format 7 would add for that is in
 [`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add).

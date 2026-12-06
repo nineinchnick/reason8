@@ -102,21 +102,14 @@ order and what each one talks to.
   table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
-`model train|score`
-: Train the builders' trees on the decision table and write their file, which
-  the bot no longer plays: a score to compare models with, and the source of
-  the policy's skill quantiles; score saved models on a split
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
-  [`builder-model.md`](builder-model.md)).
-
 `policy prepare|train|score|export|vectors|rollout`
 : Write the samples the neural policy learns from (every step of the decision
-  table with its entities, its strategy and the orders of its batch, and the
-  trees' scores of the held-out steps, into `data/cache/policy_samples_v2`);
-  train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`
-  for the ablations, `--epochs`, `--training-games`, `--width` for a network
-  with every hidden size multiplied); score saved policies on a split against
-  the trees and the nearest-candidate baselines
+  table with its entities, its strategy and the orders of its batch, into
+  `data/cache/policy_samples_v2`); train the policy by imitation on the GPU
+  (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
+  `--training-games`, `--width` for a network with every hidden size
+  multiplied); score saved policies on a split against the first of them and
+  the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test

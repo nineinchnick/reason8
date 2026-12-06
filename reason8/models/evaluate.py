@@ -49,6 +49,8 @@ from reason8.openings.dataset import dataset_dir, load_sequences
 SCORED_STEPS = 30
 STEP_BUCKETS = ((0, 1), (1, 5), (5, 10), (10, 20), (20, 30))
 BOOTSTRAP_ROUNDS = 1000
+#: The game minutes the scores are given by (ADR 0016 on a whole-game table).
+MINUTE_BUCKETS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 30), (30, 40), (40, 90))
 
 
 @dataclass
@@ -61,6 +63,16 @@ class Scores:
     top3: np.ndarray
     log_loss: np.ndarray  # natural log
     groups: dict[str, np.ndarray]  # map, position, faction, era per step
+
+
+def minute_buckets(frames: np.ndarray) -> np.ndarray:
+    """The index into `MINUTE_BUCKETS` of each frame; the last bucket takes the frames
+    after it."""
+    minutes = frames / (60 * 30)
+    return np.minimum(
+        np.searchsorted([high for _, high in MINUTE_BUCKETS], minutes, side="right"),
+        len(MINUTE_BUCKETS) - 1,
+    )
 
 
 def ranks(probabilities: np.ndarray, truth: np.ndarray) -> np.ndarray:

@@ -170,9 +170,10 @@ Policy evaluation
 : Plain C++ reading the policy file; every size comes from the file
   ([`policy-file.md`](policy-file.md)). The neural policy is the only model
   the bot plays
-  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md));
-  it no longer plays the gradient-boosted trees
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)),
+  as
+  [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
+  says it is consulted.
 
 Own orders
 : Turns a decision into the engine's commands and follows it until it is done,
@@ -263,8 +264,11 @@ Policy
   where and on what.
 
 Trees
-: An older kind of model (gradient-boosted decision trees) for the same job as
-  the policy. Kept as a baseline to compare scores with.
+: Gradient-boosted decision trees: many small yes-or-no rules on the inputs
+  whose answers are added up. The first models the bot played, for the same
+  job as the policy, were of this kind; the policy replaced them and they were
+  removed. The research measurements of the decision table still fit such
+  trees ([`context.md`](../research/context.md)).
 
 Army model
 : The neural network that answers threats: which army units go where, and when

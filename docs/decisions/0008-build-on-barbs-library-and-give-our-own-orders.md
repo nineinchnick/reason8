@@ -28,11 +28,10 @@ action budget with no command lost
 BARb decides through managers for builders, factories, the economy and the
 army, each keeping a list of tasks and reconsidering them by its own rules.
 The model's orders were first given as tasks of these managers, with the place
-and the target left to them; the model was then the trees of
-[ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md). That did
-not hold past the opening: for construction turrets and rezbots about 30% of
-the model's orders turned into work, the bot had half of BARb's extractors at
-15:00, and BARb took builders off their orders
+and the target left to them; the model was then gradient-boosted trees, since
+removed. That did not hold past the opening: for construction turrets and
+rezbots about 30% of the model's orders turned into work, the bot had half of
+BARb's extractors at 15:00, and BARb took builders off their orders
 ([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits),
 [`in-game.md`](../reference/in-game.md#orders-that-turn-into-work)).
 
@@ -51,7 +50,7 @@ features and metal spots the team has), and the model itself.
 
 The library's model is the neural policy of
 [ADR 0006](0006-one-network-decides-building-and-the-army.md), consulted as
-[ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md) says.
+[ADR 0007](0007-how-the-bot-decides-each-idle-builders-next-order.md) says.
 There is no other mode: `reason8 bot build` stops without the policy's file,
 and an AI folder whose policy cannot be read logs why and leaves every order
 to BARb. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb

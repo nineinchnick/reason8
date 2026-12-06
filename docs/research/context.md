@@ -18,11 +18,11 @@ What can be used:
 
 - The inputs of the builders' trees: the order history of one step, the
   builder, the game time, the economy, own units, build power and skill
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
-  [`builder-model.md`](../reference/builder-model.md)). A history of one step
-  scores as well as three and repeats the previous answer a little less; the
-  trees still repeat it more often than players do (36.5% of steps against
-  30.7%).
+  ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md),
+  [`context-dataset.md`](../reference/context-dataset.md#the-inputs)). A
+  history of one step scores as well as three and repeats the previous answer
+  a little less; the trees still repeat it more often than players do (36.5%
+  of steps against 30.7%).
 - The mask of answers a builder can never give removes under 1% of the
   probability and changes no top answer: cheap insurance, kept in the game.
 - The size of the trees' file is best cut by rounds, not by fewer classes or
@@ -434,7 +434,7 @@ rounds of the full model against models trained smaller:
 ## Inputs the game cannot give exactly
 
 The library computes most inputs exactly as the table has them
-([`builder-model.md`](../reference/builder-model.md#the-inputs)). Three it
+([`context-dataset.md`](../reference/context-dataset.md#the-inputs)). Three it
 cannot:
 
 `decision_index`

@@ -61,7 +61,7 @@ The [index](decisions/README.md) lists every record under its subject.
   network reads the game and decides, with separate heads, the builders'
   orders (what, where and on what) and the army's answers to threats; team
   games first.
-- [0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md):
+- [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
   when the bot decides a builder's next order and how the neural policy
   chooses it.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
@@ -131,9 +131,6 @@ The whole, top down:
 
 The models and the bot:
 
-- [`builder-model.md`](reference/builder-model.md): the decision table's
-  inputs, which the policy reads and the library computes, and the builders'
-  trees, which the bot no longer plays, with their file.
 - [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
   the library evaluates it and its test vectors.
 - [`army-model-file.md`](reference/army-model-file.md): the army model's file,
@@ -190,7 +187,7 @@ The models:
 - [`context.md`](research/context.md): what the game state adds to predicting
   the next order.
 - [`whole-game-model.md`](research/whole-game-model.md): the builders' trees
-  for the whole game, against the model of the openings.
+  the bot played first, for the whole game, against the model of the openings.
 - [`policy-table.md`](research/policy-table.md): what the re-simulated games
   give a policy that decides places and targets, and the rules it has to beat.
 - [`tables-of-format-8.md`](research/tables-of-format-8.md): the decision,
@@ -198,7 +195,7 @@ The models:
   format 7, what rebuilding them costs, and what format 8 allows that they do
   not use.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
-  by imitation, against the trees and the nearest-candidate rules.
+  by imitation, against the trees it replaced and the nearest-candidate rules.
 - [`policy-on-whole-games.md`](research/policy-on-whole-games.md): the policy
   trained on whole games of state format 8, three trainings of it against the
   first policy in the game, and what more games add.

@@ -482,7 +482,7 @@ extractors, few advanced energy buildings, almost no second factory and a
 smaller army, and more rezbots and construction turrets.
 
 The bot whose builders the model orders
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md))
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md))
 against stock BARb, 10 seeds each, 160 pairs of teams, Supreme Isthmus; the
 bot's totals as a share of BARb's, with 95% intervals:
 
