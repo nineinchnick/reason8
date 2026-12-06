@@ -27,8 +27,8 @@ scouts were first hit at a median of 3:20 to 4:40 depending on the map, 2 to
 ([`first-contact.md`](../research/first-contact.md)). Other definitions of
 contact moved the median by about a minute.
 
-The state predicts the next order better than the order history alone: trees
-on the history get 56.0% of held-out steps right, 60.5% when told which
+The state predicts the next order better than the order history alone: a model
+of the history gets 56.0% of held-out steps right, 60.5% when told which
 builder the order is for, and 63.8% with the economy, own units, build power
 and skill ([`context.md`](../research/context.md)).
 

@@ -1,7 +1,7 @@
 # 0008. Build on BARb's library and give our own orders
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-06
 
 ## Context
 
@@ -27,14 +27,12 @@ action budget with no command lost
 
 BARb decides through managers for builders, factories, the economy and the
 army, each keeping a list of tasks and reconsidering them by its own rules.
-The model's orders were first given as tasks of these managers, with the place
-and the target left to them
-([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). That
-did not hold past the opening: for construction turrets and rezbots about 30%
-of the model's orders turned into work, the bot had half of BARb's extractors
-at 15:00, and BARb took builders off their orders
-([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits),
-[`in-game.md`](../reference/in-game.md#orders-that-turn-into-work)).
+Orders given as tasks of these managers, with the place and the target left to
+them, do not hold past the opening: for construction turrets and rezbots about
+30% of a model's orders given so turned into work, and BARb took builders off
+their orders
+([`whole-game-model.md`](../research/whole-game-model.md#the-whole-game-models-orders),
+[`context.md`](../research/context.md#orders-that-turn-into-work)).
 
 ## Decision
 
@@ -49,13 +47,14 @@ Our changes are the command governor of
 reads (economy, wind, units, first contact, and for the policy the units,
 features and metal spots the team has), and the model itself.
 
-The library's model decides whenever the AI's folder holds one: the neural
-policy of [ADR 0006](0006-one-network-decides-building-and-the-army.md), or
-without it the trees of ADR 0007, or without either a stand-in that knows only
-the builder and the minute. There is no other mode.
-`reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
-same limits, with no model in its folder, so BARb decides every order; it is
-the fair opponent with the limits on
+The library's model is the neural policy of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md), consulted as
+[ADR 0007](0007-how-the-bot-decides-each-idle-builders-next-order.md) says.
+There is no other mode: `reason8 bot build` stops without the policy's file,
+and an AI folder whose policy cannot be read logs why and leaves every order
+to BARb. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb
+under the same limits, with no model in its folder, so BARb decides every
+order; it is the fair opponent with the limits on
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). Where our library
 cannot be built, `--library stock` installs the engine's: then BARb decides
 every order, under the reaction delays but without the command budget, and the
@@ -90,10 +89,10 @@ built on, whether a builder can reach a place, the map's metal spots, what is
 visible. The policy chooses the place or target among the candidates the game
 allows: the target or metal spot it scores highest, the first cell it scores
 where BARb's site finder finds a site for any other structure, and it queues
-the later orders of a batch in one frame, as a player's drag. With the trees a
-stand-in chooses behind one interface, `PlacesAndTargets`: the metal spot
-players of the position usually take first, otherwise the nearest candidate
-the game allows.
+the later orders of a batch in one frame, as a player's drag. Where the policy
+sees none of the candidates, a rule chooses behind one interface,
+`PlacesAndTargets`: the metal spot players of the position usually take first,
+otherwise the nearest candidate the game allows.
 
 **The bot carries out an order as a player would.** A model decides what
 players ordered, so the library adds what the order meant and the model does
@@ -149,26 +148,19 @@ that the model decided its builders' orders.
   site or feature goes to one order at a time, and while the team stalls only
   economy buildings are built at high priority. A learned policy can take over
   any of it.
-- Giving the commands ourselves made the orders turn into work (92% of those
-  given are carried out) but did not make the bot stronger: with the limits
-  off it has built 97% of BARb's metal value at 4:00 and 37% at 20:00, against
-  93% and 39% with BARb's tasks, and half of BARb's extractors at 15:00 as
-  before
-  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)). The
-  gap is in what the model orders; the stand-in for places and targets is not
-  what holds the bot back. The neural policy, which chooses places and targets
-  itself, finds targets for more jobs but plays worse past the opening
-  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
-- Carrying an order out as a player would mattered more than where the
-  commands come from for the policy: a factory order with the players' count,
-  BARb's gap between structures that blow up, a site where a structure can
-  stand and reclaiming trees together raised its built metal at 20:00 from 22%
-  to 56% of BARb's, one order a decision; the trees', whose sites came from
-  BARb's site finder already, rose less (44% at 20:00 from 37%, within the
-  noise of five seeds, and 96% and 78% at 10:00 and 15:00 from 85% and 65%)
+- Giving the commands ourselves makes a model's orders turn into work (92% of
+  those given are carried out) but does not by itself make the bot stronger
+  ([`whole-game-model.md`](../research/whole-game-model.md#the-bots-own-commands)):
+  the gap is in what the model orders, and the nearest-candidate rule for
+  places and targets is not what holds the bot back.
+- Carrying an order out as a player would matters more than where the commands
+  come from: a factory order with the players' count, BARb's gap between
+  structures that blow up, a site where a structure can stand and reclaiming
+  trees together raised the policy's built metal at 20:00 from 22% to 56% of
+  BARb's, one order a decision
   ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)).
-  What a model's answer leaves out has to be added this way until the model
-  says it.
+  What a model's answer leaves out has to be added this way as long as the
+  model does not say it.
 - A model can read more of what the AI interface gives a team (line of sight
   and radar, enemy units in them, unit queues) by adding a binding in
   `ai/native`.

@@ -5,11 +5,11 @@
 
 ## Context
 
-Models of players' orders are compared all the time: counting baselines,
-trees, and later the policy. The comparison only means something if every
-model is scored the same way, on the same games, with the noise known. It is a
-development measure that picks which models are worth playing; whether the bot
-succeeds is measured in the game
+Models of players' orders are compared all the time: counting baselines and
+neural networks. The comparison only means something if every model is scored
+the same way, on the same games, with the noise known. It is a development
+measure that picks which models are worth playing; whether the bot succeeds is
+measured in the game
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 What shapes the protocol:
@@ -77,7 +77,7 @@ down by step or game minute, map, faction, opening era and position.
   results there have wide intervals.
 - The baselines set the bar: on the openings, repeating the last unit is right
   for 32% of steps, and on the decision table the best n-gram scores 50.8%
-  top-1 against 61.8% for the whole-game trees
-  ([`whole-game-model.md`](../research/whole-game-model.md)).
+  top-1 against 62.7% for the first neural policy
+  ([`results.md`](../results.md#the-whole-game-context_v3)).
 - A model that predicts better here can still play worse: the whole-game model
   is the evidence. That is why the game decides.
