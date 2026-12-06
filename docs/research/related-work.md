@@ -343,7 +343,7 @@ Apex does not let the imitation model pick the build. It **tilts the prices**
 of options the game already allows, with a strength that can be turned to
 zero, so the hand-written bot always plays on. Reason8 does the opposite: its
 model decides the order outright
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
 
 ## How Apex extracts data from replays
 

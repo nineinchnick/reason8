@@ -20,21 +20,19 @@ ships with BAR, and the scripts mentioned here.
   the whole game the bot, as one player, decides the next order for every unit
   with build power that has nothing to do, by consulting one model, and our
   library gives the engine's commands for it
-  ([When the model decides](#when-the-model-decides)). Built with `--policy`,
-  the model is the neural policy of
+  ([When the model decides](#when-the-model-decides)). The model is the neural
+  policy of
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   which decides the answer, its target, metal spot or place and facing, and
   whether another order of the batch follows; the library evaluates it in
   plain C++ from a 2.3 MB file, with inputs gathered from the live game as its
   samples hold them, checked against the state export, in about 1.7 ms a
   decision. This is the bot's only mode: it is meant to be a player of its
-  own, not BARb with a learned start. It plays as well as the trees of
-  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-  in the opening and worse after: long drags of wind turbines, metal makers
-  and dragon's teeth, few extractors
-  ([`evaluation.md`](evaluation.md#the-neural-policy)). So the trees stay the
-  default, as ADR 0006 decides until the policy plays better: `builder_v2`
-  decides the answer, and a stand-in the place or target.
+  own, not BARb with a learned start. With one order a decision and its orders
+  carried out as a player's, it keeps up with BARb to 10:00 and falls behind
+  after; with batches it drags long rows of wind turbines, metal makers and
+  dragon's teeth
+  ([`evaluation.md`](evaluation.md#orders-carried-out-as-a-players)).
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -275,11 +273,6 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   start position, and the kind of every structure by the BARb task that would
   build it, which `reason8 bot check` uses to tell answers apart.
 
-`stand_in.json`
-: The stand-in model's table, written by the same command: how often players'
-  builders of each unit got each answer in each minute. The AI plays it when
-  it was built without the learned model's file.
-
 `script/hard/reason8/next_order.as`
 : The script side of the model's orders: it finds the start position and its
   usual metal spots for our library and asks the library for the next order of
@@ -308,16 +301,14 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 4. `ai/Reason8`, on top, with `reactions.json` turned into
    `script/hard/reason8/reaction_table.as` and `next_order.json` into
    `script/hard/reason8/next_order_table.as`, with the role of each start
-   position from the map list, and `stand_in.json` into the stand-in's
-   `reason8/stand_in.txt`, which our library reads.
-   `script/hard/reason8/live_state.as` is generated for the library installed;
-5. with `--policy` (a file `reason8 policy export` writes, or its name in the
-   data directory's `models/`, such as `neural_policy_v2_no_strategy`), the
-   neural policy, copied to `reason8/policy.r8policy`; without it the learned
-   trees (`--model`, by default `whole_game/builder_v2`), copied to
-   `reason8/builder_model.json` when it is there. Both are built from players'
-   data and never committed; `reason8_build.json` records the name, size and
-   SHA-256 of the one installed.
+   position from the map list. `script/hard/reason8/live_state.as` is
+   generated for the library installed;
+5. the neural policy (`--policy`: a file `reason8 policy export` writes, or
+   its name in the data directory's `models/`, by default
+   `neural_policy_v2_no_strategy`), copied to `reason8/policy.r8policy`. It is
+   built from players' data and never committed; `reason8_build.json` records
+   its name, size and SHA-256. Without it the build stops; only
+   `--limits-only` builds without one.
 
 The tables are rows of strings, split by the script when it reads them: the
 480 openings of the retired opening table as nested script arrays made each AI
@@ -461,8 +452,8 @@ The next order
 : Functions for the scripts with which the bot decides the next order of an
   idle builder and gives it
   ([When the model decides](#when-the-model-decides)): `Reason8ModelOrders()`
-  (the AI's folder has a model, the learned one or the stand-in;
-  `reason8 bot build --limits-only` installs neither),
+  (the AI's folder has the policy and it can be read;
+  `reason8 bot build --limits-only` installs none),
   `Reason8GiveOrder(builder)`, which consults the model, masks, chooses, logs
   the decision, chooses the place or target, and returns the task that gives
   the engine's commands for the order and follows it to its end (null when the
@@ -478,15 +469,15 @@ The next order
   (`PlacesAndTargets` in `PlacesAndTargets.h`): given the order and the
   candidates the game allows, the one chosen. The bookkeeping of the orders
   the bot gives (places and targets taken, a builder stuck, an order placed
-  again) is in `OwnOrders.h`. The learned trees are read and evaluated by
-  `Trees.h`, their inputs computed in `NextOrder.cpp` with the rules of
-  `ModelInputs.h`; the mask and the choice are in `Choice.h`. The parts
-  without the engine have tests that `build.sh` runs before every build:
-  `test_next_order.cpp` (mask, choice, stand-in, order history, the export's
-  rounding, orders carried out and held back), `test_own_orders.cpp` (the
-  stand-in for places and targets, a stuck builder, places and targets taken
-  and refused) and `test_trees.cpp` (every decision of the builder model's
-  test vectors, [`builder-model.md`](builder-model.md#test-vectors)).
+  again) is in `OwnOrders.h`. The policy is read and evaluated by `Policy.h`,
+  the decision table's inputs it reads computed in `NextOrder.cpp` with the
+  rules of `ModelInputs.h`, its entities in `LiveEntities.h`; the mask and the
+  choice are in `Choice.h`. The parts without the engine have tests that
+  `build.sh` runs before every build: `test_next_order.cpp` (mask, choice,
+  order history, the export's rounding, orders carried out and held back),
+  `test_own_orders.cpp` (the nearest candidate for places and targets, a stuck
+  builder, places and targets taken and refused) and `test_policy.cpp` (every
+  decision of the policy's test vectors, [`policy-file.md`](policy-file.md)).
 
 The event file
 
@@ -597,7 +588,7 @@ For the whole game, from its first second, the bot decides the next order for
 every unit with build power that has nothing to do (the commander, factories,
 construction units and the others) by consulting one model of the team's
 state, as
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
 decides. Construction turrets are played as players play them: once finished,
 a turret is given one fight next to its own place and left alone; the model
 does not decide for it (Construction turrets, below). The bot is one player:
@@ -609,28 +600,21 @@ every order.
 
 The model
 
-: With `bot build --policy`, the neural policy of
+: The neural policy of
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   `reason8/policy.r8policy` in the AI folder
   ([`policy-file.md`](policy-file.md)): `neural_policy_v2_no_strategy`,
   trained without the strategy summary on whole games of state format 8
-  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), is the
-  one to build with. It decides the answer, and for it the target, the metal
-  spot or the place and facing, and whether another order of the batch
-  follows. The library reads the 2.3 MB file once per process in a few
-  milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
-  game ([Cost](#cost)). Without the policy, the default, the learned trees of
-  ADR 0007 answer, `reason8/builder_model.json`
-  ([`builder-model.md`](builder-model.md)): `builder_v2`, 6.4 to 8.1 s to read
-  the 221 MB file and about 1.7 ms a decision
-  ([Loading and deciding](#loading-and-deciding)); they decide only the
-  answer, and the stand-in below the place or target. Without either a
-  **stand-in** answers: NOT the learned model, but a fixed table of how often
-  players' builders of each unit got each answer in each of the first 20
-  minutes, measured on the training split of the decision table `context_v3`
-  (`reason8 bot export-next-order`, `reason8/bot/next_order.py`,
-  `stand_in.json`). It knows nothing of the game state. The library logs which
-  model answers when the AI starts.
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), which
+  `bot build` installs by default. It decides the answer, and for it the
+  target, the metal spot or the place and facing, and whether another order of
+  the batch follows. The library reads the 2.3 MB file once per process in a
+  few milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
+  game ([Cost](#cost)). The library logs the policy it read when the AI
+  starts. When the AI's folder has no policy, or one it cannot read, it logs
+  why (`no policy in the AI's folder ...` or
+  `cannot read reason8/policy.r8policy: ...`, and the notices `no_model` and
+  `policy_unreadable` in the event file) and leaves every order to BARb.
 
 The inputs
 
@@ -639,9 +623,10 @@ The inputs
   the units, features and metal spots the team has, as its samples hold them
   ([The entities](#the-entities)). The AI option `skill` sets the skill the
   model is told; empty, it is the 90th percentile of the training players'
-  skill (45.5 for `builder_v2` and the policy, which reads the same vector,
-  43.9 for `builder_v1`), high but inside the range seen in training, as ADR
-  0007 asks.
+  skill (45.5, from the definition of the inputs and answers the policy was
+  exported with,
+  [`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+  high but inside the range seen in training, as ADR 0007 asks.
 
 The answer
 
@@ -671,10 +656,10 @@ The mask and the choice
   `the opening is over at frame ...` is logged, and the opening does not come
   back when they are lost. The rule and the window are chosen from players'
   openings in [`opening-draws.md`](../research/opening-draws.md). It applies
-  to the trees and the policy alike, to a choice drawn again and to the later
-  orders of a batch; the most likely answers tried when nothing drawn can be
-  given (Waiting, and BARb, below) are tried as before. A decision's line ends
-  with `at 10% or more and half the most likely (the opening)` while it holds.
+  to every choice, to a choice drawn again and to the later orders of a batch;
+  the most likely answers tried when nothing drawn can be given (Waiting, and
+  BARb, below) are tried as before. A decision's line ends with
+  `at 10% or more and half the most likely (the opening)` while it holds.
 
 Carrying it out
 
@@ -686,10 +671,10 @@ Carrying it out
   there safely, which metal spots are free, which features the team sees).
   With the policy, the candidate it finds most likely is taken
   ([Places and targets from the policy](#places-and-targets-from-the-policy));
-  with the trees the stand-in `NearestStandIn` chooses: for an extractor the
-  metal spot its position's players usually take first among those left,
-  otherwise the nearest candidate. What a player means by the order, with the
-  trees:
+  where the policy sees none of the candidates, `NearestCandidate` chooses:
+  for an extractor the metal spot its position's players usually take first
+  among those left, otherwise the nearest candidate. What a player means by
+  the order, which the library adds:
 
   - a unit, by a factory: build as many as players' orders of that unit type
     make at that time of the game (`factory_counts.json`), a whole number
@@ -827,9 +812,9 @@ Places and targets from the policy
     where every one of the policy's shipyard orders failed before. A place the
     engine refuses is not tried again for the order, and placing again goes on
     down the same list; an order without such a list (a geothermal plant, an
-    extractor whose spots the policy did not see) is placed again as with the
-    trees, since the policy's last decision is by then usually another
-    builder's;
+    extractor whose spots the policy did not see) is placed again by the
+    nearest candidate, since the policy's last decision is by then usually
+    another builder's;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build
@@ -1056,8 +1041,8 @@ Events
   written for the comparisons with a state export; the option is off by
   default, as in a lobby game, and evaluation games and `reason8 bot game`
   turn it on. A `notice` at the start says which (`inputs_off`, `inputs_on`);
-  `reason8 bot check` with `--state`, `--model` or `--policy` of a game
-  without inputs says so in `notes` and compares nothing.
+  `reason8 bot check` with `--state` or `--policy` of a game without inputs
+  says so in `notes` and compares nothing.
 
   An order ends `done`, `unfinished` (the builder is idle and what it started
   is still under construction), `nothing_started`, `stuck`, `timed_out` (a
@@ -1112,9 +1097,9 @@ Events
 
 ### The model's inputs
 
-The library computes every input of the learned model when it decides, as
-[`builder-model.md`](builder-model.md#the-inputs) defines it from the decision
-table, so that the model sees in the game what it saw in training:
+The library computes every input of the decision table the policy reads when
+it decides, as [`context-dataset.md`](context-dataset.md#the-inputs) defines
+it, so that the model sees in the game what it saw in training:
 
 ```mermaid
 flowchart LR
@@ -1123,13 +1108,13 @@ flowchart LR
     script["next_order.as:<br/>start position and role,<br/>BARb's orders"]
     history["the bot's orders:<br/>the model's carried out,<br/>and BARb's"]
     inputs["the 281 inputs"]
-    trees["the trees<br/>(Trees.h)"]
+    policy["the policy<br/>(Policy.h)"]
     choice["mask and choice<br/>(Choice.h)"]
     engine --> inputs
     events --> inputs
     script --> history --> inputs
     script --> inputs
-    inputs --> trees --> choice
+    inputs --> policy --> choice
 ```
 
 The order history
@@ -1157,12 +1142,14 @@ Units and build power
   or not, as the table reads the state of the frame before the order.
 
 Checked against training
-: `reason8 bot check --model FILE`, with `--infolog` and `--state`
-  (`reason8/bot/model_inputs.py`), computes the inputs of every logged
-  decision again from the state export of the same game, the way the table
-  does, encodes both rows as the trees read them, and lists every input that
-  differs (`model_inputs_by_team`). The policy reads the same inputs, so the
-  same check holds for it.
+: `reason8 bot check` with `--infolog` and `--state`
+  (`reason8/bot/model_inputs.py`) computes the inputs of every logged decision
+  again from the state export of the same game, the way the table does, and
+  lists every input that differs (`model_inputs_by_team`). The definition of
+  the inputs and answers
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share),
+  `--inputs` names another) names the inputs and the builders' kinds and build
+  power, and both rows are encoded as it encodes them.
 
 #### The entities
 
@@ -1550,19 +1537,18 @@ content folder made by `reason8 headless setup`
 ```sh
 # 0. what the bot uses besides the model: the reaction delays
 #    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
-#    metal spots and the kind of each structure (ai/Reason8/next_order.json) and the
-#    stand-in (ai/Reason8/stand_in.json, from the decision table context_v3);
-#    the learned model itself is data/models/whole_game/builder_v2.json, from
-#    `reason8 model train`
+#    metal spots and the kind of each structure (ai/Reason8/next_order.json);
+#    the model itself is data/models/neural_policy_v2_no_strategy.r8policy,
+#    from `reason8 policy export`
 uv run reason8 bot export-reactions
 uv run reason8 bot export-factory-counts
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
 # 1. build the AI into the folder the game will run in (the first time this
-#    also builds our BARb library, 5 to 7 minutes), with the learned model
-#    when data/models/whole_game/builder_v2.json is there (--model to pick
-#    another, e.g. --model builder_v1 for the model of the openings only)
+#    also builds our BARb library, 5 to 7 minutes), with the policy
+#    data/models/neural_policy_v2_no_strategy.r8policy, which must be there
+#    (--policy to pick another)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --skirmish-dir data/runs/reason8/AI/Skirmish
@@ -1585,11 +1571,14 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     data/runs/reason8/demos/*.sdfz
 
 # 4. check the game: the model decided, no script errors, the budget kept
-#    (from the event file in data/runs/reason8/reason8/events/ and the log)
+#    (from the event file in data/runs/reason8/reason8/events/ and the log);
+#    the inputs against the state export, named by the definition of the
+#    inputs and answers and the policy table the policy was trained on
 uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
     --state data/runs/reason8.state.jsonl \
-    --model data/models/whole_game/builder_v2.json
+    --policy-table data/datasets/policy_v2 \
+    --policy data/models/neural_policy_v2_no_strategy.r8policy
 ```
 
 For a team game on the map's recommended positions, `reason8 bot game` writes
@@ -1827,9 +1816,8 @@ training: in 10 games the entities it gave the policy matched those made from
 the state export of the same game for 98% of the units and nearly all features
 and metal spots, and the vector for 405 of 414 decisions checked. A decision
 took 0.81 ms to read the game and 0.86 ms in the network. Its orders turn into
-work as the trees' did, and its jobs find a target more often: construction
-turrets and rezbots wait after 48% and 61% of their decisions, against 57% and
-67% with the trees.
+work; construction turrets and rezbots wait after 48% and 61% of their
+decisions.
 
 The 10 games of [The neural policy](evaluation.md#the-neural-policy), counted
 by `reason8 bot check --infolog --state` and summed over the 80 Reason8 teams.
@@ -1941,389 +1929,6 @@ too:
   on the 480 position lines and 14 to 22 ms on the 121 snapshots, following
   1,139 units at the end; in a format 7 game, 14 to 25 ms on the snapshots.
 
-### The bot's own orders
-
-**Summary.** With the library giving the commands, 92% of the orders it gives
-are carried out and none of the model's decisions goes to BARb; past the
-opening, 9 of 10 orders of commanders, construction units and factories are
-carried out. Construction turrets and rezbots still have nothing to do most of
-the time: 57% and 67% of their decisions end without an order, waiting 5 s,
-because no job of theirs has a target within reach. A build that started
-nothing was placed again 2,184 times, 179 orders were stopped as stuck, and
-the library made no decision for BARb.
-
-The 20 games of [The bot's own commands](evaluation.md#the-bots-own-commands),
-counted by `reason8 bot check --infolog` (`own_orders`, `by_kind`) and summed
-over the 160 Reason8 teams:
-
-| minutes |   given | carried out | refused |  waits | ended at once | placed again |
-| ------- | ------: | ----------: | ------: | -----: | ------------: | -----------: |
-| 0–4     |   6,307 |       6,182 |   1,709 |  2,248 |            82 |          132 |
-| 4–8     |  17,688 |      16,609 |   8,195 | 12,532 |         1,032 |          343 |
-| 8–12    |  28,918 |      26,512 |  13,225 | 20,720 |         2,308 |          518 |
-| 12–16   |  32,675 |      29,692 |  12,790 | 19,127 |         2,967 |          642 |
-| 16–20   |  26,625 |      24,020 |  10,522 | 15,399 |         2,575 |          518 |
-| all     | 114,879 |     105,397 |  47,549 | 71,757 |         9,230 |        2,184 |
-
-"Refused" are choices that could not be given (no place or target), each drawn
-again; "all" includes the last half minute. By kind of builder:
-
-| builder      | decisions | carried out | ended at once | without order |
-| ------------ | --------: | ----------: | ------------: | ------------: |
-| commander    |     7,136 |       96.6% |          3.4% |          0.0% |
-| construction |    46,335 |       87.5% |         12.4% |          0.0% |
-| factory      |    17,243 |       99.9% |          0.0% |          0.0% |
-| tower        |    54,438 |       39.8% |          3.5% |         56.5% |
-| other        |    61,484 |       31.0% |          2.2% |         66.7% |
-
-How the 113,365 orders with commands ended: done 97,804, guards timed out
-after a minute 7,849, nothing started 5,555 (after being placed again), the
-builder destroyed 1,655, unfinished 323, stuck 179.
-
-- **What BARb did with the turrets' and rezbots' decisions is now waiting.**
-  Before, 62% of the turrets' and 43% of the rezbots' decisions fell to BARb
-  ([The whole-game model's orders](#the-whole-game-models-orders)); now 57%
-  and 67% end without an order. Their carried-out share rose from 30% to 40%
-  and from 30% to 31%.
-- **Jobs on the nearest target turn into work.** Ended at once fell from 17.5%
-  of the decisions to 4.9%: an idle event within half a second of the commands
-  was then taken for a late one, and a target is chosen among those that
-  exist.
-- **Construction units' builds still end at once one time in eight**, mostly
-  extractors and structures whose site the engine refused, which are then
-  placed again.
-
-### The whole-game model's orders
-
-**Summary.** The bot plays `builder_v2` for 20 minutes past first contact
-without errors, and every team keeps deciding until 20:00, but past the
-opening only about half the decisions turn into work. In the first four
-minutes 84% of the decisions are carried out; from minute 4 on, 44 to 51%,
-with 31 to 38% left to BARb and 17 to 19% ending at once. Commanders',
-construction units' and factories' orders are carried out 79 to 99% of the
-time and are never left to BARb since a choice that cannot be given is drawn
-again. Construction turrets and rezbots, whose answers are all jobs, make 69%
-of the decisions: their jobs usually have nothing to do, and 62% of the
-turrets' and 43% of the rezbots' decisions fall to BARb. The file of 221 MB is
-read in 6.4 to 8.1 s, its arrays take 28.5 MB, and a decision 1.7 ms.
-
-20 games of 20.5 minutes on Supreme Isthmus, seeds 1 to 10, 160 Reason8 teams
-against stock BARb, the human-like limits off
-([`evaluation.md`](evaluation.md#the-models-bot-with-and-without-the-limits)),
-counted by `reason8 bot check --infolog` and summed over the teams:
-
-| minutes | decisions | carried out | left to BARb | ended at once |
-| ------- | --------: | ----------: | -----------: | ------------: |
-| 0–4     |     5,533 |       83.8% |         9.4% |          6.8% |
-| 4–8     |    23,209 |       51.3% |        30.9% |         17.8% |
-| 8–12    |    39,169 |       45.8% |        37.5% |         16.8% |
-| 12–16   |    39,644 |       44.1% |        36.9% |         18.9% |
-| 16–20   |    30,854 |       43.5% |        38.2% |         18.2% |
-| all     |   138,409 |       47.3% |        35.2% |         17.5% |
-
-By kind of builder, over the 20 minutes:
-
-| builder      | decisions | carried out | left to BARb | ended at once |
-| ------------ | --------: | ----------: | -----------: | ------------: |
-| commander    |     5,455 |       91.3% |         0.0% |          8.7% |
-| construction |    24,855 |       79.4% |         0.0% |         20.6% |
-| factory      |    12,450 |       99.3% |         0.0% |          0.7% |
-| tower        |    40,867 |       29.8% |        61.8% |          8.4% |
-| other        |    54,782 |       29.5% |        42.9% |         27.5% |
-
-By kind of answer, the choices (a decision drawn again has several), those
-that could not be given, ended at once and were carried out:
-
-| answer          | chosen | not given | ended at once | carried out |
-| --------------- | -----: | --------: | ------------: | ----------: |
-| `assist`        | 26,596 |     5,982 |         3,362 |      17,248 |
-| `reclaim`       | 28,119 |    13,517 |         7,258 |       7,344 |
-| `repair`        | 29,017 |    18,990 |         2,740 |       7,270 |
-| `resurrect`     | 16,519 |     3,690 |         6,874 |       5,955 |
-| extractor       |  3,053 |       532 |           792 |       1,729 |
-| factory         |    396 |         6 |           110 |         280 |
-| other structure | 16,267 |        79 |         2,973 |      13,213 |
-| unit            | 13,188 |       738 |            90 |      12,360 |
-
-- **What does not turn into work is the jobs.** Of the 43,534 choices that
-  could not be given, 42,179 were jobs with no target: `repair` (18,990),
-  `reclaim` (13,517), `assist` (5,982) and `resurrect` (3,690). The rest were
-  units not available (773), extractors with no free metal spot (532) and
-  structures no BARb task builds (50).
-- **Rezbots' reclaim and resurrect end at once.** 7,258 of 28,119 reclaims and
-  6,874 of 16,519 resurrections ended within a second, as in the opening:
-  BARb's reclaim task drops itself at the builder's first idle event, and why
-  the rezbot is idle again so soon is still not known.
-- **Construction units' orders end at once one time in five**: 2,973 of the
-  16,267 other structures and 792 of the 3,053 extractors ended within a
-  second. Why was not looked into.
-- **Drawing again changes little in the totals.** In the 10.5-minute games
-  with the limits off, decisions left to BARb went from 33.6% to 31.6% and
-  carried out from 50.4% to 51.8%. The commander, construction units and
-  factories were left to BARb in 4 to 9% of their decisions before and in none
-  after; turrets went from 69.4% to 64.1% and rezbots from 46.7% to 48.3%:
-  when every job of a turret has nothing to do, nothing is left to draw.
-- **Assisting a build near the builder does not help.** A version whose
-  `assist` first helped the structure under construction nearest to the
-  builder, within 600, instead of BARb's choice (a factory that wants help,
-  else guarding the closest one), built 83.6% (80.7–86.2%) of BARb's metal
-  value at 10:00, against 83.3% (79.9–87.1%), in the same 10.5-minute games.
-  In the two games of seed 1 the bot's construction units spent 46% of their
-  build time helping others build, BARb's 30 to 36%, and a third of their
-  build time went to units factories made, mostly more construction units and
-  rezbots: what the model orders, not where `assist` goes. The version was not
-  kept.
-- In the games with the limits on (10.5 minutes, 20 games) the shares are
-  those with the limits off: 52.5% carried out, 30.3% left to BARb, 17.1%
-  ended at once.
-- Every one of the 160 teams met the enemy before 20:00 and the model went on
-  deciding; its orders ended at 20:00 for all of them. `reason8 bot check`
-  passed for all 20 games: no script error, no command dropped.
-
-#### Loading and deciding
-
-| measure                                            |    `builder_v2` |    `builder_v1` |
-| -------------------------------------------------- | --------------: | --------------: |
-| file (MB)                                          |             221 |            73.5 |
-| trees, nodes                                       | 48,900, 868,692 | 28,900, 489,020 |
-| reading the file, in the game (s)                  |      6.4 to 8.1 |             2.8 |
-| reading the file, `test_trees` (s)                 |             7.3 |             2.8 |
-| the model's arrays (MB)                            |            28.5 |            13.7 |
-| resident memory after reading, `test_trees` (MB)   |            59.5 |            24.7 |
-| peak memory of `test_trees`, with the vectors (MB) |             296 |             146 |
-| one decision, `test_trees` (ms)                    |             1.7 |             0.9 |
-| peak memory of the 8v8 engine (MB)                 |           6,070 |           6,020 |
-
-The first AI of the process reads the file while the game loads, the other
-seven share it; reading it in the game is the time the library logs. A
-decision walks all 48,900 trees: 1.7 ms, against 0.9 ms for `builder_v1`
-measured the same way, both on a machine running two engines. In a 20-minute
-8v8 game the eight Reason8 AIs make about 6,900 decisions, 12 s of evaluation
-in all. The engine's peak memory is the mean over the 10.5-minute evaluation
-games of each model with the limits off
-([`evaluation.md`](evaluation.md#the-models-bot-with-and-without-the-limits)).
-
-### The learned model's orders
-
-**Summary.** The learned model plays: in 8v8 games every team's orders were
-decided by it, 93% of them with skill and 86% without, the rest left to BARb
-when BARb had no task for the order. The inputs the library computes are the
-ones the decision table has: all 240 logged decisions of the game with
-`builder_v1` and 190 of 191 with `builder_v1_no_skill` gave exactly the row
-computed again from the state export. No script error, and every team kept the
-action budget. Its metal income at 8:00 was 11.0 and 12.3. One finding held it
-back: about half the model's orders ended at once, mostly `assist` and
-extractors for the commander, and the builder was idle again within half a
-second. That was how BARb's tasks carried the orders out, not the model; it is
-fixed in [Orders that turn into work](#orders-that-turn-into-work), and these
-games were played before.
-
-10-minute 8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against
-stock BARb as Cortex, one game per row, one at a time on a machine running six
-other engines. Each game was played again with the state export for the check.
-The model draws its orders at random, so one game per model shows how it
-plays, not which of the two is better.
-
-What came of the idle builders, the 8 teams together:
-
-| outcome                                         | `builder_v1` | `builder_v1_no_skill` |
-| ----------------------------------------------- | -----------: | --------------------: |
-| needed an order                                 |          946 |                   753 |
-| decided by the model and given to the builder   |          882 |                   650 |
-| chosen by the model, but not carried out        |           64 |                   103 |
-| left to BARb before a choice                    |            0 |                     0 |
-| given, but the task ended unfinished            |          208 |                   161 |
-| the same answer to the same builder within 1 s  |          443 |                   274 |
-| orders BARb gave the builders left to it        |          159 |                   183 |
-| decisions whose inputs were logged and compared |          240 |                   191 |
-| of them, the same row as from the state export  |          240 |                   190 |
-
-- No order was left to BARb before a choice: for every idle builder an answer
-  it could carry out reached 10%. The orders not carried out were units not
-  available to build (24 and 47), jobs BARb had no task for (`repair`,
-  `reclaim`, `resurrect`: 33 and 53), and extractors with no metal spot left
-  (7 and 3).
-- The repeats: the task given for the order ends at once and the builder is
-  idle again. With `builder_v1`, 218 of the 443 were `assist`, 102 an
-  extractor and 35 a lab, 286 for commanders. Each repeat is an order of the
-  bot, so it also counts in the model's order history.
-- The one input that differed: an energy income of 364 against 365 in the
-  export, at 7:56.
-- The model's orders ended at first contact for 6 and 7 teams (from 2:07 to
-  7:43) and at the end of the 8-minute window for the others.
-  `reason8 bot check` passed for both games: no script error, no command
-  dropped, and every team kept every window of the budget (the busiest
-  5-minute window had 249 actions of 250).
-
-The teams' economy from the state export, the mean of the 8 teams:
-
-| game                  | metal income at 5:00 | at 8:00 | energy income at 8:00 | extractors at 8:00 | factories at 8:00 | units at 10:00 |
-| --------------------- | -------------------: | ------: | --------------------: | -----------------: | ----------------: | -------------: |
-| `builder_v1`          |                  7.9 |    11.0 |                   214 |                3.4 |               1.2 |             49 |
-| `builder_v1_no_skill` |                  8.5 |    12.3 |                   354 |                3.2 |               1.1 |             43 |
-
-Loading and deciding, with the 73 MB `builder_v1`:
-
-| measure                                            | Linux | Windows |
-| -------------------------------------------------- | ----: | ------: |
-| reading the file, in the game (s)                  |   2.8 |         |
-| reading the file, `test_trees` (s)                 |   4.1 |    14.6 |
-| the model's arrays (MB)                            |  13.7 |    13.7 |
-| resident memory after reading (MB)                 |    25 |         |
-| peak memory of `test_trees`, with the vectors (MB) |   146 |         |
-| one decision (ms)                                  |   1.7 |     1.9 |
-
-The file is read once per process; the other seven AIs of a game share it.
-Parsed whole by jsoncpp it took 1.9 GB, so the library parses the file without
-its trees and then each tree alone. On Windows `test_trees.exe` read the file
-over WSL's file share, which makes its time an upper bound; its memory is not
-measured there. A decision walks all 28,900 trees and takes 1.7 ms, on a
-machine running six other engines.
-
-### Orders that turn into work
-
-**Summary.** The model's orders now turn into work or are left to BARb once.
-In an 8v8 game with `builder_v1`, 8% of the decisions ended at once, against
-67% before; nearly every build order ends with the structure built. Most
-orders that had ended at once were not ended at all: BARb asks the script for
-a task while it reevaluates the task a builder is on, and the model was
-consulted again each time, so a builder walking to its site got the same order
-over and over. The model is now consulted only for an idle builder. More
-decisions are left to BARb (37% against 5%): jobs with nothing to do, mostly
-`repair` and `reclaim` by rezbots and turrets, held back for 30 s and then
-left to BARb. The economy at 8:00 is stronger: 10.9 metal income against 9.4
-before, 3.8 extractors against 2.9. One game each: a first look, not a
-ranking.
-
-What the orders that ended at once were, in the game before the change, from
-the end of every order's task that the log now has:
-
-`assist`, factories, other structures, extractors
-: The builder was still on the task. BARb's `IBuilderTask::Reevaluate` asks
-  the script for a task for a builder on its way to the site, and all the time
-  for one guarding a factory; each call consulted the model, logged a
-  decision, entered the order history and enqueued a new task nobody took. Of
-  207 `assist` orders, 176 were such repeats, of 90 factories 83, of 211 other
-  structures 101 and of 88 extractors 57. Labs chosen again while the first
-  was being built came from the same cause.
-
-Extractors
-: Besides the repeats, 9 tasks ended unfinished within a second: the spot was
-  in an ally's area, where BARb's extractor task drops itself, or taken.
-  BARb's fallback could also give an energy, reclaim or converter task in
-  place of an extractor.
-
-Jobs
-: `repair`, `reclaim` and `resurrect` often had no target near the builder (19
-  of 39 not given). A construction turret's job went the way of a factory's
-  order and was never given (17). A rezbot's reclaim often ends within a few
-  frames: BARb's reclaim task drops itself at the builder's first idle event
-  (`IReclaimTask::OnUnitIdle`); why the rezbot is idle again so soon is not
-  known. Neither a single feature nor an area around the builder kept it
-  reclaiming, so the bot keeps BARb's choice of target and holds the answer
-  back.
-
-What came of the idle builders, the 8 Reason8 teams together:
-
-| outcome                                         | before | after |
-| ----------------------------------------------- | -----: | ----: |
-| decisions                                       |    682 |   446 |
-| ended at once                                   |    458 |    34 |
-| left to BARb                                    |     36 |   167 |
-| of them, could not be given                     |     36 |   111 |
-| of them, every likely answer held back          |      0 |    56 |
-| orders carried out (in the order history)       |        |   245 |
-| decisions whose inputs were logged and compared |    172 |   116 |
-| of them, the same row as from the state export  |    172 |   116 |
-
-By kind of answer, chosen / could not be given / ended at once:
-
-| answer          |     before |    after |
-| --------------- | ---------: | -------: |
-| `assist`        | 207/13/174 |   69/8/3 |
-| `reclaim`       |     20/9/6 | 62/36/12 |
-| `repair`        |    12/12/0 |  53/53/0 |
-| `resurrect`     |      7/2/2 | 48/14/13 |
-| extractor       |    88/0/75 |   33/0/1 |
-| factory         |    90/0/83 |    9/0/0 |
-| other structure |  211/0/117 |   44/0/0 |
-| unit            |     47/0/1 |   72/0/5 |
-
-The teams' economy at 8:00 from the state export, the mean of the 8 Reason8
-teams, and of the 8 stock BARb teams they played against:
-
-| game                 | metal income | extractors | BARb's metal income | BARb's extractors |
-| -------------------- | -----------: | ---------: | ------------------: | ----------------: |
-| `builder_v1`, before |          9.4 |        2.9 |                14.3 |               4.8 |
-| `builder_v1`, after  |         10.9 |        3.8 |                15.4 |               5.0 |
-
-- 10-minute 8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against
-  stock BARb as Cortex, played one at a time on a machine running six other
-  engines; each game played again with the state export for the check. The
-  model draws its orders at random, so the two model games went different
-  ways: the second made more rezbots and turrets, whose jobs are most of what
-  is left to BARb.
-- The model's orders ended at first contact, from 3:04 to the end of the
-  window before and from 1:25 after, so the economy at 8:00 is partly BARb's.
-- After the change, every logged decision's inputs were the row computed again
-  from the state export: the order history counts what was carried out the
-  same way in the library and in the check.
-- The extractors chosen all went to usual spots (32 of 32); BARb's spot was
-  not needed.
-- The lobby case, two teams of four on a map of 16 positions with the bots
-  away from the positions, cannot be set up with `reason8 bot game`: the map
-  list has no layout for two teams of four on Supreme Isthmus. The usual spots
-  are now measured from the AI's own start, which is where the lobby game went
-  wrong.
-
-### The model's orders, with the stand-in
-
-10-minute 8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against
-stock BARb as Cortex, one at a time on a machine running six other engines,
-each taking 2 to 3.5 minutes of wall time.
-
-What came of the idle builders in a game with the model's orders, the 8 teams
-together:
-
-| outcome                                          | idle builders |
-| ------------------------------------------------ | ------------: |
-| needed an order                                  |           452 |
-| decided by the model and given to the builder    |           409 |
-| chosen by the model, but BARb had no task for it |            43 |
-| left to BARb before a choice                     |             0 |
-| given, but the task ended unfinished             |            41 |
-
-- Of the 43 orders not given, 21 were `assist` with no factory to assist and
-  22 `reclaim` for which BARb had no task (no feature in reach, or enough
-  reclaim tasks already). No order was left to BARb before a choice: the
-  stand-in always had an answer for the builder, one the builder could carry
-  out and of at least 10%.
-- The model decided 214 times for commanders, 163 for construction units, 44
-  for factories and 31 for resurrection bots. The share decided by the model
-  ranged from 73% to 98% per team.
-- 35 of the 51 extractors went to a usual metal spot of the team's position,
-  16 to BARb's when the position's usual spots were taken.
-- The model's orders ended at first contact for 7 teams (from 2:26 to 5:57)
-  and at the end of the window for one. `reason8 bot check` passed: no script
-  error, and every governor sent all commands within the budget.
-
-The stand-in draws its orders at random, so games differ: in an earlier game
-with the same seed the model decided 168 of 205 orders, and no construction
-unit was built before its orders ended, because the stand-in seldom orders a
-factory (a lab is 6% of the commander's answers in its first minute).
-
-The teams' economy as the live state logged it, the mean of the 8 teams. The
-first game was played before the usual order of metal spots left out the
-openings built away from their start; the second one after:
-
-| game                      | metal income at 5:00 | at 8:00 | extractors at 8:00 | factories at 8:00 | units at 10:00 |
-| ------------------------- | -------------------: | ------: | -----------------: | ----------------: | -------------: |
-| the model's orders        |                  8.1 |    10.6 |                3.5 |               0.9 |             40 |
-| the model's orders, after |                  7.4 |    10.8 |                3.2 |               1.0 |           49.5 |
-
-*The stand-in plays a weak economy, as a table that knows nothing of the game
-should: more wind, fewer extractors.*
-
 ### What failure looks like
 
 Script error (one bad token in a script of ours, the retired `opening.as`)
@@ -2429,12 +2034,13 @@ What cannot be done
 
 ### B. A bridge to a widget and another process
 
-Measured with a stand-in for a model. One line added to `Main::AiUpdate`,
-which BARb runs every 30 frames, sends the frame and the team's metal and
-energy income with `ai.CallUI`. A user widget answers: it reads the wind,
-writes the request to a file, and returns the reply that a Python process
-wrote to another file after the previous call. The Python process polls every
-0.5 ms. The widget, the script line and the process are not in the repo.
+Measured with a placeholder in place of a model. One line added to
+`Main::AiUpdate`, which BARb runs every 30 frames, sends the frame and the
+team's metal and energy income with `ai.CallUI`. A user widget answers: it
+reads the wind, writes the request to a file, and returns the reply that a
+Python process wrote to another file after the previous call. The Python
+process polls every 0.5 ms. The widget, the script line and the process are
+not in the repo.
 
 Calls
 : 301 in 5 minutes, one per update, all answered by the widget in the same
@@ -2726,7 +2332,7 @@ How it is installed and checked:
 - Legion and Rosetta (only Supreme Isthmus and All That Glitters were played),
   and more than a few lobby games.
 - A model that runs during the game. The bridge and our own library were
-  measured with a stand-in, not with a model.
+  measured with a placeholder, not with a model.
 - Our library in a lobby game on Linux: only the Windows client was played.
 - The command budget in a game played in real time: in headless games the
   replay records the bot's commands up to a second late, so only the

@@ -16,7 +16,7 @@ Three folders, each answering one kind of question:
   with its verdict and what can be used from it.
 
 [`results.md`](results.md) holds the held-out scores of every model of the
-next order, from the counting baselines to the trees and the neural policy.
+next order, from the counting baselines to the neural policy.
 
 ## Where to start
 
@@ -24,8 +24,8 @@ A newcomer
 : Read the [README](../README.md) for what the bot is, where it stands and the
   roadmap, and [`architecture.md`](reference/architecture.md) for the parts
   and how they fit. Then read the decision records 0003 to 0008: the goal, the
-  limits, how the bot learns, the policy, the trees it plays today, and how it
-  is built on BARb's library. Then
+  limits, how the bot learns, the policy it plays, how it decides each idle
+  builder's next order, and how it is built on BARb's library. Then
   [`in-game.md`](reference/in-game.md#when-the-model-decides) for what the bot
   does in a game and [`evaluation.md`](reference/evaluation.md) for how it
   measures up against BARb. Go to the research a record links when you want
@@ -61,8 +61,9 @@ The [index](decisions/README.md) lists every record under its subject.
   network reads the game and decides, with separate heads, the builders'
   orders (what, where and on what) and the army's answers to threats; team
   games first.
-- [0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md):
-  the model the bot plays today.
+- [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
+  when the bot decides a builder's next order and how the neural policy
+  chooses it.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
   how the bot is built on BARb's library and gives its own orders.
 - [0009](decisions/0009-choose-the-games-to-learn-from.md): which games are
@@ -130,8 +131,6 @@ The whole, top down:
 
 The models and the bot:
 
-- [`builder-model.md`](reference/builder-model.md): the builders' trees the
-  bot plays by default, their inputs and their file.
 - [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
   the library evaluates it and its test vectors.
 - [`army-model-file.md`](reference/army-model-file.md): the army model's file,
@@ -187,8 +186,9 @@ The models:
 
 - [`context.md`](research/context.md): what the game state adds to predicting
   the next order.
-- [`whole-game-model.md`](research/whole-game-model.md): the builders' trees
-  for the whole game, against the model of the openings.
+- [`whole-game-model.md`](research/whole-game-model.md): a model of the next
+  order for the whole game against the model of the openings, on held-out
+  games and in the game.
 - [`policy-table.md`](research/policy-table.md): what the re-simulated games
   give a policy that decides places and targets, and the rules it has to beat.
 - [`tables-of-format-8.md`](research/tables-of-format-8.md): the decision,
@@ -196,7 +196,7 @@ The models:
   format 7, what rebuilding them costs, and what format 8 allows that they do
   not use.
 - [`neural-policy.md`](research/neural-policy.md): the neural policy, trained
-  by imitation, against the trees and the nearest-candidate rules.
+  by imitation, against the earlier models and the nearest-candidate rules.
 - [`policy-on-whole-games.md`](research/policy-on-whole-games.md): the policy
   trained on whole games of state format 8, three trainings of it against the
   first policy in the game, and what more games add.

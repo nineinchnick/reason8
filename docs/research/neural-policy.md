@@ -3,21 +3,22 @@
 ## Summary
 
 A small network trained to imitate players decides what a builder does next as
-well as the trees the bot plays, a little better, and picks the targets of
-jobs and the spots of extractors far better than the nearest-candidate rules;
-where to put the first structure of a step it does not yet decide well. On the
-285 held-out test games it gets 62.7% of the steps right against 61.8% for
-`builder_v2` (+0.9 points, paired interval +0.7 to +1.0) with a lower log-loss
-(1.141 against 1.196 nats), from 0.6 million weights in a 2.4 MB file instead
-of 221 MB of trees. It is better from the fourth minute on and for the
-commander (+3.9 points) and worse for factories (−3.6) and on clicked orders
-(−0.3). Given the player's answer, it points at the player's target 84% of the
-time for help with a unit being built (the nearest one: 55%), 56% for a guard
-(10%), 51% for a repair (21%), 54% for a resurrection (38%) and 51% for the
-spot of an extractor (25%). The first structure of a step lands a median 225
-map units from the player's place, about where building at the builder would
-(246); later structures of a drag land a median 80 away. Whether a batch goes
-on is right 92% of the time against 82% for the rate of its kind of order.
+well as the trees the bot played before it, a little better, and picks the
+targets of jobs and the spots of extractors far better than the
+nearest-candidate rules; where to put the first structure of a step it does
+not yet decide well. On the 285 held-out test games it gets 62.7% of the steps
+right against 61.8% for `builder_v2` (+0.9 points, paired interval +0.7 to
++1.0) with a lower log-loss (1.141 against 1.196 nats), from 0.6 million
+weights in a 2.4 MB file instead of 221 MB of trees. It is better from the
+fourth minute on and for the commander (+3.9 points) and worse for factories
+(−3.6) and on clicked orders (−0.3). Given the player's answer, it points at
+the player's target 84% of the time for help with a unit being built (the
+nearest one: 55%), 56% for a guard (10%), 51% for a repair (21%), 54% for a
+resurrection (38%) and 51% for the spot of an extractor (25%). The first
+structure of a step lands a median 225 map units from the player's place,
+about where building at the builder would (246); later structures of a drag
+land a median 80 away. Whether a batch goes on is right 92% of the time
+against 82% for the rate of its kind of order.
 
 The single entities are what helps: without them the network is 1.2 points
 worse at the answer and cannot point at anything. The strategy summary adds
@@ -28,7 +29,7 @@ the bot would be.
 Played by the bot's library against stock BARb, it is worse than the trees
 past the opening: 16% of BARb's built metal at 20:00 against 37%, with long
 drags of wind turbines, metal makers and dragon's teeth and few extractors
-([`evaluation.md`](../reference/evaluation.md#the-neural-policy)). The scores
+([In the game, against the trees](#in-the-game-against-the-trees)). The scores
 here are offline, and the heads after the answer are given the player's
 answer; in the game they follow the policy's own.
 
@@ -293,6 +294,140 @@ here: fed its own orders, the stop head ends batches as players do, and the
 drags the bot builds in the game come from the states it gets into (below and
 in [`evaluation.md`](../reference/evaluation.md#the-neural-policy)), not from
 how a batch goes on.
+
+## In the game, against the trees
+
+The first policy was played as the trees `builder_v2` had been before it:
+against stock BARb, 20.5-minute games on Supreme Isthmus, the limits off, the
+library giving the commands itself. The trees' runs (10 seeds) are in
+[`whole-game-model.md`](whole-game-model.md#the-bots-own-commands), the
+policy's (seeds 1 to 5) in
+[`evaluation.md`](../reference/evaluation.md#the-neural-policy). It played
+worse than the trees past the opening, with batches and with one order a
+decision; carrying out both models' orders as a player's raised both, the
+policy more.
+
+With batches of up to 8 orders, built metal and the rest as a share of BARb's:
+
+| limits off    | 4:00, trees  | 4:00, policy   | 10:00, trees  | 10:00, policy  |
+| ------------- | ------------ | -------------- | ------------- | -------------- |
+| metal income  | 91% (87–96)  | 88% (85–92)    | 80% (76–85)   | 77% (72–81)    |
+| energy income | 98% (93–103) | 118% (110–126) | 105% (99–113) | 120% (105–135) |
+| built metal   | 97% (95–98)  | 98% (95–101)   | 85% (82–88)   | 77% (74–80)    |
+| built energy  | 97% (95–99)  | 101% (99–103)  | 91% (87–94)   | 90% (86–93)    |
+| units         | 87% (83–91)  | 99% (97–103)   | 95% (90–101)  | 109% (100–116) |
+
+| limits off    | 15:00, trees | 15:00, policy | 20:00, trees | 20:00, policy |
+| ------------- | ------------ | ------------- | ------------ | ------------- |
+| metal income  | 57% (54–61)  | 47% (40–55)   | 28% (23–32)  | 14% (7–24)    |
+| energy income | 82% (75–90)  | 69% (64–74)   | 38% (31–44)  | 17% (8–29)    |
+| built metal   | 65% (60–70)  | 48% (44–51)   | 37% (31–42)  | 16% (8–27)    |
+| built energy  | 72% (66–79)  | 54% (51–57)   | 38% (32–46)  | 15% (7–25)    |
+| units         | 89% (81–98)  | 77% (67–86)   | 56% (46–68)  | 25% (10–42)   |
+
+Extractors per team, counted from the state export the same way for both,
+against BARb's in the same games:
+
+| at    | trees     | policy    |
+| ----- | --------- | --------- |
+| 4:00  | 3.8 (4.1) | 3.4 (4.2) |
+| 10:00 | 4.3 (5.2) | 3.5 (5.5) |
+| 15:00 | 3.2 (6.2) | 2.2 (7.0) |
+| 20:00 | 1.9 (7.1) | 0.8 (8.4) |
+
+With the limits on, 10.5-minute games, the trees had only been played with
+their orders given as BARb's tasks
+([`whole-game-model.md`](whole-game-model.md#the-models-bot-with-and-without-the-limits)):
+
+| limits on     | 4:00, trees | 4:00, policy | 10:00, trees | 10:00, policy |
+| ------------- | ----------- | ------------ | ------------ | ------------- |
+| metal income  | 70% (66–74) | 82% (71–95)  | 60% (56–64)  | 70% (62–76)   |
+| energy income | 67% (64–71) | 97% (88–111) | 58% (55–61)  | 100% (89–115) |
+| built metal   | 86% (85–88) | 92% (89–95)  | 68% (66–70)  | 72% (66–78)   |
+| built energy  | 87% (85–88) | 95% (92–99)  | 65% (63–67)  | 78% (70–86)   |
+| units         | 62% (60–64) | 84% (78–92)  | 58% (56–61)  | 87% (77–96)   |
+
+With one order a decision (`batch_cap=1`), before and now, with the orders
+carried out as a player's
+([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)),
+built metal:
+
+| built metal, limits off   | 4:00           | 10:00         | 15:00       | 20:00       |
+| ------------------------- | -------------- | ------------- | ----------- | ----------- |
+| trees, before             | 97% (95–98)    | 85% (82–88)   | 65% (60–70) | 37% (31–42) |
+| trees, now                | 98% (97–100)   | 96% (94–99)   | 78% (70–85) | 44% (34–54) |
+| policy, one order, before | 99% (97–101)   | 80% (76–83)   | 46% (42–51) | 22% (18–26) |
+| policy, one order, now    | 102% (101–103) | 100% (97–103) | 86% (82–89) | 56% (49–65) |
+
+Structures finished per team by 20:00, seeds 1 to 5, before the orders were
+carried out as a player's:
+
+| type (both factions) | trees | policy, batches | policy, one order | BARb |
+| -------------------- | ----: | --------------: | ----------------: | ---: |
+| wind turbine         |  35.5 |            60.4 |              36.2 | 16.7 |
+| metal maker          |  19.3 |            29.3 |              20.8 |  7.6 |
+| construction turret  |  10.8 |             9.7 |              10.7 |  3.6 |
+| extractor            |   7.4 |             6.8 |               7.5 |  8.8 |
+| light laser tower    |   3.9 |             3.7 |               4.0 |  6.2 |
+| dragon's teeth       |   0.0 |             2.7 |               0.2 |  0.0 |
+| advanced solar       |   0.1 |             0.1 |               0.1 |  4.4 |
+
+Per team, before and with the orders carried out as a player's, from
+`reason8 eval breakdown`, against BARb's in the same games (value is metal
+plus a sixtieth of energy):
+
+| per team, at 20:00 unless named        | trees, before  | trees, now     | policy, before | policy, now     |
+| -------------------------------------- | -------------- | -------------- | -------------- | --------------- |
+| standing value (BARb)                  | 8,904 (24,964) | 9,743 (23,107) | 5,479 (26,086) | 12,197 (21,988) |
+| fighters made by 10:00, value (BARb)   | 1,974 (3,748)  | 2,606 (3,702)  | 1,250 (3,782)  | 2,512 (3,718)   |
+| fighters made, value (BARb)            | 5,189 (9,874)  | 6,376 (9,689)  | 3,053 (9,758)  | 6,660 (10,375)  |
+| builders made by 10:00, value (BARb)   | 2,205 (1,070)  | 2,368 (900)    | 2,351 (1,059)  | 2,192 (875)     |
+| scouts made by 10:00, count (BARb)     | 9.8 (4.6)      | 12.3 (4.8)     | 11.6 (4.4)     | 20.3 (5.5)      |
+| lost to its own explosions (BARb)      | 1,806 (528)    | 2,317 (458)    | 4,204 (609)    | 2,060 (559)     |
+| extractors standing (BARb)             | 1.9 (7.3)      | 2.3 (6.5)      | 1.0 (8.4)      | 2.4 (6.7)       |
+| extractors lost (BARb)                 | 6.3 (1.6)      | 5.5 (1.9)      | 6.4 (0.9)      | 5.3 (1.3)       |
+| metal storage full, 10–20 min (BARb)   | 12% (1%)       | 7% (1%)        | 31% (1%)       | 11% (0%)        |
+| construction turrets idle, 10–20 min   | 44%            | 33%            | 55%            | 40%             |
+| decisions that end waiting             | 38%            | 26%            | 40%            | 32%             |
+| sea positions with a shipyard (BARb)   | 57% (23%)      | 75% (25%)      | 5% (45%)       | 90% (20%)       |
+| land fighters ever on the enemy's side | 9%             | 21%            | 7%             | 21%             |
+| land scouts ever on the enemy's side   | 5%             | 10%            | 8%             | 11%             |
+| army on the enemy's side at 16:00      | 2%             | 6%             | 1%             | 4%              |
+
+- **As strong as the trees in the opening, weaker after.** Built metal and
+  energy at 4:00 were within the trees' intervals and the policy built more
+  energy and units; from 10:00 on every measure was lower, and at 20:00 no
+  position kept half of BARb's built metal, where the trees kept P1 and P16.
+- **The same economy.** Like the trees, the policy built an economy of wind
+  and metal makers with few extractors, almost no advanced energy and two
+  thirds of BARb's laser towers, and lost it to the enemy. With one order a
+  decision it built as many wind turbines and metal makers as the trees, twice
+  BARb's, and as many extractors. It ordered about as many extractors as the
+  trees (883 extractor orders against about 1,900 for twice as many teams),
+  and kept fewer of them.
+- **Its jobs found a target more often**: construction turrets waited after
+  48% of their decisions instead of 57%, rezbots after 61% instead of 67%.
+- **Under the limits** it was ahead of the trees as BARb's tasks carried them
+  out (72% of BARb's built metal at 10:00 against 68%), but that run predated
+  the bot's own commands, which gained the trees 2 to 4 points with the limits
+  off.
+- **Carried out as a player's**, the trees rose less than the policy: 44% at
+  20:00 from 37%, within the noise of five seeds, and 96% and 78% at 10:00 and
+  15:00 from 85% and 65%. Three earlier runs of the trees with versions of
+  these changes ended at 35% to 46% at 20:00, and one with a count that put a
+  burst's units on one order at 38% (30–47%). A factory order made 2.2 units
+  with both (10,354 units from 4,760 orders, 11,232 from 5,009); by count the
+  trees' factories made 30% construction units, 46% fighters and 24% scouts by
+  10:00, 75% of their sea positions built a shipyard, and they lost more to
+  their own explosions than before (2,317 against 1,806, five times BARb's):
+  they made more and kept more standing to blow up.
+- **Time.** A whole decision, from the idle builder to the orders given, took
+  a median 3.7 ms with the trees and 2.9 ms with the policy, 9.7 and 8.0 ms at
+  the 99th percentile of a team (the worst team 12.4 and 11.3 ms), the most 26
+  and 77 ms; all decisions of a frame together 11.3 and 8.8 ms at the 99th
+  percentile, the most 44 and 77 ms. Site search took 2.7 s of the trees' 20
+  minutes and 3.3 s of the policy's; the budget refused no search in the
+  trees' games and five in the policy's.
 
 ## Cost
 
