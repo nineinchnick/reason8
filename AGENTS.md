@@ -46,6 +46,60 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - Before opening a pull request, ask the open questions it raises first. Don't
   leave them in the PR description to be found later.
 
+## Surfacing what the maintainer needs to know
+
+The maintainer is not a machine-learning specialist and relies on the agent to
+bring up what a specialist would check or question, without being asked.
+
+- Explain a machine-learning term in plain words the first time it comes up in
+  a conversation, an issue or a pull request, and keep the terms at the end of
+  [`architecture.md`](docs/reference/architecture.md#the-terms) current. Name
+  a thing by what it does ("the network that decides builders' orders") before
+  using its short name.
+- Before diagnosing how a model behaves, report its health as a specialist
+  would: whether it is still improving when training ends, how far training
+  and held-out losses are apart, whether its size and training length were
+  ever varied, and how much data it has for its size. Report it again for
+  every new model.
+- At the start of each step of the roadmap, and before a new kind of model or
+  method, write what similar projects did and the options with their costs, in
+  plain words, with a recommendation. Say which standard practice is being
+  skipped and why.
+- When evidence contradicts a recorded decision, or a decision is what holds
+  progress back, say so and propose the change. Do not keep working under it.
+- Every number, default, stop rule or scope the agent picks itself is stated
+  with its reason when it is picked: how many games, which minute is judged,
+  what is parked. A choice that shapes weeks of work is asked, not picked.
+- Report a measure together with what it can hide: a result at one game minute
+  comes with the other minutes, a held-out score with how it has related to
+  play so far.
+- When a question can be read two ways, say which reading is answered.
+
+## Tracking the work
+
+- One pinned issue, "Status", holds what is being worked on now. It lists, in
+  order of priority: each bet in progress with the result that would stop it,
+  what is running and where, what waits on the maintainer, and what is parked
+  and why. Update it at the end of every working session and whenever a
+  priority changes. Anyone should learn from it alone what happens now and
+  what comes next.
+- A finding made along the way goes as a comment on the issue it serves. A new
+  issue is for work that will be done, not for a finding. Close an issue when
+  its work is done or dropped, with the reason.
+- Work that does not depend on other work in progress runs in parallel, each
+  piece given to its own agent in its own worktree. Before starting one, write
+  its line in "Status": what it is for, the result that would stop it, its
+  branch and the machine it runs on. Each piece reports on the issue it
+  serves; the agent that started it updates "Status" when it ends.
+- Two pieces of parallel work do not change the same files. When they would,
+  one waits, or the agent that started them says which owns each file and
+  tells both. Each is told what the others need of the machine (processor
+  threads, memory, the GPU), so that none slows another down.
+- A decision that changes what a running piece should do is passed on to it at
+  once, not found out when its branch conflicts.
+- Before starting a long job, check what else runs on the machine and what it
+  needs, and leave a watch that reports when the job stalls or ends.
+
 ## Files in the repo
 
 - Don't reference issues (`#N`, issue links) in any committed file: docs,

@@ -3,7 +3,9 @@
 Four levels, each a closer look at one box of the level before: what Reason8
 is among the things around it, the parts it is made of, what is inside the two
 largest parts, and the network that decides. Each level links the docs that
-hold its detail; this page holds none of its own.
+hold its detail; this page holds none of its own. [The terms](#the-terms) at
+the end explains the machine-learning and project words the docs, issues and
+pull requests use.
 
 ## Level 1: Reason8 and what is around it
 
@@ -242,3 +244,92 @@ What it does not have
 The measured sizes, the training settings and what each part adds:
 [`neural-policy.md`](../research/neural-policy.md) and
 [`policy-on-whole-games.md`](../research/policy-on-whole-games.md).
+
+## The terms
+
+In plain words, in the order a reader meets them.
+
+Model
+: Anything trained from data that turns a situation into an answer. The bot
+  has two: one for what builders and factories do next, one for the army.
+
+Neural network
+: A model made of layers of numbers (weights) that are adjusted during
+  training. Both of the bot's models are neural networks.
+
+Policy
+: The usual name for a model that picks actions. Here "the policy" is the
+  neural network that decides what each builder and factory does next: what,
+  where and on what.
+
+Trees
+: An older kind of model (gradient-boosted decision trees) for the same job as
+  the policy. Kept as a baseline to compare scores with.
+
+Army model
+: The neural network that answers threats: which army units go where, and when
+  they pull back.
+
+Weights, size, width
+: The weights are the numbers a network learns; their count is its size. Width
+  is how many numbers each layer holds: twice the width is about four times
+  the weights and four times the work per decision.
+
+Body and heads
+: The body is the part of a network that reads the situation; a head is a part
+  on top of it that gives one kind of answer (what to build, which metal spot,
+  which army answer).
+
+Attention
+: A way for a network to let each unit take the other units into account,
+  instead of looking at each on its own.
+
+Sample
+: One example a model learns from: what a team knew at a moment, and what the
+  player did then.
+
+Training, epoch
+: Training adjusts the weights so the model predicts the samples better. One
+  epoch is one pass over all training samples.
+
+Seed
+: The number that fixes the random choices of a training or a game. Two
+  trainings alike but for the seed show how much chance alone changes.
+
+Loss
+: How wrong the model's predictions are, as one number; lower is better.
+  Training lowers it.
+
+Training, validation and test games
+: Games are split three ways. The model learns from the training games; the
+  validation games are used to compare versions while working; the test games
+  are scored once, for the reported result. The last two are the "held-out"
+  games.
+
+Underfitted, overfitted
+: Underfitted: the model is too small or trained too briefly for its data, and
+  a larger or longer-trained one predicts held-out games better. Overfitted:
+  it has memorised its training games and predicts held-out games worse.
+
+Top-1
+: The share of moments where the model's most likely answer is what the player
+  did.
+
+Imitation
+: Training a model to do what players did. It copies the average player and
+  does not know what wins.
+
+Learning from own games
+: Training a model from the outcomes of the bot's own games, so it prefers
+  what works. Also called reinforcement learning.
+
+Re-simulation
+: Playing a replay again in the engine without graphics to write down the
+  state of the game, which a replay does not store.
+
+Strategy input, "no strategy"
+: An optional input of the policy: a summary of a player's choices in a game.
+  The bot plays the policy trained without it, which the model's name says.
+
+Stop rule
+: The result, named before an experiment, that would end it.
