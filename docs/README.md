@@ -22,9 +22,10 @@ next order, from the counting baselines to the trees and the neural policy.
 
 A newcomer
 : Read the [README](../README.md) for what the bot is, where it stands and the
-  roadmap. Then read the decision records 0003 to 0008: the goal, the limits,
-  how the bot learns, the policy, the trees it plays today, and how it is
-  built on BARb's library. Then
+  roadmap, and [`architecture.md`](reference/architecture.md) for the parts
+  and how they fit. Then read the decision records 0003 to 0008: the goal, the
+  limits, how the bot learns, the policy, the trees it plays today, and how it
+  is built on BARb's library. Then
   [`in-game.md`](reference/in-game.md#when-the-model-decides) for what the bot
   does in a game and [`evaluation.md`](reference/evaluation.md) for how it
   measures up against BARb. Go to the research a record links when you want
@@ -121,6 +122,11 @@ The data:
 - [`army-dataset.md`](reference/army-dataset.md): the army table: army steps,
   threats, players' answers and the points where a model decides, with its
   loader.
+
+The whole, top down:
+
+- [`architecture.md`](reference/architecture.md): the system in four levels,
+  from what surrounds it down to the policy network, each linking its detail.
 
 The models and the bot:
 
