@@ -6,9 +6,10 @@
  * BARb's library answering the questions (can this site be built on, can the
  * builder get there, which metal spots are free, which features it sees),
  * and one of them is chosen. With the neural policy, the candidate it finds
- * most likely (NextOrder.cpp); with the trees, a PlacesAndTargets:
- * NearestStandIn, the usual metal spot first, otherwise the nearest
- * candidate. */
+ * most likely (NextOrder.cpp); where the policy sees none of the candidates,
+ * and for an order placed again without the policy's places, a
+ * PlacesAndTargets: NearestCandidate, the usual metal spot first, otherwise
+ * the nearest candidate. */
 
 #ifndef REASON8_PLACES_AND_TARGETS_H
 #define REASON8_PLACES_AND_TARGETS_H
@@ -144,11 +145,10 @@ public:
 	virtual int Choose(const PlaceRequest& request, Pick pick, const std::vector<Candidate>& candidates) = 0;
 };
 
-/* The stand-in until a model decides places and targets: for an extractor,
- * the metal spot players of the position usually take first among those
- * left, else the nearest; for anything else the nearest candidate. Ties go to
- * the first. */
-class NearestStandIn final : public PlacesAndTargets {
+/* The rule where the policy does not choose: for an extractor, the metal
+ * spot players of the position usually take first among those left, else the
+ * nearest; for anything else the nearest candidate. Ties go to the first. */
+class NearestCandidate final : public PlacesAndTargets {
 public:
 	std::string Name() const override { return "nearest"; }
 

@@ -156,7 +156,7 @@ struct RankedPlace {
 
 /* How the place or target of an order was chosen, for the events: what it
  * is (Candidate::kind, or "factory"), by what ("policy", "nearest_unseen",
- * "policy_cell", "site_near_policy", the stand-in's name, ...), and the
+ * "policy_cell", "site_near_policy", "nearest", ...), and the
  * numbers behind it; -1 where they do not apply. */
 struct PlaceFacts {
 	std::string what;
@@ -372,8 +372,8 @@ private:
 };
 
 /* Sets a flag for as long as it lives and clears it after, on every way out:
- * placing an order again by the stand-in (NextOrder.cpp, placingAgain) must
- * not leave the policy's later decisions placed by the stand-in. */
+ * placing an order again by the nearest candidate (NextOrder.cpp, placingAgain)
+ * must not leave the policy's later decisions placed by the nearest candidate. */
 class ScopedFlag {
 public:
 	explicit ScopedFlag(bool& flag) : flag(flag) { flag = true; }

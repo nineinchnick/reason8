@@ -8,37 +8,6 @@ from reason8.bot import next_order
 from reason8.game.unitdefs import UnitDef
 
 
-def decision_rows(rows: list[tuple[str, str, float]]) -> pl.DataFrame:
-    return pl.DataFrame(rows, schema=["builder_unit", "answer", "time_s"], orient="row")
-
-
-def test_stand_in_shares_per_builder_and_minute(monkeypatch):
-    monkeypatch.setattr(next_order, "MIN_ROWS", 4)
-    rows = [("armcom", "armmex", 10.0)] * 3 + [("armcom", "armwin", 20.0)]
-    rows += [("armcom", "armwin", 70.0)] * 2  # minute 1 has too few rows: the whole window
-    rows += [("armcom", "assist", 1500.0)] * 4  # past the last minute: in it
-    rows += [("armck", "armmex", 5.0)] * 3  # too few rows in all: no answers
-    rows += [("armcom", None, 5.0)]
-    table = {
-        (row["builder"], row["minute"]): row
-        for row in next_order.stand_in_rows(decision_rows(rows))
-    }
-    assert {unit for unit, _ in table} == {"armcom"}
-    assert table[("armcom", 0)]["answers"] == {"armmex": 0.75, "armwin": 0.25}
-    assert not table[("armcom", 0)]["whole_window"] and table[("armcom", 0)]["rows"] == 4
-    assert table[("armcom", 1)]["whole_window"] and table[("armcom", 1)]["rows"] == 10
-    assert list(table[("armcom", 1)]["answers"]) == ["assist", "armmex", "armwin"]
-    assert next_order.MINUTES == 20  # the minutes the model decides for
-    assert table[("armcom", next_order.MINUTES - 1)]["answers"] == {"assist": 1.0}
-
-
-def test_stand_in_keeps_likely_answers_only(monkeypatch):
-    monkeypatch.setattr(next_order, "MIN_ROWS", 1)
-    rows = [("armlab", "armck", 1.0)] * 200 + [("armlab", "armpw", 1.0)]
-    (row, *_) = next_order.stand_in_rows(decision_rows(rows))
-    assert row["answers"] == {"armck": 0.995}  # armpw is below MIN_PROBABILITY
-
-
 def extractor_order(match_id: int, seq_idx: int, x: float, z: float, position: str = "P1") -> dict:
     return {
         "match_id": match_id,
@@ -123,8 +92,8 @@ def test_structure_tasks():
 
 
 ORDER_LINES = [
-    "model stand-in (NOT the learned model: a fixed answer per builder unit and minute), "
-    "464 rows for 58 builder units from reason8/stand_in.txt",
+    "model neural_policy_v9 (the neural policy) from reason8/policy.r8policy: 590000 weights, "
+    "489 answers, 281 inputs and the entities, read in 2.8 s, 2.3 MB",
     "map 'M', start 711 7215: position P1 (start 681 7376), 9 usual metal spots",
     "frame 25: armcom 18284 commander: model chose armmex 0.40; 2 of 9 possible of 9 at 10% "
     "or more: armwin 0.40 armmex 0.29",
@@ -151,12 +120,7 @@ def test_model_orders_log_counts():
     for line in ORDER_LINES:
         next_order.count_line(teams, 4, line)
     team = next_order.summary(teams[4])
-    assert (team["model"], team["model_rows"], team["position"], team["usual_spots"]) == (
-        "stand-in",
-        464,
-        "P1",
-        9,
-    )
+    assert (team["model"], team["position"], team["usual_spots"]) == ("neural_policy_v9", "P1", 9)
     assert team["idle_builders"] == 5
     assert team["outcomes"] == {
         "model chose": 3,
@@ -265,9 +229,10 @@ def test_model_orders_log_without_idle_builders():
 def test_learned_model_log_counts():
     teams: dict[int, dict] = {}
     for line in [
-        "model builder_v1 (the learned trees) from reason8/builder_model.json: 28900 trees, "
-        "489020 nodes, 281 inputs, read in 2.8 s, 13.7 MB; skill 43.894001 (the 0.9 quantile "
-        "of training)",
+        "model neural_policy_v2_no_strategy (the neural policy) from reason8/policy.r8policy: "
+        "590000 weights, 489 answers, 281 inputs and the entities, read in 2.8 s, 2.3 MB; "
+        "skill 45.5 (the 0.9 quantile of training); 90 metal spots, the first worth 2.1; "
+        "batches of at most 8",
         "first contact at frame 6433, armflash by corak; the model goes on",
         "map 'M', start 711 7215: position P1 (start 681 7376), role sea, 10 usual metal spots",
         "frame 25: armcom 18284 commander: model chose armmex 0.98; 1 of 29 possible of 414 at "
@@ -277,10 +242,10 @@ def test_learned_model_log_counts():
     ]:
         next_order.count_line(teams, 0, line)
     team = next_order.summary(teams[0])
-    assert (team["model"], team["model_trees"], team["model_rows"]) == ("builder_v1", 28900, None)
-    assert team["skill"] == 43.894001
+    assert team["model"] == "neural_policy_v2_no_strategy"
+    assert team["skill"] == 45.5
     assert team["skill_source"] == "the 0.9 quantile of training"
-    assert (team["model_read_seconds"], team["model_megabytes"]) == (2.8, 13.7)
+    assert (team["model_read_seconds"], team["model_megabytes"]) == (2.8, 2.3)
     assert team["contact_frame"] == 6433 and team["ended"] is None
     assert (team["position"], team["role"], team["usual_spots"]) == ("P1", "sea", 10)
     assert team["idle_builders"] == 1 and team["inputs_logged"] == 1 and team["barb_orders"] == 1

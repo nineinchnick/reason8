@@ -2,7 +2,7 @@
 bot's orders.
 
     uv run reason8 bot check RUN/demos/GAME.sdfz \\
-        --infolog RUN/infolog.txt [--state STATE.jsonl [--model MODEL.json]]
+        --infolog RUN/infolog.txt [--state STATE.jsonl [--inputs INPUTS.json]]
 
 What the library did is read from the game's event file, found next to the engine log
 (``reason8/events/`` in the run's folder; --events names the files), or, for a game whose
@@ -24,8 +24,10 @@ Model: the model decides the next order of every idle builder of
   chose, carried out, ended at once and left to BARb; where extractors went;
   how long the first AI of the process took to read the model; when the
   team's first contact was. The team passes when the model decided orders for
-  it. With --state and --model, the inputs the library logged are compared
-  with those the state export gives (`reason8.bot.model_inputs`).
+  it. With --state, the decision table's inputs the library logged are compared
+  with those the state export gives (`reason8.bot.model_inputs`), as the
+  definition of the inputs and answers the models share names them (--inputs,
+  by default the one in the data directory's models/).
 
 The AI is found in the replay by its short name (--ai), and in the event file and the log
 by its short name or, for an AI built under another short name before the log said so, as
@@ -104,9 +106,9 @@ from reason8.bot import (
     team_pings,
 )
 from reason8.bot.events import Event
+from reason8.context import inputs_and_answers
 from reason8.game.maps import load_map_list
 from reason8.headless.state import read_records
-from reason8.models import trees
 from reason8.replays.parse import default_parser, parse_replay
 from reason8.replays.replay import Replay
 
@@ -420,10 +422,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--parser", type=Path, help="sdfz-demo-parser binary")
     parser.add_argument(
-        "--model",
+        "--inputs",
         type=Path,
-        help="the builder model the AI played (with --state: compare the "
-        "inputs the library logged with the state export)",
+        help="with --state: the definition of the inputs and answers the policy reads "
+        f"(default: <models>/{inputs_and_answers.RELATIVE_PATH})",
     )
     parser.add_argument(
         "--policy-table",
@@ -458,7 +460,7 @@ def run(args: argparse.Namespace) -> int:
     if reason:
         requested = {
             "army_inputs_by_team": args.state,
-            "model_inputs_by_team": args.model and args.state,
+            "model_inputs_by_team": args.state,
             "policy_stops_by_team": args.policy,
             "policy_inputs_by_team": args.state,
         }
@@ -469,8 +471,13 @@ def run(args: argparse.Namespace) -> int:
         log["army_inputs_by_team"] = army_inputs.compare_game(
             by_team, args.state, args.replay, policy_dir=args.policy_table
         )
-    if args.model and args.state:
-        model = trees.load(args.model)
+    definition_path = args.inputs or inputs_and_answers.default_path()
+    if args.state and not reason and not definition_path.is_file():
+        log["model_inputs_by_team"] = (
+            f"not checked: no definition of the inputs at {definition_path}"
+        )
+    elif args.state and not reason:
+        definition = inputs_and_answers.load(definition_path)
         records = list(read_records(args.state, snapshots=True))
         map_name = Replay(document).meta.get("map")
         map_list = load_map_list()
@@ -479,7 +486,7 @@ def run(args: argparse.Namespace) -> int:
                 team_events,
                 records,
                 team,
-                model,
+                definition,
                 map_name=map_name,
                 map_list=map_list,
             )
@@ -492,7 +499,7 @@ def run(args: argparse.Namespace) -> int:
             for team, team_events in by_team.items()
             if any(event.kind == "batch_follows" for event in team_events)
         }
-    if (args.state or args.model or args.policy) and log["inputs_off_teams"]:
+    if (args.state or args.policy) and log["inputs_off_teams"]:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(

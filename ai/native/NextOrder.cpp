@@ -19,8 +19,6 @@
 #include "SharingLive.h"
 #include "SiteSearch.h"
 #include "Timing.h"
-#include "StandIn.h"
-#include "Trees.h"
 
 #include "CircuitAI.h"
 #include "module/BuilderManager.h"
@@ -83,13 +81,6 @@ using circuit::IUnitTask;
 /* The neural policy in the AI's folder (format reason8.neural-policy/1), copied
  * there by `reason8 bot build`: it decides when it is there (ADR 0006). */
 const char* const POLICY_FILE = "reason8/policy.r8policy";
-/* The learned trees in the AI's folder (format reason8.builder-trees/1), copied
- * there by `reason8 bot build` when the data directory has one and no policy is
- * installed. */
-const char* const MODEL_FILE = "reason8/builder_model.json";
-/* The stand-in's table in the AI's folder, written by `reason8 bot build`: the
- * model when there is no learned one. */
-const char* const STAND_IN_FILE = "reason8/stand_in.txt";
 /* How many units a player's factory order makes, by unit type and phase, written
  * by `reason8 bot build` (FactoryCounts.h); without it a factory order makes one. */
 const char* const FACTORY_COUNTS_FILE = "reason8/factory_counts.txt";
@@ -223,29 +214,6 @@ std::string Number(double value)
 	std::snprintf(text, sizeof(text), "%.9g", value);
 	return text;
 }
-
-/* The learned trees behind the model interface: the inputs come from the game
- * (NextOrders::GatherInputs). */
-class TreesModel final : public AnswerModel {
-public:
-	TreesModel(std::shared_ptr<const TreeModel> trees, std::function<Inputs(const IdleBuilder&)> gather)
-		: trees(std::move(trees)), gather(std::move(gather)) {}
-
-	std::string Name() const override { return trees->Name(); }
-
-	Answers Predict(const IdleBuilder& builder) override
-	{
-		lastInputs = gather(builder);
-		return trees->Predict(lastInputs);
-	}
-
-	const Inputs& LastInputs() const { return lastInputs; }
-
-private:
-	std::shared_ptr<const TreeModel> trees;
-	std::function<Inputs(const IdleBuilder&)> gather;
-	Inputs lastInputs;
-};
 
 /* The neural policy behind the model interface (ADR 0006): the answers of
  * the first order of a batch, and those of each later one, from the inputs
@@ -421,18 +389,18 @@ class NextOrders final : public ArmyWorld {
 public:
 	explicit NextOrders(CCircuitAI* circuit) : circuit(circuit), random(std::random_device()())
 	{
-		// the model decides whenever the AI's folder has one, the policy, the trees or
-		// the stand-in; `reason8 bot build --limits-only` installs none, and BARb decides
-		on = HasFile(POLICY_FILE) || HasFile(MODEL_FILE) || HasFile(STAND_IN_FILE);
+		// the model decides whenever the AI's folder has the policy and it can be
+		// read; `reason8 bot build --limits-only` installs none, and BARb decides
+		std::string why = std::string("no policy in the AI's folder (") + POLICY_FILE + ")";
+		on = HasFile(POLICY_FILE) && LoadModel(why);  // at the start, while the game loads
 		if (on) {
-			LoadModel();  // at the start, while the game loads: reading the trees takes seconds
 			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
 				SetStart(position, role);  // the tech seat's, as the model's inputs have a player's who sits there
 			});
 		} else {
-			Log(std::string("no model in the AI's folder (") + POLICY_FILE + ", " + MODEL_FILE + " or "
-				+ STAND_IN_FILE + "): BARb decides every order");
-			Event(events::Kind::notice).Str("code", "no_model").Str("text", "no model in the AI's folder: BARb decides every order");
+			const std::string text = why + ": BARb decides every order";
+			Log(text);
+			Event(events::Kind::notice).Str("code", "no_model").Str("text", text);
 		}
 	}
 
@@ -521,7 +489,7 @@ public:
 	bool IsOn() { return on; }
 
 	/* The army answers read the units as the state export has them: its
-	 * snapshots are kept from now on, with or without the policy, and its
+	 * snapshots are kept from now on while the policy decides, and its
 	 * position lines too for an army model of state format 8 (`eachSecond`). */
 	void KeepSnapshots(bool eachSecond) override
 	{
@@ -550,11 +518,8 @@ public:
 
 	std::string Decide(CCircuitUnit* unit)
 	{
-		if (!on || unit == nullptr) {
+		if (!on || unit == nullptr || !model) {  // `on` only once the policy is read
 			return "";
-		}
-		if (!model) {
-			LoadModel();
 		}
 		CCircuitDef* def = unit->GetCircuitDef();
 		IdleBuilder builder;
@@ -575,9 +540,6 @@ public:
 
 		last = {builder, model->Predict(builder)};
 		const std::string chosen = Choose(def, "");
-		if (logInputs && trees != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
-			LogInputs(builder, trees->LastInputs());
-		}
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
@@ -662,7 +624,8 @@ public:
 	}
 
 	/* A usual metal spot of the AI's map and position, in the order players take
-	 * them, from the script (next_order.as): the stand-in takes them first. */
+	 * them, from the script (next_order.as): the nearest-candidate rule takes them
+	 * first. */
 	void UsualSpot(float x, float z) { usualSpots.push_back({x, z}); }
 
 	/* The start position the script chose (next_order.as), as an event: the
@@ -1420,7 +1383,7 @@ private:
 				how = "the nearest to the policy's place of " + count;
 				order.placed.by = "nearest_to_policy_place";
 				order.placed.candidates = static_cast<int>(candidates.size());
-				return NearestStandIn().Choose(atPlace, pick, candidates);
+				return NearestCandidate().Choose(atPlace, pick, candidates);
 			}
 			how = "the nearest of " + count;
 			order.placed.by = "nearest";
@@ -1429,7 +1392,7 @@ private:
 			order.placed.by = "nearest_no_policy_answer";
 		}
 		order.placed.candidates = static_cast<int>(candidates.size());
-		return NearestStandIn().Choose(request, Pick::TARGET, candidates);  // the nearest, without usual spots
+		return NearestCandidate().Choose(request, Pick::TARGET, candidates);  // the nearest, without usual spots
 	}
 
 	/* The places of a structure the policy scores, most likely first: the cells
@@ -2416,12 +2379,12 @@ private:
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
 			// with the places the policy ranked for this order; without them (a
 			// geothermal plant, an extractor whose spots it did not see) by the
-			// stand-in, not by the policy's last decision, which is another builder's
+			// nearest candidate, not by the policy's last decision, which is another builder's
 			bool placedAgain = false;
 			if (built != nullptr && policyModel != nullptr && !order.ranked.empty()) {
 				placedAgain = PlaceFromRanked(unit, built, placed, reason);
 			} else if (built != nullptr) {
-				const ScopedFlag byStandIn(placingAgain);
+				const ScopedFlag byNearest(placingAgain);
 				placedAgain = PlaceStructure(unit, built, placed, RequestFor(unit, order.answer), reason);
 			}
 			if (!placedAgain) {
@@ -2809,7 +2772,8 @@ private:
 		return std::ifstream(Folder() + "/" + name).is_open();
 	}
 
-	void LoadModel()
+	/* Reads the policy; false, with `why`, when it cannot be read. */
+	bool LoadModel(std::string& why)
 	{
 		const char* logged = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = logged != nullptr && std::string(logged) == "on";
@@ -2819,81 +2783,37 @@ private:
 		const std::string folder = Folder();
 		LoadFactoryCounts(folder);
 		const std::string policyPath = folder + "/" + POLICY_FILE;
-		std::string whyNoPolicy = std::string("no policy in ") + POLICY_FILE;
-		if (std::ifstream(policyPath).is_open()) {
-			std::string error;
-			bool loaded = false;
-			const auto start = std::chrono::steady_clock::now();
-			std::shared_ptr<const PolicyNetwork> found = PolicyNetwork::Shared(policyPath, error, loaded);
-			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-			if (found) {
-				UsePolicy(found);
-				const auto& spots = circuit->GetMetalManager()->GetSpots();
-				Log("model " + found->Name() + " (the neural policy) from " + POLICY_FILE + ": "
-					+ std::to_string(found->Weights()) + " weights, " + std::to_string(found->Answers().size()) + " answers, "
-					+ std::to_string(found->NumericNames().size() + found->Categorical().size()) + " inputs and the entities, "
-					+ (loaded ? "read in " + Number(seconds) + " s, " + Number(found->Bytes() / 1e6) + " MB"
-					          : "shared with an AI of this process")
-					+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
-					+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
-					+ "; batches of at most " + std::to_string(batchCap));
-				events::Event event = Event(events::Kind::model);
-				ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
-				event.Int("state_format", found->StateFormat());
-				event.Int("weights", found->Weights())
-					.Int("answers", found->Answers().size())
-					.Int("inputs", found->NumericNames().size() + found->Categorical().size());
-				SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
-				if (!spots.empty()) {
-					event.Num("first_spot_metal", ReadSpots().front().metal);
-				}
-				return;
-			}
-			whyNoPolicy = std::string("cannot read ") + POLICY_FILE + ": " + error;
-			Log(whyNoPolicy);
-			Event(events::Kind::notice).Str("code", "policy_unreadable").Str("text", whyNoPolicy);
+		std::string error;
+		bool loaded = false;
+		const auto start = std::chrono::steady_clock::now();
+		std::shared_ptr<const PolicyNetwork> found = PolicyNetwork::Shared(policyPath, error, loaded);
+		const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		if (!found) {
+			why = std::string("cannot read ") + POLICY_FILE + ": " + error;
+			Event(events::Kind::notice).Str("code", "policy_unreadable").Str("text", why);
+			return false;
 		}
-		const std::string modelPath = folder + "/" + MODEL_FILE;
-		std::string why = std::string("no learned model in ") + MODEL_FILE;
-		if (std::ifstream(modelPath).is_open()) {
-			std::string error;
-			bool loaded = false;
-			const auto start = std::chrono::steady_clock::now();
-			std::shared_ptr<const TreeModel> found = TreeModel::Shared(modelPath, error, loaded);
-			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-			if (found) {
-				UseTrees(found);
-				Log("model " + found->Name() + " (the learned trees) from " + MODEL_FILE + ": "
-					+ std::to_string(found->Trees()) + " trees, " + std::to_string(found->Nodes()) + " nodes, "
-					+ std::to_string(found->Features().size()) + " inputs, "
-					+ (loaded ? "read in " + Number(seconds) + " s, " + Number(found->Bytes() / 1e6) + " MB"
-					          : "shared with an AI of this process")
-					+ "; " + SkillText());
-				events::Event event = Event(events::Kind::model);
-				ModelFields(event, "trees", found->Name(), MODEL_FILE, modelPath, loaded, seconds, found->Bytes());
-				event.Int("trees", found->Trees()).Int("nodes", found->Nodes()).Int("inputs", found->Features().size());
-				SkillFields(event);
-				return;
-			}
-			why = std::string("cannot read ") + MODEL_FILE + ": " + error;
-			Event(events::Kind::notice).Str("code", "trees_unreadable").Str("text", why);
+		UsePolicy(found);
+		const auto& spots = circuit->GetMetalManager()->GetSpots();
+		Log("model " + found->Name() + " (the neural policy) from " + POLICY_FILE + ": "
+			+ std::to_string(found->Weights()) + " weights, " + std::to_string(found->Answers().size()) + " answers, "
+			+ std::to_string(found->NumericNames().size() + found->Categorical().size()) + " inputs and the entities, "
+			+ (loaded ? "read in " + Number(seconds) + " s, " + Number(found->Bytes() / 1e6) + " MB"
+			          : "shared with an AI of this process")
+			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
+			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
+			+ "; batches of at most " + std::to_string(batchCap));
+		events::Event event = Event(events::Kind::model);
+		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
+		event.Int("state_format", found->StateFormat());
+		event.Int("weights", found->Weights())
+			.Int("answers", found->Answers().size())
+			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
+		SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
+		if (!spots.empty()) {
+			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
-		auto standIn = std::make_unique<StandInModel>();
-		const std::string path = folder + "/" + STAND_IN_FILE;
-		std::ifstream file(path);
-		const bool found = file.is_open();
-		const int rows = found ? standIn->Load(file) : 0;
-		Log("model " + standIn->Name() + " (NOT the learned model: a fixed answer per builder unit and minute; "
-			+ why + "), " + std::to_string(rows) + " rows for " + std::to_string(standIn->Units())
-			+ " builder units from " + STAND_IN_FILE + (found ? "" : ", which is missing: every order is left to BARb"));
-		Event(events::Kind::model)
-			.Str("role", "stand_in")
-			.Str("name", standIn->Name())
-			.Str("file", STAND_IN_FILE)
-			.Bool("found", found)
-			.Int("rows", rows)
-			.Int("units", standIn->Units());
-		model = std::move(standIn);
+		return true;
 	}
 
 	void LoadFactoryCounts(const std::string& folder)
@@ -2908,25 +2828,6 @@ private:
 		Log(std::string("factory orders make as many units as players' orders of the unit type, from ")
 			+ FACTORY_COUNTS_FILE + ": " + std::to_string(units) + " unit types");
 		Event(events::Kind::factory_counts).Str("file", FACTORY_COUNTS_FILE).Int("unit_types", units);
-	}
-
-	void UseTrees(const std::shared_ptr<const TreeModel>& loaded)
-	{
-		treeModel = loaded;
-		for (const TreeModel::Feature& feature : loaded->Features()) {
-			const std::string prefix = "own_done_";
-			if (feature.name.compare(0, prefix.size(), prefix) == 0) {
-				types.insert(feature.name.substr(prefix.size()));
-			}
-		}
-		hasSkill = loaded->HasFeature("skill");
-		for (const TreeModel::Feature& feature : loaded->Features()) {
-			inputNames.emplace_back(feature.name, feature.categorical);
-		}
-		SetSkill(loaded->SkillQuantiles());
-		auto learned = std::make_unique<TreesModel>(loaded, [this](const IdleBuilder& builder) { return GatherInputs(builder); });
-		trees = learned.get();
-		model = std::move(learned);
 	}
 
 	void UsePolicy(const std::shared_ptr<const PolicyNetwork>& loaded)
@@ -3161,7 +3062,7 @@ private:
 	}
 
 	/* Every input of the model for the builder the order is for, as the decision
-	 * table defines it (docs/reference/builder-model.md, "The inputs"). */
+	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
 	Inputs GatherInputs(const IdleBuilder& builder)
 	{
 		const SSkirmishAICallback* engine = Engine();
@@ -3267,7 +3168,7 @@ private:
 	}
 
 	/* The policy's inputs for the builder the order is for: the vector of the
-	 * trees' inputs (GatherInputs), and the units, features and metal spots the
+	 * decision table's inputs (GatherInputs), and the units, features and metal spots the
 	 * team has, as the samples encode them (LiveEntities.h). The state is the
 	 * frame before the decision's, as the table reads it. */
 	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots)
@@ -3725,9 +3626,6 @@ private:
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
-	// the learned trees, when they are the ones that answer
-	std::shared_ptr<const TreeModel> treeModel;
-	TreesModel* trees = nullptr;  // owned by `model`
 	std::set<std::string> types;  // the unit types of own_done_<type>
 	bool hasSkill = false;
 	double skill = std::numeric_limits<double>::quiet_NaN();
@@ -3751,7 +3649,7 @@ private:
 	std::unique_ptr<Sharer> sharer;  // with the model on
 
 	// the orders of ours (ADR 0008)
-	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestStandIn>();
+	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestCandidate>();
 	FactoryCounts factoryCounts;  // how many units a factory order makes
 	PlannedSites<CCircuitDef*> plannedSites;  // by unit: the sites its orders marked on BARb's blocking map
 	IUnitTask* endedTask = nullptr;  // the task of the order that ended last, and its units
@@ -3784,8 +3682,8 @@ private:
 	Unplaceable unplaceable{UNPLACEABLE_CELL, UNPLACEABLE_FRAMES, UNPLACEABLE_NEAR};
 	int searchesRemembered = 0;  // wide searches not run: no site there lately
 	mutable std::unordered_map<int, bool> standsOnMap;  // by unit def: CanStandOnMap
-	bool placingAgain = false;  // an order placed again without the policy's decision: the stand-in places it
-	bool snapshots = false;  // kept for the army answers without the policy
+	bool placingAgain = false;  // an order placed again without the policy's decision: the nearest candidate
+	bool snapshots = false;  // kept for the army answers while the policy decides
 	bool armyEachSecond = false;  // the army model reads the places of state format 8
 	Inputs lastVector;  // the vector of the last decision, and the frame of its state
 	int lastVectorFrame = -1;

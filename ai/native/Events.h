@@ -36,7 +36,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(file, "schema short_name engine built_for started pid cap_bytes") \
 	KIND(start, "short_name engine built_for options") \
 	KIND(notice, "code text") \
-	KIND(model, "role name file found sha256 bytes read_seconds megabytes weights answers inputs trees nodes rows units " \
+	KIND(model, "role name file sha256 bytes read_seconds megabytes weights answers inputs " \
 		"skill skill_source batch_cap metal_spots first_spot_metal reaction_band state_format") \
 	KIND(factory_counts, "file unit_types") \
 	KIND(start_position, "map x z position role usual_spots distance reach") \

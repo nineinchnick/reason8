@@ -1,14 +1,14 @@
 import math
 
 from reason8.bot import model_inputs
+from reason8.context import inputs_and_answers
 from reason8.game import maps
-from reason8.models import trees
 
 TYPES = ["mex", "win", "lab", "com", "other"]
 
 
-def small_model() -> trees.TreeFile:
-    """A model file without trees: only its inputs and builders matter here."""
+def small_definition() -> inputs_and_answers.InputsAndAnswers:
+    """A definition of the inputs and answers: only its inputs and builders matter here."""
     features = [
         {"name": name, "group": "history", "type": "categorical", "categories": categories}
         for name, categories in (
@@ -37,15 +37,14 @@ def small_model() -> trees.TreeFile:
         "skill",
     ]
     features += [{"name": name, "group": "x", "type": "numeric"} for name in numbers]
-    return trees.from_document(
+    return inputs_and_answers.from_document(
         {
-            "format": trees.FORMAT,
+            "format": inputs_and_answers.FORMAT,
             "name": "small",
             "answers": ["armmex", "<unknown>"],
-            "features": features,
-            "classes": [{"answers": [0], "weights": [1.0]}],
-            "base_score": [0.0],
-            "trees": [],
+            "unknown": "<unknown>",
+            "inputs": features,
+            "skill_quantiles": {},
             "builders": {
                 "armcom": {
                     "kind": "commander",
@@ -55,7 +54,6 @@ def small_model() -> trees.TreeFile:
                 },
                 "armlab": {"kind": "factory", "moves": False, "build_power": 100.0, "answers": []},
             },
-            "choice": {"threshold": 0.1, "unknown": "<unknown>"},
         }
     )
 
@@ -122,8 +120,11 @@ def test_history_has_the_orders_carried_out_when_the_log_says_which():
     assert model_inputs._orders(lines) == [(10, 1), (50, 1), (60, 2), (95, 1)]
 
 
-def resources(frame: int, metal: float) -> dict:
-    return {"t": "r", "f": frame, "teams": [[0, metal, 1000, 2.5, 1.0, 900, 1000, 20, 5]]}
+def resources(frame: int, metal: float, sent_and_shares: bool = False) -> dict:
+    row = [0, metal, 1000, 2.5, 1.0, 900, 1000, 20, 5]
+    if sent_and_shares:  # state format 8 adds what was sent, received and wasted, and more
+        row += [0, 0, 0.0, 0, 0, 0, 0.0, 0, 0.99, 0.95, 0, 0]
+    return {"t": "r", "f": frame, "teams": [row]}
 
 
 def test_compare_finds_what_differs():
@@ -134,7 +135,7 @@ def test_compare_finds_what_differs():
         resources(0, 1000),
         {"t": "idle", "f": 5, "u": 100, "d": 1, "team": 0},
         {"t": "created", "f": 20, "u": 101, "d": 3, "team": 0, "x": 0, "z": 0},
-        resources(30, 980),
+        resources(30, 980, sent_and_shares=True),
         {"t": "created", "f": 31, "u": 102, "d": 3, "team": 0, "x": 0, "z": 0},
         resources(60, 950),
     ]
@@ -151,9 +152,9 @@ def test_compare_finds_what_differs():
     lines = ["frame 31: armcom 100 commander: model chose armmex 0.90; 1 of 2 possible", logged]
     layout = maps.Layout(2, 8, ((maps.SpawnPoint("P1", 0, 0, "front"),),))
     map_list = {"Some Map v1": maps.MapMetadata(maps.StartPositions((layout,)), None, {})}
-    model = small_model()
+    definition = small_definition()
     result = model_inputs.compare(
-        lines, records, 0, model, map_name="Some Map v1", map_list=map_list
+        lines, records, 0, definition, map_name="Some Map v1", map_list=map_list
     )
     assert result["start"] == {
         "map": "Some Map v1",
@@ -167,7 +168,7 @@ def test_compare_finds_what_differs():
     # one more extractor under construction than the export had before frame 31
     wrong = [lines[0], logged.replace("own_building_mex=1", "own_building_mex=2")]
     result = model_inputs.compare(
-        wrong, records, 0, model, map_name="Some Map v1", map_list=map_list
+        wrong, records, 0, definition, map_name="Some Map v1", map_list=map_list
     )
     assert result["rows_equal"] == 0 and result["inputs_differing"] == {"own_building_mex": 1}
     assert result["largest_difference"] == {"own_building_mex": 1.0}
