@@ -70,7 +70,7 @@ How the bot consults the model is in
 
 - The bot plays its own model for the whole game; there is no other mode.
 - It is weaker than stock BARb past the opening; the numbers are in
-  [`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players).
+  [`neural-policy.md`](../research/neural-policy.md#orders-carried-out-as-a-players).
 - A new model is judged against the policy the bot plays, in the game and on
   held-out games.
 - How far the bot's games drift from human ones has to be measured from its

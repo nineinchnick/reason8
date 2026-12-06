@@ -291,21 +291,19 @@ steps, the policy's batches are the players':
 The later orders are wind turbines 42% (players 37%), Cortex wind 18% (16%),
 reclaims 11% (13%) and metal makers 8% (9%). Teacher forcing hides no mismatch
 here: fed its own orders, the stop head ends batches as players do, and the
-drags the bot builds in the game come from the states it gets into (below and
-in [`evaluation.md`](../reference/evaluation.md#the-neural-policy)), not from
-how a batch goes on.
+drags the bot built in games likely came from the states it got into. One
+order per decision did not improve those games
+([below](#in-the-game-against-the-trees)).
 
 ## In the game, against the trees
 
 The first policy was played as the trees `builder_v2` had been before it:
 against stock BARb, 20.5-minute games on Supreme Isthmus, the limits off, the
 library giving the commands itself. The trees' runs (10 seeds) are in
-[`whole-game-model.md`](whole-game-model.md#the-bots-own-commands), the
-policy's (seeds 1 to 5) in
-[`evaluation.md`](../reference/evaluation.md#the-neural-policy). It played
-worse than the trees past the opening, with batches and with one order a
-decision; carrying out both models' orders as a player's raised both, the
-policy more.
+[`whole-game-model.md`](whole-game-model.md#the-bots-own-commands). The
+policy's games used seeds 1 to 5. It played worse than the trees past the
+opening, with batches and with one order a decision; carrying out both models'
+orders as a player's raised both, the policy more.
 
 With batches of up to 8 orders, built metal and the rest as a share of BARb's:
 
@@ -348,9 +346,8 @@ their orders given as BARb's tasks
 | units         | 62% (60–64) | 84% (78–92)  | 58% (56–61)  | 87% (77–96)   |
 
 With one order a decision (`batch_cap=1`), before and now, with the orders
-carried out as a player's
-([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)),
-built metal:
+carried out as a player's ([below](#orders-carried-out-as-a-players)), built
+metal:
 
 | built metal, limits off   | 4:00           | 10:00         | 15:00       | 20:00       |
 | ------------------------- | -------------- | ------------- | ----------- | ----------- |
@@ -466,7 +463,7 @@ unresolved. The game rules that carry orders out are in
 
 - Better targets and the same answers did not make a better player in the
   paired games of ADR 0003
-  ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
+  ([comparison with the trees](#in-the-game-against-the-trees)).
 - No "wait" answer: the table has no rows where a player left a builder idle.
 - Jobs on an area (a reclaim or repair of a circle, 4% of jobs) are trained
   for the answer and the stop answer only, not for their centre or radius.

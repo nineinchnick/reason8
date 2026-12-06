@@ -89,12 +89,11 @@ Of 9,000 commands in each run.
 
 ## In team games
 
-Twenty 8v8 games of
-[`evaluation.md`](../reference/evaluation.md#our-barb-library), at one action
-a frame: 10 seeds, each played twice with the sides swapped, eight Reason8
-teams on our library against eight on the engine's library (`Reason8Stock`,
-the same scripts), 8.5 game minutes, 160 team-games per AI. Commands and
-actions per team-game, counted in the replays the same way for both:
+Twenty 8v8 games of the bot using a fixed opening table, at one action a
+frame: 10 seeds, each played twice with the sides swapped, eight Reason8 teams
+on our library against eight on the engine's library (`Reason8Stock`, the same
+scripts), 8.5 game minutes, 160 team-games per AI. Commands and actions per
+team-game, counted in the replays the same way for both:
 
 | per team-game, median (most) | engine's library |      ours |
 | ---------------------------- | ---------------: | --------: |
@@ -225,10 +224,9 @@ Bot
 : The governed Reason8 teams of two lobby games played in real time on Supreme
   Isthmus (a 3v3 with five Reason8 teams, 24.7 minutes, and a game with three
   Reason8 teams and four of stock BARb, which has no governor), 8 team-games
-  in all, and 20 headless 8v8 games against `BARbLimited`
-  ([`evaluation.md`](../reference/evaluation.md#our-barb-library)), 8.5
-  minutes, 160 team-games of each AI. The bot's commands come from the
-  replays, and its intervals are bootstrap intervals over team-games.
+  in all, and 20 headless 8v8 games against `BARbLimited` for 8.5 minutes, 160
+  team-games of each AI. The bot's commands come from the replays, and its
+  intervals are bootstrap intervals over team-games.
 
 The governor's log records the frames of its actions, not the commands of
 each, so the bot's actions are counted in the replay. In the lobby games that
@@ -466,6 +464,4 @@ Both versions kept every window and dropped nothing.
   today, which gives its builders its own orders, and what drives it: the
   longer waits or the orders replaced while held.
 - Whether holding changes what BARb does later with the army, whose tasks time
-  out; the economy measures of
-  [`evaluation.md`](../reference/evaluation.md#our-barb-library) cover the
-  effect as a whole.
+  out; [the team games](#in-team-games) measure the economy at 4:00 only.
