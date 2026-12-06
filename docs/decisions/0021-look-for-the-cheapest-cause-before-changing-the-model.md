@@ -1,4 +1,4 @@
-# 0021. Look for the cheapest cause of a failure before changing the model
+# 0021. Fit the model first, then look for the cheapest cause of a failure
 
 - **Status:** Accepted
 - **Date:** 2026-12-02
@@ -28,9 +28,20 @@ fighters for the same result
 
 ## Decision
 
-Work on the bot starts from a failure seen in a game, a scripted scenario or a
-comparison, not from a technique. For a failure, the causes are looked for in
-this order, and the first that explains it is fixed first:
+**While the model is underfitted, its size and design come first.** A model is
+underfitted while its loss on held-out games still falls at the end of
+training, or falls further when the network is made larger or trained longer.
+Until a larger or longer-trained network stops improving prediction on
+held-out games, the size, the training length and the design of the network
+(attention between entities, memory across decisions) are tried before the
+causes below. The policy the bot plays was in this state when this was
+written: 555 thousand weights, trained for under an hour, its validation loss
+still falling at the last step and close to its training loss.
+
+Once that stops, work on the bot starts from a failure seen in a game, a
+scripted scenario or a comparison, not from a technique. For a failure, the
+causes are looked for in this order, and the first that explains it is fixed
+first:
 
 1. **The inputs in the game differ from the inputs in training.** `bot check`
    measures it.
@@ -40,11 +51,10 @@ this order, and the first that explains it is fixed first:
    average, or the right answer depends on how it ended, which imitation does
    not see
    ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
-4. **The network cannot represent the answer.** Only here are a larger
-   network, attention between entities or memory across decisions considered.
+4. **The network cannot represent the answer.**
 
-A change then passes the checks from the cheapest to the dearest, and stops at
-the first it fails: prediction on held-out games
+A change of either kind passes the checks from the cheapest to the dearest,
+and stops at the first it fails: prediction on held-out games
 ([ADR 0016](0016-evaluate-on-held-out-games.md)), which can reject a change
 but not accept it; the scripted scenarios
 ([ADR 0020](0020-check-fixed-situations-with-scripted-scenarios.md)); and the
@@ -52,12 +62,18 @@ but not accept it; the scripted scenarios
 
 ## Consequences
 
-- A proposal to change the network names the failure it answers and why the
-  first three causes do not explain it.
+- A sweep of the network's size and training length is run for each model
+  before its failures in games are diagnosed one by one, and again when its
+  samples grow or change.
 - A part of the network that does not improve prediction on held-out games is
   not written into the library.
+- A larger network costs time in the game with the square of its width; the
+  time of a decision is measured before a larger policy plays.
+- Diagnosing failures one at a time while the model was underfitted cost a
+  week of small fixes that the 20-game comparison could not tell from chance.
 - Failures have to be seen to be worked on: what no game, scenario or
   comparison exercises (other maps, the sea, play past 20 minutes, a human
-  opponent) is not improved by this rule until something measures it.
-- Revisit when a failure stays after the first three causes are ruled out more
-  than once, which would say the network is the limit.
+  opponent) is not improved by the order of causes until something measures
+  it.
+- Revisit when a model that is no longer underfitted keeps a failure after the
+  first three causes are ruled out more than once.

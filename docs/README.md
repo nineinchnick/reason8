@@ -88,6 +88,7 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0020](decisions/0020-check-fixed-situations-with-scripted-scenarios.md):
   short games from fixed situations as local checks next to the 20 games.
 - [0021](decisions/0021-look-for-the-cheapest-cause-before-changing-the-model.md):
+  the model's size and design come first while it is underfitted; after that,
   the order in which the causes of a failure are looked for, and the checks a
   change passes.
 - [0022](decisions/0022-share-second-tier-builders-and-pay-for-them.md): the
