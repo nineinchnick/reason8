@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 eval report data/eval/reason8-vs-barb                    # at 4:00
+    uv run reason8 eval report data/eval/reason8-vs-barb                    # at 10:00 and 20:00
     uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 300   # at 5:00
     uv run reason8 eval report data/eval/barb-vs-barb    # the A/A test
 
@@ -14,10 +14,10 @@ the same way.
 
 For each measure the report gives the evaluated AI's total over the pairs as a share of the
 opponent's (100% is equal), with a 95% interval from resampling seeds: the 16 pairs of a
-seed share two games and are not independent. ADR 0003 asks for economy at 4:00 at least
-BARb's: the interval of the share should not lie below 100%. Every team is measured at the
-same game time from the state files the games keep; the economy at each team's own first
-contact follows, for information.
+seed share two games and are not independent. The bot's economy should be at least
+BARb's at 10:00 and at 20:00: the interval of the share should not lie below 100%. Every
+team is measured at the same game time from the state files the games keep; the economy
+at each team's own first contact follows, for information.
 
 The A/A test sets how many seeds that takes. From the spread of the per-seed shares,
 ``seeds for 10%`` is the number of seeds at which a true 10% difference would be found
@@ -39,7 +39,7 @@ from reason8.game.unitdefs import game_unit_defs
 from reason8.markdown import table
 
 MEASURES = ("metal_income", "energy_income", "built_metal", "built_energy", "units")
-AT_SECONDS = 240  # ADR 0003: the economy at 4:00
+AT_SECONDS = (600, 1200)  # the two minutes a comparison is judged at: 10:00 and 20:00
 ROUNDS = 2000
 PAIR_KEY = ("seed", "faction", "position")
 
@@ -178,8 +178,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--at-seconds",
         type=int,
-        default=AT_SECONDS,
-        help=f"game time every team is measured at (default {AT_SECONDS}, ADR 0003)",
+        action="append",
+        help="a game time every team is measured at; repeat for a report each "
+        "(default 600 and 1200)",
     )
     parser.add_argument("--data-dir", default="data/bar", help="content dir with the game")
     parser.add_argument(
@@ -191,9 +192,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
-    teams = measure_again(args.games, unit_defs, args.at_seconds * 30)
-    minutes, seconds = divmod(args.at_seconds, 60)
-    lines = [report(teams, when=f"at {minutes}:{seconds:02d}"), ""]
+    lines = []
+    for at_seconds in args.at_seconds or AT_SECONDS:
+        teams = measure_again(args.games, unit_defs, at_seconds * 30)
+        minutes, seconds = divmod(at_seconds, 60)
+        lines += [report(teams, when=f"at {minutes}:{seconds:02d}"), ""]
     lines += contact_lines(pl.read_parquet(args.games / TEAMS_NAME))
     print("\n".join(lines))
     return 0

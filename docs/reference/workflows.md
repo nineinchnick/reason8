@@ -642,12 +642,11 @@ sequenceDiagram
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --minutes 20.5 --timeout 1800 --seeds 10 --jobs 7 \
+    --seeds 10 --jobs 7 \
     --ai-option reaction_delays=off --ai-option command_budget=off \
     --ai-option batch_cap=1 \
     --out data/eval/reason8-vs-barb
-uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 600
-uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
+uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 uv run reason8 eval breakdown data/eval/reason8-vs-barb \
     --out data/eval/reason8-vs-barb/breakdown
 # human players on the same map, for comparison

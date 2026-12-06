@@ -54,11 +54,10 @@ uv run reason8 bot build --data-dir data/bar \
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --minutes 20.5 --ai-option reaction_delays=off \
-    --ai-option command_budget=off --ai-option batch_cap=1 \
+    --ai-option reaction_delays=off --ai-option command_budget=off \
+    --ai-option batch_cap=1 \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
-uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 600
-uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
+uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 # the second setup of a comparison: the same without the three --ai-option,
 # the bot with its default options (the limits on, several orders a decision)
 
@@ -108,8 +107,8 @@ log, replay (`run/demos/`) and state file.
 Game
 : Two sides of eight AIs on Supreme Isthmus, each AI on its recommended start
   position (`reason8 bot game`). The first side plays Armada, the second
-  Cortex. Use `--minutes 20.5` for the comparison. The command defaults to 8.5
-  minutes, which was used for earlier opening tests.
+  Cortex. A game runs to 20:30 (`--minutes`); the earlier opening tests ran to
+  8:30.
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
@@ -138,9 +137,9 @@ Report
   opponent's (100% is equal), with a 95% interval from resampling seeds (the
   16 position pairs of a seed share two games). Compare the two runs'
   built-metal shares at 10:00 and 20:00. The change must be at least as good
-  at both times. Pass `--at-seconds 600` and `--at-seconds 1200` in separate
-  reports because the command still defaults to 4:00. It also reports the
-  economy at each player's own first contact for information.
+  at both times. The command reports both (`--at-seconds`, repeatable, for
+  other times; the earlier opening tests were reported at 4:00). It also
+  reports the economy at each player's own first contact for information.
   [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
 
 ## The A/A test
