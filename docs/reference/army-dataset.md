@@ -341,7 +341,9 @@ players gave no gesture at 65.7%
 `reason8 army prepare` turns the moments into the army model's samples
 (`reason8/army/samples.py`), one per gesture of a moment and one for "nothing
 more" after the last. A sample's target is the gesture: its answer, the threat
-it answers, its units and where it pointed.
+it answers, its units and where it pointed. In the stored samples the field
+called `decision_index` holds the moment's `moment_index`. Its `position`
+orders the gestures within that moment.
 
 The table finds a gesture at a threat by where its order points, so some of
 its gestures are no answer to the threat. The samples drop two kinds:

@@ -677,7 +677,9 @@ builders, with the same keys (`match_id`, `player_slot`, `decision_index`,
 `builder_index`). What it holds is measured in
 [`policy-table.md`](../research/policy-table.md). Code:
 `reason8/context/policy.py`, `entities.py`, `strategy.py`, `policy_loader.py`
-and `reason8/game/metal_spots.py`.
+and `reason8/game/metal_spots.py`. Here `player_slot` is the game engine's
+team ID. The replay also has a participant slot, which includes spectators and
+uses a different numbering.
 
 ```sh
 uv run reason8 context policy          # context_v4 + data/state-v8 -> data/datasets/policy_v2/
@@ -765,9 +767,10 @@ they existed (`reason8.context.entities`, sorted by game):
   unit is there from `from_frame` to the frame before `until_frame`.
 
 `places`
-: Where the units that move, and structures being built, were: every snapshot
-  (with `health_pct` and `build_pct`) and every unit line with a place (health
-  unknown).
+: Snapshots (with `health_pct` and `build_pct`) and event coordinates (health
+  unknown) for unit IDs that moved in at least one life. A snapshot wins when
+  both occur on the same frame. IDs used only by stationary structures have no
+  rows here, even during construction.
 
 `positions`
 : From state format 8, where every finished unit that moves was each second
