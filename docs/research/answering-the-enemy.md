@@ -52,8 +52,6 @@ What can be used:
   gestures, threats and fights in 70 minutes with 6 processes.
 - **The rules to beat** ([below](#baselines)) for an army order's target and
   place, and for where defences go.
-- **A design for an army-order table** ([below](#an-army-order-table)), which
-  is not built yet.
 - The timing and locations of players' responses to different threats.
 
 ## The data
@@ -543,7 +541,11 @@ against 6% for other buildings, and still next to the builder (304).
 
 ## What the state lacks
 
-None of these stops a first model; each limits what it can learn.
+These limits apply to the study's state format 7 inputs. Format 8 added
+structure health, positions each second, damage attribution, army queues and
+whole games. See the [format 8 study](tables-of-format-8.md) for what those
+fields add and the [army table](../reference/army-dataset.md) for the current
+implementation.
 
 The health of structures
 : Snapshots list only mobile units and units being built
@@ -588,90 +590,3 @@ The units of an order
   attack target) are not written. That matters more for the army than for
   builders, since half of the army's orders are a held button repeating a
   move.
-
-### An army-order table
-
-The parts of this pass hold almost everything a table of army orders needs,
-but not in the form a model reads. Building one is cheap, minutes on top of
-the parts with the policy table's timelines. It is not built here. The
-proposed design, for the model that
-[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
-decides on:
-
-Rows
-: One per army step of a player: a gesture to at least one army unit, its
-  held-button repeats folded into it (`repeat`), keyed like the policy table
-  by `match_id`, `player_slot` and a `step_index` in the order of the replay's
-  stream, with the splits of
-  [ADR 0016](../decisions/0016-evaluate-on-held-out-games.md). That is 16.4
-  million steps for the 2,991 games (of 27.8 million army gestures), 15.5
-  million without the gestures that set a state.
-
-The order
-: `frame`, `state_frame` (the frame before), `command` (move, attack-move,
-  attack a unit, set target, patrol, guard, stop, load, unload, self-destruct;
-  states apart), `origin`, `shift`, and the units it went to as a list of unit
-  ids with their classes. The selection is the decision a model has to make
-  first.
-
-The target
-: For a unit: its id, side, class and whether it was in sight, on radar only
-  or remembered (`target_status`, `target_seen` as here). For a place: `x`,
-  `z`, and for a formation move the spread of its places.
-
-The anchors
-: For the place, a pointer at an entity plus an offset, as ADR 0006 does for
-  structures. The candidates are the units' middle, the nearest enemy in sight
-  or radar, the nearest enemy seen in the last minute, the nearest own unit or
-  structure hurt in the last 30 s, and the previous order's place. The rules
-  above show that one of them is within 400 map units for 89% of orders.
-
-The context
-: The open threats of the player (kind, age, place: the `episodes` here), and
-  the entities from the policy table's loader, which already gives the enemy
-  in sight and radar. Two things would be added to it: the units' last orders,
-  and a memory of the enemy seen in the last minute.
-
-## Recommendation
-
-In order of the evidence for it.
-
-1. **The builders' and factories' policy should see threats and answer them
-   with its existing answers.** It should take as inputs the player's hurt
-   events of the last 30 to 60 s (place, class of the unit hurt, class of the
-   attacker) and the enemy seen in the last minute. Then it can put defences
-   where units were hurt and the enemy was seen: 50 to 70% of defences are
-   ordered within 800 map units of them, against 16 to 20% of other buildings.
-   It can order anti-air defences after air attacks (14.6% against 5.3%),
-   repairs near the threat, and more army from factories after front attacks
-   (33% against 14% within 15 s). The policy's place pointer needs these as
-   anchors: a hurt own unit or structure and the last enemy seen.
-2. **Move the commander and builders out of danger.** When the commander is
-   hurt, 36% of players move builders away within 15 s, against 6% at a quiet
-   moment, and 46% repair near it. This is one rule-sized decision (a move
-   away from the threat, then back to work) that the builders' models do not
-   make today: they decide only for idle builders.
-3. **A first army model should decide per group, where to send it.** 87% of
-   army gestures are moves, 89% point at a place, and a clicked gesture moves
-   a median of 4 units. The decision is a group (a selection) and a place,
-   pointed at as an anchor plus an offset. Attacks on single units are 1.3%
-   and set-target orders mostly a widget's. The first answers to learn are the
-   clearest ones: send army to a threat (52% against 22% within 15 s for the
-   front) and pull units hurt away from home back (47% against 5%).
-4. **The model should not decide per unit, nor per fight, yet.** Per-unit
-   orders (focus fire, kiting) are rare in the data and their effect cannot be
-   read from the state. Who wins a fight is not predictable from what is known
-   before it (AUC 0.64), so a fight-level model has no target to learn from
-   these replays. More army at the peak wins 59% of fights, so reinforcing,
-   which players do in 77% of fights, is the fight-level behaviour with the
-   clearest payoff.
-5. **The human-like limits leave room.** Players give a median of 6.2 clicked
-   army steps a minute (9.6 in the best band), and about half of their clicks
-   go to the army. With the 30-40 band's budget of 90 actions a minute
-   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), the bot
-   can command the army as people do if most of its army actions are group
-   moves. Holding a button, the 45% of moves that repeat, should not be
-   imitated as separate decisions. A reaction delay for threats can be drawn
-   from the times above (a median of 4.5 s for the front and the commander,
-   7.5 to 8.5 s for raids and sightings, faster with skill), as for idle
-   units.
