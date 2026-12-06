@@ -72,5 +72,6 @@ imitation "works" by a prediction score.
   weighting imitation by outcome, reinforcement learning on top).
 - Winning must not cost the constraints: the limits of ADR 0004 are part of
   the game the bot learns to win.
-- Strategies have to stay distinct and coherent through a game, so the policy
-  is told which one it plays (ADR 0006).
+- Strategies have to stay distinct and coherent through a game. The policy can
+  be told which one it plays; the bot plays one trained without that, since
+  how to summarise a strategy is not settled (ADR 0006).

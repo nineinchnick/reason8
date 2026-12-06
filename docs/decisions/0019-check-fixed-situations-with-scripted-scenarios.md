@@ -5,7 +5,7 @@
 
 ## Context
 
-A change to the bot is judged by 20 games of 20 minutes against stock BARb
+A change to the bot is judged by 20 games of 20.5 minutes against stock BARb
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). What matters for
 the bot's army (a raid on its extractors, a push on its front, its commander
 in danger) happens in those games a few times each, at moments and places of

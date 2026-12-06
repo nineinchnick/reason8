@@ -108,8 +108,9 @@ and picks those worth playing, but it is not the goal.
 - Today the bot does not meet the measures; its current numbers are in
   [`evaluation.md`](../reference/evaluation.md), and the classifier has not
   been run on the games of the model's bot.
-- Games are only played on Supreme Isthmus so far; other maps test how far the
-  bot carries.
+- Comparisons are played on Supreme Isthmus; All That Glitters and Rosetta
+  were played once, to see how far the bot carries
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 - Two runs of 10 games of the same build ended 18 points apart in built metal
   at 20:00, as far apart as any army change measured; `reason8 eval fights`
   compares two runs, and a run against its repeat is the null test

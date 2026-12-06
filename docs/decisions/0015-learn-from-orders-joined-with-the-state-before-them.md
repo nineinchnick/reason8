@@ -124,14 +124,13 @@ position.
 - The bot must compute the same inputs from the live game; our library does,
   and checks them against the state export
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- The policy table of whole games is estimated at 15.5 GB, most of it the
-  places of every unit each second. Rebuilding the units and features of an
-  order takes about 0.5 ms, which a copy per order would save at 17 times the
-  size.
+- The policy table of whole games is 14 GB, most of it the places of every
+  unit each second. Rebuilding the units and features of an order takes about
+  0.5 ms, which a copy per order would save at 17 times the size.
 - The bot's library gives a model the entities of the state format its file
   names: places each second and structures' health to one trained on the
-  tables of format 8, the places of the 5 s snapshots to the models of format
-  7 it plays today
+  tables of format 8, as the policy it plays is, the places of the 5 s
+  snapshots to an older model of format 7
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - Openings mostly end at the usual contact of the position, not at the game's
   own: a cutoff by position keeps 8 to 11% of orders given after the player's
