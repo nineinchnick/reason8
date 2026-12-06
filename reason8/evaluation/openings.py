@@ -60,7 +60,8 @@ from reason8.game.unitdefs import game_unit_defs
 from reason8.headless.state import read_records
 from reason8.markdown import table
 from reason8.openings.contact import first_contact, is_commander, read_fights
-from reason8.openings.dataset import INCLUDED
+from reason8.openings.dataset import INCLUDED, dataset_dir
+from reason8.openings.dataset import NAME as OPENING_DATASET
 from reason8.openings.extract import OPENING_SECONDS
 from reason8.paths import data_dir
 from reason8.replays.parse import default_parser, parse_replay
@@ -389,7 +390,7 @@ def report(by_view: dict[str, pl.DataFrame]) -> str:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("games", type=Path, help="folder of `reason8 eval games`")
     parser.add_argument("--map", default="Supreme Isthmus v2.1")
-    parser.add_argument("--dataset", type=Path, help="default: openings_v2")
+    parser.add_argument("--dataset", type=Path, help=f"default: {OPENING_DATASET}")
     parser.add_argument("--parser", type=Path, help="sdfz-demo-parser binary")
     parser.add_argument(
         "--compare",
@@ -407,7 +408,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    dataset = args.dataset or data_dir() / "datasets" / "openings_v2"
+    dataset = args.dataset or dataset_dir()
     if args.compare == BUILDS:
         bot = bot_builds(args.games)
         state_dir = args.state_dir or data_dir() / "state"

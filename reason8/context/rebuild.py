@@ -82,7 +82,7 @@ def names(suffix: str) -> dict[str, Path]:
     return {
         "decisions": decision_table.dataset_dir(decision_table.NAME + suffix),
         "policy": policy.dataset_dir(policy.NAME + suffix),
-        "policy samples": policy_samples.cache_dir(policy_samples.cache_dir().name + suffix),
+        "policy samples": policy_samples.cache_dir(policy_samples.NAME + suffix),
         "army": army.dataset_dir(army.NAME + suffix),
         "army samples": army_samples.cache_dir(army_samples.NAME + suffix),
     }

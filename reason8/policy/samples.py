@@ -64,6 +64,9 @@ from reason8.models.ngram import UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 
+#: The folder of the samples under the data directory's cache: those the policy the bot
+#: plays was trained on.
+NAME = "policy_samples_v2"
 FORMAT = "reason8.policy-samples/1"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
@@ -184,7 +187,7 @@ STEP_COLUMNS = [
 ]
 
 
-def cache_dir(name: str = "policy_samples_v2") -> Path:
+def cache_dir(name: str = NAME) -> Path:
     return data_dir() / "cache" / name
 
 
