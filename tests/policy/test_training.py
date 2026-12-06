@@ -94,6 +94,15 @@ def test_the_network_stays_small():
     assert network.multiply_adds(shape) < 4_000_000
 
 
+def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
+    config = training.Config(name="wide", epochs=1, batch=16, warmup_steps=2, width=1.5)
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    document = torch.load(path, weights_only=False)
+    shape = network.Shape.from_json(document["shape"])
+    assert (shape.torso, shape.entity, shape.query) == (288, 96, 48)
+    network.Policy(shape).load_state_dict(document["state"])
+
+
 def test_every_loss_is_finite(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     model = training.make_model(manifest, training.Config())

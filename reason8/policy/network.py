@@ -29,7 +29,7 @@ one drawn), and ``cell`` the anchor.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import torch
 from torch import nn
@@ -67,6 +67,25 @@ class Shape:
 
     def to_json(self) -> dict:
         return asdict(self)
+
+    def widened(self, width: float) -> Shape:
+        """The shape with every hidden size multiplied by `width`.
+
+        The sizes the samples fix (answers, unit types, inputs) stay; the library takes every
+        size from the policy's file, so a wider policy needs no change there.
+        """
+        sizes = (
+            "entity",
+            "entity_hidden",
+            "type_embedding",
+            "answer_embedding",
+            "vector",
+            "strategy",
+            "torso",
+            "query",
+            "cell_hidden",
+        )
+        return replace(self, **{name: round(getattr(self, name) * width) for name in sizes})
 
     @classmethod
     def from_json(cls, document: Mapping) -> Shape:

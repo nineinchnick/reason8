@@ -93,6 +93,7 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
+    width: float = 1.0  # every hidden size of the network, times this
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -287,7 +288,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         use_entities=config.use_entities,
         use_strategy=config.use_strategy,
     )
-    return network.Policy(shape)
+    return network.Policy(shape.widened(config.width))
 
 
 def mask_table(manifest: Mapping[str, Any], device: torch.device) -> torch.Tensor:

@@ -79,6 +79,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--training-games", type=int, default=None)
     trainer.add_argument("--no-entities", action="store_true")
     trainer.add_argument("--no-strategy", action="store_true")
+    trainer.add_argument(
+        "--width", type=float, default=None, help="every hidden size of the network, times this"
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -145,6 +148,7 @@ def run(args: argparse.Namespace) -> int:
             ("batch", "batch"),
             ("learning_rate", "learning_rate"),
             ("training_games", "training_games"),
+            ("width", "width"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
