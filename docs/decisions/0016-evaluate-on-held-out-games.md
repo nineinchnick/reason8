@@ -31,6 +31,7 @@ What shapes the protocol:
   ([`openings-dataset.md`](../reference/openings-dataset.md#quick-runs-of-clicks)).
 - Accuracy alone hides how sure a model is, and a bot that samples from a
   model needs calibrated probabilities.
+  [Machine-learning terms](../reference/architecture.md#the-terms).
 
 ## Decision
 

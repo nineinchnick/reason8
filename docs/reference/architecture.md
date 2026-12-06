@@ -80,6 +80,7 @@ flowchart LR
     orders[("tables of orders")]
     state[("game state,<br/>per replay")]
     table[("policy table")]
+    definition[("inputs and answers")]
     samples[("samples")]
     model[("model, .pt")]
     file[("policy file,<br/>.r8policy")]
@@ -89,6 +90,7 @@ flowchart LR
     orders --> table
     state --> table
     table -- "SQL views of<br/>what the team knew" --> samples
+    definition --> samples
     samples -- "train" --> model
     model -- "export" --> file
 ```
@@ -119,7 +121,12 @@ Policy table and samples
   ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
 
 Training and export
-: The policy is trained by imitation and scored on held-out games
+: The network that decides builders' and factories' orders (the policy) is
+  trained by predicting players' orders. The definition of its inputs and
+  answers lives at `data/models/whole_game/inputs_and_answers_v2.json` in the
+  default data directory
+  ([inputs and answers](context-dataset.md#the-inputs-and-answers-the-models-share)).
+  The policy is scored on games held out from training
   ([`results.md`](../results.md)); the export writes the weights and the
   vocabularies into one file, with test vectors every build of the library
   checks ([`policy-file.md`](policy-file.md)).
@@ -169,11 +176,10 @@ Live state and inputs
 Policy evaluation
 : Plain C++ reading the policy file; every size comes from the file
   ([`policy-file.md`](policy-file.md)). The neural policy is the only model
-  the bot plays
-  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)),
-  as
-  [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
-  says it is consulted.
+  the default build plays. It decides when a builder or factory goes idle.
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
+  and
+  [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md).
 
 Own orders
 : Turns a decision into the engine's commands and follows it until it is done,
@@ -251,12 +257,12 @@ The measured sizes, the training settings and what each part adds:
 In plain words, in the order a reader meets them.
 
 Model
-: Anything trained from data that turns a situation into an answer. The bot
-  has two: one for what builders and factories do next, one for the army.
+: Anything trained from data that turns a situation into an answer. Reason8's
+  default build plays one model for builders and factories.
 
 Neural network
 : A model made of layers of numbers (weights) that are adjusted during
-  training. Both of the bot's models are neural networks.
+  training. The policy and the experimental army model are neural networks.
 
 Policy
 : The usual name for a model that picks actions. Here "the policy" is the
@@ -265,7 +271,17 @@ Policy
 
 Army model
 : The neural network that answers threats: which army units go where, and when
-  they pull back.
+  they pull back. It can be enabled for experiments.
+
+Entity, encoding, pooling
+: An entity is an individual thing in the game, such as a unit, wreck or metal
+  spot. Encoding turns its properties into a list of numbers the network can
+  use. Pooling combines those lists into a summary for a group, for example by
+  taking the mean and largest value in each column.
+
+Tensor, logit
+: A tensor is an array of numbers in one or more dimensions. A logit is a raw
+  score for an answer, before converting the scores into probabilities.
 
 Weights, size, width
 : The weights are the numbers a network learns; their count is its size. Width
@@ -308,9 +324,44 @@ Underfitted, overfitted
   a larger or longer-trained one predicts held-out games better. Overfitted:
   it has memorised its training games and predicts held-out games worse.
 
-Top-1
+Top-1, top-3
 : The share of moments where the model's most likely answer is what the player
-  did.
+  did (top-1), or where the player's answer is among its three most likely
+  (top-3).
+
+Log-loss, nat
+: A score that penalises a model more when it gives the right answer a low
+  probability. Lower is better. A nat is the unit when using the natural
+  logarithm to compute that penalty.
+
+Bootstrap interval
+: A range showing how much a result could vary across sets of games. Resample
+  the measured games with replacement and recompute the score on each draw,
+  then take the middle 95% of the scores for a 95% interval.
+
+Classifier, AUC, Jaccard
+: A classifier assigns an example to a category. AUC measures how well its
+  scores rank positive examples ahead of negative ones across all thresholds.
+  Jaccard measures agreement between two sets, for example which units went to
+  a threat. Divide the number picked by both by the number picked by either.
+
+Baseline, n-gram, gradient-boosted trees
+: A baseline is a simple rule or an earlier model to compare against. An
+  n-gram predicts the next order by counting what followed short sequences of
+  orders in training. Gradient-boosted trees combine many branching rules
+  trained in succession to correct earlier prediction errors.
+
+Mask, ablation, rollout
+: A mask excludes impossible answers before the model picks one. An ablation
+  removes an input or a part of a model to measure what it contributes. A
+  rollout lets a model make successive decisions from its own earlier answers,
+  as it would in the game.
+
+Behaviour cloning, fine-tuning, value head
+: Behaviour cloning is another name for training by imitation. Fine-tuning
+  continues training a model that has already learned from other examples or a
+  different objective. A value head is the part of a network that estimates
+  how well a position or decision will turn out.
 
 Imitation
 : Training a model to do what players did. It copies the average player and

@@ -29,6 +29,7 @@ for the openings' model with BARb taking over at first contact
 The player's rating as an input changed nothing measurable. A copy of an
 average player also has no reason to prefer what wins, and each choice no
 player made leads to states no player was in.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 ## Decision
 
