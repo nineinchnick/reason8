@@ -1,14 +1,12 @@
 # Results: scores for predicting the next order
 
-These scores measure how well each model predicts players' next orders on test
-games held out from training. The models include rules based on counts, the
-retired builders' trees and the current network for builders' and factories'
-orders (the policy). All use the protocol of
-[ADR 0016](decisions/0016-evaluate-on-held-out-games.md): games split by
-match, one step per decision (a drag or a quick run of clicks on one unit is
-one step), top-1, top-3 and log-loss in nats, 95% intervals from resampling
-whole games. Models are compared and chosen on validation; the test split is
-scored once per reported model.
+These scores measure how well the shipped policy and counting baselines
+predict players' next orders on games held out from training. They use the
+protocol of [ADR 0016](decisions/0016-evaluate-on-held-out-games.md): games
+split by match, one step per decision (a drag or a quick run of clicks on one
+unit is one step), top-1, top-3 and log-loss in nats, 95% intervals from
+resampling whole games. Models are compared and chosen on validation; the test
+split is scored once per reported model.
 [Machine-learning terms](reference/architecture.md#the-terms).
 
 Scores are comparable only within one table below: each predicts a different
@@ -17,73 +15,18 @@ bot is judged in the game
 ([ADR 0003](decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
 [`evaluation.md`](reference/evaluation.md)).
 
-## Summary
-
-Over the first 20 minutes of the game, the trees (`builder_v2`, which the bot
-no longer plays) get 61.8% of players' next orders right, against 50.9% for
-the trigram told the faction; the neural policy gets 62.7%, a little more.
-Over whole games the policy the bot plays (`neural_policy_v2_no_strategy`)
-gets 67.1%, the trees 65.2%. On the openings alone, counting sets a high bar:
-the best n-gram gets 48.1% of the next build orders right, and repeating the
-previous step 32.3%.
-
-| table                                  | model                                        | top-1 |
-| -------------------------------------- | -------------------------------------------- | ----- |
-| whole game (`context_v3`)              | trigram, faction                             | 50.9% |
-| whole game (`context_v3`)              | trees `builder_v2`                           | 61.8% |
-| whole game (`context_v3`)              | neural policy `neural_policy_v1`             | 62.7% |
-| whole game, all minutes (`policy_v2`)  | trees `builder_v2`                           | 65.2% |
-| whole game, all minutes (`policy_v2`)  | neural policy `neural_policy_v2_no_strategy` | 67.1% |
-| openings, builders (`context_v2`)      | 4-gram, faction, map and position            | 52.8% |
-| openings, builders (`context_v2`)      | trees `builder_v1`                           | 62.2% |
-| openings, build orders (`openings_v2`) | 4-gram, faction, map and position            | 48.1% |
-
-## The whole game (`context_v3`)
-
-Measured on
-: The decision table `context_v3`
-  ([`context-dataset.md`](reference/context-dataset.md)): every build order
-  and job players gave their builders in the first 20 minutes of the
-  re-simulated games. Test split: 285 games, 773,483 steps, every step scored,
-  one row per step (the order view), with the mask of the answers the builder
-  can never give
-  ([ADR 0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
-  The n-grams are trained on the steps of the table's training games.
-
-```sh
-# the trees and the n-grams were scored with `reason8 model score`, removed
-# with the trees; the policies on their samples, policy_samples_v1, which are
-# no longer kept: the command now reads the current samples
-uv run reason8 policy score data/models/neural_policy_v1*.pt --split test
-```
-
-| model                                        | top-1             | log-loss            |
-| -------------------------------------------- | ----------------- | ------------------- |
-| repeat the previous step                     | 47.2% (46.8–47.5) | 2.142 (2.128–2.155) |
-| trigram, faction                             | 50.9% (50.6–51.4) | 1.721 (1.707–1.734) |
-| 4-gram, faction, map and position            | 50.8% (50.4–51.2) | 1.888 (1.870–1.906) |
-| trees `builder_v1` (trained on openings)     | 56.9% (56.6–57.3) | 1.488 (1.473–1.502) |
-| trees `builder_v2`                           | 61.8% (61.4–62.2) | 1.196 (1.185–1.207) |
-| trees `builder_v2_no_skill`                  | 61.8% (61.4–62.2) | 1.198 (1.187–1.209) |
-| neural policy `neural_policy_v1`             | 62.7% (62.3–63.0) | 1.141 (1.130–1.152) |
-| neural policy `neural_policy_v1_no_strategy` | 62.6% (62.2–62.9) | 1.145 (1.134–1.156) |
-| neural policy `neural_policy_v1_no_entities` | 61.5% (61.1–61.8) | 1.203 (1.193–1.213) |
-
-`builder_v2` is the trees the bot played before the policy;
-`neural_policy_v1_no_strategy` is the first policy the bot played, and its
-successor on whole games is below. Top-3, the orders players clicked, game
-minutes and kinds of builder for the trees:
-[`whole-game-model.md`](research/whole-game-model.md); for the policy, and its
-targets, places and stop answer:
-[`neural-policy.md`](research/neural-policy.md).
+Earlier comparisons are in the studies of the
+[opening decision table](research/context.md#scores-from-the-saved-trees),
+[whole-game trees](research/whole-game-model.md#scores) and
+[first neural policy](research/neural-policy.md#the-answer).
 
 ## The whole game, all minutes (`policy_v2`)
 
 Measured on
 : The policy table `policy_v2`
   ([`context-dataset.md`](reference/context-dataset.md#the-policy-table-policy_v2)):
-  the orders of whole games in state format 8, not only their first 20
-  minutes. Test split: the same 285 games, 1,107,569 steps.
+  the orders of whole games in state format 8. Test split: 285 games,
+  1,107,569 steps.
 
 ```sh
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt --split test
@@ -91,7 +34,6 @@ uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt --split
 
 | model                                              | top-1             | log-loss            |
 | -------------------------------------------------- | ----------------- | ------------------- |
-| trees `builder_v2`                                 | 65.2% (64.6–65.9) |                     |
 | neural policy `neural_policy_v2_no_strategy`       | 67.1% (66.4–67.8) | 1.022 (1.002–1.040) |
 | neural policy `neural_policy_v2_no_strategy_seed0` | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
 | neural policy `neural_policy_v2_no_strategy_seed2` | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
@@ -102,44 +44,6 @@ score alike here and play differently. The default build uses seed 1,
 built metal at 10:00 and 37% at 20:00.
 [Comparison between trainings](research/policy-on-whole-games.md) and
 [latest games](reference/evaluation.md#the-shipped-policy-against-barb).
-
-## The openings, with builders and jobs (`context_v2`)
-
-Measured on
-: The decision table of the openings `context_v2`: the build orders and jobs
-  of the openings of 2,996 re-simulated games of a sample of the slice. Test
-  split: 286 games, 129,525 steps, the first 30 steps of each opening, with
-  the mask of the answers the builder can never give. The n-grams are trained
-  on the table's training games.
-
-What each group of the game state adds, with trees trained for up to 400
-rounds on the view with one row per builder an order went to (scores in the
-order view are within 0.2 points):
-
-| model                                | top-1             | top-3             | log-loss            |
-| ------------------------------------ | ----------------- | ----------------- | ------------------- |
-| trees: order history                 | 56.0% (55.6–56.4) | 85.5% (85.2–85.9) | 1.260 (1.247–1.272) |
-| trees: order history and the builder | 60.5% (60.1–60.9) | 88.2% (87.9–88.5) | 1.131 (1.118–1.145) |
-| trees: the inputs of ADR 0007        | 63.8% (63.3–64.2) | 89.9% (89.6–90.1) | 1.039 (1.026–1.053) |
-
-The model files of the openings, 100 rounds, scored from the files in the
-order view:
-
-| model                             | top-1             | top-3             | log-loss            | top-1, clicked    |
-| --------------------------------- | ----------------- | ----------------- | ------------------- | ----------------- |
-| repeat the previous step          | 39.7% (39.3–40.1) | 66.5% (66.1–66.8) | 2.165 (2.150–2.180) | 40.1% (39.6–40.6) |
-| trigram, faction                  | 50.3% (49.9–50.6) | 79.6% (79.3–79.9) | 1.518 (1.508–1.529) | 46.8% (46.3–47.2) |
-| 4-gram, faction, map and position | 52.8% (52.4–53.2) | 81.8% (81.4–82.1) | 1.527 (1.510–1.544) | 47.0% (46.5–47.5) |
-| trees `builder_v1`                | 62.2% (61.8–62.6) | 89.2% (88.9–89.4) | 1.075 (1.063–1.089) | 55.2% (54.5–55.8) |
-| trees `builder_v1_no_skill`       | 62.1% (61.7–62.5) | 89.0% (88.8–89.3) | 1.081 (1.068–1.095) | 55.1% (54.4–55.6) |
-
-```sh
-uv run reason8 context measure --split test
-# the trees builder_v1 were scored with `reason8 model score`, removed with them
-```
-
-The groups one by one, the kinds of builder, skill and the size of the file:
-[`context.md`](research/context.md).
 
 ## The openings, build orders only (`openings_v2`)
 

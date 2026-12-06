@@ -162,6 +162,10 @@ Top-1 of the step's answer, masked, on the same steps as the trees; test split
   without entities leans on it (+1.2 points on the openings, −2.0 with another
   player's), so the gain with the own summary is hindsight, not a plan.
 
+On the same `context_v3` steps, the 4-gram using faction, map and position
+scored 50.8% (50.4–51.2), and the faction trigram 50.9% (50.6–51.4).
+[Full tree and counting scores](whole-game-model.md#scores).
+
 By game minute (test, top-1):
 
 | model  | 0–4   | 4–8   | 8–12  | 12–16 | 16–20 |

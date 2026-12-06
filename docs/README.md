@@ -15,8 +15,8 @@ Three folders, each answering one kind of question:
 : The evidence: measurements and studies behind the decisions. Each starts
   with its verdict and what can be used from it.
 
-[`results.md`](results.md) holds the held-out scores of every model of the
-next order, from the counting baselines to the neural policy.
+[`results.md`](results.md) holds the shipped policy's held-out scores and
+opening baselines. Earlier comparisons live with their studies.
 
 ## Where to start
 

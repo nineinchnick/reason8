@@ -79,6 +79,6 @@ down by step or game minute, map, faction, opening era and position.
 - The baselines set the bar: on the openings, repeating the last unit is right
   for 32% of steps, and on the decision table the best n-gram scores 50.8%
   top-1 against 62.7% for the first neural policy
-  ([`results.md`](../results.md#the-whole-game-context_v3)).
+  ([`neural-policy.md`](../research/neural-policy.md#the-answer)).
 - A model that predicts better here can still play worse: the whole-game model
   is the evidence. That is why the game decides.

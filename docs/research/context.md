@@ -37,8 +37,7 @@ What can be used:
   previous order stays out of every model.
 
 The same trees trained on the whole game, on `context_v3`, are measured in
-[`whole-game-model.md`](whole-game-model.md); the held-out scores of every
-model are listed in [`results.md`](../results.md). Code: `reason8/context/`.
+[`whole-game-model.md`](whole-game-model.md). Code: `reason8/context/`.
 
 ## The sample
 
@@ -385,8 +384,7 @@ about as well as all (62.7%).
 The first file the game library read, `builder_v1`, is these trees with the
 inputs of ADR 0007 and a history of one step, trained on the order view for
 100 rounds; on test it scored 62.2% top-1 against 52.8% for the best n-gram
-over the same answers ([`results.md`](../results.md)). Its size, and that of
-the trees the bot played, was chosen here.
+over the same answers. The trials below set its size.
 
 Trained with the settings of the measurement, the boosting does not stop by
 itself within its 400 rounds: the model is 293 MB of JSON (26 MB gzipped),
@@ -425,6 +423,19 @@ rounds of the full model against models trained smaller:
 - The models with fewer classes are trained with those settings and stopped on
   validation; the rows with 289 classes are the first rounds of the 400-round
   model, which equal the same model trained to that many rounds.
+
+### Scores from the saved trees
+
+On the opening decision table `context_v2` (286 test games, 129,525 steps),
+scored in the view with one row per order:
+
+| model                             | top-1             | top-3             | log-loss            | top-1, clicked    |
+| --------------------------------- | ----------------- | ----------------- | ------------------- | ----------------- |
+| repeat the previous step          | 39.7% (39.3–40.1) | 66.5% (66.1–66.8) | 2.165 (2.150–2.180) | 40.1% (39.6–40.6) |
+| trigram, faction                  | 50.3% (49.9–50.6) | 79.6% (79.3–79.9) | 1.518 (1.508–1.529) | 46.8% (46.3–47.2) |
+| 4-gram, faction, map and position | 52.8% (52.4–53.2) | 81.8% (81.4–82.1) | 1.527 (1.510–1.544) | 47.0% (46.5–47.5) |
+| trees `builder_v1`                | 62.2% (61.8–62.6) | 89.2% (88.9–89.4) | 1.075 (1.063–1.089) | 55.2% (54.5–55.8) |
+| trees `builder_v1_no_skill`       | 62.1% (61.7–62.5) | 89.0% (88.8–89.3) | 1.081 (1.068–1.095) | 55.1% (54.4–55.6) |
 
 ## Inputs the game cannot give exactly
 
