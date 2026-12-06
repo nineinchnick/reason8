@@ -25,6 +25,7 @@ predicted players' orders better built less in the game
 scenarios the army model, which imitates what players' armies did, loses more
 fighters for the same result
 ([`evaluation.md`](../reference/evaluation.md#scripted-scenarios)).
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 ## Decision
 

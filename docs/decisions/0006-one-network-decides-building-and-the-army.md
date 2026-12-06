@@ -48,6 +48,7 @@ Team games are where the bot is wanted and where the data is: Large Team (8
 against 8) is the biggest queue, one game holds 16 players' decisions, and on
 popular team maps each start position has an established opening meta
 ([`maps/`](../research/maps/README.md)).
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 ## Decision
 
