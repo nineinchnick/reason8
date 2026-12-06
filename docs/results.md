@@ -1,13 +1,15 @@
-# Results: held-out scores of the models of the next order
+# Results: scores for predicting the next order
 
-The scores on the test split of every model of players' next orders that has
-been reported: the counting baselines, the builders' trees and the neural
-policy. All are scored with the protocol of
+These scores measure how well each model predicts players' next orders on test
+games held out from training. The models include rules based on counts, the
+retired builders' trees and the current network for builders' and factories'
+orders (the policy). All use the protocol of
 [ADR 0016](decisions/0016-evaluate-on-held-out-games.md): games split by
 match, one step per decision (a drag or a quick run of clicks on one unit is
 one step), top-1, top-3 and log-loss in nats, 95% intervals from resampling
 whole games. Models are compared and chosen on validation; the test split is
 scored once per reported model.
+[Machine-learning terms](reference/architecture.md#the-terms).
 
 Scores are comparable only within one table below: each predicts a different
 answer on different steps. Better scores here do not make a better player: the
@@ -18,16 +20,16 @@ bot is judged in the game
 ## Summary
 
 Over the first 20 minutes of the game, the trees (`builder_v2`, which the bot
-no longer plays) get 61.8% of players' next orders right, against 50.8% for
-the best n-gram; the neural policy gets 62.7%, a little more. Over whole games
-the policy the bot plays (`neural_policy_v2_no_strategy`) gets 67.1%, the
-trees 65.2%. On the openings alone, counting sets a high bar: the best n-gram
-gets 48.1% of the next build orders right, and repeating the previous step
-32.3%.
+no longer plays) get 61.8% of players' next orders right, against 50.9% for
+the trigram told the faction; the neural policy gets 62.7%, a little more.
+Over whole games the policy the bot plays (`neural_policy_v2_no_strategy`)
+gets 67.1%, the trees 65.2%. On the openings alone, counting sets a high bar:
+the best n-gram gets 48.1% of the next build orders right, and repeating the
+previous step 32.3%.
 
 | table                                  | model                                        | top-1 |
 | -------------------------------------- | -------------------------------------------- | ----- |
-| whole game (`context_v3`)              | 4-gram, faction, map and position            | 50.8% |
+| whole game (`context_v3`)              | trigram, faction                             | 50.9% |
 | whole game (`context_v3`)              | trees `builder_v2`                           | 61.8% |
 | whole game (`context_v3`)              | neural policy `neural_policy_v1`             | 62.7% |
 | whole game, all minutes (`policy_v2`)  | trees `builder_v2`                           | 65.2% |
@@ -94,9 +96,11 @@ uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt --split
 | neural policy `neural_policy_v2_no_strategy_seed2` | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
 
 The three policies are trainings of one recipe from seeds 1, 0 and 2. They
-score alike here and play differently; `neural_policy_v2_no_strategy` is the
-one the bot is built with
-([`policy-on-whole-games.md`](research/policy-on-whole-games.md)).
+score alike here and play differently. The default build uses seed 1,
+`neural_policy_v2_no_strategy`. In its latest 20 games it had 87% of BARb's
+built metal at 10:00 and 37% at 20:00.
+[Comparison between trainings](research/policy-on-whole-games.md) and
+[latest games](reference/evaluation.md#the-shipped-policy-against-barb).
 
 ## The openings, with builders and jobs (`context_v2`)
 

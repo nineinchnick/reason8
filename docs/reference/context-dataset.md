@@ -12,7 +12,7 @@ learns from and is scored on
 What the builders, the jobs and the context add to prediction is measured in
 [`context.md`](../research/context.md), the first models trained on it in
 [`whole-game-model.md`](../research/whole-game-model.md). Code:
-`reason8/context/`.
+`reason8/context/`. [Machine-learning terms](architecture.md#the-terms).
 
 ```sh
 uv run reason8 context sample                  # once: which games
@@ -265,9 +265,9 @@ columns of a build order: `order_index`, `seq_idx`, `unit`, `count`), and:
   and got no command that gives it something to do since (`BUILD`, `MOVE`,
   `FIGHT`, `PATROL`, `ATTACK`, `GUARD`, `REPAIR`, `RECLAIM`, `RESURRECT` and
   the like; state toggles do not count). Null when the builder had not gone
-  idle before (most often a builder that is new). The bot asks when a builder
-  is idle; this column finds the rows in the same situation. It describes the
-  player's timing and is not an input of the models.
+  idle before (most often a builder that is new). The bot decides when a
+  builder is idle; this column finds the rows in the same situation. It
+  describes the player's timing and is not an input of the models.
 
 `state_frame`, `resources_frame`
 : The frame whose state the row has, and the frame of its resources line.

@@ -18,45 +18,29 @@ minute than a strong player takes, and as long to notice an idle unit as
 people take ([ADR 0004](docs/decisions/0004-play-under-human-like-limits.md)).
 It learns in two stages
 ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
-first it is trained to predict what players did in hundreds of thousands of
-public replays, which gives it human strategies; then it is to improve from
-its own headless games, so that it prefers what wins. Success is judged in the
-game, against stock BARb, not by how well it predicts replays
+first it learns to predict players' orders from public replays. The next
+method uses the results of its own headless games to improve what it does.
+Success is judged in games against stock BARb
 ([ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 ## Where it stands
 
-An early version plays whole 8v8 games. A neural policy decides, for each of
-its builders that has nothing to do, what it does next, where and on what: a
-unit or building to make and its place, or a job such as repair or reclaim and
-its target
+Reason8 plays one position in an 8v8 game. One neural network, the policy,
+decides what each idle builder and factory does next. It chooses the unit or
+structure to build and where, or a job such as repair or reclaim and its
+target
 ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
 [ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
 It reads the team's economy and single units, features and metal spots. Our
 build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
 
-The honest numbers:
-
-- On held-out human games the policy the bot plays predicts 67.1% of players'
-  next orders over whole games ([`results.md`](docs/results.md)).
-- That does not make a good player. In paired games against stock BARb on
-  Supreme Isthmus, with the human-like limits off and its orders carried out
-  as a player's, the first policy has built 100% of BARb's metal value at
-  10:00 and 56% at 20:00
-  ([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
-  Its front positions fall once BARb's army comes, and its army, BARb's to
-  command, stays at home.
-- Whether what it builds looks human, the classifier of
-  [ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
-  has not been measured on the model's games.
-- Under the limits it keeps every window of a strong player's action budget
-  and loses no command
-  ([`command-governor.md`](docs/research/command-governor.md)).
-
-With batches of several orders a decision the policy builds long rows of wind
-turbines, metal makers and dragon's teeth
-([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
+Over whole human games held out from training, the shipped policy predicts
+67.1% of players' next orders. In its latest 20 games against stock BARb,
+Reason8 had built 87% of BARb's metal value at 10:00 and 37% at 20:00.
+[`results.md`](docs/results.md) gives the replay scores and
+[`evaluation.md`](docs/reference/evaluation.md#the-shipped-policy-against-barb)
+gives the in-game comparison.
 
 ## How it works
 
@@ -109,18 +93,18 @@ The bot
   ([ADR 0008](docs/decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
 
 Evaluation
-: Reason8 and stock BARb play paired headless games, every seed twice with the
-  sides swapped, and their economy is compared at fixed minutes
+: Reason8 and stock BARb play headless games, every seed twice with the sides
+  swapped. The comparison uses the metal value of completed units and
+  structures still standing at 10:00 and 20:00
   ([`evaluation.md`](docs/reference/evaluation.md)).
 
 ## Playing against the bot
 
-You build the AI on your machine and copy it into your BAR install; it then
-shows up in the lobby as the skirmish AI `Reason8`, next to BARb. Our tools
-never write into the real install: `reason8 bot build` builds the AI, with our
-build of BARb's library (Linux, or Windows from WSL), into a test copy of the
-game's data with the same engine and game version, and you copy the folder
-over by hand. After an engine update, build and copy again.
+Build the AI into a test copy of the game's data with the same engine and game
+version as your BAR install. Then copy the folder over by hand. The AI shows
+up in the lobby as `Reason8`, next to BARb. `reason8 bot build` writes to the
+directory you specify and builds BARb's library for Linux or, from WSL,
+Windows. After an engine update, build and copy again.
 [`workflows.md`](docs/reference/workflows.md#playing-a-lobby-game-with-the-bot)
 has the commands.
 
@@ -154,13 +138,12 @@ uv run reason8 parse                  # data/replays -> data/tables
 [`AGENTS.md`](AGENTS.md) has the conventions for commits, docs and code, for
 people and coding agents alike. [`commands.md`](docs/reference/commands.md)
 lists every command, and [`workflows.md`](docs/reference/workflows.md) shows
-the commands of each usual task in order. What is being worked on is in the
-[issues](../../issues).
+the commands of each usual task in order.
 
 ## Roadmap
 
-The work is in three areas of play. They are not steps: each is worked on when
-it is what holds the bot back, and the same two methods apply to all of them.
+The same two methods apply to all three areas of play. Work focuses on
+whichever area holds the bot back.
 
 The methods
 ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
@@ -176,8 +159,8 @@ The areas:
 
 Building: what to build, where, and on what to work
 : *Goal:* an economy at least as large as stock BARb's at 10:00 and 20:00.
-  *Now:* a network trained by copying players decides every builder's and
-  factory's order; it is level with BARb early and behind later.
+  *Now:* a network trained by copying players decides what idle builders and
+  factories do. In the latest comparison, the gap grew from 10:00 to 20:00.
 
 The army: react to the enemy and win fights
 : *Goal:* the bot keeps what it builds and holds its expansions against stock

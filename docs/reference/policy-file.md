@@ -6,6 +6,7 @@ from, how the library evaluates it, and the test vectors that check it. The
 network and its training are in
 [`neural-policy.md`](../research/neural-policy.md); the code is
 `reason8/policy/export.py` and `ai/native/Policy.h`.
+[Machine-learning terms](architecture.md#the-terms).
 
 ```sh
 # the file the bot plays: data/models/neural_policy_v2_no_strategy.r8policy
@@ -128,7 +129,7 @@ head) 0.65 ms on one core of the development machine, built with `-O2`.
 
 `reason8 bot build` copies the file to `reason8/policy.r8policy` in the AI
 folder: by default `neural_policy_v2_no_strategy` from the data directory's
-`models/`, another with `--policy`. It is the only model the bot plays
+`models/`, another with `--policy`. It is the only model in the default build
 ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));
 without the file the build stops. The library reads it, gathers its inputs
 from the game as the samples hold them, masks and draws its answers, takes the

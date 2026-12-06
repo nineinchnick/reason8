@@ -4,12 +4,13 @@ The file the bot's library reads the army model of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 from, how the library evaluates it, and the test vectors that check it. The
 network and its training are in [`army-model.md`](../research/army-model.md);
-what the bot does with it is in [`in-game.md`](in-game.md#answering-threats).
-The code is `reason8/army/export.py`, `ai/native/Network.h` and
-`ai/native/ArmyModel.h`.
+what the bot does with it in experiments is in
+[`in-game.md`](in-game.md#answering-threats).
+[Machine-learning terms](architecture.md#the-terms). The code is
+`reason8/army/export.py`, `ai/native/Network.h` and `ai/native/ArmyModel.h`.
 
 ```sh
-# the file the bot plays: data/models/army_v2.r8army
+# export the optional army_v2 model using the samples it was trained on
 uv run reason8 army export data/models/army_v2.pt --samples data/cache/army_samples_v2
 
 # the test vectors every build of the library checks (tests/models/)
@@ -17,6 +18,9 @@ uv run reason8 army vectors
 # the same for the trained model, on 64 validation points, next to its file
 uv run reason8 army vectors --model data/models/army_v2.pt --samples data/cache/army_samples_v2
 ```
+
+When exporting another trained file, pass the sample directory it used. The
+current preparation command defaults to `data/cache/army_samples_v6`.
 
 ## The format
 

@@ -44,7 +44,7 @@ publishes four Parquet files at
 
 | file                    | size   | rows  | what                                   |
 | ----------------------- | ------ | ----- | -------------------------------------- |
-| `matches`               | 57 MB  | 1.58M | one row per game, 2022-06 .. now       |
+| `matches`               | 57 MB  | 1.58M | one row per game, June 2022 onward     |
 | `match_players`         | 291 MB | 16.4M | one row per player per game            |
 | `players`               | 1.5 MB | 164k  | user id, name, country                 |
 | `player_skill_snapshot` | 4.3 MB | 127k  | current skill per player and game type |
@@ -239,21 +239,23 @@ data/
   state/              # re-simulated games, 10 minutes, state format 5
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.jsonl.gz
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.game.parquet
-  state-v7/           # the same for 20 minutes in format 7: what the decision table reads
+  state-v7/           # the first 20 minutes of each game, in format 7
+  state-v8/           # whole games in format 8: the input to the current tables
   matches/            # the match dumps, not partitioned
 ```
 
-These four areas are what `reason8 sync` copies to and from the bucket
-(`state-<name>` for any state area). In the bucket, `cloud/` also holds the
-failure records, logs and batch records of the cloud workers
-([`cloud.md`](cloud.md)); it is not synced.
+The areas are replays, tables, match dumps and re-simulated state.
+`reason8 sync` can copy any state version with `state-<name>`. In the bucket,
+`cloud/` also holds the failure records, logs and batch records of the cloud
+workers ([`cloud.md`](cloud.md)); it is not synced.
 
-The rest of the data directory is local and made by the commands:
+The other parts of the data directory are local:
 
 `datasets/`
 : `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the decision
-  table `context_v3` and the policy table `policy_v1`
-  ([`context-dataset.md`](context-dataset.md)).
+  table `context_v4`, the policy table `policy_v2` and the army table
+  `army_v5`. [Decision and policy tables](context-dataset.md) and
+  [army table](army-dataset.md).
 
 `models/`
 : The counting baselines, the definition of the inputs and answers the models
@@ -262,8 +264,8 @@ The rest of the data directory is local and made by the commands:
   and the neural policies ([`policy-file.md`](policy-file.md)).
 
 `cache/`, `scratch/`
-: The neural policy's samples (`cache/policy_samples_v1`), and temporary files
-  of training.
+: Samples for the policy (`cache/policy_samples_v2`) and the army model
+  (`cache/army_samples_v6`), and intermediate files from preparing them.
 
 `contact/`, `widgets/`, `logs/`
 : First contact of the re-simulated games, the players' user widgets, and the

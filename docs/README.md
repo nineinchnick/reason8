@@ -24,12 +24,12 @@ A newcomer
 : Read the [README](../README.md) for what the bot is, where it stands and the
   roadmap, and [`architecture.md`](reference/architecture.md) for the parts
   and how they fit. Then read the decision records 0003 to 0008: the goal, the
-  limits, how the bot learns, the policy it plays, how it decides each idle
-  builder's next order, and how it is built on BARb's library. Then
-  [`in-game.md`](reference/in-game.md#when-the-model-decides) for what the bot
-  does in a game and [`evaluation.md`](reference/evaluation.md) for how it
-  measures up against BARb. Go to the research a record links when you want
-  the evidence.
+  limits, how the bot learns, the network for builders' orders (the policy),
+  how it decides each idle builder's next order, and how it is built on BARb's
+  library. Then [`in-game.md`](reference/in-game.md#when-the-model-decides)
+  for what the bot does in a game and
+  [`evaluation.md`](reference/evaluation.md) for how it measures up against
+  BARb. Go to the research a record links when you want the evidence.
 
 An agent picking up a task
 : Read [`AGENTS.md`](../AGENTS.md) for the conventions, the decision index for
@@ -58,9 +58,9 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
   how it learns: replays first, then its own games.
 - [0006](decisions/0006-one-network-decides-building-and-the-army.md): one
-  network reads the game and decides, with separate heads, the builders'
-  orders (what, where and on what) and the army's answers to threats; team
-  games first.
+  network is intended to decide the builders' orders and the army's answers to
+  threats, with one part of the network for each job. The default build plays
+  the builders' policy and uses BARb's army control.
 - [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
   when the bot decides a builder's next order and how the neural policy
   chooses it.
@@ -89,9 +89,9 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0019](decisions/0019-check-fixed-situations-with-scripted-scenarios.md):
   short games from fixed situations as local checks next to the 20 games.
 - [0020](decisions/0020-look-for-the-cheapest-cause-before-changing-the-model.md):
-  the model's size and design come first while it is underfitted; after that,
-  the order in which the causes of a failure are looked for, and the checks a
-  change passes.
+  try changes to the network's size and design while it can substantially
+  improve its predictions. Then check the possible causes of failures in a set
+  order.
 - [0021](decisions/0021-share-second-tier-builders-and-pay-for-them.md): the
   bot gives second-tier builders to its team, pays for its own, and takes the
   tech role of a side without one.
@@ -133,8 +133,8 @@ The models and the bot:
 
 - [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
   the library evaluates it and its test vectors.
-- [`army-model-file.md`](reference/army-model-file.md): the army model's file,
-  how the library evaluates it and its test vectors.
+- [`army-model-file.md`](reference/army-model-file.md): the experimental army
+  model's file, how the library evaluates it and its test vectors.
 - [`event-file.md`](reference/event-file.md): the file in which the bot
   reports what it did in a game, its schema and how it is read.
 - [`in-game.md`](reference/in-game.md): how the bot is built on BARb's library

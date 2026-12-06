@@ -6,6 +6,7 @@ comparisons of the inputs read that file. The engine's log is for people
 ([ADR 0018](../decisions/0018-report-through-an-event-file.md)). This document
 is the schema: where the file goes, how it is written, what every line holds,
 and how a reader treats what it does not know.
+[Machine-learning terms](architecture.md#the-terms).
 
 ## Where it goes
 
