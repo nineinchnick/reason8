@@ -12,6 +12,7 @@ of 10 games, and still loses 9 fighters more than BARb's army in the push (13
 against 4): an army model that imitates players' gestures does not reach
 BARb's army there. Players answer with plain moves, 90% of their sends, and
 what a move does to the fight is not in what the model learns from.**
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 

@@ -14,6 +14,7 @@ where `builder_v1` falls to 53.5%. On the first 30 steps of the openings,
 where `builder_v1` was scored, it gets 60.8% against 62.3%, 1.5 points less.
 Skill adds nothing measurable (+0.0 points). The file is 221 MB of JSON with
 489 classes and 868,692 nodes, against 73.5 MB for `builder_v1`.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 More training games still help, but less with each doubling: on validation
 from 60.0% with 150 games to 61.9% with 1,200, +0.4 points for the last
@@ -228,9 +229,9 @@ The bot played `builder_v2` for the whole game, past first contact and past
 the 20 minutes it was trained on; the library read the file as it is. Nothing
 the enemy did was an input: after first contact the model decided from its own
 side's state only. What state format 7 would add for that is in
-[`context-dataset.md`](../reference/context-dataset.md#what-state-format-7-would-add).
-The measurements below were made then, in the bot's library of the time; the
-bot has since played the neural policy, whose games against these are in
+[`policy-table.md`](policy-table.md). The measurements below were made then,
+in the bot's library of the time; the bot has since played the neural policy,
+whose games against these are in
 [`neural-policy.md`](neural-policy.md#in-the-game-against-the-trees).
 
 ### The model's bot with and without the limits

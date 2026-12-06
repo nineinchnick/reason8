@@ -1,21 +1,5 @@
 # Scoring how well a player played
 
-The skill we have for a player is the rating of their account (OpenSkill). It
-chooses the training games
-([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
-input of the model the bot plays
-([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
-but many things move it besides how a person plays, it can be gamed, and an
-experienced player on a new account starts low. This document looks for a
-score of how well someone played a game, computed from what they did in it:
-first what others use, then candidates measured on our re-simulated games.
-Code: `reason8/analysis/play_quality.py`.
-
-```sh
-uv run reason8 analysis play-quality             # data/state -> data/play-quality/
-uv run reason8 analysis play-quality --report    # the tables below
-```
-
 ## Summary
 
 **In short: this is mostly a negative result.** No score of the first 8
@@ -24,6 +8,7 @@ someone played one game. The numbers below are low, and they are meant to be
 read as low: a correlation of 0.3 with the rating means a score shares about a
 tenth of its variance with it, and a repeat of 0.3 means that two thirds of
 what one game shows is not the player. What can be used from it:
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 - **Keep the rating** for choosing training games and as the model's input.
   Nothing measured here does that job better.
@@ -91,6 +76,24 @@ The findings in detail:
   contact as a per-game label (it measures the fight). Reclaim and
   resurrection are only orders here: the state of format 5 does not record
   what was reclaimed.
+
+## Context
+
+The skill we have for a player is the rating of their account (OpenSkill). It
+chooses the training games
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
+input of the model the bot plays
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
+but many things move it besides how a person plays, it can be gamed, and an
+experienced player on a new account starts low. This document looks for a
+score of how well someone played a game, computed from what they did in it:
+first what others use, then candidates measured on our re-simulated games.
+Code: `reason8/analysis/play_quality.py`.
+
+```sh
+uv run reason8 analysis play-quality             # data/state -> data/play-quality/
+uv run reason8 analysis play-quality --report    # the tables below
+```
 
 ## 1. Prior work
 

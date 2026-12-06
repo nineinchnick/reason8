@@ -1,10 +1,5 @@
 # All That Glitters v2.2.3
 
-The second most played map of the slice: a dry desert, two teams of 8 on the
-short edges, six front players each. Its meta is the simplest of the three
-maps: front, tech and air. Method, sample and the terms used in the tables are
-in [`README.md`](README.md).
-
 ## Summary
 
 All That Glitters has the simplest meta of the three maps: three roles, front,
@@ -20,6 +15,13 @@ position (29.6%). 84 games, about 80 openings per position.
 
 On this map the role carries what the position does, so a model given only the
 role should do as well as one given the position.
+
+## Context
+
+The second most played map of the slice: a dry desert, two teams of 8 on the
+short edges, six front players each. Its meta is the simplest of the three
+maps: front, tech and air. Method, sample and the terms used in the tables are
+in [`README.md`](README.md).
 
 ## The map
 

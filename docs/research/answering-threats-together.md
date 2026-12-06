@@ -5,8 +5,8 @@
 **Deciding all open threats of a moment together, from inputs that hold only
 what the team could know, gives an army model that beats every simple rule
 offline and no longer passes units from one threat's answer to the next, but
-it does not help the bot. The model the bot plays, `army_v2`, decides when
-something happens (events and clock): against stock BARb the bot built 37% of
+the game results did not show an improvement. The experimental model `army_v2`
+decided on events and on the clock: against stock BARb the bot built 37% of
 BARb's metal at 20:00 with it and 32% without it from the same build, 91%
 against 90% at 10:00, all within the intervals. Deciding at moments on the
 clock alone did no better: 87% against 99% at 10:00 (the intervals apart) and
@@ -17,6 +17,7 @@ threats than players and pulls back more, and the bot keeps fewer fighters.
 Leaving the units BARb's manager defends with to BARb changes nothing
 measurable, and so does deciding at events as well as on the clock: offline it
 scores as well, and from its own orders it answers a little more often.**
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 
@@ -73,11 +74,11 @@ The design is
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)'s.
 It was built and measured twice, with two definitions of when a team decides:
 **clock only**, when a threat opens and every 5 s after while any is open; and
-**events and clock**, as well when something happens, the definition of the
-army table the clock-only model and of the model the bot plays, also named the
-clock-only model. This section and the next three describe and measure the
-clock-only model; [Moments that follow events](#moments-that-follow-events)
-gives what events changed.
+**events and clock**, when something happens as well as at regular intervals.
+The experimental `army_v2` used events and clock. This section and the next
+three describe and measure the clock-only model;
+[Moments that follow events](#moments-that-follow-events) gives what events
+changed.
 
 ```mermaid
 flowchart LR

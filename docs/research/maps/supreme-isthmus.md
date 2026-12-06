@@ -1,11 +1,5 @@
 # Supreme Isthmus v2.1
 
-The most played map of the slice: two teams of 8 in opposite corners, a land
-bridge between them and a sea on either side. It has the most varied meta of
-the three maps: seven of its eight positions open in a way of their own.
-Method, sample and the terms used in the tables are in
-[`README.md`](README.md).
-
 ## Summary
 
 Supreme Isthmus has the most varied meta of the three maps: builds tell seven
@@ -22,6 +16,14 @@ positions are front, and the two at the pond play nothing like the other four.
 
 This is why the [findings of the three maps](README.md#findings) give a model
 the position, not only the role.
+
+## Context
+
+The most played map of the slice: two teams of 8 in opposite corners, a land
+bridge between them and a sea on either side. It has the most varied meta of
+the three maps: seven of its eight positions open in a way of their own.
+Method, sample and the terms used in the tables are in
+[`README.md`](README.md).
 
 ## The map
 

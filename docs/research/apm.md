@@ -1,21 +1,5 @@
 # Actions per minute of human players
 
-The bot plays under human-like limits
-([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and the
-command rate is one of them. This document measures how many actions people
-take per minute in the games of the slice, how that changes over a game and
-with skill, and how fast they act in bursts. Code: `reason8/analysis/apm.py`.
-
-```sh
-uv run reason8 analysis apm             # data/tables -> data/apm/
-uv run reason8 analysis apm --report    # every table this is drawn from
-```
-
-The pass reads the commands, selections and events tables of the parsed
-replays ([`replay-format.md`](../reference/replay-format.md#tables)), a day
-per process (`--jobs`, 4 by default), 20 replays at a time. On the whole slice
-it took about 3.5 hours with 3 processes, within 8 GB.
-
 ## Summary
 
 People act at a slow, steady rate: a typical player takes 13 actions a minute
@@ -40,6 +24,24 @@ not checked against BAR's own in-game number.
 Used in [ADR 0004](../decisions/0004-play-under-human-like-limits.md), which
 owns the limits: the bot's action budget per skill band is rounded from these
 measurements, counted each kind of order in a frame.
+
+## Context
+
+The bot plays under human-like limits
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and the
+command rate is one of them. This document measures how many actions people
+take per minute in the games of the slice, how that changes over a game and
+with skill, and how fast they act in bursts. Code: `reason8/analysis/apm.py`.
+
+```sh
+uv run reason8 analysis apm             # data/tables -> data/apm/
+uv run reason8 analysis apm --report    # every table this is drawn from
+```
+
+The pass reads the commands, selections and events tables of the parsed
+replays ([`replay-format.md`](../reference/replay-format.md#tables)), a day
+per process (`--jobs`, 4 by default), 20 replays at a time. On the whole slice
+it took about 3.5 hours with 3 processes, within 8 GB.
 
 ## What counts as an action
 

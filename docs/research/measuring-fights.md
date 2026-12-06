@@ -7,6 +7,7 @@ seeding can make it: games of the same seed are no more alike than any two.
 The fights at threats and the economy at 10:00 can, for differences of 10% to
 25% in 10 to 20 games.** The three army models measured so far change how much
 army comes to a threat, and nothing else that these measures find.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 - **Where the spread comes from.** Between repeats of the same seed and side:
   at every minute it is all of the spread between games; seeds and sides add

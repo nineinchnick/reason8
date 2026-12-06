@@ -1,13 +1,5 @@
 # BARb: the default BAR AI
 
-These notes come from reading the source:
-
-- **C++:** [rlcevg/CircuitAI](https://github.com/rlcevg/CircuitAI), branch
-  `barbarian`, at commit `e3bebd3` (2026-09-13)
-- **Game-side scripts and configs:**
-  [Beyond-All-Reason](https://github.com/beyond-all-reason/Beyond-All-Reason)
-  `luarules/configs/BARb/stable/`, `master` as of 2026-11-22
-
 ## Summary
 
 BARb, the AI that ships with BAR, does not plan. It is a C++ library
@@ -25,6 +17,16 @@ gives the engine's commands for the model's order itself, and leaves the army
 to BARb ([below](#how-reason8-hooks-in)). The signals BARb reads are the ones
 our library can give a model in the game. BARb's military layer, and how its
 openings compare with human ones, are not studied.
+
+## Context
+
+These notes come from reading the source:
+
+- **C++:** [rlcevg/CircuitAI](https://github.com/rlcevg/CircuitAI), branch
+  `barbarian`, at commit `e3bebd3` (2026-09-13)
+- **Game-side scripts and configs:**
+  [Beyond-All-Reason](https://github.com/beyond-all-reason/Beyond-All-Reason)
+  `luarules/configs/BARb/stable/`, `master` as of 2026-11-22
 
 ## Where things live
 

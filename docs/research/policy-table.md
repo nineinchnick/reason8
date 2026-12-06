@@ -15,6 +15,7 @@ s). What is missing: the health of finished structures (no snapshot has it, so
 snapshots, and what was in a builder's queue. State format 8 records all
 three, and `policy_v2` uses the first two
 ([`tables-of-format-8.md`](tables-of-format-8.md)).
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 Simple baselines are weak on most targets, so there is a lot for a learned
 policy to win, but the orders come in batches that make single orders hard to

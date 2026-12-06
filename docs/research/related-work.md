@@ -1,5 +1,35 @@
 # Related work: Apex, and what Reason8 takes from it
 
+## Summary
+
+Apex supports Reason8's plan and leaves its niche open. It is a BARb fork by
+one player that kept BARb's body and replaced its decisions with about 115,000
+lines of hand-written prices. Its own army control lost to stock BARb twice,
+and both times the fix was to hand the army back. Learning from who won failed
+three times in a row: a game's result is too weak a signal for the games one
+person can simulate. Its only learned part with a measured gain predicts a
+directly observed outcome, whether a build job survives. Its A/A test found
+that telling a 10% change in game score apart takes about 1,100 paired games,
+against 28 pairs for the metal produced by minute 16
+([below](#what-happened-to-the-neural-nets)). It tried imitating BARb's
+building mix and ran one human replay, but uses neither in the game. Its
+replay extraction, a headless replay with a spectator widget, is a sound idea,
+and Reason8 re-simulates replays the same way with its own code
+([`state-extraction.md`](state-extraction.md)). The repository has no licence,
+so we take ideas and copy no code.
+[Machine-learning terms](../reference/architecture.md#the-terms).
+
+Used in
+[ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md)
+(imitate human replays, which label every decision),
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
+(army control stays with BARb) and
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) (win
+rate is too noisy to judge a model by). What else we take or do differently is
+[below](#what-we-reuse-what-we-do-differently).
+
+## Context
+
 These notes build on [`barb.md`](barb.md), which explains how stock BARb
 works; read that first.
 
@@ -20,33 +50,6 @@ marked where it applies.
 
 Statements marked *(inferred)* are our conclusions, not something Apex's docs
 or commits say outright.
-
-## Summary
-
-Apex supports Reason8's plan and leaves its niche open. It is a BARb fork by
-one player that kept BARb's body and replaced its decisions with about 115,000
-lines of hand-written prices. Its own army control lost to stock BARb twice,
-and both times the fix was to hand the army back. Learning from who won failed
-three times in a row: a game's result is too weak a signal for the games one
-person can simulate. Its only learned part with a measured gain predicts a
-directly observed outcome, whether a build job survives. Its A/A test found
-that telling a 10% change in game score apart takes about 1,100 paired games,
-against 28 pairs for the metal produced by minute 16
-([below](#what-happened-to-the-neural-nets)). It tried imitating BARb's
-building mix and ran one human replay, but uses neither in the game. Its
-replay extraction, a headless replay with a spectator widget, is a sound idea,
-and Reason8 re-simulates replays the same way with its own code
-([`state-extraction.md`](state-extraction.md)). The repository has no licence,
-so we take ideas and copy no code.
-
-Used in
-[ADR 0005](../decisions/0005-start-from-human-replays-then-learn-by-playing.md)
-(imitate human replays, which label every decision),
-[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)
-(army control stays with BARb) and
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) (win
-rate is too noisy to judge a model by). What else we take or do differently is
-[below](#what-we-reuse-what-we-do-differently).
 
 ## What Apex is
 

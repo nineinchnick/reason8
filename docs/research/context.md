@@ -13,6 +13,7 @@ units add the most; allies and wind add little; skill passes ADR 0007's test,
 but only narrowly. The commander gains the most from the state, factories the
 least. The time since the player's previous order would add more than all the
 state together, but it describes how the order was clicked, not the game.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 
@@ -315,8 +316,9 @@ For the ADR 0007 inputs, per kind of builder:
 
 The trees already know the builder's kind and type, so they rarely put weight
 on answers it cannot give; the mask changes no top-1 answer here. On the 60
-games of a first trial, with fewer training games, it removed 1% to 9%. It
-stays cheap insurance, and it is what the bot plays with.
+games of a first trial, with fewer training games, it removed 1% to 9%.
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
+records how the bot excludes impossible orders.
 
 ### The two views
 

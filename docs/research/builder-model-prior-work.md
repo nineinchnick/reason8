@@ -1,5 +1,31 @@
 # Prior work for the builder model
 
+## Summary
+
+Prior work has no ready answer for a model that imitates players with no
+expert to ask. The remedies that fix drift properly (DAgger, DART) need an
+expert to label the bot's own states; no source shows that setting a skill
+input changes how a model plays (AlphaStar Unplugged sets it high but reports
+no test); and choosing a target on the map takes large networks. What
+transfers is cheap:
+[Machine-learning terms](../reference/architecture.md#the-terms).
+
+- mask the answers the asking builder can never give, renormalise, and score
+  the model with the same mask;
+- measure drift from the bot's own games, then try a shorter order history, so
+  that the model leans less on its own earlier answers;
+- check on held-out games that skill changes the answers before relying on it;
+- for targets and placements, score candidates near the builder, on what
+  hand-written AIs use: value, distance, danger and builders already sent.
+
+[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
+records the mask, the skill check and the drift measures;
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
+chooses targets and places by pointing at candidates. A wider skill filter is
+still a proposal ([below](#what-the-records-took-from-this)).
+
+## Context
+
 The bot decides the next order of each of its builders and factories with a
 model that imitates players
 ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)):
@@ -31,29 +57,6 @@ were read in full text unless marked *abstract only* or *introduction only*.
 Source code was read at the commits linked. Where this document reasons beyond
 what a source says, it says so ("our reading", "not verified"). All figures
 are the sources' own.
-
-## Summary
-
-Prior work has no ready answer for a model that imitates players with no
-expert to ask. The remedies that fix drift properly (DAgger, DART) need an
-expert to label the bot's own states; no source shows that setting a skill
-input changes how a model plays (AlphaStar Unplugged sets it high but reports
-no test); and choosing a target on the map takes large networks. What
-transfers is cheap:
-
-- mask the answers the asking builder can never give, renormalise, and score
-  the model with the same mask;
-- measure drift from the bot's own games, then try a shorter order history, so
-  that the model leans less on its own earlier answers;
-- check on held-out games that skill changes the answers before relying on it;
-- for targets and placements, score candidates near the builder, on what
-  hand-written AIs use: value, distance, danger and builders already sent.
-
-[ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
-records the mask, the skill check and the drift measures;
-[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
-chooses targets and places by pointing at candidates. A wider skill filter is
-still a proposal ([below](#what-the-records-took-from-this)).
 
 ## 1. Drift
 

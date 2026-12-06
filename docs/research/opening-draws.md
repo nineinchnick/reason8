@@ -15,14 +15,13 @@ drawn from at 78% of the steps instead of 89%. The opening, by the same data,
 ends when the team has a factory and three extractors, or at 2 minutes:
 players have ordered them by 1.4 minutes in nine games of ten and by 2 minutes
 in nineteen of twenty, and the fourth extractor comes a minute later.
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 What can be used:
 
-- the rule the bot plays by
-  ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)):
-  until the team has a factory and three extractors, finished or under
-  construction, or for its first 2 minutes, an order is drawn among the
-  answers of at least 10% and of at least half the most likely one;
+- the measured trade-off between agreement with players and variety. The
+  chosen rule is in
+  [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md);
 - `reason8 policy draws MODEL` (`reason8/policy/draws.py`) to measure another
   rule, policy or window the same way.
 

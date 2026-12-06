@@ -1,11 +1,5 @@
 # How players ping the map
 
-A player tells the team about a fight by pinging the map: a marker at a place,
-often with a short label. A bot that plays with people can do the same
-([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)); how often,
-how early and about which fights should look like what players do, or the
-bot's pings become noise. Code: `reason8/analysis/pings.py`.
-
 ## Summary
 
 **Players ping rarely, and their pings follow fights only loosely.** A player
@@ -18,31 +12,32 @@ fights are "need" and "help".
 
 What can be used from it:
 
-- **Rate.** About one ping a game for each bot about fights stays within what
-  a player does (1.7 pings, about anything). An 8-player team pings 0.68 times
-  a minute; 73% of its minutes have no ping, and a minute with any has a
-  median of 2 (90th percentile 5): two a minute is a team's cap that a busy
-  team of players reaches often.
+- **Rate.** An 8-player team pings 0.68 times a minute. In 73% of minutes it
+  sends no ping. In minutes with pings, the median is 2 and the 90th
+  percentile is 5.
 - **Which fights.** A player's threats join into 5.1 fights a game. With the
   value involved (own metal lost plus the most enemy army seen), 1.1 fights a
-  player-game reach 5,000 metal: about one fight in five, and the threshold
-  that gives a bot about one ping a game.
+  player-game reach 5,000 metal, about one fight in five.
 - **When.** 5% of the fights that reach 5,000 begin before 2:00 (15% before
   3:00); players ping least in the first two minutes (0.06 a minute against
   0.10 from minute 3 to 11).
 - **Gaps.** A player's pings are a median of 53 s apart; half come within a
   minute of the one before.
-- **Labels.** Two words, in plain English: "Need help" is what players write
-  most often about a fight; "held" and "lost" are rare words in labels (0.3%
-  and 0.2%), so the bot's outcome labels say where ("Held here", "Lost here").
-  A bot's labels start with "Bot:", since its marker shows under its host's
-  name.
+- **Labels.** "Need help" is what players write most often about a fight.
+  "Held" and "lost" are rare words in labels (0.3% and 0.2%).
 
-What it cannot say: whether a ping helped, and how the enemy's losses relate
-to pings, since the army table has the value a player lost at a threat and the
-enemy seen at its first event, not the enemy destroyed. The thresholds for a
-fight held or lost rest on ratios a player would accept (twice the other
-side's losses), not on players' pings.
+The study measured the player's losses and the enemy seen at the start of the
+threat. Whether a ping helped or how much the enemy lost remains open.
+[ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md) records the
+rules the bot uses.
+
+## Context
+
+A player tells the team about a fight by pinging the map: a marker at a place,
+often with a short label. A bot that plays with people can do the same
+([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)); how often,
+how early and about which fights should look like what players do, or the
+bot's pings become noise. Code: `reason8/analysis/pings.py`.
 
 ## Method
 

@@ -1,19 +1,5 @@
 # Holding commands under the action budget
 
-The bot has to stay within a strong player's action budget
-([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and BARb's
-library sends far more: 400 to 3,000 commands a minute
-([`in-game.md`](../reference/in-game.md#command-rate)). Dropping the commands
-over the budget loses work that the AI believes was given
-([`in-game.md`](../reference/in-game.md#a-command-governor)), so the governor
-in our build of the library
-([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
-holds them and sends them later. This document measures that governor, what
-one action holds, and the live state the same library gives the scripts. How
-it works is in [`in-game.md`](../reference/in-game.md#our-barb-library); code:
-`ai/native` (`Budget.h`, `Governor.cpp`), `reason8/bot/budget.py`,
-`reason8/bot/live_state.py`, `reason8/analysis/orders.py`.
-
 ## Summary
 
 The governor works: in every game measured it kept every window of the 30-40
@@ -34,6 +20,22 @@ that one action is one kind of order
 ([What one action holds](#what-one-action-holds)); pacing as the way to spend
 a window ([Holding without pacing](#holding-without-pacing)); and the live
 state as the game's own values ([The live state](#the-live-state)).
+
+## Context
+
+The bot has to stay within a strong player's action budget
+([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and BARb's
+library sends far more: 400 to 3,000 commands a minute
+([`in-game.md`](../reference/in-game.md#command-rate)). Dropping the commands
+over the budget loses work that the AI believes was given
+([`in-game.md`](../reference/in-game.md#a-command-governor)), so the governor
+in our build of the library
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
+holds them and sends them later. This document measures that governor, what
+one action holds, and the live state the same library gives the scripts. How
+it works is in [`in-game.md`](../reference/in-game.md#our-barb-library); code:
+`ai/native` (`Budget.h`, `Governor.cpp`), `reason8/bot/budget.py`,
+`reason8/bot/live_state.py`, `reason8/analysis/orders.py`.
 
 ## Method
 

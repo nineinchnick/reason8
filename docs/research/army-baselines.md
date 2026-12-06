@@ -5,6 +5,7 @@
 **The army table gives a model that answers threats what it needs to learn
 when to send army, which and where. The rules it has to beat are weak at
 "whether" and "when to pull back" and fair at "which units" and "where".**
+[Machine-learning terms](../reference/architecture.md#the-terms).
 
 Measured on the table's first version (`army_v1`,
 [reference](../reference/army-dataset.md)), which counted a sighting when
