@@ -2,7 +2,7 @@
 bot's orders.
 
     uv run reason8 bot check RUN/demos/GAME.sdfz \\
-        --infolog RUN/infolog.txt [--state STATE.jsonl [--model MODEL.json]]
+        --infolog RUN/infolog.txt [--state STATE.jsonl [--model TREES.json]]
 
 What the library did is read from the game's event file, found next to the engine log
 (``reason8/events/`` in the run's folder; --events names the files), or, for a game whose
@@ -24,8 +24,9 @@ Model: the model decides the next order of every idle builder of
   chose, carried out, ended at once and left to BARb; where extractors went;
   how long the first AI of the process took to read the model; when the
   team's first contact was. The team passes when the model decided orders for
-  it. With --state and --model, the inputs the library logged are compared
-  with those the state export gives (`reason8.bot.model_inputs`).
+  it. With --state and --model (a trees' file, which names the decision table's
+  inputs the policy reads), the inputs the library logged are compared with
+  those the state export gives (`reason8.bot.model_inputs`).
 
 The AI is found in the replay by its short name (--ai), and in the event file and the log
 by its short name or, for an AI built under another short name before the log said so, as
@@ -422,8 +423,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--model",
         type=Path,
-        help="the builder model the AI played (with --state: compare the "
-        "inputs the library logged with the state export)",
+        help="a trees' file of the decision table the policy's inputs come from, such as "
+        "whole_game/builder_v2.json (with --state: compare the inputs the library logged "
+        "with the state export)",
     )
     parser.add_argument(
         "--policy-table",

@@ -24,8 +24,11 @@ clicked orders and on the openings it costs nothing.
 
 What can be used:
 
-- `builder_v2` (`data/models/whole_game/`) is the model the bot plays, for the
-  whole game; its file and inputs are in
+- `builder_v2` (`data/models/whole_game/`) is the model the bot played for the
+  whole game until the neural policy replaced it, and stays offline as a
+  baseline
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
+  its file and inputs are in
   [`builder-model.md`](../reference/builder-model.md).
 - The whole-game decision table `context_v3`
   ([`context-dataset.md`](../reference/context-dataset.md)) holds the
@@ -219,8 +222,9 @@ validation (order view):
 
 ## In the game
 
-The bot plays `builder_v2` for the whole game, past first contact and past the
-20 minutes it was trained on; the library reads the file as it is
+The bot played `builder_v2` for the whole game, past first contact and past
+the 20 minutes it was trained on; the library read the file as it is. It plays
+the neural policy now
 ([`builder-model.md`](../reference/builder-model.md#in-the-bot)). Nothing the
 enemy did is an input: after first contact the model decides from its own
 side's state only. What state format 7 would add for that is in

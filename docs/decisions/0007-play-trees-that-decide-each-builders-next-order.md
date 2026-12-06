@@ -1,12 +1,12 @@
-# 0007. Play trees that decide each builder's next order, until the policy plays better
+# 0007. Decide each idle builder's next order with the neural policy
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-06
 
 ## Context
 
-The bot needs a learned model it can play today, while the policy of
-[ADR 0006](0006-one-network-decides-building-and-the-army.md) is built. The
+The bot needed a learned model it could play while the policy of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md) was built. The
 decision table holds every order players gave their builders in the first 20
 minutes of 2,991 re-simulated games, with the builder it went to and the
 team's state, as totals
@@ -22,27 +22,33 @@ no case where a skill input changed how a model plays, and that a model fed
 its own earlier answers can learn to repeat them
 ([`builder-model-prior-work.md`](../research/builder-model-prior-work.md)).
 
+The bot played those trees until the neural policy played as well or better.
+Against stock BARb with the limits off, its orders carried out as a player's,
+the policy has built 56% of BARb's metal value at 20:00 against the trees'
+44%, within intervals that overlap
+([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)).
+Every game played since uses the policy, and two models meant two code paths
+in the library, a default build nobody played, and docs describing both.
+
 ## Decision
 
 The bot, as one player, decides the next order for every unit with build power
 (commander, factories, construction units and the others) each time one has
-nothing to do, for the whole game, with one model of the team's state.
-Construction turrets are not decided for: as players leave theirs on fight,
-93% of them in the decision table's held-out games
-([`context-dataset.md`](../reference/context-dataset.md#builders)), the bot
-gives each finished turret one fight, as BAR's own widget for immobile
+nothing to do, for the whole game, with one model of the team's state: the
+neural policy of ADR 0006. Construction turrets are not decided for: as
+players leave theirs on fight, 93% of them in the decision table's held-out
+games ([`context-dataset.md`](../reference/context-dataset.md#builders)), the
+bot gives each finished turret one fight, as BAR's own widget for immobile
 builders does, and the engine finds its work; the model's answers for turrets
 are not consulted in the game.
 
-- **Answers:** a unit to build, or a job without a target: assist, reclaim,
-  repair or resurrect.
-- **Inputs:** the order history, the map and start position, the game time,
-  the team's economy, its units finished and under construction, the build
-  power of the builder and of the team, the kind of builder the order is for,
-  and the player's skill, which in the game is a number we choose.
-- **The model:** gradient-boosted trees (`builder_v2`, trained on 1,200 of the
-  2,407 training games, as many as fit on the GPU), written to a data file the
-  library evaluates with its own code.
+- **Answers:** a unit to build, or a job: assist, reclaim, repair or
+  resurrect.
+- **Inputs:** besides what the policy reads of single units, the decision
+  table's inputs: the order history, the map and start position, the game
+  time, the team's economy, its units finished and under construction, the
+  build power of the builder and of the team, the kind of builder the order is
+  for, and the player's skill, which in the game is a number we choose.
 - **Possible answers only:** answers the builder can never carry out are
   removed before the choice, in training and in the game; an answer that
   cannot be given now (no target for a job, no free metal spot) is removed
@@ -55,50 +61,39 @@ are not consulted in the game.
   the team's first orders
   ([`opening-draws.md`](../research/opening-draws.md)). When none is left, the
   builder waits a few seconds and the model decides again; only a unit the
-  model has no answers for is left to BARb. The neural policy of ADR 0006
-  draws its answers by the same rule.
-- **Where and on what:** the trees do not decide it; a stand-in does, behind
-  the interface a policy will take over
-  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)):
-  extractors go to the metal spots players of that map and position usually
-  take, in their order, then to the nearest free one; a builder ordered a
-  structure the team is already building helps build it; any other structure
-  goes on a free site near the builder, and a job to the nearest target it can
-  reach.
+  model has no answers for is left to BARb.
 - **Guarding a factory:** an assist guards a factory only while the factory is
   the bottleneck: it is building and the team can spend faster than it does
   ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a
   stopgap on top of the model, which chooses to guard a factory more often
   than that helps; it is removed when a retrained policy no longer does.
+- **Without the policy's file** (it is built from players' data and not
+  published) there is no bot: `reason8 bot build` stops. An AI folder whose
+  policy cannot be read logs why and leaves every order to BARb.
 
-The inputs and the file format are in
-[`builder-model.md`](../reference/builder-model.md), and how the bot consults
-the model in [`in-game.md`](../reference/in-game.md#when-the-model-decides).
-Skill stays an input only if the bot plays better with it in the game. The
-trees are replaced when the policy of ADR 0006 plays better than they do
-against stock BARb. Its first version, played by the library with its own
-places and targets and one order a decision, plays as well as the trees or
-better (56% of BARb's built metal at 20:00 against 44%, within intervals that
-overlap,
-[`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)),
-and the trees stay the default; `bot build --policy` installs the policy
-instead.
+**The bot no longer plays the trees.** Gradient-boosted trees on the decision
+table's inputs (`builder_v2`), which answer only what, one of 489 classes,
+from totals, are neither in the bot's library nor in its build. They are still
+trained and scored in the repo (`reason8 model train`, `reason8 model score`),
+as a score to compare models with on held-out games
+([`results.md`](../results.md)), and the policy's export takes the skill
+quantiles of training from their file.
+
+The inputs are in [`builder-model.md`](../reference/builder-model.md), and how
+the bot consults the model in
+[`in-game.md`](../reference/in-game.md#when-the-model-decides). Skill stays an
+input only if the bot plays better with it in the game.
 
 ## Consequences
 
-- The bot plays its own model for the whole game; there is no other mode.
-  Without the model's file a stand-in that knows only the builder and the
-  minute answers instead.
-- It is weaker than stock BARb, and giving its own commands did not change
-  that; the numbers are in
+- The bot plays its own model for the whole game; there is no other mode, and
+  one code path in the library.
+- It is weaker than stock BARb past the opening; the numbers are in
   [`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players).
-  The trees decide what, while where to build and on what to work are the
-  stand-in's; that is why the policy of ADR 0006 decides all three.
-- Past first contact the model decides without seeing the enemy, and it does
-  not build the army and defences BARb builds against an enemy it sees.
-- The model's file is 221 MB; the library reads it in 6 to 8 s once per
-  process and takes 1.7 ms a decision
-  ([`in-game.md`](../reference/in-game.md#loading-and-deciding)).
+- A policy file has to be at hand to build a bot at all; it is not published,
+  so a playing bot cannot be built from the repo alone.
+- A new model is judged against the policy the bot plays, in the game and on
+  held-out games.
 - How far the bot's games drift from human ones has to be measured from its
   games: how often it falls back to BARb, how likely the model finds the bot's
   own choices, and the classifier of

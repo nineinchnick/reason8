@@ -407,15 +407,15 @@ uv run reason8 context build --span opening --state-dir data/state \
 uv run reason8 context measure --split test   # reads context_v2 by default
 ```
 
-The learned model of
-[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-is trained on this table and written as a file the bot reads
-([`builder-model.md`](builder-model.md)):
+The trees of
+[ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+which the bot no longer plays, are trained on this table
+([`builder-model.md`](builder-model.md)); the policy's samples and export need
+their file:
 
 ```sh
 uv run reason8 model train --out data/models/whole_game   # -> builder_v2.json, builder_v2_no_skill.json
 uv run reason8 model score data/models/whole_game/builder_v2.json --split test
-uv run reason8 model vectors --model data/models/whole_game/builder_v2.json
 ```
 
 ## Training the neural policy
@@ -444,7 +444,7 @@ flowchart LR
     decisions & policy_table & trees -- "policy prepare" --> samples
     samples -- "policy train" --> model
     model -- "policy export" --> file
-    file -- "bot build --policy" --> bot
+    file -- "bot build" --> bot
 ```
 
 ```sh
@@ -460,13 +460,12 @@ uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
 uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
 ```
 
-The bot plays a policy when built with `--policy <name>` (next section; today
-`neural_policy_v2_no_strategy`, the training of seed 1 of three:
-[`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). A
-candidate to replace it is trained at least twice and each training played
+The bot plays `neural_policy_v2_no_strategy`, the training of seed 1 of three
+([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), which
+`bot build` installs by default; `--policy <name>` builds it with another
+(next section). A candidate to replace it is trained at least twice and each
+training played
 ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
-Without `--policy` the trees play
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 ## Exporting for the bot and building it
 
@@ -491,13 +490,13 @@ sequenceDiagram
     Person->>Counts: no arguments
     Counts->>Repo: factory_counts.json, from context_v3 and state-v7
     Person->>NextOrder: --data-dir data/bar --game GAME
-    NextOrder->>Repo: next_order.json from openings_v2, stand_in.json from context_v3
+    NextOrder->>Repo: next_order.json from openings_v2
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR
     Build->>Engine: BARb's own files
     Build->>Native: our library for the engine's tag and platform
     Native-->>Build: libSkirmishAI.so or SkirmishAI.dll, cached
     Build->>Repo: our scripts and data files
-    Build->>Models: --model whole_game/builder_v2, or --policy NAME
+    Build->>Models: the policy, neural_policy_v2_no_strategy or --policy NAME
     Build->>Engine: AI/Skirmish/Reason8/VERSION/, with the model's file
 ```
 
@@ -508,14 +507,12 @@ reaction times of `reason8 analysis reactions`
 how many units a player's factory order makes, by unit type and phase of the
 game, from the factory orders of the decision table and the units those
 factories started in the re-simulated games. `reason8 bot export-next-order`
-writes the usual metal spots of each position, from the openings, and the
-stand-in. The learned model decides every builder's next order for the whole
-game. `bot build` copies it from the data directory's `models/` (`--model`:
-`whole_game/builder_v2` by default, another name there or a path, `none` for
-none; `--policy NAME` plays the neural policy instead); it is built from
-players' data and is never committed. Without it the AI plays `stand_in.json`,
-a stand-in that knows only the builder and the minute, and its log says which
-one plays. The game's BARb scripts come from the game package in the content
+writes the usual metal spots of each position, from the openings. The neural
+policy decides every builder's next order for the whole game. `bot build`
+copies it from the data directory's `models/` (`--policy`:
+`neural_policy_v2_no_strategy` by default, another name there or a path); it
+is built from players' data and is never committed, and without it the build
+stops. The game's BARb scripts come from the game package in the content
 folder. The first library build takes 5 to 7 minutes; later builds reuse it
 until `ai/native` changes.
 
@@ -539,10 +536,10 @@ uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
 
 `--limits-only` builds `BARbLimited`, stock BARb under Reason8's limits: it
 has no model, so BARb decides every order. `--library stock` keeps the
-engine's own library, with which the model cannot decide either. To play the
-model without skill next to the one with it, build it under another short
-name: `--model whole_game/builder_v2_no_skill --short-name Reason8NoSkill`,
-and check its games with `reason8 bot check --ai Reason8NoSkill`.
+engine's own library, with which the model cannot decide either. To play
+another policy next to the default one, build it under another short name:
+`--policy NAME --short-name Reason8Other`, and check its games with
+`reason8 bot check --ai Reason8Other`.
 
 ## Running a headless game and checking it
 
@@ -568,7 +565,7 @@ sequenceDiagram
     Engine-->>Person: demos/GAME.sdfz, infolog.txt, reason8/events/
     Person->>Run: --snapshots --out STATE GAME.sdfz
     Run-->>Person: the game's state, optional
-    Person->>Check: GAME.sdfz --infolog [--state --model FILE]
+    Person->>Check: GAME.sdfz --infolog [--state --model TREES]
     Check-->>Person: per team: the model's orders, budget, inputs, verdict
 ```
 
@@ -585,19 +582,20 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     data/runs/team-isthmus/demos/*.sdfz
 uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
-    --state data/runs/team-isthmus.state.jsonl
-# with the learned model: also compare its logged inputs with the state
+    --state data/runs/team-isthmus.state.jsonl \
+    --policy-table data/datasets/policy_v2
+# --policy-table: the table whose unit types number the models' inputs (the
+# default, policy_v1, is that of the first policy)
+# also compare the logged vector of the decision table's inputs with the
+# state, named by a trees' file of that table
 #   --model data/models/whole_game/builder_v2.json
-# with the neural policy: compute its decisions again from the logged inputs
+# compute the policy's stop answers again from the logged inputs
 #   --policy data/models/neural_policy_v2_no_strategy.r8policy
-# with models trained on another policy table than policy_v1: the table whose
-# unit types number their inputs
-#   --policy-table data/datasets/policy_v2
 ```
 
-With `--model` (the file the AI was built with) and the learned model playing,
-`reason8 bot check` also computes the inputs of each decision the library
-logged again from the state file and says which differ
+With `--model` (a trees' file of the decision table, which names the inputs
+the policy reads), `reason8 bot check` also computes the inputs of each
+decision the library logged again from the state file and says which differ
 ([`in-game.md`](in-game.md#the-models-inputs)). `reason8 bot check` exits
 non-zero unless the AI loaded without errors, its command governor kept the
 budget and the model decided orders for every team. With `--state` the
@@ -700,11 +698,10 @@ sequenceDiagram
 ```
 
 ```sh
-# once per build: the AI in a copy of the engine, here with the neural policy
-# and the army model (the AI option army_model turns the model on)
+# once per build: the AI in a copy of the engine, here with the army model
+# besides the neural policy (the AI option army_model turns the model on)
 uv run reason8 bot build --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --policy neural_policy_v1_no_strategy --army-model army_v2 \
+    --game "Beyond All Reason test-32018-ad135b9" --army-model army_v2 \
     --engine-copy data/bar/engine-variants/reason8
 
 # every scenario, 10 games each, with the options of the paired games
@@ -798,7 +795,8 @@ decisions, the reaction waits and the command governor's budget. To compare
 the logged state and the model's inputs with the game, play the replay again
 headlessly (`reason8 headless setup --replay`, then
 `reason8 headless run --snapshots --out STATE`) and add `--state STATE` and
-`--model FILE`.
+`--policy-table data/datasets/policy_v2`, and `--model` with a trees' file of
+the decision table to compare the vector of its inputs.
 
 The lobby sends the short name and no version, so the engine loads the highest
 version installed: keep one. An engine update replaces the engine folder and

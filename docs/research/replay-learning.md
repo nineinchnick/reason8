@@ -88,7 +88,7 @@ Justesen & Risi 2017
 : A network that decides what a StarCraft: Brood War bot builds next, trained
   on 2,005 replays and played inside an existing bot
   ([arXiv:1707.03743](https://arxiv.org/abs/1707.03743)). The closest in scope
-  to the trees Reason8 plays today.
+  to the trees Reason8 played first.
 
 AlphaStar
 : StarCraft II at grandmaster level: supervised learning on 971,000 replays,

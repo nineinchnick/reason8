@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
-# army's state and pings, the sharing of builders, and the trees, the neural
-# policy and the army model against their test vectors (tests/models). build.sh runs it with the
+# army's state and pings, the sharing of builders, and the neural policy and
+# the army model against their test vectors (tests/models). build.sh runs it with the
 # compiler of the library before every build, CI with the system's compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
@@ -71,7 +71,6 @@ check test_events "" "$here/Events.cpp"
 
 # jsoncpp is BARb's file, not ours: compiled without the warnings
 "${compiler[@]}" -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-check test_trees "$models/builder_vectors.json" -I "$json_lib" jsoncpp.o
 check test_policy "$models/policy_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army "$models/army_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army_state "" -I "$json_lib" jsoncpp.o

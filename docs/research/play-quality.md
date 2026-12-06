@@ -3,7 +3,7 @@
 The skill we have for a player is the rating of their account (OpenSkill). It
 chooses the training games
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
-input of the trees the bot plays
+input of the model the bot plays
 ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
 but many things move it besides how a person plays, it can be gamed, and an
 experienced player on a new account starts low. This document looks for a

@@ -3,21 +3,22 @@
 ## Summary
 
 A small network trained to imitate players decides what a builder does next as
-well as the trees the bot plays, a little better, and picks the targets of
-jobs and the spots of extractors far better than the nearest-candidate rules;
-where to put the first structure of a step it does not yet decide well. On the
-285 held-out test games it gets 62.7% of the steps right against 61.8% for
-`builder_v2` (+0.9 points, paired interval +0.7 to +1.0) with a lower log-loss
-(1.141 against 1.196 nats), from 0.6 million weights in a 2.4 MB file instead
-of 221 MB of trees. It is better from the fourth minute on and for the
-commander (+3.9 points) and worse for factories (−3.6) and on clicked orders
-(−0.3). Given the player's answer, it points at the player's target 84% of the
-time for help with a unit being built (the nearest one: 55%), 56% for a guard
-(10%), 51% for a repair (21%), 54% for a resurrection (38%) and 51% for the
-spot of an extractor (25%). The first structure of a step lands a median 225
-map units from the player's place, about where building at the builder would
-(246); later structures of a drag land a median 80 away. Whether a batch goes
-on is right 92% of the time against 82% for the rate of its kind of order.
+well as the trees the bot played before it, a little better, and picks the
+targets of jobs and the spots of extractors far better than the
+nearest-candidate rules; where to put the first structure of a step it does
+not yet decide well. On the 285 held-out test games it gets 62.7% of the steps
+right against 61.8% for `builder_v2` (+0.9 points, paired interval +0.7 to
++1.0) with a lower log-loss (1.141 against 1.196 nats), from 0.6 million
+weights in a 2.4 MB file instead of 221 MB of trees. It is better from the
+fourth minute on and for the commander (+3.9 points) and worse for factories
+(−3.6) and on clicked orders (−0.3). Given the player's answer, it points at
+the player's target 84% of the time for help with a unit being built (the
+nearest one: 55%), 56% for a guard (10%), 51% for a repair (21%), 54% for a
+resurrection (38%) and 51% for the spot of an extractor (25%). The first
+structure of a step lands a median 225 map units from the player's place,
+about where building at the builder would (246); later structures of a drag
+land a median 80 away. Whether a batch goes on is right 92% of the time
+against 82% for the rate of its kind of order.
 
 The single entities are what helps: without them the network is 1.2 points
 worse at the answer and cannot point at anything. The strategy summary adds

@@ -4,7 +4,6 @@ Usage::
 
     uv run reason8 model train                      # both models -> data/models/
     uv run reason8 model score MODEL.json ... --split test   # docs/research/whole-game-model.md
-    uv run reason8 model vectors                    # tests/models/builder_vectors.json
 
 `train` fits gradient-boosted trees on the decision table (``context_v3``,
 `reason8.context.table`) that decide the next order for an idle builder, a unit to build
@@ -22,9 +21,6 @@ with the mask of ADR 0007: on a whole-game table every step, also by game minute
 the openings' first steps. The probabilities come from XGBoost's model saved next to each
 file, which the file was checked against, or with ``--reference-evaluator`` from the file
 through the reference evaluator.
-
-`vectors` writes test vectors for the library: a small model trained on synthetic rows,
-synthetic inputs, and the probabilities and answers the reference evaluator gives.
 """
 
 from __future__ import annotations
@@ -109,7 +105,6 @@ MINUTE_BUCKETS = ((0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 30), (30, 40
 #: (docs/reference/builder-model.md).
 SHIPPED_ROUNDS = 100
 CHOICE_THRESHOLD = 0.10  # ADR 0007: the bot samples among answers of at least 10%
-VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "builder_vectors.json"
 
 
 @dataclass
@@ -1098,7 +1093,7 @@ def opening_report(
     return [*lines, ""]
 
 
-# --- test vectors
+# --- a synthetic model, for the tests
 
 
 def synthetic_model(seed: int = 0) -> dict[str, Any]:
@@ -1167,7 +1162,7 @@ def synthetic_model(seed: int = 0) -> dict[str, Any]:
         tree, "synthetic", groups, builder_entries, {"synthetic": True, "seed": seed}
     )
     return document | {
-        "_booster": tree,  # removed before writing; used to check the vectors
+        "_booster": tree,  # removed before writing; the file is checked against it
     }
 
 
@@ -1207,73 +1202,6 @@ def synthetic_inputs(model: trees.TreeFile, count: int, seed: int = 1) -> list[d
         inputs["builder_unit"] = builder_types[generator.integers(len(builder_types))]
         entries.append({"inputs": inputs, "uniform": float(generator.random())})
     return entries
-
-
-BOUNDARY_MARGIN = 1e-4  # keep draws this far from where the choice changes
-
-
-def _clear_of_boundaries(model: trees.TreeFile, possible: list, uniform: float) -> float:
-    """`uniform`, moved until it is clear of every point where `choose` changes its answer,
-    so that the library's 32-bit sums draw the same answer."""
-    candidates = [p for _, p in possible if p >= model.threshold]
-    total = sum(candidates)
-    edges = np.cumsum(candidates) / total if candidates else np.array([])
-    while edges.size and np.abs(edges - uniform).min() < BOUNDARY_MARGIN:
-        uniform = (uniform + 0.37) % 1.0
-    return uniform
-
-
-def vectors_of(model: trees.TreeFile, entries: Sequence[Mapping[str, Any]]) -> list[dict]:
-    """The expected decision for each entry: the encoded row, the probability of every
-    answer, the answers the builder can give, the possible answers and the chosen one."""
-    found = []
-    for entry in entries:
-        decision = model.decide(entry["inputs"], entry["uniform"])
-        uniform = _clear_of_boundaries(model, decision.possible, entry["uniform"])
-        decision = model.decide(entry["inputs"], uniform)
-        found.append(
-            {
-                "inputs": entry["inputs"],
-                "uniform": uniform,
-                "encoded": [None if np.isnan(value) else float(value) for value in decision.row],
-                "probabilities": [round(float(value), 9) for value in decision.probabilities],
-                "can_give": sorted(decision.can_give),
-                "possible": [
-                    [answer, round(probability, 9)] for answer, probability in decision.possible
-                ],
-                "answer": decision.answer,
-            }
-        )
-    return found
-
-
-def write_vectors(path: Path, model_path: Path | None, count: int) -> dict[str, Any]:
-    """Test vectors: with `model_path`, synthetic decisions of that model; without, a synthetic
-    model with them, all in one file."""
-    if model_path is None:
-        document = synthetic_model()
-        booster = document.pop("_booster")
-        model = trees.from_document(document)
-        entries = synthetic_inputs(model, count)
-        frame_check = np.stack([model.encode(entry["inputs"]) for entry in entries])
-        expected = booster.booster.inplace_predict(frame_check, iteration_range=(0, booster.rounds))
-        found = model.class_probabilities(model.margins(frame_check))
-        if np.abs(found - expected).max() > 1e-5:
-            raise RuntimeError("the synthetic model's file does not match XGBoost")
-        result = {"model": document, "tolerance": 1e-6, "decisions": vectors_of(model, entries)}
-    else:
-        model = trees.load(model_path)
-        result = {
-            "model_file": model_path.name,
-            "tolerance": 1e-6,
-            "decisions": vectors_of(model, synthetic_inputs(model, count)),
-        }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(result, indent=1) + "\n")
-    return result
-
-
-# --- the command
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1322,12 +1250,6 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="evaluate the files themselves, not XGBoost's model next to them",
     )
-    vectors = commands.add_parser("vectors", help="write test vectors for the library")
-    vectors.add_argument(
-        "--model", type=Path, default=None, help="a model file (default: synthetic)"
-    )
-    vectors.add_argument("--out", type=Path, default=None)
-    vectors.add_argument("--decisions", type=int, default=None)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1370,11 +1292,4 @@ def run(args: argparse.Namespace) -> int:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(text + "\n")
         return 0
-    if args.model is None:
-        out = args.out or VECTORS
-        write_vectors(out, None, args.decisions or 40)
-    else:
-        out = args.out or args.model.with_suffix(".vectors.json")
-        write_vectors(out, args.model, args.decisions or 100)
-    print(out)
-    return 0
+    raise SystemExit(f"unknown action {args.action!r}")

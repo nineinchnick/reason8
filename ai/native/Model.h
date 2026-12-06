@@ -3,9 +3,9 @@
  *
  * For the first 20 minutes the bot, as one player, consults one model, which
  * sees the team's whole state, about each idle builder, and passes its answer
- * to the choice (Choice.h). Any model fits behind this interface: the learned
- * trees of Trees.h, with the inputs of ModelInputs.h and NextOrder.cpp, or the
- * stand-in of StandIn.h when the AI has no model file. */
+ * to the choice (Choice.h). Any model fits behind this interface: the neural
+ * policy of Policy.h, with the inputs of ModelInputs.h, LiveEntities.h and
+ * NextOrder.cpp. */
 
 #ifndef REASON8_MODEL_H
 #define REASON8_MODEL_H

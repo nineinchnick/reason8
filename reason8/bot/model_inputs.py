@@ -1,9 +1,10 @@
-"""The builder model's inputs as the library computed them in a game, checked against the
+"""The decision table's inputs as the library computed them in a game, checked against the
 state export of the same game.
 
-With the learned model (``reason8/builder_model.json`` in the AI folder) our library logs
-the inputs of every fourth decision of a team, from the first (``LogInputs`` in
-``ai/native/NextOrder.cpp``): every name, every number but zero, ``?`` for a missing one::
+With the neural policy (``reason8/policy.r8policy`` in the AI folder) our library logs the
+vector of the decision table's inputs it gives the policy for every fourth decision of a
+team, from the first (``LogInputs`` in ``ai/native/NextOrder.cpp``): every name, every
+number but zero, ``?`` for a missing one::
 
     Reason8 next order: team 2: frame 913: armck 1234 construction: inputs faction=Armada;
     map=Supreme Isthmus v2.1; position=P3; role=front; step_idx=7; ...
@@ -17,7 +18,7 @@ counts where the two differ:
 - the team's units, finished and under construction, by type: the export's ``created``,
   ``finished``, ``given`` and ``destroyed`` lines before that frame;
 - the build power of the team's finished builders by kind, and of the idle ones: the
-  build power and kind of each builder type from the model file's ``builders``, and a
+  build power and kind of each builder type from the trees' file's ``builders``, and a
   builder idle from its export ``idle`` line until the bot's next order to it in the log
   (the model's when it was given, whether or not it was then carried out);
 - the builder: its kind, whether it moves and its build power from ``builders``, its
@@ -29,8 +30,10 @@ counts where the two differ:
   eight, with its role;
 - the time: the frame over 30.
 
-Skill is chosen, not computed, and is only reported. Both rows are encoded as the trees
-read them (`reason8.models.trees.Feature.encode`) and compared too.
+Skill is chosen, not computed, and is only reported. The inputs compared, their kinds and
+the builders' facts are those of a trees' file of the same decision table (the bot no
+longer plays the trees, ADR 0007, but they read the same inputs); both rows are encoded as the
+trees read them (`reason8.models.trees.Feature.encode`) and compared too.
 """
 
 from __future__ import annotations

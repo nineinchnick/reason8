@@ -391,7 +391,7 @@ The first file the game library read, `builder_v1`, is these trees with the
 inputs of ADR 0007 and a history of one step, trained on the order view for
 100 rounds; on test it scored 62.2% top-1 against 52.8% for the best n-gram
 over the same answers ([`results.md`](../results.md)). Its size, and that of
-the trees played today, was chosen here.
+the trees the bot played, was chosen here.
 
 Trained with the settings of the measurement, the boosting does not stop by
 itself within its 400 rounds: the model is 293 MB of JSON (26 MB gzipped),

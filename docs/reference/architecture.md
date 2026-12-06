@@ -168,11 +168,11 @@ Live state and inputs
 
 Policy evaluation
 : Plain C++ reading the policy file; every size comes from the file
-  ([`policy-file.md`](policy-file.md)). The default build still plays
-  gradient-boosted trees
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
-  built with `--policy` it plays the neural policy
-  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
+  ([`policy-file.md`](policy-file.md)). The neural policy is the only model
+  the bot plays
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md));
+  it no longer plays the gradient-boosted trees
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
 
 Own orders
 : Turns a decision into the engine's commands and follows it until it is done,

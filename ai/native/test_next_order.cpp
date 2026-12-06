@@ -1,4 +1,4 @@
-/* Tests of Choice.h, OrderBook.h, StandIn.h and ModelInputs.h without the engine. ai/native/build.sh
+/* Tests of Choice.h, OrderBook.h and ModelInputs.h without the engine. ai/native/build.sh
  * compiles and runs it before it builds the library:
  *
  *   g++ -std=c++20 -I ai/native ai/native/test_next_order.cpp -o test_next_order && ./test_next_order
@@ -8,7 +8,6 @@
 #include "Choice.h"
 #include "ModelInputs.h"
 #include "OrderBook.h"
-#include "StandIn.h"
 
 #include <cmath>
 #include <cstdio>
@@ -155,32 +154,6 @@ void JobsAreKnown()
 {
 	EXPECT(reason8::IsJob("assist") && reason8::IsJob("resurrect"));
 	EXPECT(!reason8::IsJob("armmex"));
-}
-
-void StandInReadsItsTable()
-{
-	std::istringstream text(
-		"# a comment\n"
-		"armcom 0 armmex 0.5 armwin 0.3\n"
-		"armcom 2 armwin 0.6 assist 0.4\n"
-		"broken\n"
-		"armlab 1 armck 1\n");
-	reason8::StandInModel model;
-	EXPECT(model.Load(text) == 3);
-	EXPECT(model.Units() == 2);
-	reason8::IdleBuilder builder;
-	builder.unit = "armcom";
-	builder.frame = 0;
-	EXPECT(model.Predict(builder).size() == 2 && model.Predict(builder)[0].name == "armmex");
-	builder.frame = 1 * 1800 + 5;  // minute 1: still the row of minute 0
-	EXPECT(model.Predict(builder)[0].name == "armmex");
-	builder.frame = 20 * 1800;  // past the last row: the last
-	EXPECT(model.Predict(builder)[0].name == "armwin" && Near(model.Predict(builder)[1].probability, 0.4f));
-	builder.unit = "armlab";
-	builder.frame = 0;  // before the first row: the first
-	EXPECT(model.Predict(builder).size() == 1);
-	builder.unit = "armck";
-	EXPECT(model.Predict(builder).empty());
 }
 
 double NumberOf(const reason8::Inputs& inputs, const std::string& name)
@@ -379,7 +352,6 @@ int main()
 	TheOpeningDrawsNearTheMostLikely();
 	TheOpeningEndsWithAFactoryAndThreeExtractors();
 	JobsAreKnown();
-	StandInReadsItsTable();
 	HistoryCountsStepsAndOrders();
 	HistoryChainsRuns();
 	TypesAndFactions();

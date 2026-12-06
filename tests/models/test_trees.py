@@ -80,22 +80,6 @@ def test_the_mask_and_the_choice(synthetic):
     assert model.choose(flat, 0.5) is None  # no answer reaches 10%
 
 
-def test_the_committed_vectors_hold():
-    """The library is tested against these vectors; the evaluator must still give them."""
-    vectors = json.loads(builder.VECTORS.read_text())
-    model = trees.from_document(vectors["model"])
-    assert len(vectors["decisions"]) >= 20
-    for entry in vectors["decisions"]:
-        decision = model.decide(entry["inputs"], entry["uniform"], set(entry["can_give"]))
-        encoded = [None if math.isnan(value) else float(value) for value in decision.row]
-        assert encoded == entry["encoded"]
-        assert np.abs(decision.probabilities - entry["probabilities"]).max() < vectors["tolerance"]
-        assert [answer for answer, _ in decision.possible] == [a for a, _ in entry["possible"]]
-        found = np.array([p for _, p in decision.possible])
-        assert np.abs(found - [p for _, p in entry["possible"]]).max() < vectors["tolerance"]
-        assert decision.answer == entry["answer"]
-
-
 def test_config_round_trips():
     config = builder.Config().without_skill()
     assert "skill" not in config.groups

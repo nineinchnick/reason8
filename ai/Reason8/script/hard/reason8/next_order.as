@@ -4,8 +4,8 @@
  * person notices an idle builder and gives it something to do, and gives the engine's
  * commands for it itself.
  *
- * On when our BARb library is installed and the AI's folder has a model (the learned one
- * or the stand-in); otherwise BARb decides every order, as stock BARb. Our library
+ * On when our BARb library is installed and the AI's folder has the policy and it can
+ * be read; otherwise BARb decides every order, as stock BARb. Our library
  * (ai/native/NextOrder.cpp) consults the model, which sees the team's whole state, about
  * the idle builder, removes the answers the builder can never carry out and those it could
  * not carry out in the last 30 s, rescales the rest and draws among those of at least 10%;

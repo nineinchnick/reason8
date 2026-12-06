@@ -526,8 +526,8 @@ is below half and the team has more than two fusion reactors
   the fight will be, which is what ADR 0007 says matters on maps like Supreme
   Isthmus.
 - BARb reclaims late: only when no other task fits, and then by its simplest
-  rule, the nearest wreck anywhere on the map. The stand-in that chooses
-  targets for the trees is as simple, the nearest target the builder can reach
+  rule, the nearest wreck anywhere on the map. The rule that chose targets for
+  the trees was as simple, the nearest target the builder can reach
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
   and players rarely reclaim the nearest feature
   ([`policy-table.md`](policy-table.md#baselines)).

@@ -102,10 +102,10 @@ order and what each one talks to.
   table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
-`model train|score|vectors`
-: Train the builders' model on the decision table and write the file the bot
-  evaluates; score saved models on a split; write the test vectors the bot's
-  evaluator is checked against
+`model train|score`
+: Train the builders' trees on the decision table and write their file, which
+  the bot no longer plays: a score to compare models with, and the source of
+  the policy's skill quantiles; score saved models on a split
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
   [`builder-model.md`](builder-model.md)).
 
@@ -163,9 +163,9 @@ order and what each one talks to.
 : Export the bot's reaction delays, how many units a player's factory order
   makes, and what it needs besides the model to decide builders' next orders,
   into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
-  library, `ai/Reason8` and the learned trees, or with `--policy` the neural
-  policy, and with `--army-model` the army model (`--limits-only` builds
-  `BARbLimited`, stock BARb under the bot's limits)
+  library, `ai/Reason8` and the neural policy (`--policy`, by default
+  `neural_policy_v2_no_strategy`), and with `--army-model` the army model
+  (`--limits-only` builds `BARbLimited`, stock BARb under the bot's limits)
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 

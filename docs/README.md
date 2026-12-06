@@ -24,8 +24,8 @@ A newcomer
 : Read the [README](../README.md) for what the bot is, where it stands and the
   roadmap, and [`architecture.md`](reference/architecture.md) for the parts
   and how they fit. Then read the decision records 0003 to 0008: the goal, the
-  limits, how the bot learns, the policy, the trees it plays today, and how it
-  is built on BARb's library. Then
+  limits, how the bot learns, the policy it plays, how it decides each idle
+  builder's next order, and how it is built on BARb's library. Then
   [`in-game.md`](reference/in-game.md#when-the-model-decides) for what the bot
   does in a game and [`evaluation.md`](reference/evaluation.md) for how it
   measures up against BARb. Go to the research a record links when you want
@@ -62,7 +62,8 @@ The [index](decisions/README.md) lists every record under its subject.
   orders (what, where and on what) and the army's answers to threats; team
   games first.
 - [0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md):
-  the model the bot plays today.
+  when the bot decides a builder's next order and how the neural policy
+  chooses it.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
   how the bot is built on BARb's library and gives its own orders.
 - [0009](decisions/0009-choose-the-games-to-learn-from.md): which games are
@@ -130,8 +131,9 @@ The whole, top down:
 
 The models and the bot:
 
-- [`builder-model.md`](reference/builder-model.md): the builders' trees the
-  bot plays by default, their inputs and their file.
+- [`builder-model.md`](reference/builder-model.md): the decision table's
+  inputs, which the policy reads and the library computes, and the builders'
+  trees, which the bot no longer plays, with their file.
 - [`policy-file.md`](reference/policy-file.md): the neural policy's file, how
   the library evaluates it and its test vectors.
 - [`army-model-file.md`](reference/army-model-file.md): the army model's file,

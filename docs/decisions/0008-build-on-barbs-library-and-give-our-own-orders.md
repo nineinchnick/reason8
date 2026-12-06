@@ -1,7 +1,7 @@
 # 0008. Build on BARb's library and give our own orders
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-06
 
 ## Context
 
@@ -28,11 +28,11 @@ action budget with no command lost
 BARb decides through managers for builders, factories, the economy and the
 army, each keeping a list of tasks and reconsidering them by its own rules.
 The model's orders were first given as tasks of these managers, with the place
-and the target left to them
-([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)). That
-did not hold past the opening: for construction turrets and rezbots about 30%
-of the model's orders turned into work, the bot had half of BARb's extractors
-at 15:00, and BARb took builders off their orders
+and the target left to them; the model was then the trees of
+[ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md). That did
+not hold past the opening: for construction turrets and rezbots about 30% of
+the model's orders turned into work, the bot had half of BARb's extractors at
+15:00, and BARb took builders off their orders
 ([`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits),
 [`in-game.md`](../reference/in-game.md#orders-that-turn-into-work)).
 
@@ -49,13 +49,14 @@ Our changes are the command governor of
 reads (economy, wind, units, first contact, and for the policy the units,
 features and metal spots the team has), and the model itself.
 
-The library's model decides whenever the AI's folder holds one: the neural
-policy of [ADR 0006](0006-one-network-decides-building-and-the-army.md), or
-without it the trees of ADR 0007, or without either a stand-in that knows only
-the builder and the minute. There is no other mode.
-`reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
-same limits, with no model in its folder, so BARb decides every order; it is
-the fair opponent with the limits on
+The library's model is the neural policy of
+[ADR 0006](0006-one-network-decides-building-and-the-army.md), consulted as
+[ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md) says.
+There is no other mode: `reason8 bot build` stops without the policy's file,
+and an AI folder whose policy cannot be read logs why and leaves every order
+to BARb. `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb
+under the same limits, with no model in its folder, so BARb decides every
+order; it is the fair opponent with the limits on
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). Where our library
 cannot be built, `--library stock` installs the engine's: then BARb decides
 every order, under the reaction delays but without the command budget, and the
@@ -90,10 +91,10 @@ built on, whether a builder can reach a place, the map's metal spots, what is
 visible. The policy chooses the place or target among the candidates the game
 allows: the target or metal spot it scores highest, the first cell it scores
 where BARb's site finder finds a site for any other structure, and it queues
-the later orders of a batch in one frame, as a player's drag. With the trees a
-stand-in chooses behind one interface, `PlacesAndTargets`: the metal spot
-players of the position usually take first, otherwise the nearest candidate
-the game allows.
+the later orders of a batch in one frame, as a player's drag. Where the policy
+sees none of the candidates, a rule chooses behind one interface,
+`PlacesAndTargets`: the metal spot players of the position usually take first,
+otherwise the nearest candidate the game allows.
 
 **The bot carries out an order as a player would.** A model decides what
 players ordered, so the library adds what the order meant and the model does
@@ -154,10 +155,12 @@ that the model decided its builders' orders.
   off it has built 97% of BARb's metal value at 4:00 and 37% at 20:00, against
   93% and 39% with BARb's tasks, and half of BARb's extractors at 15:00 as
   before
-  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)). The
-  gap is in what the model orders; the stand-in for places and targets is not
-  what holds the bot back. The neural policy, which chooses places and targets
-  itself, finds targets for more jobs but plays worse past the opening
+  ([`evaluation.md`](../reference/evaluation.md#the-bots-own-commands)),
+  measured with the trees, which the bot played then. The gap is in what the
+  model orders; the nearest-candidate rule for places and targets was not what
+  held the bot back. The neural policy, which chooses places and targets
+  itself, found targets for more jobs but played worse past the opening until
+  its orders were carried out as a player's (below)
   ([`evaluation.md`](../reference/evaluation.md#the-neural-policy)).
 - Carrying an order out as a player would mattered more than where the
   commands come from for the policy: a factory order with the players' count,

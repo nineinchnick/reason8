@@ -5,19 +5,21 @@ plays them, the measures of
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
 A/A test that sets how many games a comparison needs, the comparisons with
 stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
-builders are ordered by the trees for the whole game, the library gives their
-commands itself ([The bot's own commands](#the-bots-own-commands)) and carries
-them out as a player would
-([Orders carried out as a player's](#orders-carried-out-as-a-players)); the
-neural policy, which decides places and targets too, plays as well as the
-trees or better with one order a decision and worse with batches
-([The neural policy](#the-neural-policy)); answering threats with the army
-model, one at a time or all open threats together, does not make it keep more
-of what it builds ([The army model](#the-army-model)), and built metal at
-20:00 cannot tell army changes apart in 10 games where the fights at threats
-can ([Telling runs apart](#telling-runs-apart)); short games from fixed
-situations (a raid, a push, an attack on the commander) show the same in 10
-games a build, as checks next to those games
+builders are ordered by the neural policy for the whole game, which decides
+places and targets too; the library gives their commands itself
+([The bot's own commands](#the-bots-own-commands)) and carries them out as a
+player would
+([Orders carried out as a player's](#orders-carried-out-as-a-players)). The
+policy plays as well as the trees the bot played before it or better with one
+order a decision and worse with batches
+([The neural policy](#the-neural-policy)), and the trees are no longer played;
+answering threats with the army model, one at a time or all open threats
+together, does not make it keep more of what it builds
+([The army model](#the-army-model)), and built metal at 20:00 cannot tell army
+changes apart in 10 games where the fights at threats can
+([Telling runs apart](#telling-runs-apart)); short games from fixed situations
+(a raid, a push, an attack on the commander) show the same in 10 games a
+build, as checks next to those games
 ([Scripted scenarios](#scripted-scenarios));
 [The model's bot](#the-models-bot-with-and-without-the-limits) measured its
 orders given as BARb's tasks, and the sections before that one the retired
@@ -26,9 +28,9 @@ opening table.
 ## Running it
 
 ```sh
-# once: the AI with the learned trees, in a copy of the engine, on our BARb
-# library (built the first time, 5 to 7 minutes); add --policy
-# neural_policy_v2_no_strategy for the neural policy (`reason8 policy export`)
+# once: the AI with the neural policy neural_policy_v2_no_strategy (from
+# `reason8 policy export`; --policy for another), in a copy of the engine, on
+# our BARb library (built the first time, 5 to 7 minutes)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8

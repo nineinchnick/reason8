@@ -20,21 +20,22 @@ ships with BAR, and the scripts mentioned here.
   the whole game the bot, as one player, decides the next order for every unit
   with build power that has nothing to do, by consulting one model, and our
   library gives the engine's commands for it
-  ([When the model decides](#when-the-model-decides)). Built with `--policy`,
-  the model is the neural policy of
+  ([When the model decides](#when-the-model-decides)). The model is the neural
+  policy of
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   which decides the answer, its target, metal spot or place and facing, and
   whether another order of the batch follows; the library evaluates it in
   plain C++ from a 2.3 MB file, with inputs gathered from the live game as its
   samples hold them, checked against the state export, in about 1.7 ms a
   decision. This is the bot's only mode: it is meant to be a player of its
-  own, not BARb with a learned start. It plays as well as the trees of
+  own, not BARb with a learned start. With one order a decision, its orders
+  carried out as a player's, it plays as well as the trees it replaced or
+  better; with batches it drags long rows of wind turbines, metal makers and
+  dragon's teeth
+  ([`evaluation.md`](evaluation.md#orders-carried-out-as-a-players)). The
+  trees of
   [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)
-  in the opening and worse after: long drags of wind turbines, metal makers
-  and dragon's teeth, few extractors
-  ([`evaluation.md`](evaluation.md#the-neural-policy)). So the trees stay the
-  default, as ADR 0006 decides until the policy plays better: `builder_v2`
-  decides the answer, and a stand-in the place or target.
+  are no longer played; the library no longer has them.
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -275,11 +276,6 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
   start position, and the kind of every structure by the BARb task that would
   build it, which `reason8 bot check` uses to tell answers apart.
 
-`stand_in.json`
-: The stand-in model's table, written by the same command: how often players'
-  builders of each unit got each answer in each minute. The AI plays it when
-  it was built without the learned model's file.
-
 `script/hard/reason8/next_order.as`
 : The script side of the model's orders: it finds the start position and its
   usual metal spots for our library and asks the library for the next order of
@@ -308,16 +304,14 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 4. `ai/Reason8`, on top, with `reactions.json` turned into
    `script/hard/reason8/reaction_table.as` and `next_order.json` into
    `script/hard/reason8/next_order_table.as`, with the role of each start
-   position from the map list, and `stand_in.json` into the stand-in's
-   `reason8/stand_in.txt`, which our library reads.
-   `script/hard/reason8/live_state.as` is generated for the library installed;
-5. with `--policy` (a file `reason8 policy export` writes, or its name in the
-   data directory's `models/`, such as `neural_policy_v2_no_strategy`), the
-   neural policy, copied to `reason8/policy.r8policy`; without it the learned
-   trees (`--model`, by default `whole_game/builder_v2`), copied to
-   `reason8/builder_model.json` when it is there. Both are built from players'
-   data and never committed; `reason8_build.json` records the name, size and
-   SHA-256 of the one installed.
+   position from the map list. `script/hard/reason8/live_state.as` is
+   generated for the library installed;
+5. the neural policy (`--policy`: a file `reason8 policy export` writes, or
+   its name in the data directory's `models/`, by default
+   `neural_policy_v2_no_strategy`), copied to `reason8/policy.r8policy`. It is
+   built from players' data and never committed; `reason8_build.json` records
+   its name, size and SHA-256. Without it the build stops; only
+   `--limits-only` builds without one.
 
 The tables are rows of strings, split by the script when it reads them: the
 480 openings of the retired opening table as nested script arrays made each AI
@@ -461,8 +455,8 @@ The next order
 : Functions for the scripts with which the bot decides the next order of an
   idle builder and gives it
   ([When the model decides](#when-the-model-decides)): `Reason8ModelOrders()`
-  (the AI's folder has a model, the learned one or the stand-in;
-  `reason8 bot build --limits-only` installs neither),
+  (the AI's folder has the policy and it can be read;
+  `reason8 bot build --limits-only` installs none),
   `Reason8GiveOrder(builder)`, which consults the model, masks, chooses, logs
   the decision, chooses the place or target, and returns the task that gives
   the engine's commands for the order and follows it to its end (null when the
@@ -478,15 +472,15 @@ The next order
   (`PlacesAndTargets` in `PlacesAndTargets.h`): given the order and the
   candidates the game allows, the one chosen. The bookkeeping of the orders
   the bot gives (places and targets taken, a builder stuck, an order placed
-  again) is in `OwnOrders.h`. The learned trees are read and evaluated by
-  `Trees.h`, their inputs computed in `NextOrder.cpp` with the rules of
-  `ModelInputs.h`; the mask and the choice are in `Choice.h`. The parts
-  without the engine have tests that `build.sh` runs before every build:
-  `test_next_order.cpp` (mask, choice, stand-in, order history, the export's
-  rounding, orders carried out and held back), `test_own_orders.cpp` (the
-  stand-in for places and targets, a stuck builder, places and targets taken
-  and refused) and `test_trees.cpp` (every decision of the builder model's
-  test vectors, [`builder-model.md`](builder-model.md#test-vectors)).
+  again) is in `OwnOrders.h`. The policy is read and evaluated by `Policy.h`,
+  the decision table's inputs it reads computed in `NextOrder.cpp` with the
+  rules of `ModelInputs.h`, its entities in `LiveEntities.h`; the mask and the
+  choice are in `Choice.h`. The parts without the engine have tests that
+  `build.sh` runs before every build: `test_next_order.cpp` (mask, choice,
+  order history, the export's rounding, orders carried out and held back),
+  `test_own_orders.cpp` (the nearest candidate for places and targets, a stuck
+  builder, places and targets taken and refused) and `test_policy.cpp` (every
+  decision of the policy's test vectors, [`policy-file.md`](policy-file.md)).
 
 The event file
 
@@ -609,28 +603,21 @@ every order.
 
 The model
 
-: With `bot build --policy`, the neural policy of
+: The neural policy of
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   `reason8/policy.r8policy` in the AI folder
   ([`policy-file.md`](policy-file.md)): `neural_policy_v2_no_strategy`,
   trained without the strategy summary on whole games of state format 8
-  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), is the
-  one to build with. It decides the answer, and for it the target, the metal
-  spot or the place and facing, and whether another order of the batch
-  follows. The library reads the 2.3 MB file once per process in a few
-  milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
-  game ([Cost](#cost)). Without the policy, the default, the learned trees of
-  ADR 0007 answer, `reason8/builder_model.json`
-  ([`builder-model.md`](builder-model.md)): `builder_v2`, 6.4 to 8.1 s to read
-  the 221 MB file and about 1.7 ms a decision
-  ([Loading and deciding](#loading-and-deciding)); they decide only the
-  answer, and the stand-in below the place or target. Without either a
-  **stand-in** answers: NOT the learned model, but a fixed table of how often
-  players' builders of each unit got each answer in each of the first 20
-  minutes, measured on the training split of the decision table `context_v3`
-  (`reason8 bot export-next-order`, `reason8/bot/next_order.py`,
-  `stand_in.json`). It knows nothing of the game state. The library logs which
-  model answers when the AI starts.
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), which
+  `bot build` installs by default. It decides the answer, and for it the
+  target, the metal spot or the place and facing, and whether another order of
+  the batch follows. The library reads the 2.3 MB file once per process in a
+  few milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
+  game ([Cost](#cost)). The library logs the policy it read when the AI
+  starts. When the AI's folder has no policy, or one it cannot read, it logs
+  why (`no policy in the AI's folder ...` or
+  `cannot read reason8/policy.r8policy: ...`, and the notices `no_model` and
+  `policy_unreadable` in the event file) and leaves every order to BARb.
 
 The inputs
 
@@ -639,9 +626,9 @@ The inputs
   the units, features and metal spots the team has, as its samples hold them
   ([The entities](#the-entities)). The AI option `skill` sets the skill the
   model is told; empty, it is the 90th percentile of the training players'
-  skill (45.5 for `builder_v2` and the policy, which reads the same vector,
-  43.9 for `builder_v1`), high but inside the range seen in training, as ADR
-  0007 asks.
+  skill (45.5 for the policy, from the trees' file `builder_v2` it was
+  exported with), high but inside the range seen in training, as ADR 0007
+  asks.
 
 The answer
 
@@ -671,10 +658,10 @@ The mask and the choice
   `the opening is over at frame ...` is logged, and the opening does not come
   back when they are lost. The rule and the window are chosen from players'
   openings in [`opening-draws.md`](../research/opening-draws.md). It applies
-  to the trees and the policy alike, to a choice drawn again and to the later
-  orders of a batch; the most likely answers tried when nothing drawn can be
-  given (Waiting, and BARb, below) are tried as before. A decision's line ends
-  with `at 10% or more and half the most likely (the opening)` while it holds.
+  to every choice, to a choice drawn again and to the later orders of a batch;
+  the most likely answers tried when nothing drawn can be given (Waiting, and
+  BARb, below) are tried as before. A decision's line ends with
+  `at 10% or more and half the most likely (the opening)` while it holds.
 
 Carrying it out
 
@@ -686,10 +673,10 @@ Carrying it out
   there safely, which metal spots are free, which features the team sees).
   With the policy, the candidate it finds most likely is taken
   ([Places and targets from the policy](#places-and-targets-from-the-policy));
-  with the trees the stand-in `NearestStandIn` chooses: for an extractor the
-  metal spot its position's players usually take first among those left,
-  otherwise the nearest candidate. What a player means by the order, with the
-  trees:
+  where the policy sees none of the candidates, `NearestCandidate` chooses:
+  for an extractor the metal spot its position's players usually take first
+  among those left, otherwise the nearest candidate. What a player means by
+  the order, which the library adds:
 
   - a unit, by a factory: build as many as players' orders of that unit type
     make at that time of the game (`factory_counts.json`), a whole number
@@ -827,9 +814,9 @@ Places and targets from the policy
     where every one of the policy's shipyard orders failed before. A place the
     engine refuses is not tried again for the order, and placing again goes on
     down the same list; an order without such a list (a geothermal plant, an
-    extractor whose spots the policy did not see) is placed again as with the
-    trees, since the policy's last decision is by then usually another
-    builder's;
+    extractor whose spots the policy did not see) is placed again by the
+    nearest candidate, since the policy's last decision is by then usually
+    another builder's;
   - a structure of a type the team is already building is helped only for a
     factory: the policy points at a structure to help build with the answer
     `assist`, and a build order on an unfinished structure's place helps build
@@ -1112,9 +1099,9 @@ Events
 
 ### The model's inputs
 
-The library computes every input of the learned model when it decides, as
-[`builder-model.md`](builder-model.md#the-inputs) defines it from the decision
-table, so that the model sees in the game what it saw in training:
+The library computes every input of the decision table the policy reads when
+it decides, as [`builder-model.md`](builder-model.md#the-inputs) defines it,
+so that the model sees in the game what it saw in training:
 
 ```mermaid
 flowchart LR
@@ -1123,13 +1110,13 @@ flowchart LR
     script["next_order.as:<br/>start position and role,<br/>BARb's orders"]
     history["the bot's orders:<br/>the model's carried out,<br/>and BARb's"]
     inputs["the 281 inputs"]
-    trees["the trees<br/>(Trees.h)"]
+    policy["the policy<br/>(Policy.h)"]
     choice["mask and choice<br/>(Choice.h)"]
     engine --> inputs
     events --> inputs
     script --> history --> inputs
     script --> inputs
-    inputs --> trees --> choice
+    inputs --> policy --> choice
 ```
 
 The order history
@@ -1160,9 +1147,10 @@ Checked against training
 : `reason8 bot check --model FILE`, with `--infolog` and `--state`
   (`reason8/bot/model_inputs.py`), computes the inputs of every logged
   decision again from the state export of the same game, the way the table
-  does, encodes both rows as the trees read them, and lists every input that
-  differs (`model_inputs_by_team`). The policy reads the same inputs, so the
-  same check holds for it.
+  does, and lists every input that differs (`model_inputs_by_team`). `FILE` is
+  a trees' file of the same decision table, such as
+  `whole_game/builder_v2.json`: it names the inputs and the builders' kinds
+  and build power, and both rows are encoded as the trees read them.
 
 #### The entities
 
@@ -1550,19 +1538,18 @@ content folder made by `reason8 headless setup`
 ```sh
 # 0. what the bot uses besides the model: the reaction delays
 #    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
-#    metal spots and the kind of each structure (ai/Reason8/next_order.json) and the
-#    stand-in (ai/Reason8/stand_in.json, from the decision table context_v3);
-#    the learned model itself is data/models/whole_game/builder_v2.json, from
-#    `reason8 model train`
+#    metal spots and the kind of each structure (ai/Reason8/next_order.json);
+#    the model itself is data/models/neural_policy_v2_no_strategy.r8policy,
+#    from `reason8 policy export`
 uv run reason8 bot export-reactions
 uv run reason8 bot export-factory-counts
 uv run reason8 bot export-next-order --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9"
 
 # 1. build the AI into the folder the game will run in (the first time this
-#    also builds our BARb library, 5 to 7 minutes), with the learned model
-#    when data/models/whole_game/builder_v2.json is there (--model to pick
-#    another, e.g. --model builder_v1 for the model of the openings only)
+#    also builds our BARb library, 5 to 7 minutes), with the policy
+#    data/models/neural_policy_v2_no_strategy.r8policy, which must be there
+#    (--policy to pick another)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --skirmish-dir data/runs/reason8/AI/Skirmish
@@ -1585,11 +1572,15 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     data/runs/reason8/demos/*.sdfz
 
 # 4. check the game: the model decided, no script errors, the budget kept
-#    (from the event file in data/runs/reason8/reason8/events/ and the log)
+#    (from the event file in data/runs/reason8/reason8/events/ and the log);
+#    the inputs against the state export, named by the trees' file of the
+#    decision table and the policy table the policy was trained on
 uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
     --state data/runs/reason8.state.jsonl \
-    --model data/models/whole_game/builder_v2.json
+    --model data/models/whole_game/builder_v2.json \
+    --policy-table data/datasets/policy_v2 \
+    --policy data/models/neural_policy_v2_no_strategy.r8policy
 ```
 
 For a team game on the map's recommended positions, `reason8 bot game` writes
@@ -1995,7 +1986,11 @@ builder destroyed 1,655, unfinished 323, stuck 179.
 
 ### The whole-game model's orders
 
-**Summary.** The bot plays `builder_v2` for 20 minutes past first contact
+Measured with the trees of ADR 0007, which the bot played then; the library no
+longer has them, and `test_trees` below was the test program of their
+evaluator.
+
+**Summary.** The bot played `builder_v2` for 20 minutes past first contact
 without errors, and every team keeps deciding until 20:00, but past the
 opening only about half the decisions turn into work. In the first four
 minutes 84% of the decisions are carried out; from minute 4 on, 44 to 51%,
@@ -2104,6 +2099,8 @@ games of each model with the limits off
 ([`evaluation.md`](evaluation.md#the-models-bot-with-and-without-the-limits)).
 
 ### The learned model's orders
+
+Measured with the trees `builder_v1`, which the bot played then.
 
 **Summary.** The learned model plays: in 8v8 games every team's orders were
 decided by it, 93% of them with skill and 86% without, the rest left to BARb
@@ -2276,11 +2273,13 @@ teams, and of the 8 stock BARb teams they played against:
   are now measured from the AI's own start, which is where the lobby game went
   wrong.
 
-### The model's orders, with the stand-in
+### The model's orders, with a stand-in before the learned models
 
-10-minute 8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against
-stock BARb as Cortex, one at a time on a machine running six other engines,
-each taking 2 to 3.5 minutes of wall time.
+Played before any learned model, with a stand-in since removed: a table of how
+often players' builders of each unit got each answer in each minute. 10-minute
+8v8 games on Supreme Isthmus, seed 1, Reason8 as Armada against stock BARb as
+Cortex, one at a time on a machine running six other engines, each taking 2 to
+3.5 minutes of wall time.
 
 What came of the idle builders in a game with the model's orders, the 8 teams
 together:
@@ -2307,9 +2306,9 @@ together:
   and at the end of the window for one. `reason8 bot check` passed: no script
   error, and every governor sent all commands within the budget.
 
-The stand-in draws its orders at random, so games differ: in an earlier game
+The stand-in drew its orders at random, so games differ: in an earlier game
 with the same seed the model decided 168 of 205 orders, and no construction
-unit was built before its orders ended, because the stand-in seldom orders a
+unit was built before its orders ended, because the stand-in seldom ordered a
 factory (a lab is 6% of the commander's answers in its first minute).
 
 The teams' economy as the live state logged it, the mean of the 8 teams. The
@@ -2321,7 +2320,7 @@ openings built away from their start; the second one after:
 | the model's orders        |                  8.1 |    10.6 |                3.5 |               0.9 |             40 |
 | the model's orders, after |                  7.4 |    10.8 |                3.2 |               1.0 |           49.5 |
 
-*The stand-in plays a weak economy, as a table that knows nothing of the game
+*The stand-in played a weak economy, as a table that knows nothing of the game
 should: more wind, fewer extractors.*
 
 ### What failure looks like

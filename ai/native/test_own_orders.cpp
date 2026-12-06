@@ -23,7 +23,7 @@
 
 using reason8::Candidate;
 using reason8::Claims;
-using reason8::NearestStandIn;
+using reason8::NearestCandidate;
 using reason8::OwnOrder;
 using reason8::Pick;
 using reason8::PlaceRequest;
@@ -62,28 +62,28 @@ PlaceRequest At(float x, float z)
 
 void TheNearestCandidateIsChosen()
 {
-	NearestStandIn standIn;
+	NearestCandidate nearest;
 	const std::vector<Candidate> targets = {CandidateAt(1, 500.f, 0.f), CandidateAt(2, 100.f, 100.f), CandidateAt(3, -300.f, 0.f)};
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::TARGET, targets) == 1);
-	EXPECT(standIn.Choose(At(-250.f, 0.f), Pick::SITE, targets) == 2);
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::TARGET, {}) == -1);
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::TARGET, targets) == 1);
+	EXPECT(nearest.Choose(At(-250.f, 0.f), Pick::SITE, targets) == 2);
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::TARGET, {}) == -1);
 	// a tie goes to the first
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::TARGET, {CandidateAt(1, 10.f, 0.f), CandidateAt(2, -10.f, 0.f)}) == 0);
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::TARGET, {CandidateAt(1, 10.f, 0.f), CandidateAt(2, -10.f, 0.f)}) == 0);
 }
 
 void AUsualSpotComesBeforeANearerOne()
 {
-	NearestStandIn standIn;
+	NearestCandidate nearest;
 	std::vector<Candidate> spots = {CandidateAt(10, 50.f, 0.f), CandidateAt(11, 900.f, 0.f), CandidateAt(12, 600.f, 0.f)};
 	spots[1].usualRank = 3;
 	spots[2].usualRank = 2;
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::SPOT, spots) == 2);  // the lowest rank, not the nearest
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::SPOT, spots) == 2);  // the lowest rank, not the nearest
 	spots[1].usualRank = 0;
 	spots[2].usualRank = 0;
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::SPOT, spots) == 0);  // none usual: the nearest
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::SPOT, spots) == 0);  // none usual: the nearest
 	// ranks count only for spots: a site or target goes to the nearest
 	spots[1].usualRank = 1;
-	EXPECT(standIn.Choose(At(0.f, 0.f), Pick::SITE, spots) == 0);
+	EXPECT(nearest.Choose(At(0.f, 0.f), Pick::SITE, spots) == 0);
 }
 
 void AnExtractorIsOrderedExactlyOnTheOwnLesserOne()
@@ -344,11 +344,11 @@ void APlannedSiteIsMarkedOnceAndFreedWithItsOrder()
 	EXPECT(sites.Free(6).size() == 1);
 }
 
-void PlacingAgainByTheStandInEndsWithIt()
+void PlacingAgainByTheNearestEndsWithIt()
 {
 	bool placingAgain = false;
 	{
-		const reason8::ScopedFlag byStandIn(placingAgain);
+		const reason8::ScopedFlag byNearest(placingAgain);
 		EXPECT(placingAgain);
 	}
 	EXPECT(!placingAgain);
@@ -620,7 +620,7 @@ int main()
 	TheFirstStructureOfABatchSetsThePriority();
 	OnlyQueuedOrdersThatWereSentEnterTheHistory();
 	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
-	PlacingAgainByTheStandInEndsWithIt();
+	PlacingAgainByTheNearestEndsWithIt();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
 	TheNearestSectorWhereItCanStandIsFound();

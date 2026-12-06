@@ -174,20 +174,18 @@ The file and the AIs:
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
-  `trees_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
-  `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
-  `inputs_off` (the AI option `log_inputs`)) and `text`.
+  `no_factory_counts`, `army_off`, `army_missing`, `army_unreadable`,
+  `no_reaction_delays`, `engine_mismatch`, `inputs_on`, `inputs_off` (the AI
+  option `log_inputs`)) and `text`.
 
 `model`
-: A model file read: `role` (`policy`, `trees`, `stand_in`, `army`), `name`,
-  `file`, `sha256` and `bytes` of the file, `read_seconds` (`null` when
-  another AI of the process read it), `megabytes` in memory; the policy's
-  `weights`, `answers`, `inputs`, `skill`, `skill_source`, `batch_cap`,
-  `metal_spots`, `first_spot_metal`; the trees' `trees`, `nodes`, `inputs`,
-  `skill`, `skill_source`; the stand-in's `found`, `rows`, `units`; the army
-  model's `weights`, `reaction_band`; the policy's and the army model's
-  `state_format`, the state format of the entities the library gives it
-  ([`in-game.md`](in-game.md#the-entities)).
+: A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
+  `bytes` of the file, `read_seconds` (`null` when another AI of the process
+  read it), `megabytes` in memory; the policy's `weights`, `answers`,
+  `inputs`, `skill`, `skill_source`, `batch_cap`, `metal_spots`,
+  `first_spot_metal`; the army model's `weights`, `reaction_band`; the
+  policy's and the army model's `state_format`, the state format of the
+  entities the library gives it ([`in-game.md`](in-game.md#the-entities)).
 
 `factory_counts`
 : `file`, `unit_types`.
@@ -282,9 +280,9 @@ gone only `unit`:
   `site`), `what` (`usual_spot`, `metal_spot`, `geothermal_vent`, `site`,
   `unit`, `feature`, `under_construction`, `factory`), `by` (`policy`,
   `nearest_unseen`, `nearest_to_policy_place`, `policy_cell`,
-  `site_near_policy`, `site_where_it_stands`, `factory_counts`, or the
-  stand-in's name), `rank` (from 1), `p`, `seen`, `candidates`, `cells`,
-  `usual_rank`, `mean` (a factory order: what players' orders make).
+  `site_near_policy`, `site_where_it_stands`, `factory_counts`, or `nearest`
+  for the nearest candidate), `rank` (from 1), `p`, `seen`, `candidates`,
+  `cells`, `usual_rank`, `mean` (a factory order: what players' orders make).
 
 `order_wait`
 : The model chose nothing: the builder waits `frames`.
