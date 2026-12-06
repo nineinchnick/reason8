@@ -19,8 +19,9 @@ equal to the trained one.
 The cheap causes have been the real ones so far. The library gave the army
 model enemies its tables never had: in one game four in ten of the mobile
 enemies it remembered were units the team had seen destroyed, until it was
-made to forget them ([`in-game.md`](../reference/in-game.md)). A model that
-predicted players' orders better built less in the game
+made to forget them
+([`tables-of-format-8.md`](../research/tables-of-format-8.md#checking-the-games-inputs)).
+A model that predicted players' orders better built less in the game
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)). In the scripted
 scenarios the army model, which imitates what players' armies did, loses more
 fighters for the same result

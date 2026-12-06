@@ -49,169 +49,13 @@ ships with BAR, and the scripts mentioned here.
 
 ## Options tested before the policy
 
-Each option is judged on the same points: how a decision gets into the game,
-how long that takes, what the bot can see, how it is installed and whether it
-works in a normal lobby, and how it is tested headlessly. "Measured" means we
-ran it; everything else was read from the engine, the game or the lobby
-source.
-
-### 1. BARb variant with tables generated offline (built)
-
-How decisions get in
-: The model's predictions are written to a data file before the game. The
-  build turns the file into an AngelScript table inside the AI's folder. Hooks
-  in BARb's builder and factory scripts play the table. *Measured.*
-
-Latency
-: None at decision time: a table lookup inside the AI's own update.
-
-What it sees
-: Whatever BARb's scripts are given (listed below): own economy, own units,
-  map name, side, positions, sums about the enemy. Enemy information goes
-  through BARb's own tracking, which uses line of sight and radar unless the
-  `cheating` option is on ([`barb.md`](../research/barb.md)); our options
-  leave it off. A table of openings needs none of it.
-
-Install and lobbies
-: One folder, `AI/Skirmish/Reason8/<version>/`, in the engine folder or in the
-  data folder. *Measured for both, headlessly.* A Skirmish AI runs on the
-  computer of the player who added it, and its orders travel as ordinary
-  network commands, so only that player needs the folder; the game archive is
-  not changed. Details and what is still untested are under
-  [Installing](#installing-it-in-a-real-game).
-
-Headless test
-: `reason8 headless run` with a start script that names the AI. *Measured:* 30
-  s of wall time for a 5-minute game.
-
-Limits
-: Only decisions that are known before the game, or that depend on the little
-  the scripts can see. The scripts have no file or network access.
-
-### 2. BARb variant with a model that decides during the game
-
-How decisions get in
-: Two routes. (a) The script calls Lua with `ai.CallUI(text)`; a widget on the
-  same computer answers with a string. *Measured: the call and the answer
-  arrive, and an outside process can answer through files.* (b) A C++ build of
-  the AI (CircuitAI) that runs the model itself or talks to another process,
-  which is what Apex does ([`related-work.md`](../research/related-work.md)).
-  *Measured: it builds, loads and plays.* Both are in
-  [Past the tables](#past-the-tables).
-
-Latency
-: (a) The call is synchronous and in-process. The widget's log line and the
-  script's log line with the answer were 14 microseconds apart. The game waits
-  for the answer, so a slow model would freeze it; a real bridge has to ask in
-  one update and read the answer in a later one. (b) In-process.
-
-What it sees
-: (a) The script can only send what it sees itself; the widget could add what
-  the local player's interface sees. (b) Everything the AI interface offers.
-
-Install and lobbies
-: (a) The AI folder plus a widget on the same computer. BAR runs user widgets
-  in a sandbox that removes `socket` (*measured: `socket` is `nil`*) and
-  allows files only under `LuaUI/Config/` and `LuaUI/Widgets/` (*measured:
-  anything else is refused*). So a user widget reaches another process through
-  files only. The host can also switch user widgets off (`allowuserwidgets`,
-  or anonymous mode). (b) One folder, but a library to build for Windows and
-  Linux against each engine release.
-
-Headless test
-: Same runner; `--widget` installs the widget.
-
-Limits
-: (a) In one of three early runs that had a test widget installed, the engine
-  stopped advancing after frame 289 and had to be killed; the two later runs
-  with a widget finished. The cause is unknown, so a bridge needs a timeout.
-  The test widgets and the script changes are not in the repo.
-
-### 3. Own native Skirmish AI
-
-How decisions get in
-: A library the engine loads through its C interface, like BARb. It is
-  ordinary native code, so it can embed a model runtime or open a socket or
-  pipe to a Python process. The engine ships a minimal example, `NullAI`
-  (`AIInfo.lua`, `AIOptions.lua` and one library).
-
-Latency
-: In-process; a second process adds one round trip per decision.
-
-What it sees
-: The AI interface: own units and resources, the map, and enemy units as the
-  team sees them, unless cheats are switched on. *By the interface's design;
-  not checked here.*
-
-Install and lobbies
-: Like option 1: a folder under `AI/Skirmish/`, needed only by the player who
-  adds the bot. A second process would have to be started and found on that
-  player's computer too.
-
-Headless test
-: Same runner.
-
-Limits
-: Everything BARb does (pathing, placement, threat maps, army control) has to
-  be written again or done without. That is against
-  [ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
-  The library has to be built for each platform and engine version.
-
-### 4. Lua AI (a gadget in the game)
-
-How decisions get in
-: BAR's own Lua AIs (`SimpleAI`, `ScavengersAI`, `RaptorsAI`, listed in the
-  game's `luaai.lua`) are synced gadgets inside the game archive, for example
-  `luarules/gadgets/ai_simpleai.lua`. The model would be Lua tables or Lua
-  code in such a gadget.
-
-Latency
-: Runs inside the simulation on every player's computer, so it must be
-  deterministic and cheap. No sockets, no files, no other process.
-
-What it sees
-: Everything. Synced code is not limited to a team's line of sight, so the
-  limits of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
-  would be self-imposed.
-
-Install and lobbies
-: It has to be in the game archive that every player runs. That means getting
-  it merged into BAR, or a modified game, which normal lobbies do not host.
-
-Headless test
-: Same runner, with `ShortName=<Lua AI name>` and no library. *Not tried.*
-
-Limits
-: Not installable by one player. Ruled out for the proof of concept.
-
-### 5. Widget that plays a player's slot
-
-How decisions get in
-: A widget is unsynced Lua on one player's computer. It gives orders for that
-  player's own team, so the bot occupies a human slot, not an AI slot.
-
-Latency
-: Per frame, in-process.
-
-What it sees
-: Exactly what that player sees, enforced by the engine. This is the only
-  option that is human-like in what it sees by construction. *Not checked
-  here.*
-
-Install and lobbies
-: A file in the player's widget folder, but one game client per bot. BAR's
-  sandbox stops user widgets from giving orders when the host switches off
-  `allowunitcontrolwidgets`, and removes `socket`, so the model has to be Lua
-  or sit behind files. *Read in the game's `luaui/barwidgets.lua`; both mod
-  options are on by default.*
-
-Headless test
-: Possible in principle (our state export is a widget), but the runner would
-  have to join as a player. *Not tried.*
-
-Limits
-: No AI slot, so no "add a bot" in the lobby; a whole client per bot; and
-  everything BARb does would have to be written in Lua.
+The integration tests showed that a separate Skirmish AI could load modified
+BARb scripts from its own folder and play beside stock BARb without changing
+the game archive. A probe used a spectator widget to read the wind. Its
+outside process supplied answers at the next script update and had no way to
+govern the library's orders. Building BARb's library gives direct access to
+state and commands. The alternatives and deployment trade-offs are in
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
 
 ## What we built
 
@@ -312,9 +156,7 @@ because our copy would silently drop the game's change.
 
 The library is CircuitAI at the commit the engine pins for BARb, with our
 files in [`ai/native`](../../ai/native), built by
-[`ai/native/build.sh`](../../ai/native/build.sh) (see
-[Our own build of BARb's library](#c-our-own-build-of-barbs-library) for the
-toolchain and the pinned downloads).
+[`ai/native/build.sh`](../../ai/native/build.sh).
 
 Building it
 
@@ -334,14 +176,13 @@ Platforms
 
 : Linux x86-64 (`libSkirmishAI.so`) and Windows x86-64 (`SkirmishAI.dll`). The
   platform is the engine's: an engine whose BARb has `SkirmishAI.dll` gets the
-  Windows library. Both are built on Linux x86-64: Linux with the toolchain
-  below, Windows with `build.sh --platform windows`, which cross-compiles in
-  BAR's own Windows build image, run by podman or docker without network (see
-  [Windows](#c-our-own-build-of-barbs-library) under Past the tables). Where
-  neither can be built, `--library stock` installs the engine's own library:
-  the model cannot decide and BARb plays every order, under the reaction
-  delays but without the command budget, and the live state reads as unknown
-  (-1).
+  Windows library. Both are built on Linux x86-64: Linux with the pinned Linux
+  toolchain, Windows with `build.sh --platform windows`, which cross-compiles
+  in BAR's own pinned build image with podman or docker and no container
+  network. Where neither can be built, `--library stock` installs the engine's
+  own library: the model cannot decide and BARb plays every order, under the
+  reaction delays but without the command budget, and the live state reads as
+  unknown (-1).
 
 Engine version
 
@@ -351,6 +192,13 @@ Engine version
   (`Reason8 library: team 0: built for engine 2026.09.03, running in engine 2026.09.03`),
   and an `engine mismatch` line when they differ. `build.sh` knows the commit
   of one tag; another needs `--engine-commit`.
+
+Pinned downloads
+
+: The engine's commit pins its BARb submodule. The build script checks the
+  toolchain packages against `ai/native/toolchain.lock` and the Windows build
+  image against the engine release's digest. Linux uses the glibc 2.17 sysroot
+  so the AI can load in the engine.
 
 The tests
 
@@ -381,8 +229,8 @@ In CI
 The command governor
 
 : Every command the library sends goes through one engine callback
-  (`Engine_handleCommand`, see [A command governor](#a-command-governor)). The
-  governor counts each unit command as an action the way a player's is counted
+  (`Engine_handleCommand`). The governor counts each unit command as an action
+  the way a player's is counted
   ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and holds a
   command that would take an action the 30-40 band's budget has no room for.
   On every frame, before the AI's own commands, it sends what fits, oldest
@@ -491,9 +339,7 @@ Our changes to BARb's own files
   their units) and four in `InitScript.cpp` (register the live state and the
   next order), as patches in `ai/native`; the rest is new files.
 
-What it measured is in
-[`command-governor.md`](../research/command-governor.md) and
-[`evaluation.md`](evaluation.md#our-barb-library).
+[Governor measurements](../research/command-governor.md).
 
 ### How the hooks work
 
@@ -599,11 +445,10 @@ The model
   ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), which
   `bot build` installs by default. It decides the answer, and for it the
   target, the metal spot or the place and facing, and whether another order of
-  the batch follows. The library reads the 2.3 MB file once per process in a
-  few milliseconds and takes about 1.5 ms a decision, 0.8 ms of it reading the
-  game ([Cost](#cost)). The library logs the policy it read when the AI
-  starts. When the AI's folder has no policy, or one it cannot read, it logs
-  why (`no policy in the AI's folder ...` or
+  the batch follows. The library reads the [policy file](policy-file.md) once
+  per process and logs the policy it read when the AI starts. When the AI's
+  folder has no policy, or one it cannot read, it logs why
+  (`no policy in the AI's folder ...` or
   `cannot read reason8/policy.r8policy: ...`, and the notices `no_model` and
   `policy_unreadable` in the event file) and leaves every order to BARb.
 
@@ -1210,11 +1055,9 @@ The model
 : `reason8/army.r8army` in the AI folder
   ([`army-model-file.md`](army-model-file.md)), from `--army-model`: now
   `army_v6`, the model of moments that follow events. The library reads the
-  file once per process and evaluates it in plain C++. A file it cannot read,
-  of an earlier format (such as `army_v1_converged`'s, which answered one
-  threat at a time) or whose moment features or sizes are not the library's is
-  refused when it is read: the library logs why, and BARb's military manager
-  keeps the whole army.
+  file once per process and evaluates it in plain C++. If a file is unreadable
+  or uses an unsupported format, the library logs the failure and BARb's
+  military manager keeps the whole army.
 
 Threats
 : The library sees the threats the army table defines
@@ -1326,8 +1169,7 @@ What it reports
   answer, handed over and handed back, and units never returned, which is an
   error. With `--state` it compares the threats and inputs with the army table
   built from the state export and the replay of the same game
-  (`reason8/bot/army_inputs.py`,
-  [The army model's answers](#the-army-models-answers)).
+  (`reason8/bot/army_inputs.py`).
 
 ### Pinging the team
 
@@ -1637,634 +1479,13 @@ uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
 The engine's CPU time and memory are not measured on Windows: WSL sees only
 the process that relays to it.
 
-## Measurements
-
-Setup: engine `recoil_2026.09.03`, game
-`Beyond All Reason test-32018-ad135b9`, map Supreme Isthmus v2.1, one AI per
-side, BARb `stable` with the `hard` profile (library version 1.6.29 by its own
-log line), the machine of
-[`state-extraction.md`](../research/state-extraction.md), one worker thread,
-speed cap 100.
-
-### Does a custom variant load?
-
-Yes. This settles the open point in [`barb.md`](../research/barb.md).
-
-Stock scripts under the name `Reason8`, no `Version` in the start script
-: Loads. The log says
-  `Skirmish AI <Reason8-0.0>: Load script: <engine>/AI/Skirmish/Reason8/0.0/script/hard/init.as`,
-  where stock BARb says
-  `Load script: LuaRules/Configs/BARb/stable/script/hard/init.as` (the game
-  archive). So the AI falls back to the files next to its library when the
-  game has none under its short name, as Apex described. The build orders are
-  stock BARb's.
-
-Two versions installed (`0.0` and `0.1`), no `Version` in the start script
-: The engine loads `0.1`, the higher one. The replay records the AI's short
-  name and no version.
-
-AI folder in `<write dir>/AI/Skirmish/` instead of the engine folder
-: Loads, with the untouched stock engine.
-
-Default options
-: The profile (`hard`) and `game_config = false` are taken from our
-  `AIOptions.lua` when the start script sets nothing.
-
-### The army model's answers
-
-In the 10 games of the army model's run
-([`evaluation.md`](evaluation.md#the-army-model)) the library read the 2.0 MB
-file in 4 to 13 ms for the first AI of the process and shared it with the
-others, and a gesture, from reading the game (for a moment's first) to the
-answer, took 0.66 ms on average and 16 ms at most. Of the 13,676 units taken
-for answers, 9,484 went back to BARb's manager when their threat closed or the
-game ended, 4,192 died in an answer and 1,374 were handed over to a threat
-joined with theirs on the way; none was left. Every game passed
-`reason8 bot check`. The checks of the inputs below are from the run with
-moments on the clock alone, whose inputs are the same but for the seconds
-since the last moment.
-
-`reason8 bot check --state` on the first game (8 teams, 1,030 moments) against
-the army table built from its state export and replay:
-
-Threats
-: 115 the library saw, 111 in the table; of the library's, 102 have one of the
-  same kind in the table beginning within 5 s, by kind sighted 14 of 14,
-  massing 15 of 15, economy 22 of 28, front 18 of 22, away 28 of 29, commander
-  5 of 7. At 90% of moments the library has as many joined threats open as the
-  table, and of those it has in the same order 87% lie within 100 map units of
-  the table's and 91% have the same kinds.
-
-The entities
-: The own army: 99.8% of the units in both, places 99%, health 99.8%, the
-  current order's command 97%, its place 73%, its age 91% and the kept group
-  79%. The enemy: 97% in both, type and flags (in sight, moves) 100%, health
-  89%, places in sight 58% (the library's and the export's snapshots of a
-  moving unit differ), and 96% of radar blips within 150 map units, both off
-  by radar's error. Units hurt: 91% in both, places 95%. The remembered enemy:
-  54% in both (it follows from the enemy seen), type 99.9%, flags 100%.
-  Allies: 99% in both, places 99%.
-
-Before the inputs left out what the team could not know, the enemy's health
-agreed at 64% of decisions and the remembered enemy's mobility differed for
-units seen on radar only.
-
-### The bot's pings
-
-Four games of Supreme Isthmus, seeds 1 and 2 from both sides, the bot (neural
-policy `neural_policy_v1_no_strategy`, `batch_cap` 1, the limits off, the army
-model off) against stock BARb, 20.5 minutes each; per ally team of 8 bots:
-
-| game  | pings | need help | held | lost | a minute | busiest minute | held back |
-| ----- | ----: | --------: | ---: | ---: | -------: | -------------: | --------: |
-| 001-a |    17 |         9 |    4 |    4 |     0.83 |              2 |        44 |
-| 001-b |    19 |        12 |    5 |    2 |     0.93 |              2 |        49 |
-| 002-a |    17 |        11 |    5 |    1 |     0.83 |              2 |        65 |
-| 002-b |    23 |        16 |    2 |    5 |     1.12 |              2 |        90 |
-
-- A team of 8 bots pinged 0.83 to 1.12 times a minute, against 0.68 for a team
-  of 8 players about anything ([`team-pings.md`](../research/team-pings.md));
-  a bot 2.4 times a game (0 to 6; 5 of 32 bots never). Every game reached the
-  team's cap of two in a minute; the first ping came in minute 7 to 10.
-- The limits held back 248 pings the rule wanted: 91 as a fight a teammate had
-  pinged, 83 by the team's two a minute, 74 by a bot's 30 s.
-- Of 381 to 456 fights over a game, 82 to 108 were big (18% to 28%).
-- "Need help" came a median of 86 s after its fight's first event (quartiles
-  54 and 151 s): the bot's fights are long, and the losses that make one go
-  badly add up over them.
-- Typical pings: "Need help" 15 s into a fight with 4,220 enemy seen at most,
-  1,195 against 126 of the bot's army at the time, 645 lost against 180; "Held
-  here" with 3,046 enemy seen, 370 lost against 1,890; "Lost here" with 4,138
-  lost (6 structures) against 1,241.
-- Every ping is in the replay, a point of the spectating host with its label,
-  and every game passed `reason8 bot check`. With `team_pings=off` (seed 1
-  from both sides, 20.5 minutes) each bot logged that it was off, followed no
-  threats, and the replays hold no drawings.
-
-### Sharing second-tier builders
-
-Sixteen games of Supreme Isthmus, seeds 1 to 4 from both sides, with
-`share_builders` on and off: the bot (a trial neural policy of state format 8,
-`batch_cap` 1, the limits off, the army model off) against stock BARb, 20.5
-minutes each. Per team of the bot's side, next to players' games of 8 against
-8
-([`sharing-second-tier-builders.md`](../research/sharing-second-tier-builders.md)):
-
-| measure                                   |   on |  off | players |
-| ----------------------------------------- | ---: | ---: | ------: |
-| teams with a second-tier builder by 10:00 |  59% |   6% |     88% |
-| teams with a second-tier builder by 15:00 |  88% |   9% |     96% |
-| teams with a second-tier extractor, 10:00 |  27% |   3% |     65% |
-| teams with a second-tier extractor, 15:00 |  75% |  27% |     93% |
-| metal income at 10:00                     | 20.3 | 19.6 |    33.9 |
-| metal income at 15:00                     | 32.5 | 21.6 |    58.5 |
-| metal income at 20:00                     | 31.7 | 20.1 |    87.0 |
-| tech seat's factory, seconds to build     |  133 |  242 |      63 |
-| tech seat's factory finished, minute      |  5.7 |  8.4 |     5.2 |
-| built metal at 10:00, share of BARb's     | 104% |  99% |         |
-| built metal at 15:00, share of BARb's     | 103% |  84% |         |
-| built metal at 20:00, share of BARb's     |  75% |  52% |         |
-
-- With sharing on the tech seat gave a builder to all seven teammates in 7 of
-  8 games: the first a median of 42 s after its factory was finished (players
-  50 s), the seventh 6.4 minutes after it (players 5.0). In the eighth game
-  the tech seat built no factory, and a sea seat that did gave it a builder.
-  Two other teams with a factory of their own gave one builder each. No gift
-  and no payment was refused.
-- 26 teams paid, 3.3 a side, at a median of 4.2 minutes: half of the builders
-  given went to a team that had paid (players 25%). Every payment was seen by
-  the giver.
-- The players' shares of teams are of three maps, their metal income of
-  Supreme Isthmus; the factory's build time is the median of the tech seats
-  that built one. With 8 games a side the built metal's shares do not differ
-  beyond chance (`reason8 eval fights`).
-- Checked in single games of 14 minutes: with the tech seat's team started
-  elsewhere, the bot of the air seat took the tech role, built the factory and
-  served all seven teammates; with the game's tax on sharing (`easytax`) and a
-  stock BARb teammate, payments left the payers, the giver knew of them from
-  the bots and served those teams first; in another such game the BARb team
-  got a builder too.
-
-### The neural policy's orders
-
-**Summary.** With the neural policy the library's inputs are those of
-training: in 10 games the entities it gave the policy matched those made from
-the state export of the same game for 98% of the units and nearly all features
-and metal spots, and the vector for 405 of 414 decisions checked. A decision
-took 0.81 ms to read the game and 0.86 ms in the network. Its orders turn into
-work; construction turrets and rezbots wait after 48% and 61% of their
-decisions.
-
-The 10 games of [The neural policy](evaluation.md#the-neural-policy), counted
-by `reason8 bot check --infolog --state` and summed over the 80 Reason8 teams.
-By kind of builder:
-
-| builder      | decisions | carried out | ended at once | without order |
-| ------------ | --------: | ----------: | ------------: | ------------: |
-| commander    |     3,734 |       96.3% |          3.7% |          0.0% |
-| construction |    10,057 |       96.1% |          3.8% |          0.0% |
-| factory      |     6,327 |      100.0% |          0.0% |          0.0% |
-| tower        |    25,451 |       48.4% |          3.1% |         48.3% |
-| other        |    35,671 |       35.1% |          4.3% |         60.6% |
-
-How the 47,060 orders with commands ended: done 41,206, guards timed out
-2,427, nothing started 1,791, the builder destroyed 996, unfinished 323, stuck
-317\. A build that started nothing was placed again 4,370 times.
-
-The entities logged (every 32nd decision of a team, 2,577 decisions) against
-those made from the export:
-
-units in the same slots
-: 97.9%; of those, type, side and flags 100%, place (within 2 map units)
-  97.2%, health 96.5%, build progress 97.0%, how long ago their place was seen
-  93.4%, what a builder works on 85.3%.
-
-features in the same slots
-: 99.8%; of those, place 99.2%, metal, energy and wreck 100%.
-
-metal spots
-: state 97.6%, worth 100%.
-
-- **Units differ where the library sees less than the export.** The export is
-  a spectator's: it knows what allies' and enemies' builders work on (the
-  library knows only its own team's commands, and reads the first command
-  rather than the work), enemies' health on radar, and when the team learns of
-  an enemy extractor's end. A unit created between two snapshots can also be
-  on either side of the nearest 128.
-- **Batches.** 3,206 decisions queued later orders, 16,665 in all, 57% of the
-  batches to the cap of 8; 222 ended on an order that could not be given.
-- **Places and targets.** 32,986 targets were the policy's pick, 53% its first
-  choice among every unit or feature it saw, and 2,384 the nearest because it
-  saw none of the candidates; 883 metal spots, 56% its first; 20,523
-  structures went to a cell it scored, 33% its most likely, and 773 to BARb's
-  site finder near its place.
-
-### The entities by state format
-
-**Summary.** The library gives a model of state format 7 the entities it gave
-before, but for the enemy it saw destroyed, which it no longer remembers, and
-a model of format 8 the entities of the tables of format 8. In a 20-minute
-game each, the units it gave agreed with those made from the game's state
-export as often as before for format 7, and for format 8 more often for the
-enemy in sight (place 88% against 77%, health 96% against 78%); the remembered
-enemy agreed for 96% in both, against 59% before. Taking the export's lines
-each second costs an AI about 0.1 ms a second.
-
-One game each of Supreme Isthmus, seed 1, the bot against stock BARb, the
-limits off, the army model on, 20 minutes, checked with
-`reason8 bot check --state` and summed over the 8 Reason8 teams: a game of the
-library before it knew a model's format, a game of the models of format 7
-(`neural_policy_v1_no_strategy`, `army_v2`), and a game of the same weights in
-files that name format 8, so that the library gave them the entities of format
-8 and the check compared them with the export of format 8. The games differ,
-as every game does: where the first two columns agree, format 7 did not
-change. Shares of the units in both the library's and the export's inputs, and
-for the remembered enemy the share of the library's that the export remembers
-too:
-
-| agrees with the export             | format 7, before | format 7 | format 8 |
-| ---------------------------------- | ---------------: | -------: | -------: |
-| policy: units in the same slots    |            96.1% |    98.7% |    98.6% |
-| policy: place, within 2 map units  |            97.2% |    98.3% |    98.4% |
-| policy: health                     |            95.1% |    96.7% |    96.0% |
-| policy: build progress             |            96.0% |    97.1% |    96.2% |
-| policy: how long ago seen          |            93.3% |    94.6% |    95.7% |
-| own army: place                    |            96.9% |    99.0% |    98.4% |
-| own army: health                   |            99.8% |    99.9% |   100.0% |
-| enemy in sight that moves: place   |            73.1% |    76.5% |    88.0% |
-| the same, within 100 map units     |            85.1% |    84.7% |    99.3% |
-| enemy in sight that moves: health  |            78.9% |    78.2% |    95.7% |
-| radar blips, within 100 map units  |            78.6% |    78.5% |    85.7% |
-| remembered enemy, also the table's |            58.8% |    95.9% |    95.5% |
-
-- The policy's shares are of 137, 137 and 154 logged decisions, the army's of
-  2,050, 1,979 and 1,749 moments.
-- In format 8 the health of the enemy's structures in sight agreed for 89%; in
-  format 7 it is unknown on both sides.
-- The place of a unit that moves still differs by a few map units where the
-  library and the export read it in the same frame, in both formats; the cause
-  is not known.
-- The remembered enemy: while the library remembered an enemy where the team
-  saw it destroyed, 41% of the mobile units it gave in a format 7 game (17,715
-  of 43,052) and 62% in a format 8 game were such units, which the table never
-  has. Without them, of the mobile units it gives the table's memory lacks
-  0.4% (162 of 40,157) in the format 7 game and 1.2% (433 of 34,888) in the
-  format 8 game, all of them units the table still sees then; of the
-  structures, 1.0% in both (73 of 7,087 and 65 of 6,490). The other way, 96%
-  of the mobile units and 98% and 96% of the structures in the table's slots
-  are the library's too.
-- The table's forgetting of structures destroyed out of sight changed 10 of
-  5,114 of its structure slots in a format 8 game, so the library's is
-  measured by its tests only.
-- A game of the trial models trained on the 60-game sample of the tables of
-  format 8, exported with `reason8 policy export` and `reason8 army export`,
-  loads as format 8 and passes the check with `--policy-table` naming their
-  table; its policy, trained for 145 steps, builds too little for the shares
-  to mean much (16 logged decisions, no army).
-- Over the first 10 minutes of a format 8 game an AI spent 43 to 74 ms in all
-  on the 480 position lines and 14 to 22 ms on the 121 snapshots, following
-  1,139 units at the end; in a format 7 game, 14 to 25 ms on the snapshots.
-
-### What failure looks like
-
-Script error (one bad token in a script of ours, the retired `opening.as`)
-: The log has the file, line and message
-  (`opening.as (60, 25) : ERR : Unexpected token '<identifier>'`), then
-  `Script: Fix compilation errors!`, and the AI is removed before the game
-  starts. The team gives **no orders at all**. The game runs to the end and
-  the engine exits with code 0. (Apex saw "near-stock behaviour" in this case
-  on its own fork; on this engine the team does nothing.)
-
-AI that cannot be loaded (we broke `interfaceVersion` in `AIInfo.lua` by accident)
-: `Error: [FetchSkirmishAILibrary] unknown skirmish AI specified`. Same
-  result: an idle team and exit code 0.
-
-Stock BARb checked as if it were ours
-: `reason8 bot check --ai BARb` fails, as it should: the model decided no
-  order for its teams.
-
-`reason8 bot check` reports all three as failures.
-
-### Cost
-
-5-minute game, Reason8 against BARb
-: 30 to 36 s wall time with the machine to ourselves, of which about 22 s is
-  loading; the simulation runs at about 50 times real time. 33 to 45 s when
-  other jobs shared the machine. Peak memory 5.5 GB.
-
-15-minute game
-: 55 to 64 s wall time, 26 to 34 times real time, peak memory 5.6 GB.
-
-Building the AI folder
-: Under a second; 38 files, 8.5 MB, almost all of it the library. Our library
-  takes 5 to 7 minutes to build the first time for an engine, seconds after a
-  change to `ai/native`, and 2 GB of disk for the toolchain and the build
-  tree; stripped, it is 8.3 MB.
-
-### Command rate
-
-Commands per minute, counted from the replay of a 15-minute game of the
-retired opening table, before our library and its governor. This is BARb's own
-behaviour: both sides run the same library, and after the opening the script
-did nothing.
-
-| Minute  | 1   | 2   | 3   | 4   | 5   | 8    | 10  | 13   | 15   |
-| ------- | --- | --- | --- | --- | --- | ---- | --- | ---- | ---- |
-| Reason8 | 46  | 74  | 80  | 223 | 669 | 1112 | 613 | 2558 | 925  |
-| BARb    | 46  | 44  | 103 | 172 | 437 | 477  | 511 | 968  | 1150 |
-
-The busiest single second had 77 commands (Reason8) and 49 (BARb). An earlier
-15-minute game went higher: 3,239 commands in its last minute and 125 in one
-second. In a 5-minute game most commands were `MOVE`, `WAIT` and `REMOVE`.
-
-*This is far from a person's rate, and it comes from BARb's unit handling, not
-from the opening: the opening itself was 5 build orders in the first minute.
-The limits of [ADR 0004](../decisions/0004-play-under-human-like-limits.md)
-cannot be met by scripts; they need a change in the library (see
-[the governor](#a-command-governor)) or have to be accepted for the layers
-BARb still plays.*
-
-The opening table's own timing was not human-like either: each order was given
-2 to 4 s after the previous structure was finished, one at a time. People
-queue the first buildings at once. *So order times of the bot and of humans
-cannot be compared directly; compare when things are started or finished.*
-
-## Past the tables
-
-Three pieces of planned work need more than a table fixed before the game:
-models that decide from the game state
-([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)),
-the action budget of
-[ADR 0004](../decisions/0004-play-under-human-like-limits.md), and placement
-and other things the scripts cannot see. We compared three routes for them.
-
-Setup for everything measured here: engine `recoil_2026.09.03`, game
-`Beyond All Reason test-32018-ad135b9`, Supreme Isthmus v2.1, Reason8 (Armada)
-against stock BARb (Cortex), 5 game minutes (9,000 frames), one worker thread.
-Each game took 73 to 100 s of wall time while other jobs shared the machine.
-
-### A. Tables that branch on state
-
-Read, not run.
-
-What a table can branch on
-: Whatever the scripts see (see
-  [What a script can see and do](#what-a-script-can-see-and-do)): the frame,
-  own metal and energy, how many of each unit the team has, game and team
-  rules parameters (BAR publishes the metal spots there), BARb's sums of the
-  enemy's threat and cost by role, and the map's average wind through the
-  energy BARb expects from a wind generator.
-
-What fits
-: A decision tree or an n-gram whose context includes a few state buckets,
-  such as income bands or "has a factory", exported like the opening table of
-  the time. Tables have to stay strings decoded when used: 480 openings as
-  nested script arrays took minutes to compile.
-
-What cannot be done
-: Anything that needs the current wind, the team's line of sight or a list of
-  enemy units; any limit on the commands BARb's library sends; placement
-  beyond "near this position" and "this metal spot".
-
-*Covers part of the first need only. It costs nothing new to build or keep.*
-
-### B. A bridge to a widget and another process
-
-Measured with a placeholder in place of a model. One line added to
-`Main::AiUpdate`, which BARb runs every 30 frames, sends the frame and the
-team's metal and energy income with `ai.CallUI`. A user widget answers: it
-reads the wind, writes the request to a file, and returns the reply that a
-Python process wrote to another file after the previous call. The Python
-process polls every 0.5 ms. The widget, the script line and the process are
-not in the repo.
-
-Calls
-: 301 in 5 minutes, one per update, all answered by the widget in the same
-  frame.
-
-The outside process
-: Answered 300 of 300 requests before the next call. The game ran at about 15
-  times real time, so it had about 67 ms; in a real game it has a second.
-
-Cost in the game
-: The widget spent 0.19 ms per call on average, 2 ms at most, on reading and
-  writing the files.
-
-Files
-: User widgets may read only under `LuaUI/` and write only under
-  `LuaUI/Config/` and `LuaUI/Widgets/`. Our first try wrote to the write
-  folder's root: the sandbox refused, the widget was removed at frame 0, and
-  the AI got empty answers for the rest of the game without any script error.
-
-What it sees
-: The current wind, which scripts cannot read (0 at frame 0, 1.5 to 19 later).
-  Otherwise what the hosting player sees: in our runs the host spectates, and
-  `Spring.GetSpectatingState` gave a full view of the map. In a lobby game the
-  widget runs on the computer of the player who added the AI, with that
-  player's view, which is not the AI team's.
-
-Hangs
-: None in the two runs with a widget. One early run hung (see option 2).
-
-Read in the game: `ai.CallRules` reaches only LuaRules gadgets, which live in
-the game archive. User widgets are off when the host sets `allowuserwidgets`
-to false or turns on anonymous mode. A player would install the AI folder, the
-widget and the model's process, and start the process before the game.
-
-*Covers the wind, but not the team's view, not the action budget and not
-placement beyond what scripts already pass to BARb. Cheap to build; every
-install has three parts, and the game can take the widget away.*
-
-### C. Our own build of BARb's library
-
-Measured. BAR's engine repository
-([RecoilEngine](https://github.com/beyond-all-reason/RecoilEngine)) at tag
-`2026.09.03` pins BARb as a git submodule: CircuitAI
-([rlcevg/CircuitAI](https://github.com/rlcevg/CircuitAI)), commit `f4a6ca3` on
-branch `barbarian`, two commits behind its head. The AI is built inside the
-engine's CMake tree, which generates the C++ wrapper around the AI interface.
-[`ai/native/build.sh`](../../ai/native/build.sh) does every step.
-
-Toolchain
-: This machine had no compiler and no root. GCC 13 (the version in BAR's own
-  build image), CMake and Ninja came from conda-forge through `micromamba` in
-  11 s. Configuring the engine tree needs DevIL and SDL2 even for the AI
-  alone; BAR's prebuilt `spring-static-libs` and conda's SDL2 headers satisfy
-  it, with the engine's own targets switched off.
-
-Pinned downloads
-: The script builds on Linux x86-64 only and stops elsewhere. Everything it
-  downloads is checked before it runs: `micromamba` against a SHA-256 in the
-  script, the 98 toolchain packages against the SHA-256 of each in
-  [`ai/native/toolchain.lock`](../../ai/native/toolchain.lock), the engine and
-  `spring-static-libs` against their commits, and for Windows the build image
-  against its digest. The engine commit fixes the commit of every submodule,
-  BARb included. Another engine tag needs its commit as an argument, and for
-  Windows a look at the image digest its release used. To change the
-  toolchain, create the environment from package names and write the lock
-  again with `micromamba list --explicit --sha256`.
-
-Build time
-: 4 min 56 s of wall time on 4 cores (18 min of CPU) for the first build; 6
-  min 50 s (23 min of CPU) for a clean rerun of the script with the governor.
-  Peak memory 1 GB. A change to our own files rebuilds in seconds.
-
-Result
-: 8.3 MB after stripping (stock: 8.5 MB), with `libstdc++` linked in like
-  stock. conda's default sysroot made it need glibc 2.38, where the engine
-  needs 2.27; the script pins the glibc 2.17 sysroot.
-
-Loads next to stock BARb
-: Yes. Copied over the library of a `reason8 bot build` folder, it logged
-  `Skirmish AI <Reason8-0.1>: 1.6.29`, the stock library's version, and played
-  its opening: 27 of 30 commander steps and 13 factory units in 5 minutes, no
-  script errors.
-
-Another engine
-: The same library, in a `Reason8` folder built from engine
-  `recoil_2026.07.04`, loaded in that engine and played. The AI interface did
-  not change in between.
-
-Windows
-: Built and played. BAR builds its Windows engine on Linux with MinGW GCC 13,
-  in a public image (`ghcr.io/beyond-all-reason/recoil-build-amd64-windows`)
-  that holds the toolchain, CMake 3.27, Ninja and BAR's Windows libraries. The
-  engine pins the image by digest in `docker-build-v2/images_versions.sh`; at
-  tag `2026.09.03` that is `sha256:3ba630ac…f058ef`, and the log of the
-  release build of that tag shows it pulled exactly that digest.
-  `build.sh --platform windows` runs the same image, by that digest, with
-  rootless podman (or docker) and no network: the sources are cloned and
-  checked on the host as for Linux, and the container builds the `BARb` target
-  only. The first build took 6 min 6 s on four cores; the stripped
-  `SkirmishAI.dll` is 7.0 MB (stock: 7.0 MB) and, like stock, needs only
-  `KERNEL32.dll` and `msvcrt.dll`. The image cannot run Windows programs, so
-  the budget's test is compiled with MinGW in it and run where Windows
-  programs run (under WSL, as here). In the Windows engine
-  (`spring-headless.exe`, started from WSL) it loaded as `Reason8`, logged the
-  engine it was built for and played: two 1v1 and six 8v8 games against stock
-  BARb, every governor within the budget with no command lost
-  ([`evaluation.md`](evaluation.md#on-windows)).
-
-#### A command governor
-
-Every command the library sends goes through one function. The engine hands
-the AI a table of callbacks (`SSkirmishAICallback`) in `init` in
-`src/AIExport.cpp`. BARb gives unit orders through `CCircuitUnit::Cmd*` (245
-call sites) and a few direct calls to the C++ wrapper; all of them end in the
-table's `Engine_handleCommand`, and only debug drawing calls the table itself.
-The governor ([`ai/native`](../../ai/native)) copies the table, replaces that
-one pointer, and counts each unit command the way
-`reason8.analysis.apm.ActionCounter` counts a player's: at most one action a
-frame, and a command counts only if its unit got no command in the 7 frames
-before. In `cap` mode it drops a command that would go over any window of the
-30-40 band's budget. A spike setting (`REASON8_GOVERNOR=count` or `cap`)
-switches it on; it is off otherwise. It is three added lines in BARb's code
-and two new files of about 200 lines.
-
-The governor's counts and the replay's, for the Reason8 team. Two seeds, each
-played counting and capped; the opening script drew a different opening (of
-the position's five) in each game.
-
-| Game           | Opening |  Sent | Actions | Dropped | Replay: commands | Replay: actions | Most in 1 s | 10 s | 60 s |
-| -------------- | ------: | ----: | ------: | ------: | ---------------: | --------------: | ----------: | ---: | ---: |
-| seed 1, count  |       2 | 1,565 |     969 |       0 |            1,562 |             946 |          11 |   74 |  345 |
-| seed 1, cap    |       3 |   445 |     250 |     377 |              445 |             244 |           8 |   41 |   91 |
-| seed 11, count |       2 | 1,410 |     797 |       0 |            1,399 |             776 |          10 |   53 |  262 |
-| seed 11, cap   |       4 |   526 |     250 |     387 |              526 |             247 |           7 |   39 |   91 |
-
-"Sent" is what reached the engine; the last three columns are from the replay
-(the budget allows 11, 50 and 90).
-
-- **The counts agree with the replay.** Every command the capped governor let
-  through is in the replay, and its action count is within 3% of the replay's.
-  The replay saw 91 actions in one 60-second window against a cap of 90.
-- **The cap holds and costs half of BARb's commands.** Each capped game used
-  its whole 5-minute budget of 250 actions, and 45% of the commands BARb sent
-  were dropped, all from minute 3 on and most in minutes 4 and 5. Uncapped,
-  the Reason8 team took up to 345 actions in a minute.
-- **Stock BARb on the other side** took 541 actions in the first counted game:
-  by this count it is over a strong player's budget on its own.
-- **Effect on play: not known.** No game had script errors. The capped games
-  drew late-factory openings (3 and 4) and the counting ones the factory-first
-  opening 2, so the openings, not the cap, explain most of the difference in
-  what was built. In the seed 1 capped game, the factory was lost at 4:38.
-
-Read in the source: a dropped command returns success, because CircuitAI
-treats an error as a broken unit. BARb then believes the unit has its order; a
-unit that was idle gets no new idle event and may wait until a task times out.
-*Dropping proves the budget can be enforced underneath BARb, not that BARb
-plays well under it; the governor has to defer commands, or BARb's tasks have
-to plan within the budget.* The governor now defers
-([Our BARb library](#our-barb-library),
-[`command-governor.md`](../research/command-governor.md)); the measurements
-above are of the spike that dropped.
-
-#### What a model could use and how it would run
-
-Read from the AI interface (`rts/ExternalAI/Interface/SSkirmishAICallback.h`)
-and CircuitAI:
-
-State
-: The current wind (`Map_getCurWind`) as well as its range; the team's line of
-  sight, air sight and radar maps; enemy units in line of sight or radar, as
-  the engine allows without cheats; every unit's command queue; game, team and
-  unit rules parameters; and what CircuitAI already keeps: metal spots, the
-  threat map, terrain and pathing.
-
-Running a model
-: Tables loaded from a data file at start: the library already contains a JSON
-  reader (`jsoncpp`), so the export stays data. A runtime such as ONNX Runtime
-  is one more library per platform in the AI folder; not tried. A socket to
-  another process is possible in native code, but players would have to
-  install and start that process.
-
-What has to be rebuilt
-: The library for every engine release, from the engine's BARb commit with our
-  changes carried over, for Linux and Windows. The scripts still come from the
-  game: a game whose scripts call something our library lacks fails to compile
-  them, and the team stands still (`reason8 bot check` reports it).
-
-*Covers all three needs. The cost is a fork of CircuitAI to keep current with
-each engine release and a build for two platforms.*
-
-### Comparison
-
-A. Tables that branch on state
-: *Measured:* nothing new; the scripts' reach was read from the bindings.
-  *Needs:* state in part (resources, units, average wind); no budget; no new
-  placement. *Build:* nothing new. *Keep working:* as today, rebuilt per
-  engine and game. *Install:* one folder.
-
-B. Bridge to a widget and a process
-: *Measured:* calls, an outside answer within one update, the widget's cost,
-  the file sandbox. *Needs:* adds the current wind, with the host's view
-  instead of the team's; no budget; no new placement. *Build:* small, in Lua
-  and Python. *Keep working:* follows BAR's widget sandbox, which changed
-  since the first measurement. *Install:* folder, widget and process; the host
-  can switch widgets off.
-
-C. Own build of the library
-: *Measured:* build for Linux and Windows, load next to stock BARb, the
-  governor counting and capping, the library in an older engine. *Needs:* all
-  three. *Build:* a toolchain and 5 to 7 minutes per platform. *Keep working:*
-  a fork rebased for each engine release, two platforms. *Install:* one
-  folder, as today.
-
-### Recommendation
-
-Build the library ourselves (C) and keep the scripts and their tables on top
-of it; the hooks of the time, those of the opening table, needed no change. Do
-not use the bridge (B) for play. Tables that branch on state (A) stay useful
-for anything the scripts can see, in either library.
-
-Done since: the governor defers commands over the budget instead of dropping
-them, `reason8 bot build` installs our library, and the scripts read the
-current wind, the team's economy and its standing units
-([Our BARb library](#our-barb-library)), for Linux and Windows, and CI builds
-both.
-
-## Lessons from the early integration tests
-
-1. **Check every run.** Nothing fails loudly. Use the log and the replay.
-2. **An order is not a build.** BARb sometimes sends a factory order twice (3
-   of 11 games in both versions). The check on orders cannot tell a re-sent
-   order from a second unit; the check on what was built can. Judge a build
-   order by what was built.
-3. **Games are not repeatable.** With the same seed, stock BARb as Cortex
-   opened with four wind generators and a bot lab in one game, and with three
-   solar collectors and a vehicle plant in another. BARb seeds its own random
-   numbers from the clock. Evaluation needs several games per setting.
-4. **The placement rules changed with the policy.** The early bot used the
-   players' usual metal spots and BARb's sites near the builder. The policy
-   scores its own spots and sites
-   ([Places and targets from the policy](#places-and-targets-from-the-policy)).
-5. **The parser's `kind` is wrong for AI factories.** An AI's factory orders
-   carry a position, so `reason8.replays.replay` labels them `structure`. Tell
-   factories from the builder's id, as `reason8 bot check` does.
-6. **Use a timeout.** One run never finished (see option 2).
-7. **The replaced scripts follow the game.** When BAR changes `builder.as`,
-   `factory.as` or `main.as`, the build stops and the hook lines have to be
-   carried over.
+## What failure looks like
+
+Check the log and replay with `reason8 bot check`. A script compilation
+failure (look for `Script: Fix compilation errors!`) or a library load failure
+(`FetchSkirmishAILibrary`) can leave a team idle while the game runs to the
+end and the engine exits with code zero. The check also reports a team that
+issued no model orders.
 
 ## Installing it in a real game
 
@@ -2297,8 +1518,8 @@ How it is installed and checked:
 
 ## Not covered
 
-- The headless comparisons cover Supreme Isthmus, All That Glitters and
-  Rosetta
+- The shipped policy's comparisons are headless. They cover Supreme Isthmus,
+  All That Glitters and Rosetta
   ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 - The command budget in a game played in real time: in headless games the
   replay records the bot's commands up to a second late, so only the
