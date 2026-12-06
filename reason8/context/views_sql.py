@@ -6,14 +6,15 @@ game's rows a moment at a time.
 ``sql/shared`` has, in the order they run:
 
 ``lives.sql``
-    the lives of the games' units, the moments to view, the stretches of sight and the
-    snapshots, from the tables ``units`` (with ``unit_order``), ``teams``,
-    ``game_moments``, ``sight``, ``places`` and ``unit_types``.
+    the lives of the games' units, the moments to view and the stretches of sight, from
+    the tables ``units`` (with ``unit_order``), ``teams``,
+    ``game_moments``, ``sight`` and ``unit_types``.
 ``enemy_sightings.sql``
     the stretches an ally team has each enemy in sight or on radar, and the enemies in
     every moment's view (``enemies_in_view``).
 ``unit_states.sql``
-    where each unit of ``units_in_view`` is at its moment and how healthy, from
+    the observations of moving units (``moving_states``), then where each unit of
+    ``units_in_view`` is at its moment and how healthy, from
     ``places``, ``positions`` and ``health``. A view's own query makes ``units_in_view``
     before it: the units it shows at each moment.
 """

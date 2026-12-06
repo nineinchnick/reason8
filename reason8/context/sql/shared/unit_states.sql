@@ -1,12 +1,54 @@
--- Where each unit of a view is at its moment and how healthy. A unit that moves, or is
--- being built, is where its latest place or position up to the moment says (the place when
--- both are of one frame), and as healthy as the later of its latest snapshot and position
--- says. A finished structure stays where it was created, and its health is in the health
--- lines. A unit being built is as far as its latest snapshot says, not built at all before
--- the first. Lines from before the life began are another unit's of the same id.
+-- The state after each observation of a moving unit or one under construction.
+-- A position updates coordinates and health. A place updates coordinates, and a
+-- snapshot also updates health and build progress. Carry the observation frame
+-- with each percentage: a later life of the same unit id cannot inherit it.
+create or replace temp table moving_states as
+with observations as (
+    select
+        match_id,
+        unit_id,
+        frame,
+        x,
+        z,
+        true as is_place,
+        if(health_pct is not null, struct_pack(frame := frame, value := health_pct), null)
+            as health,
+        if(health_pct is not null, struct_pack(frame := frame, value := build_pct), null)
+            as build
+    from places
+    union all
+    select
+        match_id,
+        unit_id,
+        frame,
+        x,
+        z,
+        false,
+        struct_pack(frame := frame, value := health_pct),
+        null
+    from positions
+)
+
+select
+    match_id,
+    unit_id,
+    frame,
+    x,
+    z,
+    last_value(health ignore nulls) over history as health,
+    last_value(build ignore nulls) over history as build
+from observations
+window history as (
+    partition by match_id, unit_id order by frame, is_place
+    rows between unbounded preceding and current row
+)
+-- On a shared frame apply the position first, then the place, and keep the result.
+qualify lead(frame) over history is distinct from frame;
+
+-- Look up the latest observation once per unit in the view. A finished structure
+-- stays at its creation coordinates and has a separate timeline of health changes.
 create or replace temp table unit_states as
-with viewed as materialized (
-    -- with what the unit's life says: only a unit that moves or is being built has places
+with viewed as (
     select
         unit.*,
         life.unit_order,
@@ -24,99 +66,45 @@ with viewed as materialized (
         and life.from_frame = unit.from_frame
 ),
 
--- each unit is joined to the lines its kind has only: most units of a view are finished
--- structures
-moving_or_built as (
-    select
-        unit.*,
-        if(place.frame >= unit.from_frame, place.frame, null) as place_frame,
-        place.x as place_x,
-        place.z as place_z,
-        if(position.frame >= unit.from_frame, position.frame, null) as position_frame,
-        position.x as position_x,
-        position.z as position_z,
-        position.health_pct as position_health_pct,
-        if(snapshot.frame >= unit.from_frame, snapshot.frame, null) as snapshot_frame,
-        snapshot.health_pct as snapshot_health_pct,
-        snapshot.build_pct as snapshot_build_pct
-    from (select * from viewed where has_places) as unit
-    asof left join places as place
-        on place.match_id = unit.match_id
-        and place.unit_id = unit.unit_id
-        and place.frame <= unit.frame
-    asof left join positions as position
-        on position.match_id = unit.match_id
-        and position.unit_id = unit.unit_id
-        and position.frame <= unit.frame
-    asof left join snapshots as snapshot
-        on snapshot.match_id = unit.match_id
-        and snapshot.unit_id = unit.unit_id
-        and snapshot.frame <= unit.frame
-),
-
-standing as (
-    select
-        unit.*,
-        if(structure.frame >= unit.from_frame, structure.health_pct, null)
-            as structure_health_pct
-    from (select * from viewed where not has_places) as unit
-    asof left join health as structure
-        on structure.match_id = unit.match_id
-        and structure.unit_id = unit.unit_id
-        and structure.frame <= unit.frame
-),
-
-with_lines as (
-    select * from moving_or_built
-    union all by name
-    select * from standing
-),
-
-placed as (
-    select
-        *,
-        has_places and (place_frame is not null or position_frame is not null) as was_placed,
-        coalesce(position_frame, -1) > coalesce(place_frame, -1) as position_is_later
-    from with_lines
+observations as (
+    select match_id, unit_id, frame, true as has_places, x, z, health, build
+    from moving_states
+    union all
+    select match_id, unit_id, frame, false, null, null,
+        struct_pack(frame := frame, value := health_pct), null
+    from health
 )
 
 select
-    match_id,
-    frame,
-    viewer_team,
-    side,
-    in_sight,
-    unit_id,
-    from_frame,
-    unit_order,
-    type,
-    class_index,
-    moves_in_last_life,
-    case
-        when not was_placed then created_x
-        when position_is_later then position_x::float
-        else place_x::float
-    end as x,
-    case
-        when not was_placed then created_z
-        when position_is_later then position_z::float
-        else place_z::float
-    end as z,
+    unit.match_id,
+    unit.frame,
+    unit.viewer_team,
+    unit.side,
+    unit.in_sight,
+    unit.unit_id,
+    unit.from_frame,
+    unit.unit_order,
+    unit.type,
+    unit.class_index,
+    unit.moves_in_last_life,
+    if(unit.has_places and line.frame >= unit.from_frame, line.x, unit.created_x)::float as x,
+    if(unit.has_places and line.frame >= unit.from_frame, line.z, unit.created_z)::float as z,
     coalesce(
-        case
-            when not has_places then structure_health_pct
-            when coalesce(position_frame, -1) > coalesce(snapshot_frame, -1)
-                then position_health_pct
-            when snapshot_frame is not null then snapshot_health_pct
-        end::float / 100::float,
+        if(line.health.frame >= unit.from_frame, line.health.value, null)::float / 100::float,
         'nan'::float
     ) as health,
-    if(was_placed, frame - greatest(place_frame, position_frame), 0)::integer as place_age,
-    finished,
+    if(unit.has_places and line.frame >= unit.from_frame, unit.frame - line.frame, 0)::integer
+        as place_age,
+    unit.finished,
     case
-        when finished then 1::float
-        when snapshot_frame is not null and snapshot_build_pct is not null
-            then snapshot_build_pct::float / 100::float
+        when unit.finished then 1::float
+        when line.build.frame >= unit.from_frame and line.build.value is not null
+            then line.build.value::float / 100::float
         else 0::float
     end as build
-from placed;
+from viewed as unit
+asof left join observations as line
+    on line.match_id = unit.match_id
+    and line.unit_id = unit.unit_id
+    and line.has_places = unit.has_places
+    and line.frame <= unit.frame;

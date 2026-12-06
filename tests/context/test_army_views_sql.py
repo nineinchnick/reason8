@@ -96,6 +96,7 @@ def timelines() -> dict[str, pl.DataFrame]:
 
     places = [
         place(1, 0, 100, 100),
+        place(1, 60, 125, 110),  # position at this frame supplies only the health
         place(4, 150, 160, 110, 90, 100),  # of the first unit with the id
         place(7, 0, 900, 900, 100, 100),
         place(7, 90, 700, 900, 100, 100),
@@ -104,6 +105,7 @@ def timelines() -> dict[str, pl.DataFrame]:
         place(10, 100, 600, 900),
         place(10, 150, 600, 900, 40, 30),
         place(11, 60, 310, 900, 20, 10),
+        place(11, 200, 305, 900, 50),  # the new snapshot has unknown build progress
     ]
     positions = [
         {"match_id": 1, "unit_id": unit_id, "frame": frame, "x": x, "z": z, "health_pct": pct}

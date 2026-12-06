@@ -52,10 +52,3 @@ select
     coalesce(from_frame, 0) as from_frame,
     coalesce(until_frame, getvariable('never_frame')) as until_frame
 from sight;
-
--- The snapshots of the places: the lines that say a unit's health, with how far it is
--- built.
-create or replace temp table snapshots as
-select match_id, unit_id, frame, health_pct, build_pct
-from places
-where health_pct is not null;
