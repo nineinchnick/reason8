@@ -767,20 +767,22 @@ its land scouts in 73 to 89%; about half its army stands there at 16:00.
 **Summary.** Answering threats with the army model of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 does not help the bot keep what it builds, whether it answers one threat at a
-time or, as now, all open threats together. With `army_v2`, the model the bot
-plays, which decides when something happens and every 5 s otherwise, the bot
-has built 100% of BARb's metal value at 4:00, 91% at 10:00, 70% at 15:00 and
-37% at 20:00, against 101%, 90%, 63% and 32% without it from the same build,
-all within the intervals. Deciding on the clock alone (when a threat opens and
-every 5 s), it built 99%, 87%, 67% and 38% against 101%, 99%, 80% and 50%
-without it from that build: lower at 10:00 beyond the intervals. Leaving the
-units BARb's manager has defending near a threat to it changes nothing
-measurable (89% at 10:00, 39% at 20:00). It no longer passes units from one
-threat's answer to the next (7.5% of its unit orders, against 41.6% for the
-model of single threats), but it still answers more threats than players do,
-pulls back more often, and the bot loses more of its fighters and more at home
-than without it. The two runs without the model ended 18 points apart at
-20:00, so differences of that size between runs are noise.
+time or all open threats together. By default stock BARb's code commands the
+army; the army model is an option (`bot build --army-model`, AI option
+`army_model=on`), now `army_v6`. Measured with `army_v2`, which decides when
+something happens and every 5 s otherwise, the bot has built 100% of BARb's
+metal value at 4:00, 91% at 10:00, 70% at 15:00 and 37% at 20:00, against
+101%, 90%, 63% and 32% without it from the same build, all within the
+intervals. Deciding on the clock alone (when a threat opens and every 5 s), it
+built 99%, 87%, 67% and 38% against 101%, 99%, 80% and 50% without it from
+that build: lower at 10:00 beyond the intervals. Leaving the units BARb's
+manager has defending near a threat to it changes nothing measurable (89% at
+10:00, 39% at 20:00). It no longer passes units from one threat's answer to
+the next (7.5% of its unit orders, against 41.6% for the model of single
+threats), but it still answers more threats than players do, pulls back more
+often, and the bot loses more of its fighters and more at home than without
+it. The two runs without the model ended 18 points apart at 20:00, so
+differences of that size between runs are noise.
 
 Moments on the clock alone: the bot
 (`bot build --policy neural_policy_v1_no_strategy` with the clock-only model)
@@ -855,7 +857,7 @@ own orders
   them is gone.
 - `reason8 bot check` passed for all games of the three runs.
 
-Moments that follow events (`army_v2`, the model the bot plays,
+Moments that follow events (`army_v2`, the army model then,
 [`answering-threats-together.md`](../research/answering-threats-together.md#moments-that-follow-events)):
 the same setup, the build with the library that decides when something
 happens, `army_model` on and off; these games ran beside 5 to 7 others, one or

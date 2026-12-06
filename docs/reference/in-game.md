@@ -1231,12 +1231,13 @@ option off (the default), BARb's manager keeps the whole army.
 
 The model
 : `reason8/army.r8army` in the AI folder
-  ([`army-model-file.md`](army-model-file.md)): `army_v2`, the model of
-  moments that follow events. The library reads the file once per process and
-  evaluates it in plain C++. A file it cannot read, of an earlier format (such
-  as `army_v1_converged`'s, which answered one threat at a time) or whose
-  moment features or sizes are not the library's is refused when it is read:
-  the library logs why, and BARb's military manager keeps the whole army.
+  ([`army-model-file.md`](army-model-file.md)), from `--army-model`: now
+  `army_v6`, the model of moments that follow events. The library reads the
+  file once per process and evaluates it in plain C++. A file it cannot read,
+  of an earlier format (such as `army_v1_converged`'s, which answered one
+  threat at a time) or whose moment features or sizes are not the library's is
+  refused when it is read: the library logs why, and BARb's military manager
+  keeps the whole army.
 
 Threats
 : The library sees the threats the army table defines

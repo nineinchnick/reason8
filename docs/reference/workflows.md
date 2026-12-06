@@ -700,7 +700,7 @@ sequenceDiagram
 # once per build: the AI in a copy of the engine, here with the army model
 # besides the neural policy (the AI option army_model turns the model on)
 uv run reason8 bot build --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" --army-model army_v2 \
+    --game "Beyond All Reason test-32018-ad135b9" --army-model army_v6 \
     --engine-copy data/bar/engine-variants/reason8
 
 # every scenario, 10 games each, with the options of the paired games
