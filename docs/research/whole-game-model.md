@@ -50,7 +50,7 @@ and
 `reason8 context build` takes every build order and job given to builders in
 the first 20 minutes of each re-simulated game, or until the game ended (944
 of the 2,991 games did), from the state format 7 re-simulation of the context
-sample (`data/state-v7`). The opening dataset still gives the players, their
+sample (state format 7). The opening dataset still gives the players, their
 columns and the splits by game; the build orders after the opening are taken
 from the commands by the same numbering, and those up to each opening's end
 must equal the opening dataset's, so the opening part (`in_opening`) is the
@@ -277,166 +277,20 @@ the default. 10.5-minute games:
 | built energy  | 75% (72–78)   | 61% (57–65) | 64% (60–69)   | 35% (31–39) |
 | units         | 83% (79–87)   | 65% (60–70) | 82% (75–88)   | 43% (38–49) |
 
-Built metal at 20:00 by position, limits off:
-
-| faction | position | before         | now          |
-| ------- | -------- | -------------- | ------------ |
-| Armada  | P1       | 97% (83–112)   | 84% (77–92)  |
-| Armada  | P2       | 92% (80–106)   | 60% (44–75)  |
-| Armada  | P3       | 74% (58–94)    | 44% (29–58)  |
-| Armada  | P4       | 73% (62–84)    | 29% (16–45)  |
-| Armada  | P5       | 41% (24–57)    | 6% (3–11)    |
-| Armada  | P6       | 43% (33–53)    | 8% (3–13)    |
-| Armada  | P7       | 109% (89–133)  | 33% (14–54)  |
-| Armada  | P8       | 78% (66–94)    | 70% (58–83)  |
-| Cortex  | P9       | 95% (82–108)   | 69% (57–84)  |
-| Cortex  | P10      | 115% (103–128) | 76% (58–103) |
-| Cortex  | P11      | 65% (57–72)    | 37% (28–47)  |
-| Cortex  | P12      | 71% (57–89)    | 21% (10–33)  |
-| Cortex  | P13      | 8% (5–13)      | 10% (5–16)   |
-| Cortex  | P14      | 30% (14–52)    | 15% (6–30)   |
-| Cortex  | P15      | 80% (64–97)    | 17% (6–36)   |
-| Cortex  | P16      | 76% (67–88)    | 67% (53–82)  |
-
-- **The bot did not get closer to BARb; it fell further behind.** Every
-  measure is lower than before at every time; built metal clearly so from
-  10:00 on, and every measure from 15:00 on. With the limits on the gap at
-  10:00 is 11 points of built metal.
-- **The model's teams lose what they built.** Their built metal is 8,729 at
-  15:00 and 8,014 at 20:00, while BARb's grows from 14,361 to 20,789: built
-  metal counts the finished units a team still has. With BARb taking over at
-  contact the bot's teams still grow, from 11,225 to 13,720.
-- **The positions that meet the enemy first fall.** At 10:00 Armada P5 and
-  Cortex P13 are at 52% and 49% (73% and 71% before); by 20:00 P4 to P7 and
-  P12 to P15 are at 6 to 33%. P13 is lost either way, at 8 to 10%. P1, P8, P9
-  and P16 stay at 67 to 84%.
-- **What it has at 15:00**, the mean of the teams, against BARb's: 3.1
-  extractors (6.0), 0.2 advanced solar collectors (2.4), 0.3 radars (2.0),
-  0.03 vehicle plants (0.38) and almost no vehicles, 6.6 construction units
-  (5.4), 3.9 rezbots (1.7), 4.5 construction turrets (2.7) and 0.86 commanders
-  (1.04). Of the model's choices in 20 minutes, 396 were a factory. What the
-  model orders past the opening is builders and jobs, without the extractors,
-  army and second factory BARb builds against an enemy it sees and the model
-  does not.
-- **Load and memory are not the cause.** Each engine's peak memory is 6.07 GB
-  against 6.02 GB, and the model's 1.7 ms per decision is about 12 s per
-  20-minute game ([`in-game.md`](#loading-and-deciding)).
-
-The comparison for changes to the bot is `reason8 eval games` with these
-options, reported at 10:00, and at 15:00 and 20:00 from 20.5-minute games.
+The whole-game model scored better on held-out replays and built less in
+games. The gap grew after first contact. The study helped establish that a
+higher replay score needs a separate game comparison.
 
 ### The whole-game model's orders
 
-`test_trees` below was the test program of the library's evaluator of the
-trees.
-
-**Summary.** The bot played `builder_v2` for 20 minutes past first contact
-without errors, and every team keeps deciding until 20:00, but past the
-opening only about half the decisions turn into work. In the first four
-minutes 84% of the decisions are carried out; from minute 4 on, 44 to 51%,
-with 31 to 38% left to BARb and 17 to 19% ending at once. Commanders',
-construction units' and factories' orders are carried out 79 to 99% of the
-time and are never left to BARb since a choice that cannot be given is drawn
-again. Construction turrets and rezbots, whose answers are all jobs, make 69%
-of the decisions: their jobs usually have nothing to do, and 62% of the
-turrets' and 43% of the rezbots' decisions fall to BARb. The file of 221 MB is
-read in 6.4 to 8.1 s, its arrays take 28.5 MB, and a decision 1.7 ms.
-
-20 games of 20.5 minutes on Supreme Isthmus, seeds 1 to 10, 160 Reason8 teams
-against stock BARb, the human-like limits off
-([`evaluation.md`](#the-models-bot-with-and-without-the-limits)), counted by
-`reason8 bot check --infolog` and summed over the teams:
-
-| minutes | decisions | carried out | left to BARb | ended at once |
-| ------- | --------: | ----------: | -----------: | ------------: |
-| 0–4     |     5,533 |       83.8% |         9.4% |          6.8% |
-| 4–8     |    23,209 |       51.3% |        30.9% |         17.8% |
-| 8–12    |    39,169 |       45.8% |        37.5% |         16.8% |
-| 12–16   |    39,644 |       44.1% |        36.9% |         18.9% |
-| 16–20   |    30,854 |       43.5% |        38.2% |         18.2% |
-| all     |   138,409 |       47.3% |        35.2% |         17.5% |
-
-By kind of builder, over the 20 minutes:
-
-| builder      | decisions | carried out | left to BARb | ended at once |
-| ------------ | --------: | ----------: | -----------: | ------------: |
-| commander    |     5,455 |       91.3% |         0.0% |          8.7% |
-| construction |    24,855 |       79.4% |         0.0% |         20.6% |
-| factory      |    12,450 |       99.3% |         0.0% |          0.7% |
-| tower        |    40,867 |       29.8% |        61.8% |          8.4% |
-| other        |    54,782 |       29.5% |        42.9% |         27.5% |
-
-By kind of answer, the choices (a decision drawn again has several), those
-that could not be given, ended at once and were carried out:
-
-| answer          | chosen | not given | ended at once | carried out |
-| --------------- | -----: | --------: | ------------: | ----------: |
-| `assist`        | 26,596 |     5,982 |         3,362 |      17,248 |
-| `reclaim`       | 28,119 |    13,517 |         7,258 |       7,344 |
-| `repair`        | 29,017 |    18,990 |         2,740 |       7,270 |
-| `resurrect`     | 16,519 |     3,690 |         6,874 |       5,955 |
-| extractor       |  3,053 |       532 |           792 |       1,729 |
-| factory         |    396 |         6 |           110 |         280 |
-| other structure | 16,267 |        79 |         2,973 |      13,213 |
-| unit            | 13,188 |       738 |            90 |      12,360 |
-
-- **What does not turn into work is the jobs.** Of the 43,534 choices that
-  could not be given, 42,179 were jobs with no target: `repair` (18,990),
-  `reclaim` (13,517), `assist` (5,982) and `resurrect` (3,690). The rest were
-  units not available (773), extractors with no free metal spot (532) and
-  structures no BARb task builds (50).
-- **Rezbots' reclaim and resurrect end at once.** 7,258 of 28,119 reclaims and
-  6,874 of 16,519 resurrections ended within a second, as in the opening:
-  BARb's reclaim task drops itself at the builder's first idle event, and why
-  the rezbot is idle again so soon is still not known.
-- **Construction units' orders end at once one time in five**: 2,973 of the
-  16,267 other structures and 792 of the 3,053 extractors ended within a
-  second. Why was not looked into.
-- **Drawing again changes little in the totals.** In the 10.5-minute games
-  with the limits off, decisions left to BARb went from 33.6% to 31.6% and
-  carried out from 50.4% to 51.8%. The commander, construction units and
-  factories were left to BARb in 4 to 9% of their decisions before and in none
-  after; turrets went from 69.4% to 64.1% and rezbots from 46.7% to 48.3%:
-  when every job of a turret has nothing to do, nothing is left to draw.
-- **Assisting a build near the builder does not help.** A version whose
-  `assist` first helped the structure under construction nearest to the
-  builder, within 600, instead of BARb's choice (a factory that wants help,
-  else guarding the closest one), built 83.6% (80.7–86.2%) of BARb's metal
-  value at 10:00, against 83.3% (79.9–87.1%), in the same 10.5-minute games.
-  In the two games of seed 1 the bot's construction units spent 46% of their
-  build time helping others build, BARb's 30 to 36%, and a third of their
-  build time went to units factories made, mostly more construction units and
-  rezbots: what the model orders, not where `assist` goes. The version was not
-  kept.
-- In the games with the limits on (10.5 minutes, 20 games) the shares are
-  those with the limits off: 52.5% carried out, 30.3% left to BARb, 17.1%
-  ended at once.
-- Every one of the 160 teams met the enemy before 20:00 and the model went on
-  deciding; its orders ended at 20:00 for all of them. `reason8 bot check`
-  passed for all 20 games: no script error, no command dropped.
-
-#### Loading and deciding
-
-| measure                                            |    `builder_v2` |    `builder_v1` |
-| -------------------------------------------------- | --------------: | --------------: |
-| file (MB)                                          |             221 |            73.5 |
-| trees, nodes                                       | 48,900, 868,692 | 28,900, 489,020 |
-| reading the file, in the game (s)                  |      6.4 to 8.1 |             2.8 |
-| reading the file, `test_trees` (s)                 |             7.3 |             2.8 |
-| the model's arrays (MB)                            |            28.5 |            13.7 |
-| resident memory after reading, `test_trees` (MB)   |            59.5 |            24.7 |
-| peak memory of `test_trees`, with the vectors (MB) |             296 |             146 |
-| one decision, `test_trees` (ms)                    |             1.7 |             0.9 |
-| peak memory of the 8v8 engine (MB)                 |           6,070 |           6,020 |
-
-The first AI of the process reads the file while the game loads, the other
-seven share it; reading it in the game is the time the library logs. A
-decision walks all 48,900 trees: 1.7 ms, against 0.9 ms for `builder_v1`
-measured the same way, both on a machine running two engines. In a 20-minute
-8v8 game the eight Reason8 AIs make about 6,900 decisions, 12 s of evaluation
-in all. The engine's peak memory is the mean over the 10.5-minute evaluation
-games of each model with the limits off
-([`evaluation.md`](#the-models-bot-with-and-without-the-limits)).
+In 20 games of `builder_v2` with the limits off and BARb's managers carrying
+out the choices, 84% of model decisions led to work in the first four minutes
+and 44–51% after that. After minute four, 31–38% fell back to BARb and 17–19%
+ended promptly. Turrets and resurrection bots made 69% of decisions. They
+often got jobs with no target, and 62% of turret and 43% of resurrection bot
+decisions fell back to BARb. This evidence informed the move to direct
+commands in
+[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md).
 
 ### The bot's own commands
 
@@ -476,90 +330,11 @@ games):
 | built energy  | 61% (57–65)   | 72% (66–79) | 35% (31–39)   | 38% (32–46) |
 | units         | 65% (60–70)   | 89% (81–98) | 43% (38–49)   | 56% (46–68) |
 
-Finished units per team, the bot's against BARb's in the same games, counted
-from the state export; "before" counted the same way from the games above:
-
-| at    | extractors, before | extractors, now | factories, now | turrets, now | rezbots, now |
-| ----- | ------------------ | --------------- | -------------- | ------------ | ------------ |
-| 4:00  | 3.3 (4.1)          | 3.9 (4.1)       | 1.0 (1.0)      | 0.4 (0.0)    | 1.5 (0.1)    |
-| 10:00 | 4.2 (5.2)          | 4.3 (5.2)       | 1.0 (1.1)      | 3.9 (2.0)    | 3.2 (1.1)    |
-| 15:00 | 3.2 (6.2)          | 3.2 (6.2)       | 0.8 (1.4)      | 5.4 (2.6)    | 2.9 (2.0)    |
-| 20:00 | 2.1 (7.3)          | 1.9 (7.3)       | 0.5 (1.7)      | 4.3 (3.7)    | 1.5 (4.2)    |
-
-Built metal at 20:00 by position: Armada P1 102%, P2 58%, P3 44%, P4 9%, P5
-5%, P6 6%, P7 15%, P8 57%; Cortex P9 69%, P10 63%, P11 37%, P12 13%, P13 2%,
-P14 10%, P15 24%, P16 77%.
-
-- **Better only in the opening.** Built metal at 4:00 is 97% (95–98%) against
-  93% (91–94%), and energy income and units are higher up to 15:00; built
-  metal from 10:00 on is within the intervals of before.
-- **The extractors are what the model orders.** Over the 160 teams the model
-  ordered 897 extractors in the first 4 minutes, 438 from 4:00 to 10:00, 324
-  from 10:00 to 15:00 and 244 after: about 6 per team after 4:00, while its
-  teams have fewer at 20:00 than at 10:00 and BARb's two more. 124 extractor
-  orders found no free metal spot the builder could reach safely, almost all
-  after 10:00; the usual spots and the nearest free ones are not what is
-  missing.
-- **The front positions still collapse.** P4 to P7 and P12 to P15 end at 2 to
-  24% of BARb's built metal, P1 and P16 at 102% and 77%. The model decides
-  without seeing the enemy, and the bot builds more construction turrets and
-  rezbots and fewer factories than BARb.
-- `reason8 bot check` passed for all 20 games: no script error, no command
-  dropped, every team's orders decided by the model to 20:00. An earlier build
-  crashed the engine when a job's target was an aircraft outside the map; the
-  games above are with the fix.
-
-### The bot's own orders
-
-**Summary.** With the library giving the commands, 92% of the orders it gives
-are carried out and none of the model's decisions goes to BARb; past the
-opening, 9 of 10 orders of commanders, construction units and factories are
-carried out. Construction turrets and rezbots still have nothing to do most of
-the time: 57% and 67% of their decisions end without an order, waiting 5 s,
-because no job of theirs has a target within reach. A build that started
-nothing was placed again 2,184 times, 179 orders were stopped as stuck, and
-the library made no decision for BARb.
-
-The 20 games of [The bot's own commands](#the-bots-own-commands), counted by
-`reason8 bot check --infolog` (`own_orders`, `by_kind`) and summed over the
-160 Reason8 teams:
-
-| minutes |   given | carried out | refused |  waits | ended at once | placed again |
-| ------- | ------: | ----------: | ------: | -----: | ------------: | -----------: |
-| 0–4     |   6,307 |       6,182 |   1,709 |  2,248 |            82 |          132 |
-| 4–8     |  17,688 |      16,609 |   8,195 | 12,532 |         1,032 |          343 |
-| 8–12    |  28,918 |      26,512 |  13,225 | 20,720 |         2,308 |          518 |
-| 12–16   |  32,675 |      29,692 |  12,790 | 19,127 |         2,967 |          642 |
-| 16–20   |  26,625 |      24,020 |  10,522 | 15,399 |         2,575 |          518 |
-| all     | 114,879 |     105,397 |  47,549 | 71,757 |         9,230 |        2,184 |
-
-"Refused" are choices that could not be given (no place or target), each drawn
-again; "all" includes the last half minute. By kind of builder:
-
-| builder      | decisions | carried out | ended at once | without order |
-| ------------ | --------: | ----------: | ------------: | ------------: |
-| commander    |     7,136 |       96.6% |          3.4% |          0.0% |
-| construction |    46,335 |       87.5% |         12.4% |          0.0% |
-| factory      |    17,243 |       99.9% |          0.0% |          0.0% |
-| tower        |    54,438 |       39.8% |          3.5% |         56.5% |
-| other        |    61,484 |       31.0% |          2.2% |         66.7% |
-
-How the 113,365 orders with commands ended: done 97,804, guards timed out
-after a minute 7,849, nothing started 5,555 (after being placed again), the
-builder destroyed 1,655, unfinished 323, stuck 179.
-
-- **What BARb did with the turrets' and rezbots' decisions is now waiting.**
-  Before, 62% of the turrets' and 43% of the rezbots' decisions fell to BARb
-  ([The whole-game model's orders](#the-whole-game-models-orders)); now 57%
-  and 67% end without an order. Their carried-out share rose from 30% to 40%
-  and from 30% to 31%.
-- **Jobs on the nearest target turn into work.** Ended at once fell from 17.5%
-  of the decisions to 4.9%: an idle event within half a second of the commands
-  was then taken for a late one, and a target is chosen among those that
-  exist.
-- **Construction units' builds still end at once one time in eight**, mostly
-  extractors and structures whose site the engine refused, which are then
-  placed again.
+With direct commands, 92% of the orders sent were carried out. Decisions that
+ended immediately fell from 17.5% to 4.9%, after choosing targets from units
+that existed and handling a late idle event as such. Builders' work matched
+the model's choices more often. From 10:00 onward, the measured built-metal
+differences were within uncertainty.
 
 ## Cost
 
