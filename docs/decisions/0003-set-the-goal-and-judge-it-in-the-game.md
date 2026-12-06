@@ -82,9 +82,12 @@ draw and two runs are compared by their games' means.
   it has not seen. It compares what gets built, not the orders given, because
   people queue orders ahead to save attention.
 
-With the human-like limits on, the fair opponent is BARb under the same limits
-(`BARbLimited`); with the limits off, stock BARb shows what the decisions
-alone are worth.
+A change is compared against stock BARb in two setups, and the shares of one
+are not comparable with the other's. With the human-like limits off and one
+order a decision, the games show what the decisions alone are worth. With the
+bot's default options, the limits on and several orders a decision, they show
+the bot as a player in the lobby meets it. Under the limits, the opponent that
+shows what the limits cost is BARb under the same limits (`BARbLimited`).
 
 Prediction of players' orders on held-out replays is a development measure
 ([ADR 0016](0016-evaluate-on-held-out-games.md)): it compares models quickly

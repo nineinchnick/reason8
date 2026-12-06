@@ -152,29 +152,9 @@ the bot's own games, by what its answers win and lose.
   unit type make; a structure with no site near its place goes to the nearest
   place where it can stand
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- **Where the builders' head stands.** On held-out games it predicts 67.1% of
-  players' next orders and the targets of jobs and spots of extractors far
-  better than the nearest candidate ([`results.md`](../results.md),
-  [`neural-policy.md`](../research/neural-policy.md)). In the game, deciding
-  one order at a time, it keeps up with BARb to 10:00 and falls behind after
-  ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players),
-  [`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). It
-  builds an economy with few extractors and loses its front positions once
-  BARb's army comes.
-- **Where the army head stands.** On held-out games it beats simple rules at
-  whether to answer, which threat, which units and where
-  ([`answering-threats-together.md`](../research/answering-threats-together.md)).
-  In the game it does not help, and in scripted scenarios it loses more
-  fighters than BARb's own army
-  ([`evaluation.md`](../reference/evaluation.md#the-army-model),
-  [`army-targets.md`](../research/army-targets.md)). A player's send is a
-  plain move after which the player fights by hand; the bot gives the move and
-  nothing after it. How players' fights went does not add what imitation
-  lacks: the outcome is explained to 12% by what the model is shown and to 0.2
-  points more by the player's answer
-  ([`army-outcomes.md`](../research/army-outcomes.md)). Rules on top (holding
-  an answer, keeping scouts out, refusing a send at a stronger enemy) did not
-  close the gap and are not in the code.
+- How each head predicts and plays today is not recorded here: the held-out
+  scores are in [`results.md`](../results.md), the comparisons in the game in
+  [`evaluation.md`](../reference/evaluation.md).
 - The army head cannot pull back units after a threat closes: BARb's manager
   has them again by then.
 - Separate models coordinated by a strategist above them are not built. Which
