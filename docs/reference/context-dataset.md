@@ -889,21 +889,10 @@ views equal `GameEntities.at`'s field by field, types and order included (a
 test on a tiny game), and the policy samples made from them are the same
 files, byte for byte, on 25 validation and 25 training games.
 
-They are no faster than the loader, which builds a view of about 700 units in
-a few array calls. The policy samples of 25 validation games (67,605 samples),
-one process, the times of two runs each:
-
-| views from                     | seconds | peak memory |
-| ------------------------------ | ------- | ----------- |
-| `GameEntities.at`              | 66      | 1.8 GB      |
-| SQL, 1 thread, 1 GB for DuckDB | 172     | 2.9 GB      |
-| SQL, 2 threads, 1 GB           | 111     | 2.9 GB      |
-| SQL, 4 threads, 1 GB           | 65      | 2.9 GB      |
-
-A chunk of 25 training games, which are longer (101,947 samples), takes 165 s
-and 3.7 GB where the loader takes 124 s and 3.0 GB. The queries run two games
-at a time: five at a time do not fit 1 GB and take longer (72 s and more for
-the validation chunk).
+A unit's observations are put in time order once per game. For each unit a
+view sees, it looks up the latest observation, which carries the frame of the
+last health reading and of the last build reading, and it discards readings
+from an earlier life of the same unit ID. The queries run two games at a time.
 
 ### Strategies
 

@@ -85,60 +85,28 @@ with with_life as (
         and life.from_frame < stretch.last_seen_frame
     where life.until_frame >= stretch.last_seen_frame
         and life.ally_team <> stretch.ally_team
-),
-
-latest_lines as (
-    select
-        unit.*,
-        if(place.frame >= unit.from_frame, place.frame, null) as place_frame,
-        place.x as place_x,
-        place.z as place_z,
-        if(position.frame >= unit.from_frame, position.frame, null) as position_frame,
-        position.x as position_x,
-        position.z as position_z
-    from with_life as unit
-    asof left join places as place
-        on place.match_id = unit.match_id
-        and place.unit_id = unit.unit_id
-        and place.frame <= unit.last_seen_frame
-    asof left join positions as position
-        on position.match_id = unit.match_id
-        and position.unit_id = unit.unit_id
-        and position.frame <= unit.last_seen_frame
-),
-
-placed as (
-    select
-        *,
-        moves and (place_frame is not null or position_frame is not null) as was_placed,
-        coalesce(position_frame, -1) > coalesce(place_frame, -1) as position_is_later
-    from latest_lines
 )
 
 select
-    match_id,
-    ally_team,
-    unit_id,
-    unseen_from,
-    unseen_until,
-    last_seen_frame,
-    until_frame,
-    type,
-    class_index,
-    moves,
-    created_x,
-    created_z,
-    case
-        when not was_placed then created_x
-        when position_is_later then position_x::float
-        else place_x::float
-    end as x,
-    case
-        when not was_placed then created_z
-        when position_is_later then position_z::float
-        else place_z::float
-    end as z
-from placed;
+    unit.match_id,
+    unit.ally_team,
+    unit.unit_id,
+    unit.unseen_from,
+    unit.unseen_until,
+    unit.last_seen_frame,
+    unit.until_frame,
+    unit.type,
+    unit.class_index,
+    unit.moves,
+    unit.created_x,
+    unit.created_z,
+    if(unit.moves and line.frame >= unit.from_frame, line.x, unit.created_x)::float as x,
+    if(unit.moves and line.frame >= unit.from_frame, line.z, unit.created_z)::float as z
+from with_life as unit
+asof left join moving_states as line
+    on line.match_id = unit.match_id
+    and line.unit_id = unit.unit_id
+    and line.frame <= unit.last_seen_frame;
 
 -- When an ally team learns that a structure it remembers is gone: the first time after
 -- the structure's end that the team has its square of the coverage grid in sight. A

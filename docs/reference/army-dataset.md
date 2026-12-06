@@ -558,23 +558,8 @@ well. The army samples take their views from here, five games to a run of the
 queries
 ([ADR 0022](../decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)).
 
-The views of 20 validation games (90,299 moments, 69 million entities), in
-seconds, without the 2 to 4 s of loading the games; `ArmyGame.at` takes 88.8:
-
-| games per run of the queries | DuckDB 1 thread | 4 threads |
-| ---------------------------- | --------------- | --------- |
-| 1                            | 60.5            | 29.9      |
-| 5                            | 61.4            | 23.1      |
-| 20                           | 91.3            | 27.7      |
-
-More games per run gain nothing on one thread and a quarter on four. The peak
-memory follows DuckDB's `memory_limit`: a game at a time, the largest of the
-slice (12,290 moments) takes 2.7 GB with a limit of 4 GB, 1.2 GB with 1 GB
-(13% slower) and 1.1 GB with 512 MB (25% slower), against 0.9 GB for
-`ArmyGame.at`; five games a run take 8.4 GB with a limit of 8 GB and 3.7 GB
-with 2 GB (55% slower, four threads). Dropping each table of the queries after
-its last use does not lower it, and reading the Parquet files in every query
-instead of copying the games' rows first is no faster.
+The current and remembered views read a unit's coordinates from the same
+timeline of its observations, built once per game.
 
 ### The entities of the samples
 
