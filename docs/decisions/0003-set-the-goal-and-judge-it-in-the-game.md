@@ -48,19 +48,24 @@ draw and two runs are compared by their games' means.
 
 - **Economy at fixed minutes** decides between versions of the bot: the metal
   value of what the bot's teams have built against BARb's in the same game at
-  10:00, measured at the same game time for both. Measured at each team's
-  first contact instead, a bot that meets the enemy later is measured later
-  and looks stronger than it is. Built metal at 15:00 and 20:00 and the
-  incomes are reported for information: the games part further with time, and
-  at 20:00 even 40 games find only a ratio of 1.25.
-- **Fights at threats** decide, with built metal at 10:00, between versions of
-  the bot's army: the share of the value destroyed at its threats that was the
-  enemy's, and the value and extractors it lost per threat. The army that came
-  to its threats shows that an army change acts.
-- **A comparison** is 20 games a run: 10 seeds, each played from both sides.
-  That finds a ratio of 1.10 in built metal at 10:00 and 10% to 20% in the
-  fights. The run without the change is played in the same batch as the run
-  with it.
+  10:00 and at 20:00, measured at the same game time for both. A change must
+  not be worse at either. At 10:00 alone a bot can look close to BARb and
+  still lose what it built: the policy on whole games had 87% of BARb's built
+  metal at 10:00 and 37% at 20:00, and its own built metal fell after 15:00.
+  Measured at each team's first contact instead, a bot that meets the enemy
+  later is measured later and looks stronger than it is. Built metal at 15:00
+  and the incomes are reported for information. The games part further with
+  time: between two versions of the bot at 20:00 even 40 games find only a
+  ratio of 1.25, so 20:00 mostly catches a change that makes the late game
+  worse.
+- **Fights at threats** decide, with built metal at 10:00 and 20:00, between
+  versions of the bot's army: the share of the value destroyed at its threats
+  that was the enemy's, and the value and extractors it lost per threat. The
+  army that came to its threats shows that an army change acts.
+- **A comparison** is 20 games a run: 10 seeds, each played from both sides,
+  to 20:30. That finds a ratio of 1.10 in built metal at 10:00 and 10% to 20%
+  in the fights. The run without the change is played in the same batch as the
+  run with it.
 - **A candidate model is trained at least twice**, from different seeds, and
   each training is played as a run of its own. Trainings of one recipe that
   score the same on held-out replays play as far apart as the changes being
