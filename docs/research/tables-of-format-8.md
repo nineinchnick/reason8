@@ -173,6 +173,20 @@ The threats' outcomes
   massing, and the share of threats at which the player lost anything from 64%
   (economy, front) to 86% (army hurt away from home).
 
+## Checking the game's inputs
+
+In one 20-minute Supreme Isthmus game per setup, `bot check --state` compared
+the units given to `neural_policy_v1_no_strategy` and `army_v2` with the state
+export. With the same weights and the format 8 view, the places and health of
+enemies in sight agreed 88% and 96% of the time, against 77% and 78% with
+format 7. Before the library forgot enemies the team had seen destroyed, those
+units made up 41% (17,715 of 43,052) of the remembered mobile enemies in the
+format 7 game. After the fix, the library and state export agreed on 96% of
+remembered enemies, up from 59%. This is evidence for checking the live inputs
+before changing a model, as
+[ADR 0020](../decisions/0020-look-for-the-cheapest-cause-before-changing-the-model.md)
+requires.
+
 ## Queues
 
 State format 8 writes each builder's and army unit's queue whenever it
