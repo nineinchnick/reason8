@@ -25,11 +25,11 @@ state as the game's own values ([The live state](#the-live-state)).
 
 The bot has to stay within a strong player's action budget
 ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)), and BARb's
-library sends far more: 400 to 3,000 commands a minute
-([`in-game.md`](../reference/in-game.md#command-rate)). Dropping the commands
-over the budget loses work that the AI believes was given
-([`in-game.md`](../reference/in-game.md#a-command-governor)), so the governor
-in our build of the library
+library sends far more: 400 to 3,000 commands a minute. In two early runs with
+stock BARb's unit handling, the busiest minute held 3,239 commands and the
+busiest second 125. In the earlier drop-on-limit trial, 45% of commands were
+dropped. The library treated them as sent, leaving some idle units waiting for
+a task timeout. The governor in our build of the library
 ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md))
 holds them and sends them later. This document measures that governor, what
 one action holds, and the live state the same library gives the scripts. How
@@ -121,9 +121,9 @@ actions per team-game, counted in the replays the same way for both:
 - **Holding was short.** The longest wait in a team-game was 47 frames at the
   median and 59 (2 s) at most. The governor sends what it holds in batches, so
   BARb gives about as many commands as without it, in a third of the actions.
-- What it cost in economy is in
-  [`evaluation.md`](../reference/evaluation.md#our-barb-library): nothing
-  measurable at 4:00.
+- The governed bot built 99.0% of the metal of the same scripts on the
+  unmodified library at 4:00 (97.4–100.5%). In the Windows check, all 48
+  governed teams kept every budget window and dropped no commands.
 
 ## The replay as a check
 

@@ -429,6 +429,19 @@ plus a sixtieth of energy):
   minutes and 3.3 s of the policy's; the budget refused no search in the
   trees' games and five in the policy's.
 
+### Orders carried out as a player's
+
+In 10 games on Supreme Isthmus with `neural_policy_v1_no_strategy`, limits off
+and one order per decision, the library's changes to how orders were carried
+out raised built metal at 4:00, 10:00, 15:00 and 20:00 from 99%, 80%, 46% and
+22% of BARb's to 102%, 100%, 86% and 56%. The intervals at 20:00 were 18–26%
+before and 49–65% after. The changes let sea positions build shipyards (5%
+before, 90% after) and cut friendly explosion losses from 4,204 to 2,060 value
+per team. A separate run giving each factory one unit per order reached 50% at
+20:00 (43–59%), so the factory count's contribution to built metal was
+unresolved. The game rules that carry orders out are in
+[the bot reference](../reference/in-game.md#when-the-model-decides).
+
 ## Cost
 
 - **Preparing the samples**: about 1.5 ms a step on one core (the entities 0.5
