@@ -1,5 +1,7 @@
 # Install once with `uv run pre-commit install`; CI runs the same hooks on all
-# files with `uv run pre-commit run --all-files`.
+# files with `uv run pre-commit run --all-files`. The tests are not a hook:
+# the whole suite takes over a minute, too long to wait for on every commit,
+# so they run in CI and by hand with `uv run pytest`.
 repos:
   - repo: local
     hooks:
@@ -23,9 +25,3 @@ repos:
         entry: shfmt -w
         language: system
         types: [shell]
-      - id: pytest
-        name: pytest
-        entry: uv run pytest -q
-        language: system
-        pass_filenames: false
-        types: [python]

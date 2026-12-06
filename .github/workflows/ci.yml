@@ -17,6 +17,7 @@ jobs:
       - run: uv sync --locked
       - run: sudo apt-get install -y shfmt
       - run: uv run pre-commit run --all-files --show-diff-on-failure
+      - run: uv run pytest -q
 
   # The tests of the library's parts that need no engine, with the runner's
   # g++, and again under the address and undefined behaviour sanitizers.
