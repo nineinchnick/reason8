@@ -34,7 +34,7 @@ What can be used:
 - A model trained on these tables can be played: its exported file names state
   format 8, and the bot's library gives such a model units placed each second,
   structures' health and the forgetting of structures gone
-  ([`in-game.md`](../reference/in-game.md#the-entities-by-state-format)).
+  ([live entities](../reference/in-game.md#the-entities)).
 - The list at the end of what format 8 records that no table uses yet, with
   what each would need.
 

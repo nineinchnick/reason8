@@ -206,7 +206,7 @@ BARb's own extension points, from least to most invasive:
 
 A variant under its own short name loads its scripts and configs from the
 files next to the library, without changing the game archive
-([`in-game.md`](../reference/in-game.md#does-a-custom-variant-load)).
+([`in-game.md`](../reference/in-game.md#options-tested-before-the-policy)).
 
 ### How Reason8 hooks in
 
