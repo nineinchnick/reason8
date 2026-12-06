@@ -3,7 +3,7 @@
 Our BARb library writes what it did in a game to a file of its own, one JSON
 object per line, and `reason8 bot check`, `reason8 eval fights` and the
 comparisons of the inputs read that file. The engine's log is for people
-([ADR 0019](../decisions/0019-report-through-an-event-file.md)). This document
+([ADR 0018](../decisions/0018-report-through-an-event-file.md)). This document
 is the schema: where the file goes, how it is written, what every line holds,
 and how a reader treats what it does not know.
 
@@ -356,7 +356,7 @@ gone only `unit`:
   event file, `draws`, `answer`.
 
 The pings to the team about big fights
-([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)), whose
+([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)), whose
 `tally` holds what the fight was: `enemy_most` (the most enemy army seen near
 it), `own_at_most` (the own army then), `enemy_now`, `own_now`, `own_lost`,
 `structures_lost`, `enemy_lost`:
@@ -381,7 +381,7 @@ it), `own_at_most` (the own army then), `enemy_now`, `own_now`, `own_lost`,
 : At the end: `pings` and `held_back` by kind, `fights` over, `big`.
 
 Sharing second-tier builders
-([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md)):
+([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md)):
 
 `tech_role`
 : The team takes the tech role of its side, which has no teammate in its tech
@@ -420,7 +420,7 @@ The events of gifts and payments name the kind of unit given or paid for in
   it.
 
 The army's answers
-([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)):
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)):
 
 `army_base`
 : `x`, `z`: where the commander starts.

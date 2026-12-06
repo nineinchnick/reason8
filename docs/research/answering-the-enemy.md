@@ -602,7 +602,7 @@ The parts of this pass hold almost everything a table of army orders needs,
 but not in the form a model reads. Building one is cheap, minutes on top of
 the parts with the policy table's timelines. It is not built here. The
 proposed design, for the model that
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 decides on:
 
 Rows

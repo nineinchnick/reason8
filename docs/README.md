@@ -57,8 +57,10 @@ The [index](decisions/README.md) lists every record under its subject.
   under: sight, actions, attention.
 - [0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
   how it learns: replays first, then its own games.
-- [0006](decisions/0006-one-policy-decides-what-where-and-on-what.md): one
-  policy for what, where and on what; team games first.
+- [0006](decisions/0006-one-network-decides-building-and-the-army.md): one
+  network reads the game and decides, with separate heads, the builders'
+  orders (what, where and on what) and the army's answers to threats; team
+  games first.
 - [0007](decisions/0007-play-trees-that-decide-each-builders-next-order.md):
   the model the bot plays today.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
@@ -79,23 +81,20 @@ The [index](decisions/README.md) lists every record under its subject.
   the decision table, and what an opening and first contact are as data.
 - [0016](decisions/0016-evaluate-on-held-out-games.md): how models are scored
   on held-out games.
-- [0017](decisions/0017-answer-threats-with-a-first-army-model.md): what the
-  first army model decides, for all open threats at once, what stays with
-  BARb, and why it is off: imitation does not reach BARb's army.
-- [0018](decisions/0018-ping-the-team-about-big-fights.md): the bot's map
+- [0017](decisions/0017-ping-the-team-about-big-fights.md): the bot's map
   pings to its team about big fights, and their limits.
-- [0019](decisions/0019-report-through-an-event-file.md): how the bot reports
+- [0018](decisions/0018-report-through-an-event-file.md): how the bot reports
   what it did in a game, and what the engine log is for.
-- [0020](decisions/0020-check-fixed-situations-with-scripted-scenarios.md):
+- [0019](decisions/0019-check-fixed-situations-with-scripted-scenarios.md):
   short games from fixed situations as local checks next to the 20 games.
-- [0021](decisions/0021-look-for-the-cheapest-cause-before-changing-the-model.md):
+- [0020](decisions/0020-look-for-the-cheapest-cause-before-changing-the-model.md):
   the model's size and design come first while it is underfitted; after that,
   the order in which the causes of a failure are looked for, and the checks a
   change passes.
-- [0022](decisions/0022-share-second-tier-builders-and-pay-for-them.md): the
+- [0021](decisions/0021-share-second-tier-builders-and-pay-for-them.md): the
   bot gives second-tier builders to its team, pays for its own, and takes the
   tech role of a side without one.
-- [0023](decisions/0023-compute-what-teams-knew-with-duckdb-sql.md): what
+- [0022](decisions/0022-compute-what-teams-knew-with-duckdb-sql.md): what
   teams knew at the many moments of whole games comes from DuckDB SQL, and how
   such a step is checked.
 

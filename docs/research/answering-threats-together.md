@@ -70,8 +70,8 @@ are one presence only while they are close.
 ## What was built
 
 The design is
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)'s. It
-was built and measured twice, with two definitions of when a team decides:
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)'s.
+It was built and measured twice, with two definitions of when a team decides:
 **clock only**, when a threat opens and every 5 s after while any is open; and
 **events and clock**, as well when something happens, the definition of the
 army table the clock-only model and of the model the bot plays, also named the

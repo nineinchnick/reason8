@@ -1,4 +1,4 @@
-# 0020. Check fixed situations with scripted scenarios
+# 0019. Check fixed situations with scripted scenarios
 
 - **Status:** Accepted
 - **Date:** 2026-12-02

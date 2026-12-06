@@ -3,7 +3,7 @@
 What the closest prior work says about learning a real-time strategy policy
 from human replays and then improving it by playing, and what Reason8's neural
 policy
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md))
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
 takes from it. Drift, masking and skill as an input, which apply to the trees
 as well, are in [`builder-model-prior-work.md`](builder-model-prior-work.md).
 

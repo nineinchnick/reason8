@@ -45,7 +45,7 @@ Learn in two stages:
    noisy ones.
 
 The second stage starts once the imitation policy plays whole games with its
-own orders ([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)) and
+own orders ([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and
 holds its ground against the enemy: it sees the enemy, defends what it builds
 and controls its army. Learning from outcomes on top of a bot that loses what
 it builds would mostly learn that it loses. It does not wait until imitation

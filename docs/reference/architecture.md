@@ -112,7 +112,7 @@ Policy table and samples
   ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md),
   [`context-dataset.md`](context-dataset.md)). What the team knew at each step
   is computed in DuckDB SQL
-  ([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)).
+  ([ADR 0022](../decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)).
   Games are split by match into training, validation and test
   ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
 
@@ -170,7 +170,7 @@ Policy evaluation
   gradient-boosted trees
   ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
   built with `--policy` it plays the neural policy
-  ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
 
 Own orders
 : Turns a decision into the engine's commands and follows it until it is done,
@@ -183,18 +183,18 @@ Command governor
 
 Rules on top
 : Few and small: giving second-tier builders to teammates
-  ([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md))
+  ([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md))
   and map pings about big fights
-  ([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)).
+  ([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)).
 
 The army
 : BARb's military manager commands it. An army model that answers threats
   exists and is off: it does not command the army as well as BARb does
-  ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)).
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
 
 Event file
 : What the bot decided and what became of it, for the harness and for checks
-  ([ADR 0019](../decisions/0019-report-through-an-event-file.md),
+  ([ADR 0018](../decisions/0018-report-through-an-event-file.md),
   [`event-file.md`](event-file.md)).
 
 ## Level 4: the policy network

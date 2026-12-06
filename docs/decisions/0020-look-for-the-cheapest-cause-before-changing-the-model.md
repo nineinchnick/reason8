@@ -1,4 +1,4 @@
-# 0021. Fit the model first, then look for the cheapest cause of a failure
+# 0020. Fit the model first, then look for the cheapest cause of a failure
 
 - **Status:** Accepted
 - **Date:** 2026-12-02
@@ -57,7 +57,7 @@ A change of either kind passes the checks from the cheapest to the dearest,
 and stops at the first it fails: prediction on held-out games
 ([ADR 0016](0016-evaluate-on-held-out-games.md)), which can reject a change
 but not accept it; the scripted scenarios
-([ADR 0020](0020-check-fixed-situations-with-scripted-scenarios.md)); and the
+([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)); and the
 20-game comparison, which decides.
 
 ## Consequences

@@ -268,7 +268,7 @@ beyond the steps.
 ## Moments
 
 The moments a team decides at for all its open threats together, the model of
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md). A
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md). A
 threat is open from each of its events until 30 s after it, at most 2 minutes
 after its first, by the events known at the frame (as the bot's library has
 it). While any threat is open, a team decides when something happens, and 5 s
@@ -554,7 +554,7 @@ tiny game), and are the same whether the games are run one at a time or
 together. `GameViews` lists a moment's entities in `ArmyGame.at`'s order as
 well. The army samples take their views from here, five games to a run of the
 queries
-([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)).
+([ADR 0022](../decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)).
 
 The views of 20 validation games (90,299 moments, 69 million entities), in
 seconds, without the 2 to 4 s of loading the games; `ArmyGame.at` takes 88.8:

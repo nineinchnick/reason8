@@ -35,7 +35,7 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      orders whenever the AI folder has either model; `--limits-only` installs
      neither, so BARb decides.
   5. with --army-model, the army model (a file of `reason8 army export`), copied
-     to reason8/army.r8army: our library answers threats with it (ADR 0017),
+     to reason8/army.r8army: our library answers threats with it (ADR 0006),
      its reaction delays from army_reactions.json (`reason8 army reactions`).
   6. with --policy, the neural policy (a file of `reason8 policy export`, or
      its name in the data directory's models/), copied to
@@ -97,7 +97,7 @@ POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library bef
 # policy to build with is neural_policy_v2_no_strategy in <REASON8_DATA_DIR>/models/
 DEFAULT_POLICY = "none"
 POLICY_SUFFIX = ".r8policy"
-ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0017)
+ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0006)
 # none by default: BARb's military manager keeps the army until the army model plays better
 DEFAULT_ARMY_MODEL = "none"
 ARMY_MODEL_SUFFIX = ".r8army"
@@ -634,7 +634,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--army-model",
         default=DEFAULT_ARMY_MODEL,
-        help="the army model, which answers threats with the army (ADR 0017): a name in "
+        help="the army model, which answers threats with the army (ADR 0006): a name in "
         "<data dir>/models/ (army_v2 finds its .r8army file) or a .r8army file; "
         f"default '{NO_MODEL}': BARb's military manager keeps the army",
     )

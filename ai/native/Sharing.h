@@ -1,5 +1,5 @@
 /* Reason8 sharing: the bot shares second-tier builders with its team and pays
- * for them, as players do (ADR 0022). GPL-2.0-or-later.
+ * for them, as players do (ADR 0021). GPL-2.0-or-later.
  *
  *   - Giving: a team with a second-tier factory gives one builder to each
  *     teammate that has none and does not tech itself (NextToServe), the first

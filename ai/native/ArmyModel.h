@@ -1,4 +1,4 @@
-/* Reason8 army model: the network of ADR 0017, read from its file (format
+/* Reason8 army model: the network of ADR 0006, read from its file (format
  * reason8.army-model/2, docs/reference/army-model-file.md) and evaluated in
  * plain C++, as reason8/army/network.py computes it, with the building blocks
  * of the builders' policy (Network.h). GPL-2.0-or-later.

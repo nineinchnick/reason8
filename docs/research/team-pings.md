@@ -2,7 +2,7 @@
 
 A player tells the team about a fight by pinging the map: a marker at a place,
 often with a short label. A bot that plays with people can do the same
-([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)); how often,
+([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)); how often,
 how early and about which fights should look like what players do, or the
 bot's pings become noise. Code: `reason8/analysis/pings.py`.
 

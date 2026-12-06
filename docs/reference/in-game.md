@@ -22,7 +22,7 @@ ships with BAR, and the scripts mentioned here.
   library gives the engine's commands for it
   ([When the model decides](#when-the-model-decides)). Built with `--policy`,
   the model is the neural policy of
-  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   which decides the answer, its target, metal spot or place and facing, and
   whether another order of the batch follows; the library evaluates it in
   plain C++ from a 2.3 MB file, with inputs gathered from the live game as its
@@ -496,7 +496,7 @@ The event file
   JSON line each into a file of the game in the engine's writable data
   directory, `reason8/events/` next to its log and demos
   ([`event-file.md`](event-file.md),
-  [ADR 0019](../decisions/0019-report-through-an-event-file.md)); the AI
+  [ADR 0018](../decisions/0018-report-through-an-event-file.md)); the AI
   option `event_file=off` writes none.
 
 Our changes to BARb's own files
@@ -610,7 +610,7 @@ every order.
 The model
 
 : With `bot build --policy`, the neural policy of
-  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   `reason8/policy.r8policy` in the AI folder
   ([`policy-file.md`](policy-file.md)): `neural_policy_v2_no_strategy`,
   trained without the strategy summary on whole games of state format 8
@@ -1239,7 +1239,7 @@ Checked against training
 
 With `bot build --army-model` and the AI option `army_model` on, the bot
 answers threats to it with the army model of
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 (`ai/native/ArmyAnswers.cpp`), all its open threats together, while BARb's
 military manager keeps the army otherwise. Without the file, or with the
 option off (the default), BARb's manager keeps the whole army.
@@ -1369,7 +1369,7 @@ What it reports
 ### Pinging the team
 
 Each bot marks its big fights on the map for its allies
-([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)), with the
+([ADR 0017](../decisions/0017-ping-the-team-about-big-fights.md)), with the
 army model on or off; the AI option `team_pings` off turns it off. The rule,
 its thresholds and the limits are in `ai/native/TeamPings.h`, the game's side
 in `ai/native/ArmyAnswers.cpp`; why these numbers is in
@@ -1436,7 +1436,7 @@ What it logs
 
 Each bot gives second-tier builders to its team, pays for its own and takes
 the tech role of a side that has no teammate in its tech seat
-([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md));
+([ADR 0021](../decisions/0021-share-second-tier-builders-and-pay-for-them.md));
 the AI option `share_builders` off turns all of it off. The rule and its
 numbers are in `ai/native/Sharing.h`, the game's side in
 `ai/native/SharingLive.cpp`; why these numbers is in
@@ -2392,7 +2392,7 @@ cannot be compared directly; compare when things are started or finished.*
 
 Three pieces of planned work need more than a table fixed before the game:
 models that decide from the game state
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)),
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)),
 the action budget of
 [ADR 0004](../decisions/0004-play-under-human-like-limits.md), and placement
 and other things the scripts cannot see. We compared three routes for them.

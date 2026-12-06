@@ -1,4 +1,4 @@
-# 0023. Compute what teams knew at many moments with DuckDB SQL
+# 0022. Compute what teams knew at many moments with DuckDB SQL
 
 - **Status:** Accepted
 - **Date:** 2026-12-05

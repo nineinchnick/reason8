@@ -246,7 +246,7 @@ The type of a radar blip once seen
 Weapon targets and unit states
 : *What:* `targets` (what each armed unit aims at, each second) and
   `unit_states` (fire and move state, cloak, being on, paralysis, transport).
-  *Needs:* a model of orders to single units in a fight, which ADR 0017 leaves
+  *Needs:* a model of orders to single units in a fight, which ADR 0006 leaves
   to BARb; the library can read both live.
 
 Builders' queues as an input

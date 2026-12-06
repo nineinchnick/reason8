@@ -24,17 +24,16 @@ number and add it to the list below, under its heading.
 ## Learning
 
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
-- [0006. One policy decides what, where and on what](0006-one-policy-decides-what-where-and-on-what.md)
+- [0006. One network decides building and the army](0006-one-network-decides-building-and-the-army.md)
 - [0007. Play trees that decide each builder's next order, until the policy plays better](0007-play-trees-that-decide-each-builders-next-order.md)
-- [0021. Fit the model first, then look for the cheapest cause of a failure](0021-look-for-the-cheapest-cause-before-changing-the-model.md)
+- [0020. Fit the model first, then look for the cheapest cause of a failure](0020-look-for-the-cheapest-cause-before-changing-the-model.md)
 
 ## The bot
 
 - [0008. Build on BARb's library and give our own orders](0008-build-on-barbs-library-and-give-our-own-orders.md)
-- [0017. Answer threats with a first army model](0017-answer-threats-with-a-first-army-model.md)
-- [0018. Ping the team about big fights on the map](0018-ping-the-team-about-big-fights.md)
-- [0019. Report what the bot did through an event file; keep the engine log for people](0019-report-through-an-event-file.md)
-- [0022. Share second-tier builders and pay for them as players do](0022-share-second-tier-builders-and-pay-for-them.md)
+- [0017. Ping the team about big fights on the map](0017-ping-the-team-about-big-fights.md)
+- [0018. Report what the bot did through an event file; keep the engine log for people](0018-report-through-an-event-file.md)
+- [0021. Share second-tier builders and pay for them as players do](0021-share-second-tier-builders-and-pay-for-them.md)
 
 ## Data
 
@@ -45,9 +44,9 @@ number and add it to the list below, under its heading.
 - [0013. Re-simulate replays in bulk on spot instances fed by a queue](0013-re-simulate-in-bulk-on-spot-instances.md)
 - [0014. Take positions from BAR's map metadata](0014-take-positions-from-the-map-metadata.md)
 - [0015. Learn from orders joined with the state just before them](0015-learn-from-orders-joined-with-the-state-before-them.md)
-- [0023. Compute what teams knew at many moments with DuckDB SQL](0023-compute-what-teams-knew-with-duckdb-sql.md)
+- [0022. Compute what teams knew at many moments with DuckDB SQL](0022-compute-what-teams-knew-with-duckdb-sql.md)
 
 ## Evaluation
 
 - [0016. Evaluate on held-out games, split by match, one step per decision](0016-evaluate-on-held-out-games.md)
-- [0020. Check fixed situations with scripted scenarios](0020-check-fixed-situations-with-scripted-scenarios.md)
+- [0019. Check fixed situations with scripted scenarios](0019-check-fixed-situations-with-scripted-scenarios.md)

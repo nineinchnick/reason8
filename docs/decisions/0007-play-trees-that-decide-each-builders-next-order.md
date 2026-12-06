@@ -6,7 +6,7 @@
 ## Context
 
 The bot needs a learned model it can play today, while the policy of
-[ADR 0006](0006-one-policy-decides-what-where-and-on-what.md) is built. The
+[ADR 0006](0006-one-network-decides-building-and-the-army.md) is built. The
 decision table holds every order players gave their builders in the first 20
 minutes of 2,991 re-simulated games, with the builder it went to and the
 team's state, as totals

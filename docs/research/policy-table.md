@@ -4,7 +4,7 @@
 
 The re-simulated games in state format 7 hold what a policy that decides what,
 where and on what
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md))
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md))
 needs, for almost every order. Every one of the 12.5 million structure orders
 has its place and facing; 99.8% of the extractor orders are on a metal spot
 found the way the game finds them; 99.85% of the 12.4 million job orders point
@@ -161,7 +161,7 @@ feature, and a line of walls one order per piece.
 The table numbers both (`batch_index`, `in_batch`, `queue_index`), so a policy
 can be trained and scored per order or per batch; the neural policy decides
 once per step and then the later orders of its batch one after the other
-([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
 [`neural-policy.md`](neural-policy.md)).
 
 ### A strategy per player

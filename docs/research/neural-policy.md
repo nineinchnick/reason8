@@ -39,7 +39,7 @@ What can be used:
   with its vector, strategy, entities and the orders of its batch, read fast
   enough that a run of 10 epochs takes 52 minutes on the RTX 4090.
 - `data/models/neural_policy_v1.pt` and the two ablations: the first policy of
-  [ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md);
+  [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md);
   the one without the strategy runs in the bot's library
   ([`policy-file.md`](../reference/policy-file.md)).
 - The design points ADR 0006 left open, as the record now states them: a place

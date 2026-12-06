@@ -117,7 +117,7 @@ order and what each one talks to.
   for the ablations, `--epochs`, `--training-games`, `--width` for a network
   with every hidden size multiplied); score saved policies on a split against
   the trees and the nearest-candidate baselines
-  ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md),
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test
   vectors the library is checked with (`tests/models/policy_vectors.json`;
@@ -149,7 +149,7 @@ order and what each one talks to.
   ([`army-model-file.md`](army-model-file.md)); export the players' times to
   their first answer to a threat, the bot's reaction delays
   (`ai/Reason8/army_reactions.json`)
-  ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md),
+  ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`army-model.md`](../research/army-model.md)); write how the fight went
   after every moment of the army table, the metal the player's side destroyed
   and lost at the open threats, into `data/datasets/army_v5_outcomes`
@@ -196,7 +196,7 @@ order and what each one talks to.
   builds by the games each played, with an interval per measure; write a
   scenario from a minute of a game the bot played
   ([workflow](workflows.md#scripted-scenarios),
-  [ADR 0020](../decisions/0020-check-fixed-situations-with-scripted-scenarios.md)).
+  [ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|state-trial`
 : The measurements behind the research on balance patches, on the opening meta

@@ -1,4 +1,4 @@
-# 0019. Report what the bot did through an event file; keep the engine log for people
+# 0018. Report what the bot did through an event file; keep the engine log for people
 
 - **Status:** Accepted
 - **Date:** 2026-12-01

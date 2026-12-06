@@ -430,7 +430,7 @@ unit of that type after it. The results are in
 ## The policy table (`policy_v2`)
 
 The orders of `context_v4` with what the policy of
-[ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 decides besides the answer: where a structure goes, what a job is done on, and
 the entities of the game just before the order. Same games, splits, orders and
 builders, with the same keys (`match_id`, `player_slot`, `decision_index`,
@@ -581,8 +581,7 @@ match_id = dataset.match_ids[0]
 rows = dataset.decisions(match_id).filter(pl.col("builder_index") == 0)
 game = dataset.game(match_id)
 views = [
-    game.at(frame, team)
-    for frame, team in rows.select("state_frame", "player_slot").iter_rows()
+    game.at(frame, team) for frame, team in rows.select("state_frame", "player_slot").iter_rows()
 ]
 batch = pad(views, centres=list(zip(rows["builder_x"], rows["builder_z"])))
 ```
@@ -617,7 +616,7 @@ first. A game takes 0.05 s to load and 0.5 ms per order to rebuild.
 
 `reason8.context.team_views_sql` gives the same three groups for many frames
 of one game or several from DuckDB queries over the games' timelines
-([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)):
+([ADR 0022](../decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)):
 
 ```python
 from reason8.context import team_views_sql, views_sql

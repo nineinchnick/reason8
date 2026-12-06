@@ -1,11 +1,11 @@
 # The army model's file
 
 The file the bot's library reads the army model of
-[ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md) from,
-how the library evaluates it, and the test vectors that check it. The network
-and its training are in [`army-model.md`](../research/army-model.md); what the
-bot does with it is in [`in-game.md`](in-game.md#answering-threats). The code
-is `reason8/army/export.py`, `ai/native/Network.h` and
+[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
+from, how the library evaluates it, and the test vectors that check it. The
+network and its training are in [`army-model.md`](../research/army-model.md);
+what the bot does with it is in [`in-game.md`](in-game.md#answering-threats).
+The code is `reason8/army/export.py`, `ai/native/Network.h` and
 `ai/native/ArmyModel.h`.
 
 ```sh

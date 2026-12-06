@@ -42,8 +42,8 @@ What can be used:
 ## The outcome of a moment
 
 A moment is when a team decides about its open threats
-([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)). Its
-outcome is three sums of metal cost over the units destroyed after it:
+([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)).
+Its outcome is three sums of metal cost over the units destroyed after it:
 
 `killed`
 : Enemy units the player's side destroyed.

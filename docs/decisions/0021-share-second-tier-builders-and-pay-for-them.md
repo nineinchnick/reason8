@@ -1,4 +1,4 @@
-# 0022. Share second-tier builders and pay for them as players do
+# 0021. Share second-tier builders and pay for them as players do
 
 - **Status:** Accepted
 - **Date:** 2026-12-03
@@ -14,7 +14,7 @@ metal, mostly before the gift, and those are served sooner
 
 The policy decides the factory from the role of its start position, an input
 it has in the tables, the model and the library
-([ADR 0006](0006-one-policy-decides-what-where-and-on-what.md)): the bot in
+([ADR 0006](0006-one-network-decides-building-and-the-army.md)): the bot in
 the tech seat techs. Nothing told the other seven to wait for its builders, or
 the tech seat to give them, so each bot stayed on the first tier until it
 teched alone. The engine lets a bot give units and send resources to a

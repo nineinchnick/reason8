@@ -38,7 +38,7 @@ Waits: `reaction_waits_by_team` in the log part counts, per team,
   the reaction delays its idle factories and builders waited out (ADR 0004):
   how many, the seconds in all and the longest. Units standing idle show here.
 
-Army: with an army model (ADR 0017), per team and in all, the threats seen by kind,
+Army: with an army model (ADR 0006), per team and in all, the threats seen by kind,
   the model's decisions and the answers given by kind, units sent, the time from a
   threat's first event to the first answer, the share of threats sent to and of those
   pulled back, units handed back to BARb's manager, and any unit never returned
