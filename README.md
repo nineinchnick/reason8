@@ -167,21 +167,41 @@ the commands of each usual task in order. What is being worked on is in the
 
 ## Roadmap
 
-1. **A bot of its own for builders.** The bot gives its own orders instead of
-   BARb's tasks (done), and one policy decides what to build, where, and on
-   what to work (it plays, but not yet better than the trees)
-   ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
-2. **React to the enemy and win fights.** The bot loses what it builds: at
-   minute 20 it has two extractors standing where BARb has seven. So before
-   anything else it learns to see the enemy and answer it: defend what it has,
-   make the units a fight needs, and control its army itself instead of
-   leaving it to BARb.
-3. **Learn to win by playing.** Starting from the policies learned from
-   replays, improve them from the bot's own headless games and their outcomes,
-   under the same limits
-   ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)).
-4. **The map and the team.** Which areas to hold, and playing with teammates:
-   answering help requests, joining raids, following the captain.
+The work is in three areas of play. They are not steps: each is worked on when
+it is what holds the bot back, and the same two methods apply to all of them.
+
+The methods
+([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
+
+1. **Copy players.** A model is trained to predict what players did in
+   replays. This gives human strategies, but only as good as the average
+   player, and with no sense of what wins.
+2. **Learn from the bot's own games.** The model is improved from the outcomes
+   of headless games it plays itself, under the same limits. An area moves to
+   this method when copying players is not enough.
+
+The areas:
+
+Building: what to build, where, and on what to work
+: *Goal:* an economy at least as large as stock BARb's at 10:00 and 20:00.
+  *Now:* a network trained by copying players decides every builder's and
+  factory's order; it is level with BARb early and behind later.
+
+The army: react to the enemy and win fights
+: *Goal:* the bot keeps what it builds and holds its expansions against stock
+  BARb. *Now:* BARb's own code commands the army. A model that copies players'
+  answers to threats loses more than BARb's army does, so this area is moving
+  to learning from the bot's own games.
+
+The map and the team
+: *Goal:* choosing which areas to hold, and playing with teammates: answering
+  help requests, joining raids, following the captain. *Now:* not started,
+  apart from sharing builders with teammates and map pings.
+
+One network is to decide all of it, with a part of its own for each area
+([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
+The measures and the current numbers are in
+[`evaluation.md`](docs/reference/evaluation.md).
 
 PvE modes (Scavengers, Raptors) and free-for-all games are out of scope for
 now.

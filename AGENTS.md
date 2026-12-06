@@ -61,9 +61,9 @@ bring up what a specialist would check or question, without being asked.
   and held-out losses are apart, whether its size and training length were
   ever varied, and how much data it has for its size. Report it again for
   every new model.
-- At the start of each step of the roadmap, and before a new kind of model or
-  method, write what similar projects did and the options with their costs, in
-  plain words, with a recommendation. Say which standard practice is being
+- When work starts on an area of the roadmap, and before a new kind of model
+  or method, write what similar projects did and the options with their costs,
+  in plain words, with a recommendation. Say which standard practice is being
   skipped and why.
 - When evidence contradicts a recorded decision, or a decision is what holds
   progress back, say so and propose the change. Do not keep working under it.
