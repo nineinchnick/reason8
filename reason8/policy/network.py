@@ -3,7 +3,14 @@
 Inputs are the arrays of `reason8.policy.samples`. Every unit, feature and metal spot is
 encoded on its own by a small two-layer network (`EntityEncoder`) and each group is pooled
 by mean and maximum; with the team's vector and the strategy that gives the torso. There
-is no attention between entities and no memory across decisions.
+is no memory across decisions.
+
+With `Shape.attention_layers` above zero the encoded entities attend to each other
+(`EntityAttention`, a standard pre-norm transformer encoder) before they are pooled and
+before the pointers read them: each entity's encoding becomes a mix of its own and of the
+encodings of the entities it finds relevant. One more token, made from the team's vector
+and the strategy (which hold the deciding builder), goes in with them so that what the
+builder is shapes what is attended to. With none, as by default, no entity sees another.
 
 The orders of a batch are decided one after the other. For order k the torso is combined
 with the previous order of the batch (its answer and where it was) and gives:
@@ -64,9 +71,15 @@ class Shape:
     cell_hidden: int = 64
     use_entities: bool = True
     use_strategy: bool = True
+    attention_layers: int = 0  # layers of attention between the entities
+    attention_heads: int = 4
 
     def to_json(self) -> dict:
-        return asdict(self)
+        document = asdict(self)
+        if self.attention_layers == 0:
+            # files of policies without attention stay as they were
+            del document["attention_layers"], document["attention_heads"]
+        return document
 
     def widened(self, width: float) -> Shape:
         """The shape with every hidden size multiplied by `width`.
@@ -96,6 +109,33 @@ class Shape:
 
 def _mlp(inputs: int, hidden: int, outputs: int) -> nn.Sequential:
     return nn.Sequential(nn.Linear(inputs, hidden), nn.ReLU(), nn.Linear(hidden, outputs))
+
+
+class EntityAttention(nn.Module):
+    """One layer of self-attention between the entities of each sample, then a two-layer
+    network on each entity, both added to what goes in and both after a layer norm (a
+    pre-norm transformer encoder layer). Entities that are not there are not attended to."""
+
+    def __init__(self, size: int, heads: int) -> None:
+        super().__init__()
+        if size % heads:
+            raise ValueError(f"an entity size of {size} does not split into {heads} heads")
+        self.heads = heads
+        self.attention_norm = nn.LayerNorm(size)
+        self.query_key_value = nn.Linear(size, 3 * size)
+        self.attended = nn.Linear(size, size)
+        self.feedforward_norm = nn.LayerNorm(size)
+        self.feedforward = _mlp(size, 4 * size, size)
+
+    def forward(self, tokens: torch.Tensor, present: torch.Tensor) -> torch.Tensor:
+        count, length, size = tokens.shape
+        mixed = self.query_key_value(self.attention_norm(tokens))
+        query, key, value = mixed.view(count, length, 3, self.heads, -1).permute(2, 0, 3, 1, 4)
+        attended = functional.scaled_dot_product_attention(
+            query, key, value, attn_mask=present[:, None, None, :]
+        )
+        tokens = tokens + self.attended(attended.transpose(1, 2).reshape(count, length, size))
+        return tokens + self.feedforward(self.feedforward_norm(tokens))
 
 
 def _offsets(dx: torch.Tensor, dz: torch.Tensor) -> torch.Tensor:
@@ -210,6 +250,13 @@ class Policy(nn.Module):
             torso_inputs += shape.strategy
         if shape.use_entities:
             self.entities = EntityEncoders(shape)
+            if shape.attention_layers > 0:
+                self.context = nn.Linear(torso_inputs, shape.entity)
+                self.attention = nn.ModuleList(
+                    EntityAttention(shape.entity, shape.attention_heads)
+                    for _ in range(shape.attention_layers)
+                )
+                self.attention_norm = nn.LayerNorm(shape.entity)
             torso_inputs += 6 * shape.entity
         self.torso = nn.Sequential(
             nn.Linear(torso_inputs, shape.torso),
@@ -278,9 +325,33 @@ class Policy(nn.Module):
         entities: dict = {}
         if self.shape.use_entities:
             entities = self.entities(batch)
+            if self.shape.attention_layers > 0:
+                entities = self.attend(entities, torch.cat(parts, dim=-1))
             for group in ("units", "features", "spots"):
                 parts.append(_pool(entities[group], entities[f"{group}_present"]))
         return self.torso(torch.cat(parts, dim=-1)), entities
+
+    def attend(self, entities: dict, context: torch.Tensor) -> dict:
+        """`entities` after they attended to each other and to a token made of `context`,
+        the torso's inputs other than the entities (the team's vector and the strategy)."""
+        groups = ("units", "features", "spots")
+        tokens = torch.cat(
+            [self.context(context).unsqueeze(1), *(entities[group] for group in groups)], dim=1
+        )
+        present = torch.cat(
+            [
+                torch.ones_like(entities["units_present"][:, :1]),
+                *(entities[f"{group}_present"] for group in groups),
+            ],
+            dim=1,
+        )
+        for layer in self.attention:
+            tokens = layer(tokens, present)
+        tokens = self.attention_norm(tokens)
+        sizes = [entities[group].shape[1] for group in groups]
+        attended = dict(entities)
+        attended.update(zip(groups, tokens[:, 1:].split(sizes, dim=1), strict=True))
+        return attended
 
     def orders(
         self, torso: torch.Tensor, batch: Mapping[str, torch.Tensor]
@@ -414,4 +485,14 @@ def multiply_adds(shape: Shape) -> int:
             total += key.in_features * key.out_features * (counts[group] - 1)
         # the dot products of the three pointers
         total += 3 * shape.query * (samples.MAX_UNITS + samples.MAX_FEATURES + samples.ANCHORS)
+        if shape.attention_layers > 0:
+            tokens = 1 + sum(counts.values())
+            for layer in model.attention:
+                once = sum(
+                    m.in_features * m.out_features
+                    for m in layer.modules()
+                    if isinstance(m, nn.Linear)
+                )
+                total += once * (tokens - 1)
+                total += 2 * tokens * tokens * shape.entity  # scores and the weighted sums
     return total
