@@ -26,29 +26,27 @@ game, against stock BARb, not by how well it predicts replays
 
 ## Where it stands
 
-An early version plays whole 8v8 games. Gradient-boosted trees decide, for
-each of its builders that has nothing to do, what it does next: a unit or
-building to make, or a job such as repair or reclaim
-([ADR 0007](docs/decisions/0007-play-trees-that-decide-each-builders-next-order.md)).
-Our build of BARb's library gives the commands for them itself, choosing
-places and targets with a simple stand-in until a model decides those; BARb
-still controls the army.
+An early version plays whole 8v8 games. A neural policy decides, for each of
+its builders that has nothing to do, what it does next, where and on what: a
+unit or building to make and its place, or a job such as repair or reclaim and
+its target
+([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
+[ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
+It reads the team's economy and single units, features and metal spots. Our
+build of BARb's library evaluates it and gives the commands itself; BARb still
+controls the army.
 
 The honest numbers:
 
-- On held-out human games the trees predict 61.8% of players' next orders,
-  against 50.8% for the best counting baseline
-  ([`whole-game-model.md`](docs/research/whole-game-model.md)).
+- On held-out human games the policy the bot plays predicts 67.1% of players'
+  next orders over whole games ([`results.md`](docs/results.md)).
 - That does not make a good player. In paired games against stock BARb on
-  Supreme Isthmus, with the human-like limits off, the bot has built 96% of
-  BARb's metal value at 10:00 and 44% at 20:00, and it has about a third of
-  BARb's extractors at 20:00
+  Supreme Isthmus, with the human-like limits off and its orders carried out
+  as a player's, the first policy has built 100% of BARb's metal value at
+  10:00 and 56% at 20:00
   ([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
-  Carrying out the model's orders as a player would (a gap between structures
-  that blow up, shipyards on water, reclaiming trees, as many units as a
-  player's factory order makes) raised it at 10:00 and 15:00 more than at
-  20:00; its front positions still fall once BARb's army comes, and its army,
-  BARb's to command, stays at home.
+  Its front positions fall once BARb's army comes, and its army, BARb's to
+  command, stays at home.
 - Whether what it builds looks human, the classifier of
   [ADR 0003](docs/decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
   has not been measured on the model's games.
@@ -56,16 +54,9 @@ The honest numbers:
   and loses no command
   ([`command-governor.md`](docs/research/command-governor.md)).
 
-The next model is one policy that decides what, where and on what together and
-reads single units and the map
-([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
-Its first version runs in the library and plays whole games
-(`bot build --policy`); deciding one order at a time, its orders carried out
-as a player's, it plays as well as the trees or better (56% of BARb's built
-metal at 20:00 against 44%, within intervals that overlap), and with batches
-it builds long rows of wind turbines, metal makers and dragon's teeth
+With batches of several orders a decision the policy builds long rows of wind
+turbines, metal makers and dragon's teeth
 ([`evaluation.md`](docs/reference/evaluation.md#orders-carried-out-as-a-players)).
-The trees stay the default for now.
 
 ## How it works
 
@@ -133,9 +124,10 @@ over by hand. After an engine update, build and copy again.
 [`workflows.md`](docs/reference/workflows.md#playing-a-lobby-game-with-the-bot)
 has the commands.
 
-The learned model's file is trained from players' data and is not published.
-Without it, the bot plays a stand-in that only knows how often players'
-builders of each kind got each answer in each minute.
+Building a bot that plays needs the neural policy's file, the model that
+decides the bot's orders. It is trained from players' data and is not
+published, so a playing bot cannot be built from this repo alone:
+`reason8 bot build` stops without it.
 
 ## Getting started
 
@@ -244,7 +236,7 @@ reason8/              # the Python package and the `reason8` command (cli.py)
   cloud/              #   re-simulating replays on spot instances
   openings/           #   openings, first contact, the opening dataset
   context/            #   the decision table and what the state adds
-  models/             #   counting baselines, the builders' trees, their evaluation
+  models/             #   counting baselines and how models are scored
   policy/             #   the neural policy: its samples, network, training, scores
   bot/                #   building and checking the Reason8 AI
   evaluation/         #   paired games between the AIs and their comparison

@@ -102,21 +102,14 @@ order and what each one talks to.
   table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
-`model train|score|vectors`
-: Train the builders' model on the decision table and write the file the bot
-  evaluates; score saved models on a split; write the test vectors the bot's
-  evaluator is checked against
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
-  [`builder-model.md`](builder-model.md)).
-
 `policy prepare|train|score|export|vectors|rollout`
 : Write the samples the neural policy learns from (every step of the decision
-  table with its entities, its strategy and the orders of its batch, and the
-  trees' scores of the held-out steps, into `data/cache/policy_samples_v2`);
-  train the policy by imitation on the GPU (`--no-entities`, `--no-strategy`
-  for the ablations, `--epochs`, `--training-games`, `--width` for a network
-  with every hidden size multiplied); score saved policies on a split against
-  the trees and the nearest-candidate baselines
+  table with its entities, its strategy and the orders of its batch, into
+  `data/cache/policy_samples_v2`); train the policy by imitation on the GPU
+  (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
+  `--training-games`, `--width` for a network with every hidden size
+  multiplied); score saved policies on a split against the first of them and
+  the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test
@@ -155,7 +148,7 @@ order and what each one talks to.
   and lost at the open threats, into `data/datasets/army_v5_outcomes`
   ([`army-dataset.md`](army-dataset.md#the-outcome-of-each-moment)); and
   measure on test games how much of that the state at the moment and the
-  player's answer tell, with trees fitted on `--training-parts` chunks of the
+  player's answer tell, with models fitted on `--training-parts` chunks of the
   samples of every gesture, and set answered moments beside those left alone
   ([`army-outcomes.md`](../research/army-outcomes.md)).
 
@@ -163,9 +156,9 @@ order and what each one talks to.
 : Export the bot's reaction delays, how many units a player's factory order
   makes, and what it needs besides the model to decide builders' next orders,
   into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
-  library, `ai/Reason8` and the learned trees, or with `--policy` the neural
-  policy, and with `--army-model` the army model (`--limits-only` builds
-  `BARbLimited`, stock BARb under the bot's limits)
+  library, `ai/Reason8` and the neural policy (`--policy`, by default
+  `neural_policy_v2_no_strategy`), and with `--army-model` the army model
+  (`--limits-only` builds `BARbLimited`, stock BARb under the bot's limits)
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 

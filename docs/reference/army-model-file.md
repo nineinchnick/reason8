@@ -63,8 +63,9 @@ The header holds:
   of format 7, as `army_v2`'s.
 
 `skill_quantiles`
-: The skill quantiles of training, from the trees' file whose team vector it
-  shares.
+: The skill quantiles of training, from the definition of the inputs and
+  answers whose team vector it shares
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)).
 
 `training`
 : When and from which code and samples it was trained, its weights and its

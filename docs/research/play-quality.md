@@ -3,8 +3,8 @@
 The skill we have for a player is the rating of their account (OpenSkill). It
 chooses the training games
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)) and is an
-input of the trees the bot plays
-([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)),
+input of the model the bot plays
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)),
 but many things move it besides how a person plays, it can be gamed, and an
 experienced player on a new account starts low. This document looks for a
 score of how well someone played a game, computed from what they did in it:
@@ -239,7 +239,7 @@ PlayeRank (football)
 
 - An RTS has no engine to measure a move against, so the chess method does not
   carry over directly; the nearest thing we have is the model of
-  [ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md),
+  [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md),
   which could score how likely each of a player's orders is (our reading).
 - What the RTS sources measure is economy management (SQ, idle town centre,
   worker production) and attention (APM, action latency). Both are features

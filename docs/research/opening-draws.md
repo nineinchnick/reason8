@@ -19,7 +19,7 @@ in nineteen of twenty, and the fourth extractor comes a minute later.
 What can be used:
 
 - the rule the bot plays by
-  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md)):
+  ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)):
   until the team has a factory and three extractors, finished or under
   construction, or for its first 2 minutes, an order is drawn among the
   answers of at least 10% and of at least half the most likely one;

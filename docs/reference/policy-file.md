@@ -37,11 +37,13 @@ The header holds:
   only a policy with entities and without the strategy summary.
 
 `inputs`
-: What the inputs are, in the order the network reads them: `answers` (the
-  trees' 561 answers, `<unknown>` last), `numeric` (the names of the vector's
-  numbers, the inputs of the trees' file `builder_v2`), `categorical` (each
-  categorical input's name and categories), `unit_types` (the entities' types,
-  the radar blip's among them), `extractors`, `radar_blip` and `work_tasks`.
+: What the inputs are, in the order the network reads them: `answers` (the 561
+  answers, `<unknown>` last), `numeric` (the names of the vector's numbers),
+  `categorical` (each categorical input's name and categories), all as the
+  definition of the inputs and answers has them
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
+  `unit_types` (the entities' types, the radar blip's among them),
+  `extractors`, `radar_blip` and `work_tasks`.
 
 `settings`
 : The sizes of a sample: 128 units, 256 features, 160 metal spots, 16 orders
@@ -56,7 +58,9 @@ The header holds:
   refused.
 
 `skill_quantiles`
-: The skill quantiles of training, from the trees' file the vector comes from:
+: The skill quantiles of training, from the definition of the inputs and
+  answers
+  ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)):
   the bot is told the 0.9 quantile when the AI option `skill` is empty.
 
 `training`
@@ -118,17 +122,18 @@ samples, written next to the model with its file.
 For `neural_policy_v2_no_strategy`, all 74 orders of the 64 validation steps
 are reproduced. For the policy before it, `neural_policy_v1_no_strategy`,
 reading the file takes 5 ms; a decision (the encoding and one order with every
-head) 0.65 ms on one core of the development machine, built with `-O2`,
-against 1.7 ms for the trees of `builder_v2`, whose file takes 7.3 s to read.
+head) 0.65 ms on one core of the development machine, built with `-O2`.
 
 ## In the bot
 
-`reason8 bot build --policy neural_policy_v2_no_strategy` copies the file to
-`reason8/policy.r8policy` in the AI folder (without `--policy` the trees play,
-as ADR 0007 decides). The library then reads it instead of the trees, gathers
-its inputs from the game as the samples hold them, masks and draws its
-answers, takes the target, metal spot or place it scores highest among those
-the game allows, and queues the later orders of a batch until its stop answer
+`reason8 bot build` copies the file to `reason8/policy.r8policy` in the AI
+folder: by default `neural_policy_v2_no_strategy` from the data directory's
+`models/`, another with `--policy`. It is the only model the bot plays
+([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));
+without the file the build stops. The library reads it, gathers its inputs
+from the game as the samples hold them, masks and draws its answers, takes the
+target, metal spot or place it scores highest among those the game allows, and
+queues the later orders of a batch until its stop answer
 ([`in-game.md`](in-game.md#when-the-model-decides)). In an 8v8 game a decision
 took about 0.8 ms to gather the inputs and 0.9 ms in the network on one core,
 against the 0.65 ms of the test, because the game's decisions have more
