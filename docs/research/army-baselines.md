@@ -7,7 +7,8 @@ when to send army, which and where. The rules it has to beat are weak at
 "whether" and "when to pull back" and fair at "which units" and "where".**
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
-Measured on the table's first version (`army_v1`,
+Measured on the table's first version (`army_v1`, no longer kept: the commands
+below build and read the current table,
 [reference](../reference/army-dataset.md)), which counted a sighting when
 enemy army entered radar rather than sight; it holds the 2,991 games of the
 policy table: 16.4 million army steps (27.8 million gestures with held-button
@@ -62,7 +63,7 @@ of their replays. Code: `reason8/context/army.py`, `army_loader.py`,
 `army_baselines.py`.
 
 ```sh
-uv run reason8 context army              # -> data/datasets/army_v2/
+uv run reason8 context army              # -> data/datasets/army_v5/
 uv run reason8 context army-baselines    # every table below (1.5 min)
 ```
 

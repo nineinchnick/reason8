@@ -25,8 +25,8 @@ clicked orders and on the openings it costs nothing.
 
 What can be used:
 
-- `builder_v2` (`data/models/whole_game/`) is the model the bot played for the
-  whole game until the neural policy replaced it. The trees' code is gone; the
+- `builder_v2` was the model the bot played for the whole game until the
+  neural policy replaced it. Its files and the trees' code are gone; the
   definition of the inputs and answers the policy shares was taken from its
   file, and its inputs are in
   [`context-dataset.md`](../reference/context-dataset.md#the-inputs).
@@ -79,7 +79,8 @@ on 1,200 of the 2,407 training games, drawn with seed 0. `builder_v2_no_skill`
 is the same without skill.
 
 The commands, `reason8 model train` and `reason8 model score`, were removed
-with the trees; to run them again, check out a commit from before:
+with the trees; to run them again, check out a commit from before. The state
+they read, `data/state-v7`, and the table `context_v3` are no longer kept:
 
 ```sh
 uv run reason8 context build --state-dir data/state-v7     # -> data/datasets/context_v3/

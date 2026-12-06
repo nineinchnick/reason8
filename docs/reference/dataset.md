@@ -239,7 +239,6 @@ data/
   state/              # re-simulated games, 10 minutes, state format 5
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.jsonl.gz
     date=2026-11-01/2026-11-01_10-26-55-123_Rosetta 1.4.4_2026.09.03.game.parquet
-  state-v7/           # the first 20 minutes of each game, in format 7
   state-v8/           # whole games in format 8: the input to the current tables
   matches/            # the match dumps, not partitioned
 ```

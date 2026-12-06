@@ -468,6 +468,10 @@ plus a sixtieth of energy):
 
 ## Reproducing it
 
+The models were trained on the samples of `policy_v1`, which are no longer
+kept. The commands now prepare and read the current tables and samples, so
+they train other models than those measured here.
+
 ```sh
 uv run reason8 policy prepare             # about 35 min with 6 processes
 uv run reason8 policy train --epochs 10   # -> data/models/neural_policy_v1.pt

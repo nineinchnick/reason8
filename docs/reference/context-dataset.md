@@ -27,10 +27,10 @@ uv run reason8 context measure --split test    # on context_v2: docs/research/co
 
 `--span` says how far into each game the table goes: `whole` by default, to
 the end of each game's state; 1200 seconds, the span the games of state format
-7 were re-simulated for, builds the earlier `context_v3` from `data/state-v7`;
-or `opening` for each player's opening only, up to their first contact.
-`--keep-roles-of` keeps a count column for every unit role the definition of
-the inputs and answers counts
+7 were re-simulated for, built the earlier `context_v3` from `data/state-v7`
+(neither is kept); or `opening` for each player's opening only, up to their
+first contact. `--keep-roles-of` keeps a count column for every unit role the
+definition of the inputs and answers counts
 ([The inputs and answers the models share](#the-inputs-and-answers-the-models-share)),
 which the neural policy's samples take from the table, besides the roles of
 the table's own games. The openings-only table, `context_v2`, built from the
@@ -70,9 +70,9 @@ The sample
   `replay_file_name`, `map` and `split`. `context-sample.json` next to it says
   how a sample was drawn (the rule is in `reason8 context sample --help`).
   `reason8 headless list` writes their replays for `reason8 headless batch`,
-  which re-simulates them: in state format 8 (`data/state-v8`) whole, in
-  format 7 (`data/state-v7`) the first 20 minutes of each, in format 5
-  (`data/state`) the first 10.
+  which re-simulates them: in state format 8 (`data/state-v8`) whole. Format 7
+  held the first 20 minutes of each (`data/state-v7`, no longer kept), and
+  other games were re-simulated in format 5 (`data/state`) for their first 10.
 
 The players and the build orders
 : The opening dataset (`openings_v2`,
@@ -692,13 +692,13 @@ in the replay's stream), joins each with its command, resolves its target in
 the state tables at its `state_frame`, and writes each game's entity
 timelines. It needs the replay tables, the state tables (format 8; a game of
 format 7 lacks the positions, health and coverage timelines), and the maps and
-game versions in `data/bar` (`7z` reads the map archives). `policy_v1` is the
-same table of `context_v3`, the first 20 minutes of format 7, which took 6
-minutes for the 2,991 games with 8 processes of 50 games each. `policy_v2` is
-14 GB for the 2,986 games, most of it the positions, built in 15 minutes with
-6 processes, 10 games at a time in each (`--games-per-chunk`). A chunk's
-memory grows with its rows: 2.4 GB for the median chunk, at most 4.5 GB for
-all but one, and 14 GB for the heaviest
+game versions in `data/bar` (`7z` reads the map archives). `policy_v1`, no
+longer kept, was the same table of `context_v3`, the first 20 minutes of
+format 7, which took 6 minutes for the 2,991 games with 8 processes of 50
+games each. `policy_v2` is 14 GB for the 2,986 games, most of it the
+positions, built in 15 minutes with 6 processes, 10 games at a time in each
+(`--games-per-chunk`). A chunk's memory grows with its rows: 2.4 GB for the
+median chunk, at most 4.5 GB for all but one, and 14 GB for the heaviest
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild));
 the chunks are kept until the build is done.
 

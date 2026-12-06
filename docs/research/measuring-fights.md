@@ -48,6 +48,10 @@ on.
 
 ## The runs
 
+Of these runs, `data/eval` keeps `army-on`, `army-events-off`,
+`army-events-on`, `opening-draws-after` and `opening-draws-after1` (each with
+`-policy-cap1-no-limits-20`); the others are no longer kept.
+
 Supreme Isthmus, the bot (neural policy `neural_policy_v1_no_strategy`,
 `batch_cap` 1, the human-like limits off) against stock BARb, seeds 1 to 5
 from both sides, 20.5 minutes, 10 games a run:

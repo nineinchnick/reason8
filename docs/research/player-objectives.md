@@ -40,11 +40,12 @@ What can be used:
 
 ## The data
 
-The 2,991 games of `data/state-v7` (state format 7, the first 20 minutes):
-1,346 Supreme Isthmus, 1,346 All That Glitters and 299 Rosetta games, all
-ranked 8v8. The winner, each player's start position and role (front, tech,
-air, sea; a "front/tech" position counts as front) and the split come from the
-opening dataset `openings_v2`
+The 2,991 games of `data/state-v7` (state format 7, the first 20 minutes; no
+longer kept: the command now reads the whole games of `data/state-v8`): 1,346
+Supreme Isthmus, 1,346 All That Glitters and 299 Rosetta games, all ranked
+8v8. The winner, each player's start position and role (front, tech, air, sea;
+a "front/tech" position counts as front) and the split come from the opening
+dataset `openings_v2`
 ([ADR 0014](../decisions/0014-take-positions-from-the-map-metadata.md),
 [ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)); the explicit
 resource and unit shares and the `team_died` and `resign` messages from the
