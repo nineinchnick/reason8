@@ -4,6 +4,7 @@ Every `reason8` command, with its main options. Everything runs as
 `uv run reason8 <command>`; `--help` on any of them says more.
 [`workflows.md`](workflows.md) shows, for each usual task, the commands in
 order and what each one talks to.
+[Machine-learning terms](architecture.md#the-terms).
 
 `download`
 : Download the match dumps and the replays of the training slice, politely
@@ -102,7 +103,7 @@ order and what each one talks to.
   table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
-`policy prepare|train|score|export|vectors|rollout`
+`policy prepare|train|score|export|vectors|rollout|draws`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, into
   `data/cache/policy_samples_v2`); train the policy by imitation on the GPU
@@ -117,7 +118,8 @@ order and what each one talks to.
   with `--model`, a trained policy's, next to it)
   ([`policy-file.md`](policy-file.md)); decide the batches of held-out steps
   from the policy's own earlier orders, as the library does, and set them
-  beside the players' ([workflow](workflows.md#training-the-neural-policy)).
+  beside the players'; compare rules for drawing among early orders with
+  `draws` ([workflow](workflows.md#training-the-neural-policy)).
 
 `army prepare|train|score|rollout|export|vectors|reactions|outcomes|outcome-scores`
 : Write the samples the army model learns from (one per gesture of every
@@ -157,8 +159,10 @@ order and what each one talks to.
   makes, and what it needs besides the model to decide builders' next orders,
   into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
   library, `ai/Reason8` and the neural policy (`--policy`, by default
-  `neural_policy_v2_no_strategy`), and with `--army-model` the army model
-  (`--limits-only` builds `BARbLimited`, stock BARb under the bot's limits)
+  `neural_policy_v2_no_strategy`). The Reason8 build requires an exported
+  `.r8policy` file. `--army-model` also installs an experimental army model,
+  enabled in a game with `army_model=on`. `--limits-only` builds
+  `BARbLimited`, stock BARb under the bot's limits, without a policy
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
@@ -172,14 +176,15 @@ order and what each one talks to.
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|report|openings|breakdown|fights`
-: Play paired 8v8 games against stock BARb; compare their economy at fixed
-  minutes (`--at-seconds`); tell the bot's builds until first contact from
-  human openings with a classifier; break every team's game down by minute
-  (made, lost and where, killed, standing, army, stalls, idle build power),
-  for the bot's games or for human games on a map, with `--summary` the army's
-  measures per AI (extractors, losses at home and at the front, fighters);
-  measure the fights at every threat and the economy at 10:00 of one run, or
-  compare two and say whether they differ
+: Play 8v8 games against stock BARb. For a comparison, play to 20:30
+  (`--minutes 20.5`) and report built metal at 10:00 and 20:00 in separate
+  reports (`--at-seconds 600` and `--at-seconds 1200`). Tell the bot's builds
+  until first contact from human openings with a classifier; break every
+  team's game down by minute (made, lost and where, killed, standing, army,
+  stalls, idle build power), for the bot's games or for human games on a map,
+  with `--summary` the army's measures per AI (extractors, losses at home and
+  at the front, fighters); measure the fights at every threat and the economy
+  at 10:00 of one run, or compare two and say whether they differ
   ([workflow](workflows.md#paired-evaluation-games)).
 
 `eval scenario|scenario-compare|scenario-from-state`
@@ -191,16 +196,17 @@ order and what each one talks to.
   ([workflow](workflows.md#scripted-scenarios),
   [ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
-`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|state-trial`
+`analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|pings|state-trial`
 : The measurements behind the research on balance patches, on the opening meta
   of each start position, on how many actions per minute people take, on how
   long they take to give an idle unit new orders, on scores of how well a
   player played the opening, on objectives per player (the game's milestones
   and strikes, and measures by role, against the team's result), on how many
   orders one action holds, and on army orders, threats, the answers to them
-  and fights (`--report` prints the tables); and a trial of a new state
-  format: what whole games cost and what the new lines add (`--verify` checks
-  the games played, the report compares them with their earlier runs)
+  and fights, and on how often players ping the map near threats (`--report`
+  prints the tables). Run a trial of a new state format: what whole games cost
+  and what the new lines add (`--verify` checks the games played, the report
+  compares them with their earlier runs)
   ([workflow](workflows.md#a-trial-of-a-new-state-format)).
 
 ## Using the S3 bucket

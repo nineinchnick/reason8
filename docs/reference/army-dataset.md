@@ -1,11 +1,11 @@
 # The army table (`army_v5`)
 
-What a first army model learns from. The model answers threats: it sends
-groups of army units to a front attack, a raid, a hurt commander or an enemy
-seen near the base, and pulls them back, while BARb's military manager keeps
-scouting, attacking and unit micro. The table has every army order of the
-policy table's games as a step, every threat with what the player did about
-it, the points per threat the rules of
+What the experimental army model learns from. The model answers threats: it
+sends groups of army units to a front attack, a raid, a hurt commander or an
+enemy seen near the base, and pulls them back, while BARb's military manager
+keeps scouting, attacking and unit micro. The table has every army order of
+the policy table's games as a step, every threat with what the player did
+about it, the points per threat the rules of
 [`army-baselines.md`](../research/army-baselines.md) are scored at, and the
 moments a team decides at for all its open threats together, with what the
 player did. Same games, splits and entity timelines as the policy table
@@ -17,12 +17,14 @@ threats come from
 `reason8/context/army.py`, `army_loader.py`, `army_baselines.py`, with the
 threats and hurt events of `reason8/analysis/army.py` and what happened at
 each threat of `reason8/analysis/threat_outcomes.py`.
+[Machine-learning terms](architecture.md#the-terms).
 
 `army_v5` holds whole games of state format 8: units placed each second,
 structures' health, destroyed structures forgotten once seen gone, and each
 threat's outcome. `army_v2`, built from the first 20 minutes of format 7, is
-the table the army model the bot plays was trained on; `army_v3` is a table of
-format 7 of the same kind (the data directory's `army_v2` points to it).
+the table used to train `army_v2`, the model from the experiments on answering
+threats together. `army_v3` is a later table of the same format.
+[`answering-threats-together.md`](../research/answering-threats-together.md).
 
 ```sh
 uv run reason8 context army              # policy_v2 + data/state-v8 -> data/datasets/army_v5/

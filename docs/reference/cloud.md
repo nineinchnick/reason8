@@ -48,7 +48,7 @@ sequenceDiagram
     Worker->>Bucket: its log
     Worker->>Group: terminate itself, shrink the group by one
     Person->>Commands: status
-    Person->>Commands: sync pull state
+    Person->>Commands: sync pull state-v8
 ```
 
 ```sh
@@ -56,9 +56,9 @@ export REASON8_S3_URI=s3://<bucket>
 uv run reason8 cloud up                     # once, and after each code change
 uv run reason8 cloud content --data-dir data/bar   # engines, games, maps
 uv run reason8 cloud run --list data/workers/context.txt --instances 10 \
-    --max-frame 36000 --out-area state-v7
+    --out-area state-v8
 uv run reason8 cloud status                 # as often as you like
-uv run reason8 sync pull state-v7           # the results, into data/state-v7
+uv run reason8 sync pull state-v8           # the results, into data/state-v8
 uv run reason8 cloud down                   # stop early; --purge, --delete
 ```
 

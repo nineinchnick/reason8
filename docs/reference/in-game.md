@@ -14,8 +14,8 @@ ships with BAR, and the scripts mentioned here.
 - **A BARb variant under its own short name works.** We build BARb's library
   ourselves, add the game's BARb scripts with hooks in two of them, and
   install it as the Skirmish AI `Reason8`. It loads next to stock BARb and
-  plays against it headlessly. With the engine's own library instead, it needs
-  no C++ build at all.
+  plays against it headlessly. The engine's own library can load the scripts
+  for comparison, with BARb deciding the orders.
 - **The model decides each builder's next order, and where and on what.** For
   the whole game the bot, as one player, decides the next order for every unit
   with build power that has nothing to do, by consulting one model, and our
@@ -25,14 +25,12 @@ ships with BAR, and the scripts mentioned here.
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   which decides the answer, its target, metal spot or place and facing, and
   whether another order of the batch follows; the library evaluates it in
-  plain C++ from a 2.3 MB file, with inputs gathered from the live game as its
-  samples hold them, checked against the state export, in about 1.7 ms a
-  decision. This is the bot's only mode: it is meant to be a player of its
-  own, not BARb with a learned start. With one order a decision and its orders
-  carried out as a player's, it keeps up with BARb to 10:00 and falls behind
-  after; with batches it drags long rows of wind turbines, metal makers and
-  dragon's teeth
-  ([`evaluation.md`](evaluation.md#orders-carried-out-as-a-players)).
+  plain C++ from a policy file, with inputs gathered from the live game as its
+  samples hold them and checked against the state export. Stock BARb's
+  military manager controls the army in the default build. The separate army
+  model is available for experiments
+  ([Answering threats](#answering-threats)). The latest comparison is in
+  [The shipped policy against BARb](evaluation.md#the-shipped-policy-against-barb).
 - **An opening table came first, and is retired.** The first versions played a
   fixed human opening per start position, exported offline from the next-build
   model, with the commander and the first factory, and handed the game to
@@ -49,14 +47,15 @@ ships with BAR, and the scripts mentioned here.
   budget and lets the scripts read the game as it is.** A command governor
   holds the commands that do not fit the budget of
   [ADR 0004](../decisions/0004-play-under-human-like-limits.md) and sends them
-  later in order, so nothing is lost and BARb keeps playing; the scripts read
-  the current wind, the team's economy and its standing units. See
-  [Our BARb library](#our-barb-library).
+  when the budget allows. The event file records commands replaced or dropped.
+  The scripts read the current wind, the team's economy and its standing
+  units. See [Our BARb library](#our-barb-library).
 - **Past the tables, our own build of BARb's library was the route that covers
   everything.** A script-to-widget bridge also works, but only adds a little
   state and cannot limit commands. See [Past the tables](#past-the-tables).
+  [Machine-learning terms](architecture.md#the-terms).
 
-## The options
+## Options tested before the policy
 
 Each option is judged on the same points: how a decision gets into the game,
 how long that takes, what the bot can see, how it is installed and whether it
@@ -97,7 +96,7 @@ Limits
 : Only decisions that are known before the game, or that depend on the little
   the scripts can see. The scripts have no file or network access.
 
-### 2. BARb variant that asks a model during the game
+### 2. BARb variant with a model that decides during the game
 
 How decisions get in
 : Two routes. (a) The script calls Lua with `ai.CallUI(text)`; a widget on the
@@ -275,8 +274,8 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 
 `script/hard/reason8/next_order.as`
 : The script side of the model's orders: it finds the start position and its
-  usual metal spots for our library and asks the library for the next order of
-  an idle builder, which the library gives itself
+  usual metal spots for our library and calls it when a builder goes idle. The
+  model decides and the library gives the order
   ([When the model decides](#when-the-model-decides)).
 
 `script/hard/manager/builder.as`, `factory.as`
@@ -290,7 +289,7 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 `base.json`
 : The SHA-256 of the stock scripts those copies were made from.
 
-`reason8 bot build` puts the AI folder together from five sources:
+`reason8 bot build` puts the AI folder together from these sources:
 
 1. the engine's own `AI/Skirmish/BARb/stable/`: the files that come with
    BARb's library;
@@ -308,7 +307,9 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    `neural_policy_v2_no_strategy`), copied to `reason8/policy.r8policy`. It is
    built from players' data and never committed; `reason8_build.json` records
    its name, size and SHA-256. Without it the build stops; only
-   `--limits-only` builds without one.
+   `--limits-only` builds BARbLimited without one;
+6. an optional experimental army model (`--army-model`), copied to
+   `reason8/army.r8army`. The AI option `army_model=on` enables it in a game.
 
 The tables are rows of strings, split by the script when it reads them: the
 480 openings of the retired opening table as nested script arrays made each AI
@@ -790,38 +791,36 @@ Carrying it out
   state of the builder, not of an order, so the first structure of a batch
   sets it for the batch, also when a job comes before it.
 
-Places and targets from the policy
+#### Places and targets from the policy
 
-: The candidates are the same; the policy chooses among them:
+The policy chooses among these candidates:
 
-  - a job: the target the policy's pointer scores highest among the targets
-    the game allows; when it sees none of them (they are beyond the 128 units
-    or 256 features nearest to the builder), the nearest;
-  - an extractor: the free metal spot it scores highest;
-  - a geothermal plant: the free vent nearest to the place it finds most
-    likely;
-  - any other structure: the policy's facing, and the first cell around its
-    three most likely anchors, in the order of the joint probability of anchor
-    and cell, where BARb's site finder finds a site within 16 of the cell's
-    centre (inside the map, free for BARb and the engine with that facing,
-    with the gap BARb's block masks keep around it, not overlapping a site
-    another order of the bot plans, reachable safely), at most 64 tried; when
-    none can, the site BARb's site finder gives within 400 of the most likely
-    one, and when there is none, a site where the structure can stand (below):
-    a shipyard's cells around a builder on land are all on land, which is
-    where every one of the policy's shipyard orders failed before. A place the
-    engine refuses is not tried again for the order, and placing again goes on
-    down the same list; an order without such a list (a geothermal plant, an
-    extractor whose spots the policy did not see) is placed again by the
-    nearest candidate, since the policy's last decision is by then usually
-    another builder's;
-  - a structure of a type the team is already building is helped only for a
-    factory: the policy points at a structure to help build with the answer
-    `assist`, and a build order on an unfinished structure's place helps build
-    it.
+- a job: the target the policy's pointer scores highest among the targets the
+  game allows; when it sees none of them (they are beyond the 128 units or 256
+  features nearest to the builder), the nearest;
+- an extractor: the free metal spot it scores highest;
+- a geothermal plant: the free vent nearest to the place it finds most likely;
+- any other structure: the policy's facing, and the first cell around its
+  three most likely anchors, in the order of the joint probability of anchor
+  and cell, where BARb's site finder finds a site within 16 of the cell's
+  centre (inside the map, free for BARb and the engine with that facing, with
+  the gap BARb's block masks keep around it, not overlapping a site another
+  order of the bot plans, reachable safely), at most 64 tried; when none can,
+  the site BARb's site finder gives within 400 of the most likely one, and
+  when there is none, a site where the structure can stand (below): a
+  shipyard's cells around a builder on land are all on land, which is where
+  every one of the policy's shipyard orders failed before. A place the engine
+  refuses is not tried again for the order, and placing again goes on down the
+  same list; an order without such a list (a geothermal plant, an extractor
+  whose spots the policy did not see) is placed again by the nearest
+  candidate, since the policy's last decision is by then usually another
+  builder's;
+- a structure of a type the team is already building is helped only for a
+  factory: the policy points at a structure to help build with the answer
+  `assist`, and a build order on an unfinished structure's place helps build
+  it.
 
 Batches
-
 : With the policy, an order can be the first of a batch, as a player's drag or
   queue. The policy draws whether the order is the last of its batch with the
   probability its stop answer gives; while it is not, the next order is
@@ -842,7 +841,6 @@ Batches
   does not.
 
 Following it
-
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again
   (built, the target repaired, reclaimed, resurrected or gone), when a guard
@@ -862,7 +860,6 @@ Following it
   commands go is idle all the same.
 
 Carried out
-
 : An order is carried out once it has lasted a second, or once the builder is
   idle again after a build it finished sooner; only then does it enter the
   model's order history. One that ended within a second (nothing started, or a
@@ -871,7 +868,6 @@ Carried out
   changed, and the model decides again for the builder.
 
 Drawn again
-
 : An order that cannot be given (no target for the job, no free metal spot or
   site) sent no command; it is held back for the builder until its next
   decision, 5 s on, when a target may have come, and the choice is drawn again
@@ -880,7 +876,6 @@ Drawn again
   can be given or no answer of 10% is left, at most 10 times.
 
 Waiting, and BARb
-
 : When no possible answer reaches 10%, or none is left after those that cannot
   be given, the most likely answers the mask leaves, below 10% too, are tried
   in their order, at most five: the first that can be given is the order, as a
@@ -1097,9 +1092,13 @@ Events
 
 ### The model's inputs
 
-The library computes every input of the decision table the policy reads when
-it decides, as [`context-dataset.md`](context-dataset.md#the-inputs) defines
-it, so that the model sees in the game what it saw in training:
+The library computes the inputs the policy reads when it decides, so it sees
+in the game what it saw in training. In the default data directory,
+`data/models/whole_game/inputs_and_answers_v2.json` defines their order and
+encoding. The export copies that information into the policy file, and
+`reason8.context.inputs_and_answers` reads the definition for preparation and
+checks.
+[Inputs and answers](context-dataset.md#the-inputs-and-answers-the-models-share).
 
 ```mermaid
 flowchart LR
@@ -1107,7 +1106,7 @@ flowchart LR
     events["idle events,<br/>every frame"]
     script["next_order.as:<br/>start position and role,<br/>BARb's orders"]
     history["the bot's orders:<br/>the model's carried out,<br/>and BARb's"]
-    inputs["the 281 inputs"]
+    inputs["the decision table's inputs"]
     policy["the policy<br/>(Policy.h)"]
     choice["mask and choice<br/>(Choice.h)"]
     engine --> inputs
@@ -1178,10 +1177,9 @@ By the model's state format
 : A model's file names the state format of the entities it was trained on
   (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
   the library gives each model the entities of its format (`LiveEntities.h`).
-  The above is format 7, which a file that names none is of: the models the
-  bot plays today. For a model of format 8, trained on the tables of whole
-  games
-  ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)), a
+  The above is the format 7 view, used when a file names no format. The
+  shipped policy uses format 8, trained on the tables of whole games
+  ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). A
   finished unit that moves is where the export's last position line saw it
   (every 30 frames between the snapshots: the library takes the same), with
   that line's health, and a finished structure has the health the export's
@@ -1567,7 +1565,7 @@ uv run reason8 headless run --data-dir data/bar --threads 1 \
 # 3. optional: play the recorded game again and keep the state, to compare
 #    the live state and the model's inputs with it
 uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
-    --max-frame 7500 --out data/runs/reason8.state.jsonl \
+    --out data/runs/reason8.state.jsonl \
     data/runs/reason8/demos/*.sdfz
 
 # 4. check the game: the model decided, no script errors, the budget kept
@@ -2267,7 +2265,7 @@ current wind, the team's economy and its standing units
 ([Our BARb library](#our-barb-library)), for Linux and Windows, and CI builds
 both.
 
-## What we learned that the next step needs
+## Lessons from the early integration tests
 
 1. **Check every run.** Nothing fails loudly. Use the log and the replay.
 2. **An order is not a build.** BARb sometimes sends a factory order twice (3
@@ -2278,9 +2276,10 @@ both.
    opened with four wind generators and a bot lab in one game, and with three
    solar collectors and a vehicle plant in another. BARb seeds its own random
    numbers from the clock. Evaluation needs several games per setting.
-4. **Placement is shared.** The model's extractors go on the next free spot of
-   those the position's players usually take. Other structures are built next
-   to the builder, and BARb picks the exact site.
+4. **The placement rules changed with the policy.** The early bot used the
+   players' usual metal spots and BARb's sites near the builder. The policy
+   scores its own spots and sites
+   ([Places and targets from the policy](#places-and-targets-from-the-policy)).
 5. **The parser's `kind` is wrong for AI factories.** An AI's factory orders
    carry a position, so `reason8.replays.replay` labels them `structure`. Tell
    factories from the builder's id, as `reason8 bot check` does.
@@ -2302,9 +2301,9 @@ from BARb. The model's bot has not played a lobby game yet.
 
 How it is installed and checked:
 
-- `reason8 bot build` writes into a separate folder, never into the real
-  install: `--data-dir` and `--skirmish-dir` point at a test copy of the
-  game's data, with the same engine and game version as the install. The built
+- Point `reason8 bot build` at a separate test folder. Set `--data-dir` and
+  `--skirmish-dir` to the corresponding paths in a test copy of the game's
+  data, with the same engine and game version as the install. The built
   `Reason8` folder is then copied by hand into the install's
   `engine/<engine>/AI/Skirmish/`. The library has to match the engine, and an
   engine update replaces the engine folder with the AI in it (Apex's README
@@ -2329,17 +2328,17 @@ How it is installed and checked:
 
 ## Not covered
 
-- Legion and Rosetta (only Supreme Isthmus and All That Glitters were played),
-  and more than a few lobby games.
-- A model that runs during the game. The bridge and our own library were
-  measured with a placeholder, not with a model.
+- The lobby tests were limited to a few games on Supreme Isthmus and All That
+  Glitters. Headless comparisons also covered Rosetta
+  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
 - Our library in a lobby game on Linux: only the Windows client was played.
 - The command budget in a game played in real time: in headless games the
   replay records the bot's commands up to a second late, so only the
   governor's own log shows the budget exactly
   ([`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 - Saving and loading a game in the middle.
-- Human command rates to compare with; only BARb's were measured.
+- Human command rates come from a separate replay study
+  ([`apm.md`](../research/apm.md)).
 
 ## Sources
 

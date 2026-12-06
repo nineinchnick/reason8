@@ -18,7 +18,7 @@ follows [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)
 ## What it is used for
 
 The players and the splits
-: The decision table `context_v3` takes its players, their columns (map,
+: The decision table `context_v4` takes its players, their columns (map,
   faction, position, skill, where their opening ends) and the split of each
   game from here, and its rows up to each opening's end are this dataset's
   rows; its orders after the opening are numbered by the same code
@@ -34,12 +34,13 @@ The usual metal spots
 : `reason8 bot export-next-order` finds, for each map and start position, the
   metal spots its players usually take and in which order, from the extractor
   orders of the training split, and writes them to
-  `ai/Reason8/next_order.json`, where the bot places the extractors its model
-  orders. Extractor orders within 64 map units are one spot; a spot is usual
-  for a position when at least 25% of its openings take it, positions with
-  fewer than 20 openings get none, and the spots are ordered by the median
-  rank at which openings took them. Openings whose first buildings are away
-  from their start (below) are left out (`reason8.bot.next_order`).
+  `ai/Reason8/next_order.json`. The library uses them when it falls back to
+  its placement rules. The policy scores candidate spots itself. Extractor
+  orders within 64 map units are one spot; a spot is usual for a position when
+  at least 25% of its openings take it, positions with fewer than 20 openings
+  get none, and the spots are ordered by the median rank at which openings
+  took them. Openings whose first buildings are away from their start (below)
+  are left out (`reason8.bot.next_order`).
 
 Measurements
 : The human side of `reason8 eval openings` (the test split), and the players,

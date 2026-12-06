@@ -5,23 +5,40 @@ plays them, the measures of
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
 A/A test that sets how many games a comparison needs, the comparisons with
 stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
-builders are ordered by the neural policy for the whole game, which decides
-places and targets too; the library gives their commands itself
+network for builders' and factories' orders (the neural policy) also decides
+places and targets. The library gives their commands itself
 ([`in-game.md`](in-game.md#when-the-model-decides)) and carries them out as a
 player would
 ([Orders carried out as a player's](#orders-carried-out-as-a-players)). What
-the policy builds and keeps is in [The neural policy](#the-neural-policy);
-answering threats with the army model, one at a time or all open threats
-together, does not make it keep more of what it builds
-([The army model](#the-army-model)), and built metal at 20:00 cannot tell army
-changes apart in 10 games where the fights at threats can
+the first policy built and kept is in [The neural policy](#the-neural-policy).
+Experiments with either army model found no clear gain in built metal
+([The army model](#the-army-model)). Built metal at 20:00 could not tell army
+changes apart in 10 games where the fights at threats could
 ([Telling runs apart](#telling-runs-apart)); short games from fixed situations
 (a raid, a push, an attack on the commander) show the same in 10 games a
 build, as checks next to those games
 ([Scripted scenarios](#scripted-scenarios)). The sections from
 [The retired opening table](#the-retired-opening-table) to
 [Under human-like limits](#under-human-like-limits) measured the retired
-opening table.
+opening table. [Machine-learning terms](architecture.md#the-terms).
+
+## The shipped policy against BARb
+
+In the latest 20 games against stock BARb, the shipped policy
+(`neural_policy_v2_no_strategy`) had 87% of BARb's built metal at 10:00 and
+37% at 20:00 (95% intervals 84.5–90.1% and 32.9–40.2%), with 94% at 5:00 and
+67% at 15:00 in between. Built metal counts finished units and structures
+still standing at the measurement time. These games were played with the bot's
+default options: the human-like limits on and up to 8 orders a decision. The
+earlier comparisons below were played with the limits off and one order a
+decision, as the commands under [Running it](#running-it) are, so their shares
+are not comparable with these.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
+the result and the comparison rule. The policy's 67.1% accuracy on replays
+held out from training measures how often it predicts the players' next
+orders. Three trainings with nearly identical replay scores played differently
+in games. [Replay scores](../results.md#the-whole-game-all-minutes-policy_v2)
+and [comparison between trainings](../research/policy-on-whole-games.md).
 
 ## Running it
 
@@ -33,13 +50,17 @@ uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
 
-# Reason8 against stock BARb: 10 seeds (the default), two games each, 7 games
-# at a time
+# Reason8 against stock BARb: 10 seeds, two games each, to 20:30
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
+    --minutes 20.5 --ai-option reaction_delays=off \
+    --ai-option command_budget=off --ai-option batch_cap=1 \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
-uv run reason8 eval report data/eval/reason8-vs-barb
+uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 600
+uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
+# the second setup of a comparison: the same without the three --ai-option,
+# the bot with its default options (the limits on, several orders a decision)
 
 # the A/A test: stock BARb against itself, the same way
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
@@ -85,9 +106,10 @@ log, replay (`run/demos/`) and state file.
 ## How a comparison works
 
 Game
-: Two teams of eight AIs on Supreme Isthmus, every team on its recommended
-  start position (`reason8 bot game`), 8.5 minutes of game time. The first
-  ally team plays Armada, the second Cortex.
+: Two sides of eight AIs on Supreme Isthmus, each AI on its recommended start
+  position (`reason8 bot game`). The first side plays Armada, the second
+  Cortex. Use `--minutes 20.5` for the comparison. The command defaults to 8.5
+  minutes, which was used for earlier opening tests.
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
@@ -107,16 +129,19 @@ Measures
   ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)),
   or after the 8-minute opening window. At the last snapshot before that the
   harness takes its metal and energy income, the metal and energy cost of its
-  finished units (`built_metal`, `built_energy`: the value of what it has
-  built) and the number of finished units.
+  finished units still standing (`built_metal`, `built_energy`) and their
+  count. At a fixed minute it takes the same measures at the last snapshot at
+  or before that time.
 
 Report
 : For each measure, the evaluated AI's total over the pairs as a share of the
   opponent's (100% is equal), with a 95% interval from resampling seeds (the
-  16 pairs of a seed share two games). ADR 0003 asks for the economy at 4:00
-  to be at least BARb's, so the report measures every team at 4:00 by default
-  (`--at-seconds` for another time) and gives the economy at each team's own
-  first contact after it, for information.
+  16 position pairs of a seed share two games). Compare the two runs'
+  built-metal shares at 10:00 and 20:00. The change must be at least as good
+  at both times. Pass `--at-seconds 600` and `--at-seconds 1200` in separate
+  reports because the command still defaults to 4:00. It also reports the
+  economy at each player's own first contact for information.
+  [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
 
 ## The A/A test
 
@@ -252,8 +277,8 @@ against 3:31.
 
 ## At fixed minutes
 
-Each team measured at its own first contact is what ADR 0003 asks for, but a
-team that meets the enemy later is measured later.
+These opening-table games were scored at first contact. A team that met the
+enemy later was measured later, giving it longer to build.
 `reason8 eval report --at-seconds` measures every team at the same game time
 from the kept state files. The same 60 games with extractors on the human's
 spots:
@@ -298,9 +323,9 @@ Built metal at 4:00 by position:
 - **The positions differ a lot.** Five are ahead (Armada `P1`, `P6`, `P8`,
   Cortex `P13`, `P14` by 10–34%); the tech positions (Armada `P3`, 66%) and
   Cortex `P9`, `P10`, `P16` (75–80%) are furthest behind.
-- **First contact alone can be gamed.** An AI that is slower to meet the enemy
-  gets measured later. A comparison should report both: at first contact, as
-  ADR 0003 says, and at a fixed minute.
+- **First contact can flatter a slower AI.** The current comparison uses fixed
+  minutes so both sides are given the same time to build.
+  [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
 
 ## Do the openings look human?
 
@@ -467,7 +492,7 @@ under the same limits (`reason8 bot build --limits-only`,
 
 ## The neural policy
 
-**Summary.** The neural policy keeps up with BARb in the opening and falls
+**Summary.** The first neural policy kept up with BARb in the opening and fell
 behind after it. With the limits off it has built 98% of BARb's metal value at
 4:00, 77% at 10:00, 48% at 15:00 and 16% at 20:00. At 15:00 it has 2.2
 extractors against BARb's 7.0, and its teams lose almost everything by 20:00.
@@ -1158,12 +1183,12 @@ with the retired opening table and its openings of the time.
 - Contact before the end: 75% of Reason8's teams and 70% of Reason8Stock's, at
   a median of 4:50 and 5:03.
 
-ADR 0003's second measure, against `BARbLimited` with both on our library (so
-both keep the budget), 10 seeds, 20 games, all played to the end, with the
-retired opening table. It ended its opening at its team's first contact, after
-the 8-minute window or when a commander step stalled for 111 s, the 99%
-quantile of the gap between two structure orders in human openings; "before"
-is the same AI without those ends, the same seeds played again:
+Comparison against `BARbLimited` with both on our library (so both keep the
+budget), 10 seeds, 20 games, all played to the end, with the retired opening
+table. It ended its opening at its team's first contact, after the 8-minute
+window or when a commander step stalled for 111 s, the 99% quantile of the gap
+between two structure orders in human openings; "before" is the same AI
+without those ends, the same seeds played again:
 
 | measure at 4:00 | Reason8 | BARbLimited | share                  | before                 |
 | --------------- | ------- | ----------- | ---------------------- | ---------------------- |
@@ -1274,9 +1299,11 @@ workload to the cloud when it would take this machine more than a night.
 
 ## Not covered
 
-- Only Supreme Isthmus, and only Reason8 as Armada on the first ally team and
-  Cortex on the second; Legion and the other maps are not played.
-- The classifier of ADR 0003 has not been run on the games of the model's bot:
-  its numbers above are from the retired opening table.
-- Win rate: the games end after 8.5 minutes.
-- A run in the cloud: the numbers above are for this machine only.
+- The main comparison uses Supreme Isthmus, with Armada on the first side and
+  Cortex on the second. The whole-game policy study also tested All That
+  Glitters and Rosetta. Legion is outside these comparisons.
+  [Policy trained on whole games](../research/policy-on-whole-games.md).
+- The classifier scores above measured the retired opening table.
+- Measuring win rate needs games that run until a side wins. The current
+  comparison ends at 20:30.
+- The game timings above come from local runs.

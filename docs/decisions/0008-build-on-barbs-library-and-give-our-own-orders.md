@@ -14,15 +14,15 @@ replaced BARb's army control with its own and lost to stock BARb twice before
 reverting ([`related-work.md`](../research/related-work.md)).
 
 We compared the ways to get a model's decisions into a running game
-([`in-game.md`](../reference/in-game.md#the-options)). A Lua AI is part of the
-game archive and sees the whole map; a widget plays a human's slot, needs a
-client per bot and loses its network and, at the host's choice, its right to
-give orders; a bridge from BARb's scripts to a widget worked but is a second
-thing to install and cannot limit commands. A variant of BARb under its own
-short name loads next to stock BARb, and our own build of its library took
-under 7 minutes on four cores. A command governor of about 200 lines in front
-of the one engine callback every command goes through holds the bot to the
-action budget with no command lost
+([`in-game.md`](../reference/in-game.md#options-tested-before-the-policy)). A
+Lua AI is part of the game archive and sees the whole map; a widget plays a
+human's slot, needs a client per bot and loses its network and, at the host's
+choice, its right to give orders; a bridge from BARb's scripts to a widget
+worked but is a second thing to install and cannot limit commands. A variant
+of BARb under its own short name loads next to stock BARb, and our own build
+of its library took under 7 minutes on four cores. A command governor of about
+200 lines in front of the one engine callback every command goes through holds
+the bot to the action budget with no command lost
 ([`command-governor.md`](../research/command-governor.md)).
 
 BARb decides through managers for builders, factories, the economy and the

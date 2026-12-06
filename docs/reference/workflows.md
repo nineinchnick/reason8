@@ -8,6 +8,7 @@ commands. The overview of how they fit together is in the
 [README](../../README.md#how-it-works); every command is listed in
 [`commands.md`](commands.md), and has more in
 `uv run reason8 <command> --help`.
+[Machine-learning terms](architecture.md#the-terms).
 
 The parts that appear in the diagrams:
 
@@ -307,13 +308,13 @@ flowchart LR
     list["list of replays"]
     queue[("SQS queue<br/>one game each")]
     workers["spot instances<br/>reason8 cloud worker"]
-    bucket[("bucket<br/>replays/, state-v7/")]
-    local[("data/state-v7/")]
+    bucket[("bucket<br/>replays/, state-v8/")]
+    local[("data/state-v8/")]
     list -- "cloud run" --> queue
     queue --> workers
     bucket -- "replays" --> workers
     workers -- "state files, tables" --> bucket
-    bucket -- "sync pull state-v7" --> local
+    bucket -- "sync pull state-v8" --> local
 ```
 
 ```sh
@@ -321,14 +322,14 @@ uv run reason8 sync push replays            # the replays of the list, if not th
 uv run reason8 cloud up                     # the stack, at the pushed HEAD
 uv run reason8 cloud content --data-dir data/bar   # engines, games, maps
 uv run reason8 cloud run --list data/workers/context.txt --instances 10 \
-    --max-frame 36000 --out-area state-v7
+    --out-area state-v8
 uv run reason8 cloud status
-uv run reason8 sync pull state-v7           # -> data/state-v7
+uv run reason8 sync pull state-v8           # -> data/state-v8
 ```
 
 A list written for local machines works unchanged: only the replays' names
 count. Games whose state is already in the bucket are left out, so pushing the
-local state first (`reason8 sync push state-v7`) keeps them from being played
+local state first (`reason8 sync push state-v8`) keeps them from being played
 again.
 
 ## Rebuilding the tables from state format 8
@@ -394,7 +395,7 @@ sequenceDiagram
     Context->>Data: compares rows of some games with the state tables
     Person->>Context: context measure --split test
     Context->>Context: train models with and without each kind of context
-    Context-->>Person: top-1, top-3 and log-loss against the baselines
+    Context-->>Person: prediction scores against simple rules
 ```
 
 ```sh
@@ -407,10 +408,11 @@ uv run reason8 context build --span opening --state-dir data/state \
 uv run reason8 context measure --split test   # reads context_v2 by default
 ```
 
-The policy's samples and the exports read the definition of the inputs and
-answers the models share
-([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)),
-a file in the data directory that no command writes.
+Sample preparation and the exports read
+`data/models/whole_game/inputs_and_answers_v2.json` in the default data
+directory. The file defines the models' shared inputs and the policy's
+possible orders.
+[Inputs and answers](context-dataset.md#the-inputs-and-answers-the-models-share).
 
 ## Training the neural policy
 
@@ -465,9 +467,10 @@ training played
 ## Exporting for the bot and building it
 
 After a new model or dataset, and whenever the game version the bot plays
-changes. The exports write data files into `ai/Reason8`; the build puts the AI
-folder together from BARb, our library and those files, and installs it into a
-headless engine or a BAR install ([`in-game.md`](in-game.md#what-we-built)).
+changes. The exports write data files into `ai/Reason8`. The build puts the AI
+folder together from BARb, our library, those files and the policy. It writes
+to the engine copy or Skirmish AI directory you specify.
+[`in-game.md`](in-game.md#what-we-built).
 
 ```mermaid
 sequenceDiagram
@@ -573,14 +576,14 @@ uv run reason8 headless run --data-dir data/bar --threads 2 \
     --run-dir data/runs/team-isthmus --timeout 1500 \
     data/runs/team-isthmus/script.txt
 uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
-    --max-frame 7500 --out data/runs/team-isthmus.state.jsonl \
+    --out data/runs/team-isthmus.state.jsonl \
     data/runs/team-isthmus/demos/*.sdfz
 uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
     --state data/runs/team-isthmus.state.jsonl \
     --policy-table data/datasets/policy_v2
-# --policy-table: the table whose unit types number the models' inputs (the
-# default, policy_v1, is that of the first policy)
+# --policy-table: pass policy_v2 for the shipped policy; the command defaults
+# to policy_v1, the table the first policy used
 # --state also compares the logged vector of the decision table's inputs,
 # named by the definition of the inputs and answers (--inputs to name another)
 # compute the policy's stop answers again from the logged inputs
@@ -601,16 +604,18 @@ command.
 
 ## Paired evaluation games
 
-To judge a change of the bot where it counts: its economy at fixed minutes
-against stock BARb on the same spots
-([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md);
-[`evaluation.md`](evaluation.md) has the commands of every comparison so far).
-Each seed is played twice with the sides swapped; a comparison is 10 seeds a
-run, the run without the change played in the same batch. `eval breakdown`
-says where the economy went, minute by minute, and does the same for human
-games. `eval fights` compares two runs by the fights at every threat and the
-economy at 10:00, and says whether they differ; a run against its repeat is
-the null test ([`evaluation.md`](evaluation.md#telling-runs-apart)).
+Judge a change on the metal value of finished units and structures still
+standing at 10:00 and 20:00, as a share of stock BARb's. A change must be at
+least as good at both minutes. Each run plays 10 seeds from both sides to
+20:30, with the run without the change played in the same batch.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) and
+[`evaluation.md`](evaluation.md).
+
+`eval breakdown` says where the economy went, minute by minute, and does the
+same for human games. `eval fights` compares two runs by the fights at every
+threat and the economy at 10:00, and says whether they differ; a run against
+its repeat is the null test
+([`evaluation.md`](evaluation.md#telling-runs-apart)).
 
 ```mermaid
 sequenceDiagram
@@ -638,7 +643,10 @@ uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
     --minutes 20.5 --timeout 1800 --seeds 10 --jobs 7 \
+    --ai-option reaction_delays=off --ai-option command_budget=off \
+    --ai-option batch_cap=1 \
     --out data/eval/reason8-vs-barb
+uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 600
 uv run reason8 eval report data/eval/reason8-vs-barb --at-seconds 1200
 uv run reason8 eval breakdown data/eval/reason8-vs-barb \
     --out data/eval/reason8-vs-barb/breakdown
@@ -741,12 +749,10 @@ units; `result.json` says so.
 
 ## Playing a lobby game with the bot
 
-To play with the bot yourself, in the BAR client, and look at the game
-afterwards, for example in the Windows client
-([`in-game.md`](in-game.md#installing-it-in-a-real-game)). Our tools never
-write into the real install: the bot is built into a test copy of the game's
-data with the same engine and game version, and copied into the install by
-hand.
+To play with the bot in the BAR client, point the build at a test copy of the
+game's data with the same engine and game version. Then copy the AI folder
+into the BAR install by hand. The build writes to the path you supply.
+[`in-game.md`](in-game.md#installing-it-in-a-real-game).
 
 ```mermaid
 sequenceDiagram
@@ -785,8 +791,9 @@ uv run reason8 bot check "<BAR install>/data/demos/GAME.sdfz" \
 
 `reason8 bot check` gives, per Reason8 team, what came of the model's
 decisions, the reaction waits and the command governor's budget. To compare
-the logged state and the model's inputs with the game, play the replay again
-headlessly (`reason8 headless setup --replay`, then
+the model's inputs, set the AI option `log_inputs=on` before starting the
+lobby game. Then play the replay again headlessly
+(`reason8 headless setup --replay`, then
 `reason8 headless run --snapshots --out STATE`) and add `--state STATE` and
 `--policy-table data/datasets/policy_v2`; the vector of the decision table's
 inputs is then compared too.
