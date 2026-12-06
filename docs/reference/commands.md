@@ -111,8 +111,10 @@ order and what each one talks to.
   the state tables, `--state-dir`); train the policy by imitation on the GPU
   (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
   `--training-games`, `--width` for a network with every hidden size
-  multiplied); score saved policies on a split against the first of them and
-  the nearest-candidate baselines
+  multiplied, `--entity-size` for the size of an entity's encoding,
+  `--attention-layers` and `--attention-heads` for attention between the
+  entities, which the library cannot evaluate yet); score saved policies on a
+  split against the first of them and the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test

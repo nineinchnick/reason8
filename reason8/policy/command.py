@@ -96,6 +96,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument(
         "--width", type=float, default=None, help="every hidden size of the network, times this"
     )
+    trainer.add_argument(
+        "--entity-size", type=int, default=None, help="the size of an entity's encoding"
+    )
+    trainer.add_argument(
+        "--attention-layers",
+        type=int,
+        default=None,
+        help="layers of attention between the entities (default: 0, none)",
+    )
+    trainer.add_argument("--attention-heads", type=int, default=None)
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -164,6 +174,9 @@ def run(args: argparse.Namespace) -> int:
             ("learning_rate", "learning_rate"),
             ("training_games", "training_games"),
             ("width", "width"),
+            ("entity_size", "entity"),
+            ("attention_layers", "attention_layers"),
+            ("attention_heads", "attention_heads"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
