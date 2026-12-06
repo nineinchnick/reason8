@@ -31,7 +31,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from reason8.army import network, samples
+from reason8.army import command, network, samples
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import autocast, prefetched, to_device
 
@@ -57,7 +57,7 @@ HEADS = ("what", "threat", "units", "anchor", "cell", "command")
 
 @dataclass
 class Config:
-    name: str = "army_v6"
+    name: str = command.NAME
     epochs: float = 4.0
     batch: int = 1024
     learning_rate: float = 1e-3

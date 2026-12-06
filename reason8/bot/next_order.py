@@ -39,8 +39,14 @@ from sklearn.neighbors import KDTree
 from reason8.bot import engine_log
 from reason8.bot.events import Event
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
-from reason8.openings.dataset import BUILT_AWAY_DISTANCE, INCLUDED, first_places_distances
-from reason8.paths import REPO_ROOT, data_dir
+from reason8.openings.dataset import (
+    BUILT_AWAY_DISTANCE,
+    INCLUDED,
+    dataset_dir,
+    first_places_distances,
+)
+from reason8.openings.dataset import NAME as OPENING_DATASET
+from reason8.paths import REPO_ROOT
 
 DEFAULT_OUT_DIR = REPO_ROOT / "ai" / "Reason8"
 NEXT_ORDER_NAME = "next_order.json"
@@ -272,7 +278,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--data-dir", required=True, help="content dir with the game (reason8 headless setup)"
     )
     parser.add_argument("--game", required=True, help="the game version the AI will play")
-    parser.add_argument("--dataset", type=Path, default=None, help="default: openings_v2")
+    parser.add_argument("--dataset", type=Path, default=None, help=f"default: {OPENING_DATASET}")
     parser.add_argument(
         "--out-dir",
         type=Path,
@@ -286,7 +292,7 @@ def write(path: Path, document: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    dataset = args.dataset or data_dir() / "datasets" / "openings_v2"
+    dataset = args.dataset or dataset_dir()
     unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
     orders, openings, starts, built_away = load_openings(dataset, extractor_names(unit_defs))
     next_order = export_next_order(orders, openings, starts, unit_defs)

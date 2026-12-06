@@ -63,6 +63,7 @@ import polars as pl
 from reason8.context.table import game_states, state_dir, state_stem
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import tables as state_tables
+from reason8.openings import dataset as openings
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
@@ -1060,7 +1061,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--openings",
         type=Path,
-        help="the opening dataset (default: <data dir>/datasets/openings_v2)",
+        help=f"the opening dataset (default: <data dir>/datasets/{openings.NAME})",
     )
     parser.add_argument(
         "--content-dir", type=Path, help="installed game versions (default: <data dir>/bar)"
@@ -1088,7 +1089,7 @@ def run(args: argparse.Namespace) -> int:
     paths = build(
         out_dir,
         states=args.state_dir or state_dir(),
-        openings_dir=args.openings or data_dir() / "datasets" / "openings_v2",
+        openings_dir=args.openings or openings.dataset_dir(),
         content_dir=args.content_dir or data_dir() / "bar",
         tables=args.tables,
         workers=args.workers,
