@@ -134,8 +134,8 @@ def _unit_classes(data: Path, policy: Path) -> tuple[dict, dict]:
 class TableGame:
     """One game of the bot as the army table would have it, from its state and replay: with
     `format_8` as from state format 8, else as format 7 placed units. The unit types and
-    metal spots are those of the policy table `policy` (by default the table of the models
-    the bot plays today, `reason8.analysis.army.POLICY_TABLE`)."""
+    metal spots are those of the policy table `policy` (by default the current one,
+    `reason8.context.army.POLICY_TABLE`, which the models the bot plays are trained on)."""
 
     def __init__(
         self,
@@ -151,7 +151,7 @@ class TableGame:
         from reason8.replays.tables import replay_tables
 
         data = data or data_dir()
-        policy = policy or data / "datasets" / analysis.POLICY_TABLE
+        policy = policy or data / "datasets" / context_army.POLICY_TABLE
         types = pl.read_parquet(policy / "unit_types.parquet").sort("type")
         vocabulary = types["unit_def"].to_list()
         extractors = types.filter("extractor")["unit_def"].to_list()

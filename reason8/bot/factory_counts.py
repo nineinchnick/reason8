@@ -48,11 +48,11 @@ from pathlib import Path
 
 import polars as pl
 
-from reason8.context.table import state_dir
+from reason8.context.table import NAME as DECISION_TABLE
+from reason8.context.table import STATE_AREA, state_dir
 from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_OUT = REPO_ROOT / "ai" / "Reason8" / "factory_counts.json"
-DEFAULT_CONTEXT = "context_v3"
 SPLITS = ("train", "validation", "test")
 #: The phases of the game the counts are measured by, as the end of each in seconds; the
 #: bot keeps the last one after it.
@@ -400,10 +400,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--context",
         type=Path,
-        help=f"the decision table (default: <data dir>/datasets/{DEFAULT_CONTEXT})",
+        help=f"the decision table (default: <data dir>/datasets/{DECISION_TABLE})",
     )
     parser.add_argument(
-        "--state", type=Path, help="the re-simulated games' state (default: <data dir>/state-v8)"
+        "--state",
+        type=Path,
+        help=f"the re-simulated games' state (default: <data dir>/{STATE_AREA})",
     )
     parser.add_argument(
         "--game-data", type=Path, default=Path("data/bar"), help="the installed game content"
@@ -417,7 +419,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    context = args.context or data_dir() / "datasets" / DEFAULT_CONTEXT
+    context = args.context or data_dir() / "datasets" / DECISION_TABLE
     state = args.state or state_dir()
     if not context.is_dir():
         raise SystemExit(f"no decision table at {context}: run `reason8 context build`")

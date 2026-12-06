@@ -66,6 +66,7 @@ import numpy as np
 import polars as pl
 
 from reason8.context import builders
+from reason8.context import table as decision_table
 from reason8.context.table import game_states, state_dir, state_stem, unit_changes
 from reason8.headless import tables as state_tables
 from reason8.markdown import table
@@ -881,7 +882,9 @@ def report(scores: pl.DataFrame, later: pl.DataFrame | None = None) -> str:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--state-dir", type=Path, help="default: <data dir>/state")
+    parser.add_argument(
+        "--state-dir", type=Path, help=f"default: <data dir>/{decision_table.STATE_AREA}"
+    )
     parser.add_argument(
         "--tables", type=Path, help="the replay tables (default: <data dir>/tables)"
     )
@@ -894,7 +897,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--builder-types",
         type=Path,
         help="the builder types of every game version, as the decision table keeps them "
-        "(default: <data dir>/datasets/context_v2/builder_types.parquet)",
+        f"(default: <data dir>/datasets/{decision_table.NAME}/builder_types.parquet)",
     )
     parser.add_argument(
         "--apm", type=Path, help="actions per minute (default: <data dir>/apm/minutes.parquet)"
@@ -919,8 +922,7 @@ def run(args: argparse.Namespace) -> int:
         out_dir,
         states=args.state_dir or state_dir(),
         openings_dir=args.openings or openings.dataset_dir(),
-        types_path=args.builder_types
-        or data_dir() / "datasets" / "context_v2" / "builder_types.parquet",
+        types_path=args.builder_types or decision_table.dataset_dir() / "builder_types.parquet",
         tables=args.tables,
         apm_minutes=args.apm or data_dir() / "apm" / "minutes.parquet",
     )

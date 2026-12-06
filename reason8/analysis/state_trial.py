@@ -14,11 +14,11 @@ Usage::
 
 A trial plays the first games of the context sample (``reason8 headless list --first``) to
 their end in state format 8, and compares them with the 20-minute format 7 runs of the same
-games (``--baseline``, the batch log of ``data/state-v7``). ``--verify`` runs the checks of
-``reason8 headless tables --check`` on each game whose tables are there and that is not
-checked yet, and records them with the sizes of its state file per kind of line in
-``checks.jsonl``; with ``--prune`` it then deletes the state file (the JSON lines), which a
-trial does not keep. The report has:
+games (``--baseline``, the batch log of ``data/state-v7``, a folder no longer kept).
+``--verify`` runs the checks of ``reason8 headless tables --check`` on each game whose
+tables are there and that is not checked yet, and records them with the sizes of its state
+file per kind of line in ``checks.jsonl``; with ``--prune`` it then deletes the state file
+(the JSON lines), which a trial does not keep. The report has:
 
 - per game, the wall and CPU time, the simulation time until minute 20 of the same run, the
   widget's own time, peak memory, and the sizes of the state file and of each table, against

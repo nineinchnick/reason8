@@ -411,6 +411,7 @@ def run(args: argparse.Namespace) -> int:
     dataset = args.dataset or dataset_dir()
     if args.compare == BUILDS:
         bot = bot_builds(args.games)
+        # the 10-minute games of state format 5: twice as many of the test split as state-v8
         state_dir = args.state_dir or data_dir() / "state"
         human = human_builds(state_dir, dataset, args.map, bot.select("position", "faction"))
     else:

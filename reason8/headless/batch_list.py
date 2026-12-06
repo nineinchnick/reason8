@@ -2,13 +2,13 @@
 
 Usage::
 
-    uv run reason8 headless list --out data/workers/context.txt
+    uv run reason8 headless list --out data/workers/context.txt   # games not in data/state-v8
     uv run reason8 headless list --out data/workers/context.txt --parts 3
     uv run reason8 headless list --out data/workers/context.txt --weights 6,4,3
     uv run reason8 headless list --out data/state-v8-trial/trial.txt --first 100 \
         --state-dir data/state-v8-trial/state
-    uv run reason8 headless batch --data-dir data/bar --out-dir data/state \\
-        --jobs 6 --max-frame 18000 --list data/workers/context.1.txt
+    uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v8 \\
+        --jobs 6 --list data/workers/context.1.txt
 
 The games are those of a sample (``--sample``, by default the context sample of
 `reason8 context sample`), in its order, without the games that already have a state file in
@@ -42,6 +42,7 @@ from typing import Any
 import polars as pl
 
 from reason8.context.sample import description_path, sample_file
+from reason8.context.table import STATE_AREA, state_dir
 from reason8.headless.state import state_path
 from reason8.paths import data_dir, partitioned_path
 
@@ -132,7 +133,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help="the batch's --out-dir: games with a state file there are left out "
-        "(default: <data dir>/state)",
+        f"(default: <data dir>/{STATE_AREA})",
     )
     parser.add_argument("--out", type=Path, required=True, help="the list to write")
     parser.add_argument("--first", type=int, help="only the first N games of the sample")
@@ -145,7 +146,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     replays = args.replays or data_dir() / "replays"
-    states = args.state_dir or data_dir() / "state"
+    states = args.state_dir or state_dir()
     if args.parts < 1:
         raise SystemExit("--parts must be at least 1")
     weights = args.weights or [1.0] * args.parts

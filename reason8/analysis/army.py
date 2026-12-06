@@ -5,13 +5,13 @@ Usage::
     uv run reason8 analysis army            # state and replay tables -> data/answering/
     uv run reason8 analysis army --report   # the tables of answering-the-enemy.md
 
-The decision table (``context_v3``) and the policy table (``policy_v1``) hold the orders of
-builders and factories. Most of what players command is the army, and to beat an opponent
-the bot has to answer what the enemy does. This pass reads every command of the policy
-table's games (the replay tables), joins it with the game as the player's side had it (the
-policy table's entity timelines) and with what hurt whom (the state tables' ``hits``,
-``damage`` and ``destroyed`` lines), and writes four tables per chunk of games under
-``data/answering/parts/``:
+The decision table (`reason8.context.table`) and the policy table (`reason8.context.policy`)
+hold the orders of builders and factories. Most of what players command is the army, and to
+beat an opponent the bot has to answer what the enemy does. This pass reads every command of
+the policy table's games (the replay tables), joins it with the game as the player's side
+had it (the policy table's entity timelines) and with what hurt whom (the state tables'
+``hits``, ``damage`` and ``destroyed`` lines), and writes four tables per chunk of games
+under ``data/answering/parts/``:
 
 ``orders``
     One row per **gesture**: the commands of one kind that a player gave in one frame from
@@ -56,6 +56,7 @@ import polars as pl
 
 from reason8.analysis import unit_classes as classes
 from reason8.context import builders
+from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.entities import GameEntities, read_timelines
 from reason8.game.versions import current_unit_name
@@ -64,10 +65,10 @@ from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-#: The tables of the models the bot plays today: the evaluation and the bot's checks read
-#: their unit types and spots, which a model's inputs are numbered by.
-POLICY_TABLE = "policy_v1"
-DECISION_TABLE = "context_v3"
+#: The current tables, those the models the bot plays are trained on: the evaluation and
+#: the bot's checks read their unit types and spots, which a model's inputs are numbered by.
+POLICY_TABLE = policy_table.NAME
+DECISION_TABLE = decision_table.NAME
 OUT = "answering"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25

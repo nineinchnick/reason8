@@ -370,6 +370,8 @@ def run(args: argparse.Namespace) -> int:
         return 0
     unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
     idle = measure(
+        # the 10-minute games of state format 5, the only state of the games the bot's reaction
+        # times were measured on
         args.state_dir or data_dir() / "state",
         unit_defs,
         args.jobs,
