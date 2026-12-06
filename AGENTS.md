@@ -124,8 +124,10 @@ bring up what a specialist would check or question, without being asked.
 
 - Install the git hooks once: `uv run pre-commit install`. On every commit
   they run `ruff check`, `ruff format`, `mdformat` (settings in
-  `.mdformat.toml`), `shfmt` and `pytest`; CI runs the same hooks on all
-  files. Don't skip them.
+  `.mdformat.toml`) and `shfmt`; CI runs the same hooks on all files. Don't
+  skip them.
+- The tests are not a hook: the suite takes over a minute. Run `uv run pytest`
+  before pushing a change to Python code; CI runs it on every pull request.
 - Keep every file in the repo formatted, not just the ones you touch.
 - Reformatting existing files goes in its own commit, before other changes.
 
