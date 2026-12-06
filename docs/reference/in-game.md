@@ -31,11 +31,6 @@ ships with BAR, and the scripts mentioned here.
   model is available for experiments
   ([Answering threats](#answering-threats)). The latest comparison is in
   [The shipped policy against BARb](evaluation.md#the-shipped-policy-against-barb).
-- **An opening table came first, and is retired.** The first versions played a
-  fixed human opening per start position, exported offline from the next-build
-  model, with the commander and the first factory, and handed the game to
-  stock BARb at first contact. The model now decides from the start; what was
-  measured of the opening table is kept only where a decision cites it.
 - **Failures are silent.** A missing AI or a script error leaves the team
   standing still while the game runs on and exits normally. Every result has
   to be checked against the log and the replay, and there is a tool for it.
@@ -50,9 +45,6 @@ ships with BAR, and the scripts mentioned here.
   when the budget allows. The event file records commands replaced or dropped.
   The scripts read the current wind, the team's economy and its standing
   units. See [Our BARb library](#our-barb-library).
-- **Past the tables, our own build of BARb's library was the route that covers
-  everything.** A script-to-widget bridge also works, but only adds a little
-  state and cannot limit commands. See [Past the tables](#past-the-tables).
   [Machine-learning terms](architecture.md#the-terms).
 
 ## Options tested before the policy
@@ -311,9 +303,7 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
 6. an optional experimental army model (`--army-model`), copied to
    `reason8/army.r8army`. The AI option `army_model=on` enables it in a game.
 
-The tables are rows of strings, split by the script when it reads them: the
-480 openings of the retired opening table as nested script arrays made each AI
-take minutes to compile.
+The generated tables are rows of strings that the scripts split on read.
 
 It stops when a stock script that we replace no longer has the recorded hash,
 because our copy would silently drop the game's change.
@@ -1022,13 +1012,8 @@ Events
   decisions of a team and at its end (`decision_times`), the policy's every
   256th (`policy_times`).
 
-  The engine log keeps a line for the model read, or why there is none, and
-  one summary per team when the AI ends:
-
-  ```
-  Reason8 next order: team 0: model neural_policy_v1_no_strategy (the neural policy) from reason8/policy.r8policy: 554175 weights, 561 answers, 510 inputs and the entities, read in 0.010027778 s, 2.25588012 MB; skill 45.5039101 (the 0.9 quantile of training); 90 metal spots, the first worth 9.01917648; batches of at most 1
-  Reason8 next order: team 0: summary: 547 decisions (the model chose 547, below threshold 0, nothing possible 0, no answers 0), 533 orders given, 528 carried out, 14 waits; a decision takes 2.87049236 ms, at most 8.018531 ms; the rest is in the event file
-  ```
+  The engine log names the model read, or why there is none, and gives a
+  summary per team when the AI ends. The event file holds the details.
 
   With the AI option `log_inputs` on, the inputs of every fourth decision of a
   team (`inputs`) and the policy's entities of every 32nd (`entities`), with
@@ -1166,19 +1151,14 @@ Units
   team works on (from its first command; -1 for one that never had work, and
   for allies and enemies, whose commands the library does not see), place,
   health, build progress, how long ago its place was seen, and whether it is
-  finished, in sight and of a type that moves. As in the export, a unit that
-  moves or is being built is where the last snapshot saw it (every 150 frames:
-  the library takes the same snapshot of what the team sees), or the team's
-  own unit where its last idle or created event was, with the health and build
-  progress of that snapshot; a finished structure is where it stands, its
-  health unknown; a unit being built is at 0 until its first snapshot.
+  finished, in sight and of a type that moves. An unfinished unit gets its
+  place and progress from the last snapshot, at most 150 frames old.
 
 By the model's state format
 : A model's file names the state format of the entities it was trained on
   (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
   the library gives each model the entities of its format (`LiveEntities.h`).
-  The above is the format 7 view, used when a file names no format. The
-  shipped policy uses format 8, trained on the tables of whole games
+  The shipped policy uses format 8, trained on whole games
   ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). A
   finished unit that moves is where the export's last position line saw it
   (every 30 frames between the snapshots: the library takes the same), with
@@ -1186,11 +1166,9 @@ By the model's state format
   health lines leave known (the library reads it every 30 frames). A structure
   with no line yet has full health when it is the team's or an ally's, as the
   table has it from when it is finished, and the health the engine tells when
-  it is an enemy's that came into sight since. A unit being built keeps the
-  snapshots' place and progress in both formats. The library keeps the lines
-  of format 8 beside the snapshots while a model of format 8 plays, and each
-  model reads its own, so the policy and the army model can be of different
-  formats.
+  it is an enemy's that came into sight since. The library keeps the position
+  and health lines beside the snapshots. A file without a state format uses
+  the snapshot-based view (format 7).
 
 Features
 : The 256 nearest of those the team sees (`getFeatures`), with the metal and
@@ -1199,9 +1177,8 @@ Features
 Metal spots
 : Every spot of BARb's metal manager, with its worth divided by 255 (the
   game's spot finder sums the metal map's bytes, the map metadata the samples
-  use scales a byte of 255 to 1; without it the policy built dragon's teeth
-  instead of extractors) and who has an extractor within 80 of it: the team,
-  an ally, or an enemy, once the team has seen it and while BARb's enemy
+  use scales a byte of 255 to 1) and who has an extractor within 80 of it: the
+  team, an ally, or an enemy, once the team has seen it and while BARb's enemy
   manager knows it.
 
 Larger maps
@@ -2291,15 +2268,6 @@ both.
 
 ## Installing it in a real game
 
-Reason8 has played real-time lobby (skirmish) games in the Windows BAR client:
-three 4v4 games, two on Supreme Isthmus and one on All That Glitters, of 30 to
-50 minutes, with Reason8 bots as allies and opponents of a human player next
-to stock BARb. They were played with the retired opening table: our library
-loaded, the action budget held, the openings were played and BARb took over
-after them. The games also showed bugs that were fixed or filed: a commander
-waiting on a step, openings built at another position, and a second factory
-from BARb. The model's bot has not played a lobby game yet.
-
 How it is installed and checked:
 
 - Point `reason8 bot build` at a separate test folder. Set `--data-dir` and
@@ -2329,10 +2297,9 @@ How it is installed and checked:
 
 ## Not covered
 
-- The lobby tests were limited to a few games on Supreme Isthmus and All That
-  Glitters. Headless comparisons also covered Rosetta
+- The headless comparisons cover Supreme Isthmus, All That Glitters and
+  Rosetta
   ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
-- Our library in a lobby game on Linux: only the Windows client was played.
 - The command budget in a game played in real time: in headless games the
   replay records the bot's commands up to a second late, so only the
   governor's own log shows the budget exactly

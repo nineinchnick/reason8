@@ -20,28 +20,14 @@ uv run reason8 context rebuild --only policy   # all of it, then the policy tabl
 uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
                                                # data/state-v8 -> data/datasets/context_v4/
 uv run reason8 context check --table data/datasets/context_v4   # the join, on 20 games
-uv run reason8 context build --span opening --state-dir data/state \
-    --out data/datasets/context_v2               # openings only, from the earlier state
-uv run reason8 context measure --split test    # on context_v2: docs/research/context.md
 ```
 
 `--span` says how far into each game the table goes: `whole` by default, to
-the end of each game's state; 1200 seconds, the span the games of state format
-7 were re-simulated for, built the earlier `context_v3` from `data/state-v7`
-(neither is kept); or `opening` for each player's opening only, up to their
-first contact. `--keep-roles-of` keeps a count column for every unit role the
-definition of the inputs and answers counts
-([The inputs and answers the models share](#the-inputs-and-answers-the-models-share)),
-which the neural policy's samples take from the table, besides the roles of
-the table's own games. The openings-only table, `context_v2`, built from the
-10-minute format 5 games in `data/state`, is what
-[`context.md`](../research/context.md) measured; `reason8 context measure`,
-which holds every step in memory, reads it by default. The whole-game table's
-opening part (`in_opening`) holds the same orders with the same builders and
-state, but for the start positions, which `context_v3` and `context_v4` take
-from where the commander was created. In their first 20 minutes `context_v4`
-and `context_v3` hold the same rows with the same state
-([`tables-of-format-8.md`](../research/tables-of-format-8.md)).
+the end of each game's state; a number of seconds; or `opening` for each
+player's opening only, up to their first contact. `--keep-roles-of` keeps a
+count column for every unit role in the definition of the inputs and answers
+([below](#the-inputs-and-answers-the-models-share)), besides the roles of the
+table's own games. Start positions come from where the commander was created.
 
 ## What goes in
 
@@ -70,9 +56,7 @@ The sample
   `replay_file_name`, `map` and `split`. `context-sample.json` next to it says
   how a sample was drawn (the rule is in `reason8 context sample --help`).
   `reason8 headless list` writes their replays for `reason8 headless batch`,
-  which re-simulates them: in state format 8 (`data/state-v8`) whole. Format 7
-  held the first 20 minutes of each (`data/state-v7`, no longer kept), and
-  other games were re-simulated in format 5 (`data/state`) for their first 10.
+  which re-simulates them in state format 8 (`data/state-v8`).
 
 The players and the build orders
 : The opening dataset (`openings_v2`,
@@ -92,8 +76,7 @@ The span
 : A player's decisions end at their `until_frame`: the end of the game's state
   (of the span, with `--span` in seconds, if that comes first), or with
   `--span opening` the end of their opening (`cutoff_frame` of `openings_v2`).
-  The games last 27.3 minutes on average, 81,900 game minutes for the 3,000 of
-  the sample; 944 of the 2,991 of `context_v3` ended before 20 minutes.
+  The 3,000 games sampled last 27.3 minutes on average.
 
 The job orders
 : The commands that give builders a job, up to the player's `until_frame`,
@@ -104,8 +87,8 @@ The state
 : The Parquet tables next to each state file in the state directory
   (`reason8/headless/tables.py`): `game` (teams, wind range, game version),
   `resources` (every second) and `events` (units created, finished, given and
-  destroyed, and builders going idle). The snapshots, hits and damage are not
-  used, nor what formats 7 and 8 add
+  destroyed, and builders going idle). Other state tables are used farther
+  down the pipeline
   ([below](#what-the-state-has-that-the-table-does-not-read)).
 
 The unit types
@@ -330,9 +313,9 @@ can read through the engine's AI interface
 
 ## What the state has that the table does not read
 
-The games re-simulated in formats 7 and 8 have tables the build does not read;
-the policy table ([below](#the-policy-table-policy_v2)) reads these, and what
-format 8 adds besides is listed in
+The decision table does not read the tables below. The policy table
+([below](#the-policy-table-policy_v2)) uses them. Other tables available from
+state format 8 are listed in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#what-format-8-allows-that-the-tables-do-not-use):
 
 `visibility`
@@ -395,22 +378,12 @@ In `data/datasets/context_v4/`:
 `README.md`
 : The counts, for a reader of the data directory.
 
-A build of the 2,991 games of the sample in format 7 took 10 minutes with up
-to 32 threads, in chunks of 50 games, and the table is 916 MB with 735
-columns. It has 35.5 million rows, about 11,900 per game: 9,000 decisions, of
-which 4,900 build orders and the rest jobs, most of them reclaims of single
-features and repairs sent by widgets; they make 8.0 million steps, 2,700 per
-game. 30% of the decisions are in the openings.
-
 `context_v4`, the whole games, is 2.2 GB and 81.7 million rows of about 860
-columns for the 2,986 games (2.3 times as many as the first 20 minutes), built
-in 26 minutes with 5 processes: each process joins 4 games at a time, at most
-3.5 GB, the build keeps each chunk until all are joined and then appends the
-chunks to the split files, one at a time and each read once
+columns for the 2,986 games, built in 26 minutes with 5 processes. Each
+process joins 4 games at a time, at most 3.5 GB, the build keeps each chunk
+until all are joined and then appends the chunks to the split files, one at a
+time and each read once
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild)).
-
-The openings-only table `context_v2` has about 3,000 rows per game: 2,700
-decisions, of which 1,400 build orders and the rest jobs.
 
 ## Checking the join
 
@@ -470,9 +443,7 @@ in the data directory as the tables are; no command writes it.
 and `bot check` read it (`--inputs` names another). It is built from players'
 data and stays private like the other model files. A table with another
 vector, other answers or inputs, needs a new definition measured on that
-table, and the code that measures it, then new samples and models: the one
-here holds only for tables with the units and inputs of `context_v3` and
-`context_v4`.
+table, and the code that measures it, then new samples and models.
 
 ### The inputs
 
@@ -690,15 +661,12 @@ The build takes the decision table's games, finds each game's orders again the
 way `reason8 context build` does (the same decisions, keeping each one's place
 in the replay's stream), joins each with its command, resolves its target in
 the state tables at its `state_frame`, and writes each game's entity
-timelines. It needs the replay tables, the state tables (format 8; a game of
-format 7 lacks the positions, health and coverage timelines), and the maps and
-game versions in `data/bar` (`7z` reads the map archives). `policy_v1`, no
-longer kept, was the same table of `context_v3`, the first 20 minutes of
-format 7, which took 6 minutes for the 2,991 games with 8 processes of 50
-games each. `policy_v2` is 14 GB for the 2,986 games, most of it the
-positions, built in 15 minutes with 6 processes, 10 games at a time in each
-(`--games-per-chunk`). A chunk's memory grows with its rows: 2.4 GB for the
-median chunk, at most 4.5 GB for all but one, and 14 GB for the heaviest
+timelines. It needs the replay tables, the format 8 state tables, and the maps
+and game versions in `data/bar` (`7z` reads the map archives). `policy_v2` is
+14 GB for the 2,986 games, most of it the positions, built in 15 minutes with
+6 processes, 10 games at a time in each (`--games-per-chunk`). A chunk's
+memory grows with its rows: 2.4 GB for the median chunk, at most 4.5 GB for
+all but one, and 14 GB for the heaviest
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild));
 the chunks are kept until the build is done.
 
@@ -745,9 +713,7 @@ and builder, as `context_v4`, with its columns about the order and the builder
 
 `builder_x`, `builder_z`, `builder_place_age`
 : The builder's last known place up to `state_frame`, and how many frames old
-  it is: at most a second (30 frames) in games of format 8, which write the
-  place of every unit that moves each second, and at most a snapshot interval
-  (150 frames) in format 7.
+  it is: at most a second (30 frames) for units that move.
 
 `batch_index`, `batch_size`, `in_batch`, `queue_index`
 : A batch is the orders of one frame that went to the same units, numbered per
@@ -836,10 +802,9 @@ units
 : The team's own and its allies' units, and the enemy units in its ally team's
   sight or radar: `unit_id`, `type` (`<radar>` for an enemy on radar only),
   `side` (0 own, 1 ally, 2 enemy), `x`, `z`, `health` (0 to 1; NaN when
-  unknown, as for every finished structure of a game of format 7), `build` (0
-  to 1), `finished`, `in_sight`, `place_age` (frames) and `task` (what a
-  builder works on, an index of `WORK_TASKS`; -1 for units without work
-  lines).
+  unknown), `build` (0 to 1), `finished`, `in_sight`, `place_age` (frames) and
+  `task` (what a builder works on, an index of `WORK_TASKS`; -1 for units
+  without work lines).
 
 features
 : `feature_id`, `x`, `z`, `metal` and `energy` left (after the stretches of

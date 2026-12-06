@@ -29,10 +29,7 @@ In the latest 20 games against stock BARb, the shipped policy
 37% at 20:00 (95% intervals 84.5–90.1% and 32.9–40.2%), with 94% at 5:00 and
 67% at 15:00 in between. Built metal counts finished units and structures
 still standing at the measurement time. These games were played with the bot's
-default options: the human-like limits on and up to 8 orders a decision. The
-earlier comparisons below were played with the limits off and one order a
-decision, as the commands under [Running it](#running-it) are, so their shares
-are not comparable with these.
+default options: the human-like limits on and up to 8 orders a decision.
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
 the result and the comparison rule. The policy's 67.1% accuracy on replays
 held out from training measures how often it predicts the players' next
@@ -54,12 +51,8 @@ uv run reason8 bot build --data-dir data/bar \
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --ai-option reaction_delays=off --ai-option command_budget=off \
-    --ai-option batch_cap=1 \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
-# the second setup of a comparison: the same without the three --ai-option,
-# the bot with its default options (the limits on, several orders a decision)
 
 # the A/A test: stock BARb against itself, the same way
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
@@ -199,16 +192,10 @@ run would find (95% of the time, 80% power) from the spread between games in
 both. `--out` writes each run's `threats.parquet`, `teams.parquet` and
 `games.parquet`.
 
-The null test is a run against its repeat:
-
-```sh
-uv run reason8 eval fights data/eval/opening-draws-after-policy-cap1-no-limits-20 \
-    data/eval/opening-draws-after1-policy-cap1-no-limits-20
-```
-
-Over 6 such pairs and 18 measures, 7 of 108 differences left out zero (1 in 20
-expected). What each measure finds, from the spread between games of the 6
-runs without the army model:
+For a null test, play the same setup twice into separate run folders and pass
+those folders to `reason8 eval fights`. Over 6 such pairs and 18 measures, 7
+of 108 differences left out zero (1 in 20 expected). The table gives the
+smallest differences those runs could detect with the army model off.
 
 | measure, per game                    | found with 10 games | 20 games | 40 games |
 | ------------------------------------ | ------------------- | -------- | -------- |
@@ -1304,7 +1291,6 @@ workload to the cloud when it would take this machine more than a night.
   Cortex on the second. The whole-game policy study also tested All That
   Glitters and Rosetta. Legion is outside these comparisons.
   [Policy trained on whole games](../research/policy-on-whole-games.md).
-- The classifier scores above measured the retired opening table.
 - Measuring win rate needs games that run until a side wins. The current
   comparison ends at 20:30.
 - The game timings above come from local runs.

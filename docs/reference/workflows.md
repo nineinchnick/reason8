@@ -159,7 +159,7 @@ uv run reason8 contact                  # re-simulated games -> first contact
 uv run reason8 dataset                  # -> data/datasets/openings_v2/
 uv run reason8 dataset --stats          # the tables of openings-dataset.md
 uv run reason8 baseline                 # train, score validation, save
-uv run reason8 baseline --split test    # the numbers of results.md
+uv run reason8 baseline --split test    # score the counting baseline on held-out games
 ```
 
 ## Re-simulating replays for game state
@@ -233,9 +233,9 @@ sequenceDiagram
     loop each replay without a state file
         Batch->>Setup: fetch what it needs, one replay at a time
         Batch->>Run: play it, up to --jobs engines at once
-        Run->>Data: state/date=DAY/NAME.jsonl.gz
+        Run->>Data: state-v8/date=DAY/NAME.jsonl.gz
         Batch->>Tables: convert it
-        Tables->>Data: state/date=DAY/NAME.TABLE.parquet
+        Tables->>Data: state-v8/date=DAY/NAME.TABLE.parquet
     end
     Batch-->>Person: one JSON line per replay
 ```
@@ -256,10 +256,9 @@ sample without `--force`. Each list starts with `#` lines naming the sample it
 came from, which the batch skips. An engine needs 5 to 6 GB of memory, which
 decides `--jobs`. A batch can be stopped and run again: replays with a state
 file are skipped. To share out what is left, write the lists again. The tables
-read `data/state-v8`, the whole games re-simulated in state format 8; the
-first 20 minutes of the same games in format 7 (`data/state-v7`) are no longer
-kept. A new state format gets an area of its own (`state-<name>`), so two
-formats never mix.
+read `data/state-v8`, the whole games re-simulated in state format 8. A new
+state format gets an area of its own (`state-<name>`), so two formats never
+mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,
@@ -371,7 +370,7 @@ harm. The sizes and times of each step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
 On 60 games the five steps took 25 minutes, each with one or two processes.
 
-## Building the decision table and measuring models on it
+## Building the decision table
 
 After a batch of the context sample has played. The decision table joins every
 order players gave their builders in their whole games with the state of the
@@ -393,19 +392,12 @@ sequenceDiagram
     Context->>Data: datasets/context_v4/
     Person->>Context: context check
     Context->>Data: compares rows of some games with the state tables
-    Person->>Context: context measure --split test
-    Context->>Context: train models with and without each kind of context
-    Context-->>Person: prediction scores against simple rules
 ```
 
 ```sh
 uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
                                               # data/state-v8 -> data/datasets/context_v4/
 uv run reason8 context check                  # the join, on 20 games
-# what the state adds, on the openings-only table context.md measured
-uv run reason8 context build --span opening --state-dir data/state \
-    --out data/datasets/context_v2
-uv run reason8 context measure --split test   # reads context_v2 by default
 ```
 
 Sample preparation and the exports read
@@ -597,9 +589,7 @@ budget and the model decided orders for every team. With `--state` the
 entities the library gave the policy and the army model are compared with
 those the state export gives, placed as the state format each model was
 trained on places them: the game's event file names it for each model
-(`state_format` of its `model` record), so a game of the models of format 7
-and one of models trained on the tables of format 8 are checked by the same
-command.
+(`state_format` of its `model` record).
 
 ## Paired evaluation games
 
