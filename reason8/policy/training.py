@@ -94,6 +94,9 @@ class Config:
     use_entities: bool = True
     use_strategy: bool = True
     width: float = 1.0  # every hidden size of the network, times this
+    entity: int | None = None  # the size of an entity's encoding, after the width
+    attention_layers: int = 0  # layers of attention between the entities
+    attention_heads: int = 4
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -101,7 +104,14 @@ class Config:
     seed: int = 0
 
     def to_json(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        document = dataclasses.asdict(self)
+        # configs that leave these at their defaults are written as before them, so that
+        # earlier files and checkpoints compare equal
+        if self.entity is None:
+            del document["entity"]
+        if self.attention_layers == 0:
+            del document["attention_layers"], document["attention_heads"]
+        return document
 
 
 def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
@@ -287,8 +297,13 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         use_entities=config.use_entities,
         use_strategy=config.use_strategy,
+        attention_layers=config.attention_layers,
+        attention_heads=config.attention_heads,
     )
-    return network.Policy(shape.widened(config.width))
+    shape = shape.widened(config.width)
+    if config.entity is not None:
+        shape = dataclasses.replace(shape, entity=config.entity)
+    return network.Policy(shape)
 
 
 def mask_table(manifest: Mapping[str, Any], device: torch.device) -> torch.Tensor:
