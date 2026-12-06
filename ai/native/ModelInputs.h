@@ -1,6 +1,6 @@
 /* Reason8 builder model inputs: the parts that need no engine. The library
  * computes every input of the builder model as the decision table defines it
- * (docs/reference/builder-model.md, "The inputs"); this file holds the rules
+ * (docs/reference/context-dataset.md, "The inputs"); this file holds the rules
  * that are plain bookkeeping, so that test_next_order.cpp can test them: the
  * order history, the unit types, and the rounding of the state export.
  * GPL-2.0-or-later. */

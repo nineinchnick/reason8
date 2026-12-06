@@ -7,10 +7,9 @@ Usage::
 
 The bot, as one player, consults the model about the next order of every idle builder for
 the whole game (``ai/native/NextOrder.cpp``, ``script/hard/reason8/next_order.as``), as a
-person notices an idle builder and gives it something to do. The export writes two files
-for it, all measured on the training split:
+person notices an idle builder and gives it something to do. The export writes
+``ai/Reason8/next_order.json`` for it, measured on the training split:
 
-``ai/Reason8/next_order.json``, which stays:
 
 - **The usual metal spots** (``metal_spots``): for each map and start position, the
   metal spots its players usually take, in the order they usually take them
@@ -21,14 +20,6 @@ for it, all measured on the training split:
   model orders go there; where there is none, BARb places them.
 - **BARb's task for each structure** (``tasks``), from the game's unit files
   (`reason8.game.unitdefs.build_task`): an order with no task cannot be carried out.
-
-``ai/Reason8/stand_in.json``, for an AI built without the learned model:
-
-- **The stand-in model** (``rows``): NOT the learned model. For each builder unit and
-  minute of the first 20, how often the players' builders of that unit got each answer in
-  that minute (`stand_in_rows`), from the decision table (``context_v3``). It
-  knows nothing of the game state; it answers in place of the trees of ADR 0007 when the AI
-  is built without them (``reason8 bot build --model none``).
 
 Every number is an aggregate over many players; nothing names a player or a game.
 """
@@ -53,17 +44,6 @@ from reason8.paths import REPO_ROOT, data_dir
 
 DEFAULT_OUT_DIR = REPO_ROOT / "ai" / "Reason8"
 NEXT_ORDER_NAME = "next_order.json"
-STAND_IN_NAME = "stand_in.json"  # temporary: until the learned model is in
-# The minutes the model decides for (ADR 0007), those of the decision table: the stand-in
-# answers for each of them.
-MINUTES = 20
-# A builder unit's minute with fewer rows takes the builder's answers over all minutes
-# (``whole_window``); a builder unit with fewer rows in all gets no answers (BARb decides).
-MIN_ROWS = 200
-# The stand-in keeps at most this many answers per row, each at least this likely: the
-# rest could not be chosen at the threshold of 10% anyway, and only rescaling needs them.
-MAX_ANSWERS = 12
-MIN_PROBABILITY = 0.01
 # Extractor orders closer than this are on one metal spot: spots are hundreds of units
 # apart, and the game snaps an extractor to its spot.
 SPOT_RADIUS = 64.0
@@ -72,56 +52,6 @@ CELL = 16.0  # the grid the orders are counted on before they are merged into sp
 USUAL_SHARE = 0.25
 # Positions with fewer openings get no usual spots.
 MIN_OPENINGS = 20
-
-
-def stand_in_rows(rows: pl.DataFrame | pl.LazyFrame) -> list[dict]:
-    """The stand-in's table from decision table rows (``builder_unit``, ``answer``,
-    ``time_s``): per builder unit and each of the `MINUTES`, the share of its rows with each
-    answer, at most `MAX_ANSWERS` of at least `MIN_PROBABILITY`, most likely first. A minute
-    with fewer than `MIN_ROWS` rows takes the builder unit's rows of all minutes."""
-    answered = (
-        rows.lazy()
-        .filter(pl.col("answer").is_not_null(), pl.col("builder_unit").is_not_null())
-        .select(
-            "builder_unit",
-            "answer",
-            minute=(pl.col("time_s") // 60).cast(pl.Int32).clip(0, MINUTES - 1),
-        )
-        .collect()
-    )
-    per_minute = answered.group_by("builder_unit", "minute", "answer").len()
-    whole = answered.group_by("builder_unit", "answer").len()
-    totals = whole.group_by("builder_unit").agg(pl.col("len").sum().alias("total"))
-    kept_units = sorted(totals.filter(pl.col("total") >= MIN_ROWS)["builder_unit"].to_list())
-
-    def shares(counts: pl.DataFrame) -> dict[str, float]:
-        total = counts["len"].sum()
-        ordered = counts.with_columns(share=pl.col("len") / total).sort(
-            ["share", "answer"], descending=[True, False]
-        )
-        return {
-            row["answer"]: round(row["share"], 4)
-            for row in ordered.head(MAX_ANSWERS).iter_rows(named=True)
-            if row["share"] >= MIN_PROBABILITY
-        }
-
-    table = []
-    for unit in kept_units:
-        unit_whole = whole.filter(pl.col("builder_unit") == unit)
-        for minute in range(MINUTES):
-            counts = per_minute.filter(pl.col("builder_unit") == unit, pl.col("minute") == minute)
-            rows_in_minute = int(counts["len"].sum())
-            source = counts if rows_in_minute >= MIN_ROWS else unit_whole
-            table.append(
-                {
-                    "builder": unit,
-                    "minute": minute,
-                    "rows": int(source["len"].sum()),
-                    "whole_window": rows_in_minute < MIN_ROWS,
-                    "answers": shares(source),
-                }
-            )
-    return table
 
 
 def _spot_centres(points: pl.DataFrame) -> list[tuple[float, float]]:
@@ -337,31 +267,17 @@ def export_next_order(
     }
 
 
-def export_stand_in(decision_rows: pl.LazyFrame | pl.DataFrame) -> dict:
-    """stand_in.json: the stand-in model, which goes when the learned model is in."""
-    return {
-        "comment": (
-            "Generated by `reason8 bot export-next-order` from the training split. NOT the "
-            "learned model: per builder unit and minute, how often players' builders of that "
-            "unit got each answer in that minute. It answers when the AI is built without the "
-            "learned trees of ADR 0007. Do not edit."
-        ),
-        "rows": stand_in_rows(decision_rows),
-    }
-
-
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--data-dir", required=True, help="content dir with the game (reason8 headless setup)"
     )
     parser.add_argument("--game", required=True, help="the game version the AI will play")
-    parser.add_argument("--context", type=Path, default=None, help="default: context_v3")
     parser.add_argument("--dataset", type=Path, default=None, help="default: openings_v2")
     parser.add_argument(
         "--out-dir",
         type=Path,
         default=DEFAULT_OUT_DIR,
-        help=f"where {NEXT_ORDER_NAME} and {STAND_IN_NAME} go (default: ai/Reason8)",
+        help=f"where {NEXT_ORDER_NAME} goes (default: ai/Reason8)",
     )
 
 
@@ -370,20 +286,15 @@ def write(path: Path, document: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    context = args.context or data_dir() / "datasets" / "context_v3"
     dataset = args.dataset or data_dir() / "datasets" / "openings_v2"
     unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
     orders, openings, starts, built_away = load_openings(dataset, extractor_names(unit_defs))
     next_order = export_next_order(orders, openings, starts, unit_defs)
-    rows = pl.scan_parquet(context / "train.parquet").select("builder_unit", "answer", "time_s")
-    stand_in = export_stand_in(rows)
     write(args.out_dir / NEXT_ORDER_NAME, next_order)
-    write(args.out_dir / STAND_IN_NAME, stand_in)
     print(
         f"{built_away} openings built away from their start left out; "
         f"{len(next_order['metal_spots'])} positions with usual metal spots, "
-        f"{len(next_order['tasks'])} structures -> {args.out_dir / NEXT_ORDER_NAME}; "
-        f"{len(stand_in['rows'])} stand-in rows -> {args.out_dir / STAND_IN_NAME}"
+        f"{len(next_order['tasks'])} structures -> {args.out_dir / NEXT_ORDER_NAME}"
     )
     return 0
 
@@ -460,8 +371,6 @@ def default_tasks() -> dict[str, str]:
 def new_team() -> dict:
     return {
         "model": None,
-        "model_rows": None,  # the stand-in's
-        "model_trees": None,  # the learned model's
         "model_read_seconds": None,  # the first AI of the process reads the file
         "model_megabytes": None,  # its arrays
         "skill": None,
@@ -702,8 +611,6 @@ def count_event(teams: dict[int, dict], event: Event) -> None:
         counts["extractors"][event.spot] += 1
     elif kind == "model":
         counts["model"] = event.name
-        counts["model_rows"] = event.rows if event.role == "stand_in" else counts["model_rows"]
-        counts["model_trees"] = event.trees if event.trees is not None else counts["model_trees"]
         counts["model_read_seconds"] = event.read_seconds
         counts["model_megabytes"] = event.megabytes
         counts["skill"] = event.skill

@@ -58,8 +58,6 @@ PLACED_AGAIN = re.compile(
 )
 PLACED_AGAIN_OLD = re.compile(WHO + r": (\w+) placed again, ")
 MODEL = re.compile(r"model (\S+) \((.*)")
-MODEL_ROWS = re.compile(r", (\d+) rows for (\d+) builder units")
-MODEL_TREES = re.compile(r": (\d+) trees, (\d+) nodes, (\d+) inputs")
 MODEL_POLICY = re.compile(r": (\d+) weights, (\d+) answers, (\d+) inputs")
 MODEL_READ = re.compile(r", read in ([\d.e+-]+) s, ([\d.e+-]+) MB")
 MODEL_SKILL = re.compile(r"; skill ([-\d.e+]+) \((.*?)\)")
@@ -532,7 +530,7 @@ def next_order(team: int, text: str) -> Event | None:
         return event("stands_nowhere", unit_def=match.group(1))
     if match := FACTORY_COUNTS.match(text):
         return event("factory_counts", file=match.group(1), unit_types=int(match.group(2)))
-    if text.startswith("no model in the AI's folder"):
+    if text.startswith(("no policy in the AI's folder", "no model in the AI's folder")):
         return event("notice", code="no_model", text=text)
     if text.startswith("cannot read reason8/policy"):
         return event("notice", code="policy_unreadable", text=text)
@@ -540,19 +538,10 @@ def next_order(team: int, text: str) -> Event | None:
 
 
 def _model(team: int, name: str, text: str) -> Event:
-    """A model line of the next order: the policy, the trees or the stand-in."""
+    """The model line of the next order: the policy's."""
     fields: dict[str, Any] = {"name": name}
     if "(the neural policy)" in text:
         fields["role"] = "policy"
-    elif "(the learned trees)" in text:
-        fields["role"] = "trees"
-    elif "NOT the learned model" in text:
-        fields["role"] = "stand_in"
-    if rows := MODEL_ROWS.search(text):
-        fields["rows"], fields["units"] = int(rows.group(1)), int(rows.group(2))
-    if found := MODEL_TREES.search(text):
-        fields |= {"trees": int(found.group(1)), "nodes": int(found.group(2))}
-        fields["inputs"] = int(found.group(3))
     if found := MODEL_POLICY.search(text):
         fields |= {"weights": int(found.group(1)), "answers": int(found.group(2))}
         fields["inputs"] = int(found.group(3))

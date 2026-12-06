@@ -17,8 +17,8 @@ namespace reason8 {
  *
  *   bool Reason8ModelOrders()
  *       whether the model decides the next order for each idle builder for
- *       the whole game: whenever the AI's folder has a model, the learned
- *       one or the stand-in; without either BARb decides
+ *       the whole game: whenever the AI's folder has the policy and it can
+ *       be read; without it BARb decides
  *   IUnitTask@ Reason8GiveOrder(CCircuitUnit@ builder)
  *       consults the model (Model.h) about the idle builder or factory,
  *       masks, holds back the answers it could not carry out lately and
@@ -47,12 +47,10 @@ namespace reason8 {
  * The model is the neural policy (Policy.h, ADR 0006), read from
  * reason8/policy.r8policy in the AI's folder when the AI starts: it decides
  * the answer, its target, metal spot or place and facing, and whether another
- * order of the batch follows, from the inputs of the trees and the units,
- * features and metal spots the team has (LiveEntities.h). Without it the
- * learned trees (Trees.h) from reason8/builder_model.json decide the answer,
- * the nearest candidate the rest; without either, the stand-in of StandIn.h,
- * read from reason8/stand_in.txt. Every line goes to the engine log with the
- * prefix "Reason8 next order: team <id>: ". */
+ * order of the batch follows, from the decision table's inputs and the units,
+ * features and metal spots the team has (LiveEntities.h). Without a readable
+ * policy the library logs why and leaves every order to BARb. Every line goes
+ * to the engine log with the prefix "Reason8 next order: team <id>: ". */
 void RegisterNextOrder(asIScriptEngine* engine, circuit::CCircuitAI* circuit);
 
 /* Called on every frame of an AI before it handles it: the economy the model's

@@ -103,11 +103,14 @@ def make_inputs(tmp_path: Path, stock_factory_hash: str) -> dict:
         for name, content in GAME_FILES.items()
         if name.startswith(prefix)
     }
+    policy = tmp_path / "neural_policy_v9.r8policy"  # a fixture: the library reads none here
+    policy.write_bytes(b"R8POLICY")
     return {
         "base_ai_dir": base_ai_dir,
         "game_side": game_side,
         "source_dir": source_dir,
         "profile": "hard",
+        "policy": policy,
     }
 
 
@@ -136,13 +139,11 @@ def test_assemble_limits_only(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), limits_only=True)
     assert facts["short_name"] == build.LIMITS_ONLY_NAME and facts["limits_only"]
-    # without a model in the AI's folder our library leaves every order to BARb
-    model = tmp_path / "builder_v9.json"
-    model.write_bytes(b"{}")
-    inputs = make_inputs(tmp_path / "with_model", stock_hash)
-    files, facts = build.assemble(**inputs, limits_only=True, model=model)
-    assert "reason8/stand_in.txt" not in files and "reason8/builder_model.json" not in files
-    assert facts["builder_model"] is None
+    # without a policy in the AI's folder our library leaves every order to BARb
+    assert "reason8/policy.r8policy" not in files and facts["policy"] is None
+    inputs = make_inputs(tmp_path / "without_policy", stock_hash)
+    _, facts = build.assemble(**(inputs | {"policy": None}), limits_only=True)
+    assert facts["policy"] is None
 
 
 def test_assemble_stops_when_the_stock_script_changed(tmp_path):
@@ -256,12 +257,6 @@ NEXT_ORDER = {
     ],
     "tasks": {"armmex": "mex", "armwin": "energy"},
 }
-STAND_IN = {
-    "rows": [
-        {"builder": "armcom", "minute": 0, "answers": {"armmex": 0.6, "assist": 0.4}},
-        {"builder": "armlab", "minute": 0, "answers": {}},
-    ]
-}
 
 
 def test_next_order_table():
@@ -294,37 +289,22 @@ def test_position_roles():
     assert build.position_roles(map_list) == {("Some Map v1", "1"): "tech"}
 
 
-def test_stand_in_text():
-    lines = build.stand_in_text(STAND_IN).splitlines()
-    assert lines[-1] == "armcom 0 armmex 0.6 assist 0.4"  # a row without answers is left out
-    assert all(line.startswith("#") for line in lines[:-1])
-    with pytest.raises(SystemExit, match="bad answer"):
-        build.stand_in_text({"rows": [{"builder": "a", "minute": 0, "answers": {"x y": 1}}]})
-
-
 def test_exported_next_order_files_build():
     next_order = json.loads((SOURCE / "next_order.json").read_text(encoding="utf-8"))
-    stand_in = json.loads((SOURCE / "stand_in.json").read_text(encoding="utf-8"))
     assert "USUAL_SPOTS = {" in build.next_order_table(next_order)
-    rows = [line for line in build.stand_in_text(stand_in).splitlines() if not line.startswith("#")]
-    assert len(rows) == len(stand_in["rows"])
 
 
 def test_assemble_with_next_order_files(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     inputs = make_inputs(tmp_path, stock_hash)
     (inputs["source_dir"] / "next_order.json").write_text(json.dumps(NEXT_ORDER))
-    (inputs["source_dir"] / "stand_in.json").write_text(json.dumps(STAND_IN))
     files, facts = build.assemble(**inputs)
-    assert "next_order.json" not in files and "stand_in.json" not in files
+    assert "next_order.json" not in files
     assert "reactions.json" not in files
     assert b"Some Map v1|P1" in files["script/hard/reason8/next_order_table.as"]
-    assert files["reason8/stand_in.txt"].endswith(b"armcom 0 armmex 0.6 assist 0.4\n")
-    assert facts["stand_in_rows"] == 2 and facts["usual_metal_spot_positions"] == 1
+    assert facts["usual_metal_spot_positions"] == 1
     _, without = build.assemble(**make_inputs(tmp_path / "other", stock_hash))
-    assert without["next_order_sha256"] is None and without["stand_in_sha256"] is None
-    assert without["stand_in_rows"] == 0
-    assert facts["builder_model"] is None and "reason8/builder_model.json" not in files
+    assert without["next_order_sha256"] is None
 
 
 def test_assemble_with_factory_counts(tmp_path):
@@ -340,66 +320,38 @@ def test_assemble_with_factory_counts(tmp_path):
     assert "reason8/factory_counts.txt" not in limited  # BARb decides: no factory orders of ours
 
 
-def test_assemble_with_a_builder_model(tmp_path):
-    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
-    model = tmp_path / "builder_v9.json"
-    model.write_bytes(b'{"format": "reason8.builder-trees/1"}')
-    files, facts = build.assemble(**make_inputs(tmp_path / "ai", stock_hash), model=model)
-    assert files["reason8/builder_model.json"] == model.read_bytes()
-    assert facts["builder_model"] == {
-        "name": "builder_v9",
-        "bytes": len(model.read_bytes()),
-        "sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
-    }
-    assert "reason8/stand_in.txt" in files  # the stand-in stays, for a library without it
-
-
 def test_assemble_with_a_policy(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
-    policy = tmp_path / "neural_policy_v9.r8policy"
-    policy.write_bytes(b"R8POLICY")
-    model = tmp_path / "builder_v9.json"
-    model.write_bytes(b"{}")
     inputs = make_inputs(tmp_path / "ai", stock_hash)
-    files, facts = build.assemble(**inputs, model=model, policy=policy)
-    # the policy plays; the trees are not installed beside it
+    files, facts = build.assemble(**inputs)
     assert files["reason8/policy.r8policy"] == b"R8POLICY"
-    assert "reason8/builder_model.json" not in files and facts["builder_model"] is None
-    assert facts["policy"]["name"] == "neural_policy_v9"
-    files, facts = build.assemble(
-        **make_inputs(tmp_path / "limits", stock_hash), limits_only=True, policy=policy
-    )
+    assert facts["policy"] == {
+        "name": "neural_policy_v9",
+        "bytes": len(b"R8POLICY"),
+        "sha256": hashlib.sha256(b"R8POLICY").hexdigest(),
+    }
+    files, facts = build.assemble(**make_inputs(tmp_path / "limits", stock_hash), limits_only=True)
     assert "reason8/policy.r8policy" not in files and facts["policy"] is None
+    with pytest.raises(SystemExit, match="no policy"):  # a bot without it does not play
+        build.assemble(**(make_inputs(tmp_path / "none", stock_hash) | {"policy": None}))
 
 
 def test_find_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
-    assert build.find_policy(None) is None  # the default: the trees play
-    assert build.find_policy("none") is None
+    with pytest.raises(SystemExit, match="no policy"):
+        build.find_policy(None)  # the default, not trained here: the build stops
+    with pytest.raises(SystemExit, match="no policy"):
+        build.find_policy("none")  # no longer a choice: a name like any other
     with pytest.raises(SystemExit, match="no policy"):
         build.find_policy("neural_policy_v9")
     (tmp_path / "models").mkdir()
     policy = tmp_path / "models" / "neural_policy_v9.r8policy"
     policy.write_bytes(b"R8POLICY")
     assert build.find_policy("neural_policy_v9") == policy.resolve()
+    default = tmp_path / "models" / f"{build.DEFAULT_POLICY}.r8policy"
+    default.write_bytes(b"R8POLICY")
+    assert build.find_policy(None) == default.resolve()
     assert build.find_policy(str(policy)) == policy.resolve()
-
-
-def test_find_model(tmp_path, monkeypatch):
-    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
-    assert build.find_model(None) is None  # the default, not trained here: the stand-in
-    assert build.find_model("none") is None
-    with pytest.raises(SystemExit, match="no builder model"):
-        build.find_model("builder_v1_no_skill")
-    (tmp_path / "models" / "whole_game").mkdir(parents=True)
-    (tmp_path / "models" / "builder_v1.json").write_text("{}")
-    (tmp_path / "models" / "builder_v1_no_skill.json").write_text("{}")
-    (tmp_path / "models" / "whole_game" / "builder_v2.json").write_text("{}")
-    default = tmp_path / "models" / "whole_game" / "builder_v2.json"
-    assert build.find_model(None) == default.resolve()  # the whole game's model
-    assert build.find_model("builder_v1_no_skill").name == "builder_v1_no_skill.json"
-    assert build.find_model("builder_v1") == (tmp_path / "models" / "builder_v1.json").resolve()
-    assert build.find_model(str(tmp_path / "models" / "builder_v1.json")).is_file()
 
 
 def test_library_scouts_are_those_of_first_contact():
