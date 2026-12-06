@@ -125,7 +125,8 @@ The data:
 The whole, top down:
 
 - [`architecture.md`](reference/architecture.md): the system in four levels,
-  from what surrounds it down to the policy network, each linking its detail.
+  from what surrounds it down to the policy network, each linking its detail,
+  and the machine-learning and project terms in plain words.
 
 The models and the bot:
 
