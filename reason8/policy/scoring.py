@@ -1,11 +1,11 @@
-"""Score policy files on held-out games (ADR 0016) against the trees and the baselines.
+"""Score policy files on held-out games (ADR 0016) against each other and the baselines.
 
 Every sample of the split is scored, in the order view, with the strategy of the player's
 own game (and, for the answer, without it):
 
 the answer
     of the step's first order, with the builder's mask (ADR 0007), as top-1, top-3 and
-    log-loss against the trees' file (``builder_v2``) on the same steps, paired;
+    log-loss, each policy against the first one given on the same steps, paired;
 targets and spots
     for every order of the sampled batches, given the player's answer: whether the
     pointer picks the player's unit, feature or metal spot, against the nearest-candidate
@@ -32,8 +32,13 @@ import numpy as np
 import torch
 
 from reason8 import markdown
-from reason8.models.builder import MINUTE_BUCKETS, minute_buckets
-from reason8.models.evaluate import Scores, paired_difference, summarize
+from reason8.models.evaluate import (
+    MINUTE_BUCKETS,
+    Scores,
+    minute_buckets,
+    paired_difference,
+    summarize,
+)
 from reason8.policy import network, samples, training
 
 META = [
@@ -45,9 +50,6 @@ META = [
     "map",
     "in_opening",
     "clicked",
-    "trees_top1",
-    "trees_top3",
-    "trees_log_loss",
     "orders_baseline",
 ]
 TARGET_KINDS = (
@@ -105,7 +107,7 @@ def predict(
                 training.to_device(cpu, device), keep_strategy, keep_strategy
             )
             out = model(data)
-            # the step's answer, masked as the trees are (ADR 0007)
+            # the step's answer, with the builder's mask (ADR 0007)
             logits = training.masked_what(out["what"][:, 0].float().unsqueeze(1), data, masks)
             probabilities = torch.softmax(logits.squeeze(1), dim=-1).double()
             truth = data["what"].long()
@@ -246,12 +248,6 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     meta = held_out_meta(parts)
     match_ids = meta["match_id"]
     known = meta["what"] != unknown
-    trees = _scores(
-        match_ids,
-        meta["trees_top1"].astype(bool),
-        meta["trees_top3"].astype(bool),
-        meta["trees_log_loss"],
-    )
     every = np.ones(len(match_ids), bool)
     clicked = meta["clicked"].astype(bool)
     opening = meta["in_opening"].astype(bool)
@@ -260,7 +256,7 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
 
     models: dict[str, dict[str, Any]] = {}
     drawn: dict[str, np.ndarray] | None = None
-    what: dict[str, Scores] = {"trees (`builder_v2`)": trees}
+    what: dict[str, Scores] = {}
     for path in paths:
         model, document = training.load(path, device)
         found = predict(model, parts, masks, device)
@@ -289,7 +285,8 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
         "## The answer of the step",
         "",
     ]
-    reference = "trees (`builder_v2`)"
+    reference = paths[0].stem  # the others are compared with it
+    first = what[reference]
     rows = []
     for name, scores in what.items():
         for label, mask in (("all", every), ("clicked", clicked), ("openings", opening)):
@@ -302,10 +299,10 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
                     _percent(summary.top1, summary.top1_interval),
                     _percent(summary.top3, summary.top3_interval),
                     _loss(summary.log_loss, summary.log_loss_interval),
-                    "" if name == reference else _difference(scores, trees, mask, rounds, "top1"),
+                    "" if name == reference else _difference(scores, first, mask, rounds, "top1"),
                     ""
                     if name == reference
-                    else _difference(scores, trees, mask, rounds, "log_loss"),
+                    else _difference(scores, first, mask, rounds, "log_loss"),
                 ]
             )
     lines += markdown.table(
@@ -316,8 +313,8 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
             "top-1",
             "top-3",
             "log-loss",
-            "top-1 vs trees",
-            "log-loss vs trees",
+            f"top-1 vs {reference}",
+            f"log-loss vs {reference}",
         ],
         rows,
     )

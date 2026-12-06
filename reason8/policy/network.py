@@ -9,7 +9,7 @@ The orders of a batch are decided one after the other. For order k the torso is 
 with the previous order of the batch (its answer and where it was) and gives:
 
 ``what``
-    the answer, among the trees' answers, masked to those the builder can give;
+    the answer, among the answers of the shared definition, masked to those the builder can give;
 ``target``
     for a job, a pointer at one of the units or features (a dot product of a query with a
     key per entity, plus a learned function of the entity's distance to the previous

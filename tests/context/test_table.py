@@ -626,10 +626,7 @@ def test_span_orders_must_match_the_opening_dataset():
 
 
 def test_kept_roles_get_columns_before_the_tables_own(tmp_path):
-    trees = tmp_path / "trees.json"
-    trees.write_text(json.dumps({"features": [{"name": "own_done_zzz"}, {"name": "metal"}]}))
-    assert table.roles_of_trees(trees) == ["zzz"]
-    out, manifest = build(tmp_path / "kept", SAMPLE, keep_roles=table.roles_of_trees(trees))
+    out, manifest = build(tmp_path / "kept", SAMPLE, keep_roles=["zzz"])
     assert manifest["unit_roles"]["roles"][0] == "zzz"
     assert manifest["unit_roles"]["kept"] == ["zzz"]
     assert "own_done_zzz" in check.load_rows(out).columns

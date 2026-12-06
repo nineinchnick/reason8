@@ -14,10 +14,12 @@ Usage::
 
 `prepare` turns every decision step of the decision table (``context_v4``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
-of the trees' file, and scores the trees on the held-out steps. `train` fits the network
+of the inputs and answers the models share (`reason8.context.inputs_and_answers`). `train`
+fits the network
 (`reason8.policy.network`) by imitation on the training split and keeps the weights at
 the end of its schedule (`reason8.policy.training`). `score` scores model files on a
-split with the protocol of ADR 0016 against the trees and the nearest-candidate baselines
+split with the protocol of ADR 0016 against the first of them and the nearest-candidate
+baselines
 (`reason8.policy.scoring`). `export` writes a model file to the file the bot's library
 reads, `vectors` the test vectors the library is checked with (`reason8.policy.export`).
 `rollout` decides the batches of held-out steps as the library does, from the policy's own
@@ -31,13 +33,17 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from reason8.context import inputs_and_answers
 from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
 from reason8.policy import samples
 
-TREES = Path("whole_game") / "builder_v2.json"
 NAME = "neural_policy_v2"
+INPUTS_HELP = (
+    "the definition of the inputs and answers the models share "
+    f"(default: <models>/{inputs_and_answers.RELATIVE_PATH})"
+)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -45,7 +51,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer = commands.add_parser("prepare", help="write the samples the policy learns from")
     preparer.add_argument("--table", type=Path, default=dataset_dir())
     preparer.add_argument("--policy-table", type=Path, default=policy_dir())
-    preparer.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    preparer.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     preparer.add_argument("--out", type=Path, default=samples.cache_dir())
     preparer.add_argument("--workers", type=int, default=6)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
@@ -94,7 +100,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     exporter = commands.add_parser("export", help="write a policy for the bot's library")
     exporter.add_argument("model", type=Path)
     exporter.add_argument("--samples", type=Path, default=samples.cache_dir())
-    exporter.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    exporter.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
 
     vectors = commands.add_parser("vectors", help="write test vectors for the library")
@@ -102,7 +108,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--model", type=Path, default=None, help="a trained policy (default: a small random one)"
     )
     vectors.add_argument("--samples", type=Path, default=samples.cache_dir())
-    vectors.add_argument("--trees", type=Path, default=models_dir() / TREES)
+    vectors.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     vectors.add_argument("--out", type=Path, default=None)
     vectors.add_argument("--decisions", type=int, default=None)
 
@@ -128,7 +134,7 @@ def run(args: argparse.Namespace) -> int:
         manifest = samples.prepare(
             args.table,
             args.policy_table,
-            args.trees,
+            args.inputs,
             args.out,
             args.workers,
             args.games_per_chunk,
@@ -185,13 +191,13 @@ def run(args: argparse.Namespace) -> int:
 
         if args.action == "export":
             out = args.out or args.model.with_suffix(export.SUFFIX)
-            print(json.dumps(export.export(args.model, args.samples, args.trees, out), indent=1))
+            print(json.dumps(export.export(args.model, args.samples, out, args.inputs), indent=1))
             return 0
         if args.model is None:
             out = args.out or export.VECTORS
         else:
             out = args.out or args.model.with_suffix(".vectors.json")
-        found = export.write_vectors(out, args.model, args.samples, args.trees, args.decisions)
+        found = export.write_vectors(out, args.model, args.samples, args.inputs, args.decisions)
         print(json.dumps(found, indent=1))
         return 0 if export.check_vectors(out) else 1
     from reason8.policy import scoring
