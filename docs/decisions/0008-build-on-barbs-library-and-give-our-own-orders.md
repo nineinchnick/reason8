@@ -158,7 +158,7 @@ that the model decided its builders' orders.
   structures that blow up, a site where a structure can stand and reclaiming
   trees together raised the policy's built metal at 20:00 from 22% to 56% of
   BARb's, one order a decision
-  ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players)).
+  ([`neural-policy.md`](../research/neural-policy.md#orders-carried-out-as-a-players)).
   What a model's answer leaves out has to be added this way as long as the
   model does not say it.
 - A model can read more of what the AI interface gives a team (line of sight

@@ -1,26 +1,10 @@
 # Evaluating the bot in the game
 
-How the Reason8 AI is judged where it matters, in games: the harness that
-plays them, the measures of
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md), the
-A/A test that sets how many games a comparison needs, the comparisons with
-stock BARb, and what the games cost. Code: `reason8/evaluation/`. The bot's
-network for builders' and factories' orders (the neural policy) also decides
-places and targets. The library gives their commands itself
-([`in-game.md`](in-game.md#when-the-model-decides)) and carries them out as a
-player would
-([Orders carried out as a player's](#orders-carried-out-as-a-players)). What
-the first policy built and kept is in [The neural policy](#the-neural-policy).
-Experiments with either army model found no clear gain in built metal
-([The army model](#the-army-model)). Built metal at 20:00 could not tell army
-changes apart in 10 games where the fights at threats could
-([Telling runs apart](#telling-runs-apart)); short games from fixed situations
-(a raid, a push, an attack on the commander) show the same in 10 games a
-build, as checks next to those games
-([Scripted scenarios](#scripted-scenarios)). The sections from
-[The retired opening table](#the-retired-opening-table) to
-[Under human-like limits](#under-human-like-limits) measured the retired
-opening table. [Machine-learning terms](architecture.md#the-terms).
+The game harness compares Reason8 with stock BARb. It reports the economy at
+fixed game times and what happens around threats. Scripted scenarios provide
+shorter checks of particular situations. Code: `reason8/evaluation/`.
+[Evaluation decision](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
+and [machine-learning terms](architecture.md#the-terms).
 
 ## The shipped policy against BARb
 
@@ -54,37 +38,13 @@ uv run reason8 eval games --data-dir data/bar \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 
-# the A/A test: stock BARb against itself, the same way
-uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
-
-# without the human-like limits, 10 seeds; the bot built into its own engine
-# copy (bot build --engine-copy ...)
-uv run reason8 eval games ... --seeds 1-10 --jobs 4 --minutes 10.5 \
-    --ai-option reaction_delays=off --ai-option command_budget=off \
-    --out data/eval/whole-game-no-limits
-uv run reason8 eval report data/eval/whole-game-no-limits --at-seconds 600
-# the same for 20 minutes, reported at 15:00 and 20:00
-uv run reason8 eval games ... --minutes 20.5 --timeout 1800 ... \
-    --out data/eval/whole-game-no-limits-20
-uv run reason8 eval report data/eval/whole-game-no-limits-20 --at-seconds 1200
-
-# fights at every threat and the economy at 10:00 of one run, or two compared
-# (a run against its repeat is the null test)
-uv run reason8 eval fights data/eval/army-off data/eval/army-on
-
-# the scripted scenarios, 10 games each, one at a time, for two settings of a
-# build, and what differs between them
-uv run reason8 eval scenario all --data-dir data/bar \
-    --game "Beyond All Reason test-32018-ad135b9" \
-    --engine-dir data/bar/engine-variants/reason8 \
-    --ai-option reaction_delays=off --ai-option command_budget=off \
-    --ai-option batch_cap=1 --ai-option army_model=off \
-    --out data/eval/scenarios/army-off
-uv run reason8 eval scenario all ... --ai-option army_model=on \
-    --out data/eval/scenarios/army-on
-uv run reason8 eval scenario-compare data/eval/scenarios/army-off \
-    data/eval/scenarios/army-on
 ```
+
+For an A/A test, use `--ai BARb` and a separate output directory. To measure
+decisions with the limits off, set `reaction_delays=off`, `command_budget=off`
+and `batch_cap=1` with `--ai-option`. See the
+[scenario workflow](workflows.md#scripted-scenarios) to build the optional
+army model and run the fixed situations.
 
 `--ai-option KEY=VALUE` gives the evaluated AI an option of its
 `AIOptions.lua` in both games of a seed. The games turn on `log_inputs`, so
@@ -100,8 +60,7 @@ log, replay (`run/demos/`) and state file.
 Game
 : Two sides of eight AIs on Supreme Isthmus, each AI on its recommended start
   position (`reason8 bot game`). The first side plays Armada, the second
-  Cortex. A game runs to 20:30 (`--minutes`); the earlier opening tests ran to
-  8:30.
+  Cortex. A game runs to 20:30 (`--minutes`).
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
@@ -131,8 +90,11 @@ Report
   16 position pairs of a seed share two games). Compare the two runs'
   built-metal shares at 10:00 and 20:00. The change must be at least as good
   at both times. The command reports both (`--at-seconds`, repeatable, for
-  other times; the earlier opening tests were reported at 4:00). It also
-  reports the economy at each player's own first contact for information.
+  other times). It also reports the economy at each player's own first contact
+  for information. In the 60-game opening-table test this gave the bot 103.4%
+  of BARb's built metal, versus 92–93% at fixed minutes from 3:00 to 7:00. Its
+  median contact was 4:13 versus BARb's 3:21, so the two sides had different
+  amounts of time to build.
   [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
 
 ## The A/A test
@@ -216,682 +178,44 @@ same batch: fighters' value at 10:00 and extractors standing over the minutes
 varied between repeats of one build more than their games explain (2 of 6 null
 tests each).
 
-## The retired opening table
-
-This section and the ones after it, to
-[Under human-like limits](#under-human-like-limits), and
-[Our BARb library](#our-barb-library), measured the retired opening table: the
-commander and the first factory played a human opening exported from the
-next-build model, until first contact, and stock BARb played the rest. The bot
-no longer plays openings. They are kept as the evidence the decisions cite:
-that a team measured at its own first contact is measured later, and that a
-classifier tells the bot's builds from human ones
-([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)), and
-what the human-like limits cost BARb, so that `BARbLimited` is the fair
-opponent with them on
-([ADR 0004](../decisions/0004-play-under-human-like-limits.md)).
-
-## Extractors on the human's spots
-
-Reason8 against stock BARb, with extractors given their own metal spot, the
-one nearest to where the human built them, and structures first placed where
-the human placed them: 30 seeds, 60 games, all played to the end. A version
-before it, whose extractors took BARb's own next task, built 95.9%
-(93.9%–97.9%) of BARb's metal value and met the enemy later, a median of 4:01
-against 3:31.
-
-| measure       | Reason8 | BARb    | share                  |
-| ------------- | ------- | ------- | ---------------------- |
-| metal income  | 11.0    | 10.7    | 102.8% (99.6%–106.2%)  |
-| energy income | 254.7   | 156.8   | 162.5% (155.3%–170.0%) |
-| built metal   | 5020.7  | 4857.7  | 103.4% (101.0%–105.8%) |
-| built energy  | 43669.8 | 43576.7 | 100.2% (97.9%–102.6%)  |
-| units         | 27.8    | 22.6    | 122.9% (118.1%–127.5%) |
-
-- **At first contact Reason8's economy is now at least BARb's.** Built metal
-  is 103% of BARb's with the interval above 100%, built energy is equal, and
-  metal income went from 81% to 103%: the second measure of ADR 0003 is met.
-- **Steps are no longer given up.** 157 steps were skipped in the 60 games, 63
-  of them extractors, against 865 and 773 before; 2,438 extractors were built
-  on the spot chosen for them.
-- **Two positions still lag:** Cortex `P11` at 70% (69.5%, 65.3%–73.9%) and
-  Armada `P5` at 88% (82.1%–94.8%). The others are at or above BARb.
-- **Contact still comes later.** 78% of Reason8's teams met the enemy before
-  the end of the game, against 99.8% of BARb's, at a median of 4:13 against
-  3:21. The measures come from each team's own contact, so Reason8's are taken
-  later, which favours it; a comparison at a fixed minute would tell how much.
-
-## At fixed minutes
-
-These opening-table games were scored at first contact. A team that met the
-enemy later was measured later, giving it longer to build.
-`reason8 eval report --at-seconds` measures every team at the same game time
-from the kept state files. The same 60 games with extractors on the human's
-spots:
-
-| at   | metal income         | energy income          | built metal         | built energy        | units               |
-| ---- | -------------------- | ---------------------- | ------------------- | ------------------- | ------------------- |
-| 3:00 | 94.0% (92.0%–96.1%)  | 122.2% (119.7%–124.7%) | 92.6% (91.9%–93.2%) | 93.0% (92.5%–93.6%) | 94.8% (93.9%–95.7%) |
-| 4:00 | 83.1% (81.4%–84.6%)  | 116.5% (114.3%–118.9%) | 92.9% (92.1%–93.7%) | 90.8% (90.1%–91.5%) | 91.4% (90.4%–92.4%) |
-| 5:00 | 83.2% (82.1%–84.3%)  | 119.9% (117.4%–122.7%) | 92.3% (91.4%–93.1%) | 89.0% (88.2%–89.9%) | 92.2% (90.8%–93.6%) |
-| 7:00 | 98.0% (94.8%–101.2%) | 105.9% (103.0%–109.3%) | 92.3% (91.2%–93.4%) | 87.7% (86.7%–88.6%) | 95.1% (93.1%–96.9%) |
-
-The A/A games at 4:00 give 100.2% (99.8%–100.7%) for built metal, so the
-measure itself is fair.
-
-Built metal at 4:00 by position:
-
-| faction | position | Reason8 | BARb | share                  |
-| ------- | -------- | ------- | ---- | ---------------------- |
-| Armada  | P1       | 5448    | 4921 | 110.7% (108.2%–113.3%) |
-| Armada  | P2       | 4124    | 4967 | 83.0% (80.6%–85.4%)    |
-| Armada  | P3       | 3115    | 4710 | 66.1% (65.5%–66.8%)    |
-| Armada  | P4       | 4242    | 5039 | 84.2% (81.3%–86.4%)    |
-| Armada  | P5       | 4562    | 4942 | 92.3% (90.3%–94.4%)    |
-| Armada  | P6       | 5235    | 4459 | 117.4% (114.9%–120.1%) |
-| Armada  | P7       | 4429    | 5057 | 87.6% (86.2%–89.1%)    |
-| Armada  | P8       | 5336    | 4821 | 110.7% (108.1%–113.4%) |
-| Cortex  | P9       | 3913    | 4898 | 79.9% (77.3%–82.6%)    |
-| Cortex  | P10      | 3668    | 4886 | 75.1% (73.5%–76.6%)    |
-| Cortex  | P11      | 4102    | 4792 | 85.6% (83.6%–87.4%)    |
-| Cortex  | P12      | 4122    | 5051 | 81.6% (78.8%–84.0%)    |
-| Cortex  | P13      | 5114    | 4638 | 110.3% (108.1%–112.6%) |
-| Cortex  | P14      | 5712    | 4271 | 133.7% (127.9%–140.7%) |
-| Cortex  | P15      | 5022    | 4958 | 101.3% (99.3%–103.5%)  |
-| Cortex  | P16      | 3686    | 4910 | 75.1% (73.4%–76.7%)    |
-
-- **At the same minute Reason8 is behind.** From 3 to 7 minutes it has built
-  about 92% of BARb's metal value and 88–93% of its energy value, with tight
-  intervals. Its 103% at first contact comes from meeting the enemy almost a
-  minute later.
-- **More energy, less metal, still.** Energy income is 106–122% of BARb's and
-  metal income 83–98%: the human openings put more into energy early.
-- **The positions differ a lot.** Five are ahead (Armada `P1`, `P6`, `P8`,
-  Cortex `P13`, `P14` by 10–34%); the tech positions (Armada `P3`, 66%) and
-  Cortex `P9`, `P10`, `P16` (75–80%) are furthest behind.
-- **First contact can flatter a slower AI.** The current comparison uses fixed
-  minutes so both sides are given the same time to build.
-  [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
-
-## Do the openings look human?
-
-ADR 0003's first measure: a classifier is trained on the bot's openings and on
-human openings at the same positions, and tested on games it has not seen
-(`reason8 eval openings`). The bot's openings are each Reason8 team's build
-orders up to its first contact, read from the replays of the 60 games with
-extractors on the human's spots; the human ones are the dataset's test-split
-openings on Supreme Isthmus at the same positions and factions, as many as the
-bot's per position. A run of the same unit counts once (a human drags a line
-of buildings in one order, an AI orders them one at a time), the features are
-the units and pairs of consecutive units of the first 20 steps and the
-position, and the classifier is a logistic regression in 5 folds that keep
-each game together.
-
-| openings compared                                 | classified right    |
-| ------------------------------------------------- | ------------------- |
-| bot and human, in order                           | 98.3% (97.4%–99.1%) |
-| bot and human, structures and factory units apart | 95.0% (93.5%–96.4%) |
-| two random halves of the human openings (a check) | 47.2% (44.1%–50.2%) |
-
-By position, in order:
-
-| faction | position | openings | classified right       |
-| ------- | -------- | -------- | ---------------------- |
-| Armada  | P1       | 60       | 100.0% (100.0%–100.0%) |
-| Armada  | P2       | 60       | 100.0% (100.0%–100.0%) |
-| Armada  | P3       | 60       | 100.0% (100.0%–100.0%) |
-| Armada  | P4       | 60       | 98.3% (95.0%–100.0%)   |
-| Armada  | P5       | 60       | 100.0% (100.0%–100.0%) |
-| Armada  | P6       | 60       | 96.7% (91.7%–100.0%)   |
-| Armada  | P7       | 60       | 100.0% (100.0%–100.0%) |
-| Armada  | P8       | 60       | 98.3% (95.0%–100.0%)   |
-| Cortex  | P9       | 60       | 95.0% (88.3%–100.0%)   |
-| Cortex  | P10      | 60       | 100.0% (100.0%–100.0%) |
-| Cortex  | P11      | 60       | 100.0% (100.0%–100.0%) |
-| Cortex  | P12      | 60       | 95.0% (88.3%–100.0%)   |
-| Cortex  | P13      | 60       | 98.3% (94.9%–100.0%)   |
-| Cortex  | P14      | 60       | 95.0% (88.3%–100.0%)   |
-| Cortex  | P15      | 60       | 98.3% (95.0%–100.0%)   |
-| Cortex  | P16      | 60       | 98.3% (95.0%–100.0%)   |
-
-- **The bot's openings are easy to tell from human ones.** Chance is 50%, and
-  the check on human openings alone lands there; the bot's are told apart 98%
-  of the time. The first measure of ADR 0003 is far from met.
-- **Part of it is how orders are given.** The script queues one factory unit
-  at a time, so structures and units alternate in its orders where a human
-  queues several units at once. Taking structures and units apart still leaves
-  95%.
-- **Most of it is what is ordered.** Before contact the bot gives a median of
-  31 orders to a human's 65 (13 and 19.5 steps once runs are counted once),
-  and humans go on to tech 2 (advanced labs, moho extractors) in that time.
-  The units of BARb's own constructors and factories are in the bot's orders
-  too. The pairs that give the bot away most are a factory unit followed by an
-  extractor (`armrectr` then `armmex`, `cormex` then `corck`).
-- **The same opening every game.** The export gives each position one opening,
-  so across 30 seeds a position shows 2 to 20 different openings in its first
-  10 steps, only as far as BARb's timing varies them. Thirty human openings at
-  a position are 29 or 30 different ones.
-
-## Five openings per position
-
-The bot played the same opening at a position in every game. With five per
-position, the most likely one and four drawn from the more likely half, and
-one picked at random per game (the export of the time, retired with the
-opening table), the same 30 seeds again:
-
-| measure       | at first contact       | at 4:00                |
-| ------------- | ---------------------- | ---------------------- |
-| metal income  | 110.3% (106.6%–114.1%) | 94.7% (91.8%–98.0%)    |
-| energy income | 130.9% (125.8%–135.6%) | 108.7% (104.9%–112.2%) |
-| built metal   | 104.1% (101.1%–107.0%) | 96.6% (96.0%–97.3%)    |
-| built energy  | 102.8% (99.8%–106.2%)  | 95.6% (94.4%–96.6%)    |
-| units         | 117.2% (111.2%–123.3%) | 94.7% (93.0%–96.3%)    |
-
-| openings compared                                 | classified right    |
-| ------------------------------------------------- | ------------------- |
-| bot and human, in order                           | 96.7% (95.4%–97.8%) |
-| bot and human, structures and factory units apart | 90.8% (88.9%–92.7%) |
-
-- **The economy is closer to BARb's.** At 4:00 Reason8 has built 96.6% of
-  BARb's metal value, against 92.9% with one opening per position, and its
-  metal income is 95% instead of 83%: the most typical openings were not the
-  best ones.
-- **The openings are still easy to tell apart.** The classifier is right 97%
-  of the time instead of 98%. Each position now shows 9 to 22 different
-  openings over 30 seeds, but the rest of what gives the bot away is
-  unchanged: half as many orders before contact, BARb's own orders mixed in,
-  and one factory unit queued at a time.
-
-## What gets built
-
-ADR 0003 compares what gets built, not the orders given: people queue ahead
-because attention is scarce, so orders show how a player spends attention as
-much as what the opening is. `reason8 eval openings` reads the units each team
-finished, in order, until its first contact (measured in each state file the
-same way) or 8 minutes, commanders left out: the bot's from the 60 games with
-five openings per position, the humans' from 300 re-simulated test-split games
-on Supreme Isthmus ([`reactions.md`](../research/reactions.md#method)), as
-many of each per position (469). Everything else is as above.
-
-| openings compared                                | classified right    |
-| ------------------------------------------------ | ------------------- |
-| bot and human builds, in order                   | 91.5% (89.4%–93.4%) |
-| bot and human builds, structures and units apart | 91.7% (89.7%–93.5%) |
-
-By position:
-
-| faction | position | openings | classified right     |
-| ------- | -------- | -------- | -------------------- |
-| Armada  | P1       | 60       | 86.7% (76.7%–95.0%)  |
-| Armada  | P2       | 60       | 96.7% (91.7%–100.0%) |
-| Armada  | P3       | 60       | 90.0% (81.7%–96.7%)  |
-| Armada  | P4       | 60       | 93.3% (86.7%–98.3%)  |
-| Armada  | P5       | 60       | 95.0% (88.3%–100.0%) |
-| Armada  | P6       | 60       | 93.3% (86.7%–98.3%)  |
-| Armada  | P7       | 60       | 90.0% (81.7%–96.7%)  |
-| Armada  | P8       | 60       | 88.3% (80.0%–96.7%)  |
-| Cortex  | P9       | 60       | 91.7% (85.0%–98.3%)  |
-| Cortex  | P10      | 38       | 97.4% (92.1%–100.0%) |
-| Cortex  | P11      | 60       | 95.0% (88.3%–100.0%) |
-| Cortex  | P12      | 60       | 85.0% (75.0%–93.3%)  |
-| Cortex  | P13      | 60       | 91.7% (85.0%–98.3%)  |
-| Cortex  | P14      | 60       | 91.7% (85.0%–98.3%)  |
-| Cortex  | P15      | 60       | 95.0% (88.3%–100.0%) |
-| Cortex  | P16      | 60       | 85.0% (75.0%–93.3%)  |
-
-- **What the bot builds is still easy to tell from what people build.** 91.5%
-  against 96.7% for orders: part of what gave the bot away was how orders were
-  given, but most of it is in the builds.
-- **Not the interleaving.** Taking structures and units apart changes nothing
-  (91.7%): the difference is in what is built and in what order, not in how
-  factory units and structures alternate.
-
-## Under human-like limits
-
-With reaction delays (ADR 0004, [`reactions.md`](../research/reactions.md))
-every idle factory and builder waits as long as a player takes to notice it.
-Against stock BARb, which reacts in the same frame, that measures the limits
-more than the decisions: so ADR 0003 compares the bot with `BARbLimited`, BARb
-under the same limits (`reason8 bot build --limits-only`,
-`reason8 eval games --opponent BARbLimited`). 30 seeds each, at 4:00:
-
-| Reason8 against             | built metal         | metal income        | units                | classifier on builds |
-| --------------------------- | ------------------- | ------------------- | -------------------- | -------------------- |
-| stock BARb, no delays       | 96.6% (96.0%–97.3%) | 94.7% (91.8%–98.0%) | 94.7% (93.0%–96.3%)  | 91.5% (89.4%–93.4%)  |
-| stock BARb, one task a look | 72.4% (71.6%–73.2%) | 64.8% (63.1%–66.4%) | 41.5% (40.5%–42.5%)  | 91.9% (89.9%–93.7%)  |
-| stock BARb, batches         | 84.1% (83.1%–85.1%) | 75.8% (73.4%–78.1%) | 64.9% (62.9%–66.9%)  | 89.3% (87.0%–91.3%)  |
-| BARbLimited, batches        | 97.2% (96.2%–98.2%) | 96.5% (93.4%–99.7%) | 97.4% (94.1%–100.7%) | 90.1% (88.0%–92.1%)  |
-
-- **One task per look cripples a BARb AI.** BARb gives a factory one unit at a
-  time, so with a delay after every task its factories stood idle: 41% of
-  BARb's finished units. Players queue: between two idle events a human
-  factory starts about six units and a builder one or two. Letting one look
-  give a unit a batch of that size recovers most of it.
-- **Against BARb under the same limits, the economy is close but short.**
-  Reason8 has built 97.2% of BARbLimited's metal value at 4:00, the interval
-  below 100%: the measure is narrowly missed. The limits cost BARb itself
-  about 12% (4,280 against 4,876 at 4:00).
-- **Waiting does not change what gets built, much.** The classifier tells the
-  bot's builds from human ones 89–92% of the time with delays, against 92%
-  without, the intervals overlapping: what is built, and in what order, gives
-  the bot away, not when.
-
-## The neural policy
-
-**Summary.** The first neural policy kept up with BARb in the opening and fell
-behind after it. With the limits off it has built 98% of BARb's metal value at
-4:00, 77% at 10:00, 48% at 15:00 and 16% at 20:00. At 15:00 it has 2.2
-extractors against BARb's 7.0, and its teams lose almost everything by 20:00.
-Its inputs are those of training (the entities match the state export of the
-same game for 98% of the units and nearly all features and metal spots), so
-the gap is in what it decides in the game: long drags of wind turbines, metal
-makers and dragon's teeth, few extractors after the opening, and fewer
-defences than BARb. Construction turrets wait after 48% of their decisions,
-rezbots after 61%. The drags are not what holds it back: deciding one order at
-a time it is as weak (22% at 20:00), and the batches follow the players' when
-decided from its own orders ([Its batches](#its-batches)).
-
-The numbers of this section are those of the first policy,
-`neural_policy_v1_no_strategy`. The policy to build with now,
-`neural_policy_v2_no_strategy`, is trained on whole games of state format 8;
-with one order a decision and the limits off it built ×1.05 of the first
-policy's metal at 10:00 (×1.01 to ×1.09) over Supreme Isthmus, All That
-Glitters and Rosetta, and ×1.09, ×1.20 and ×1.36 at 10:00, 15:00 and 20:00 on
-Supreme Isthmus
-([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
-
-The bot with the neural policy of
-[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
-(`neural_policy_v1_no_strategy`, `bot build --policy`,
-[`in-game.md`](in-game.md#when-the-model-decides)) against stock BARb,
-20.5-minute games, seeds 1 to 5, 80 pairs of teams, Supreme Isthmus, the
-limits off:
-
-| limits off    | 4:00           | 10:00          | 15:00       | 20:00       |
-| ------------- | -------------- | -------------- | ----------- | ----------- |
-| metal income  | 88% (85–92)    | 77% (72–81)    | 47% (40–55) | 14% (7–24)  |
-| energy income | 118% (110–126) | 120% (105–135) | 69% (64–74) | 17% (8–29)  |
-| built metal   | 98% (95–101)   | 77% (74–80)    | 48% (44–51) | 16% (8–27)  |
-| built energy  | 101% (99–103)  | 90% (86–93)    | 54% (51–57) | 15% (7–25)  |
-| units         | 99% (97–103)   | 109% (100–116) | 77% (67–86) | 25% (10–42) |
-
-Finished units per team, the bot's against BARb's in the same games, counted
-from the state export:
-
-| at    | extractors | factories | turrets   | rezbots   |
-| ----- | ---------- | --------- | --------- | --------- |
-| 4:00  | 3.4 (4.2)  | 0.9 (1.0) | 0.5 (0.1) | 1.9 (0.1) |
-| 10:00 | 3.5 (5.5)  | 0.8 (1.1) | 4.0 (2.2) | 4.9 (1.3) |
-| 15:00 | 2.2 (7.0)  | 0.6 (1.5) | 4.6 (2.8) | 4.4 (2.0) |
-| 20:00 | 0.8 (8.4)  | 0.3 (1.8) | 1.8 (4.1) | 1.0 (4.3) |
-
-With the limits on (the default), 10.5-minute games, seeds 1 to 5:
-
-| limits on     | 4:00         | 10:00         |
-| ------------- | ------------ | ------------- |
-| metal income  | 82% (71–95)  | 70% (62–76)   |
-| energy income | 97% (88–111) | 100% (89–115) |
-| built metal   | 92% (89–95)  | 72% (66–78)   |
-| built energy  | 95% (92–99)  | 78% (70–86)   |
-| units         | 84% (78–92)  | 87% (77–96)   |
-
-With the limits on it has 3.4 extractors at 10:00 against BARb's 5.4, as with
-them off; the governors of all 80 teams kept the budget and lost no command.
-
-Built metal at 20:00 by position: Armada P1 30%, P2 46%, P3 23%, P4 15%, P5
-7%, P6 3%, P7 18%, P8 18%; Cortex P9 25%, P10 15%, P11 6%, P12 14%, P13 1%,
-P14 7%, P15 24%, P16 11%.
-
-- **Close to BARb in the opening, far behind after.** At 4:00 it has built 98%
-  of BARb's metal value and more energy and units; from 10:00 on every measure
-  falls, and at 20:00 no position keeps half of BARb's built metal.
-- **What it orders.** Over the 80 teams it decided 16,665 orders as later
-  orders of 3,206 batches; 57% of the batches ran to the cap of 8. Those
-  orders were 8,736 wind turbines, 4,642 metal makers, 1,156 Armada dragon's
-  teeth, 847 reclaims and 182 extractors; one team had 101 metal makers at the
-  end. Four in five answers it chose, draws again included, were jobs (repair
-  23,484, assist 16,337, reclaim 12,501, resurrect 5,314); turrets and rezbots
-  made 58% of the decisions that got an order. It ordered 883 extractors and
-  kept few of them.
-- **Places and targets are its own.** 53% of the targets taken were the
-  policy's first choice among every unit or feature it saw, 7% the nearest
-  because it saw none of the candidates; 56% of the metal spots its first;
-  structures went to a cell it scored 96% of the time (to its most likely cell
-  33%), to BARb's site finder near its place 4%.
-- `reason8 bot check` passed for all 10 games of each run: no script error, no
-  command dropped, every team's orders decided by the policy to the end. The
-  inputs it logged matched the state export: the vector for 405 of 414
-  decisions of one game, the entities as in
-  [`in-game.md`](in-game.md#the-neural-policys-orders).
-
-### Its batches
-
-**Summary.** The long drags are not a mismatch between training and play. Fed
-its own earlier orders, as the library feeds them, the policy ends batches as
-players do on held-out steps, and the library computes the same stop answers
-as PyTorch on the batches of a game. What it drags follows the players' drags
-in the opening and drifts later, with the game it gets into. Played with one
-order a decision, it builds a third fewer wind turbines and metal makers than
-with batches, and is as weak: 22% of BARb's built metal at 20:00 against 16%
-with batches.
-
-What was checked:
-
-- **Teacher forcing.** In training a batch's later orders see the player's
-  earlier ones; in the game the policy's own. Decided from its own orders on
-  60,000 validation steps (`reason8 policy rollout`), 16.0% of its steps have
-  a second order against 16.3% of the players', 2.22 orders a step against
-  2.29, and the stop probability at every order of the batch is within 0.02 of
-  teacher forcing and of the players' rate
-  ([`neural-policy.md`](../research/neural-policy.md#batches-from-its-own-orders)).
-- **The library's continuation.** For the decisions whose inputs it logs, the
-  library logs what each later order is decided from and the stop it computed;
-  `reason8 bot check --policy` computes them again in PyTorch. In a 12-minute
-  game, all 141 stop answers up to the 7th order of a batch were within 5 ×
-  10⁻⁵.
-- **The previous order.** The samples give a later order the answer and the
-  place or target of the one before, from the builder, and none for a unit a
-  factory makes; the library gives the same (`PreviousOf`). Between the orders
-  of a batch nothing else changes, in training (all are decided from the state
-  at the step) or in the game, so a structure missing from a snapshot cannot
-  repeat an answer within a batch. A structure the bot starts is among the
-  units at once (its created line), as in the samples.
-- **What the drags hold.** The later orders of the bot's batches against the
-  players' at the same minute (validation): wind turbines 60% and 52% in the
-  first 4 minutes, metal makers 6% and 6%; from 4 to 10 minutes metal makers
-  38% against 17%; from 15 to 20 minutes dragon's teeth 23% against 2%. The
-  policy answers the game it is in, which is not the players'.
-
-One order a decision (`--ai-option batch_cap=1`), the same setup and seeds as
-[The neural policy](#the-neural-policy):
-
-| built metal, limits off | 4:00         | 10:00       | 15:00       | 20:00       |
-| ----------------------- | ------------ | ----------- | ----------- | ----------- |
-| policy, batches of 8    | 98% (95–101) | 77% (74–80) | 48% (44–51) | 16% (8–27)  |
-| policy, one order       | 99% (97–101) | 80% (76–83) | 46% (42–51) | 22% (18–26) |
-
-| at 15:00, one order | metal income | energy income | extractors (BARb) |
-| ------------------- | ------------ | ------------- | ----------------- |
-| policy, one order   | 39% (37–42)  | 55% (47–63)   | 2.5 (6.7)         |
-| policy, batches     | 47% (40–55)  | 69% (64–74)   | 2.2 (7.0)         |
-
-Structures finished per team by 20:00, seeds 1 to 5, the most built:
-
-| type (both factions) | policy, batches | policy, one order | BARb |
-| -------------------- | --------------: | ----------------: | ---: |
-| wind turbine         |            60.4 |              36.2 | 16.7 |
-| metal maker          |            29.3 |              20.8 |  7.6 |
-| construction turret  |             9.7 |              10.7 |  3.6 |
-| extractor            |             6.8 |               7.5 |  8.8 |
-| light laser tower    |             3.7 |               4.0 |  6.2 |
-| dragon's teeth       |             2.7 |               0.2 |  0.0 |
-| advanced solar       |             0.1 |               0.1 |  4.4 |
-
-(BARb's column is from the one-order games; in the others it built 16.9 and
-15.4 wind turbines and 7.0 and 6.6 metal makers.)
-
-- **Batches cost little and explain little.** Without them the bot builds
-  twice BARb's wind turbines and metal makers, and nearly as many extractors,
-  which it loses: 7.5 finished by 20:00, 1.0 standing. It ends 20 minutes with
-  22% of BARb's built metal, within the intervals of the run with batches from
-  10:00 on.
-- **The gap is in the game it plays.** The policy builds an economy of wind
-  and metal makers with few extractors, almost no advanced energy and two
-  thirds of BARb's laser towers, and loses it to the enemy; it decides without
-  any input that says the enemy is coming. Its construction turrets and
-  rezbots still wait after 49% and 60% of their decisions.
-- `reason8 bot check` passed for all 10 games; with one order a decision a
-  decision took 0.77 ms to read the game and 0.85 ms in the network.
-
-## Orders carried out as a player's
-
-**Summary.** Carrying out the policy's orders as a player does, with no change
-to the policy, more than doubled its built metal at 20:00. With the limits off
-the policy with one order a decision has built 100% of BARb's metal value at
-10:00 (80% before), 86% at 15:00 (46%) and 56% at 20:00 (22%). Its bases lose
-half as much to their own explosions, sea positions build shipyards, and the
-factories make a third more to twice the fighters they made. The factory count
-alone shows no gain in built metal (runs without it ended no lower). The front
-positions still fall once BARb's army comes, and the army still waits at home.
-
-The changes ([`in-game.md`](in-game.md#when-the-model-decides),
-[ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)):
-
-- a factory order makes as many units as a row of players' factory orders of
-  that unit type made (`reason8 bot export-factory-counts`), where it made
-  one;
-- a structure keeps BARb's gap around what blows up, goes to a place where it
-  can stand when no site is near the model's place, and is never given where
-  it can stand nowhere; site search is budgeted in places examined;
-- rezbots reclaim trees, an order that could not be given is held back only
-  until the next decision instead of 30 s, and when nothing drawn can be given
-  the most likely answer that can be is;
-- the fixes of reviews of the library: a guard ends a batch, the build
-  priority is set by a batch's first structure, a malformed policy file is
-  refused at load, the reaction batches count a builder's orders.
-
-Against stock BARb, 20.5-minute games, seeds 1 to 5, 80 pairs of teams,
-Supreme Isthmus, the limits off, one order a decision; "before" is the
-one-order run of [Its batches](#its-batches):
-
-| built metal, limits off | 4:00           | 10:00         | 15:00       | 20:00       |
-| ----------------------- | -------------- | ------------- | ----------- | ----------- |
-| before                  | 99% (97–101)   | 80% (76–83)   | 46% (42–51) | 22% (18–26) |
-| now                     | 102% (101–103) | 100% (97–103) | 86% (82–89) | 56% (49–65) |
-
-Runs of the same setup differ by several points at 20:00: the policy ended at
-43% (40–46%) in a run before the last fixes to the site search, and at 50%
-(43–59%) in one with one unit per factory order.
-
-Per team, from `reason8 eval breakdown`, the bot's against BARb's in the same
-games (value is metal plus a sixtieth of energy; "standing" is what the team
-made, less what it lost to the enemy and to its own explosions):
-
-| per team, at 20:00 unless named        | before         | now             |
-| -------------------------------------- | -------------- | --------------- |
-| standing value (BARb)                  | 5,479 (26,086) | 12,197 (21,988) |
-| fighters made by 10:00, value (BARb)   | 1,250 (3,782)  | 2,512 (3,718)   |
-| fighters made, value (BARb)            | 3,053 (9,758)  | 6,660 (10,375)  |
-| builders made by 10:00, value (BARb)   | 2,351 (1,059)  | 2,192 (875)     |
-| scouts made by 10:00, count (BARb)     | 11.6 (4.4)     | 20.3 (5.5)      |
-| lost to its own explosions (BARb)      | 4,204 (609)    | 2,060 (559)     |
-| extractors standing (BARb)             | 1.0 (8.4)      | 2.4 (6.7)       |
-| extractors lost (BARb)                 | 6.4 (0.9)      | 5.3 (1.3)       |
-| metal storage full, 10–20 min (BARb)   | 31% (1%)       | 11% (0%)        |
-| construction turrets idle, 10–20 min   | 55%            | 40%             |
-| decisions that end waiting             | 40%            | 32%             |
-| sea positions with a shipyard (BARb)   | 5% (45%)       | 90% (20%)       |
-| land fighters ever on the enemy's side | 7%             | 21%             |
-| land scouts ever on the enemy's side   | 8%             | 11%             |
-| army on the enemy's side at 16:00      | 1%             | 4%              |
-
-BARb's land fighters reach the enemy's side in 78 to 82% of their lives and
-its land scouts in 73 to 89%; about half its army stands there at 16:00.
-
-- **The factory count.** Counted per row of the decision table, by replaying
-  each factory's queue (`in-game.md`, `factory_counts.json`), a factory order
-  made 2.2 units. By 10:00 the factories make 68% of BARb's fighters by value,
-  where they made 33%, and still more than twice BARb's builders. By count the
-  policy's factories made 25% construction units, 39% fighters and 36% scouts
-  by 10:00 (before 38%, 33% and 28%); players' factories on this map start
-  26%, 61% and 14%. Drawing the table's count for players' own factory rows of
-  held-out games gives their units' shares within three points, so what is
-  left is the policy's choice: it orders scouts and builders more often than
-  players at the same minute.
-- **Shipyards.** 90% of the policy's sea positions built a shipyard (5%
-  before). On Rosetta, a map without water, the shipyards, tidal generators,
-  floating converters and naval defences of both factions are never given, and
-  short games there ran to the end.
-- **Fewer chains.** It loses 2,060 value per team to its own explosions, about
-  half of what it lost, four times BARb's.
-- **Spending.** Metal storage is full less often after 10:00 and the turrets
-  idle less; fewer decisions wait, because rezbots reclaim trees (0.3 to 0.4%
-  of the decisions now find nothing possible at first, 29 to 30% before). The
-  fallback to the most likely answer that can be given never fired in these
-  games: the waits that remain are rezbots and turrets whose jobs all find no
-  target.
-- **What did not change.** The front positions still lose their extractors and
-  most of what they built once BARb's army arrives (5.3 extractors lost per
-  team, BARb's 1.3); the factories make more than twice BARb's builders; and
-  the army, about half of BARb's at 16:00, mostly waits at home: land fighters
-  reach the enemy's side in 21% of their lives against BARb's 78 to 82%. Units
-  the bot's factories make reach BARb's military manager as BARb's own do (it
-  takes them by unit type, roles included); BARb's manager keeps a group
-  defending until its power matches the strongest enemy group's, and caps its
-  own scouts by type, which the bot's factory orders do not.
-- **Time.** A whole decision, from the idle builder to the orders given, takes
-  a median 2.9 ms, 8.0 ms at the 99th percentile of a team (the worst team
-  11.3 ms), the most 77 ms; all decisions of a frame together 8.8 ms at the
-  99th percentile, the most 77 ms. Site search took 3.3 s of the 20 minutes,
-  over all the teams that logged it; the budget refused five searches, all in
-  the seventh minute, and no order placed again was refused. Other work shared
-  the machine during these games, which slows every time measured. Games took
-  9 to 16 minutes.
-- `reason8 bot check` passed for every game of these runs, on Rosetta too.
-
-## The army model
-
-**Summary.** Answering threats with the army model of
-[ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
-does not help the bot keep what it builds, whether it answers one threat at a
-time or all open threats together. By default stock BARb's code commands the
-army; the army model is an option (`bot build --army-model`, AI option
-`army_model=on`), now `army_v6`. Measured with `army_v2`, which decides when
-something happens and every 5 s otherwise, the bot has built 100% of BARb's
-metal value at 4:00, 91% at 10:00, 70% at 15:00 and 37% at 20:00, against
-101%, 90%, 63% and 32% without it from the same build, all within the
-intervals. Deciding on the clock alone (when a threat opens and every 5 s), it
-built 99%, 87%, 67% and 38% against 101%, 99%, 80% and 50% without it from
-that build: lower at 10:00 beyond the intervals. Leaving the units BARb's
-manager has defending near a threat to it changes nothing measurable (89% at
-10:00, 39% at 20:00). It no longer passes units from one threat's answer to
-the next (7.5% of its unit orders, against 41.6% for the model of single
-threats), but it still answers more threats than players do, pulls back more
-often, and the bot loses more of its fighters and more at home than without
-it. The two runs without the model ended 18 points apart at 20:00, so
-differences of that size between runs are noise.
-
-Moments on the clock alone: the bot
-(`bot build --policy neural_policy_v1_no_strategy` with the clock-only model)
-against stock BARb, 20.5-minute games, seeds 1 to 5, 80 pairs of teams,
-Supreme Isthmus, `batch_cap=1`, the limits off (so no reaction delay before
-the first answer either); the AI option `army_model` off and on, and on with
-BARb's defenders near a threat left to BARb (an AI option `army_defenders` of
-that build, removed since), with the same library, scripts and policy:
-
-| built metal, limits off            | 4:00           | 10:00        | 15:00       | 20:00       |
-| ---------------------------------- | -------------- | ------------ | ----------- | ----------- |
-| without the army model             | 101% (99–103)  | 99% (97–103) | 80% (74–87) | 50% (42–57) |
-| with clock only                    | 99% (95–103)   | 87% (81–94)  | 67% (54–80) | 38% (26–51) |
-| clock only, BARb's defenders left  | 100% (98–101)  | 89% (86–92)  | 69% (64–75) | 39% (34–46) |
-| earlier build, without             | 101% (100–103) | 92% (85–97)  | 71% (60–77) | 44% (37–52) |
-| earlier build, `army_v1_converged` | 101% (99–104)  | 90% (85–96)  | 68% (57–82) | 37% (28–47) |
-
-The earlier build's model answered each threat on its own, from inputs that
-held radar blips' true health, mobility and places; runs of one setup differ
-by several points, so each model is compared with the run without it from its
-own build.
-
-Per team at 20:00, from `reason8 eval breakdown --summary`, the bot's against
-BARb's in the same games (value is metal plus a sixtieth of energy; home is
-the base and the team's side of the map):
-
-| per team, at 20:00                  | without (BARb) | clock only (BARb) | defenders left (BARb) |
-| ----------------------------------- | -------------- | ----------------- | --------------------- |
-| extractors standing                 | 2.4 (6.8)      | 2.0 (7.4)         | 1.9 (7.5)             |
-| extractors lost                     | 5.0 (1.4)      | 5.7 (1.2)         | 5.5 (1.0)             |
-| value lost at home                  | 8,215 (827)    | 8,839 (626)       | 9,086 (516)           |
-| value lost at the front             | 2,341 (4,332)  | 1,664 (4,476)     | 1,708 (4,661)         |
-| fighters standing, value            | 3,024 (6,559)  | 1,825 (6,615)     | 2,239 (6,636)         |
-| fighters lost, value                | 3,537 (3,535)  | 3,488 (3,728)     | 3,264 (3,990)         |
-| enemy fighters killed, value        | 3,535 (3,537)  | 3,728 (3,488)     | 3,990 (3,264)         |
-| land army on the enemy's side, time | 3.6% (34%)     | 4.0% (36%)        | 2.7% (38%)            |
-
-What the model did over the 80 teams (`reason8 bot check`), against players'
-answers to the same kinds of threats at the same moments, deciding from their
-own orders
-([`army-model.md`](../research/army-model.md#deciding-from-its-own-orders)):
-
-| in the game                              | clock only | defenders left | players |
-| ---------------------------------------- | ---------: | -------------: | ------: |
-| threats                                  |      1,338 |          1,271 |         |
-| of them sent to                          |        62% |            63% |     45% |
-| first send after (median, s)             |         14 |             15 |      10 |
-| of those sent to, pulled back            |        57% |            51% |     40% |
-| unit orders from another threat's answer |       7.5% |           8.3% |         |
-
-- **Moments and gestures.** At 11,936 moments it gave 4,519 gestures (1,725
-  sends, 1,422 pull backs, 1,372 moves in place), 35,210 unit orders. It took
-  12,075 units from BARb's manager: 7,936 went back when their threat closed
-  (519 of them when the game ended), 4,139 died in an answer, 1,115 were
-  handed over to a threat joined with theirs, none was left. The model of
-  single threats gave 54,260 unit orders in its run, 41.6% of them to a unit
-  another threat's answer held.
-- **Why it does not help, as far as the logs show.** The answers no longer
-  churn, but they still take groups out of BARb's defending groups near home
-  and move them about the threat, and the bot keeps 40% fewer fighters at
-  20:00 than without the model, for a few more enemy fighters killed. Nothing
-  in it attacks or scouts, so the army spends as little of its time on the
-  enemy's side as before.
-- **Its inputs are those of training**
-  ([`in-game.md`](in-game.md#the-army-models-answers)). A gesture took 0.62 ms
-  on average, reading the game included for a moment's first, and 8.9 ms at
-  most.
-- **Leaving BARb's defenders.** Leaving them to BARb, the library left 4,028
-  units to BARb where the model chose them, and 964 of its 5,109 gestures
-  found no unit it could take; the bot did as well as when it took them,
-  within a point or two, so the library takes them, and the option that left
-  them is gone.
-- `reason8 bot check` passed for all games of the three runs.
-
-Moments that follow events (`army_v2`, the army model then,
-[`army-model.md`](../research/army-model.md#moments-that-follow-events)): the
-same setup, the build with the library that decides when something happens,
-`army_model` on and off; these games ran beside 5 to 7 others, one or two at a
-time:
-
-| built metal, limits off | 4:00          | 10:00       | 15:00       | 20:00       |
-| ----------------------- | ------------- | ----------- | ----------- | ----------- |
-| without the army model  | 101% (99–103) | 90% (81–98) | 63% (52–73) | 32% (22–45) |
-| with `army_v2`          | 100% (98–102) | 91% (87–95) | 70% (59–79) | 37% (29–45) |
-
-| per team, at 20:00                  | without (BARb) | `army_v2` (BARb) |
-| ----------------------------------- | -------------- | ---------------- |
-| extractors standing                 | 1.7 (6.9)      | 1.9 (7.4)        |
-| extractors lost                     | 6.0 (1.5)      | 6.3 (0.9)        |
-| value lost at home                  | 9,166 (734)    | 9,303 (535)      |
-| value lost at the front             | 2,155 (4,083)  | 1,595 (4,499)    |
-| fighters standing, value            | 2,174 (6,741)  | 1,890 (6,384)    |
-| fighters lost, value                | 3,274 (3,344)  | 3,554 (3,796)    |
-| enemy fighters killed, value        | 3,344 (3,274)  | 3,796 (3,554)    |
-| land army on the enemy's side, time | 2.7% (40%)     | 2.0% (39%)       |
-
-- **It decides more often, and answers about as often.** At 18,212 moments
-  (11,156 of them sooner than 5 s after the last, for an event; 31,616 events
-  of its answering groups) it gave 6,263 gestures (2,238 sends, 1,840 pull
-  backs, 2,185 moves in place) and 63,217 unit orders: it sent to 61% of 1,278
-  threats, first after a median of 13 s, and pulled back 62% of those; 6.9% of
-  its unit orders took a unit from another threat's answer. It took 13,676
-  units from BARb's manager: 9,484 went back, 4,192 died in an answer, 1,374
-  were handed over, none was left.
-- A gesture took 0.66 ms on average and 16 ms at most. A team decided at most
-  once a second, by its definition, and gave about 4 gestures a minute.
-- `reason8 bot check` passed for all 20 games.
+## Human-likeness
+
+`reason8 eval openings` compares the units finished by the bot and by players
+at the same start position and faction. Pass the evaluation run directory and
+`--state-dir data/state-v8` to use the whole-game state files for the human
+side. It uses build sequences up to first contact or eight minutes and keeps
+each game together when splitting examples for training and testing. An
+accuracy near 50% means the sequences are hard to tell apart. The retired
+opening-table bot was distinguishable from people in 91.5% of finished-build
+sequences (89.4–93.4%). Splitting human sequences randomly in two gave 47.2%
+on the order-based check. The shipped policy has yet to be measured with this
+classifier.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) sets
+the criterion.
+
+## Comparing under the same limits
+
+Build `BARbLimited` with `reason8 bot build --limits-only` and pass
+`--opponent BARbLimited` to `reason8 eval games` to apply the human-like
+limits to both sides. An early comparison with the opening-table bot found
+that applying the human-like limits to BARb itself cost about 12% of its built
+metal at 4:00 (4,280 versus 4,876). That is the reason for the matched
+comparison in [ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 
 ## Scripted scenarios
 
-**Summary.** Short games from fixed situations show in 10 games a build what
-the army does there. With the army model on, the bot loses more fighters in
-each of the three scenarios (2.8 more in the raid, 7.8 more in the push, 5.7
-more in the attack on its base) and saves no more of what it defends; in the
-raid it loses 3.6 of the 4 outlying extractors either way. Until the bot acts
-a game repeats to a tenth of a second; what the bot then does differs from
-game to game whatever the seed, so two builds are compared like two runs, and
-10 games each find a difference of 0.8 extractors of the 4 of the raid, 2 to 6
-fighters, and half of the commander's health: whether the commander lives is
-too coarse for 10 games. A game takes 44 s and 5.4 GB, the three scenarios 23
-minutes a build. Scenarios are checks to run next to the paired games, which
-still judge a change
+**Summary.** Short games from fixed situations show what the army does there.
+With `army_v2` on, the tested bot lost more fighters in each of the three
+scenarios (2.8 more in the raid, 7.8 more in the push, 5.7 more in the attack
+on its base) and saved no more of what it defended. In the raid it lost 3.6 of
+the 4 outlying extractors either way. Until the bot acts a game repeats to a
+tenth of a second; what the bot then does differs from game to game whatever
+the seed, so two builds are compared like two runs, and 10 games each find a
+difference of 0.8 extractors of the 4 of the raid, 2 to 6 fighters, and half
+of the commander's health: whether the commander lives is too coarse for 10
+games. A game takes 44 s and 5.4 GB, the three scenarios 23 minutes a build.
+Scenarios are checks to run next to the paired games, which still judge a
+change
 ([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `reason8 eval scenario NAME` plays the scenario of
@@ -1024,90 +348,21 @@ opened and when the first began; the orders the army model gave (send, pull
 back, move in place) and when it gave the first; the sends among them, the
 first send's second and how many units it ordered.
 
-Measured with the bot of
-`bot build --policy neural_policy_v1_no_strategy --army-model army_v2` and the
-options of the paired games (`reaction_delays=off`, `command_budget=off`,
-`batch_cap=1`), the AI option `army_model` off and on, and with stock BARb on
-the bot's team; 10 games each, seeds 1 to 10; mean and standard deviation over
-the games. "Found" is the smallest difference two builds of 10 games each show
-95% of the time with 80% power, from the spread of the two runs of the bot.
+The scenario calibration used `neural_policy_v1_no_strategy` with `army_v2`
+switched off or on, the limits off and one order a decision. Each setup played
+10 games. Numbers below are means. The last column gives the smallest
+difference detectable at 95% confidence with 80% power, from the spread across
+both runs.
 
-| raid on the extractors         | army model off | army model on | stock BARb  | found |
-| ------------------------------ | -------------- | ------------- | ----------- | ----- |
-| extractors lost, of 4 outlying | 3.6 ± 0.7      | 3.6 ± 0.5     | 3.0 ± 0.8   | 0.8   |
-| extractors at the end          | 15.0 ± 2.6     | 12.4 ± 2.3    | 7.8 ± 1.8   | 3.1   |
-| extractors, mean               | 8.6 ± 1.1      | 8.0 ± 0.8     | 6.1 ± 0.8   | 1.2   |
-| structures lost                | 4.1 ± 1.2      | 4.4 ± 0.8     | 3.2 ± 1.1   | 1.3   |
-| fighters lost                  | 2.8 ± 1.1      | 5.6 ± 2.3     | 4.1 ± 2.9   | 2.3   |
-| value lost                     | 493 ± 204      | 745 ± 203     | 554 ± 396   | 255   |
-| enemy units killed, of 8       | 8.0 ± 0.0      | 8.0 ± 0.0     | 8.0 ± 0.0   |       |
-| metal income, end              | 53.1 ± 14.6    | 40.2 ± 10.8   | 25.0 ± 8.7  | 16.1  |
-| enemy first seen, s            | 39.0 ± 0.08    | 39.1 ± 0.26   | 39.3 ± 0.08 | 0.2   |
-| first loss, s                  | 65.9 ± 4.1     | 67.5 ± 0.3    | 66.0 ± 4.5  | 3.6   |
-| fighters first hit, s          | 87 ± 22        | 83 ± 22       | 76 ± 10     | 28    |
-| first threat, s                |                | 54.5 ± 8.1    |             | 10    |
-| first answer, s                |                | 59.9 ± 14.3   |             | 18    |
-| first send, s                  |                | 70.0 ± 9.4    |             | 12    |
-| units of first send            |                | 3.5 ± 1.7     |             | 1.5   |
+| Scenario  | Measure                        | Army model off | Army model on | Detectable difference |
+| --------- | ------------------------------ | -------------: | ------------: | --------------------: |
+| Raid      | Outlying extractors lost, of 4 |            3.6 |           3.6 |                   0.8 |
+| Raid      | Fighters lost                  |            2.8 |           5.6 |                   2.3 |
+| Push      | Fighters lost                  |            3.5 |          11.3 |                   5.8 |
+| Commander | Fighters lost                  |            3.0 |           8.7 |                   5.8 |
+| Commander | Lowest health                  |            82% |           71% |             50 points |
+| Commander | Commander lost, of 10 games    |              1 |             2 |                     5 |
 
-| push on the front        | army model off | army model on | stock BARb | found |
-| ------------------------ | -------------- | ------------- | ---------- | ----- |
-| extractors lost          | 1.3 ± 0.7      | 1.2 ± 1.1     | 0.9 ± 0.9  | 1.2   |
-| extractors at the end    | 17.3 ± 3.6     | 15.0 ± 4.6    | 14.3 ± 1.2 | 5.2   |
-| structures lost          | 2.3 ± 2.5      | 1.6 ± 1.5     | 1.1 ± 1.1  | 2.6   |
-| fighters lost            | 3.5 ± 1.9      | 11.3 ± 6.2    | 5.2 ± 3.1  | 5.8   |
-| builders lost            | 2.8 ± 1.8      | 3.5 ± 2.0     | 1.6 ± 1.6  | 2.4   |
-| value lost               | 1,081 ± 456    | 1,614 ± 475   | 840 ± 320  | 583   |
-| enemy units killed, of 9 | 8.5 ± 0.7      | 8.6 ± 1.0     | 9.0 ± 0.0  | 1.1   |
-| value killed             | 1,559 ± 189    | 1,640 ± 83    | 1,677 ± 0  | 183   |
-| enemy first seen, s      | 29.7 ± 2.2     | 30.0 ± 2.3    | 34.1 ± 3.3 | 2.9   |
-| first loss, s            | 77.5 ± 11.1    | 74.1 ± 7.5    | 88.0 ± 5.6 | 12    |
-| fighters first hit, s    | 71 ± 15        | 70 ± 14       | 59 ± 2     | 18    |
-| first threat, s          |                | 55.1 ± 1.5    |            | 1.9   |
-| first answer, s          |                | 68.7 ± 12.5   |            | 16    |
-| first send, s            |                | 76.7 ± 15.3   |            | 19    |
-| units of first send      |                | 11.4 ± 8.2    |            | 7.2   |
-
-| commander in danger          | army model off | army model on | stock BARb    | found |
-| ---------------------------- | -------------- | ------------- | ------------- | ----- |
-| commander lost, games of 10  | 1              | 2             | 4             | 5     |
-| commander's lowest health, % | 82 ± 33        | 71 ± 46       | 55 ± 49       | 50    |
-| extractors lost              | 3.4 ± 0.5      | 2.9 ± 1.1     | 2.7 ± 0.5     | 1.1   |
-| structures lost              | 10.9 ± 1.6     | 8.2 ± 4.4     | 8.0 ± 3.4     | 4.1   |
-| fighters lost                | 3.0 ± 2.4      | 8.7 ± 6.1     | 7.4 ± 3.6     | 5.8   |
-| value lost                   | 2,248 ± 1,330  | 2,299 ± 1,460 | 2,913 ± 1,960 | 1,750 |
-| enemy units killed, of 10    | 3.1 ± 2.1      | 4.7 ± 3.9     | 7.0 ± 2.7     | 3.9   |
-| value killed                 | 206 ± 196      | 471 ± 506     | 704 ± 424     | 481   |
-| extractors at the end        | 5.4 ± 1.7      | 5.2 ± 3.3     | 1.8 ± 2.0     | 3.3   |
-| enemy first seen, s          | 19.0 ± 0.5     | 19.0 ± 0.4    | 19.5 ± 0.05   | 0.5   |
-| first loss, s                | 35.1 ± 4.5     | 27.6 ± 3.5    | 41.0 ± 13.9   | 5.1   |
-| fighters first hit, s        | 37 ± 14        | 26 ± 3        | 44 ± 16       | 13    |
-| first threat, s              |                | 22.6 ± 3.1    |               | 3.8   |
-| first answer, s              |                | 23.3 ± 4.6    |               | 5.7   |
-| first send, s                |                | 32.0 ± 9.3    |               | 12    |
-| units of first send          |                | 1.5 ± 1.0     |               | 0.9   |
-
-- **With the army model the bot loses more fighters, in every scenario.** The
-  differences `eval scenario-compare` finds between the model off and on, with
-  their 95% intervals: in the raid 2.8 more fighters lost (1.1 to 4.6), 252
-  more value (60 to 445) and 2.6 fewer extractors at the end (0.3 to 5.0); in
-  the push 7.8 more fighters lost (3.2 to 12.4) and 533 more value (91 to
-  974); in the attack on the base 5.7 more fighters lost (1.1 to 10.3), the
-  first of them 7 s sooner. In none does it lose fewer extractors or
-  structures, or kill more, beyond the intervals. That agrees with the paired
-  games ([The army model](#the-army-model)), which needed 20 games of 20
-  minutes a run to say it.
-- **The raid takes the extractors whoever plays.** 3.6 of the 4 outlying
-  extractors go with the model off and on, 3.0 with stock BARb; all eight
-  raiders die in every game, after the extractors.
-- **The bot beats the push.** It kills 8.5 of the 9 attackers and loses 1.3
-  extractors and 2 structures; what differs between the builds is what the
-  defence costs.
-- **The attack on the base is too coarse for the commander alone.** The
-  commander dies in 1, 2 and 4 games of 10; 10 games a build tell 10% from 60%
-  and no less, and its lowest health varies as widely. The base is lost in
-  most games (11 structures with the model off, more than the nine it starts
-  with); the scenario says more through the structures and fighters lost.
 - **The situation repeats, the outcome does not.** In 40 games of the raid
   setting out at 10 s, measured first, it showed on the bot's radar at 15.4 to
   15.6 s in every game, and the library's first threat began at 24.7 to 25.1
@@ -1127,118 +382,6 @@ the games. "Found" is the smallest difference two builds of 10 games each show
   three scenarios take 23 minutes.
 - **Not covered:** one team against one, without allies; one map and one start
   position; the sea; scenarios with the human-like limits on.
-
-## Our BARb library
-
-`reason8 bot build` installs our build of BARb's library, whose governor holds
-the commands over the action budget of ADR 0004 and sends them later
-([`in-game.md`](in-game.md#our-barb-library)). To see whether that costs
-anything, the same AI was built twice, on our library (`Reason8`) and on the
-engine's (`--library stock --short-name Reason8Stock`), and the two played
-each other: 10 seeds, 20 games, all played to the end, one game at a time,
-with the retired opening table and its openings of the time.
-
-| measure at 4:00 | Reason8 | Reason8Stock | share                 | seeds for 10% |
-| --------------- | ------- | ------------ | --------------------- | ------------- |
-| metal income    | 10.2    | 10.0         | 102.0% (97.2%–107.0%) | 6             |
-| energy income   | 146.4   | 149.0        | 98.2% (92.6%–104.8%)  | 11            |
-| built metal     | 4101.0  | 4142.2       | 99.0% (97.4%–100.5%)  | 1             |
-| built energy    | 35649.3 | 35956.5      | 99.1% (97.7%–100.4%)  | 1             |
-| units           | 16.2    | 16.6         | 97.4% (93.1%–101.3%)  | 6             |
-
-| what was built, classified against human builds | classified right    |
-| ----------------------------------------------- | ------------------- |
-| Reason8, our library                            | 83.8% (79.1%–87.9%) |
-| Reason8Stock, the engine's library              | 84.4% (80.0%–87.9%) |
-
-- **No regression.** Under the budget the bot builds as much as without it:
-  every interval covers 100%, and built metal, the measure the A/A test finds
-  most sensitive, is within 3% either way. Its openings are in order a little
-  less often (108 against 124 of 160 teams), and a classifier tells its builds
-  from human ones as well as the other's. With the openings chosen before
-  quick runs of clicks were merged, the same seeds gave 100.0% (97.2%–103.2%)
-  for built metal, 110 and 109 teams in order, and a classifier score of 84.4%
-  and 85.6% when scored the same way today.
-- **It now keeps the budget.** Counted in the replays, Reason8Stock's teams
-  took a median of 94 actions a minute and up to 689 in a minute; Reason8's
-  took 36 and at most 89 by its governor's log, which also shows no command
-  lost
-  ([`command-governor.md`](../research/command-governor.md#in-team-games)).
-- The classifier scores are lower than the 90% of the 30-seed runs above,
-  probably because the classifier has 160 bot openings to learn from instead
-  of about 470; the two rows come from the same games and compare like with
-  like.
-- Contact before the end: 75% of Reason8's teams and 70% of Reason8Stock's, at
-  a median of 4:50 and 5:03.
-
-Comparison against `BARbLimited` with both on our library (so both keep the
-budget), 10 seeds, 20 games, all played to the end, with the retired opening
-table. It ended its opening at its team's first contact, after the 8-minute
-window or when a commander step stalled for 111 s, the 99% quantile of the gap
-between two structure orders in human openings; "before" is the same AI
-without those ends, the same seeds played again:
-
-| measure at 4:00 | Reason8 | BARbLimited | share                  | before                 |
-| --------------- | ------- | ----------- | ---------------------- | ---------------------- |
-| metal income    | 9.7     | 10.4        | 92.6% (88.5%–97.0%)    | 95.5% (92.1%–98.9%)    |
-| energy income   | 149.1   | 128.0       | 116.5% (108.9%–125.6%) | 111.1% (104.3%–118.0%) |
-| built metal     | 4167.3  | 4355.2      | 95.7% (93.5%–98.0%)    | 93.6% (92.3%–95.1%)    |
-| built energy    | 36001.6 | 38283.4     | 94.0% (91.9%–96.5%)    | 90.5% (89.3%–91.8%)    |
-| units           | 16.9    | 17.4        | 97.0% (92.1%–102.9%)   | 89.4% (85.7%–93.3%)    |
-
-- **No worse, still narrowly short.** Built metal at 4:00 is 95.7% of
-  BARbLimited's, against 93.6% for the same AI without the new ends; built
-  energy and units are higher too, metal income a little lower, the intervals
-  overlapping. The run before this change gave 95.8% (92.9%–98.6%) with the
-  same AI as "before": two runs of the same seeds differ by about 2 points,
-  because BARb seeds its random numbers from the clock.
-- **How the openings ended:** 99 of the 160 Reason8 teams at their first
-  contact (median 4:52, 40 of them before 4:00), 41 at the 8-minute window and
-  18 at a stalled step (median 5:28, two before 4:00); 2 played their opening
-  to the end.
-- **The builds are no harder to tell from human ones.** The classifier on
-  builds is right 85.9% (81.4%–89.5%) of the time, against 84.7% (80.3%–88.7%)
-  before, the intervals overlapping.
-- 111 of 160 Reason8 teams ordered what they played of their opening in order
-  (`reason8 bot check`, which compares only the steps before the opening
-  ended). No script errors, and the governors of all 320 teams, both AIs',
-  kept the budget and lost no command.
-- Contact before the end: 72.5% of Reason8's teams and 96.9% of BARbLimited's,
-  at a median of 5:16 and 4:20 (83.1% and 95.0%, at 4:58 and 4:21, before).
-
-### On Windows
-
-The same AI with our `SkirmishAI.dll` instead, in a copy of the Windows engine
-`spring-headless.exe` started from WSL
-([`in-game.md`](in-game.md#on-windows-from-wsl)), against stock BARb: 3 seeds,
-6 games, all played to the end, one at a time. These games, and the Linux
-numbers they are compared with, are from the openings chosen before quick runs
-of clicks were merged; they were not played again.
-
-| measure at 4:00 | Reason8 | BARb    | share               |
-| --------------- | ------- | ------- | ------------------- |
-| metal income    | 9.6     | 12.0    | 80.0% (76.2%–82.5%) |
-| energy income   | 141.0   | 169.5   | 83.2% (78.6%–87.7%) |
-| built metal     | 4191.0  | 4926.6  | 85.1% (82.5%–87.7%) |
-| built energy    | 36525.9 | 44226.1 | 82.6% (78.5%–85.6%) |
-| units           | 16.9    | 24.6    | 68.8% (60.5%–78.5%) |
-
-- **It plays as on Linux.** Built metal at 4:00 is 85.1% of stock BARb's,
-  against 84.1% (83.1%–85.1%) in the 30 Linux seeds under the same reaction
-  limits ([Under human-like limits](#under-human-like-limits)).
-- **The governor works the same.** `reason8 bot check` found, for all 48
-  Reason8 teams, the library built for the engine it ran in, every window of
-  the budget kept and no command dropped: 91,160 commands seen, a median of 37
-  actions a minute, the longest hold 59 frames.
-- **The live state is the game's.** Compared with the state export, the units
-  standing matched the last snapshot in 934 of 1,558 lines (60%, 62% on Linux)
-  and the resources and wind differed as little as on Linux
-  ([`command-governor.md`](../research/command-governor.md#the-live-state)).
-- 29 of the 48 teams built their opening in order (69% on Linux); one finished
-  it within the 8.5 minutes, so `reason8 bot check` reports the others'
-  openings as followed but not finished, and its exit code is non-zero.
-- An 8v8 game took 3.5 minutes, one minute of it loading; the engine used up
-  to 5.5 GB.
 
 ## What the games cost
 

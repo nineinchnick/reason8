@@ -257,12 +257,11 @@ model's most likely answer did (9.3%): drawing stays the way to decide.
 ## In the game
 
 The bot with the clock-only model, against stock BARb as the first model was
-measured ([`evaluation.md`](../reference/evaluation.md#the-army-model)):
-Supreme Isthmus, seeds 1 to 5 from both sides, the neural policy deciding one
-order at a time, the limits off, the same build with the AI option
-`army_model` off and on, and on with BARb's defenders near a threat left to
-BARb (an AI option of that build, removed since it made no difference). Built
-metal against BARb's:
+measured: Supreme Isthmus, seeds 1 to 5 from both sides, the neural policy
+deciding one order at a time, the limits off, the same build with the AI
+option `army_model` off and on, and on with BARb's defenders near a threat
+left to BARb (an AI option of that build, removed since it made no
+difference). Built metal against BARb's:
 
 | built metal, limits off           | 4:00          | 10:00        | 15:00       | 20:00       |
 | --------------------------------- | ------------- | ------------ | ----------- | ----------- |
@@ -333,8 +332,7 @@ moment of a threat.
 
 In the game, with the same build and the same setup, the bot built 100%, 91%,
 70% and 37% of BARb's metal at 4, 10, 15 and 20 minutes with events and clock
-and 101%, 90%, 63% and 32% without it: all within the intervals
-([`evaluation.md`](../reference/evaluation.md#the-army-model)). The team
+and 101%, 90%, 63% and 32% without it: all within the intervals. The team
 decided at 53% more moments than with clock only (18,212 against 11,936) and
 gave 39% more gestures and 80% more unit orders; it sent to 61% of threats,
 first after a median of 13 s against 14, and 6.9% of its unit orders took a
