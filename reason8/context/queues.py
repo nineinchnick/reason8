@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 context queues                      # policy_v2 and army_v3, validation
+    uv run reason8 context queues                      # the current tables, validation
     uv run reason8 context queues --games 20 --split test
 
 The policy table's rows (an order and a builder it went to) and the army table's steps (a

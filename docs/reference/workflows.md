@@ -486,7 +486,7 @@ sequenceDiagram
     Person->>Reactions: no arguments
     Reactions->>Repo: reactions.json, from reactions/idle.parquet
     Person->>Counts: no arguments
-    Counts->>Repo: factory_counts.json, from context_v3 and state-v7
+    Counts->>Repo: factory_counts.json, from the decision table and its state
     Person->>NextOrder: --data-dir data/bar --game GAME
     NextOrder->>Repo: next_order.json from openings_v2
     Person->>Build: --engine-copy DIR or --skirmish-dir DIR

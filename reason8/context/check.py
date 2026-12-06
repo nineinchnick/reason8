@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 context check                  # 20 games of context_v1
+    uv run reason8 context check                  # 20 games of the decision table
     uv run reason8 context check --games 100 --seed 1
 
 For some games of the table, every row is compared with the state tables directly:

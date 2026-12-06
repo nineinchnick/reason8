@@ -618,6 +618,7 @@ def _chunks(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     tables.add_source_arguments(parser)
+    # the 10-minute games of state format 5: the only state of the games of first contact
     parser.add_argument("--state", type=Path, default=data_dir() / "state")
     parser.add_argument("--out", type=Path, default=contact_dir() / TABLE_NAME)
     parser.add_argument(

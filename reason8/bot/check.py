@@ -431,8 +431,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy-table",
         type=Path,
         help="with --state: the policy table whose unit types number the inputs of the "
-        "policy and the army model the AI played (default: the table of the models the bot "
-        "plays today, <data dir>/datasets/policy_v1)",
+        "policy and the army model the AI played (default: the current policy table, "
+        "<data dir>/datasets/policy_v2)",
     )
     parser.add_argument(
         "--policy",

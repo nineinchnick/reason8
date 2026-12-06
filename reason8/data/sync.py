@@ -24,8 +24,8 @@ name in the bucket:
     state file (``.jsonl.gz``) and its Parquet tables per game, in daily partitions.
 
 A batch in another state format writes to a folder of its own, ``state-<name>`` (e.g.
-``state-v7``), so formats don't mix; such an area has the layout of ``state`` and is copied
-only when it is named (``reason8 sync pull state-v7``).
+``state-v8``), so formats don't mix; such an area has the layout of ``state`` and is copied
+only when it is named (``reason8 sync pull state-v8``).
 
 A file is copied when the other side doesn't have it or has it with a different size; nothing is
 ever deleted on either side. Other files in these directories (``.part`` downloads, leftovers of

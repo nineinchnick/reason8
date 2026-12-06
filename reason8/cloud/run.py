@@ -1,7 +1,7 @@
 """Queue the games of a replay list and start the cloud workers.
 
     uv run reason8 cloud run --list data/workers/context.txt --instances 10 \\
-        --max-frame 36000 --out-area state-v7
+        --out-area state-v8
     uv run reason8 cloud run --list FILE --instances 10 --dry-run
 
 The list is the one `reason8 headless batch --list` reads and `reason8 headless list` writes:

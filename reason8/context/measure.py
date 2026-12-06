@@ -4,10 +4,10 @@ Usage::
 
     uv run reason8 context measure                  # validation
     uv run reason8 context measure --split test     # the numbers of docs/research/context.md
-    uv run reason8 context measure --table data/datasets/context_v1
+    uv run reason8 context measure --table TABLE
 
-This module measures a table of the first format (``context_v1``: build orders only,
-without builders); a table with builders and jobs (``context_v2``) is measured by
+This module measures a table of the first format (``context_v1``, no longer kept: build orders
+only, without builders); a table with builders and jobs (``context_v2``) is measured by
 `reason8.context.builder_measure`, which uses the trees of this module.
 
 The protocol is ADR 0016, on the rows of the decision table (`reason8.context.table`):
