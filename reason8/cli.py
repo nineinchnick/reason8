@@ -49,7 +49,6 @@ from reason8.evaluation import scenario_from_state as evaluation_scenario_from_s
 from reason8.game import maps, positions
 from reason8.headless import batch, batch_list, run, setup, state
 from reason8.headless import tables as state_tables
-from reason8.models import builder as builder_model
 from reason8.models import evaluate
 from reason8.openings import contact, dataset
 from reason8.paths import LayoutError
@@ -116,7 +115,6 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ("rebuild", context_rebuild, "rebuild the tables and samples, resumable, one command"),
         ],
     ),
-    ("model", builder_model, "train, export and score the builder model (ADR 0007)"),
     ("policy", policy_command, "prepare, train and score the neural policy (ADR 0006)"),
     ("army", army_command, "prepare, train and score the army model (ADR 0006)"),
     (
