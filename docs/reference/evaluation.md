@@ -140,8 +140,8 @@ Stock BARb against itself, 30 seeds, 60 games, all of them played to the end.
   ([`related-work.md`](../research/related-work.md)).
 - **30 seeds** (60 games) narrow the built-metal interval at 4:00 to about
   ±2%. A comparison of two versions of the bot is 10 seeds (20 games) a run,
-  the default, decided on built metal at 10:00 and, for the army, the fights
-  at threats
+  the default, decided on built metal at 10:00 and 20:00 and, for the army,
+  the fights at threats
   ([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
   [Telling runs apart](#telling-runs-apart)).
 - 99.5% of the teams met the enemy before the end, at a median of 3:31 and
@@ -198,12 +198,12 @@ runs without the army model:
 
 A run takes about a minute. As
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
-decides, a comparison is 20 games a run, on built metal at 10:00 and, for an
-army change, the share destroyed that was the enemy's and the value and
-extractors lost per threat; built metal at 20:00 is for information. The run
-compared with is played in the same batch: fighters' value at 10:00 and
-extractors standing over the minutes varied between repeats of one build more
-than their games explain (2 of 6 null tests each).
+decides, a comparison is 20 games a run, on built metal at 10:00 and at 20:00
+and, for an army change, the share destroyed that was the enemy's and the
+value and extractors lost per threat. The run compared with is played in the
+same batch: fighters' value at 10:00 and extractors standing over the minutes
+varied between repeats of one build more than their games explain (2 of 6 null
+tests each).
 
 ## The retired opening table
 
