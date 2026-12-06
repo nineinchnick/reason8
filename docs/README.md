@@ -202,11 +202,8 @@ The models:
   first policy in the game, and what more games add.
 - [`opening-draws.md`](research/opening-draws.md): which answers the opening's
   orders are drawn among, and when the opening ends.
-- [`army-model.md`](research/army-model.md): the first army model, trained by
-  imitation to answer threats one at a time, against the army table's rules.
-- [`answering-threats-together.md`](research/answering-threats-together.md):
-  the army model that answers all open threats at once, from what the team
-  could know, against rules, the model of single threats and in the game.
+- [`army-model.md`](research/army-model.md): what changed when the army model
+  answered all open threats together, with the first model as a comparison.
 - [`army-targets.md`](research/army-targets.md): the army model without the
   gestures that only pass by a threat, with a memory of its answers and with
   moves in formation, on held-out games and in the scripted scenarios.

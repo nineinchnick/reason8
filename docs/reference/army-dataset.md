@@ -325,7 +325,7 @@ of the moments, one at 26.5%, two at 3.6% and three or more at 0.4%. With
 moments on the clock alone (a threat opening and every 5 s) there were
 620,096, 46% with more than one open threat and 27% with some joined, and
 players gave no gesture at 65.7%
-([`answering-threats-together.md`](../research/answering-threats-together.md#moments-that-follow-events)).
+([`army-model.md`](../research/army-model.md#moments-that-follow-events)).
 
 ## The samples and their targets
 

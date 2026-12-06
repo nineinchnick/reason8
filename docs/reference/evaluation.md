@@ -810,7 +810,7 @@ the base and the team's side of the map):
 What the model did over the 80 teams (`reason8 bot check`), against players'
 answers to the same kinds of threats at the same moments, deciding from their
 own orders
-([`answering-threats-together.md`](../research/answering-threats-together.md#deciding-from-its-own-orders)):
+([`army-model.md`](../research/army-model.md#deciding-from-its-own-orders)):
 
 | in the game                              | clock only | defenders left | players |
 | ---------------------------------------- | ---------: | -------------: | ------: |
@@ -845,10 +845,10 @@ own orders
 - `reason8 bot check` passed for all games of the three runs.
 
 Moments that follow events (`army_v2`, the army model then,
-[`answering-threats-together.md`](../research/answering-threats-together.md#moments-that-follow-events)):
-the same setup, the build with the library that decides when something
-happens, `army_model` on and off; these games ran beside 5 to 7 others, one or
-two at a time:
+[`army-model.md`](../research/army-model.md#moments-that-follow-events)): the
+same setup, the build with the library that decides when something happens,
+`army_model` on and off; these games ran beside 5 to 7 others, one or two at a
+time:
 
 | built metal, limits off | 4:00          | 10:00       | 15:00       | 20:00       |
 | ----------------------- | ------------- | ----------- | ----------- | ----------- |
