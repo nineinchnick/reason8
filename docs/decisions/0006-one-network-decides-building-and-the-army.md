@@ -11,12 +11,10 @@ their previous orders alone: queues depend on the resources and the wind of
 the game, a building's place matters as much as what it is, and after first
 contact orders answer raids and losses.
 
-The first model the bot played, trees over the team's totals
-([ADR 0007](0007-play-trees-that-decide-each-builders-next-order.md)),
-answered only what an idle builder does next. It saw no positions and no
-single unit, wreck or metal spot, and could point at none; where to build and
-what to work on were left to a stand-in, and the bot ended at 39% of BARb's
-built metal at 20:00
+A model over the team's totals answers only what an idle builder does next. It
+sees no positions and no single unit, wreck or metal spot, and can point at
+none; where to build and what to work on are left to rules, and a bot playing
+such a model ends at 39% of BARb's built metal at 20:00
 ([`whole-game-model.md`](../research/whole-game-model.md)).
 
 The army was BARb's. Against stock BARb the bot builds about what BARb builds
@@ -145,20 +143,19 @@ the bot's own games, by what its answers win and lose.
 - A change to the body is checked on both heads: prediction on held-out games
   for each, and the comparison in the game. Its cost per decision is measured
   before it plays.
-- More re-simulated games become useful: a network that reads single units is
-  not limited as the trees were, and games can be re-simulated in bulk
+- More re-simulated games become useful: the network trains on all of them,
+  and games can be re-simulated in bulk
   ([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
 - **An order needs what the builders' head does not say.** Its answer has no
   count, so a factory order makes as many units as players' orders of that
   unit type make; a structure with no site near its place goes to the nearest
   place where it can stand
   ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
-- **Where the builders' head stands.** On held-out games it predicts the next
-  order a little better than the trees and the targets of jobs and spots of
-  extractors far better than the nearest candidate
-  ([`results.md`](../results.md),
+- **Where the builders' head stands.** On held-out games it predicts 67.1% of
+  players' next orders and the targets of jobs and spots of extractors far
+  better than the nearest candidate ([`results.md`](../results.md),
   [`neural-policy.md`](../research/neural-policy.md)). In the game, deciding
-  one order at a time, it plays as well as the trees or better
+  one order at a time, it keeps up with BARb to 10:00 and falls behind after
   ([`evaluation.md`](../reference/evaluation.md#orders-carried-out-as-a-players),
   [`policy-on-whole-games.md`](../research/policy-on-whole-games.md)). It
   builds an economy with few extractors and loses its front positions once

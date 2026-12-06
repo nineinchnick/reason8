@@ -25,8 +25,7 @@ of held-out games better did not play better: the whole-game model got 61.8%
 of orders right against 56.9% for the model of the openings, and the bot
 playing it built less, 83% of stock BARb's metal value at 10:00 against 91%
 for the openings' model with BARb taking over at first contact
-([`whole-game-model.md`](../research/whole-game-model.md),
-[`evaluation.md`](../reference/evaluation.md#the-models-bot-with-and-without-the-limits)).
+([`whole-game-model.md`](../research/whole-game-model.md#the-models-bot-with-and-without-the-limits)).
 The player's rating as an input changed nothing measurable. A copy of an
 average player also has no reason to prefer what wins, and each choice no
 player made leads to states no player was in.
