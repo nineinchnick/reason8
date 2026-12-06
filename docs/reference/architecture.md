@@ -1,0 +1,244 @@
+# Architecture, from the outside in
+
+Four levels, each a closer look at one box of the level before: what Reason8
+is among the things around it, the parts it is made of, what is inside the two
+largest parts, and the network that decides. Each level links the docs that
+hold its detail; this page holds none of its own.
+
+## Level 1: Reason8 and what is around it
+
+```mermaid
+flowchart LR
+    players["players' public replays"]
+    reason8["Reason8"]
+    game["Beyond All Reason<br/>(engine and game)"]
+    barb["BARb,<br/>the game's own AI"]
+    human["a human player<br/>in a lobby game"]
+
+    players -- "what people did" --> reason8
+    reason8 -- "plays as a Skirmish AI" --> game
+    barb -- "opponent in evaluation;<br/>its library is what we build on" --> reason8
+    human -- "plays with or against" --> game
+```
+
+Reason8 learns from replays of human team games and plays in the game as a
+Skirmish AI, under limits a person has
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md),
+[ADR 0004](../decisions/0004-play-under-human-like-limits.md)). BARb has two
+roles: the opponent every version is measured against, and the code base the
+bot is built on
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+
+## Level 2: the parts
+
+```mermaid
+flowchart TB
+    subgraph offline["Offline, on the development machines"]
+        data["Data pipeline<br/>(Python, DuckDB)"]
+        training["Training<br/>(Python, PyTorch, GPU)"]
+        harness["Evaluation harness<br/>(Python, headless engine)"]
+    end
+    subgraph ingame["In the game's process"]
+        bot["The bot<br/>(C++ library, AngelScript)"]
+    end
+    store[("data directory:<br/>replays, state, tables,<br/>samples, models")]
+
+    data --> store
+    store --> training
+    training -- "model file" --> bot
+    harness -- "starts games" --> bot
+    bot -- "event file, replay, state" --> harness
+    harness --> store
+```
+
+Data pipeline
+: Turns replays into what a model learns from: the orders players gave, the
+  state of the game before each, and the samples made of both.
+
+Training
+: Fits a model to predict players' orders and writes it as a file the bot
+  reads.
+
+The bot
+: Our build of BARb's library with our scripts, installed as the Skirmish AI
+  `Reason8`. It evaluates the model file itself; no Python runs in a game.
+
+Evaluation harness
+: Plays headless games between Reason8 and stock BARb and compares them
+  ([`evaluation.md`](evaluation.md)).
+
+The same headless engine serves two parts: the data pipeline plays replays
+back in it to recover the game state, and the harness plays new games in it.
+
+## Level 3a: the data pipeline and training
+
+```mermaid
+flowchart LR
+    replays[("replays")]
+    orders[("tables of orders")]
+    state[("game state,<br/>per replay")]
+    table[("policy table")]
+    samples[("samples")]
+    model[("model, .pt")]
+    file[("policy file,<br/>.r8policy")]
+
+    replays -- "download, parse" --> orders
+    replays -- "re-simulate<br/>headlessly" --> state
+    orders --> table
+    state --> table
+    table -- "SQL views of<br/>what the team knew" --> samples
+    samples -- "train" --> model
+    model -- "export" --> file
+```
+
+Replays and orders
+: A replay stores the players' commands, not the game. The games learned from
+  are chosen by
+  [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md) and parsed
+  into tables ([ADR 0011](../decisions/0011-parse-replays-into-tables.md),
+  [`replay-format.md`](replay-format.md)).
+
+Game state
+: A sample of the replays is played again in the engine without graphics,
+  where a widget writes down the units, the resources and what each team could
+  see
+  ([ADR 0012](../decisions/0012-re-simulate-replays-headlessly-for-game-state.md)).
+  This is the costly step: minutes of an engine per game, which is why only a
+  sample is re-simulated.
+
+Policy table and samples
+: Every order a player gave a unit with build power is one step: the state
+  just before it and the order as the answer
+  ([ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md),
+  [`context-dataset.md`](context-dataset.md)). What the team knew at each step
+  is computed in DuckDB SQL
+  ([ADR 0023](../decisions/0023-compute-what-teams-knew-with-duckdb-sql.md)).
+  Games are split by match into training, validation and test
+  ([ADR 0016](../decisions/0016-evaluate-on-held-out-games.md)).
+
+Training and export
+: The policy is trained by imitation and scored on held-out games
+  ([`results.md`](../results.md)); the export writes the weights and the
+  vocabularies into one file, with test vectors every build of the library
+  checks ([`policy-file.md`](policy-file.md)).
+
+The army has the same chain with its own table, samples and model
+([`army-dataset.md`](army-dataset.md),
+[`army-model-file.md`](army-model-file.md)). Commands for each step:
+[`workflows.md`](workflows.md).
+
+## Level 3b: the bot in a game
+
+```mermaid
+flowchart TB
+    engine["the engine"]
+    subgraph library["our build of BARb's library"]
+        live["live state:<br/>what the team knows"]
+        inputs["model inputs,<br/>as the samples hold them"]
+        policy["policy evaluation"]
+        orders["own orders:<br/>places, targets, commands"]
+        governor["command governor:<br/>action budget, reaction delays"]
+        rules["rules on top:<br/>sharing builders, team pings"]
+        army["BARb's military manager"]
+        armymodel["army model<br/>(off by default)"]
+        events["event file"]
+    end
+
+    engine -- "units, sightings, idle units" --> live
+    live --> inputs --> policy --> orders --> governor
+    rules --> governor
+    army --> governor
+    armymodel -.-> governor
+    governor -- "commands" --> engine
+    policy --> events
+    orders --> events
+```
+
+When it decides
+: The bot is one player. When a builder or a factory has nothing to do, it
+  decides that unit's next order
+  ([`in-game.md`](in-game.md#when-the-model-decides)).
+
+Live state and inputs
+: The library keeps what the team has seen and gathers from it the same inputs
+  the samples hold. `bot check` compares the two on a recorded game; a
+  difference here is a fault the model cannot be blamed for.
+
+Policy evaluation
+: Plain C++ reading the policy file; every size comes from the file
+  ([`policy-file.md`](policy-file.md)). The default build still plays
+  gradient-boosted trees
+  ([ADR 0007](../decisions/0007-play-trees-that-decide-each-builders-next-order.md));
+  built with `--policy` it plays the neural policy
+  ([ADR 0006](../decisions/0006-one-policy-decides-what-where-and-on-what.md)).
+
+Own orders
+: Turns a decision into the engine's commands and follows it until it is done,
+  stuck or lost.
+
+Command governor
+: Holds every command to a strong player's action budget and delays reactions
+  as people do
+  ([ADR 0004](../decisions/0004-play-under-human-like-limits.md)).
+
+Rules on top
+: Few and small: giving second-tier builders to teammates
+  ([ADR 0022](../decisions/0022-share-second-tier-builders-and-pay-for-them.md))
+  and map pings about big fights
+  ([ADR 0018](../decisions/0018-ping-the-team-about-big-fights.md)).
+
+The army
+: BARb's military manager commands it. An army model that answers threats
+  exists and is off: it does not command the army as well as BARb does
+  ([ADR 0017](../decisions/0017-answer-threats-with-a-first-army-model.md)).
+
+Event file
+: What the bot decided and what became of it, for the harness and for checks
+  ([ADR 0019](../decisions/0019-report-through-an-event-file.md),
+  [`event-file.md`](event-file.md)).
+
+## Level 4: the policy network
+
+```mermaid
+flowchart LR
+    vector["numbers and categories:<br/>builder, time, economy,<br/>order history"]
+    entities["128 units, 256 features,<br/>every metal spot,<br/>relative to the builder"]
+    encoders["a small network<br/>per entity"]
+    pooled["mean and maximum<br/>per group"]
+    torso["torso:<br/>two layers"]
+    what["what:<br/>unit, building or job"]
+    where["on what and where:<br/>target, metal spot,<br/>anchor, cell, facing"]
+    stop["another order<br/>of the batch?"]
+
+    vector --> torso
+    entities --> encoders --> pooled --> torso
+    torso --> what --> where --> stop
+    encoders -. "keys the pointers<br/>choose among" .-> where
+    stop -. "next order" .-> what
+```
+
+Inputs
+: A vector about the builder and its team, and three groups of entities placed
+  relative to the builder: the nearest units, the nearest features (wrecks and
+  the like) and the map's metal spots.
+
+Body
+: Each entity is encoded on its own by a small network; each group is pooled
+  by mean and maximum; the pooled groups and the vector go through a torso of
+  two layers.
+
+Heads
+: First what to do. Then, given that: for a job, a pointer at a unit or
+  feature; for an extractor, a pointer at a metal spot; for any other
+  structure, a pointer at an anchor, a cell of a grid around it and a facing.
+  Last, whether another order of the same batch follows, which is decided the
+  same way from the previous one. A pointer is a dot product of a query from
+  the torso with a key per entity.
+
+What it does not have
+: Entities do not see each other (no attention between them), and nothing is
+  kept from one decision to the next.
+
+The measured sizes, the training settings and what each part adds:
+[`neural-policy.md`](../research/neural-policy.md) and
+[`policy-on-whole-games.md`](../research/policy-on-whole-games.md).
