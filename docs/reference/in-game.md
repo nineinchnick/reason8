@@ -1320,7 +1320,12 @@ The answer
   is more likely. The next gesture sees those units with their new order and
   the threat answered; a moment has at most 3. A place no chosen unit can
   reach becomes, for each unit, the nearest place it can (BARb's terrain
-  manager).
+  manager). With the AI option `answer_explore` set to a percentage (0, the
+  default, keeps the model's draw), the first answer of a moment is drawn from
+  the model's probabilities mixed with that share spread evenly over send,
+  pull back, in place and nothing, so the bot's own games show what follows
+  the answers the model rarely gives; the `gesture` event keeps the model's
+  probabilities.
 
 Taking units and handing them back
 : A gesture's units are taken from BARb's military manager into a task of

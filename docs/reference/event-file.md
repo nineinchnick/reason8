@@ -169,14 +169,15 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `batch_cap`, `army_model`, `answer_explore`, `team_pings`, `share_builders`,
+  `log_inputs`, `event_file`).
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
   `trees_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
   `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
-  `inputs_off` (the AI option `log_inputs`)) and `text`.
+  `inputs_off` (the AI option `log_inputs`), `answer_explore` (the share of
+  first answers drawn evenly)) and `text`.
 
 `model`
 : A model file read: `role` (`policy`, `trees`, `stand_in`, `army`), `name`,

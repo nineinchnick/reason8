@@ -15,6 +15,10 @@
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
 --   army_model           Whether the army model answers threats (ADR 0017).
+--   answer_explore       The share, in percent, of the army model's first
+--                        answers of a moment drawn evenly among send, pull
+--                        back, in place and none instead of from the model,
+--                        to learn from the bot's own games; 0: none.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -183,6 +187,16 @@ local options = {
 				desc = 'BARb\'s military manager keeps the army',
 			},
 		},
+	},
+	{
+		key = 'answer_explore',
+		name = 'Answer exploration',
+		desc = 'The share, in percent, of the army model\'s first answers of a moment drawn evenly among send, pull back, in place and none instead of from the model; 0: none.\nkey: answer_explore',
+		type = 'number',
+		def = 0,
+		min = 0,
+		max = 100,
+		step = 1,
 	},
 	{
 		key = 'team_pings',

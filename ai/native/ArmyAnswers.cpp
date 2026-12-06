@@ -200,6 +200,18 @@ public:
 					.Str("text", hasReactions ? reactionsError : std::string(REACTIONS_FILE) + " missing");
 			}
 		}
+		// a share of each moment's first answers drawn evenly, to learn from what follows
+		const char* explore = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "answer_explore");
+		if (explore != nullptr && *explore != '\0') {
+			exploreShare = std::clamp(std::atoi(explore), 0, 100) / 100.0;
+		}
+		if (exploreShare > 0.0) {
+			Log("the first answer of a moment is drawn evenly among send, pull back, in place and none "
+				+ std::to_string(std::lround(exploreShare * 100)) + "% of the time (the AI option answer_explore)");
+			Event(events::Kind::notice)
+				.Str("code", "answer_explore")
+				.Str("text", std::to_string(std::lround(exploreShare * 100)) + "% (the AI option answer_explore)");
+		}
 		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
 		SetCommandObserver(Id(), [this](int frame, int topic, const void* data) { CommandSent(frame, topic, data); });
@@ -1495,7 +1507,17 @@ private:
 			for (double& probability : probabilities) {
 				probability /= sum;
 			}
-			std::discrete_distribution<int> draw(probabilities.begin(), probabilities.end());
+			// the first answer is drawn from the model's probabilities mixed with an even
+			// share among the answers that differ (the AI option answer_explore); the
+			// event keeps the model's
+			std::vector<double> drawnFrom = probabilities;
+			if (position == 0 && exploreShare > 0.0) {
+				for (std::size_t index = 0; index < drawnFrom.size(); ++index) {
+					const bool explored = static_cast<int>(index) != army::OTHER;
+					drawnFrom[index] = (1.0 - exploreShare) * drawnFrom[index] + (explored ? exploreShare / (army::ANSWERS - 1) : 0.0);
+				}
+			}
+			std::discrete_distribution<int> draw(drawnFrom.begin(), drawnFrom.end());
 			int answer = draw(random);
 			const int drawn = answer;  // what chance gave, before a gesture with no unit turns to none
 			const bool moves = answer == army::SEND || answer == army::PULL_BACK || answer == army::IN_PLACE;
@@ -2019,6 +2041,7 @@ private:
 	army::Classes classes;
 	ThreatReactions reactions;
 	int metalId = -1;
+	double exploreShare = 0.0;  // the AI option answer_explore: the share of first answers drawn evenly
 	bool logInputs = false;  // the AI option log_inputs: the inputs lines `reason8 bot check` compares
 	float baseX = 0.f, baseZ = 0.f;  // the team's start
 	bool baseKnown = false;
