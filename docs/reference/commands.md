@@ -114,7 +114,8 @@ order and what each one talks to.
   multiplied, `--entity-size` for the size of an entity's encoding,
   `--attention-layers` and `--attention-heads` for attention between the
   entities, `--attention-nearest` to let only the entities nearest to the
-  builder attend; the library cannot evaluate attention yet); score saved
+  builder attend, `--attention-spots` for how many of them are the nearest
+  metal spots; the library cannot evaluate attention yet); score saved
   policies on a split against the first of them and the nearest-candidate
   baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),

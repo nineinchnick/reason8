@@ -98,6 +98,7 @@ class Config:
     attention_layers: int = 0  # layers of attention between the entities
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
+    attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -114,6 +115,8 @@ class Config:
             del document["attention_layers"], document["attention_heads"]
         if self.attention_nearest == 0:
             del document["attention_nearest"]
+        if self.attention_spots == 0:
+            del document["attention_spots"]
         return document
 
 
@@ -303,6 +306,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_layers=config.attention_layers,
         attention_heads=config.attention_heads,
         attention_nearest=config.attention_nearest,
+        attention_spots=config.attention_spots,
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
