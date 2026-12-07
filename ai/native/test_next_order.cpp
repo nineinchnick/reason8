@@ -208,6 +208,15 @@ void HistoryChainsRuns()
 	EXPECT(history.Steps() == 1 && history.Orders() == 7);
 }
 
+void UnitDefIdsRunFromOneToTheCount()
+{
+	EXPECT(reason8::IsUnitDefId(1, 5));
+	EXPECT(reason8::IsUnitDefId(5, 5));  // the last type, the one BARb's check drops
+	EXPECT(!reason8::IsUnitDefId(0, 5));
+	EXPECT(!reason8::IsUnitDefId(6, 5));
+	EXPECT(!reason8::IsUnitDefId(-3, 5));
+}
+
 void TypesAndFactions()
 {
 	const std::set<std::string> types = {"lab", "com", "other"};
@@ -354,6 +363,7 @@ int main()
 	JobsAreKnown();
 	HistoryCountsStepsAndOrders();
 	HistoryChainsRuns();
+	UnitDefIdsRunFromOneToTheCount();
 	TypesAndFactions();
 	RoundedAsTheExportWrites();
 	EndedAtOnceIsShortAndEmpty();
