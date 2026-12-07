@@ -14,6 +14,8 @@ builder is shapes what is attended to. With `Shape.attention_nearest` above zero
 many entities, the nearest to the builder of all three kinds, attend to each other (and
 to the context); the others keep their own encoding, so that they are still pooled and can
 still be pointed at, and the cost of a decision no longer grows with the entities it sees.
+`Shape.attention_spots` of the K are the metal spots nearest to the builder: units and
+features are many more and nearer, and would leave few spots among the nearest otherwise.
 With no layers, as by default, no entity sees another.
 
 The orders of a batch are decided one after the other. For order k the torso is combined
@@ -78,6 +80,7 @@ class Shape:
     attention_layers: int = 0  # layers of attention between the entities
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
+    attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -86,6 +89,8 @@ class Shape:
             del document["attention_layers"], document["attention_heads"]
         if self.attention_nearest == 0:
             del document["attention_nearest"]
+        if self.attention_spots == 0:
+            del document["attention_spots"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -343,7 +348,8 @@ class Policy(nn.Module):
     ) -> dict:
         """`entities` after they attended to each other and to a token made of `context`,
         the torso's inputs other than the entities (the team's vector and the strategy);
-        with `Shape.attention_nearest`, only that many, the nearest to the builder."""
+        with `Shape.attention_nearest`, only that many, the nearest to the builder, with at
+        least the `Shape.attention_spots` nearest metal spots among them."""
         groups = ("units", "features", "spots")
         rows = torch.cat([entities[group] for group in groups], dim=1)
         present = torch.cat([entities[f"{group}_present"] for group in groups], dim=1)
@@ -353,6 +359,17 @@ class Policy(nn.Module):
             dx = torch.cat([batch[f"{group}_dx"] for group in groups], dim=1).float()
             dz = torch.cat([batch[f"{group}_dz"] for group in groups], dim=1).float()
             distance = (dx * dx + dz * dz).masked_fill(~present, float("inf"))
+            spots = min(self.shape.attention_spots, nearest, entities["spots"].shape[1])
+            if spots > 0:
+                first = rows.shape[1] - entities["spots"].shape[1]
+                spot_distance = distance[:, first:]
+                ahead = torch.zeros_like(spot_distance, dtype=torch.bool)
+                ahead.scatter_(1, spot_distance.topk(spots, dim=1, largest=False).indices, True)
+                ahead &= entities["spots_present"]
+                # the nearest spots go first, then the nearest of everything else
+                distance = torch.cat(
+                    [distance[:, :first], spot_distance.masked_fill(ahead, -1.0)], dim=1
+                )
             chosen = distance.topk(nearest, dim=1, largest=False).indices
             tokens = torch.gather(rows, 1, chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1]))
             attending = torch.gather(present, 1, chosen)
