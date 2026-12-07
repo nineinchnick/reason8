@@ -10,9 +10,11 @@ from reason8.policy import network, samples, training
 from tests.policy.test_training import directory  # noqa: F401  the synthetic samples
 
 
-def model_and_batch(directory, layers: int, entity: int = 32):  # noqa: F811
+def model_and_batch(directory, layers: int, entity: int = 32, nearest: int = 0):  # noqa: F811
     manifest = json.loads((directory / "manifest.json").read_text())
-    config = training.Config(attention_layers=layers, attention_heads=4, entity=entity)
+    config = training.Config(
+        attention_layers=layers, attention_heads=4, entity=entity, attention_nearest=nearest
+    )
     torch.manual_seed(0)
     model = training.make_model(manifest, config).eval()
     names = training.array_names(True, True)
@@ -32,8 +34,9 @@ def test_attention_keeps_the_outputs_shapes(directory):  # noqa: F811
         assert torch.isfinite(found[name]).all(), name
 
 
-def test_an_entity_that_is_not_there_changes_nothing(directory):  # noqa: F811
-    model, batch, _ = model_and_batch(directory, 2)
+@pytest.mark.parametrize("nearest", [0, 8])
+def test_an_entity_that_is_not_there_changes_nothing(directory, nearest):  # noqa: F811
+    model, batch, _ = model_and_batch(directory, 2, nearest=nearest)
     with torch.no_grad():
         before = model(batch)
     changed = dict(batch)
@@ -97,10 +100,10 @@ def test_a_policy_with_attention_trains_and_loads(directory, tmp_path):  # noqa:
 
 def test_files_without_attention_stay_as_they_were():
     shape = network.Shape(answers=5, unit_types=3, roles=2, numeric=2, categories=(3,))
-    assert "attention_layers" not in shape.to_json()
+    assert not {"attention_layers", "attention_nearest"} & set(shape.to_json())
     assert network.Shape.from_json(shape.to_json()) == shape
     config = training.Config().to_json()
-    assert not {"entity", "attention_layers", "attention_heads"} & set(config)
+    assert not {"entity", "attention_layers", "attention_heads", "attention_nearest"} & set(config)
 
 
 def test_entity_size_must_split_into_heads():
@@ -109,3 +112,30 @@ def test_entity_size_must_split_into_heads():
     )
     with pytest.raises(ValueError, match="heads"):
         network.Policy(shape)
+
+
+def test_the_nearest_entities_attend_as_all_would(directory):  # noqa: F811
+    # the synthetic samples have 20 units, 30 features and 10 spots: 60 entities
+    every, batch, _ = model_and_batch(directory, 2)
+    nearest, _, _ = model_and_batch(directory, 2, nearest=60)
+    nearest.load_state_dict(every.state_dict())
+    with torch.no_grad():
+        expected, found = every(batch), nearest(batch)
+    for name in ("what", "target", "spot", "anchor", "given"):
+        assert torch.allclose(expected[name], found[name], atol=1e-5), name
+
+
+def test_an_entity_beyond_the_nearest_is_not_attended_to(directory):  # noqa: F811
+    model, batch, _ = model_and_batch(directory, 1, nearest=8)
+    farthest = batch["units_dx"].abs().argmax(1)
+    rows = torch.arange(len(farthest))
+    changed = dict(batch, units_type=batch["units_type"].clone())
+    changed["units_type"][rows, farthest] = (batch["units_type"][rows, farthest] + 1) % 3
+    with torch.no_grad():
+        _, before = model.encode(batch)
+        _, after = model.encode(changed)
+    others = torch.ones_like(before["units_present"])
+    others[rows, farthest] = False
+    assert torch.allclose(before["units"][others], after["units"][others], atol=1e-6)
+    assert torch.allclose(before["spots"], after["spots"], atol=1e-6)
+    assert not torch.allclose(before["units"][rows, farthest], after["units"][rows, farthest])
