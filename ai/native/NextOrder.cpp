@@ -1833,8 +1833,11 @@ private:
 		std::vector<StandingExtractor> extractors;
 		for (int index = 0; index < count; ++index) {
 			const int defId = engine->Unit_getDef(Id(), ids[index]);
-			CCircuitDef* def = circuit->GetCircuitDefSafe(defId);
-			if (def == nullptr || !def->IsMex()) {
+			if (!IsUnitDefId(defId, circuit->GetDefCount())) {
+				continue;
+			}
+			CCircuitDef* def = circuit->GetCircuitDef(defId);
+			if (!def->IsMex()) {
 				continue;
 			}
 			float position[3];
