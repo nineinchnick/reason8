@@ -64,6 +64,7 @@ enum class End {
 	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
+	REPLACED,         // a factory's order whose place a visit's order took: its units stay queued
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */
@@ -83,6 +84,7 @@ inline const char* EndName(End end)
 		case End::NOT_NEEDED: return "not needed";
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
+		case End::REPLACED: return "replaced";
 	}
 	return "?";
 }
@@ -181,7 +183,6 @@ struct OwnOrder {
 	int units = 1;       // BUILD in a factory: how many units it queues
 	bool factoryQueue = false;  // BUILD in a factory: units and repeat from the policy (FactoryQueue.h)
 	int repeat = -1;            // with factoryQueue: 1 the factory is on repeat after it, 0 off
-	int repeatOffFrame = -1;    // with factoryQueue: when the repeat it set is switched off
 	int targetId = -1;   // a unit or feature
 	int spot = -1;       // an extractor's metal spot
 	bool forAlly = false;  // an extractor ordered on an ally's: the ally's from its start

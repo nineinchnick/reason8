@@ -528,12 +528,11 @@ Carrying it out
     drawn in proportion to its probability, without the threshold of the
     answer's draw (the large buckets are few clicks but many units). Repeat is
     switched with one command before the clicks, only when the factory's
-    setting must change. A factory on repeat never goes idle, so 87 s after
-    the order (players' median return to a repeating factory) the library
-    switches repeat off, and again every 87 s while the order lasts, as the
-    governor may drop a command it holds; the factory finishes its queue and
-    is decided for when idle. A policy file whose buckets queue more than 100
-    units is refused, and outputs that are not numbers queue one unit without
+    setting must change. A factory on repeat never goes idle; with a policy
+    that has the factory visits' heads the bot comes back to it as players do
+    ([Coming back to a busy factory](#coming-back-to-a-busy-factory)), without
+    them it never does. A policy file whose buckets queue more than 100 units
+    is refused, and outputs that are not numbers queue one unit without
     repeat. Such an order ends its batch;
   - a structure of a type the team is building already: help build it (repair
     the unfinished structure) instead of starting another, a factory wherever
@@ -637,6 +636,51 @@ Carrying it out
   build priority, so that the economy is built first. The priority is one
   state of the builder, not of an order, so the first structure of a batch
   sets it for the batch, also when a job comes before it.
+
+#### Coming back to a busy factory
+
+A factory is decided for when it goes idle; one with a queue, and one on
+repeat never goes idle, is not. Players come back to it anyway, to add units,
+take some off or switch repeat off, and a policy with the factory visits'
+heads learned when and what from them
+([`context-dataset.md`](context-dataset.md#coming-back-to-a-busy-factory),
+[`policy-file.md`](policy-file.md)). Every `poll_frames` of the policy file
+(10 s) after the bot's last order to a factory (an order, a removal or a
+repeat switched), while the factory is on an order of the bot's and has a unit
+queued besides the one under construction (a factory building its last unit is
+not busy, as in the samples), the library polls it: it gathers the inputs a
+decision of that factory gets, with the factory's queue as the samples hold
+it, and draws each head in proportion to its probability, as the units and
+repeat of a factory order are:
+
+1. `act`: whether to come back now; if not, the next poll is 10 s later;
+2. `remove`, for each slot of the queue: how many of that unit type to take
+   off (none, one of the buckets of units, or all of the slot), right-clicked
+   off the back of the queue as a player does, a ctrl-click for each 20 and a
+   shift-click for each 5;
+3. `visit_repeat`: whether the factory is on repeat after the visit, switched
+   with one command when it differs from the factory's setting;
+4. `adds`: whether to queue a unit; then the factory's decision is made as an
+   idle factory's, from the poll's inputs: the unit, how many and repeat
+   (switched when it must change), queued at the back. Its repeat comes last,
+   as in the samples, where an order's repeat is the setting after it. The
+   order the factory was on ends `replaced`, its units still queued, and the
+   new order takes its place.
+
+The queue the policy reads is the engine's, folded by unit type in the order
+each type first comes (at most 8 types), without the unit under construction
+(on repeat at the back), as the replays' queue is played back; the seconds
+since the bot's last order to the factory, -1 for none. A removal of all of a
+slot leaves the unit under construction. Removals can empty the factory
+without an idle event (the engine turns the units taken off into stop
+commands): the library finds the order without commands within a second and
+decides for the factory again. An idle factory is decided for as before, and
+not polled until the bot's next order to it. The event file has a
+`factory_poll` line for each poll and a `factory_removal` line for each slot
+units are taken off ([`event-file.md`](event-file.md)).
+
+With a policy file without the factory visits' heads the bot never comes back
+to a busy factory: a factory on repeat goes on with its queue.
 
 #### Places and targets from the policy
 

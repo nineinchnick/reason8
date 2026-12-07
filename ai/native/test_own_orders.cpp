@@ -567,14 +567,9 @@ void AFactoryQueueIsDrawnInProportionAndEndsItsBatch()
 	order.givenFrame = 1000;
 	reason8::SetFactoryQueue(order, reason8::ChooseQueue(logits, 5.f, units, 0.3f, 0.1f));
 	EXPECT(order.units == 5 && order.repeat == 1 && reason8::EndsBatch(order));
-	EXPECT(order.repeatOffFrame == 1000 + 87 * 30);
-	EXPECT(!reason8::RepeatOffDue(order, 1000 + 87 * 30 - 1) && reason8::RepeatOffDue(order, 1000 + 87 * 30));
-	// switched off, and again while the order lasts: a held command may be dropped
-	reason8::SwitchedOff(order, 1000 + 87 * 30);
-	EXPECT(!reason8::RepeatOffDue(order, 1000 + 2 * 87 * 30 - 1) && reason8::RepeatOffDue(order, 1000 + 2 * 87 * 30));
 	reason8::OwnOrder off = order;
 	reason8::SetFactoryQueue(off, reason8::ChooseQueue(logits, -5.f, units, 0.3f, 0.1f));
-	EXPECT(off.repeat == 0 && off.repeatOffFrame == -1 && !reason8::RepeatOffDue(off, 1'000'000));
+	EXPECT(off.repeat == 0);
 
 	reason8::FactoryRepeats repeats;
 	EXPECT(!repeats.On(7) && repeats.MustChange(7, true) && !repeats.MustChange(7, false));
@@ -590,6 +585,96 @@ void UnitsAreQueuedAsAPlayerClicksThem()
 	EXPECT(reason8::FactoryClicks(5) == std::vector<short>({reason8::FACTORY_BY_FIVE}));
 	EXPECT(reason8::FactoryClicks(27)
 		== std::vector<short>({reason8::FACTORY_BY_TWENTY, reason8::FACTORY_BY_FIVE, 0, 0}));
+}
+
+void ABusyFactorysQueueIsReadAsTheSamplesHaveIt()
+{
+	using reason8::QueueSlot;
+	const auto same = [](const std::vector<QueueSlot>& found, const std::vector<std::pair<int, int>>& wanted) {
+		if (found.size() != wanted.size()) {
+			return false;
+		}
+		for (std::size_t index = 0; index < found.size(); ++index) {
+			if (found[index].defId != wanted[index].first || found[index].units != wanted[index].second) {
+				return false;
+			}
+		}
+		return true;
+	};
+	// build commands are minus the def id; a stop a removal left (0) is no unit
+	const std::vector<int> queue = {-7, -7, -9, 0, -7, -3};
+	// folded by type, in the order each first comes
+	EXPECT(same(reason8::QueueSlots(queue, false, false, 8), {{7, 3}, {9, 1}, {3, 1}}));
+	// the unit under construction is off the queue, as the replays' queue takes it
+	// off when it starts; on repeat it goes to the back
+	EXPECT(same(reason8::QueueSlots(queue, true, false, 8), {{7, 2}, {9, 1}, {3, 1}}));
+	EXPECT(same(reason8::QueueSlots({-7, -9, -9}, true, false, 8), {{9, 2}}));
+	EXPECT(same(reason8::QueueSlots({-7, -9, -9}, true, true, 8), {{9, 2}, {7, 1}}));
+	EXPECT(same(reason8::QueueSlots(queue, false, false, 2), {{7, 3}, {9, 1}}));
+	EXPECT(reason8::QueueSlots({}, true, true, 8).empty() && reason8::QueueSlots({-7}, true, false, 8).empty());
+	// busy as the samples have it: a factory building its last unit is not, and is
+	// not polled; on repeat that unit comes round again
+	EXPECT(!reason8::QueueBusy({-7}, true, false) && !reason8::QueueBusy({-7, 0}, true, false));
+	EXPECT(reason8::QueueBusy({-7}, true, true) && reason8::QueueBusy({-7}, false, false));
+	EXPECT(reason8::QueueBusy({-7, -9}, true, false) && !reason8::QueueBusy({0}, false, false));
+	EXPECT(!reason8::QueueBusy({}, false, true));
+
+	// what a class of Remove takes off: its units, all of the slot for -1, never more
+	EXPECT(reason8::UnitsTakenOff(0, 4) == 0 && reason8::UnitsTakenOff(3, 4) == 3);
+	EXPECT(reason8::UnitsTakenOff(100, 4) == 4 && reason8::UnitsTakenOff(-1, 27) == 27);
+	// taken off as a player right-clicks: a ctrl-click for each 20, a shift-click for each 5
+	const short remove = reason8::FACTORY_REMOVE;
+	EXPECT(reason8::RemoveClicks(27)
+		== std::vector<short>({static_cast<short>(reason8::FACTORY_BY_TWENTY | remove),
+			static_cast<short>(reason8::FACTORY_BY_FIVE | remove), remove, remove}));
+	EXPECT(reason8::RemoveClicks(0).empty());
+	EXPECT(reason8::RemoveClicks(100) == std::vector<short>(5, static_cast<short>(reason8::FACTORY_BY_TWENTY | remove)));
+	EXPECT(reason8::RemoveClicks(3) == std::vector<short>(3, remove));
+	// every click takes as many as the engine counts for its options (FactoryCAI's
+	// GetCountMultiplierFromOptions: shift 5, ctrl 20), and only takes units off
+	for (int units : {1, 4, 5, 7, 19, 20, 26, 45, 99, 100, 120}) {
+		int taken = 0;
+		for (short click : reason8::RemoveClicks(units)) {
+			EXPECT((click & remove) != 0);
+			taken += ((click & reason8::FACTORY_BY_FIVE) ? 5 : 1) * ((click & reason8::FACTORY_BY_TWENTY) ? 20 : 1);
+		}
+		Expect(taken == units, "removal clicks of " + std::to_string(units) + " take " + std::to_string(taken), __LINE__);
+	}
+
+	// a class drawn in proportion to its probability; broken outputs the first
+	const std::vector<float> logits = {0.f, std::log(2.f), std::log(1.f)};  // 1/4, 1/2, 1/4
+	float probability = 0.f;
+	EXPECT(reason8::DrawClass(logits, 3, 0.2f, probability) == 0 && std::abs(probability - 0.25f) < 1e-6f);
+	EXPECT(reason8::DrawClass(logits, 3, 0.5f, probability) == 1 && std::abs(probability - 0.5f) < 1e-6f);
+	EXPECT(reason8::DrawClass(logits, 3, 0.9f, probability) == 2);
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	EXPECT(reason8::DrawClass({nan, 1.f}, 2, 0.9f, probability) == 0 && probability == 0.f);
+	EXPECT(std::abs(reason8::YesProbability(0.f) - 0.5f) < 1e-6f && reason8::YesProbability(nan) == 0.f);
+
+	// polls every poll frames after the bot's last order, while the factory is busy
+	reason8::FactoryVisits visits(300);
+	EXPECT(visits.Since(5, 100) == -1.f && visits.Due(100000).empty());
+	visits.Ordered(5, 1000);
+	visits.Ordered(4, 1100);
+	EXPECT(visits.Due(1299).empty() && visits.Due(1300) == std::vector<int>({5}));
+	EXPECT(visits.Due(1400) == std::vector<int>({4, 5}));
+	EXPECT(visits.Since(5, 1300) == 10.f);
+	visits.Polled(5, 1300, true);
+	EXPECT(visits.Due(1599) == std::vector<int>({4}) && visits.Due(1600) == std::vector<int>({4, 5}));
+	EXPECT(visits.Since(5, 1600) == 20.f);
+	visits.Polled(5, 1600, false);  // idle: decided for as such, not polled
+	EXPECT(visits.Due(100000) == std::vector<int>({4}) && visits.Since(5, 1900) == 30.f);
+	visits.Ordered(5, 2000);  // its next order counts again
+	EXPECT(visits.Due(2300) == std::vector<int>({4, 5}) && visits.Since(5, 2300) == 10.f);
+	visits.Forget(5);
+	EXPECT(visits.Since(5, 2300) == -1.f && visits.Due(2300) == std::vector<int>({4}));
+	// a policy without the factory visits' heads polls nothing
+	reason8::FactoryVisits none;
+	none.Ordered(5, 1000);
+	EXPECT(none.Due(100000).empty() && none.Since(5, 1300) == 10.f);
+	// a visit's order takes the place of the factory's: that one ends replaced, the
+	// factory still the AI's
+	EXPECT(std::string(reason8::EndName(reason8::End::REPLACED)) == "replaced" && !reason8::Gone(reason8::End::REPLACED));
 }
 
 void AFactoryIsHelpedOnlyWhenItIsTheBottleneck()
@@ -681,6 +766,7 @@ int main()
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	AFactoryQueueIsDrawnInProportionAndEndsItsBatch();
+	ABusyFactorysQueueIsReadAsTheSamplesHaveIt();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();

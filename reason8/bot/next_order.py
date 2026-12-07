@@ -417,6 +417,21 @@ def new_team() -> dict:
         "towers_on_fight": 0,  # construction turrets put on fight (again after an empty queue)
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
+        # a policy with the factory visits' heads: its polls of busy factories (`new_visits`)
+        "factory_visits": None,
+    }
+
+
+def new_visits() -> dict:
+    return {
+        "polls": 0,  # busy factories asked whether to come back now
+        "acted": 0,  # polls that came back
+        "adds": 0,  # visits that were to queue a unit
+        "repeat_switched": 0,  # visits that switched the factory's repeat on or off
+        "decisions": 0,  # their decisions (not among the idle builders')
+        "chose": 0,  # decisions in which the model chose a unit
+        "removals": 0,  # slots units were taken off
+        "units_taken_off": 0,
     }
 
 
@@ -437,6 +452,23 @@ def new_policy() -> dict:
         "network_ms": None,
         "timed_decisions": None,
     }
+
+
+def count_visit(counts: dict, event: Event) -> None:
+    """A poll of a busy factory, a removal from its queue or a visit's decision: counted
+    apart from the idle builders' decisions."""
+    visits = counts["factory_visits"] = counts["factory_visits"] or new_visits()
+    if event.kind == "factory_poll":
+        visits["polls"] += 1
+        visits["acted"] += bool(event.acted)
+        visits["adds"] += bool(event.adds)
+        visits["repeat_switched"] += bool(event.acted) and event.visit_repeat != event.repeat
+    elif event.kind == "factory_removal":
+        visits["removals"] += 1
+        visits["units_taken_off"] += event.taken or 0
+    elif not event.again:
+        visits["decisions"] += 1
+        visits["chose"] += OUTCOME_NAMES[event.outcome] == "model chose"
 
 
 def count_place(counts: dict, place: Mapping[str, Any]) -> None:
@@ -578,6 +610,8 @@ def count_event(teams: dict[int, dict], event: Event) -> None:
         counts["own"].append((event.frame, event.unit_def or GONE, "waits"))
     elif kind == "placed_again":
         counts["own"].append((event.frame, event.unit_def or GONE, "placed_again"))
+    elif kind in ("factory_poll", "factory_removal") or (kind == "decision" and event.visit):
+        count_visit(counts, event)
     elif kind == "decision":
         outcome = OUTCOME_NAMES[event.outcome]
         answer = event.answer if outcome == "model chose" else None

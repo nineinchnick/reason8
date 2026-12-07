@@ -271,6 +271,34 @@ public:
 		return answers;
 	}
 
+	/* The logits of the factory visits' heads at a poll of a busy factory. */
+	struct VisitHeads {
+		float act = 0.f;            // come back to it now
+		float adds = 0.f;           // the visit queues a unit
+		float repeat = 0.f;         // the factory is on repeat when the visit ends
+		std::vector<float> remove;  // each class of Remove for each slot of the queue, slot after slot
+	};
+
+	/* A poll of the busy factory `builder`: its inputs gathered and encoded
+	 * as its decision's would be, and the factory visits' heads. The decision
+	 * is kept: an order the visit queues starts from it (Resume). */
+	VisitHeads Visit(const IdleBuilder& builder)
+	{
+		decision = Decision();
+		decision.builder = builder;
+		gather(builder, decision.vector, decision.inputs, decision.slots);
+		decision.encoded = network->Encode(decision.inputs);
+		VisitHeads heads;
+		heads.act = network->Act(decision.encoded);
+		heads.adds = network->Adds(decision.encoded);
+		heads.repeat = network->VisitRepeat(decision.encoded);
+		heads.remove = network->Remove(decision.encoded);
+		return heads;
+	}
+
+	/* The answers of the first order of the decision Visit gathered. */
+	Answers Resume() { return Next(0, PreviousOrder(), decision.builder.x, decision.builder.z); }
+
 	/* The answers of order `position` of the batch, after `previous`, which is
 	 * at (x, z) on the map. */
 	Answers Next(int position, const PreviousOrder& previous, float x, float z)
@@ -422,6 +450,7 @@ public:
 		}
 		FollowCommands(frame);
 		Watch(frame);
+		PollFactories();
 		if (sharer != nullptr) {
 			sharer->Update(frame);
 		}
@@ -523,11 +552,9 @@ public:
 		ReadEnemies(enemies, extractors, stateFrame, armyEachSecond, true);
 	}
 
-	std::string Decide(CCircuitUnit* unit)
+	/* The unit as the model's inputs read a builder deciding now. */
+	IdleBuilder BuilderOf(CCircuitUnit* unit) const
 	{
-		if (!on || unit == nullptr || !model) {  // `on` only once the policy is read
-			return "";
-		}
 		CCircuitDef* def = unit->GetCircuitDef();
 		IdleBuilder builder;
 		builder.skirmishAIId = Id();
@@ -540,12 +567,24 @@ public:
 		const springai::AIFloat3& position = unit->GetPos(builder.frame);
 		builder.x = position.x;
 		builder.z = position.z;
+		return builder;
+	}
+
+	/* The model's choice for the unit. `visit`: a visit to the busy factory
+	 * the policy was just polled about (PollFactory), whose inputs it reuses. */
+	std::string Decide(CCircuitUnit* unit, bool visit = false)
+	{
+		if (!on || unit == nullptr || !model) {  // `on` only once the policy is read
+			return "";
+		}
+		CCircuitDef* def = unit->GetCircuitDef();
+		const IdleBuilder builder = BuilderOf(unit);
 
 		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
 			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
 		}
 
-		last = {builder, model->Predict(builder)};
+		last = {builder, visit ? policyModel->Resume() : model->Predict(builder)};
 		const std::string chosen = Choose(def, "");
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
@@ -1179,6 +1218,7 @@ public:
 		}
 		factoryRests.erase(unitId);
 		factoryRepeats.Forget(unitId);
+		factoryVisits.Forget(unitId);
 		if (policyModel != nullptr || snapshots) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
 		}
@@ -2282,6 +2322,7 @@ private:
 					for (short click : FactoryClicks(order.units)) {
 						engineUnit->Build(built->GetDef(), place, order.facing, static_cast<short>(options | click), INT_MAX);
 					}
+					factoryVisits.Ordered(order.unitId, circuit->GetLastFrame());  // its polls count from now
 					return true;
 				}
 				engineUnit->Build(built->GetDef(), at, order.facing, options, INT_MAX);
@@ -2547,6 +2588,7 @@ private:
 		}
 		if (Gone(end)) {
 			factoryRepeats.Forget(order.unitId);
+			factoryVisits.Forget(order.unitId);
 		} else if (factoryRepeats.On(order.unitId)) {
 			// a repeat left on would cycle the queue under whatever the factory is told next
 			unit->GetUnit()->SetRepeat(false, 0, INT_MAX);
@@ -2621,17 +2663,6 @@ private:
 		std::vector<CCircuitUnit*> idle;
 		for (auto& [unitId, given] : orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
-			if (unit != nullptr && RepeatOffDue(given.order, frame)) {
-				// a player would be back at the factory by now: the queue is finished without
-				// repeat, and the factory is decided for when it goes idle. Sent again while the
-				// order lasts: the governor may drop a command it holds (FactoryQueue.h)
-				unit->GetUnit()->SetRepeat(false, 0, INT_MAX);
-				factoryRepeats.Set(unitId, false);
-				SwitchedOff(given.order, frame);
-				UnitOf(Event(events::Kind::repeat_off), unitId)
-					.Str("answer", given.order.answer)
-					.Int("after", frame - given.order.givenFrame);
-			}
 			if (unit == nullptr || unit->GetTask() != given.task) {
 				continue;
 			}
@@ -2724,6 +2755,9 @@ private:
 				.Num("z", builder.z)
 				.Bool("again", !again.empty())
 				.Str("outcome", events::Code(OutcomeName(choice.outcome)));
+			if (visiting) {
+				event.Bool("visit", true);
+			}
 			if (choice.outcome == Outcome::CHOSEN || choice.outcome == Outcome::BELOW_THRESHOLD) {
 				event.Str("answer", choice.chosen.name).Num("p", choice.chosen.probability);
 			}
@@ -2855,14 +2889,20 @@ private:
 			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
 			+ "; batches of at most " + std::to_string(batchCap)
-			+ (factoryQueue ? "; factories queue what the policy draws" : ""));
+			+ (factoryQueue ? "; factories queue what the policy draws" : "")
+			+ (found->HasFactoryVisits() ? "; busy factories are polled every " + std::to_string(found->PollFrames())
+				+ " frames" : ""));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat());
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
-		SkillFields(event).Int("batch_cap", batchCap).Bool("factory_queue", factoryQueue).Int("metal_spots", spots.size());
+		SkillFields(event)
+			.Int("batch_cap", batchCap)
+			.Bool("factory_queue", factoryQueue)
+			.Bool("factory_visits", found->HasFactoryVisits())
+			.Int("metal_spots", spots.size());
 		if (!spots.empty()) {
 			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
@@ -2891,6 +2931,7 @@ private:
 			batchCap = std::clamp(std::atoi(cap), 1, policy::SEQUENCE);
 		}
 		factoryQueue = loaded->HasFactoryQueue();
+		factoryVisits = FactoryVisits(loaded->HasFactoryVisits() ? loaded->PollFrames() : 0);
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -3249,6 +3290,237 @@ private:
 		std::vector<LiveSpot> spots = ReadSpots();
 		MarkSpots(spots, extractors);
 		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
+		if (policyNetwork->HasFactoryVisits() && builder.kind == FACTORY) {
+			FactoryQueueInputs(builder, inputs);
+		}
+	}
+
+	/* A factory's queue, repeat and seconds since the bot's last order to it,
+	 * for a policy with the factory visits' inputs: the slots as the samples
+	 * have them (QueueSlots), each unit type as its answer, `<unknown>` (the
+	 * last answer) for one that is none. The slots' unit types are kept for
+	 * the removals of a visit (queueDefs). */
+	void FactoryQueueInputs(const IdleBuilder& builder, PolicyInputs& inputs)
+	{
+		const bool repeat = factoryRepeats.On(builder.unitId);
+		const std::vector<QueueSlot> queue = QueueSlots(FactoryCommands(builder.unitId),
+			FactoryBuildee(builder.unitId).building, repeat, policyNetwork->QueueSlots());
+		const SSkirmishAICallback* engine = Engine();
+		const int unknown = static_cast<int>(policyNetwork->Answers().size()) - 1;
+		queueDefs.clear();
+		for (const QueueSlot& slot : queue) {
+			const char* name = engine->UnitDef_getName(Id(), slot.defId);
+			const int answer = name == nullptr ? -1 : policyNetwork->AnswerIndex(name);
+			inputs.queueWhat.push_back(answer < 0 ? unknown : answer);
+			inputs.queueUnits.push_back(slot.units);
+			queueDefs.push_back(slot.defId);
+		}
+		inputs.factoryRepeat = repeat;
+		inputs.factorySince = factoryVisits.Since(builder.unitId, builder.frame);
+	}
+
+	/* The ids of every command of a factory's queue, front first: a build is
+	 * minus its unit's def id. */
+	std::vector<int> FactoryCommands(int factoryId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> commands;
+		const int count = engine->Unit_getCurrentCommands(Id(), factoryId);
+		for (int index = 0; index < count; ++index) {
+			commands.push_back(engine->Unit_CurrentCommand_getId(Id(), factoryId, index));
+		}
+		return commands;
+	}
+
+	/* The busy factories whose poll is due (FactoryVisits): those on an order
+	 * of ours with a unit queued are asked whether to come back now. One BARb
+	 * decides for, or waiting, is not polled until the bot's next order to it;
+	 * an idle one is decided for as such. Before the AI handles the frame, the
+	 * frame of the AI's state is the one before, which the orders' frames and
+	 * the inputs read: the polls keep to it. */
+	void PollFactories()
+	{
+		if (policyModel == nullptr || !policyNetwork->HasFactoryVisits()) {
+			return;
+		}
+		const int frame = circuit->GetLastFrame();
+		for (int factoryId : factoryVisits.Due(frame)) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(factoryId);
+			const auto found = orders.find(factoryId);
+			// busy as the samples have it: a unit queued besides the one under construction
+			const bool busy = unit != nullptr && found != orders.end() && unit->GetTask() == found->second.task
+				&& found->second.order.command == Command::BUILD
+				&& QueueBusy(FactoryCommands(factoryId), FactoryBuildee(factoryId).building,
+					factoryRepeats.On(factoryId));
+			factoryVisits.Polled(factoryId, frame, busy);
+			if (busy) {
+				PollFactory(unit);
+			}
+		}
+	}
+
+	/* One poll of a busy factory: the policy's inputs as its decision's, and
+	 * the factory visits' heads drawn in proportion to their probabilities, as
+	 * Quantity and Repeat are (FactoryQueue.h): whether to come back now; if
+	 * so, how many units to take off each slot of the queue, whether the
+	 * factory is on repeat after the visit, and whether to queue a unit there
+	 * (VisitOrder), done in that order. A queued unit's order sets repeat last,
+	 * as its own Repeat head says: in the samples, an order's repeat is the
+	 * setting after it.
+	 *
+	 * Removals can empty the factory without an idle event: the engine turns
+	 * the units right-clicked off into stop commands, and the factory stops
+	 * without telling the AI. Watch finds the order lost (IsLost: its command
+	 * arrived and the factory has none) and decides for it again. */
+	void PollFactory(CCircuitUnit* unit)
+	{
+		const IdleBuilder builder = BuilderOf(unit);
+		const PolicyModel::VisitHeads heads = policyModel->Visit(builder);
+		const PolicyInputs& inputs = policyModel->Current().inputs;
+		std::uniform_real_distribution<float> uniform(0.f, 1.f);
+		const float actProbability = YesProbability(heads.act);
+		const bool acts = uniform(random) < actProbability;
+		// what the visit does, drawn before any of it is done: the poll's line comes first
+		const std::vector<int>& removeUnits = policyNetwork->RemoveUnits();
+		const std::size_t classes = removeUnits.size();
+		std::vector<std::pair<int, float>> taken;  // by slot: units to take off, and the policy's probability
+		float addsProbability = 0.f;
+		bool adds = false;
+		float repeatProbability = 0.f;
+		bool repeat = false;
+		if (acts) {
+			for (std::size_t slot = 0; slot < inputs.queueUnits.size() && (slot + 1) * classes <= heads.remove.size(); ++slot) {
+				const std::vector<float> logits(
+					heads.remove.begin() + slot * classes, heads.remove.begin() + (slot + 1) * classes);
+				float probability = 0.f;
+				const int drawn = DrawClass(logits, classes, uniform(random), probability);
+				taken.emplace_back(UnitsTakenOff(removeUnits[drawn], inputs.queueUnits[slot]), probability);
+			}
+			repeatProbability = YesProbability(heads.repeat);
+			repeat = uniform(random) < repeatProbability;
+			addsProbability = YesProbability(heads.adds);
+			adds = uniform(random) < addsProbability;
+		}
+		const std::vector<int> units = inputs.queueUnits;  // the poll's, before a decision gathers the queue again
+		const std::vector<int> defs = queueDefs;
+		const bool repeatBefore = inputs.factoryRepeat;
+		{
+			events::Event poll(Id(), circuit->GetTeamId(), builder.frame, events::Kind::factory_poll);
+			Unit(poll, builder)
+				.Int("slots", units.size())
+				.Bool("repeat", inputs.factoryRepeat)
+				.Num("since", inputs.factorySince)
+				.Num("p", actProbability)
+				.Bool("acted", acts);
+			if (acts) {
+				int removing = 0;
+				for (const auto& [count, probability] : taken) {
+					removing += count > 0;
+				}
+				poll.Int("removes", removing)
+					.Num("p_visit_repeat", repeatProbability)
+					.Bool("visit_repeat", repeat)
+					.Num("p_adds", addsProbability)
+					.Bool("adds", adds);
+			}
+		}
+		for (std::size_t slot = 0; slot < taken.size() && slot < defs.size(); ++slot) {
+			if (taken[slot].first > 0) {
+				TakeOff(unit, defs[slot], taken[slot].first, units[slot], taken[slot].second);
+			}
+		}
+		if (acts && repeat != repeatBefore) {
+			// one command, as players switch it; the samples' REPEAT command is an order
+			unit->GetUnit()->SetRepeat(repeat, 0, INT_MAX);
+			factoryRepeats.Set(unit->GetId(), repeat);
+			factoryVisits.Ordered(unit->GetId(), builder.frame);
+		}
+		if (adds) {
+			VisitOrder(unit);
+		}
+	}
+
+	/* The unit def of the engine's id `defId`, null for none: ids run from 1 to
+	 * the count of defs (BARb's GetCircuitDefSafe leaves the last one out). */
+	CCircuitDef* DefOf(int defId) const
+	{
+		return defId >= 1 && defId <= circuit->GetDefCount() ? circuit->GetCircuitDef(defId) : nullptr;
+	}
+
+	/* Takes `units` units of the def `defId`, a slot of `slotUnits` of the
+	 * factory's queue, off its back as a player right-clicks them
+	 * (RemoveClicks); `probability` is the policy's of how many. Nothing for a
+	 * type not in the game. */
+	void TakeOff(CCircuitUnit* unit, int defId, int units, int slotUnits, float probability)
+	{
+		CCircuitDef* built = DefOf(defId);
+		if (built == nullptr) {
+			return;
+		}
+		const int frame = circuit->GetLastFrame();
+		const springai::AIFloat3 place = unit->GetPos(frame);
+		for (short click : RemoveClicks(units)) {
+			unit->GetUnit()->Build(built->GetDef(), place, 0, click, INT_MAX);
+		}
+		factoryVisits.Ordered(unit->GetId(), frame);
+		UnitOf(Event(events::Kind::factory_removal), unit->GetId())
+			.Str("built", built->GetDef()->GetName())
+			.Int("units", slotUnits)
+			.Int("taken", units)
+			.Num("p", probability);
+	}
+
+	/* A visit queues a unit at the busy factory: the factory's decision as an
+	 * idle factory's, from the poll's inputs (the answer, how many units and
+	 * repeat); its clicks go to the back of the queue, and its order takes the
+	 * place of the one the factory was on, which ends replaced (its units stay
+	 * queued before the new ones; the reaction delays count the new order's). An
+	 * answer that cannot be given is drawn again without it; when none is left
+	 * nothing is queued. */
+	void VisitOrder(CCircuitUnit* unit)
+	{
+		visiting = true;  // its decision lines say so, drawn again too
+		std::string answer = Decide(unit, true);
+		std::optional<OwnOrder> order;
+		for (int drawn = 0; !answer.empty() && drawn < MAX_DRAWS; ++drawn) {
+			std::string reason;
+			order = Prepare(unit, answer, reason);
+			if (order) {
+				break;
+			}
+			answer = DecideWithout(unit, answer, reason);
+		}
+		visiting = false;
+		if (!order) {
+			if (!answer.empty() && book.Dropped(unit->GetId(), answer)) {
+				Event(events::Kind::not_tried).Int("unit", unit->GetId()).Str("answer", answer).Int("draws", MAX_DRAWS);
+			}
+			return;
+		}
+		const auto found = orders.find(unit->GetId());
+		if (found == orders.end()) {
+			return;
+		}
+		Given& given = found->second;
+		// the order the factory was on ends, its units still queued before the new one's;
+		// what the factory last started stays the order's, for how the new one ends
+		UnitOf(Event(events::Kind::order_ended), unit->GetId())
+			.Str("answer", given.order.answer)
+			.Str("end", events::Code(EndName(End::REPLACED)))
+			.Int("lasted", circuit->GetLastFrame() - given.order.givenFrame);
+		const int startedUnit = given.order.startedUnit;
+		given.order = *order;
+		given.order.startedUnit = startedUnit;
+		given.batch.clear();
+		given.endAt = -1;
+		queuedAnswers.Set(order->unitId, order->givenFrame, {});
+		if (!Send(unit, given.order)) {
+			ForgetQueued(unit->GetId(), order->answer);
+			return;
+		}
+		CommandsOnTheirWay(given.order, given.batch, QueuedCommands(unit->GetId()));
+		++ordersGiven;
+		OrderEvent(given.order, 1);
 	}
 
 	/* Whether the policy was trained on the entities of state format 8, and
@@ -3679,6 +3951,9 @@ private:
 	int batchCap = BATCH_CAP;
 	bool factoryQueue = false;        // the policy has the factory queue's heads
 	FactoryRepeats factoryRepeats;    // what the bot set its factories' repeat to
+	FactoryVisits factoryVisits;      // when to poll each busy factory, and its last order
+	std::vector<int> queueDefs;       // the unit def of each slot of the queue last gathered
+	bool visiting = false;            // the decision is a visit's to a busy factory
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
