@@ -331,6 +331,23 @@ void EconomyComesFirstOnlyWithItsRule()
 	EXPECT(reason8::BuildPriority(false, false, false) == 1.f);
 }
 
+void AnUnfinishedFactoryIsHelpedOnlyWithItsRule()
+{
+	using reason8::HelpsUnfinished;
+	using reason8::HelpUnfinished;
+	// with the rule, a factory of a type the team is building is helped wherever it is
+	EXPECT(HelpsUnfinished(true, true, true) == HelpUnfinished::ANYWHERE);
+	EXPECT(HelpsUnfinished(false, true, true) == HelpUnfinished::ANYWHERE);
+	// help_unfinished_factory off: a factory is placed as any other structure
+	EXPECT(HelpsUnfinished(true, true, false) == HelpUnfinished::NONE);
+	EXPECT(HelpsUnfinished(false, true, false) == HelpUnfinished::NEAR);
+	// any other structure, either way: the policy places it, without it one nearby is helped
+	for (bool rule : {true, false}) {
+		EXPECT(HelpsUnfinished(true, false, rule) == HelpUnfinished::NONE);
+		EXPECT(HelpsUnfinished(false, false, rule) == HelpUnfinished::NEAR);
+	}
+}
+
 void OnlyQueuedOrdersThatWereSentEnterTheHistory()
 {
 	reason8::QueuedAnswers queued;
@@ -674,6 +691,7 @@ int main()
 	AGuardIsTheLastOrderOfItsBatch();
 	TheFirstStructureOfABatchSetsThePriority();
 	EconomyComesFirstOnlyWithItsRule();
+	AnUnfinishedFactoryIsHelpedOnlyWithItsRule();
 	OnlyQueuedOrdersThatWereSentEnterTheHistory();
 	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
 	PlacingAgainByTheNearestEndsWithIt();

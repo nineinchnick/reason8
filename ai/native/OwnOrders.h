@@ -291,6 +291,29 @@ inline int PriorityOrder(const OwnOrder& first, const std::vector<OwnOrder>& bat
 	return -1;
 }
 
+/* Where a builder ordered to build a structure looks for one of that type the
+ * team is building already, to help build it instead of starting another. */
+enum class HelpUnfinished {
+	NONE,      // nowhere: the structure is placed as ordered
+	NEAR,      // within a distance of the builder
+	ANYWHERE,  // anywhere: a second one is never what was meant
+};
+
+/* Where a builder ordered to build `factory` (a factory or not) looks for an
+ * unfinished one to help build. A factory anywhere with the rule
+ * (`helpUnfinishedFactory`, the AI option help_unfinished_factory, on unless
+ * turned off); without it a factory is placed as any other structure. Any
+ * other structure: none with the policy (`policy`), which points at an
+ * unfinished one itself with the answer assist, and near the builder without
+ * it. */
+inline HelpUnfinished HelpsUnfinished(bool policy, bool factory, bool helpUnfinishedFactory)
+{
+	if (factory && helpUnfinishedFactory) {
+		return HelpUnfinished::ANYWHERE;
+	}
+	return policy ? HelpUnfinished::NONE : HelpUnfinished::NEAR;
+}
+
 /* BAR's build priority of a builder's structure, 1 normal and 0 low. With
  * the economy-first rule (`economyFirst`, the AI option economy_first, on
  * unless turned off) a structure that is not economy is built at low priority

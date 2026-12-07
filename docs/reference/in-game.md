@@ -526,7 +526,9 @@ Carrying it out
   - a structure of a type the team is building already: help build it (repair
     the unfinished structure) instead of starting another, a factory wherever
     it is, any other structure within 600 of the builder (the distance within
-    which BARb's builders assist a factory);
+    which BARb's builders assist a factory). The AI option
+    `help_unfinished_factory` off switches this rule off for a factory, which
+    is then placed as any other structure;
   - an extractor: build it on a metal spot without an extractor of the team's
     side, or with one finished extractor of a lower tier, the team's own or an
     ally's, which the new one upgrades. An upgrade is ordered exactly on the
@@ -664,7 +666,8 @@ The policy chooses among these candidates:
 - a structure of a type the team is already building is helped only for a
   factory: the policy points at a structure to help build with the answer
   `assist`, and a build order on an unfinished structure's place helps build
-  it.
+  it. With the AI option `help_unfinished_factory` off, not for a factory
+  either: the policy places it as any other structure.
 
 Batches
 : With the policy, an order can be the first of a batch, as a player's drag or

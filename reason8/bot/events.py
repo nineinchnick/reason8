@@ -64,6 +64,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "state_format",
         "economy_first",
         "factory_guard_limits",
+        "help_unfinished_factory",
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),

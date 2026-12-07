@@ -32,6 +32,11 @@
 --   factory_guard_limits Whether a builder guards a factory only while it is
 --                        the bottleneck, and for at most a minute; on unless
 --                        turned off, so that games can measure the limits.
+--   help_unfinished_factory
+--                        Whether a factory order helps build an unfinished
+--                        factory of the same type instead of starting
+--                        another; on unless turned off, so that games can
+--                        measure the rule.
 
 local options = {
 	{
@@ -282,6 +287,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'A guard whenever the model chooses one, until the factory is no longer the team\'s',
+			},
+		},
+	},
+	{
+		key = 'help_unfinished_factory',
+		name = 'Help unfinished factory',
+		desc = 'Whether a builder ordered to build a factory helps build one of the same type the team has under construction, wherever it is, instead of starting another.\nkey: help_unfinished_factory',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'No second factory of a type while one is under construction',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'A factory is placed as any other structure',
 			},
 		},
 	},

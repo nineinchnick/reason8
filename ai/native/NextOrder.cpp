@@ -100,7 +100,8 @@ constexpr int MAX_TEAM_UNITS = 10000;
 /* A builder helps build a structure of the type it was ordered when the team is
  * building one this close to it: the distance within which BARb's builders assist
  * a factory (CEconomyManager::CheckMobileAssistRequired). Any factory under
- * construction is helped, wherever it is: a second one is never what was meant. */
+ * construction is helped, wherever it is: a second one is never what was meant,
+ * unless the AI option help_unfinished_factory is off (HelpsUnfinished). */
 constexpr float HELP_DISTANCE = 600.f;
 /* The most answers one decision tries: at most ten reach the choice's threshold
  * of 10%. */
@@ -1525,10 +1526,12 @@ private:
 		}
 		// a structure of this type the team is building: help build it. The policy
 		// points at a place itself, and at a structure to help build with the
-		// answer assist; a second factory is never what is meant
+		// answer assist; a second factory is never what is meant, unless the AI
+		// option help_unfinished_factory is off
 		const bool isFactory = !built->GetBuildOptions().empty() && !built->IsMobile();
-		std::vector<Candidate> helped =
-			policyModel == nullptr || isFactory ? UnderConstruction(unit, built) : std::vector<Candidate>();
+		const HelpUnfinished helps = HelpsUnfinished(policyModel != nullptr, isFactory, helpUnfinishedFactory);
+		std::vector<Candidate> helped = helps == HelpUnfinished::NONE
+			? std::vector<Candidate>() : UnderConstruction(unit, built, helps == HelpUnfinished::ANYWHERE);
 		if (!helped.empty()) {
 			order.command = Command::HELP_BUILD;
 			Take(order, request, Pick::TARGET, helped, reason, "");
@@ -1959,10 +1962,10 @@ private:
 	}
 
 	/* The team's structures of type `built` under construction that the builder
-	 * would help build instead of starting another: a factory anywhere, any other
-	 * structure within HELP_DISTANCE of the builder. None for a builder that
+	 * would help build instead of starting another: `anywhere`, or within
+	 * HELP_DISTANCE of the builder (HelpsUnfinished). None for a builder that
 	 * cannot move. */
-	std::vector<Candidate> UnderConstruction(CCircuitUnit* unit, CCircuitDef* built)
+	std::vector<Candidate> UnderConstruction(CCircuitUnit* unit, CCircuitDef* built, bool anywhere)
 	{
 		std::vector<Candidate> candidates;
 		if (!unit->GetCircuitDef()->IsMobile()) {
@@ -1970,7 +1973,6 @@ private:
 		}
 		const int frame = circuit->GetLastFrame();
 		const springai::AIFloat3& position = unit->GetPos(frame);
-		const bool anywhere = !built->GetBuildOptions().empty() && !built->IsMobile();  // a factory
 		for (const auto& [id, teamUnit] : circuit->GetTeamUnits()) {
 			if (teamUnit == unit || teamUnit->GetCircuitDef() != built || !teamUnit->GetUnit()->IsBeingBuilt()) {
 				continue;
@@ -2816,7 +2818,8 @@ private:
 			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
 			+ "; batches of at most " + std::to_string(batchCap)
-			+ "; economy first " + OnOff(economyFirst) + "; factory guard limits " + OnOff(factoryGuardLimits));
+			+ "; economy first " + OnOff(economyFirst) + "; factory guard limits " + OnOff(factoryGuardLimits)
+			+ "; help unfinished factory " + OnOff(helpUnfinishedFactory));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat());
@@ -2824,7 +2827,8 @@ private:
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
 		SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
-		event.Bool("economy_first", economyFirst).Bool("factory_guard_limits", factoryGuardLimits);
+		event.Bool("economy_first", economyFirst).Bool("factory_guard_limits", factoryGuardLimits)
+			.Bool("help_unfinished_factory", helpUnfinishedFactory);
 		if (!spots.empty()) {
 			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
@@ -2854,6 +2858,7 @@ private:
 		}
 		economyFirst = RuleOn("economy_first");
 		factoryGuardLimits = RuleOn("factory_guard_limits");
+		helpUnfinishedFactory = RuleOn("help_unfinished_factory");
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -3652,6 +3657,7 @@ private:
 	int batchCap = BATCH_CAP;
 	bool economyFirst = true;  // the AI option economy_first: what is not economy waits while the team stalls
 	bool factoryGuardLimits = true;  // the AI option factory_guard_limits: guards only of a bottleneck, for a minute
+	bool helpUnfinishedFactory = true;  // the AI option help_unfinished_factory: no second factory of a type at once
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 

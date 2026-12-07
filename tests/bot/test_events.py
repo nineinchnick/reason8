@@ -174,9 +174,14 @@ def test_a_game_is_found_among_the_files_of_several(tmp_path):
         (
             "model p (the neural policy) from reason8/policy.r8policy: 10 weights, 2 answers, "
             "3 inputs and the entities; batches of at most 8; economy first off; "
-            "factory guard limits on",
+            "factory guard limits on; help unfinished factory off",
             "model",
-            {"batch_cap": 8, "economy_first": False, "factory_guard_limits": True},
+            {
+                "batch_cap": 8,
+                "economy_first": False,
+                "factory_guard_limits": True,
+                "help_unfinished_factory": False,
+            },
         ),
     ],
 )
