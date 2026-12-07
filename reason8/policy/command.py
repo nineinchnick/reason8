@@ -2,8 +2,9 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v4/
-    uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v6/
+    uv run reason8 policy factory-queue           # policy_samples_v4 -> policy_samples_v6
+    uv run reason8 policy train                   # policy_samples_v6 -> neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
     uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
@@ -15,7 +16,11 @@ Usage::
 `prepare` turns every decision step of the decision table (``context_v4``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
 of the inputs and answers the models share (`reason8.context.inputs_and_answers`), and
-the build progress of structures from the state tables. `train`
+the build progress of structures from the state tables, and how many units each factory
+order queued and whether repeat was on from the replay tables
+(`reason8.policy.factory_queue`). `factory-queue` makes the same samples from
+``policy_samples_v4``, which lacks only the factory orders' targets, by linking its arrays
+and adding those (`reason8.policy.factory_queue_cache`). `train`
 fits the network
 (`reason8.policy.network`) by imitation on the training split and keeps the weights at
 the end of its schedule (`reason8.policy.training`). `score` scores model files on a
@@ -61,6 +66,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the state tables the policy table was built from, for the build progress of "
         "structures (default: <data dir>/state-v8)",
     )
+    preparer.add_argument(
+        "--replay-tables",
+        type=Path,
+        default=None,
+        help="the replay tables, for the factories' repeat commands (default: <data dir>/tables)",
+    )
     preparer.add_argument("--workers", type=int, default=6)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
     preparer.add_argument(
@@ -81,6 +92,21 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     preparer.add_argument(
         "--sql-memory", default=samples.SQL_MEMORY, help="DuckDB's memory in each worker"
+    )
+
+    queue = commands.add_parser(
+        "factory-queue", help="add the factory orders' targets to samples written without them"
+    )
+    queue.add_argument("--source", type=Path, default=samples.cache_dir("policy_samples_v4"))
+    queue.add_argument("--out", type=Path, default=samples.cache_dir())
+    queue.add_argument("--policy-table", type=Path, default=policy_dir())
+    queue.add_argument("--replay-tables", type=Path, default=None)
+    queue.add_argument("--workers", type=int, default=3)
+    queue.add_argument(
+        "--split", action="append", choices=["train", "validation", "test"], default=None
+    )
+    queue.add_argument(
+        "--chunks", type=int, default=None, help="only this many chunks of each split (a test)"
     )
 
     trainer = commands.add_parser("train", help="train the policy by imitation")
@@ -151,8 +177,23 @@ def run(args: argparse.Namespace) -> int:
             sql_threads=args.sql_threads,
             sql_memory=args.sql_memory,
             states=args.state_dir,
+            replay_dir=args.replay_tables,
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
+        return 0
+    if args.action == "factory-queue":
+        from reason8.policy import factory_queue_cache
+
+        found = factory_queue_cache.add_targets(
+            args.source,
+            args.out,
+            args.policy_table,
+            args.replay_tables,
+            args.workers,
+            tuple(args.split or ("train", "validation", "test")),
+            args.chunks,
+        )
+        print(f"{args.out}: {found['samples']}, {found['seconds']:.0f} s")
         return 0
     if args.action == "train":
         from reason8.policy import training

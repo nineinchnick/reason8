@@ -352,7 +352,7 @@ uv run reason8 context queues
 
 A step whose output has its manifest is skipped, and a stopped step keeps the
 chunks it wrote: after a stop or a crash, run the same command again. The
-policy samples keep their steps in `data/scratch/policy_samples_v4-steps`
+policy samples keep their steps in `data/scratch/policy_samples_v6-steps`
 until they are done. The decision table keeps the unit roles of the definition
 of the inputs and answers the samples read (`--inputs`,
 `whole_game/inputs_and_answers_v2.json` by default). `--suffix=-sample` with
@@ -426,12 +426,13 @@ flowchart LR
     definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     state[("state-v8")]
-    samples[("cache/policy_samples_v4")]
+    replays[("tables")]
+    samples[("cache/policy_samples_v6")]
     model[("neural_policy_v2*.pt")]
     file[(".r8policy")]
     bot["Reason8 AI"]
     decisions -- "context policy" --> policy_table
-    decisions & policy_table & definition & state -- "policy prepare" --> samples
+    decisions & policy_table & definition & state & replays -- "policy prepare" --> samples
     samples -- "policy train" --> model
     model -- "policy export" --> file
     file -- "bot build" --> bot
@@ -439,7 +440,7 @@ flowchart LR
 
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v4/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v6/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --name neural_policy_v2_no_strategy
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy.pt --split test
@@ -449,6 +450,11 @@ uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
 uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
 uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
 ```
+
+Instead of `policy prepare`, `policy factory-queue` makes the same samples
+from `policy_samples_v4` in minutes, linking its arrays and adding how many
+units each factory order queued and whether repeat was on
+([`context-dataset.md`](context-dataset.md#how-many-units-a-factory-order-queued-and-repeat)).
 
 The bot plays `neural_policy_v2_no_strategy`, the training of seed 1 of three
 ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)), which

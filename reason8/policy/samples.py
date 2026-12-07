@@ -23,9 +23,10 @@ the orders
     the orders of the batch the step starts, from it to the batch's end, at most
     `SEQUENCE` of them: each one's answer, what its target is among the entities, its
     metal spot, its anchor and grid cell and facing, where it is, and whether another
-    order of the batch follows. The nearest-candidate baselines of
-    docs/research/policy-table.md are computed here on the full entity set, so that the
-    policy and the baselines are scored on the same orders.
+    order of the batch follows; for a factory's order, how many units it queued and
+    whether the factory was on repeat after it (`reason8.policy.factory_queue`). The
+    nearest-candidate baselines of docs/research/policy-table.md are computed here on the
+    full entity set, so that the policy and the baselines are scored on the same orders.
 
 A place is an anchor plus a cell: the anchor is the candidate nearest to the place (in the
 larger of the two axis distances) among the builder, the previous order of the batch, the
@@ -66,12 +67,16 @@ from reason8.headless import tables as state_tables
 from reason8.models.ngram import UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
+from reason8.policy import factory_queue
+from reason8.replays import tables as replay_tables
 
 #: The folder `prepare` writes the samples to under the data directory's cache. Its
 #: samples have the observed build progress of the team's structures under construction,
-#: which those of ``policy_samples_v2`` (format 1) lack.
-NAME = "policy_samples_v4"
-FORMAT = "reason8.policy-samples/3"
+#: which those of ``policy_samples_v2`` (format 1) lack, and how many units each factory
+#: order queued and whether repeat was on (`reason8.policy.factory_queue`), which those of
+#: format 3 lack.
+NAME = "policy_samples_v6"
+FORMAT = "reason8.policy-samples/4"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -153,8 +158,11 @@ HEALTH_UNKNOWN = 255
 POLICY_COLUMNS = [
     *PLAYER,
     "decision_index",
+    "frame",
     "kind",
     "answer",
+    "unit",
+    "count",
     "job",
     "job_command",
     "job_target",
@@ -413,6 +421,8 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_has_place": np.zeros(sequence, np.uint8),
         "orders_stop": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
+        "orders_quantity": np.full(sequence, factory_queue.NONE, np.int8),
+        "orders_repeat": np.full(sequence, factory_queue.NONE, np.int8),
         "batch_size": np.zeros(count, np.int16),
     }
 
@@ -504,7 +514,9 @@ def game_samples(
     offset: int,
 ) -> None:
     """Fill the rows `offset` onwards of `arrays` with the samples of one game's `steps`
-    (sorted as stored), from its policy-table `orders` (order view) and its entities."""
+    (sorted as stored), from its policy-table `orders` (order view, with the factory
+    orders' ``quantity`` and ``repeat`` of `reason8.policy.factory_queue.with_targets`)
+    and its entities."""
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
     unknown = answer_index[UNKNOWN]
     extractors = set(inputs.extractors)
@@ -565,6 +577,8 @@ def game_samples(
             arrays["orders_what"][sample, step] = answer_index.get(row["answer"], unknown)
             arrays["orders_kind"][sample, step] = kind
             arrays["orders_stop"][sample, step] = int(row["in_batch"] >= row["batch_size"] - 1)
+            arrays["orders_quantity"][sample, step] = row["quantity"]
+            arrays["orders_repeat"][sample, step] = row["repeat"]
             where: tuple[float, float] | None = None
             if row["kind"] == "structure" and row["place_x"] is not None:
                 where = (float(row["place_x"]), float(row["place_z"]))
@@ -739,13 +753,16 @@ def part_samples(
     sql_threads: int = SQL_THREADS,
     sql_memory: str = SQL_MEMORY,
     states: Path | None = None,
+    replays: replay_tables.Source | None = None,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
     directory `out` as one NumPy file per array; their count and how long it took. The
     training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`). What
     a team had at each step comes from DuckDB, `GAMES_PER_RUN` games at a time, with
     `sql_threads` threads and `sql_memory` of memory, and the build progress of its
-    structures from the state tables in `states` (by default `state_dir`)."""
+    structures from the state tables in `states` (by default `state_dir`). The factory
+    orders' repeat comes from the commands of the replay tables `replays` (by default
+    those of the games in the replay tables' directory)."""
     states = states or state_dir()
     started = time.monotonic()
     columns = list(dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical]))
@@ -766,6 +783,7 @@ def part_samples(
         .select(POLICY_COLUMNS)
         .collect()
     )
+    orders = factory_queue.chunk_targets(orders, policy_dir, split, replays)
     # the frames each team's entities are looked at: the state frames of the steps' orders
     keys = ["match_id", "player_slot", "decision_index"]
     moments = (
@@ -908,6 +926,7 @@ def prepare(
     sql_threads: int = SQL_THREADS,
     sql_memory: str = SQL_MEMORY,
     states: Path | None = None,
+    replay_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Write the samples of every split of the decision table `table_dir` and the policy
     table `policy_dir` to `out`, with the inputs of `inputs_file` (by default the definition
@@ -915,7 +934,8 @@ def prepare(
     training split keeps its steps after `LATE_FRAME` at `late_share`. Each process has
     `sql_threads` threads and `sql_memory` of memory for DuckDB besides. The build progress
     of structures comes from the state tables in `states` (by default `state_dir`), those
-    the policy table was built from.
+    the policy table was built from, and the factory orders' repeat from the commands of
+    the replay tables in `replay_dir` (by default `reason8.replays.tables.tables_dir`).
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
@@ -943,6 +963,7 @@ def prepare(
         renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem, late_share)
     if done:
         log(f"{len(done)} chunks already done, their masks numbered again")
+    replays = factory_queue.replay_source(policy_dir, replay_dir)
     context = multiprocessing.get_context("spawn")
     results = []
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
@@ -963,6 +984,7 @@ def prepare(
                     sql_threads,
                     sql_memory,
                     states,
+                    replays,
                 )
             )
         for future in futures:
@@ -992,6 +1014,7 @@ def prepare(
             "late_frame": LATE_FRAME,
             "late_share": late_share,
             "friendly_build_progress": True,
+            "factory_queue": factory_queue.settings(),
         },
         "samples": {
             split: sum(

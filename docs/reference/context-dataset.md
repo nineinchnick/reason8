@@ -881,12 +881,76 @@ structure under construction still differ from the library's, which reads them
 from the same snapshots. Without `builds` the views are as before, which the
 army's views still are.
 
-The samples written this way (`policy_samples_v4`, format
-`reason8.policy-samples/3`, `settings.friendly_build_progress` in the
-manifest) match an independent rebuild from the replays on the 50 games of the
-first two validation chunks. A network trained on them had a held-out loss of
-7.90 against 7.97 for the same samples without the progress, and played the
-same.
+The samples written this way (format `reason8.policy-samples/3`,
+`settings.friendly_build_progress` in the manifest) match an independent
+rebuild from the replays on the 50 games of the first two validation chunks. A
+network trained on them had a held-out loss of 7.90 against 7.97 for the same
+samples without the progress, and played the same.
+
+#### How many units a factory order queued, and repeat
+
+A player's click in a factory queues one unit, 5 with shift, 20 with ctrl and
+100 with both, quick clicks of the same unit add up, and a factory switched to
+repeat cycles its queue for as long as it is left on
+([`replay-format.md`](replay-format.md)). So that the bot can keep a factory
+as busy from one decision as a player's click does, each factory order of the
+samples has two more targets beside its answer
+(`reason8.policy.factory_queue`), `orders_quantity` and `orders_repeat`, -1
+for every other order:
+
+`orders_quantity`
+: The units the order queued, as a bucket of `factory_queue.BOUNDS`: 1, 2, 3
+  to 4, 5 to 9, 10 to 14, 15 to 19, 20 to 49, 50 or more (`UNITS`, the value
+  the library queues for each: 1, 2, 3, 5, 10, 15, 20, 100). One engine
+  command queues 1, 5, 20 or 100; the buckets between are the quick clicks and
+  repeated shift and ctrl clicks players give. Each counts the order's own
+  units; the last order of a step's first batch also gets the units the same
+  player's later clicks of that unit to that factory added within the step (a
+  step folds quick clicks of one answer together, so they are no sample's
+  orders), less those of that unit taken off the factory again within 2 s of
+  the step's last click (`REMOVAL_FRAMES`). So each unit is counted once over
+  the orders of a batch. An order left with no unit has none (-1).
+
+`orders_repeat`
+: Whether the factory was on repeat after the order: its setting after the
+  last `REPEAT` command it got up to 5 s after the order (`REPEAT_FRAMES`),
+  since it was created or given to the team; off without one. The command goes
+  to the player's selection, resolved as every command of the decision table
+  is (`builders.command_units`), so the replay tables are read again
+  (`--replay-tables`).
+
+In the 161,220 factory steps of the validation games:
+
+| units its clicks added | share |
+| ---------------------- | ----: |
+| 1                      |   62% |
+| 2                      |   10% |
+| 3 to 4                 |    7% |
+| 5 to 9                 |   12% |
+| 10 to 14               |    4% |
+| 15 to 19               |    1% |
+| 20 to 49               |    2% |
+| 50 or more             |  1.5% |
+
+A step's clicks span less than a second in 99% of them. Of the 13,416 removals
+of a step's unit from its factory before the player's next step, 7,674 came
+within 2 s of the step's last click; the later ones change the queue for
+another reason and are left out. Of the 9,157 `REPEAT` on commands to
+factories, 76% came within 5 s after a step of that factory and 77% within 10
+s; 20% came before one. With 5 s the share of steps with the factory on repeat
+grows from 7.6% in minutes 0 to 5 to 19%, 28% and 31% in the next three
+five-minute windows; 10 s adds at most 0.6 points.
+
+`policy prepare` writes them (format `reason8.policy-samples/4`,
+`settings.factory_queue` in the manifest). `policy factory-queue` puts them
+into samples of format 3 afterwards: it links every array of the old chunk
+into a new cache, copies the mask (`prepare` writes it again in place when it
+resumes), and adds the two arrays, after checking each sample's step against
+the policy table's frame and answers (`reason8.policy.factory_queue_cache`).
+On the first validation chunk (25 games, 67,605 samples) both ways give the
+same 50 arrays. `policy_samples_v6`, made this way from `policy_samples_v4`,
+is what `policy train`, `score`, `export`, `vectors`, `rollout` and `draws`
+read by default.
 
 ### Strategies
 
