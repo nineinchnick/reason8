@@ -20,7 +20,26 @@ with the previous order of the batch (its answer and where it was) and gives:
     for any other structure, a pointer at an anchor (the builder, the previous order, a
     unit of the team or its allies, a spot), a cell of the grid around it and a facing;
 ``stop``
-    whether this is the last order of the batch.
+    whether this is the last order of the batch;
+``quantity``, ``repeat``
+    for a factory's order, how many units it queues (one of the buckets of
+    `reason8.policy.factory_queue`) and whether the factory is on repeat after it; only a
+    network whose `Shape.quantities` is above 0 has them.
+
+A network whose `Shape.queue_slots` is above 0 also sees the factory's queue (each slot's
+unit type, by the answer's embedding, and units, encoded on their own and pooled as the
+entities are; whether it is on repeat; the seconds since its last order) and has, before
+the orders (`reason8.policy.factory_visits`):
+
+``act``
+    at a busy factory, whether the player comes back to it now;
+``adds``
+    when they do, whether they queue a unit there (then the orders follow);
+``remove``
+    for each slot of the queue, what they take off of it;
+``visit_repeat``
+    whether the factory is on repeat when they leave it (an order's own ``repeat``
+    follows it when they queue a unit).
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -42,6 +61,8 @@ TASKS = 8  # `WORK_TASKS` and none
 SPOT_STATES = 4
 FACINGS = 4
 NEGATIVE = -1e9
+#: The numbers of the factory's queue beside its slots (`Policy.encode_queue`).
+QUEUE_NUMBERS = 3
 
 
 @dataclass
@@ -64,6 +85,14 @@ class Shape:
     cell_hidden: int = 64
     use_entities: bool = True
     use_strategy: bool = True
+    #: The quantity buckets of a factory's order, 0 for a network without the factory
+    #: queue's heads (``quantity`` and ``repeat``).
+    quantities: int = 0
+    #: The slots of the factory's queue the network sees, 0 for one without the factory
+    #: visits' inputs and heads (``act``, ``adds``, ``remove``).
+    queue_slots: int = 0
+    #: The classes of ``remove`` (`factory_visits.REMOVE_CLASSES`).
+    remove_classes: int = 0
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -211,6 +240,8 @@ class Policy(nn.Module):
         if shape.use_entities:
             self.entities = EntityEncoders(shape)
             torso_inputs += 6 * shape.entity
+        if shape.queue_slots > 0:
+            torso_inputs += 2 * shape.entity + QUEUE_NUMBERS
         self.torso = nn.Sequential(
             nn.Linear(torso_inputs, shape.torso),
             nn.ReLU(),
@@ -219,6 +250,9 @@ class Policy(nn.Module):
         )
         # the orders of the batch
         self.answer = nn.Embedding(shape.answers + 1, shape.answer_embedding)
+        if shape.queue_slots > 0:
+            self.queue_slot = nn.Embedding(shape.queue_slots, 4)
+            self.queue = _mlp(shape.answer_embedding + 4 + 1, shape.entity_hidden, shape.entity)
         self.position = nn.Embedding(samples.SEQUENCE, 16)
         self.previous = nn.Linear(shape.answer_embedding + 3 + 16, shape.torso)
         self.order = nn.Linear(shape.torso, shape.torso)
@@ -226,6 +260,14 @@ class Policy(nn.Module):
         self.given = nn.Linear(shape.torso + shape.answer_embedding, shape.torso)
         self.stop = nn.Linear(shape.torso, 1)
         self.facing = nn.Linear(shape.torso, FACINGS)
+        if shape.quantities > 0:
+            self.quantity = nn.Linear(shape.torso, shape.quantities)
+            self.repeat = nn.Linear(shape.torso, 1)
+        if shape.queue_slots > 0:
+            self.act = nn.Linear(shape.torso, 1)
+            self.adds = nn.Linear(shape.torso, 1)
+            self.visit_repeat = nn.Linear(shape.torso, 1)
+            self.remove = _mlp(shape.torso + shape.entity, shape.cell_hidden, shape.remove_classes)
         if shape.use_entities:
             self.target_query = nn.Linear(shape.torso, shape.query)
             self.spot_query = nn.Linear(shape.torso, shape.query)
@@ -280,7 +322,34 @@ class Policy(nn.Module):
             entities = self.entities(batch)
             for group in ("units", "features", "spots"):
                 parts.append(_pool(entities[group], entities[f"{group}_present"]))
+        if self.shape.queue_slots > 0:
+            slots, numbers = self.encode_queue(batch)
+            entities["queue"] = slots
+            entities["queue_present"] = batch["queue_what"] >= 0
+            parts.append(_pool(slots, entities["queue_present"]))
+            parts.append(numbers)
         return self.torso(torch.cat(parts, dim=-1)), entities
+
+    def encode_queue(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Each slot of the factory's queue encoded on its own, and the queue's numbers:
+        whether the factory is on repeat, whether a player ever gave it an order, and the
+        logarithm of the seconds since."""
+        what = batch["queue_what"].long()
+        slots = self.queue_slot(torch.arange(what.shape[1], device=what.device)).expand(
+            what.shape[0], -1, -1
+        )
+        units = torch.log1p(batch["queue_units"].float().clamp(min=0)).unsqueeze(-1)
+        slots = self.queue(torch.cat([self.answer(what.clamp(min=0)), slots, units], dim=-1))
+        since = batch["factory_since"].float()
+        numbers = torch.stack(
+            [
+                batch["factory_repeat"].float(),
+                (since >= 0).float(),
+                torch.log1p(since.clamp(min=0)) / 5,
+            ],
+            dim=-1,
+        )
+        return slots, numbers
 
     def orders(
         self, torso: torch.Tensor, batch: Mapping[str, torch.Tensor]
@@ -321,6 +390,17 @@ class Policy(nn.Module):
             "stop": self.stop(given).squeeze(-1),
             "facing": self.facing(given),
         }
+        if self.shape.quantities > 0:
+            out["quantity"] = self.quantity(given)
+            out["repeat"] = self.repeat(given).squeeze(-1)
+        if self.shape.queue_slots > 0:
+            out["act"] = self.act(torso).squeeze(-1)
+            out["adds"] = self.adds(torso).squeeze(-1)
+            out["visit_repeat"] = self.visit_repeat(torso).squeeze(-1)
+            slots = entities["queue"]
+            out["remove"] = self.remove(
+                torch.cat([torso.unsqueeze(1).expand(-1, slots.shape[1], -1), slots], dim=-1)
+            )
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])

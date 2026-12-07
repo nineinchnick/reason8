@@ -52,6 +52,23 @@ def synthetic_part(count: int, match_id: int, generator: np.random.Generator) ->
     arrays["orders_target"][:, 2] = samples.MAX_UNITS + generator.integers(0, 30, count)
     arrays["orders_stop"][:, :3] = [0, 0, 1]
     arrays["orders_baseline"][:, [0, 2]] = generator.integers(0, 2, (count, 2))
+    # the factory queue's targets on some orders, as if they were a factory's
+    queued = generator.random(count) < 0.5
+    arrays["orders_quantity"][queued, 0] = generator.integers(0, 3, int(queued.sum()))
+    arrays["orders_repeat"][queued, 0] = generator.integers(0, 2, int(queued.sum()))
+    # a busy factory's queue, and whether the player came back to it and what they did there
+    busy = generator.random(count) < 0.3
+    slots = int(busy.sum())
+    arrays["queue_what"][busy, :2] = generator.integers(0, 5, (slots, 2))
+    arrays["queue_units"][busy, :2] = generator.integers(1, 20, (slots, 2))
+    arrays["factory_repeat"][busy] = generator.integers(0, 2, slots)
+    arrays["factory_since"][busy] = generator.integers(0, 120, slots)
+    arrays["act"][busy] = generator.integers(0, 2, slots)
+    arrays["act_weight"][busy] = generator.choice([1, 10], slots)
+    came = busy & (arrays["act"] == 1)
+    arrays["adds"][came] = generator.integers(0, 2, int(came.sum()))
+    arrays["visit_repeat"][came] = generator.integers(0, 2, int(came.sum()))
+    arrays["remove"][came, :2] = generator.integers(0, 10, (int(came.sum()), 2))
     arrays["match_id"] = np.full(count, match_id, np.int64)
     arrays["player_slot"] = generator.integers(0, 3, count).astype(np.int16)
     arrays["step_idx"] = np.arange(count, dtype=np.int32)
@@ -78,7 +95,14 @@ def directory(tmp_path):
             out.mkdir(parents=True)
             for name, array in synthetic_part(40, 100 + game, generator).items():
                 np.save(out / f"{name}.npy", array)
-    manifest = {"built_at": "now", "inputs": inputs().to_json()}
+    manifest = {
+        "built_at": "now",
+        "inputs": inputs().to_json(),
+        "settings": {
+            "factory_queue": {"units": [1, 5, 20]},
+            "factory_visits": {"queue_slots": 8, "remove_classes": 10, "poll_frames": 300},
+        },
+    }
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     return tmp_path
 
@@ -103,7 +127,7 @@ def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
 def test_every_loss_is_finite(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     model = training.make_model(manifest, training.Config())
-    names = training.array_names(True, True)
+    names = training.array_names(True, True, factory_queue=True, factory_visits=True)
     batch = next(
         training.batches(
             training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
@@ -111,9 +135,46 @@ def test_every_loss_is_finite(directory):
     )
     batch = training.with_strategy_kept(batch, 0.8, 0.5)
     found = training.losses(model, batch, training.mask_table(manifest, torch.device("cpu")))
-    assert set(found) == set(training.HEADS)
+    assert set(found) == {*training.HEADS, *training.QUEUE_HEADS, *training.VISIT_HEADS}
     for value, count in found.values():
         assert torch.isfinite(value) and count > 0
+
+
+def test_samples_without_the_factory_queue_train_a_network_without_its_heads(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert training.make_model(manifest, training.Config()).shape.quantities == 3
+    assert training.make_model(manifest, training.Config(factory_queue=False)).shape.quantities == 0
+    manifest["settings"] = {}
+    model = training.make_model(manifest, training.Config())
+    assert model.shape.quantities == 0 and not hasattr(model, "quantity")
+
+
+def test_samples_without_factory_visits_train_a_network_without_the_queue(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert training.make_model(manifest, training.Config()).shape.queue_slots == 8
+    config = training.Config(factory_visits=False)
+    assert training.make_model(manifest, config).shape.queue_slots == 0
+    del manifest["settings"]["factory_visits"]
+    model = training.make_model(manifest, training.Config())
+    assert model.shape.queue_slots == 0 and not hasattr(model, "act")
+
+
+def test_a_batch_of_polls_only_has_finite_losses(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = training.make_model(manifest, training.Config())
+    names = training.array_names(True, True, factory_queue=True, factory_visits=True)
+    batch = next(
+        training.batches(
+            training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
+        )
+    )
+    batch["orders_what"][:] = -1  # polls: no orders, only whether to act now
+    batch["act"][:] = 0
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+    found = training.losses(model, batch, training.mask_table(manifest, torch.device("cpu")))
+    for value, _ in found.values():
+        assert torch.isfinite(value)
+    assert found["act"][1] == 16 and found["stop"][1] == 0
 
 
 @pytest.mark.parametrize("entities", [True, False])
@@ -128,6 +189,9 @@ def test_train_and_score(directory, tmp_path, entities):
     assert "tiny, strategy of another player" in text
     assert ("### Places of structures" in text) == entities
     assert "top-1 vs tiny" in text  # paired against the first policy scored
+    assert "## A factory's queue: `tiny`" in text
+    assert "## Coming back to a busy factory: `tiny`" in text
+    assert "### Calibration" in text
 
 
 def test_training_resumes_from_its_checkpoint(directory, tmp_path):

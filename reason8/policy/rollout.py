@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from reason8.policy import network, samples, training
+from reason8.policy import factory_visits, network, samples, training
 
 #: The library's choice threshold (``Choice.h``).
 THRESHOLD = 0.10
@@ -70,10 +70,18 @@ FACTORY_KIND = samples.BUILDER_KINDS.index("factory")
 def load_steps(
     samples_dir: Path, split: str, parts: int, limit: int | None
 ) -> dict[str, np.ndarray]:
-    """The arrays of the first `parts` chunks of `split`, at most `limit` steps."""
+    """The arrays of the first `parts` chunks of `split`, at most `limit` steps: the
+    samples of steps, not those of factory moments without one (`factory_visits`), with the
+    factory's queue where the samples have it."""
     chunks = sorted((samples_dir / split).iterdir())[:parts]
-    loaded = [{name: np.load(chunk / f"{name}.npy") for name in ARRAYS} for chunk in chunks]
-    arrays = {name: np.concatenate([part[name] for part in loaded]) for name in ARRAYS}
+    names = list(ARRAYS)
+    if chunks and (chunks[0] / "moment.npy").is_file():
+        names += [*training.VISITS, "moment"]
+    loaded = [{name: np.load(chunk / f"{name}.npy") for name in names} for chunk in chunks]
+    arrays = {name: np.concatenate([part[name] for part in loaded]) for name in names}
+    if "moment" in arrays:
+        steps = arrays.pop("moment") == factory_visits.STEP
+        arrays = {name: array[steps] for name, array in arrays.items()}
     if limit is not None:
         arrays = {name: array[:limit] for name, array in arrays.items()}
     return arrays

@@ -29,7 +29,7 @@ import numpy as np
 import torch
 
 from reason8.openings.extract import FACTORY_NAMES, unit_role
-from reason8.policy import network, samples, training
+from reason8.policy import factory_visits, network, samples, training
 
 #: The library's choice threshold (``Choice.h``).
 THRESHOLD = 0.10
@@ -266,7 +266,15 @@ def first_order_probabilities(
     masks[:, answers.index(samples.UNKNOWN)] = False
     names = list(
         dict.fromkeys(
-            [*training.array_names(model.shape.use_entities, model.shape.use_strategy), *META]
+            [
+                *training.array_names(
+                    model.shape.use_entities,
+                    model.shape.use_strategy,
+                    model.shape.quantities > 0,
+                    model.shape.queue_slots > 0,
+                ),
+                *META,
+            ]
         )
     )
     found: list[np.ndarray] = []
@@ -275,7 +283,11 @@ def first_order_probabilities(
     with torch.no_grad():
         for part in parts:
             frames = np.load(part / "frame.npy")
-            rows = np.nonzero(frames < minutes * FRAMES_PER_MINUTE)[0]
+            early = frames < minutes * FRAMES_PER_MINUTE
+            if (part / "moment.npy").is_file():
+                # the steps, not the factory moments without one (`factory_visits`)
+                early &= np.load(part / "moment.npy") == factory_visits.STEP
+            rows = np.nonzero(early)[0]
             if rows.size == 0:
                 continue
             arrays = {name: np.load(part / f"{name}.npy")[rows] for name in names}

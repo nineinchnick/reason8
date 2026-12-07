@@ -4,8 +4,11 @@ The samples (`reason8.policy.samples`) are read a few chunks of games at a time,
 together and fed to the GPU from a thread, so that the network never waits on the disk.
 Each head is trained only where it applies (`losses`): the answer and the stop answer for
 every order of a batch, the target for jobs whose target is among the entities, the spot
-for extractors, the anchor, cell and facing for other structures. The heads after the
-answer are given the player's answer, and the cell the anchor the place is labelled with.
+for extractors, the anchor, cell and facing for other structures, and for a factory's order
+how many units it queued and whether repeat was on, where the samples have them
+(`reason8.policy.factory_queue`). The heads after the answer are given the player's answer,
+and the cell the anchor the place is labelled with. Every head's loss is the mean over the
+orders it applies to, and the losses are added with the same weight.
 
 The strategy is dropped at random, as in AlphaStar's training: the opening and factories
 are kept with probability `Config.keep_opening`, the roles at minutes 10 and 20 with
@@ -79,6 +82,23 @@ UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR)
 FEATURE_TARGETS = (samples.RESURRECT,)
 EITHER_TARGETS = (samples.RECLAIM_FEATURE, samples.RECLAIM_UNIT)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
+#: The heads and arrays of a factory's queue, of a network with `network.Shape.quantities`.
+QUEUE_HEADS = ("quantity", "repeat")
+QUEUE = ["orders_quantity", "orders_repeat"]
+#: The heads, inputs and targets of the factory visits (`reason8.policy.factory_visits`), of
+#: a network with `network.Shape.queue_slots`.
+VISIT_HEADS = ("act", "adds", "remove", "visit_repeat")
+VISITS = [
+    "queue_what",
+    "queue_units",
+    "factory_repeat",
+    "factory_since",
+    "act",
+    "act_weight",
+    "adds",
+    "remove",
+    "visit_repeat",
+]
 
 
 @dataclass
@@ -93,6 +113,12 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
+    #: Whether the network learns the factory queue (`QUEUE_HEADS`) where the samples have
+    #: its targets.
+    factory_queue: bool = True
+    #: Whether the network sees the factory's queue and learns when players come back to a
+    #: busy factory and what they do there (`VISIT_HEADS`), where the samples have them.
+    factory_visits: bool = True
     width: float = 1.0  # every hidden size of the network, times this
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
@@ -104,13 +130,31 @@ class Config:
         return dataclasses.asdict(self)
 
 
-def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
+def array_names(
+    use_entities: bool,
+    use_strategy: bool,
+    factory_queue: bool = False,
+    factory_visits: bool = False,
+) -> list[str]:
     return [
         *VECTOR,
         *(STRATEGY if use_strategy else []),
         *(ENTITIES if use_entities else []),
         *ORDERS,
+        *(QUEUE if factory_queue else []),
+        *(VISITS if factory_visits else []),
     ]
+
+
+def visit_settings(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The settings of the samples' factory visits; none for samples without them."""
+    return dict(manifest["settings"].get("factory_visits", {}))
+
+
+def queue_units(manifest: Mapping[str, Any]) -> list[int]:
+    """The units of each quantity bucket of the samples' factory queue; none for samples
+    without it."""
+    return list(manifest["settings"].get("factory_queue", {}).get("units", []))
 
 
 def parts_of(directory: Path, split: str) -> list[Path]:
@@ -243,11 +287,28 @@ def losses(
     }
     stop = batch["orders_stop"].float()
     found["stop"] = (
-        functional.binary_cross_entropy_with_logits(out["stop"][valid].float(), stop[valid]),
+        functional.binary_cross_entropy_with_logits(out["stop"][valid].float(), stop[valid])
+        if valid.any()  # a batch of polls only has no orders
+        else out["stop"].sum() * 0.0,
         int(valid.sum()),
     )
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0))
+    if model.shape.quantities > 0:
+        quantity = batch["orders_quantity"].long()
+        found["quantity"] = _cross_entropy(out["quantity"], quantity, valid & (quantity >= 0))
+        repeat = batch["orders_repeat"]
+        has_repeat = valid & (repeat >= 0)
+        found["repeat"] = (
+            functional.binary_cross_entropy_with_logits(
+                out["repeat"][has_repeat].float(), repeat[has_repeat].float()
+            )
+            if has_repeat.any()
+            else (out["repeat"].sum() * 0.0),
+            int(has_repeat.sum()),
+        )
+    if model.shape.queue_slots > 0:
+        found |= visit_losses(out, batch)
     if not model.shape.use_entities:
         return found
     target = batch["orders_target"].long()
@@ -264,6 +325,48 @@ def losses(
         found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed)
     else:
         found["cell"] = (out["anchor"].sum() * 0.0, 0)
+    return found
+
+
+def visit_losses(
+    out: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor]
+) -> dict[str, tuple[torch.Tensor, int]]:
+    """The losses of the factory visits' heads: ``act`` weighted by each moment's weight
+    (a kept poll stands for `factory_visits.KEEP_ONE_IN`), so that its mean is that over
+    every poll; ``adds`` and ``remove`` over the visits that have them."""
+    found = {}
+    act = batch["act"].long()
+    has_act = act >= 0
+    if has_act.any():
+        weight = batch["act_weight"][has_act].float()
+        each = functional.binary_cross_entropy_with_logits(
+            out["act"][has_act].float(), act[has_act].float(), reduction="none"
+        )
+        found["act"] = ((each * weight).sum() / weight.sum(), int(has_act.sum()))
+    else:
+        found["act"] = (out["act"].sum() * 0.0, 0)
+    adds = batch["adds"].long()
+    has_adds = adds >= 0
+    found["adds"] = (
+        functional.binary_cross_entropy_with_logits(
+            out["adds"][has_adds].float(), adds[has_adds].float()
+        )
+        if has_adds.any()
+        else out["adds"].sum() * 0.0,
+        int(has_adds.sum()),
+    )
+    remove = batch["remove"].long()
+    found["remove"] = _cross_entropy(out["remove"], remove, remove >= 0)
+    repeat = batch["visit_repeat"].long()
+    has_repeat = repeat >= 0
+    found["visit_repeat"] = (
+        functional.binary_cross_entropy_with_logits(
+            out["visit_repeat"][has_repeat].float(), repeat[has_repeat].float()
+        )
+        if has_repeat.any()
+        else out["visit_repeat"].sum() * 0.0,
+        int(has_repeat.sum()),
+    )
     return found
 
 
@@ -287,6 +390,15 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         use_entities=config.use_entities,
         use_strategy=config.use_strategy,
+        quantities=len(queue_units(manifest)) if config.factory_queue else 0,
+        **(
+            {
+                "queue_slots": visits["queue_slots"],
+                "remove_classes": visits["remove_classes"],
+            }
+            if config.factory_visits and (visits := visit_settings(manifest))
+            else {}
+        ),
     )
     return network.Policy(shape.widened(config.width))
 
@@ -343,7 +455,12 @@ def train(
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
     validation_parts = parts_of(directory, "validation")[:: max(1, 12 // config.validation_parts)]
     validation_parts = validation_parts[: config.validation_parts]
-    names = array_names(config.use_entities, config.use_strategy)
+    names = array_names(
+        config.use_entities,
+        config.use_strategy,
+        config.factory_queue and bool(queue_units(manifest)),
+        config.factory_visits and bool(visit_settings(manifest)),
+    )
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
     )
