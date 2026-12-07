@@ -98,6 +98,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="layers of attention between the entities (default: 0, none)",
     )
     trainer.add_argument("--attention-heads", type=int, default=None)
+    trainer.add_argument(
+        "--attention-nearest",
+        type=int,
+        default=None,
+        help="only this many entities, the nearest to the builder, attend (default: 0, all)",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -168,6 +174,7 @@ def run(args: argparse.Namespace) -> int:
             ("entity_size", "entity"),
             ("attention_layers", "attention_layers"),
             ("attention_heads", "attention_heads"),
+            ("attention_nearest", "attention_nearest"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
