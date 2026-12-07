@@ -263,7 +263,7 @@ The other parts of the data directory are local:
   and the neural policies ([`policy-file.md`](policy-file.md)).
 
 `cache/`, `scratch/`
-: Samples for the policy (`cache/policy_samples_v4`) and the army model
+: Samples for the policy (`cache/policy_samples_v6`) and the army model
   (`cache/army_samples_v6`), and intermediate files from preparing them.
 
 `contact/`, `widgets/`, `logs/`

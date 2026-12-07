@@ -426,12 +426,13 @@ flowchart LR
     definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     state[("state-v8")]
-    samples[("cache/policy_samples_v4")]
+    replays[("tables")]
+    samples[("cache/policy_samples_v6")]
     model[("neural_policy_v2*.pt")]
     file[(".r8policy")]
     bot["Reason8 AI"]
     decisions -- "context policy" --> policy_table
-    decisions & policy_table & definition & state -- "policy prepare" --> samples
+    decisions & policy_table & definition & state & replays -- "policy prepare" --> samples
     samples -- "policy train" --> model
     model -- "policy export" --> file
     file -- "bot build" --> bot
@@ -439,7 +440,7 @@ flowchart LR
 
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v4/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v6/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --name neural_policy_v2_no_strategy
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy.pt --split test

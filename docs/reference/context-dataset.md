@@ -881,12 +881,156 @@ structure under construction still differ from the library's, which reads them
 from the same snapshots. Without `builds` the views are as before, which the
 army's views still are.
 
-The samples written this way (`policy_samples_v4`, format
-`reason8.policy-samples/3`, `settings.friendly_build_progress` in the
-manifest) match an independent rebuild from the replays on the 50 games of the
-first two validation chunks. A network trained on them had a held-out loss of
-7.90 against 7.97 for the same samples without the progress, and played the
-same.
+The samples written this way (format `reason8.policy-samples/3`,
+`settings.friendly_build_progress` in the manifest) match an independent
+rebuild from the replays on the 50 games of the first two validation chunks. A
+network trained on them had a held-out loss of 7.90 against 7.97 for the same
+samples without the progress, and played the same.
+
+#### How many units a factory order queued, and repeat
+
+A player's click in a factory queues one unit, 5 with shift, 20 with ctrl and
+100 with both, quick clicks of the same unit add up, and a factory switched to
+repeat cycles its queue for as long as it is left on
+([`replay-format.md`](replay-format.md)). So that the bot can keep a factory
+as busy from one decision as a player's click does, each factory order of the
+samples has two more targets beside its answer
+(`reason8.policy.factory_queue`), `orders_quantity` and `orders_repeat`, -1
+for every other order:
+
+`orders_quantity`
+: The units the order queued, as a bucket of `factory_queue.BOUNDS`: 1, 2, 3
+  to 4, 5 to 9, 10 to 14, 15 to 19, 20 to 49, 50 or more (`UNITS`, the value
+  the library queues for each: 1, 2, 3, 5, 10, 15, 20, 100). One engine
+  command queues 1, 5, 20 or 100; the buckets between are the quick clicks and
+  repeated shift and ctrl clicks players give. Each counts the order's own
+  units; the last order of a step's first batch also gets the units the same
+  player's later clicks of that unit to that factory added within the step (a
+  step folds quick clicks of one answer together, so they are no sample's
+  orders), less those of that unit taken off the factory again within 2 s of
+  the step's last click (`REMOVAL_FRAMES`). So each unit is counted once over
+  the orders of a batch. An order left with no unit has none (-1).
+
+`orders_repeat`
+: Whether the factory was on repeat after the order: its setting after the
+  last `REPEAT` command it got up to 5 s after the order (`REPEAT_FRAMES`),
+  since it was created or given to the team; off without one. The command goes
+  to the player's selection, resolved as every command of the decision table
+  is (`builders.command_units`), so the replay tables are read again
+  (`--replay-tables`).
+
+In the 161,220 factory steps of the validation games:
+
+| units its clicks added | share |
+| ---------------------- | ----: |
+| 1                      |   62% |
+| 2                      |   10% |
+| 3 to 4                 |    7% |
+| 5 to 9                 |   12% |
+| 10 to 14               |    4% |
+| 15 to 19               |    1% |
+| 20 to 49               |    2% |
+| 50 or more             |  1.5% |
+
+A step's clicks span less than a second in 99% of them. Of the 13,416 removals
+of a step's unit from its factory before the player's next step, 7,674 came
+within 2 s of the step's last click; the later ones change the queue for
+another reason and are left out. Of the 9,157 `REPEAT` on commands to
+factories, 76% came within 5 s after a step of that factory and 77% within 10
+s; 20% came before one. With 5 s the share of steps with the factory on repeat
+grows from 7.6% in minutes 0 to 5 to 19%, 28% and 31% in the next three
+five-minute windows; 10 s adds at most 0.6 points.
+
+#### Coming back to a busy factory
+
+A factory keeps working through its queue, or around it on repeat, after the
+player's click, and players come back to it now and then to add, take units
+off, clear it or switch repeat off. So that the bot decides when to come back
+too, and what to do there, the samples teach it from the players
+(`reason8.policy.factory_visits`).
+
+Each factory's queue is played back from the player's orders, the `REPEAT`
+commands, the units it built and when it was destroyed or given away, as the
+engine keeps it: a unit built on repeat goes to the back of the queue; a
+factory starts empty after it changes hands. A visit is a run of the player's
+touches of one factory less than 10 s apart (`VISIT_FRAMES`). Every 10 s after
+the last order while the queue is not empty (`POLL_FRAMES`) is a poll: the
+moment the bot asks the factory "act now or not". One poll in 10 without a
+visit is kept, the same each time (a hash of game, factory and frame), with
+weight 10 (`KEEP_ONE_IN`). The weight keeps the network's act-now probability
+at the players' rate while the samples grow by about a tenth of the polls.
+
+Every sample has the factory's queue before it, empty for other builders:
+
+`queue_what`, `queue_units`
+: Up to 8 unit types of the queue (`QUEUE_SLOTS`), in the order each first
+  comes: the type's answer and how many units of it the queue holds; -1 after
+  the last. Units of a type are counted together wherever they are in the
+  queue, since the engine takes units off by type, from the back. The unit
+  under construction is not counted: it leaves the queue when the factory
+  starts it.
+
+`factory_repeat`
+: Whether the factory was on repeat.
+
+`factory_since`
+: Seconds since the player's last order to the factory, rounded up to the 10 s
+  grid of the polls so that a visit looks like the poll whose window it falls
+  in; -1 with none since it changed hands.
+
+And the targets, -1 where they do not apply:
+
+`act`, `act_weight`
+: Whether the player came back at this moment (1 at the first sample of a
+  visit to a busy factory, 0 at a kept poll) and its weight (1 or 10).
+
+`adds`
+: Whether the visit queued a unit.
+
+`remove`
+: For each slot of the queue, the units the visit took off it: 0 none, 1 to 8
+  the bucket of `factory_queue.BOUNDS` of the units, 9 every unit of it. Units
+  queued and taken off within the visit cancel out.
+
+`visit_repeat`
+: Whether the factory was on repeat when the visit ended, so that a visit that
+  only switches repeat off, without an order, teaches it too.
+
+`moment`
+: What the sample is: 0 a step, 1 a visit without an order, 2 a kept poll.
+
+A visit that queued a unit is the step of its first order. A visit without one
+and a kept poll are samples of their own, with no orders: their vector is the
+one of the player's last step at or before the moment, their builder inputs,
+last answer and entities those of the factory's last step, at the moment's
+frame. Taking the player's next step instead left 59% of the polls without one
+within 5 s. `policy score` reports the heads on held-out games: the act-now
+rate by minute against the policy's, the log-loss against always saying the
+players' rate, how often a moment players came back at ranks above one they
+did not, and a calibration table by the policy's probability.
+
+In the 299 validation games, 34,845 visits came to a busy factory (28,799 with
+an order, 6,046 without) against 681,960 polls: players come back at about
+4.9% of the 10 s moments. Of the visits to a factory on repeat, 54% added a
+type not in the queue, 32% one already in it, 44% took units off, 8.5% cleared
+it and 4.9% switched repeat off. The samples grow by 74,242 (+6%), about 5 GB.
+
+A visit is also one batch. In the policy table a factory's batch is one click:
+each click is its own frame. Players queue several orders in one visit to an
+idle factory, though. Of the 44,223 visits that queue units at an idle factory
+in the validation games, 29% queue more than one unit type, the median visit
+queues 3 units (90%: 24), and the first click holds 58% of the visit's units.
+So a factory sample's orders are its visit's steps from its own on, one order
+per step (a step's quick clicks are its quantity), up to 16, and `stop` is set
+at the visit's last step (`samples.with_visits`, `sample_batch`). Every step
+stays a sample of its own, as a builder's later steps are. On the first
+validation chunk, factory samples have 3.25 orders on average, 52% more than
+one and 11% eight or more.
+
+`policy prepare` writes them (format `reason8.policy-samples/4`,
+`settings.factory_visits` in the manifest) to `policy_samples_v6`, what
+`policy train`, `score`, `export`, `vectors`, `rollout` and `draws` read by
+default. `rollout` and `draws` keep to the steps (`moment` 0).
 
 ### Strategies
 

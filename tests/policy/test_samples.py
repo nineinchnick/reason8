@@ -123,3 +123,76 @@ def test_a_samples_orders_are_its_batch_from_its_step_on():
     assert list(samples.batch_rows(rows, 4)) == [4]
     long = [order(0, 0, place) for place in range(samples.SEQUENCE + 3)]
     assert list(samples.batch_rows(long, 2)) == list(range(2, 2 + samples.SEQUENCE))
+
+
+def test_a_factory_samples_orders_are_its_visits_steps_from_it_on():
+    def order(batch, place, size, visit=None):
+        return {
+            "batch_index": batch,
+            "in_batch": place,
+            "batch_size": size,
+            "visit": visit,
+            "player_slot": 0,
+        }
+
+    # a builder's batch of three, then a visit of three steps with a builder's order between
+    rows = [
+        order(0, 0, 3),
+        order(0, 1, 3),
+        order(0, 2, 3),
+        order(1, 0, 1, 5),
+        order(2, 0, 1),
+        order(3, 0, 1, 5),
+        order(4, 0, 1, 5),
+    ]
+    visits = samples.rows_of_visits(rows)
+    assert visits == {5: [3, 5, 6]}
+    assert samples.sample_batch(rows, 0, visits) == ([0, 1, 2], 2)
+    assert samples.sample_batch(rows, 1, visits) == ([1, 2], 2)
+    # the visit's steps are one batch, whatever the player did between them
+    assert samples.sample_batch(rows, 3, visits) == ([3, 5, 6], 6)
+    assert samples.sample_batch(rows, 5, visits) == ([5, 6], 6)
+    long = [order(place, 0, 1, 9) for place in range(samples.SEQUENCE + 2)]
+    batch, last = samples.sample_batch(long, 0, samples.rows_of_visits(long))
+    assert len(batch) == samples.SEQUENCE and last not in batch  # it goes on past the sample
+
+
+def test_a_visits_steps_that_queue_units_share_its_id():
+    from reason8.policy import factory_visits
+
+    def row(decision, frame, answer, count, builder=7, kind="factory"):
+        return {
+            "match_id": 1,
+            "player_slot": 0,
+            "decision_index": decision,
+            "frame": frame,
+            "answer": answer,
+            "count": count,
+            "builder_id": builder,
+            "kind": kind,
+        }
+
+    orders = pl.DataFrame(
+        [
+            row(0, 100, "armpw", 1),
+            row(1, 102, "armpw", 1),  # a quick click of the same step
+            row(2, 200, "armrock", 5),
+            row(3, 250, "armck", 1, builder=3, kind="structure"),
+            row(4, 900, "armpw", 1),  # a visit of its own: 10 s after the last touch
+        ]
+    )
+    snapshot = factory_visits.Snapshot([], False, -1.0)
+    moments = {
+        1: factory_visits.GameMoments(
+            [
+                factory_visits.Visit(1, 7, 0, 100, 200, snapshot, True, (0, 0)),
+                factory_visits.Visit(1, 7, 0, 900, 900, snapshot, True, (0, 4)),
+            ],
+            [],
+            {},
+        )
+    }
+    found = samples.with_visits(orders, moments).sort("decision_index")["visit"].to_list()
+    assert found[0] == found[2] and found[0] is not None
+    assert found[1] is None and found[3] is None
+    assert found[4] is not None and found[4] != found[0]

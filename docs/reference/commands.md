@@ -106,8 +106,10 @@ order and what each one talks to.
 `policy prepare|train|score|export|vectors|rollout|draws`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, into
-  `data/cache/policy_samples_v4`, with the build progress of structures from
-  the state tables, `--state-dir`); train the policy by imitation on the GPU
+  `data/cache/policy_samples_v6`, with the build progress of structures from
+  the state tables, `--state-dir`, the factory orders' units and repeat from
+  the replay tables, `--replay-tables`, and when players come back to a busy
+  factory and what they do there); train the policy by imitation on the GPU
   (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
   `--training-games`, `--width` for a network with every hidden size
   multiplied); score saved policies on a split against the first of them and
