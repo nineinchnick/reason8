@@ -108,6 +108,8 @@ def game_entities(
         game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
     rows = game["game"]
     lines = entities.game_timelines(game, format_8=format_8)
+    # the build progress of the team's structures, as the policy's samples have it
+    lines["builds"] = entities.build_rows(game["units"])
     teams = {
         int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row.get("gaia")
     }
