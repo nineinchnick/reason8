@@ -53,6 +53,15 @@ are not consulted in the game.
   ([`opening-draws.md`](../research/opening-draws.md)). When none is left, the
   builder waits a few seconds and the model decides again; only a unit the
   model has no answers for is left to BARb.
+- **Busy factories:** a factory with units in its queue is asked every 10 s
+  after the bot's last order to it whether to come back to it now, as players
+  come back to theirs to add units, take them off or switch repeat off. When
+  it does, the policy says which units to take off and whether to queue
+  another, decided as above. The policy learns it from the players' visits to
+  busy factories against the 10 s moments they did not come back at
+  ([`context-dataset.md`](../reference/context-dataset.md#coming-back-to-a-busy-factory),
+  [`in-game.md`](../reference/in-game.md#coming-back-to-a-busy-factory)); a
+  policy without those heads leaves a busy factory to its queue.
 - **Guarding a factory:** an assist guards a factory only while the factory is
   the bottleneck: it is building and the team can spend faster than it does
   ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a

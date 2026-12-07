@@ -183,10 +183,13 @@ The file and the AIs:
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
   `bytes` of the file, `read_seconds` (`null` when another AI of the process
   read it), `megabytes` in memory; the policy's `weights`, `answers`,
-  `inputs`, `skill`, `skill_source`, `batch_cap`, `metal_spots`,
-  `first_spot_metal`; the army model's `weights`, `reaction_band`; the
-  policy's and the army model's `state_format`, the state format of the
-  entities the library gives it ([`in-game.md`](in-game.md#the-entities)).
+  `inputs`, `skill`, `skill_source`, `batch_cap`, `factory_queue` (whether the
+  policy has the heads that say how many units a factory queues),
+  `factory_visits` (whether it has the heads that come back to busy
+  factories), `metal_spots`, `first_spot_metal`; the army model's `weights`,
+  `reaction_band`; the policy's and the army model's `state_format`, the state
+  format of the entities the library gives it
+  ([`in-game.md`](in-game.md#the-entities)).
 
 `factory_counts`
 : `file`, `unit_types`.
@@ -243,10 +246,12 @@ gone only `unit`:
 : A decision for an idle builder: its place `x`, `z`; `again` (drawn again in
   the same decision after an order that could not be given); `outcome`
   (`model_chose`, `below_threshold`, `nothing_possible`, `no_answers`);
-  `answer` and `p` (the one chosen, or the most likely below the threshold);
-  `candidates` (answers at 10% or more), `possible` (after the mask),
-  `answers` (all); `top` (the five most likely possible, `[answer, p]`);
-  `held_back` (answers it could not carry out lately).
+  `visit` (true for the decision of a visit to a busy factory that queues a
+  unit, not an idle builder's; left out otherwise); `answer` and `p` (the one
+  chosen, or the most likely below the threshold); `candidates` (answers at
+  10% or more), `possible` (after the mask), `answers` (all); `top` (the five
+  most likely possible, `[answer, p]`); `held_back` (answers it could not
+  carry out lately).
 
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,
@@ -281,9 +286,13 @@ gone only `unit`:
   `site`), `what` (`usual_spot`, `metal_spot`, `geothermal_vent`, `site`,
   `unit`, `feature`, `under_construction`, `factory`), `by` (`policy`,
   `nearest_unseen`, `nearest_to_policy_place`, `policy_cell`,
-  `site_near_policy`, `site_where_it_stands`, `factory_counts`, or `nearest`
-  for the nearest candidate), `rank` (from 1), `p`, `seen`, `candidates`,
-  `cells`, `usual_rank`, `mean` (a factory order: what players' orders make).
+  `site_near_policy`, `site_where_it_stands`, `factory_counts`,
+  `factory_queue`, or `nearest` for the nearest candidate), `rank` (from 1),
+  `p` (with `factory_queue`, of the bucket of units), `seen`, `candidates`,
+  `cells`, `usual_rank`, `mean` (a factory order: what players' orders make),
+  `repeat` and `p_repeat` (with `factory_queue`: whether the factory is on
+  repeat after the order, and the policy's probability of that; the factory is
+  switched to the last order's of its batch).
 
 `order_wait`
 : The model chose nothing: the builder waits `frames`.
@@ -309,9 +318,27 @@ gone only `unit`:
 
 `order_ended`
 : `answer`, `end` (`done`, `unfinished`, `nothing_started`, `stuck`,
-  `timed_out`, `not_needed`, `destroyed`, `given`), `lasted` (frames).
-  `given`: the builder went to another team, given away (the tech seat's
-  second-tier builders) or captured.
+  `timed_out`, `not_needed`, `destroyed`, `given`, `replaced`), `lasted`
+  (frames). `given`: the builder went to another team, given away (the tech
+  seat's second-tier builders) or captured. `replaced`: a factory's order
+  whose place the order of a visit to the busy factory took; its units stay
+  queued.
+
+`factory_poll`
+: A busy factory asked whether to come back to it now
+  ([`in-game.md`](in-game.md#coming-back-to-a-busy-factory)): `slots` (of its
+  queue the policy reads), `repeat`, `since` (seconds since the bot's last
+  order to it), `p` (the policy's probability of coming back now), `acted`;
+  when it came back, `removes` (the slots units are taken off),
+  `p_visit_repeat` and `visit_repeat` (the policy's probability that the
+  factory is on repeat after the visit, and the draw: repeat is switched when
+  it differs from `repeat`), `p_adds` (the policy's probability of queueing a
+  unit) and `adds`. A visit that adds is followed by its `decision` (with
+  `visit`), the lines of its batch's later orders and its `order` lines.
+
+`factory_removal`
+: Units taken off a busy factory's queue: `built` (their unit type), `units`
+  (the slot's), `taken`, `p` (the policy's probability of how many).
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,

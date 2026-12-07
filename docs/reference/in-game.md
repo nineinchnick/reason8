@@ -522,7 +522,24 @@ Carrying it out
     counts or more (a burst's later clicks fall within 7 frames of the one
     before and do not count, ADR 0004). The order history records one order,
     as the decision table does. A factory's reaction batch counts the units
-    the order queued;
+    the order queued. With a policy that has the factory queue's heads, the
+    policy says how many instead: one of its buckets of units (1, 2, 3, 5, 10,
+    15, 20, 100) and whether the factory is on repeat after the clicks, each
+    drawn in proportion to its probability, without the threshold of the
+    answer's draw (the large buckets are few clicks but many units). Repeat is
+    switched with one command in the frame of the clicks, once the first is
+    sent, only when the factory's setting must change. A factory on repeat
+    never goes idle; with a policy that has the factory visits' heads the bot
+    comes back to it as players do
+    ([Coming back to a busy factory](#coming-back-to-a-busy-factory)), without
+    them it never does. A policy file whose buckets queue more than 100 units
+    is refused, and outputs that are not numbers queue one unit without
+    repeat. A factory's order is the first of a batch as a builder's is
+    ([Batches](#batches)): a player's visit to a factory is one batch, and
+    each later order draws its own unit, units and repeat. Repeat is one
+    setting of the factory, so a batch switches it at most once, before its
+    clicks, to its last order's: in the samples an order's repeat is the
+    setting after it;
   - a structure of a type the team is building already: help build it (repair
     the unfinished structure) instead of starting another, a factory wherever
     it is, any other structure within 600 of the builder (the distance within
@@ -626,6 +643,52 @@ Carrying it out
   state of the builder, not of an order, so the first structure of a batch
   sets it for the batch, also when a job comes before it.
 
+#### Coming back to a busy factory
+
+A factory is decided for when it goes idle; one with a queue, and one on
+repeat never goes idle, is not. Players come back to it anyway, to add units,
+take some off or switch repeat off, and a policy with the factory visits'
+heads learned when and what from them
+([`context-dataset.md`](context-dataset.md#coming-back-to-a-busy-factory),
+[`policy-file.md`](policy-file.md)). Every `poll_frames` of the policy file
+(10 s) after the bot's last order to a factory (an order, a removal or a
+repeat switched), while the factory is on an order of the bot's and has a unit
+queued besides the one under construction (a factory building its last unit is
+not busy, as in the samples), the library polls it: it gathers the inputs a
+decision of that factory gets, with the factory's queue as the samples hold
+it, and draws each head in proportion to its probability, as the units and
+repeat of a factory order are:
+
+1. `act`: whether to come back now; if not, the next poll is 10 s later;
+2. `remove`, for each slot of the queue: how many of that unit type to take
+   off (none, one of the buckets of units, or all of the slot), right-clicked
+   off the back of the queue as a player does, a ctrl-click for each 20 and a
+   shift-click for each 5;
+3. `visit_repeat`: whether the factory is on repeat after the visit;
+4. `adds`: whether to queue a unit; then the factory's decision is made as an
+   idle factory's, from the poll's inputs, with its batch: the units, how many
+   of each and repeat, queued at the back. Repeat is switched with one
+   command, only when it must change: to the batch's last order's, as in the
+   samples, where an order's repeat and the visit's are the setting after
+   them; to `visit_repeat` when the visit queues nothing or no order of the
+   batch drew one. The order the factory was on ends `replaced`, its units
+   still queued, and the new order and its batch take its place.
+
+The queue the policy reads is the engine's, folded by unit type in the order
+each type first comes (at most 8 types), without the unit under construction
+(on repeat at the back), as the replays' queue is played back; the seconds
+since the bot's last order to the factory, -1 for none. A removal of all of a
+slot leaves the unit under construction. Removals can empty the factory
+without an idle event (the engine turns the units taken off into stop
+commands): the library finds the order without commands within a second and
+decides for the factory again. An idle factory is decided for as before, and
+not polled until the bot's next order to it. The event file has a
+`factory_poll` line for each poll and a `factory_removal` line for each slot
+units are taken off ([`event-file.md`](event-file.md)).
+
+With a policy file without the factory visits' heads the bot never comes back
+to a busy factory: a factory on repeat goes on with its queue.
+
 #### Places and targets from the policy
 
 The policy chooses among these candidates:
@@ -668,12 +731,18 @@ Batches
   queued after another order, where its minute could not be followed. The
   batch's orders are sent in one frame, the later ones queued with shift (a
   factory queues without it), so the governor counts one action per kind of
-  order, as for a drag. The order ends when the builder is idle after the
-  last; it is stuck only when it is far from every place of the batch. All
-  orders of a batch that were sent enter the order history when the first is
-  carried out; one left out because its target went, or a batch dropped
-  because the builder had nothing queued when its first build started nothing,
-  does not.
+  order, as for a drag. A factory's batch is a player's visit to it (the
+  orders of one player to one factory, touches less than 10 s apart), its
+  later orders' clicks at the back of the queue; a kind of click is its unit
+  type and its ctrl or shift, so a batch of three unit types counts up to nine
+  actions, where a player's quick clicks after the first within 7 frames count
+  none. The cap ends a factory's batch too: at the default 8 orders, while 11%
+  of the factory samples of the validation games have 8 or more orders. The
+  order ends when the builder is idle after the last; it is stuck only when it
+  is far from every place of the batch. All orders of a batch that were sent
+  enter the order history when the first is carried out; one left out because
+  its target went, or a batch dropped because the builder had nothing queued
+  when its first build started nothing, does not.
 
 Following it
 : The order's task is of BARb's player-controlled type: BARb's managers leave

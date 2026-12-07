@@ -54,7 +54,9 @@ namespace reason8 {
 void RegisterNextOrder(asIScriptEngine* engine, circuit::CCircuitAI* circuit);
 
 /* Called on every frame of an AI before it handles it: the economy the model's
- * inputs read is that of the last whole second, as the state export has it. */
+ * inputs read is that of the last whole second, as the state export has it;
+ * with a policy that has the factory visits' heads, the busy factories due a
+ * poll are asked whether the bot comes back to them (FactoryQueue.h). */
 void NextOrderUpdate(int skirmishAIId, int frame);
 
 /* Called with every idle event of an AI's own units: the idle build power of

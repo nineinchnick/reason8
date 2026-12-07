@@ -4,7 +4,7 @@ data needed)."""
 import polars as pl
 import pytest
 
-from reason8.bot import next_order
+from reason8.bot import events, next_order
 from reason8.game.unitdefs import UnitDef
 
 
@@ -527,3 +527,71 @@ def test_policy_batches_and_picks_are_counted():
     # the queued orders are no decisions of their own, and their extractors are counted
     assert team["idle_builders"] == 3 and team["carried_out"] == 1
     assert team["extractors"] == {"usual spot": 1, "BARb's metal spot": 0, "other free spot": 1}
+
+
+def test_visits_to_busy_factories_are_counted_apart_from_idle_builders():
+    made = [
+        events.make(
+            "decision",
+            900,
+            0,
+            unit=1,
+            builder_kind="commander",
+            outcome="model_chose",
+            answer="armmex",
+            p=0.9,
+            again=False,
+        ),
+        events.make("factory_poll", 1200, 0, unit=9, slots=2, p=0.05, acted=False),
+        events.make(
+            "factory_poll",
+            1500,
+            0,
+            unit=9,
+            slots=2,
+            p=0.4,
+            acted=True,
+            repeat=True,
+            removes=1,
+            p_visit_repeat=0.2,
+            visit_repeat=False,
+            p_adds=0.7,
+            adds=True,
+        ),
+        events.make("factory_removal", 1500, 0, unit=9, built="armpw", units=10, taken=5, p=0.3),
+        events.make(
+            "decision",
+            1500,
+            0,
+            unit=9,
+            builder_kind="factory",
+            outcome="model_chose",
+            answer="armrock",
+            p=0.5,
+            again=False,
+            visit=True,
+        ),
+        # the factory's first order, and the visit's, which takes its place
+        events.make("order", 600, 0, unit=9, unit_def="armlab", answer="armpw", position=1),
+        events.make("order_ended", 1500, 0, unit=9, answer="armpw", end="replaced", lasted=900),
+        events.make("order", 1500, 0, unit=9, unit_def="armlab", answer="armrock", position=1),
+        events.make("order_ended", 2400, 0, unit=9, answer="armrock", end="done", lasted=900),
+    ]
+    teams: dict[int, dict] = {}
+    for event in made:
+        next_order.count_event(teams, event)
+    team = next_order.summary(teams[0])
+    assert team["idle_builders"] == 1 and "factory" not in team["by_kind"]
+    assert team["factory_visits"] == {
+        "polls": 2,
+        "acted": 1,
+        "adds": 1,
+        "repeat_switched": 1,
+        "decisions": 1,
+        "chose": 1,
+        "removals": 1,
+        "units_taken_off": 5,
+    }
+    # every order given ends once, the one a visit replaced too
+    own = team["own_orders"]
+    assert own["given"] == 2 and own["ended"] == {"done": 1, "replaced": 1}
