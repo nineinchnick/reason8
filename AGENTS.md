@@ -106,6 +106,9 @@ bring up what a specialist would check or question, without being asked.
   notebooks, code comments. The repo is independent of the issue tracker and
   always describes the current state. Issue references belong in commit
   messages and PR descriptions.
+- When a change removes, renames or replaces something (a table, cache, model,
+  command or option), search the repo for its name and fix every mention in
+  the same PR: docs, defaults, code comments.
 - Record each decision that shapes further development as an architecture
   decision record in `docs/decisions/` (see its README). When a decision
   changes, rewrite its record so it states what holds now. Research docs keep
