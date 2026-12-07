@@ -319,6 +319,18 @@ void TheFirstStructureOfABatchSetsThePriority()
 	EXPECT(reason8::PriorityOrder(reclaim, {reclaim}) == -1);
 }
 
+void EconomyComesFirstOnlyWithItsRule()
+{
+	// while the team stalls, a structure that is not economy waits for income
+	EXPECT(reason8::BuildPriority(false, true, true) == 0.f);
+	EXPECT(reason8::BuildPriority(true, true, true) == 1.f);
+	EXPECT(reason8::BuildPriority(false, false, true) == 1.f);
+	// economy_first off: everything at normal priority, stalling or not
+	EXPECT(reason8::BuildPriority(false, true, false) == 1.f);
+	EXPECT(reason8::BuildPriority(true, true, false) == 1.f);
+	EXPECT(reason8::BuildPriority(false, false, false) == 1.f);
+}
+
 void OnlyQueuedOrdersThatWereSentEnterTheHistory()
 {
 	reason8::QueuedAnswers queued;
@@ -618,6 +630,7 @@ int main()
 	ARefusedPlaceIsLeftOutForAWhile();
 	AGuardIsTheLastOrderOfItsBatch();
 	TheFirstStructureOfABatchSetsThePriority();
+	EconomyComesFirstOnlyWithItsRule();
 	OnlyQueuedOrdersThatWereSentEnterTheHistory();
 	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
 	PlacingAgainByTheNearestEndsWithIt();

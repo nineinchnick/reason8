@@ -278,6 +278,17 @@ inline int PriorityOrder(const OwnOrder& first, const std::vector<OwnOrder>& bat
 	return -1;
 }
 
+/* BAR's build priority of a builder's structure, 1 normal and 0 low. With
+ * the economy-first rule (`economyFirst`, the AI option economy_first, on
+ * unless turned off) a structure that is not economy is built at low priority
+ * while the team stalls, so that what the team has goes to its income first;
+ * without it every structure is built at normal priority, as when the team
+ * does not stall. */
+inline float BuildPriority(bool economy, bool stalling, bool economyFirst)
+{
+	return economyFirst && stalling && !economy ? 0.f : 1.f;
+}
+
 /* The answers queued after the first order of each builder's batch, kept
  * until the first is carried out: then each enters the order history, as a
  * player's drag counts each order. One that was never sent (its target went,

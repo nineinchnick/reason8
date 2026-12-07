@@ -624,7 +624,9 @@ Carrying it out
   an extractor, a geothermal or another energy building is built at BAR's low
   build priority, so that the economy is built first. The priority is one
   state of the builder, not of an order, so the first structure of a batch
-  sets it for the batch, also when a job comes before it.
+  sets it for the batch, also when a job comes before it. The AI option
+  `economy_first` off switches this rule off: every structure is built at
+  normal priority, as when the team does not stall.
 
 #### Places and targets from the policy
 

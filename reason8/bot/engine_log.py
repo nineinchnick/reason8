@@ -63,6 +63,8 @@ MODEL_READ = re.compile(r", read in ([\d.e+-]+) s, ([\d.e+-]+) MB")
 MODEL_SKILL = re.compile(r"; skill ([-\d.e+]+) \((.*?)\)")
 MODEL_NO_SKILL = re.compile(r"; skill (is no input of this model|missing)")
 MODEL_BATCH = re.compile(r"; batches of at most (\d+)")
+#: A hand-written rule an AI option switches off, and whether it is on.
+MODEL_RULE = re.compile(r"; (economy first) (on|off)")
 POSITION = re.compile(
     r"map '(.*)', start (-?\d+) (-?\d+): position (\S+) \(start .*?\), (?:role (\S+), )?"
     r"(\d+) usual metal spots(?:, (\d+) from this start; those within (\d+))?"
@@ -553,6 +555,8 @@ def _model(team: int, name: str, text: str) -> Event:
         fields["skill_source"] = "missing" if skill.group(1) == "missing" else "not an input"
     if batch := MODEL_BATCH.search(text):
         fields["batch_cap"] = int(batch.group(1))
+    for rule, value in MODEL_RULE.findall(text):
+        fields[rule.replace(" ", "_")] = value == "on"
     return make("model", -1, team, -1, **fields)
 
 

@@ -26,6 +26,9 @@
 --                        state export; off in a lobby game.
 --   event_file           Whether the library writes its events to a file of
 --                        its own (docs/reference/event-file.md); on by default.
+--   economy_first        Whether a structure that is not economy is built at
+--                        low priority while the team stalls; on unless turned
+--                        off, so that games can measure the rule.
 
 local options = {
 	{
@@ -238,6 +241,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'No file: the engine\'s log only',
+			},
+		},
+	},
+	{
+		key = 'economy_first',
+		name = 'Economy first',
+		desc = 'Whether, while the team stalls on metal or energy, a structure that is not an extractor, a geothermal plant or another energy building is built at low priority.\nkey: economy_first',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'The economy is built first while the team stalls',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'Every structure at normal priority',
 			},
 		},
 	},

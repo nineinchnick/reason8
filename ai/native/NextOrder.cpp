@@ -2238,12 +2238,13 @@ private:
 				}
 				if (Kind(unit->GetCircuitDef()) != FACTORY && setsPriority) {
 					// economy first: while the team stalls, what is not economy builds at low
-					// priority. BAR's priority is one state of the builder (the gadget
-					// unit_builder_priority), not part of an order, so the batch's first
-					// structure sets it (PriorityOrder); a later one would override it
+					// priority, unless the AI option economy_first is off. BAR's priority is
+					// one state of the builder (the gadget unit_builder_priority), not part of
+					// an order, so the batch's first structure sets it (PriorityOrder); a
+					// later one would override it
 					const bool economy = built->IsMex() || built->GetDef()->IsNeedGeo()
 						|| circuit->GetEconomyManager()->GetEnergyMake(built) > 0.f;
-					unit->CmdBARPriority(economy || !Stalling() ? 1.f : 0.f);
+					unit->CmdBARPriority(BuildPriority(economy, Stalling(), economyFirst));
 				}
 				if (Kind(unit->GetCircuitDef()) == FACTORY) {
 					// as a player clicks them: a ctrl-click for each 20, a shift-click for each 5
@@ -2805,7 +2806,8 @@ private:
 			          : "shared with an AI of this process")
 			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
-			+ "; batches of at most " + std::to_string(batchCap));
+			+ "; batches of at most " + std::to_string(batchCap)
+			+ "; economy first " + OnOff(economyFirst));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat());
@@ -2813,6 +2815,7 @@ private:
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
 		SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
+		event.Bool("economy_first", economyFirst);
 		if (!spots.empty()) {
 			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
@@ -2840,6 +2843,7 @@ private:
 		if (cap != nullptr && *cap != '\0') {
 			batchCap = std::clamp(std::atoi(cap), 1, policy::SEQUENCE);
 		}
+		economyFirst = RuleOn("economy_first");
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -2864,6 +2868,16 @@ private:
 		policyModel = learned.get();
 		model = std::move(learned);
 	}
+
+	/* Whether the hand-written rule the AI option `key` switches is on: unless
+	 * the option is "off". */
+	bool RuleOn(const char* key) const
+	{
+		const char* value = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), key);
+		return value == nullptr || std::string(value) != "off";
+	}
+
+	static const char* OnOff(bool on) { return on ? "on" : "off"; }
 
 	/* The skill the model is told: the AI option skill, else the
 	 * DEFAULT_SKILL_QUANTILE of training. */
@@ -3626,6 +3640,7 @@ private:
 	bool entitiesLogged = false;  // the last decision's entities were logged
 	bool logInputs = false;  // the AI option log_inputs: inputs and entities lines
 	int batchCap = BATCH_CAP;
+	bool economyFirst = true;  // the AI option economy_first: what is not economy waits while the team stalls
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 

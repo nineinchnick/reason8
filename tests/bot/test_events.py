@@ -171,6 +171,12 @@ def test_a_game_is_found_among_the_files_of_several(tmp_path):
             "not_carried_out",
             {"code": "search_refused", "then": "waits"},
         ),
+        (
+            "model p (the neural policy) from reason8/policy.r8policy: 10 weights, 2 answers, "
+            "3 inputs and the entities; batches of at most 8; economy first off",
+            "model",
+            {"batch_cap": 8, "economy_first": False},
+        ),
     ],
 )
 def test_engine_log_lines_become_records(line, kind, fields):

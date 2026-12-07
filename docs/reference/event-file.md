@@ -171,7 +171,7 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `event_file`, `economy_first`).
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
@@ -184,9 +184,11 @@ The file and the AIs:
   `bytes` of the file, `read_seconds` (`null` when another AI of the process
   read it), `megabytes` in memory; the policy's `weights`, `answers`,
   `inputs`, `skill`, `skill_source`, `batch_cap`, `metal_spots`,
-  `first_spot_metal`; the army model's `weights`, `reaction_band`; the
-  policy's and the army model's `state_format`, the state format of the
-  entities the library gives it ([`in-game.md`](in-game.md#the-entities)).
+  `first_spot_metal`, and whether the hand-written rule each AI option
+  switches is on: `economy_first`; the army model's `weights`,
+  `reaction_band`; the policy's and the army model's `state_format`, the state
+  format of the entities the library gives it
+  ([`in-game.md`](in-game.md#the-entities)).
 
 `factory_counts`
 : `file`, `unit_types`.
