@@ -10,10 +10,20 @@ from reason8.policy import network, samples, training
 from tests.policy.test_training import directory  # noqa: F401  the synthetic samples
 
 
-def model_and_batch(directory, layers: int, entity: int = 32, nearest: int = 0):  # noqa: F811
+def model_and_batch(
+    directory,  # noqa: F811
+    layers: int,
+    entity: int = 32,
+    nearest: int = 0,
+    spots: int = 0,
+):
     manifest = json.loads((directory / "manifest.json").read_text())
     config = training.Config(
-        attention_layers=layers, attention_heads=4, entity=entity, attention_nearest=nearest
+        attention_layers=layers,
+        attention_heads=4,
+        entity=entity,
+        attention_nearest=nearest,
+        attention_spots=spots,
     )
     torch.manual_seed(0)
     model = training.make_model(manifest, config).eval()
@@ -34,9 +44,9 @@ def test_attention_keeps_the_outputs_shapes(directory):  # noqa: F811
         assert torch.isfinite(found[name]).all(), name
 
 
-@pytest.mark.parametrize("nearest", [0, 8])
-def test_an_entity_that_is_not_there_changes_nothing(directory, nearest):  # noqa: F811
-    model, batch, _ = model_and_batch(directory, 2, nearest=nearest)
+@pytest.mark.parametrize(("nearest", "spots"), [(0, 0), (8, 0), (8, 3)])
+def test_an_entity_that_is_not_there_changes_nothing(directory, nearest, spots):  # noqa: F811
+    model, batch, _ = model_and_batch(directory, 2, nearest=nearest, spots=spots)
     with torch.no_grad():
         before = model(batch)
     changed = dict(batch)
@@ -100,10 +110,16 @@ def test_a_policy_with_attention_trains_and_loads(directory, tmp_path):  # noqa:
 
 def test_files_without_attention_stay_as_they_were():
     shape = network.Shape(answers=5, unit_types=3, roles=2, numeric=2, categories=(3,))
-    assert not {"attention_layers", "attention_nearest"} & set(shape.to_json())
+    assert not {"attention_layers", "attention_nearest", "attention_spots"} & set(shape.to_json())
     assert network.Shape.from_json(shape.to_json()) == shape
     config = training.Config().to_json()
-    assert not {"entity", "attention_layers", "attention_heads", "attention_nearest"} & set(config)
+    assert not {
+        "entity",
+        "attention_layers",
+        "attention_heads",
+        "attention_nearest",
+        "attention_spots",
+    } & set(config)
 
 
 def test_entity_size_must_split_into_heads():
@@ -139,3 +155,16 @@ def test_an_entity_beyond_the_nearest_is_not_attended_to(directory):  # noqa: F8
     assert torch.allclose(before["units"][others], after["units"][others], atol=1e-6)
     assert torch.allclose(before["spots"], after["spots"], atol=1e-6)
     assert not torch.allclose(before["units"][rows, farthest], after["units"][rows, farthest])
+
+
+@pytest.mark.parametrize(("spots", "seen"), [(0, False), (3, True)])
+def test_the_nearest_spots_attend_when_asked(directory, spots, seen):  # noqa: F811
+    # the 30 features lie at the builder: without a share for spots they fill the 8
+    model, batch, _ = model_and_batch(directory, 1, nearest=8, spots=spots)
+    changed = dict(batch, spots_metal=batch["spots_metal"] + 3)
+    with torch.no_grad():
+        _, before = model.encode(batch)
+        _, after = model.encode(changed)
+    attended = before["features_present"]
+    differs = not torch.allclose(before["features"][attended], after["features"][attended])
+    assert differs == seen

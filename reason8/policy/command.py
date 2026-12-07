@@ -104,6 +104,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="only this many entities, the nearest to the builder, attend (default: 0, all)",
     )
+    trainer.add_argument(
+        "--attention-spots",
+        type=int,
+        default=None,
+        help="of the entities that attend, at least this many metal spots, the nearest",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -175,6 +181,7 @@ def run(args: argparse.Namespace) -> int:
             ("attention_layers", "attention_layers"),
             ("attention_heads", "attention_heads"),
             ("attention_nearest", "attention_nearest"),
+            ("attention_spots", "attention_spots"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
