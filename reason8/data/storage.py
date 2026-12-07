@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import argparse
 import os
+import threading
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 import boto3
 from boto3.exceptions import S3UploadFailedError
-from boto3.s3.transfer import TransferConfig
+from boto3.s3.transfer import TransferConfig, create_transfer_manager
 from botocore.exceptions import BotoCoreError, ClientError
+from s3transfer.subscribers import BaseSubscriber
 
 S3_URI_VARIABLE = "REASON8_S3_URI"
 #: Error codes S3 answers with when an object doesn't exist (HEAD requests only get "404").
@@ -29,6 +32,9 @@ NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 TRANSFER_CONFIG = TransferConfig(preferred_transfer_client="classic")
 #: What a failed transfer raises: credentials, connection, service and upload errors.
 TRANSFER_ERRORS = (BotoCoreError, ClientError, S3UploadFailedError)
+#: Files at least this large go up and down in parts of this size, sent in parallel (S3's
+#: multipart transfers): the classic manager's default.
+MULTIPART_SIZE = 8 * 1024 * 1024
 #: The most keys one DeleteObjects request takes.
 DELETE_BATCH_SIZE = 1000
 
@@ -82,6 +88,101 @@ class Bucket:
         self.client.upload_file(
             str(path), self.name, self.key(relative_path), Config=TRANSFER_CONFIG
         )
+
+    def upload_files(
+        self,
+        files: Iterable[tuple[Path, str]],
+        jobs: int,
+        done: Callable[[str], None] = lambda relative_path: None,
+    ) -> None:
+        """Upload ``(path, relative_path)`` pairs with ``jobs`` threads in all.
+
+        See `transfer_files`.
+        """
+        self.transfer_files(
+            (
+                (
+                    relative_path,
+                    {"fileobj": str(path), "bucket": self.name, "key": self.key(relative_path)},
+                )
+                for path, relative_path in files
+            ),
+            "upload",
+            jobs,
+            done,
+        )
+
+    def download_files(
+        self,
+        files: Iterable[tuple[str, Path]],
+        jobs: int,
+        done: Callable[[str], None] = lambda relative_path: None,
+    ) -> None:
+        """Download ``(relative_path, path)`` pairs with ``jobs`` threads in all, each to a
+        temporary file next to its path renamed when complete. See `transfer_files`."""
+        self.transfer_files(
+            (
+                (
+                    relative_path,
+                    {"bucket": self.name, "key": self.key(relative_path), "fileobj": str(path)},
+                )
+                for relative_path, path in files
+            ),
+            "download",
+            jobs,
+            done,
+        )
+
+    def transfer_files(
+        self,
+        transfers: Iterable[tuple[str, dict[str, str]]],
+        method: str,
+        jobs: int,
+        done: Callable[[str], None],
+    ) -> None:
+        """Run many transfers on one pool of ``jobs`` threads, calling ``done(relative_path)``
+        as each one completes.
+
+        The threads are shared by the files and by the parts of large files
+        (`MULTIPART_SIZE`), so a multi-gigabyte file is sent by every thread that is free
+        while a thousand small ones are sent one per thread, and ``jobs`` bounds the
+        connections either way; parts are read from disk as they are sent. A file whose transfer
+        is interrupted is missing on the other side and is sent again, whole, the next time.
+        Raises the first error once every transfer has ended, failed ones included.
+        """
+        config = TransferConfig(
+            preferred_transfer_client="classic",
+            max_concurrency=max(1, jobs),
+            multipart_threshold=MULTIPART_SIZE,
+            multipart_chunksize=MULTIPART_SIZE,
+        )
+        errors: list[tuple[str, BaseException]] = []
+        lock = threading.Lock()
+
+        class Finished(BaseSubscriber):
+            def __init__(self, relative_path: str):
+                self.relative_path = relative_path
+
+            def on_done(self, future, **kwargs):
+                try:
+                    future.result()
+                except Exception as error:  # noqa: BLE001 (raised after the others ended)
+                    with lock:
+                        errors.append((self.relative_path, error))
+                    return
+                done(self.relative_path)
+
+        with create_transfer_manager(self.client, config) as manager:
+            submit = getattr(manager, method)
+            for relative_path, arguments in transfers:
+                submit(**arguments, subscribers=[Finished(relative_path)])
+        if errors:
+            relative_path, error = errors[0]
+            if isinstance(error, ClientError) and is_not_found(error):
+                raise FileNotFoundError(f"s3://{self.name}/{self.key(relative_path)}") from error
+            raise RuntimeError(
+                f"{len(errors)} transfers failed, the first {relative_path}: {error}"
+            ) from error
 
     def read(self, relative_path: str) -> bytes | None:
         """Contents of a small object, or ``None`` if there is no such object."""
