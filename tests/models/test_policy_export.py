@@ -47,3 +47,15 @@ def test_header_names_the_state_format_of_the_entities(tmp_path):
     # a file that does not say is of format 7 to the library
     assert "state_format" not in export.read_header(tmp_path / "old.r8policy")["settings"]
     assert export.read_header(tmp_path / "new.r8policy")["settings"]["state_format"] == 8
+
+
+def test_header_names_the_units_of_the_factory_queue(tmp_path):
+    model, inputs = export.synthetic_model()
+    extra = {"name": "test", "skill_quantiles": {}}
+    export.write_file(tmp_path / "queue.r8policy", model, inputs, extra)
+    header = export.read_header(tmp_path / "queue.r8policy")
+    assert header["shape"]["quantities"] == 3
+    assert header["factory_queue"]["units"] == inputs["queue_units"]
+    vectors = export.decision_vectors(model, export.synthetic_batch(inputs, 2), orders=1)
+    assert len(vectors[0]["orders"][0]["quantity"]) == 3
+    assert len(vectors[0]["orders"][0]["repeat"]) == 1

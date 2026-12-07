@@ -4,8 +4,11 @@ The samples (`reason8.policy.samples`) are read a few chunks of games at a time,
 together and fed to the GPU from a thread, so that the network never waits on the disk.
 Each head is trained only where it applies (`losses`): the answer and the stop answer for
 every order of a batch, the target for jobs whose target is among the entities, the spot
-for extractors, the anchor, cell and facing for other structures. The heads after the
-answer are given the player's answer, and the cell the anchor the place is labelled with.
+for extractors, the anchor, cell and facing for other structures, and for a factory's order
+how many units it queued and whether repeat was on, where the samples have them
+(`reason8.policy.factory_queue`). The heads after the answer are given the player's answer,
+and the cell the anchor the place is labelled with. Every head's loss is the mean over the
+orders it applies to, and the losses are added with the same weight.
 
 The strategy is dropped at random, as in AlphaStar's training: the opening and factories
 are kept with probability `Config.keep_opening`, the roles at minutes 10 and 20 with
@@ -79,6 +82,9 @@ UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR)
 FEATURE_TARGETS = (samples.RESURRECT,)
 EITHER_TARGETS = (samples.RECLAIM_FEATURE, samples.RECLAIM_UNIT)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
+#: The heads and arrays of a factory's queue, of a network with `network.Shape.quantities`.
+QUEUE_HEADS = ("quantity", "repeat")
+QUEUE = ["orders_quantity", "orders_repeat"]
 
 
 @dataclass
@@ -93,6 +99,9 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
+    #: Whether the network learns the factory queue (`QUEUE_HEADS`) where the samples have
+    #: its targets.
+    factory_queue: bool = True
     width: float = 1.0  # every hidden size of the network, times this
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
@@ -104,13 +113,20 @@ class Config:
         return dataclasses.asdict(self)
 
 
-def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
+def array_names(use_entities: bool, use_strategy: bool, factory_queue: bool = False) -> list[str]:
     return [
         *VECTOR,
         *(STRATEGY if use_strategy else []),
         *(ENTITIES if use_entities else []),
         *ORDERS,
+        *(QUEUE if factory_queue else []),
     ]
+
+
+def queue_units(manifest: Mapping[str, Any]) -> list[int]:
+    """The units of each quantity bucket of the samples' factory queue; none for samples
+    without it."""
+    return list(manifest["settings"].get("factory_queue", {}).get("units", []))
 
 
 def parts_of(directory: Path, split: str) -> list[Path]:
@@ -248,6 +264,19 @@ def losses(
     )
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0))
+    if model.shape.quantities > 0:
+        quantity = batch["orders_quantity"].long()
+        found["quantity"] = _cross_entropy(out["quantity"], quantity, valid & (quantity >= 0))
+        repeat = batch["orders_repeat"]
+        has_repeat = valid & (repeat >= 0)
+        found["repeat"] = (
+            functional.binary_cross_entropy_with_logits(
+                out["repeat"][has_repeat].float(), repeat[has_repeat].float()
+            )
+            if has_repeat.any()
+            else (out["repeat"].sum() * 0.0),
+            int(has_repeat.sum()),
+        )
     if not model.shape.use_entities:
         return found
     target = batch["orders_target"].long()
@@ -287,6 +316,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         use_entities=config.use_entities,
         use_strategy=config.use_strategy,
+        quantities=len(queue_units(manifest)) if config.factory_queue else 0,
     )
     return network.Policy(shape.widened(config.width))
 
@@ -343,7 +373,11 @@ def train(
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
     validation_parts = parts_of(directory, "validation")[:: max(1, 12 // config.validation_parts)]
     validation_parts = validation_parts[: config.validation_parts]
-    names = array_names(config.use_entities, config.use_strategy)
+    names = array_names(
+        config.use_entities,
+        config.use_strategy,
+        config.factory_queue and bool(queue_units(manifest)),
+    )
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
     )

@@ -8,7 +8,8 @@ format ``reason8.neural-policy/1``:
   number;
 - the header, JSON: the network's shape, what its inputs are (the answers, the vector's
   numbers and categories by name, the unit types of the entities, the extractors, the
-  work tasks), the samples' sizes and the state format of their entities
+  work tasks), for a network with the factory queue's heads the units each quantity
+  bucket queues (``factory_queue.units``), the samples' sizes and the state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
   the entities of that format; a file without it is of format 7), the skill quantiles of
   training, and for every tensor its name, shape and where its numbers start;
@@ -100,6 +101,14 @@ def _header(
     }
     if entities_format is not None:
         header["settings"]["state_format"] = entities_format
+    if model.shape.quantities > 0:
+        units = list(inputs.get("queue_units", []))
+        if len(units) != model.shape.quantities:
+            raise ValueError(
+                f"the network has {model.shape.quantities} quantity buckets, the samples "
+                f"{len(units)}"
+            )
+        header["factory_queue"] = {"units": units}
     return header, arrays
 
 
@@ -152,7 +161,8 @@ def export(
         },
     }
     entities_format = table_state_format(manifest["policy_table"])
-    size = write_file(out, model, manifest["inputs"], extra, entities_format)
+    inputs = {**manifest["inputs"], "queue_units": training.queue_units(manifest)}
+    size = write_file(out, model, inputs, extra, entities_format)
     return {
         "file": str(out),
         "bytes": size,
@@ -244,6 +254,14 @@ def decision_vectors(
                     "spot": _rounded(out["spot"][sample, order].numpy()),
                     "anchors": _rounded(out["anchor"][sample, order].numpy()),
                     "cell": _rounded(cells[sample, order].numpy()),
+                    **(
+                        {
+                            "quantity": _rounded(out["quantity"][sample, order].numpy()),
+                            "repeat": _rounded(out["repeat"][sample, order].numpy()),
+                        }
+                        if model.shape.quantities > 0
+                        else {}
+                    ),
                 }
             )
         found.append({"inputs": inputs, "orders": decisions})
@@ -260,6 +278,7 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
         "categorical": categorical,
         "unit_types": ["armcom", "armmex", "armsolar", "corak", RADAR_BLIP, "armck"],
         "extractors": ["armmex"],
+        "queue_units": [1, 5, 20],
     }
     shape = network.Shape(
         answers=len(inputs["answers"]),
@@ -277,6 +296,7 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
         query=4,
         cell_hidden=6,
         use_strategy=False,
+        quantities=3,
     )
     torch.manual_seed(seed)
     model = network.Policy(shape)
@@ -391,7 +411,9 @@ def check_vectors(path: Path) -> bool:
     found = decision_vectors(model, batch, orders=2)
     for written, now in zip(document["decisions"], found, strict=True):
         for first, second in zip(written["orders"], now["orders"], strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
+            heads = ["what", "stop", "facing", "target", "spot", "anchors", "cell"]
+            heads += [head for head in ("quantity", "repeat") if head in first]
+            for head in heads:
                 # Loose enough for another processor's arithmetic: the same file gives
                 # logits that differ in the fifth digit between machines.
                 if not np.allclose(first[head], second[head], rtol=1e-3, atol=1e-3):

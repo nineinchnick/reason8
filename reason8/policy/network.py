@@ -20,7 +20,11 @@ with the previous order of the batch (its answer and where it was) and gives:
     for any other structure, a pointer at an anchor (the builder, the previous order, a
     unit of the team or its allies, a spot), a cell of the grid around it and a facing;
 ``stop``
-    whether this is the last order of the batch.
+    whether this is the last order of the batch;
+``quantity``, ``repeat``
+    for a factory's order, how many units it queues (one of the buckets of
+    `reason8.policy.factory_queue`) and whether the factory is on repeat after it; only a
+    network whose `Shape.quantities` is above 0 has them.
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -64,6 +68,9 @@ class Shape:
     cell_hidden: int = 64
     use_entities: bool = True
     use_strategy: bool = True
+    #: The quantity buckets of a factory's order, 0 for a network without the factory
+    #: queue's heads (``quantity`` and ``repeat``).
+    quantities: int = 0
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -226,6 +233,9 @@ class Policy(nn.Module):
         self.given = nn.Linear(shape.torso + shape.answer_embedding, shape.torso)
         self.stop = nn.Linear(shape.torso, 1)
         self.facing = nn.Linear(shape.torso, FACINGS)
+        if shape.quantities > 0:
+            self.quantity = nn.Linear(shape.torso, shape.quantities)
+            self.repeat = nn.Linear(shape.torso, 1)
         if shape.use_entities:
             self.target_query = nn.Linear(shape.torso, shape.query)
             self.spot_query = nn.Linear(shape.torso, shape.query)
@@ -321,6 +331,9 @@ class Policy(nn.Module):
             "stop": self.stop(given).squeeze(-1),
             "facing": self.facing(given),
         }
+        if self.shape.quantities > 0:
+            out["quantity"] = self.quantity(given)
+            out["repeat"] = self.repeat(given).squeeze(-1)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])

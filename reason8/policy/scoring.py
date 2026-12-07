@@ -16,7 +16,12 @@ places
     how far the cell's centre is from the place and whether the place is in it, against
     building at the builder's place;
 facing and the stop answer
-    against the most common facing and the stop rate of each kind of order.
+    against the most common facing and the stop rate of each kind of order;
+a factory's queue
+    for a network with its heads, how many units each factory order queued and whether
+    repeat was on, given the player's answer, by five minutes of the game: the units the
+    policy expects against the players', and its bucket and repeat answers against the
+    split's rates.
 
 Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 """
@@ -83,11 +88,15 @@ def predict(
     keep_strategy: float = 1.0,
     batch: int = 4096,
     strategies: Mapping[str, np.ndarray] | None = None,
+    units: Sequence[int] | None = None,
 ) -> dict[str, np.ndarray]:
     """What `model` gives on every sample of `parts`, in their order; with `strategies`
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
-    samples' own."""
-    names = training.array_names(model.shape.use_entities, model.shape.use_strategy)
+    samples' own. `units` are those of each quantity bucket of the factory queue, for the
+    units the policy expects an order to queue."""
+    names = training.array_names(
+        model.shape.use_entities, model.shape.use_strategy, model.shape.quantities > 0
+    )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
 
@@ -128,6 +137,18 @@ def predict(
             for name in ("orders_kind", "orders_stop", "orders_facing", "orders_dx", "orders_dz"):
                 keep(name, data[name])
             keep("orders_has_place", data["orders_has_place"])
+            if model.shape.quantities > 0:
+                quantity = data["orders_quantity"].long()
+                probabilities = torch.softmax(out["quantity"].float(), dim=-1)
+                true = probabilities.gather(-1, quantity.clamp(min=0).unsqueeze(-1)).squeeze(-1)
+                keep("orders_quantity", quantity)
+                keep("quantity_top", probabilities.argmax(-1))
+                keep("quantity_log_loss", -torch.log(true.clamp(min=1e-12)))
+                if units is not None:
+                    table = torch.tensor(units, dtype=torch.float32, device=device)
+                    keep("quantity_expected", probabilities @ table)
+                keep("orders_repeat", data["orders_repeat"])
+                keep("repeat_probability", torch.sigmoid(out["repeat"].float()))
             for name in ("orders_target", "orders_spot", "orders_anchor", "orders_cell"):
                 keep(name, data[name])
             if not model.shape.use_entities:
@@ -259,7 +280,7 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     what: dict[str, Scores] = {}
     for path in paths:
         model, document = training.load(path, device)
-        found = predict(model, parts, masks, device)
+        found = predict(model, parts, masks, device, units=training.queue_units(manifest))
         found["what_rank"] = np.where(known, found["what_rank"], 10**6)
         what[path.stem] = what_scores(meta, found)
         if model.shape.use_strategy:
@@ -354,6 +375,8 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     )
     for name, entry in models.items():
         lines += order_report(name, entry, meta, rounds)
+        if entry["model"].quantities > 0:
+            lines += queue_report(name, entry, meta, training.queue_units(manifest), rounds)
     lines += ["", "## The files", ""]
     rows = []
     for name, entry in models.items():
@@ -607,4 +630,103 @@ def order_report(
             f"{_accuracy(later_scores, mask, rounds)}, the answer of the order before "
             f"{_accuracy(repeat_scores, mask, rounds)}.",
         ]
+    return lines
+
+
+def queue_report(
+    name: str,
+    entry: Mapping[str, Any],
+    meta: Mapping[str, np.ndarray],
+    units: Sequence[int],
+    rounds: int,
+) -> list[str]:
+    """How many units a factory order queued and repeat, of one model with the factory
+    queue's heads, by five minutes of the game, given the player's answers."""
+    found = entry["found"]
+    quantity = found["orders_quantity"].astype(np.int64)
+    repeat = found["orders_repeat"].astype(np.int64)
+    labelled = quantity >= 0
+    length = quantity.shape[1]
+    match_ids = np.repeat(meta["match_id"][:, None], length, axis=1)
+    buckets = np.repeat(minute_buckets(meta["frame"])[:, None], length, axis=1)
+    table = np.asarray(units, np.float64)
+    played = np.where(labelled, table[quantity.clip(min=0)], 0.0)
+    shares = np.bincount(quantity[labelled], minlength=len(units)) / max(int(labelled.sum()), 1)
+    rate_loss = -np.log(np.clip(shares[quantity.clip(min=0)], 1e-12, None))
+    common = int(shares.argmax())
+    on_rate = float(repeat[repeat >= 0].mean()) if (repeat >= 0).any() else 0.5
+    probability = np.clip(found["repeat_probability"].astype(np.float64), 1e-7, 1 - 1e-7)
+    repeat_loss = -(repeat * np.log(probability) + (1 - repeat) * np.log(1 - probability))
+    rate = np.clip(on_rate, 1e-7, 1 - 1e-7)
+    repeat_rate_loss = -(repeat * np.log(rate) + (1 - repeat) * np.log(1 - rate))
+
+    def scores(where: np.ndarray, right: np.ndarray, loss: np.ndarray) -> Scores:
+        return _scores(match_ids[where], right[where], None, loss[where])
+
+    lines = [
+        "",
+        f"## A factory's queue: `{name}`",
+        "",
+        f"The {int(labelled.sum())} factory orders with the units they queued, given the "
+        "player's answer. Units: the players' mean (each bucket as the units the library "
+        "queues for it) and the mean the policy expects. The quantity's bucket and repeat "
+        "against the split's rates (the most common bucket, the share on repeat).",
+        "",
+    ]
+    rows = []
+    groups = [("all", labelled)] + [
+        (f"{low}-{high}", labelled & (buckets == index))
+        for index, (low, high) in enumerate(MINUTE_BUCKETS)
+    ]
+    for label, part in groups:
+        if not part.any():
+            continue
+        on = part & (repeat >= 0)
+        policy_quantity = summarize(
+            scores(part, found["quantity_top"] == quantity, found["quantity_log_loss"]),
+            None,
+            rounds,
+        )
+        rate_quantity = summarize(scores(part, quantity == common, rate_loss), None, rounds)
+        policy_repeat = summarize(
+            scores(on, (probability > 0.5) == (repeat == 1), repeat_loss),
+            None,
+            rounds,
+        )
+        rate_repeat = summarize(
+            scores(on, (rate > 0.5) == (repeat == 1), repeat_rate_loss),
+            None,
+            rounds,
+        )
+        rows.append(
+            [
+                label,
+                int(part.sum()),
+                f"{played[part].mean():.2f}",
+                f"{found['quantity_expected'][part].mean():.2f}",
+                _percent(policy_quantity.top1, policy_quantity.top1_interval),
+                _loss(policy_quantity.log_loss, policy_quantity.log_loss_interval),
+                _loss(rate_quantity.log_loss, rate_quantity.log_loss_interval),
+                _percent(float(repeat[on].mean())),
+                _percent(float(probability[on].mean())),
+                _loss(policy_repeat.log_loss, policy_repeat.log_loss_interval),
+                _loss(rate_repeat.log_loss, rate_repeat.log_loss_interval),
+            ]
+        )
+    lines += markdown.table(
+        [
+            "minutes",
+            "orders",
+            "units: players",
+            "policy",
+            "bucket: right",
+            "log-loss",
+            "rate's",
+            "repeat: players",
+            "policy",
+            "log-loss",
+            "rate's",
+        ],
+        rows,
+    )
     return lines

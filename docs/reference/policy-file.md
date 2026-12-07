@@ -35,7 +35,14 @@ The header holds:
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
-  only a policy with entities and without the strategy summary.
+  only a policy with entities and without the strategy summary. `quantities`,
+  the buckets of how many units a factory order queues, is 0 (or missing) for
+  a policy without the factory queue's heads.
+
+`factory_queue`
+: Only with the factory queue's heads: `units`, the units the library queues
+  for each quantity bucket
+  ([`context-dataset.md`](context-dataset.md#how-many-units-a-factory-order-queued-and-repeat)).
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
@@ -87,8 +94,9 @@ a library:
    from the torso and the order before it, `What` the answer's logits; once
    the answer is chosen, `Given` the state the other heads read: `Stop`,
    `Facing`, `Targets` (the units' slots, then the features'), `Spots`,
-   `Anchors` (the builder, the previous order, the units, the spots) and
-   `Cells` around one anchor.
+   `Anchors` (the builder, the previous order, the units, the spots), `Cells`
+   around one anchor, and for a factory's order `Quantity` (a logit for each
+   bucket) and `Repeat`.
 
 A logit that cannot be chosen (no entity in the slot, an enemy unit as an
 anchor) is −10⁹, as in PyTorch. One file is read once per process and shared
@@ -97,10 +105,10 @@ by its AIs.
 ## Test vectors
 
 `tests/models/policy_vectors.json` holds 4 decisions of a small network with
-random weights (`policy_vectors.r8policy`, 33 KB) on random inputs: units of
-every side, task and flag, health known and not, wrecks and other features,
-metal spots of every state, and batches of one to three orders with and
-without places. Each decision has:
+random weights and the factory queue's heads (`policy_vectors.r8policy`, 33
+KB) on random inputs: units of every side, task and flag, health known and
+not, wrecks and other features, metal spots of every state, and batches of one
+to three orders with and without places. Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity
@@ -109,8 +117,9 @@ without places. Each decision has:
 `orders`
 : For each order of the batch, given the orders before it: its `answer` and
   place (`dx`, `dz`, `has_place`), and the logits of `what`, `stop`, `facing`,
-  `target`, `spot` and `anchors`, and of `cell` around the `anchor` the
-  network finds most likely.
+  `target`, `spot` and `anchors`, of `cell` around the `anchor` the network
+  finds most likely, and with the factory queue's heads of `quantity` and
+  `repeat`.
 
 The library must reproduce every logit within `tolerance` (2 × 10⁻⁴ of the
 value, at least of 1). `ai/native/test_policy.cpp` checks them on every build
