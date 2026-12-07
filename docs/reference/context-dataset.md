@@ -862,6 +862,32 @@ view sees, it looks up the latest observation, which carries the frame of the
 last health reading and of the last build reading, and it discards readings
 from an earlier life of the same unit ID. The queries run two games at a time.
 
+#### Build progress of structures under construction
+
+The `places` keep no rows of structures, so a structure under construction
+would be at 0 until it is finished. The bot's library sees the progress of the
+team's and its allies' structures, so the views take it from a table beside
+the timelines, `builds` (`entities.BUILD_SCHEMA`: `unit_id`, `frame`,
+`build_pct`), which the policy table does not keep. `policy prepare` reads it
+from the snapshots of the games' state tables (`--state-dir`, those the policy
+table was built from; `samples.game_builds`), and `GameEntities` takes it as
+`tables["builds"]`.
+
+Each own or allied structure under construction then has the last whole
+percentage of its current life (the engine records one every 150 frames, about
+five seconds, rounded down): 0 before the first reading, 1 once finished.
+Enemy structures keep 0, and the health and the age of the place of any
+structure under construction still differ from the library's, which reads them
+from the same snapshots. Without `builds` the views are as before, which the
+army's views still are.
+
+The samples written this way (`policy_samples_v4`, format
+`reason8.policy-samples/3`, `settings.friendly_build_progress` in the
+manifest) match an independent rebuild from the replays on the 50 games of the
+first two validation chunks. A network trained on them had a held-out loss of
+7.90 against 7.97 for the same samples without the progress, and played the
+same.
+
 ### Strategies
 
 `strategies.parquet` has one row per player: `opening` (the first ten units
