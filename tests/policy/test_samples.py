@@ -1,7 +1,11 @@
 """Tests for the samples of the neural policy: places as anchors and cells, order kinds."""
 
 import numpy as np
+import polars as pl
 
+from reason8.context.entities import BUILD_SCHEMA
+from reason8.context.table import state_stem
+from reason8.headless import tables
 from reason8.policy import samples
 
 
@@ -79,3 +83,30 @@ def test_a_chunk_is_there_whole_or_not_at_all(tmp_path):
     # written again, it replaces what was there
     samples.write_part(out, {samples.LAST_ARRAY: np.arange(2)})
     assert sorted(path.name for path in out.iterdir()) == [f"{samples.LAST_ARRAY}.npy"]
+
+
+def test_builds_are_the_structures_snapshots_seen_with_health(tmp_path):
+    replay = "2026-11-01_10-00-00-000_map_engine"
+    policy, states = tmp_path / "policy", tmp_path / "states"
+    (policy / "timelines" / "units").mkdir(parents=True)
+    pl.DataFrame({"match_id": [7, 8], "replay": [replay, "another"]}).write_parquet(
+        policy / "games.parquet"
+    )
+    # unit 1 is a structure, unit 2 moves, unit 3 is a structure of another game
+    pl.DataFrame(
+        {"match_id": [7, 7, 8], "unit_id": [1, 2, 3], "moves": [False, True, False]}
+    ).write_parquet(policy / "timelines" / "units" / "validation.parquet")
+    path = tables.table_path(state_stem(states, replay), "units")
+    path.parent.mkdir(parents=True)
+    pl.DataFrame(
+        {
+            "unit_id": [1, 1, 1, 2, 3],
+            "frame": [150, 300, 450, 150, 150],
+            "health_pct": [10, None, 30, 50, 60],
+            "build_pct": [5, 50, None, 20, 70],
+        }
+    ).write_parquet(path)
+    found = samples.game_builds(policy, states, "validation", [7])
+    assert found.schema == pl.Schema(BUILD_SCHEMA)
+    # the reading without health is of a radar contact; a missing percentage counts as 0
+    assert found.rows() == [(7, 1, 150, 5), (7, 1, 450, 0)]

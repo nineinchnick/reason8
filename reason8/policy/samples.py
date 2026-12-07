@@ -14,7 +14,9 @@ the strategy
     roles the team had at minutes 10 and 20, with whether the game reached that minute.
 the entities
     as the team had them at the step's state frame (`reason8.context.entities`; made for
-    all the steps of some games at once by `reason8.context.team_views_sql`), placed
+    all the steps of some games at once by `reason8.context.team_views_sql`), with the
+    build progress of the team's and its allies' structures under construction read from
+    the snapshots of the games' state tables (`game_builds`), placed
     relative to the builder: the `MAX_UNITS` units and `MAX_FEATURES` features nearest to
     it, and every metal spot of the map with who holds it.
 the orders
@@ -56,18 +58,20 @@ import polars as pl
 
 from reason8.context import builders, inputs_and_answers, team_views_sql, views_sql
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
-from reason8.context.entities import ALLY, FREE, OWN, TAKEN_OWN
+from reason8.context.entities import ALLY, BUILD_SCHEMA, FREE, OWN, TAKEN_OWN, build_rows
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
-from reason8.context.table import PLAYER
+from reason8.context.table import PLAYER, state_dir, state_stem
+from reason8.headless import tables as state_tables
 from reason8.models.ngram import UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 
-#: The folder of the samples under the data directory's cache: those the policy the bot
-#: plays was trained on.
-NAME = "policy_samples_v2"
-FORMAT = "reason8.policy-samples/1"
+#: The folder `prepare` writes the samples to under the data directory's cache. Its
+#: samples have the observed build progress of the team's structures under construction,
+#: which those of ``policy_samples_v2`` (format 1) lack.
+NAME = "policy_samples_v4"
+FORMAT = "reason8.policy-samples/3"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -189,6 +193,42 @@ STEP_COLUMNS = [
 
 def cache_dir(name: str = NAME) -> Path:
     return data_dir() / "cache" / name
+
+
+def game_builds(
+    policy_dir: Path, states: Path, split: str, match_ids: Sequence[int]
+) -> pl.DataFrame:
+    """The ``builds`` (`BUILD_SCHEMA`) of the games `match_ids` of a split of the policy
+    table, from the snapshots of their state tables in `states`: those of the structures
+    alone, since the snapshots hold every unit that moves too."""
+    games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id", "replay"]).filter(
+        pl.col("match_id").is_in(list(match_ids))
+    )
+    structures = (
+        pl.scan_parquet(policy_dir / "timelines" / "units" / f"{split}.parquet")
+        .filter(pl.col("match_id").is_in(list(match_ids)), ~pl.col("moves"))
+        .select("match_id", "unit_id")
+        .unique()
+        .collect()
+    )
+    found = []
+    for match_id, replay in games.iter_rows():
+        path = state_tables.table_path(state_stem(states, replay), "units")
+        if not path.is_file():
+            raise FileNotFoundError(f"{path}: the snapshots of a game of the policy table")
+        ids = structures.filter(pl.col("match_id") == match_id)["unit_id"]
+        snapshots = (
+            pl.scan_parquet(path)
+            .select("unit_id", "frame", "health_pct", "build_pct")
+            .filter(pl.col("unit_id").is_in(ids.implode()))
+            .collect()
+        )
+        found.append(
+            build_rows(snapshots)
+            .with_columns(pl.lit(match_id, pl.Int64).alias("match_id"))
+            .select(list(BUILD_SCHEMA))
+        )
+    return pl.concat(found) if found else pl.DataFrame(schema=BUILD_SCHEMA)
 
 
 @dataclass
@@ -690,12 +730,15 @@ def part_samples(
     late_share: float = 1.0,
     sql_threads: int = SQL_THREADS,
     sql_memory: str = SQL_MEMORY,
+    states: Path | None = None,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
     directory `out` as one NumPy file per array; their count and how long it took. The
     training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`). What
     a team had at each step comes from DuckDB, `GAMES_PER_RUN` games at a time, with
-    `sql_threads` threads and `sql_memory` of memory."""
+    `sql_threads` threads and `sql_memory` of memory, and the build progress of its
+    structures from the state tables in `states` (by default `state_dir`)."""
+    states = states or state_dir()
     started = time.monotonic()
     columns = list(dict.fromkeys([*STEP_COLUMNS, *inputs.numeric, *inputs.categorical]))
     steps = kept_steps(
@@ -740,6 +783,7 @@ def part_samples(
                 moments.filter(pl.col("match_id").is_in(together)),
                 dataset.vocabulary,
                 dataset.extractors,
+                game_builds(policy_dir, states, split, together),
             )
             team_views_sql.run_queries(connection)
         game = team_views_sql.GameViews(connection, match_id[0])
@@ -855,12 +899,15 @@ def prepare(
     log=lambda message: print(message, file=sys.stderr, flush=True),
     sql_threads: int = SQL_THREADS,
     sql_memory: str = SQL_MEMORY,
+    states: Path | None = None,
 ) -> dict[str, Any]:
     """Write the samples of every split of the decision table `table_dir` and the policy
     table `policy_dir` to `out`, with the inputs of `inputs_file` (by default the definition
     the models share), using `workers` processes; the manifest written next to them. The
     training split keeps its steps after `LATE_FRAME` at `late_share`. Each process has
-    `sql_threads` threads and `sql_memory` of memory for DuckDB besides.
+    `sql_threads` threads and `sql_memory` of memory for DuckDB besides. The build progress
+    of structures comes from the state tables in `states` (by default `state_dir`), those
+    the policy table was built from.
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
@@ -907,6 +954,7 @@ def prepare(
                     late_share,
                     sql_threads,
                     sql_memory,
+                    states,
                 )
             )
         for future in futures:
@@ -923,6 +971,7 @@ def prepare(
         "code": _code_version(),
         "decision_table": str(table_dir.name),
         "policy_table": str(policy_dir.name),
+        "state": str((states or state_dir()).name),
         "inputs_and_answers": definition.name,
         "inputs": inputs.to_json(),
         "settings": {
@@ -934,6 +983,7 @@ def prepare(
             "cell": CELL,
             "late_frame": LATE_FRAME,
             "late_share": late_share,
+            "friendly_build_progress": True,
         },
         "samples": {
             split: sum(

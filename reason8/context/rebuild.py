@@ -129,7 +129,14 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
         steps = data_dir() / "scratch" / f"{cache.name}-steps"
         log(f"writing {cache} with {workers} processes (steps in {steps})")
         policy_samples.prepare(
-            decisions, tables, args.inputs, cache, workers, steps_dir=steps, log=log
+            decisions,
+            tables,
+            args.inputs,
+            cache,
+            workers,
+            steps_dir=steps,
+            log=log,
+            states=args.state_dir,
         )
 
 
