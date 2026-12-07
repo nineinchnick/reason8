@@ -23,6 +23,11 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - One branch and one PR per issue; link it with `Closes #N` (or `Part of #N`).
 - Push and open the PR without asking. The maintainer reviews and merges on
   GitHub; never merge, and never push to `main`.
+- Verify a PR before asking for review: run everything it changes, including
+  the steps it needs beyond the tests (a sample build, a training, games), and
+  put the results in the description. A PR that still waits on such a step is
+  a draft, with one line saying which step; it becomes ready for review once
+  the step has run and its result is in.
 - A PR can have several commits, each one a self-contained step.
 - Before opening a PR that changes the bot's library or scripts (`ai/`), have
   it reviewed by an agent that did not write it, and fix what it finds or list
