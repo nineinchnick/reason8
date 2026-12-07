@@ -10,7 +10,11 @@ With `Shape.attention_layers` above zero the encoded entities attend to each oth
 before the pointers read them: each entity's encoding becomes a mix of its own and of the
 encodings of the entities it finds relevant. One more token, made from the team's vector
 and the strategy (which hold the deciding builder), goes in with them so that what the
-builder is shapes what is attended to. With none, as by default, no entity sees another.
+builder is shapes what is attended to. With `Shape.attention_nearest` above zero only that
+many entities, the nearest to the builder of all three kinds, attend to each other (and
+to the context); the others keep their own encoding, so that they are still pooled and can
+still be pointed at, and the cost of a decision no longer grows with the entities it sees.
+With no layers, as by default, no entity sees another.
 
 The orders of a batch are decided one after the other. For order k the torso is combined
 with the previous order of the batch (its answer and where it was) and gives:
@@ -73,12 +77,15 @@ class Shape:
     use_strategy: bool = True
     attention_layers: int = 0  # layers of attention between the entities
     attention_heads: int = 4
+    attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
 
     def to_json(self) -> dict:
         document = asdict(self)
+        # files of policies without these stay as they were
         if self.attention_layers == 0:
-            # files of policies without attention stay as they were
             del document["attention_layers"], document["attention_heads"]
+        if self.attention_nearest == 0:
+            del document["attention_nearest"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -326,31 +333,44 @@ class Policy(nn.Module):
         if self.shape.use_entities:
             entities = self.entities(batch)
             if self.shape.attention_layers > 0:
-                entities = self.attend(entities, torch.cat(parts, dim=-1))
+                entities = self.attend(entities, torch.cat(parts, dim=-1), batch)
             for group in ("units", "features", "spots"):
                 parts.append(_pool(entities[group], entities[f"{group}_present"]))
         return self.torso(torch.cat(parts, dim=-1)), entities
 
-    def attend(self, entities: dict, context: torch.Tensor) -> dict:
+    def attend(
+        self, entities: dict, context: torch.Tensor, batch: Mapping[str, torch.Tensor]
+    ) -> dict:
         """`entities` after they attended to each other and to a token made of `context`,
-        the torso's inputs other than the entities (the team's vector and the strategy)."""
+        the torso's inputs other than the entities (the team's vector and the strategy);
+        with `Shape.attention_nearest`, only that many, the nearest to the builder."""
         groups = ("units", "features", "spots")
-        tokens = torch.cat(
-            [self.context(context).unsqueeze(1), *(entities[group] for group in groups)], dim=1
-        )
-        present = torch.cat(
-            [
-                torch.ones_like(entities["units_present"][:, :1]),
-                *(entities[f"{group}_present"] for group in groups),
-            ],
-            dim=1,
-        )
+        rows = torch.cat([entities[group] for group in groups], dim=1)
+        present = torch.cat([entities[f"{group}_present"] for group in groups], dim=1)
+        nearest = self.shape.attention_nearest
+        chosen = None
+        if 0 < nearest < rows.shape[1]:
+            dx = torch.cat([batch[f"{group}_dx"] for group in groups], dim=1).float()
+            dz = torch.cat([batch[f"{group}_dz"] for group in groups], dim=1).float()
+            distance = (dx * dx + dz * dz).masked_fill(~present, float("inf"))
+            chosen = distance.topk(nearest, dim=1, largest=False).indices
+            tokens = torch.gather(rows, 1, chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1]))
+            attending = torch.gather(present, 1, chosen)
+        else:
+            tokens, attending = rows, present
+        tokens = torch.cat([self.context(context).unsqueeze(1), tokens], dim=1)
+        attending = torch.cat([torch.ones_like(attending[:, :1]), attending], dim=1)
         for layer in self.attention:
-            tokens = layer(tokens, present)
-        tokens = self.attention_norm(tokens)
+            tokens = layer(tokens, attending)
+        if chosen is None:
+            rows = tokens[:, 1:]
+        else:
+            index = chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1])
+            rows = rows.scatter(1, index, tokens[:, 1:].to(rows.dtype))
+        rows = self.attention_norm(rows)
         sizes = [entities[group].shape[1] for group in groups]
         attended = dict(entities)
-        attended.update(zip(groups, tokens[:, 1:].split(sizes, dim=1), strict=True))
+        attended.update(zip(groups, rows.split(sizes, dim=1), strict=True))
         return attended
 
     def orders(
@@ -487,6 +507,8 @@ def multiply_adds(shape: Shape) -> int:
         total += 3 * shape.query * (samples.MAX_UNITS + samples.MAX_FEATURES + samples.ANCHORS)
         if shape.attention_layers > 0:
             tokens = 1 + sum(counts.values())
+            if shape.attention_nearest > 0:
+                tokens = 1 + min(shape.attention_nearest, tokens - 1)
             for layer in model.attention:
                 once = sum(
                     m.in_features * m.out_features
