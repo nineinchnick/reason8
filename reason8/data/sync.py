@@ -28,15 +28,18 @@ A batch in another state format writes to a folder of its own, ``state-<name>`` 
 only when it is named (``reason8 sync pull state-v8``).
 
 A file is copied when the other side doesn't have it or has it with a different size; nothing is
-ever deleted on either side. Other files in these directories (``.part`` downloads, leftovers of
-earlier formats, files in the wrong partition) are not copied, and data files outside the date
-partitions (the earlier, flat layout) stop the sync until they have been
-moved. The bookkeeping files (``manifest.parquet``, ``_index.jsonl``) are merged instead of
-copied, so rows written on different machines all survive: manifest rows by match, the later
-``updated_at`` winning; index entries by replay file, the copied side winning. ``--match``
-(file names) and ``--since``/``--until`` (partitions; ``--until`` is exclusive) copy only some
-data files and leave the bookkeeping files alone; areas without partitions have no files in a
-date range. ``push`` writes only to the bucket and ``pull`` only to the data directory.
+ever deleted on either side. All the copies of a run share one pool of ``--jobs`` threads, which
+also send the parts of large files (S3 multipart transfers); a file whose transfer was
+interrupted is missing on the other side and is copied again, whole, by the next run. Other
+files in these directories (``.part`` downloads, leftovers of earlier formats, files in the
+wrong partition) are not copied, and data files outside the date partitions (the earlier, flat
+layout) stop the sync until they have been moved. The bookkeeping files (``manifest.parquet``,
+``_index.jsonl``) are merged instead of copied, so rows written on different machines all
+survive: manifest rows by match, the later ``updated_at`` winning; index entries by replay file,
+the copied side winning. ``--match`` (file names) and ``--since``/``--until`` (partitions;
+``--until`` is exclusive) copy only some data files and leave the bookkeeping files alone; areas
+without partitions have no files in a date range. ``push`` writes only to the bucket and
+``pull`` only to the data directory.
 """
 
 from __future__ import annotations
@@ -45,8 +48,8 @@ import argparse
 import fnmatch
 import re
 import sys
+import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
@@ -221,23 +224,18 @@ def sync_area(
         bytes=sum(source_sizes[path] for path in to_copy),
     )
 
-    def copy(path: str) -> None:
-        relative_path = f"{area_name}/{path}"
-        if direction == PUSH:
-            bucket.upload(local_directory / path, relative_path)
-        else:
-            (local_directory / path).parent.mkdir(parents=True, exist_ok=True)
-            if not bucket.download(relative_path, local_directory / path):
-                raise FileNotFoundError(f"s3://{bucket.name}/{bucket.key(relative_path)}")
-        log(f"{direction} {relative_path} ({source_sizes[path] / 1e6:.2f} MB)")
-
     if dry_run:
         for path in to_copy:
             log(f"would {direction} {area_name}/{path} ({source_sizes[path] / 1e6:.2f} MB)")
     else:
-        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-            for _ in pool.map(copy, to_copy):
-                pass
+        copy_files(
+            bucket,
+            [(f"{area_name}/{path}", source_sizes[path]) for path in to_copy],
+            direction,
+            local_directory.parent,
+            jobs,
+            log,
+        )
 
     selected = match is not None or since is not None or until is not None
     for name, merge in area.merged_files.items() if not selected else ():
@@ -245,6 +243,40 @@ def sync_area(
             summary.merged.append(name)
             log(f"{'would merge' if dry_run else 'merged'} {area_name}/{name} ({direction})")
     return summary
+
+
+def copy_files(
+    bucket: Bucket,
+    to_copy: list[tuple[str, int]],
+    direction: str,
+    root: Path,
+    jobs: int,
+    log: Callable[[str], None],
+) -> None:
+    """Copy files given by path relative to the data directory, logging each one copied."""
+    sizes = dict(to_copy)
+    count = 0
+    lock = threading.Lock()
+
+    def done(relative_path: str) -> None:
+        nonlocal count
+        with lock:
+            count += 1
+            log(
+                f"{direction} [{count}/{len(sizes)}] {relative_path} "
+                f"({sizes[relative_path] / 1e6:.2f} MB)"
+            )
+
+    if direction == PUSH:
+        bucket.upload_files(
+            ((root / relative_path, relative_path) for relative_path in sizes), jobs, done
+        )
+    else:
+        for relative_path in sizes:
+            (root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        bucket.download_files(
+            ((relative_path, root / relative_path) for relative_path in sizes), jobs, done
+        )
 
 
 def merge_file(
@@ -312,7 +344,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--jobs",
         type=int,
         default=DEFAULT_JOBS,
-        help=f"parallel transfers (default {DEFAULT_JOBS})",
+        help=f"threads for all the transfers, parts of large files included (default "
+        f"{DEFAULT_JOBS})",
     )
     parser.add_argument("--dry-run", action="store_true", help="list what would be copied")
 

@@ -6,7 +6,7 @@ import pytest
 
 from reason8 import cli
 from reason8.data.download import MANIFEST_NAME, manifest_bytes, merge_manifests, read_manifest
-from reason8.data.storage import Bucket, configured_bucket
+from reason8.data.storage import MULTIPART_SIZE, Bucket, configured_bucket
 from reason8.data.sync import PULL, PUSH, is_area_name, sync_area
 from reason8.paths import LayoutError, partitioned_name
 from reason8.replays.parse import index_text, merge_indexes, parse_index
@@ -300,3 +300,32 @@ def test_state_areas_copy_state_files_and_their_tables(bucket, tmp_path):
 )
 def test_area_names(area_name, expected):
     assert is_area_name(area_name) is expected
+
+
+def write_file(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def test_large_files_go_in_parts_and_come_back_whole(bucket, tmp_path):
+    data = bytes(range(256)) * (MULTIPART_SIZE // 256 * 2 + 3)
+    write_file(tmp_path / "matches" / "large.parquet", data)
+    assert sync(bucket, tmp_path, "matches", PUSH, jobs=3).bytes == len(data)
+    assert sync(bucket, tmp_path / "elsewhere", "matches", PULL, jobs=3).copied == 1
+    assert (tmp_path / "elsewhere" / "matches" / "large.parquet").read_bytes() == data
+
+
+def test_a_failed_transfer_raises_after_the_others(bucket, tmp_path):
+    put(bucket, "models/there.pt", b"weights")
+    finished = []
+    with pytest.raises(FileNotFoundError, match="missing.pt"):
+        bucket.download_files(
+            [
+                ("models/missing.pt", tmp_path / "missing.pt"),
+                ("models/there.pt", tmp_path / "there.pt"),
+            ],
+            jobs=2,
+            done=finished.append,
+        )
+    assert finished == ["models/there.pt"]
+    assert not (tmp_path / "missing.pt").exists()
