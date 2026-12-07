@@ -50,9 +50,15 @@ are not consulted in the game.
   for its first 2 minutes, it samples only among those that are also at least
   half as likely as the most likely one, so that an unlikely answer cannot be
   the team's first orders
-  ([`opening-draws.md`](../research/opening-draws.md)). When none is left, the
-  builder waits a few seconds and the model decides again; only a unit the
-  model has no answers for is left to BARb.
+  ([`opening-draws.md`](../research/opening-draws.md)). This is a stopgap: the
+  model does not yet judge build power against what a factory can use, and
+  draws a second factory of a type early, when factories are expensive and one
+  is not yet kept busy. Players add one later, when the team's build power
+  outpaces what one factory turns out, or to be closer to a front or behind
+  the enemy's lines. The rule goes when the model has inputs for how busy each
+  factory is and what is queued, and plays no worse without it. When none is
+  left, the builder waits a few seconds and the model decides again; only a
+  unit the model has no answers for is left to BARb.
 - **Guarding a factory:** an assist guards a factory only while the factory is
   the bottleneck: it is building and the team can spend faster than it does
   ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a
