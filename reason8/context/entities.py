@@ -38,6 +38,12 @@ tables (`reason8.headless.tables`):
 ``work``
     what each builder worked on from when (`reason8.headless.tables.WORK_TASKS`).
 
+Besides the timelines, `GameEntities` can take ``builds`` (`BUILD_SCHEMA`): the build
+progress of each snapshot (`build_rows`). The ``places`` keep only units that move, so a
+structure under construction has no reading there; with ``builds`` the team's own and its
+allies' structures get the last one of their life, as the bot's library sees them. The
+policy table does not keep them: the policy's samples read them from the state tables.
+
 `timelines()` makes them from a chunk of games' state tables; `GameEntities` holds one
 game's and gives the entities a team had at a frame (`GameEntities.at`): its own and its
 allies' units, the enemy units in its sight or radar (a unit on radar only has no type), the
@@ -154,6 +160,13 @@ WORK_SCHEMA = {
     "target_unit": pl.Int32,
     "target_feature": pl.Int32,
 }
+#: The build progress of each snapshot (`build_rows`), for `GameEntities`.
+BUILD_SCHEMA = {
+    "match_id": pl.Int64,
+    "unit_id": pl.Int32,
+    "frame": pl.Int32,
+    "build_pct": pl.Int16,
+}
 TIMELINES = {
     "units": UNIT_SCHEMA,
     "places": PLACE_SCHEMA,
@@ -267,6 +280,18 @@ def place_rows(events: pl.DataFrame, snapshots: pl.DataFrame, units: pl.DataFram
         both.join(moving, on=["replay", "unit_id"], how="semi")
         .unique(["replay", "unit_id", "frame"], keep="first", maintain_order=True)
         .sort("replay", "unit_id", "frame")
+    )
+
+
+def build_rows(snapshots: pl.DataFrame) -> pl.DataFrame:
+    """The ``builds`` of `GameEntities` (`BUILD_SCHEMA`, without ``match_id``) from the
+    snapshots of the state's ``units`` table: every unit's build progress at each snapshot
+    it is seen in (with health; an enemy on radar only has none). Most are of units that
+    move; `GameEntities` reads those of structures alone."""
+    return snapshots.filter(pl.col("health_pct").is_not_null()).select(
+        pl.col("unit_id").cast(pl.Int32),
+        pl.col("frame").cast(pl.Int32),
+        pl.col("build_pct").fill_null(0).cast(pl.Int16),
     )
 
 
@@ -504,7 +529,8 @@ class TeamView:
 class GameEntities:
     """The timelines of one game, ready to give the entities at any frame.
 
-    `tables` are the game's rows of each timeline (`TIMELINES`), `teams` maps every team of
+    `tables` are the game's rows of each timeline (`TIMELINES`) and, if any, its ``builds``
+    (`BUILD_SCHEMA`), `teams` maps every team of
     the game to its ally team, `spots` the map's metal spots (``spot``, ``x``, ``z``,
     ``metal``), `vocabulary` the unit types by index, `extractors` the types that extract
     metal."""
@@ -577,6 +603,12 @@ class GameEntities:
         ].to_numpy().astype(np.int64)
         self.health_frame = self.health_key & 0xFFFFFFFF
         self.health_value = _array(health, "health_pct", np.float32, np.nan) / 100
+        builds = tables.get("builds", pl.DataFrame(schema=BUILD_SCHEMA)).sort("unit_id", "frame")
+        self.build_key = (builds["unit_id"].to_numpy().astype(np.int64) << 32) | builds[
+            "frame"
+        ].to_numpy().astype(np.int64)
+        self.build_frame = self.build_key & 0xFFFFFFFF
+        self.build_value = _array(builds, "build_pct", np.float32, 0) / 100
         self._coverage = tables.get("coverage", pl.DataFrame(schema=COVERAGE_SCHEMA))
         self._sighted: dict[int, tuple[np.ndarray, float, int]] = {}
 
@@ -809,6 +841,13 @@ class GameEntities:
         side = np.where(
             self.team[index] == team, OWN, np.where(self.ally_team[index] == ally_team, ALLY, ENEMY)
         ).astype(np.int8)
+        # the team's and its allies' structures being built: the last reading of their life
+        building = (side != ENEMY) & ~finished & ~self.moves[index]
+        reading = self._last(self.build_key, ids[building], frame)
+        read = _pick(self.build_frame, reading, -1) >= self.from_frame[index][building]
+        build[building] = np.where(
+            read, _pick(self.build_value, reading, 0), build[building]
+        ).astype(np.float32)
         types = self.unit_type[index].copy()
         sight = np.where(side == ENEMY, in_los[index], True)
         types[(side == ENEMY) & ~sight] = self.unknown_type

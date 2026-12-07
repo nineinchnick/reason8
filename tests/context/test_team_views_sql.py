@@ -6,6 +6,7 @@ import polars as pl
 
 from reason8.context import team_views_sql, views_sql
 from reason8.context.entities import (
+    BUILD_SCHEMA,
     FEATURE_SCHEMA,
     PLACE_SCHEMA,
     RECLAIM_SCHEMA,
@@ -140,6 +141,13 @@ def timelines() -> dict[str, pl.DataFrame]:
         ],
         schema=WORK_SCHEMA,
     )
+    # build progress of snapshots: the second life of 27 (team 0's) is read from 150, not
+    # from the first (the enemy's); the enemy's 22 and the unit 1, which moves, keep theirs
+    tables["builds"] = pl.DataFrame(
+        [(1, 27, 50, 40), (1, 27, 150, 30), (1, 21, 60, 20), (1, 22, 170, 55), (1, 1, 100, 50)],
+        schema=BUILD_SCHEMA,
+        orient="row",
+    )
     return tables
 
 
@@ -229,7 +237,29 @@ def test_the_tiny_game_has_what_makes_a_view_hard():
     task = dict(zip(units["unit_id"].tolist(), units["task"].tolist(), strict=True))
     assert task[1] == 4 and task[9] == 2 and task[3] == -1
     build = dict(zip(units["unit_id"].tolist(), units["build"].tolist(), strict=True))
-    assert build[2] == 1.0 and build[27] == 0.0
+    assert build[2] == 1.0 and build[27] == np.float32(0.3) and build[1] == 1.0
+    before = game.at(149, 0).units
+    assert dict(zip(before["unit_id"].tolist(), before["build"].tolist(), strict=True))[27] == 0
+    ally = game.at(80, 0).units
+    assert dict(zip(ally["unit_id"].tolist(), ally["build"].tolist(), strict=True))[21] == (
+        np.float32(0.2)
+    )
+    seen = game.at(300, 0).units
+    enemy = dict(zip(seen["unit_id"].tolist(), seen["build"].tolist(), strict=True))[22]
+    assert (
+        enemy
+        == GameEntities(
+            {**timelines(), "builds": pl.DataFrame(schema=BUILD_SCHEMA)},
+            TEAMS,
+            SPOTS,
+            VOCABULARY,
+            EXTRACTORS,
+        )
+        .at(300, 0)
+        .units["build"][seen["unit_id"] == 22][0]
+    )
+    own = game.at(300, 2).units
+    assert own["build"][own["unit_id"] == 22][0] == np.float32(0.55)
     # the enemy's own view: units built in part, and one not begun by any snapshot
     partly = np.unique(game.at(160, 2).units["build"])
     np.testing.assert_allclose(partly, [0.0, 0.1, 0.3, 1.0])

@@ -24,9 +24,10 @@ the timelines of the policy table (`TIMELINES`; ``units``, ``features`` and ``re
 with their rows' order in the table: ``unit_order``, ``feature_order``,
 ``reclaim_order``), ``teams`` (``team``, ``ally_team``), ``spots`` (the metal spots of each
 game's map, with ``spot_index``, their place among them), ``game_moments``
-(``state_frame``, ``team``), and the numbering of types and tasks (`set_numbering`).
-`load_games` has DuckDB read them from the Parquet files of the policy table; `load_frames`
-takes one game's from data frames.
+(``state_frame``, ``team``), ``builds`` (`entities.BUILD_SCHEMA`, the build progress of
+the snapshots, which the policy table does not keep) and the numbering of types and tasks
+(`set_numbering`). `load_games` has DuckDB read them from the Parquet files of the policy
+table, with the builds given; `load_frames` takes one game's from data frames.
 """
 
 from __future__ import annotations
@@ -111,11 +112,18 @@ def load_games(
     moments: pl.DataFrame,
     vocabulary: Sequence[str],
     extractors: Sequence[str],
+    builds: pl.DataFrame | None = None,
 ) -> None:
     """The rows of the games `match_ids` of a split of the policy table in `directory`,
-    read by DuckDB from its Parquet files, and the `moments` to view (``match_id``,
-    ``state_frame``, ``team``). A timeline the table lacks is empty."""
+    read by DuckDB from its Parquet files, the `moments` to view (``match_id``,
+    ``state_frame``, ``team``) and the games' `builds` (`entities.BUILD_SCHEMA`; none
+    without). A timeline the table lacks is empty."""
     set_numbering(connection, vocabulary, extractors)
+    table_of(
+        connection,
+        "builds",
+        pl.DataFrame(schema=entities.BUILD_SCHEMA) if builds is None else builds,
+    )
     games = ", ".join(str(int(match_id)) for match_id in match_ids)
     for name in TIMELINES:
         path = directory / "timelines" / name / f"{split}.parquet"
@@ -169,12 +177,15 @@ def load_frames(
     append: bool = False,
 ) -> None:
     """One game's rows from data frames, as `GameEntities` takes them: its `timelines` (of
-    `match_id`), the ally team of each team and the metal `spots` of its map; and the
+    `match_id`, with its ``builds`` if any), the ally team of each team and the metal
+    `spots` of its map; and the
     `moments` to view, each a frame and a team. With `append` the game is added to those
     loaded before."""
     set_numbering(connection, vocabulary, extractors)
     game = pl.lit(match_id, pl.Int64).alias("match_id")
     frames = {name: timelines[name].with_columns(game) for name in TIMELINES}
+    builds = timelines.get("builds", pl.DataFrame(schema=entities.BUILD_SCHEMA))
+    frames["builds"] = builds.with_columns(game).select(list(entities.BUILD_SCHEMA))
     for name, order in ROW_ORDER.items():
         frames[name] = frames[name].with_row_index(order)
     frames["teams"] = pl.DataFrame(
