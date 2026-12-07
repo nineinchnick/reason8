@@ -58,6 +58,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "skill",
         "skill_source",
         "batch_cap",
+        "factory_queue",
         "metal_spots",
         "first_spot_metal",
         "reaction_band",
@@ -153,6 +154,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "queued_left_out": ("unit", "answer"),
     "carried_out": ("unit", "unit_def", "builder_kind", "answer", "chosen_frame", "queued"),
     "order_ended": ("unit", "unit_def", "builder_kind", "answer", "end", "lasted"),
+    "repeat_off": ("unit", "unit_def", "builder_kind", "answer", "after"),
     "placed_again": (
         "unit",
         "unit_def",

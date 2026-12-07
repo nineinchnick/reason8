@@ -37,7 +37,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(start, "short_name engine built_for options") \
 	KIND(notice, "code text") \
 	KIND(model, "role name file sha256 bytes read_seconds megabytes weights answers inputs " \
-		"skill skill_source batch_cap metal_spots first_spot_metal reaction_band state_format") \
+		"skill skill_source batch_cap factory_queue metal_spots first_spot_metal reaction_band state_format") \
 	KIND(factory_counts, "file unit_types") \
 	KIND(start_position, "map x z position role usual_spots distance reach") \
 	KIND(governor_mode, "mode band") \
@@ -64,6 +64,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(queued_left_out, "unit answer") \
 	KIND(carried_out, "unit unit_def builder_kind answer chosen_frame queued") \
 	KIND(order_ended, "unit unit_def builder_kind answer end lasted") \
+	KIND(repeat_off, "unit unit_def builder_kind answer after") \
 	KIND(placed_again, "unit unit_def builder_kind answer attempt attempts refused_x refused_z x z place") \
 	KIND(not_placed_again, "unit answer reason code") \
 	KIND(barb_ordered, "unit unit_def builder_kind answer") \

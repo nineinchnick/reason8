@@ -7,12 +7,14 @@
 
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
+#include "FactoryQueue.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
 #include "Timing.h"
 
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -533,6 +535,55 @@ void ADamagedTableMakesNoHugeOrder()
 	EXPECT(reason8::FactoryClicks(reason8::DrawUnits(1e300, 0.5)).size() == 5);
 }
 
+void AFactoryQueueIsDrawnInProportionAndEndsItsBatch()
+{
+	const std::vector<int> units = {1, 5, 20};
+	const std::vector<float> logits = {0.f, std::log(2.f), std::log(1.f)};  // 1/4, 1/2, 1/4
+	EXPECT(reason8::ChooseQueue(logits, 0.f, units, 0.2f, 0.9f).units == 1);
+	EXPECT(reason8::ChooseQueue(logits, 0.f, units, 0.3f, 0.9f).units == 5);
+	EXPECT(reason8::ChooseQueue(logits, 0.f, units, 0.74f, 0.9f).units == 5);
+	EXPECT(reason8::ChooseQueue(logits, 0.f, units, 0.76f, 0.9f).units == 20);
+	EXPECT(reason8::ChooseQueue(logits, 0.f, units, 0.999999f, 0.9f).units == 20);
+	const reason8::QueueChoice half = reason8::ChooseQueue(logits, 0.f, units, 0.3f, 0.49f);
+	EXPECT(std::abs(half.bucketProbability - 0.5f) < 1e-6f && half.repeat && std::abs(half.repeatProbability - 0.5f) < 1e-6f);
+	EXPECT(!reason8::ChooseQueue(logits, 0.f, units, 0.3f, 0.51f).repeat);
+	// no threshold: a bucket of 5% is drawn about one time in twenty
+	const std::vector<float> rare = {std::log(95.f), std::log(5.f)};
+	int large = 0;
+	for (int draw = 0; draw < 1000; ++draw) {
+		large += reason8::ChooseQueue(rare, -3.f, {1, 100}, (draw + 0.5f) / 1000.f, 0.5f).units == 100;
+	}
+	EXPECT(large == 50);
+	EXPECT(reason8::ChooseQueue({}, 0.f, {}, 0.5f, 0.5f).units == 1);  // no buckets: one unit
+	// broken outputs: the smallest bucket and no repeat, never the last bucket
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const reason8::QueueChoice broken = reason8::ChooseQueue({nan, 0.f, 1.f}, nan, units, 0.9f, 0.f);
+	EXPECT(broken.units == 1 && !broken.repeat);
+	const float infinite = std::numeric_limits<float>::infinity();
+	EXPECT(reason8::ChooseQueue({0.f, infinite, infinite}, infinite, units, 0.9f, 0.5f).units == 1);
+
+	reason8::OwnOrder order;
+	order.command = reason8::Command::BUILD;
+	order.givenFrame = 1000;
+	reason8::SetFactoryQueue(order, reason8::ChooseQueue(logits, 5.f, units, 0.3f, 0.1f));
+	EXPECT(order.units == 5 && order.repeat == 1 && reason8::EndsBatch(order));
+	EXPECT(order.repeatOffFrame == 1000 + 87 * 30);
+	EXPECT(!reason8::RepeatOffDue(order, 1000 + 87 * 30 - 1) && reason8::RepeatOffDue(order, 1000 + 87 * 30));
+	// switched off, and again while the order lasts: a held command may be dropped
+	reason8::SwitchedOff(order, 1000 + 87 * 30);
+	EXPECT(!reason8::RepeatOffDue(order, 1000 + 2 * 87 * 30 - 1) && reason8::RepeatOffDue(order, 1000 + 2 * 87 * 30));
+	reason8::OwnOrder off = order;
+	reason8::SetFactoryQueue(off, reason8::ChooseQueue(logits, -5.f, units, 0.3f, 0.1f));
+	EXPECT(off.repeat == 0 && off.repeatOffFrame == -1 && !reason8::RepeatOffDue(off, 1'000'000));
+
+	reason8::FactoryRepeats repeats;
+	EXPECT(!repeats.On(7) && repeats.MustChange(7, true) && !repeats.MustChange(7, false));
+	repeats.Set(7, true);
+	EXPECT(repeats.On(7) && !repeats.MustChange(7, true) && repeats.MustChange(7, false));
+	repeats.Forget(7);  // another unit has the id now: off, as BARb leaves a new factory
+	EXPECT(!repeats.On(7));
+}
+
 void UnitsAreQueuedAsAPlayerClicksThem()
 {
 	EXPECT(reason8::FactoryClicks(1) == std::vector<short>({0}));
@@ -629,6 +680,7 @@ int main()
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
+	AFactoryQueueIsDrawnInProportionAndEndsItsBatch();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();

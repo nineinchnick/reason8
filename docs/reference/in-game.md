@@ -522,7 +522,19 @@ Carrying it out
     counts or more (a burst's later clicks fall within 7 frames of the one
     before and do not count, ADR 0004). The order history records one order,
     as the decision table does. A factory's reaction batch counts the units
-    the order queued;
+    the order queued. With a policy that has the factory queue's heads, the
+    policy says how many instead: one of its buckets of units (1, 2, 3, 5, 10,
+    15, 20, 100) and whether the factory is on repeat after the clicks, each
+    drawn in proportion to its probability, without the threshold of the
+    answer's draw (the large buckets are few clicks but many units). Repeat is
+    switched with one command before the clicks, only when the factory's
+    setting must change. A factory on repeat never goes idle, so 87 s after
+    the order (players' median return to a repeating factory) the library
+    switches repeat off, and again every 87 s while the order lasts, as the
+    governor may drop a command it holds; the factory finishes its queue and
+    is decided for when idle. A policy file whose buckets queue more than 100
+    units is refused, and outputs that are not numbers queue one unit without
+    repeat. Such an order ends its batch;
   - a structure of a type the team is building already: help build it (repair
     the unfinished structure) instead of starting another, a factory wherever
     it is, any other structure within 600 of the builder (the distance within

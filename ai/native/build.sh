@@ -156,7 +156,7 @@ barb=recoil/AI/Skirmish/BARb
 cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
 	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
 	"$here/Network.h" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
-	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
+	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/FactoryQueue.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp" \
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp" \
 	"$here/Sha256.h" "$barb/src/"

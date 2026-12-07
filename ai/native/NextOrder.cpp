@@ -7,6 +7,7 @@
 #include "Events.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
+#include "FactoryQueue.h"
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
@@ -230,6 +231,8 @@ public:
 		std::vector<float> given;
 		float stop = 0.f;  // the probability that this is the last order of the batch
 		std::vector<float> facing, targets, spots, anchors;
+		std::vector<float> quantity;  // a factory's queue: a logit per bucket of units
+		float repeat = 0.f;           // and the logit of repeat; empty and 0 without the heads
 	};
 
 	/* One decision: its inputs, and the order of the batch it is at. */
@@ -314,6 +317,10 @@ public:
 		heads.targets = network->Targets(decision.encoded, heads.given, decision.previous);
 		heads.spots = network->Spots(decision.encoded, heads.given);
 		heads.anchors = network->Anchors(decision.encoded, heads.given, decision.previous.hasPlace);
+		if (network->HasFactoryQueue()) {
+			heads.quantity = network->Quantity(heads.given);
+			heads.repeat = network->Repeat(heads.given);
+		}
 		decision.heads.push_back(std::move(heads));
 		return &decision.heads.back();
 	}
@@ -1171,6 +1178,7 @@ public:
 			}
 		}
 		factoryRests.erase(unitId);
+		factoryRepeats.Forget(unitId);
 		if (policyModel != nullptr || snapshots) {
 			SeenLine(unitId, circuit->GetLastFrame());  // the export's created line has its place
 		}
@@ -1512,6 +1520,24 @@ private:
 		order.built = answer;
 		if (Kind(def) == FACTORY) {
 			order.pick = Pick::TARGET;  // made in the factory: no place to choose
+			const PolicyModel::Heads* heads =
+				factoryQueue && policyModel != nullptr && !placingAgain ? policyModel->HeadsFor(answer) : nullptr;
+			if (heads != nullptr && !heads->quantity.empty()) {
+				std::uniform_real_distribution<float> uniform(0.f, 1.f);
+				const float quantityDraw = uniform(random);
+				const QueueChoice choice = ChooseQueue(heads->quantity, heads->repeat,
+					policyModel->Network().QueueUnits(), quantityDraw, uniform(random));
+				SetFactoryQueue(order, choice);
+				order.place = "in the factory, " + std::to_string(order.units) + (order.units == 1 ? " unit" : " units")
+					+ (choice.repeat ? ", on repeat" : "");
+				order.placed = PlaceFacts();
+				order.placed.what = "factory";
+				order.placed.by = "factory_queue";
+				order.placed.probability = choice.bucketProbability;
+				order.placed.repeat = order.repeat;
+				order.placed.repeatProbability = choice.repeatProbability;
+				return order;
+			}
 			const double mean = factoryCounts.Mean(answer, order.givenFrame / static_cast<double>(FRAMES_PER_SEC));
 			order.units = DrawUnits(mean, std::uniform_real_distribution<double>(0.0, 1.0)(random));
 			order.place = "in the factory, " + std::to_string(order.units) + (order.units == 1 ? " unit" : " units")
@@ -2167,6 +2193,9 @@ private:
 		if (placed.mean >= 0.0) {
 			event.Num("mean", placed.mean);
 		}
+		if (placed.repeat >= 0) {
+			event.Bool("repeat", placed.repeat == 1).Num("p_repeat", placed.repeatProbability);
+		}
 		event.End();
 	}
 
@@ -2245,6 +2274,11 @@ private:
 				if (Kind(unit->GetCircuitDef()) == FACTORY) {
 					// as a player clicks them: a ctrl-click for each 20, a shift-click for each 5
 					const springai::AIFloat3 place = unit->GetPos(order.givenFrame);
+					if (order.factoryQueue && order.repeat >= 0 && factoryRepeats.MustChange(order.unitId, order.repeat == 1)) {
+						// repeat before the clicks, as players switch it: one command, only when it changes
+						engineUnit->SetRepeat(order.repeat == 1, 0, INT_MAX);
+						factoryRepeats.Set(order.unitId, order.repeat == 1);
+					}
 					for (short click : FactoryClicks(order.units)) {
 						engineUnit->Build(built->GetDef(), place, order.facing, static_cast<short>(options | click), INT_MAX);
 					}
@@ -2511,6 +2545,13 @@ private:
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}
 		}
+		if (Gone(end)) {
+			factoryRepeats.Forget(order.unitId);
+		} else if (factoryRepeats.On(order.unitId)) {
+			// a repeat left on would cycle the queue under whatever the factory is told next
+			unit->GetUnit()->SetRepeat(false, 0, INT_MAX);
+			factoryRepeats.Set(order.unitId, false);
+		}
 		task->GetManager()->TaskRemoved(task, done);
 		endedTask = nullptr;  // asked for only within TaskRemoved; the address may be reused
 		if (!Gone(end) && unit->GetTask() == task) {
@@ -2580,6 +2621,17 @@ private:
 		std::vector<CCircuitUnit*> idle;
 		for (auto& [unitId, given] : orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit != nullptr && RepeatOffDue(given.order, frame)) {
+				// a player would be back at the factory by now: the queue is finished without
+				// repeat, and the factory is decided for when it goes idle. Sent again while the
+				// order lasts: the governor may drop a command it holds (FactoryQueue.h)
+				unit->GetUnit()->SetRepeat(false, 0, INT_MAX);
+				factoryRepeats.Set(unitId, false);
+				SwitchedOff(given.order, frame);
+				UnitOf(Event(events::Kind::repeat_off), unitId)
+					.Str("answer", given.order.answer)
+					.Int("after", frame - given.order.givenFrame);
+			}
 			if (unit == nullptr || unit->GetTask() != given.task) {
 				continue;
 			}
@@ -2802,14 +2854,15 @@ private:
 			          : "shared with an AI of this process")
 			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
-			+ "; batches of at most " + std::to_string(batchCap));
+			+ "; batches of at most " + std::to_string(batchCap)
+			+ (factoryQueue ? "; factories queue what the policy draws" : ""));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat());
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
-		SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
+		SkillFields(event).Int("batch_cap", batchCap).Bool("factory_queue", factoryQueue).Int("metal_spots", spots.size());
 		if (!spots.empty()) {
 			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
@@ -2837,6 +2890,7 @@ private:
 		if (cap != nullptr && *cap != '\0') {
 			batchCap = std::clamp(std::atoi(cap), 1, policy::SEQUENCE);
 		}
+		factoryQueue = loaded->HasFactoryQueue();
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -3623,6 +3677,8 @@ private:
 	bool entitiesLogged = false;  // the last decision's entities were logged
 	bool logInputs = false;  // the AI option log_inputs: inputs and entities lines
 	int batchCap = BATCH_CAP;
+	bool factoryQueue = false;        // the policy has the factory queue's heads
+	FactoryRepeats factoryRepeats;    // what the bot set its factories' repeat to
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 

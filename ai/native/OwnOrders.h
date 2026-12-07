@@ -168,6 +168,8 @@ struct PlaceFacts {
 	int cells = -1;           // cells tried that cannot be built on
 	int usualRank = 0;        // a usual metal spot's rank, from 1
 	double mean = -1.0;       // a factory order: the units players' orders of the type make
+	int repeat = -1;          // a factory queue's order: whether it sets the factory on repeat
+	float repeatProbability = -1.f;  // the policy's probability of that
 };
 
 /* One order the bot gave a builder or factory. */
@@ -177,6 +179,9 @@ struct OwnOrder {
 	Command command = Command::WAIT;
 	std::string built;   // BUILD: the unit or structure built
 	int units = 1;       // BUILD in a factory: how many units it queues
+	bool factoryQueue = false;  // BUILD in a factory: units and repeat from the policy (FactoryQueue.h)
+	int repeat = -1;            // with factoryQueue: 1 the factory is on repeat after it, 0 off
+	int repeatOffFrame = -1;    // with factoryQueue: when the repeat it set is switched off
 	int targetId = -1;   // a unit or feature
 	int spot = -1;       // an extractor's metal spot
 	bool forAlly = false;  // an extractor ordered on an ally's: the ally's from its start
@@ -212,10 +217,12 @@ struct OwnOrder {
  * only ends by its time (GUARD_FRAMES), which the library follows for the
  * order the builder is on first. A guard is therefore the first and only
  * order of its batch, never a later one (BatchTakes); so is a turret's fight
- * (TurretFightPlace), which never ends. */
+ * (TurretFightPlace), which never ends, and a factory queue's order
+ * (FactoryQueue.h): one decision of a factory gives one order. */
 inline bool EndsBatch(const OwnOrder& order)
 {
-	return order.command == Command::GUARD || order.command == Command::FIGHT || order.command == Command::WAIT;
+	return order.command == Command::GUARD || order.command == Command::FIGHT || order.command == Command::WAIT
+		|| order.factoryQueue;
 }
 
 /* A construction turret's fight goes to a place this far from it on each
