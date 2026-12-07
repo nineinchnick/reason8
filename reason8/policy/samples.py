@@ -361,6 +361,23 @@ def order_kind(row: Mapping[str, Any], extractors: set[str]) -> int:
     return UNRESOLVED_JOB
 
 
+def batch_rows(rows: Sequence[Mapping[str, Any]], start: int) -> range:
+    """The indices in `rows` (policy-table orders of a game sorted by player and
+    ``decision_index``) of the orders of the sample whose step starts at `start`: the
+    orders of its batch from it to the batch's end, at most `SEQUENCE`."""
+    first = rows[start]
+    end = min(start + SEQUENCE, len(rows))
+    for index in range(start + 1, end):
+        row = rows[index]
+        if (
+            row["player_slot"] != first["player_slot"]
+            or row["batch_index"] != first["batch_index"]
+            or row["in_batch"] != first["in_batch"] + index - start
+        ):
+            return range(start, index)
+    return range(start, end)
+
+
 def _empty(count: int) -> dict[str, np.ndarray]:
     sequence = (count, SEQUENCE)
     return {
@@ -542,17 +559,8 @@ def game_samples(
         friendly_all = units["side"] <= ALLY
         arrays["batch_size"][sample] = first["batch_size"]
         previous: tuple[float, float] | None = None
-        for step in range(SEQUENCE):
-            index = start + step
-            if index >= len(rows):
-                break
+        for step, index in enumerate(batch_rows(rows, start)):
             row = rows[index]
-            if step and (
-                row["player_slot"] != slot
-                or row["batch_index"] != first["batch_index"]
-                or row["in_batch"] != first["in_batch"] + step
-            ):
-                break
             kind = order_kind(row, extractors)
             arrays["orders_what"][sample, step] = answer_index.get(row["answer"], unknown)
             arrays["orders_kind"][sample, step] = kind

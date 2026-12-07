@@ -110,3 +110,16 @@ def test_builds_are_the_structures_snapshots_seen_with_health(tmp_path):
     assert found.schema == pl.Schema(BUILD_SCHEMA)
     # the reading without health is of a radar contact; a missing percentage counts as 0
     assert found.rows() == [(7, 1, 150, 5), (7, 1, 450, 0)]
+
+
+def test_a_samples_orders_are_its_batch_from_its_step_on():
+    def order(slot, batch, place):
+        return {"player_slot": slot, "batch_index": batch, "in_batch": place}
+
+    rows = [order(0, 0, 0), order(0, 0, 1), order(0, 0, 2), order(0, 1, 0), order(1, 1, 1)]
+    assert list(samples.batch_rows(rows, 0)) == [0, 1, 2]
+    assert list(samples.batch_rows(rows, 1)) == [1, 2]
+    assert list(samples.batch_rows(rows, 3)) == [3]  # the next player's batch is not its
+    assert list(samples.batch_rows(rows, 4)) == [4]
+    long = [order(0, 0, place) for place in range(samples.SEQUENCE + 3)]
+    assert list(samples.batch_rows(long, 2)) == list(range(2, 2 + samples.SEQUENCE))
