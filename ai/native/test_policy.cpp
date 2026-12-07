@@ -217,6 +217,14 @@ PolicyInputs ReadInputs(const Json::Value& values)
 	Fill(inputs.spotsDz, values["spots_dz"]);
 	Fill(inputs.spotsMetal, values["spots_metal"]);
 	Fill(inputs.spotsState, values["spots_state"]);
+	for (const Json::Value& value : values["queue_what"]) {
+		inputs.queueWhat.push_back(value.asInt());
+	}
+	for (const Json::Value& value : values["queue_units"]) {
+		inputs.queueUnits.push_back(value.asInt());
+	}
+	inputs.factoryRepeat = values["factory_repeat"].asInt() != 0;
+	inputs.factorySince = values.get("factory_since", -1.0).asFloat();
 	return inputs;
 }
 
@@ -356,6 +364,18 @@ void TestMalformedFiles(const std::string& path)
 		{"a factory queue bucket of too many units", [](Json::Value& header) {
 			header["factory_queue"]["units"][0] = 1000000000;
 		}},
+		{"factory visits of other slots than the shape's", [](Json::Value& header) {
+			header["factory_visits"]["queue_slots"] = 3;
+		}},
+		{"a remove class too many", [](Json::Value& header) { header["factory_visits"]["remove_units"].append(5); }},
+		{"a remove class of too many units", [](Json::Value& header) {
+			header["factory_visits"]["remove_units"][1] = 1000000;
+		}},
+		{"no poll frames", [](Json::Value& header) { header["factory_visits"]["poll_frames"] = 0; }},
+		{"polls days apart", [](Json::Value& header) { header["factory_visits"]["poll_frames"] = 30 * 86400; }},
+		{"a queue slot embedding without every slot's row", [](Json::Value& header) {
+			TensorNamed(header, "queue_slot.weight")["shape"][0] = 7;
+		}},
 		{"a quantity head of other buckets", [](Json::Value& header) {
 			header["shape"]["quantities"] = header["shape"]["quantities"].asInt() + 1;
 			header["factory_queue"]["units"].append(100);
@@ -375,6 +395,19 @@ void TestMalformedFiles(const std::string& path)
 	EXPECT(withoutQueue != nullptr && !withoutQueue->HasFactoryQueue());
 	const auto withQueue = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
 	EXPECT(withQueue != nullptr && withQueue->HasFactoryQueue() && withQueue->QueueUnits() == std::vector<int>({1, 5, 20}));
+	// a file without the factory visits' heads is read as before, its torso
+	// without the queue (the vectors' tensors are then the wrong width: refused)
+	error.clear();
+	const auto withVisits = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(withVisits != nullptr && withVisits->HasFactoryVisits() && withVisits->QueueSlots() == 8
+		&& withVisits->PollFrames() == 300 && withVisits->RemoveUnits().size() == 10
+		&& withVisits->RemoveUnits().back() == PolicyNetwork::REMOVE_EVERY);
+	error.clear();
+	const auto withoutVisits = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["shape"]["queue_slots"] = 0;
+		header.removeMember("factory_visits");
+	}), error);
+	EXPECT(withoutVisits == nullptr && error.find("torso.0") != std::string::npos);
 	// a file says which state format its entities are of; one that does not is of format 7
 	error.clear();
 	const auto plain = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
@@ -426,6 +459,16 @@ int main(int argc, char** argv)
 	for (Json::ArrayIndex number = 0; number < decisions.size(); ++number) {
 		const PolicyInputs inputs = ReadInputs(decisions[number]["inputs"]);
 		const PolicyNetwork::Encoded encoded = network->Encode(inputs);
+		const Json::Value& decision = decisions[number];
+		if (decision.isMember("act") != network->HasFactoryVisits()) {
+			Fail("decision " + std::to_string(number) + ": the vectors and the file disagree on the factory visits' heads");
+		} else if (network->HasFactoryVisits()) {
+			const std::string where = "decision " + std::to_string(number);
+			Compare(where + " act", {network->Act(encoded)}, decision["act"], tolerance);
+			Compare(where + " adds", {network->Adds(encoded)}, decision["adds"], tolerance);
+			Compare(where + " visit_repeat", {network->VisitRepeat(encoded)}, decision["visit_repeat"], tolerance);
+			Compare(where + " remove", network->Remove(encoded), decision["remove"], tolerance);
+		}
 		PreviousOrder previous;
 		const Json::Value& given = decisions[number]["orders"];
 		for (Json::ArrayIndex position = 0; position < given.size(); ++position) {
