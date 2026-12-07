@@ -35,7 +35,26 @@ The header holds:
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
-  only a policy with entities and without the strategy summary.
+  only a policy with entities and without the strategy summary. `quantities`,
+  the buckets of how many units a factory order queues, is 0 (or missing) for
+  a policy without the factory queue's heads. `queue_slots`, the slots of a
+  factory's queue the network reads, and `remove_classes`, the classes of
+  `remove`, are 0 (or missing) for a policy without the factory visits' inputs
+  and heads.
+
+`factory_queue`
+: Only with the factory queue's heads: `units`, the units the library queues
+  for each quantity bucket
+  ([`context-dataset.md`](context-dataset.md#how-many-units-a-factory-order-queued-and-repeat)).
+
+`factory_visits`
+: Only with the factory visits' heads: `poll_frames`, how often the library
+  asks a busy factory whether to come back to it (300 frames, 10 s; the
+  library refuses more than an hour); `queue_slots`, as in `shape`;
+  `remove_units`, the units each class of `remove` takes off a slot of the
+  queue, 0 for none and −1 for every unit of it
+  ([`context-dataset.md`](context-dataset.md#coming-back-to-a-busy-factory)):
+  `[0, 1, 2, 3, 5, 10, 15, 20, 100, -1]`.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
@@ -82,13 +101,23 @@ a library:
 
 1. `Encode`: the inputs of one decision, encoded as a sample (`PolicyInputs`),
    give the torso and every unit's, feature's and metal spot's encoding and
-   keys, once per decision;
-2. for each order of the batch, one after the other: `Order` gives the state
+   keys, once per decision. A policy with the factory visits' heads also
+   encodes each slot of the factory's queue (`queue_slot`, the answer's
+   embedding and the units into the layers `queue.0` and `queue.2`), pools
+   them as the entities and reads, after them, whether the factory is on
+   repeat and the seconds since its last order;
+2. in such a policy, from the torso: `Act` (the logit of coming back to the
+   busy factory now), `Adds` (of that visit queueing a unit), `Remove` (the
+   logits of each `remove` class for each slot of the queue: `remove.0`,
+   `remove.2` over the torso and the slot's encoding) and `VisitRepeat`
+   (`visit_repeat`, of the factory being on repeat when the visit ends);
+3. for each order of the batch, one after the other: `Order` gives the state
    from the torso and the order before it, `What` the answer's logits; once
    the answer is chosen, `Given` the state the other heads read: `Stop`,
    `Facing`, `Targets` (the units' slots, then the features'), `Spots`,
-   `Anchors` (the builder, the previous order, the units, the spots) and
-   `Cells` around one anchor.
+   `Anchors` (the builder, the previous order, the units, the spots), `Cells`
+   around one anchor, and for a factory's order `Quantity` (a logit for each
+   bucket) and `Repeat`.
 
 A logit that cannot be chosen (no entity in the slot, an enemy unit as an
 anchor) is −10⁹, as in PyTorch. One file is read once per process and shared
@@ -97,20 +126,29 @@ by its AIs.
 ## Test vectors
 
 `tests/models/policy_vectors.json` holds 4 decisions of a small network with
-random weights (`policy_vectors.r8policy`, 33 KB) on random inputs: units of
-every side, task and flag, health known and not, wrecks and other features,
-metal spots of every state, and batches of one to three orders with and
-without places. Each decision has:
+random weights, the factory queue's heads and the factory visits' heads
+(`policy_vectors.r8policy`, 37 KB) on random inputs: units of every side, task
+and flag, health known and not, wrecks and other features, metal spots of
+every state, and batches of one to three orders with and without places,
+factory queues of one to eight slots and the last decision's empty, of a
+factory never given an order. Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity
-  arrays without their empty slots.
+  arrays without their empty slots; the factory's queue as `queue_what` and
+  `queue_units` (its present slots), `factory_repeat` and `factory_since`.
+
+`act`, `adds`, `remove`, `visit_repeat`
+: The logits of the factory visits' heads: one each for `act`, `adds` and
+  `visit_repeat`, and for `remove` those of every class for each present slot,
+  slot after slot.
 
 `orders`
 : For each order of the batch, given the orders before it: its `answer` and
   place (`dx`, `dz`, `has_place`), and the logits of `what`, `stop`, `facing`,
-  `target`, `spot` and `anchors`, and of `cell` around the `anchor` the
-  network finds most likely.
+  `target`, `spot` and `anchors`, of `cell` around the `anchor` the network
+  finds most likely, and with the factory queue's heads of `quantity` and
+  `repeat`.
 
 The library must reproduce every logit within `tolerance` (2 × 10⁻⁴ of the
 value, at least of 1). `ai/native/test_policy.cpp` checks them on every build

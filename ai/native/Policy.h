@@ -10,7 +10,14 @@
  *   2. for each order of the batch, one after the other: Order gives the
  *      answer's logits from the torso and the order before; Given, once the
  *      answer is chosen, the state the other heads read; then Stop, Facing,
- *      Targets, Spots, Anchors and Cells.
+ *      Targets, Spots, Anchors and Cells, and for a
+ *      factory's order, in a policy that has them, Quantity and Repeat.
+ *
+ * A policy with the factory visits' heads also reads the factory's queue (its
+ * slots, whether it is on repeat, the seconds since its last order) and gives,
+ * from the torso alone, Act, Adds, Remove and VisitRepeat: whether to come
+ * back to a busy factory now, whether that visit queues a unit, what it takes
+ * off each slot of the queue, and whether the factory is on repeat after it.
  *
  * The mask of the answers, the choice and what the game allows come after
  * (NextOrder.cpp). The file and the building blocks are Network.h's; its
@@ -39,6 +46,17 @@
 #include <vector>
 
 namespace reason8 {
+
+/* The most units a bucket of the factory queue may queue: the count file's
+ * most (FactoryCounts.h), the largest bucket training writes. A damaged file
+ * cannot make a factory send thousands of clicks. */
+constexpr int QUEUE_UNITS_MOST = 100;
+/* The most slots of a factory's queue a policy may read: a damaged file cannot
+ * make the library encode thousands. */
+constexpr int QUEUE_SLOTS_MOST = 64;
+/* The longest time between two polls of a busy factory a policy may ask for:
+ * an hour of game time. */
+constexpr int POLL_FRAMES_MOST = 30 * 3600;
 
 inline const char* const POLICY_FORMAT = "reason8.neural-policy/1";
 
@@ -119,6 +137,17 @@ struct PolicyInputs {
 	std::array<float, policy::MAX_SPOTS> spotsMetal{};  // as a half
 	std::array<std::int8_t, policy::MAX_SPOTS> spotsState{};
 
+	/* The factory's queue, for a policy with the factory visits' heads
+	 * (reason8.policy.factory_visits): its unit types in the order each first
+	 * comes in the queue, the unit under construction left out (FactoryQueue.h,
+	 * QueueSlots), each an answer's index and its units; whether it is on
+	 * repeat; the seconds since its last order, -1 for none. Empty for a
+	 * builder that is not a factory. */
+	std::vector<int> queueWhat;
+	std::vector<int> queueUnits;
+	bool factoryRepeat = false;
+	float factorySince = -1.f;
+
 	PolicyInputs()
 	{
 		unitsTask.fill(-1);
@@ -160,6 +189,7 @@ public:
 		std::array<bool, policy::MAX_SPOTS> spotPresent{};
 		std::array<bool, policy::MAX_UNITS> unitFriendly{};
 		std::array<float, policy::TARGETS * 2> targetOffsets{};
+		std::vector<float> queueEncoded;  // slot * entity, the factory queue's present slots
 	};
 
 	/* The policy of the file at `path`; null with `error` set when it is not one. */
@@ -209,6 +239,19 @@ public:
 	const std::vector<std::string>& Extractors() const { return extractors; }
 	const std::vector<std::string>& WorkTasks() const { return workTasks; }
 	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }
+	/* Whether the policy has the factory queue's heads (Quantity and Repeat),
+	 * and the units the library queues for each of Quantity's buckets. */
+	bool HasFactoryQueue() const { return !queueUnits.empty(); }
+	const std::vector<int>& QueueUnits() const { return queueUnits; }
+	/* Whether the policy has the factory visits' inputs and heads (Act, Adds,
+	 * Remove and VisitRepeat); how often the library asks a busy factory, in frames; the slots
+	 * of the queue it sees; the units each class of Remove takes off a slot (0
+	 * none, REMOVE_EVERY every unit of it). */
+	bool HasFactoryVisits() const { return queueSlots > 0; }
+	int PollFrames() const { return pollFrames; }
+	int QueueSlots() const { return queueSlots; }
+	const std::vector<int>& RemoveUnits() const { return removeUnits; }
+	static constexpr int REMOVE_EVERY = -1;
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -318,6 +361,9 @@ public:
 		Pool(parts, encoded.unitEncoded, encoded.unitPresent.data(), policy::MAX_UNITS, entity);
 		Pool(parts, encoded.featureEncoded, encoded.featurePresent.data(), policy::MAX_FEATURES, entity);
 		Pool(parts, encoded.spotEncoded, encoded.spotPresent.data(), policy::MAX_SPOTS, entity);
+		if (HasFactoryVisits()) {
+			EncodeQueue(inputs, entity, encoded.queueEncoded, parts);
+		}
 		encoded.torso = Relu(Linear("torso.2", Relu(Linear("torso.0", parts))));
 
 		Keys("unit_key", encoded.unitEncoded, encoded.unitPresent.data(), policy::MAX_UNITS, entity, encoded.unitKeys);
@@ -363,6 +409,37 @@ public:
 	float Stop(const std::vector<float>& given) const { return Linear("stop", given)[0]; }
 
 	std::vector<float> Facing(const std::vector<float>& given) const { return Linear("facing", given); }
+
+	/* For a factory's order, in a policy with the factory queue's heads: the
+	 * logit of each bucket of how many units it queues (QueueUnits), and the
+	 * logit of the factory being on repeat after it. */
+	std::vector<float> Quantity(const std::vector<float>& given) const { return Linear("quantity", given); }
+	float Repeat(const std::vector<float>& given) const { return Linear("repeat", given)[0]; }
+
+	/* In a policy with the factory visits' heads, from the torso: the logit of
+	 * coming back to the busy factory now, and of that visit queueing a unit. */
+	float Act(const Encoded& encoded) const { return Linear("act", encoded.torso)[0]; }
+	float Adds(const Encoded& encoded) const { return Linear("adds", encoded.torso)[0]; }
+	/* The logit of the factory being on repeat when the visit ends. */
+	float VisitRepeat(const Encoded& encoded) const { return Linear("visit_repeat", encoded.torso)[0]; }
+
+	/* The logits of each class of Remove (RemoveUnits) for each slot of the
+	 * queue the decision was encoded with, slot after slot. */
+	std::vector<float> Remove(const Encoded& encoded) const
+	{
+		const int entity = Get("queue.2.weight").Rows();
+		const int slots = static_cast<int>(encoded.queueEncoded.size()) / std::max(entity, 1);
+		const int classes = static_cast<int>(removeUnits.size());
+		std::vector<float> logits(static_cast<std::size_t>(slots) * classes);
+		std::vector<float> input;
+		for (int slot = 0; slot < slots; ++slot) {
+			input = encoded.torso;
+			const auto begin = encoded.queueEncoded.begin() + static_cast<std::ptrdiff_t>(slot) * entity;
+			input.insert(input.end(), begin, begin + entity);
+			Mlp("remove", input, &logits[static_cast<std::size_t>(slot) * classes]);
+		}
+		return logits;
+	}
 
 	/* The target's logits: the units' slots, then the features'; NEGATIVE where
 	 * there is none. `previous` is the order before this one in the batch. */
@@ -463,6 +540,34 @@ public:
 private:
 	PolicyNetwork() = default;
 
+	/* The factory's queue as Policy.encode_queue encodes it: each present slot
+	 * (at most QueueSlots) on its own, pooled onto `parts` as the entities are,
+	 * then whether the factory is on repeat, whether it ever had an order and the
+	 * logarithm of the seconds since. */
+	void EncodeQueue(const PolicyInputs& inputs, int entity, std::vector<float>& queueEncoded, std::vector<float>& parts) const
+	{
+		const int slots = std::min({static_cast<int>(inputs.queueWhat.size()), static_cast<int>(inputs.queueUnits.size()),
+			queueSlots});
+		queueEncoded.assign(static_cast<std::size_t>(slots) * entity, 0.f);
+		const Tensor& answer = Get("answer.weight");
+		const Tensor& slotEmbedding = Get("queue_slot.weight");
+		std::vector<float> row;
+		for (int slot = 0; slot < slots; ++slot) {
+			row.clear();
+			AppendRow(row, answer, std::clamp(inputs.queueWhat[slot], 0, static_cast<int>(answers.size()) - 1));
+			AppendRow(row, slotEmbedding, slot);
+			row.push_back(std::log1p(static_cast<float>(std::max(inputs.queueUnits[slot], 0))));
+			Mlp("queue", row, &queueEncoded[static_cast<std::size_t>(slot) * entity]);
+		}
+		std::array<bool, QUEUE_SLOTS_MOST> present{};
+		present.fill(true);
+		Pool(parts, queueEncoded, present.data(), slots, entity);
+		const float since = inputs.factorySince;
+		parts.push_back(inputs.factoryRepeat ? 1.f : 0.f);
+		parts.push_back(since >= 0.f ? 1.f : 0.f);
+		parts.push_back(std::log1p(std::max(since, 0.f)) / 5.f);
+	}
+
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
 		Json::Value header;
@@ -511,6 +616,42 @@ private:
 			}
 			for (const Json::Value& task : inputs["work_tasks"]) {
 				workTasks.push_back(task.asString());
+			}
+			const int quantities = header["shape"].get("quantities", 0).asInt();
+			for (const Json::Value& units : header["factory_queue"]["units"]) {
+				queueUnits.push_back(units.asInt());
+			}
+			if (static_cast<int>(queueUnits.size()) != quantities
+				|| std::any_of(queueUnits.begin(), queueUnits.end(),
+					[](int units) { return units < 1 || units > QUEUE_UNITS_MOST; })) {
+				error = "the policy file's factory queue has " + std::to_string(quantities) + " buckets and "
+					+ std::to_string(queueUnits.size()) + " units of 1 to " + std::to_string(QUEUE_UNITS_MOST) + " each";
+				return false;
+			}
+			queueSlots = header["shape"].get("queue_slots", 0).asInt();
+			const int removeClasses = header["shape"].get("remove_classes", 0).asInt();
+			if (queueSlots < 0 || queueSlots > QUEUE_SLOTS_MOST) {
+				error = "the policy file's factory queue has " + std::to_string(queueSlots) + " slots, not 0 to "
+					+ std::to_string(QUEUE_SLOTS_MOST);
+				return false;
+			}
+			if (queueSlots > 0) {
+				const Json::Value& visits = header["factory_visits"];
+				pollFrames = visits["poll_frames"].asInt();
+				for (const Json::Value& units : visits["remove_units"]) {
+					removeUnits.push_back(units.asInt());
+				}
+				if (visits["queue_slots"].asInt() != queueSlots || pollFrames < 1 || pollFrames > POLL_FRAMES_MOST
+					|| static_cast<int>(removeUnits.size()) != removeClasses || removeClasses < 1
+					|| std::any_of(removeUnits.begin(), removeUnits.end(), [](int units) {
+						   return units != REMOVE_EVERY && (units < 0 || units > QUEUE_UNITS_MOST);
+					   })) {
+					error = "the policy file's factory visits are not of its " + std::to_string(queueSlots) + " slots and "
+						+ std::to_string(removeClasses) + " remove classes, a poll every 1 to " + std::to_string(POLL_FRAMES_MOST)
+						+ " frames, and units of -1 or 0 to "
+						+ std::to_string(QUEUE_UNITS_MOST);
+					return false;
+				}
 			}
 			const Json::Value& quantiles = header["skill_quantiles"];
 			for (const std::string& key : quantiles.getMemberNames()) {
@@ -566,8 +707,18 @@ private:
 		const int entity = layer("entities.units.2", unitHidden);
 		layer("entities.features.2", layer("entities.features.0", unitType->Columns() + offsets + 3), entity);
 		layer("entities.spots.2", layer("entities.spots.0", spotState->Columns() + offsets + 1), entity);
-		const int torso = layer("torso.2", layer("torso.0", torsoInput + 6 * entity));
 		const Tensor* answer = need("answer.weight", any, any, answerCount + 1);
+		int queueInput = 0;
+		if (HasFactoryVisits()) {
+			const Tensor* slot = need("queue_slot.weight", any, any, queueSlots);
+			if (!check.Ok()) {
+				error = check.Problem();
+				return false;
+			}
+			layer("queue.2", layer("queue.0", answer->Columns() + slot->Columns() + 1), entity);
+			queueInput = 2 * entity + 3;  // EncodeQueue
+		}
+		const int torso = layer("torso.2", layer("torso.0", torsoInput + 6 * entity + queueInput));
 		const Tensor* position = need("position.weight", any, any, policy::SEQUENCE);
 		if (!check.Ok()) {
 			error = check.Problem();
@@ -579,6 +730,16 @@ private:
 		const int given = layer("given", order + answer->Columns());
 		layer("stop", given, 1);
 		layer("facing", given, 4);
+		if (HasFactoryQueue()) {
+			layer("quantity", given, static_cast<int>(queueUnits.size()));
+			layer("repeat", given, 1);
+		}
+		if (HasFactoryVisits()) {
+			layer("act", torso, 1);
+			layer("adds", torso, 1);
+			layer("visit_repeat", torso, 1);
+			layer("remove.2", layer("remove.0", torso + entity), static_cast<int>(removeUnits.size()));
+		}
 		const int query = layer("target_query", given);
 		layer("unit_key", entity, query);
 		layer("feature_key", entity, query);
@@ -606,6 +767,10 @@ private:
 	std::vector<std::string> extractors;
 	std::vector<std::string> workTasks;
 	std::map<std::string, double> skillQuantiles;
+	std::vector<int> queueUnits;  // by bucket of the factory queue's Quantity; empty without its heads
+	int queueSlots = 0;           // of the factory visits' queue; 0 without their inputs and heads
+	int pollFrames = 0;
+	std::vector<int> removeUnits;  // by class of Remove
 };
 
 }  // namespace reason8
