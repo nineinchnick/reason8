@@ -279,10 +279,22 @@ protected:
 	const Tensor& Get(const std::string& tensorName) const { return tensors.at(tensorName); }
 	bool Has(const std::string& tensorName) const { return tensors.count(tensorName) > 0; }
 
+	/* Eight running sums, one per lane, so that the compiler can keep them in vector
+	 * registers: a single sum is a chain of dependent additions that it may not reorder
+	 * without -ffast-math. The sums are added in a fixed order, so the result does not
+	 * depend on the compiler, but differs from one sum in the last bits. */
 	static float Dot(const float* first, const float* second, int size)
 	{
-		float sum = 0.f;
-		for (int index = 0; index < size; ++index) {
+		constexpr int LANES = 8;
+		float sums[LANES] = {};
+		int index = 0;
+		for (; index + LANES <= size; index += LANES) {
+			for (int lane = 0; lane < LANES; ++lane) {
+				sums[lane] += first[index + lane] * second[index + lane];
+			}
+		}
+		float sum = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + ((sums[4] + sums[5]) + (sums[6] + sums[7]));
+		for (; index < size; ++index) {
 			sum += first[index] * second[index];
 		}
 		return sum;
