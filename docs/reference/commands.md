@@ -11,10 +11,11 @@ order and what each one talks to.
   (`--limit N --since YYYY-MM-DD --until YYYY-MM-DD`, `--retry-missing`,
   `--dry-run`; [workflow](workflows.md#getting-replays-and-match-data)).
 
-`sync push|pull [replays|tables|matches|state|state-NAME]`
-: Copy the data directory to or from the private S3 bucket
-  (`--since YYYY-MM-DD --until YYYY-MM-DD` for some days, `--match`,
-  `--dry-run`).
+`sync push|pull [replays|tables|matches|models|datasets|samples|state|state-NAME]`
+: Copy the data directory to or from the private S3 bucket: with no area, what
+  is expensive to recompute ([what and why](#using-the-s3-bucket);
+  `--since YYYY-MM-DD --until YYYY-MM-DD` for some days, `--match`,
+  `--dry-run` for the files and bytes per area, `--jobs N` threads).
 
 `parse [paths] --jobs N --out DIR --since D --until D --force`
 : Parse replays into the Parquet tables (commands, selections, events, chat,
@@ -218,12 +219,66 @@ opt-in: ask the maintainer for access, configure AWS credentials as usual
 
 ```sh
 export REASON8_S3_URI=s3://<bucket>       # or pass --s3-uri to each command
-uv run reason8 sync pull replays tables   # bucket -> data/
+uv run reason8 sync push --dry-run        # what a push would copy, per area
+uv run reason8 sync push                  # data/ -> bucket: the default areas
+uv run reason8 sync pull                  # bucket -> data/: the same
+uv run reason8 sync pull datasets samples # areas outside the default
 uv run reason8 sync pull tables --since 2026-11-01 --until 2026-11-08  # a week
-uv run reason8 sync push                  # data/ -> bucket: every area
 ```
 
+With no area named, `sync` copies what is expensive to recompute:
+
+`replays`, `matches`
+: The downloaded replays and their manifest, and the match dumps: BAR's
+  servers give one replay a second, and old replays expire there.
+
+`tables`
+: The parsed tables and their index: parsing every replay again takes hours.
+
+`state-v8`
+: The whole games the current tables are built from, re-simulated in the state
+  format the code names: re-simulating them takes days.
+
+`models`
+: Every network and baseline in `models/` (`.pt`, `.r8policy`, `.r8army`,
+  `.json`): each network took GPU hours to train. The `.checkpoint.pt` files
+  of trainings that did not finish are left out.
+
+Other areas are copied only when named:
+
+`datasets`
+: The newest complete version of each derived table in `datasets/`: the
+  decision, policy, army and openings tables. They rebuild from the state in
+  hours, and their formats change often.
+
+`samples`
+: The newest complete version of each sample cache in `cache/`: the samples of
+  the builders' policy and of the army model. They rebuild from the tables in
+  hours, and a new format is often being built.
+
+`state`, other `state-NAME`
+: Re-simulated games in earlier formats: `state` holds the 10-minute games of
+  state format 5.
+
+The newest complete version is the highest-numbered `<name>_v<n>` directory
+that has its `manifest.json`, which every build writes last, on the side
+copied from. A version built on a branch not merged yet goes as soon as it is
+complete, and a new version needs no change to `sync`.
+
+Earlier versions stay local, so the bucket holds one complete copy of each.
+Each version of the builders' samples hard-links the arrays it shares with the
+one before (`policy_samples_v6` with `v4` and `v2`), but S3 has no hard links:
+the three would take about 240 GB there instead of the 86 GB of the newest
+alone. The bucket holds every file of the newest in full, so a pull gives a
+complete cache that needs no earlier version; it takes the full size on disk
+and shares no space with other versions.
+
 `sync` copies files that are missing or differ in size, merges the manifest
-and the parse index, and never deletes anything. With the bucket configured,
+and the parse index, and never deletes anything: a version that is no longer
+the newest stays in the bucket until the maintainer removes it. All the
+transfers of a run share `--jobs` threads (8 by default), which also send the
+parts of large files in parallel. A file whose transfer was interrupted is
+missing on the other side, so running the same command again copies it again,
+whole, and skips what already arrived. With the bucket configured,
 `reason8 download` looks there before asking BAR's servers and uploads what it
 downloads from them.
