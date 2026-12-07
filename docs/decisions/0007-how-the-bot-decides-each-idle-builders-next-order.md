@@ -63,7 +63,9 @@ are not consulted in the game.
   the bottleneck: it is building and the team can spend faster than it does
   ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a
   stopgap on top of the model, which chooses to guard a factory more often
-  than that helps; it is removed when a retrained policy no longer does.
+  than that helps; it is removed when a retrained policy no longer does. The
+  AI option `factory_guard_limits` off plays without it, and without the end
+  of every guard after 60 s, so that games can measure what they do.
 - **Skill:** in the game it is a number we choose, the AI option `skill`;
   empty, it is the 0.9 quantile of the training players' skill, high but
   inside the range seen in training. Skill stays an input only if the bot

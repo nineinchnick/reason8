@@ -370,6 +370,7 @@ def check_events(game: events.GameEvents) -> dict:
     pings = {team: team_pings.summary(counts) for team, counts in sorted(ping_teams.items())}
     for team, found in pings.items():
         errors += team_pings.problems(team, found)
+    last_frame = max((event.frame for event in game.events), default=0)
     governor = budget.governor_events(game.events)
     for team, checked in governor.items():
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
@@ -380,7 +381,8 @@ def check_events(game: events.GameEvents) -> dict:
         "live_state_by_team": dict(sorted(state_lines.items())),
         "reaction_waits_by_team": dict(sorted(waits.items())),
         "next_order_by_team": {
-            team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
+            team: next_order.summary(counts, last_frame)
+            for team, counts in sorted(model_teams.items())
         },
         "army_by_team": army,
         "army": army_answers.total(army) if army else None,

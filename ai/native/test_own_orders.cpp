@@ -592,6 +592,49 @@ void AFactoryIsHelpedOnlyWhenItIsTheBottleneck()
 	EXPECT(reason8::HelperDraw(100.f, 0.f, 300.f) == 0.f);
 }
 
+void FactoryGuardsAreLimitedOnlyWithTheirOption()
+{
+	using reason8::GuardNotNeeded;
+	using reason8::MayGuardFactory;
+	int asked = 0;
+	const auto needed = [&] { ++asked; return true; };
+	const auto notNeeded = [&] { ++asked; return false; };
+	// with the limits: a factory that needs help and does not rest
+	EXPECT(MayGuardFactory(true, 100, 100, needed));
+	EXPECT(!MayGuardFactory(true, 100, 100, notNeeded));
+	asked = 0;
+	EXPECT(!MayGuardFactory(true, 100, 101, needed));  // it rests
+	EXPECT(asked == 0);  // the engine is not read for a resting factory
+	// without them: whenever the policy chooses it, the engine not read
+	EXPECT(MayGuardFactory(false, 100, 101, notNeeded));
+	EXPECT(MayGuardFactory(false, 100, 100, notNeeded));
+	EXPECT(asked == 0);
+
+	// a guard checked every HELP_CHECK_FRAMES ends at the second check in a row
+	// that finds no need
+	const int check = reason8::HELP_CHECK_FRAMES;
+	int count = 0;
+	EXPECT(!GuardNotNeeded(true, check, 1, count, notNeeded));  // it has not lasted a check yet
+	EXPECT(!GuardNotNeeded(true, check + 30, 0, count, notNeeded));  // no check at this second
+	EXPECT(count == 0);
+	EXPECT(!GuardNotNeeded(true, check, 0, count, notNeeded) && count == 1);
+	EXPECT(!GuardNotNeeded(true, 2 * check, 0, count, needed) && count == 0);
+	EXPECT(!GuardNotNeeded(true, 3 * check, 0, count, notNeeded));
+	EXPECT(GuardNotNeeded(true, 4 * check, 0, count, notNeeded));
+	// without the limits it never ends not needed
+	count = 0;
+	asked = 0;
+	for (int frame = check; frame <= 10 * check; frame += check) {
+		EXPECT(!GuardNotNeeded(false, frame, 0, count, notNeeded));
+	}
+	EXPECT(count == 0 && asked == 0);
+
+	// a guard ends after a minute with the limits, never by its time without them
+	EXPECT(reason8::GuardUntilFrame(true, 300) == 300 + reason8::GUARD_FRAMES);
+	EXPECT(reason8::GuardUntilFrame(false, 300) == -1);
+	EXPECT(std::string(reason8::EndName(reason8::End::FACTORY_LOST)) == "factory lost");
+}
+
 void AnIdleRezbotWaitsLongerEachTime()
 {
 	EXPECT(reason8::RezbotWaitFrames(1) == reason8::NOTHING_WAIT_FRAMES);
@@ -643,6 +686,7 @@ int main()
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
+	FactoryGuardsAreLimitedOnlyWithTheirOption();
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();
 	if (failures != 0) {

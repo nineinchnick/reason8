@@ -29,6 +29,9 @@
 --   economy_first        Whether a structure that is not economy is built at
 --                        low priority while the team stalls; on unless turned
 --                        off, so that games can measure the rule.
+--   factory_guard_limits Whether a builder guards a factory only while it is
+--                        the bottleneck, and for at most a minute; on unless
+--                        turned off, so that games can measure the limits.
 
 local options = {
 	{
@@ -260,6 +263,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'Every structure at normal priority',
+			},
+		},
+	},
+	{
+		key = 'factory_guard_limits',
+		name = 'Factory guard limits',
+		desc = 'Whether a builder guards a factory only while the factory is the bottleneck (it builds and the team can spend faster), and for at most a minute.\nkey: factory_guard_limits',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'Guards only of a factory that needs help, ended when it no longer does or after a minute',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'A guard whenever the model chooses one, until the factory is no longer the team\'s',
 			},
 		},
 	},

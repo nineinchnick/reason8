@@ -171,7 +171,7 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`, `economy_first`).
+  `event_file`, `economy_first`, `factory_guard_limits`).
 
 `notice`
 : A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
@@ -185,9 +185,9 @@ The file and the AIs:
   read it), `megabytes` in memory; the policy's `weights`, `answers`,
   `inputs`, `skill`, `skill_source`, `batch_cap`, `metal_spots`,
   `first_spot_metal`, and whether the hand-written rule each AI option
-  switches is on: `economy_first`; the army model's `weights`,
-  `reaction_band`; the policy's and the army model's `state_format`, the state
-  format of the entities the library gives it
+  switches is on: `economy_first`, `factory_guard_limits`; the army model's
+  `weights`, `reaction_band`; the policy's and the army model's
+  `state_format`, the state format of the entities the library gives it
   ([`in-game.md`](in-game.md#the-entities)).
 
 `factory_counts`
@@ -311,9 +311,11 @@ gone only `unit`:
 
 `order_ended`
 : `answer`, `end` (`done`, `unfinished`, `nothing_started`, `stuck`,
-  `timed_out`, `not_needed`, `destroyed`, `given`), `lasted` (frames).
-  `given`: the builder went to another team, given away (the tech seat's
-  second-tier builders) or captured.
+  `timed_out`, `not_needed`, `factory_lost`, `destroyed`, `given`), `lasted`
+  (frames). `factory_lost`: without the guard limits, a guard of a factory
+  that is no longer the team's, usually given or captured. `given`: the
+  builder went to another team, given away (the tech seat's second-tier
+  builders) or captured.
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,

@@ -4,7 +4,7 @@ data needed)."""
 import polars as pl
 import pytest
 
-from reason8.bot import next_order
+from reason8.bot import events, next_order
 from reason8.game.unitdefs import UnitDef
 
 
@@ -310,17 +310,34 @@ def test_guards_are_counted_by_kind_of_builder():
     teams: dict[int, dict] = {}
     for line in lines:
         next_order.count_line(teams, 0, line)
-    guards = next_order.summary(teams[0])["guards"]
+    guards = next_order.summary(teams[0], last_frame=13800)["guards"]
     # the commander's first guard: 100 s, 80 of them in the first 3 minutes (to frame 5400);
-    # the second has not ended
+    # the second is still open when the game ends at frame 13800, 60 s later
     assert guards["commander"] == {
-        "guards": 1,
-        "seconds": 100.0,
+        "guards": 2,
+        "seconds": 160.0,
         "early_seconds": 80.0,
-        "ended": {"not needed": 1},
+        "ended": {"not needed": 1, "game over": 1},
     }
     assert guards["tower"]["seconds"] == 60.0 and guards["tower"]["early_seconds"] == 0.0
     assert "open_guards" not in next_order.summary(teams[0])
+    # without the game's end, an open guard ends at the team's last record
+    assert next_order.summary(teams[0])["guards"]["commander"]["seconds"] == 100.0
+    assert teams[0]["open_guards"]  # the summary leaves the counts as they were
+
+
+def test_a_guard_without_limits_open_at_the_end_is_counted():
+    teams: dict[int, dict] = {}
+    for event in (
+        events.make("order", 1800, 0, 0, unit=5, builder_kind="construction", command="guard"),
+        events.make("state", 1830, 0, 0),
+    ):
+        next_order.count_event(teams, event)
+    guards = next_order.summary(teams[0], last_frame=36000)["guards"]
+    assert guards["construction"]["guards"] == 1
+    assert guards["construction"]["seconds"] == 1140.0
+    assert guards["construction"]["early_seconds"] == 120.0
+    assert guards["construction"]["ended"] == {"game over": 1}
 
 
 def test_turrets_on_fight_take_no_decisions():

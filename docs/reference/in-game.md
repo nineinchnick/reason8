@@ -589,6 +589,15 @@ Carrying it out
   build a structure under construction is not checked: it ends when the
   structure is done.
 
+  The AI option `factory_guard_limits` off switches these limits off: every
+  factory of the team in reach is a target for `assist`, and a guard lasts
+  until the factory is no longer the team's, or the builder is stuck or gone.
+  A destroyed factory ends the guard in the engine, and the order usually ends
+  `done` when the builder is idle; a factory given or captured (or destroyed
+  just before the once-a-second check sees it first) ends it `factory_lost`. A
+  guard never finishes by itself, so without the limits the builder is not
+  decided for again while its factory stands.
+
   A site where the structure can stand, when none is near the place or the
   builder: the sector of BARb's terrain nearest the place where that kind of
   structure can stand (water for a shipyard or anything else that floats).
@@ -681,20 +690,21 @@ Following it
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again
   (built, the target repaired, reclaimed, resurrected or gone), when a guard
-  has lasted a minute or its factory is no longer the bottleneck, or when the
-  builder has neither moved 32 nor been within reach of its place or target
-  for 20 s: stuck, it is stopped. A build that started nothing (a site or spot
-  the engine refused, or an order it dropped) is placed again without that
-  place, up to three times. An order's command reaches its builder some frames
-  after it is given: the governor may hold it for seconds, and the engine
-  applies an AI's command some frames after it gets it, 25 to 34 in the
-  evaluation's games, which run as fast as the machine plays them. So the
-  library follows the command: an idle event ends the order only once its
-  command was seen in the builder's queue, or the engine said it finished it;
-  before that the event is from before the command. A command the game denies
-  never shows (the game's Lua denies an extractor on a spot where another
-  stands elsewhere): a builder with no command 3 s after the governor let its
-  commands go is idle all the same.
+  has lasted a minute or its factory is no longer the bottleneck (without the
+  guard limits, when its factory is no longer the team's), or when the builder
+  has neither moved 32 nor been within reach of its place or target for 20 s:
+  stuck, it is stopped. A build that started nothing (a site or spot the
+  engine refused, or an order it dropped) is placed again without that place,
+  up to three times. An order's command reaches its builder some frames after
+  it is given: the governor may hold it for seconds, and the engine applies an
+  AI's command some frames after it gets it, 25 to 34 in the evaluation's
+  games, which run as fast as the machine plays them. So the library follows
+  the command: an idle event ends the order only once its command was seen in
+  the builder's queue, or the engine said it finished it; before that the
+  event is from before the command. A command the game denies never shows (the
+  game's Lua denies an extractor on a spot where another stands elsewhere): a
+  builder with no command 3 s after the governor let its commands go is idle
+  all the same.
 
 Carried out
 : An order is carried out once it has lasted a second, or once the builder is
@@ -812,10 +822,10 @@ Events
   (`not_carried_out`, `fell_back`), the orders carried out (`carried_out`) and
   how they ended (`order_ended`: `done`, `unfinished`, the builder idle and
   what it started still under construction, `nothing_started`, `stuck`,
-  `timed_out`, a guard of a minute, `not_needed`, `destroyed` or `given`),
-  waits (`order_wait`), BARb's orders to units left to it (`barb_ordered`) and
-  the team's first contact (`contact`). An order the policy placed says so in
-  its `place`:
+  `timed_out`, a guard of a minute, `not_needed`, `factory_lost`, `destroyed`
+  or `given`), waits (`order_wait`), BARb's orders to units left to it
+  (`barb_ordered`) and the team's first contact (`contact`). An order the
+  policy placed says so in its `place`:
 
   ```json
   {
@@ -874,14 +884,16 @@ Events
   An order ends `done`, `unfinished` (the builder is idle and what it started
   is still under construction), `nothing_started`, `stuck`, `timed_out` (a
   guard of a minute), `not_needed` (a guard of a factory that is no longer the
-  bottleneck), `destroyed` or `given` (the builder went to a teammate)
-  (`order_ended`). A wait has its length (`order_wait`); when something enters
-  a waiting rezbot's reach, a `rezbot_woken` follows. A construction turret
-  put on fight next to its own place is a `tower_on_fight`, which
-  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
-  among the own orders' ends; a turret takes no decisions, so `by_kind` has
-  none for `tower`. When the opening is over (`opening_over`: its factories
-  and extractors), choices are drawn among every answer of 10% or more.
+  bottleneck), `factory_lost` (without the guard limits, a guard of a factory
+  that is no longer the team's), `destroyed` or `given` (the builder went to a
+  teammate) (`order_ended`). A wait has its length (`order_wait`); when
+  something enters a waiting rezbot's reach, a `rezbot_woken` follows. A
+  construction turret put on fight next to its own place is a
+  `tower_on_fight`, which `reason8 bot check` counts as `towers_on_fight`, the
+  end of that order not among the own orders' ends; a turret takes no
+  decisions, so `by_kind` has none for `tower`. When the opening is over
+  (`opening_over`: its factories and extractors), choices are drawn among
+  every answer of 10% or more.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model
@@ -910,7 +922,9 @@ Events
   redrawn, ended at once, placed again and waits, and how they ended
   (`ended`). `guards` counts, per kind of builder, the guards of a factory
   that ended, the seconds they lasted, those of the first three minutes
-  (`early_seconds`) and how they ended. Outside `next_order_by_team`,
+  (`early_seconds`) and how they ended; a guard still open at the game's last
+  frame is counted as ended `game over` there, since without the guard limits
+  one can last to the end of the game. Outside `next_order_by_team`,
   `log_size_by_team` gives each team's lines in the engine log, their bytes
   and the bytes per game minute. A choice drawn again belongs to its decision,
   whose outcome is its last choice's. The share ended at once is read from the

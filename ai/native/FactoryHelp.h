@@ -6,9 +6,10 @@
  * spend faster than the factory spends them. It does not help while the team
  * stalls on metal or energy, or while the factory builds nothing. The bot
  * guards a factory only then, and ends a guard once it no longer holds
- * (NextOrder.cpp). Everything here is read cheaply from the engine: a
- * resource's stored amount, storage, income and pull, and the cost and build
- * time of what the factory builds. */
+ * (NextOrder.cpp), unless the AI option factory_guard_limits turns these
+ * limits off (MayGuardFactory, GuardNotNeeded). Everything here is read
+ * cheaply from the engine: a resource's stored amount, storage, income and
+ * pull, and the cost and build time of what the factory builds. */
 
 #ifndef REASON8_FACTORY_HELP_H
 #define REASON8_FACTORY_HELP_H
@@ -86,6 +87,34 @@ inline bool FactoryNeedsHelp(const Buildee& buildee, const Stock& metal, const S
 	return guarding
 		|| (Lasts(metal, HelperDraw(buildee.metal, buildee.buildTime, buildPower))
 			&& Lasts(energy, HelperDraw(buildee.energy, buildee.buildTime, buildPower)));
+}
+
+/* Whether a helper may guard the team's factory at `frame`. With the guard
+ * limits (`limits`, the AI option factory_guard_limits, on unless turned
+ * off) only when no rest holds the factory (`restsUntil`: a guard of it
+ * ended not needed until HELP_REST_FRAMES before then) and it is the
+ * bottleneck (`needsHelp()`, FactoryNeedsHelp, asked only then: it reads the
+ * engine); without them whenever the policy chooses it. */
+template <typename NeedsHelp>
+bool MayGuardFactory(bool limits, int frame, int restsUntil, NeedsHelp needsHelp)
+{
+	return !limits || (frame >= restsUntil && needsHelp());
+}
+
+/* Whether a running guard, given at `givenFrame`, ends not needed at `frame`
+ * (a second of the game). With the guard limits it is checked every
+ * HELP_CHECK_FRAMES once it has lasted that long, `notNeeded` counting the
+ * checks in a row at which the factory did not need help (`needsHelp()`),
+ * and ends at the second: not in the moment between two of the factory's
+ * units, nor for one second's income. Without them it never does. */
+template <typename NeedsHelp>
+bool GuardNotNeeded(bool limits, int frame, int givenFrame, int& notNeeded, NeedsHelp needsHelp)
+{
+	if (!limits || frame % HELP_CHECK_FRAMES != 0 || frame - givenFrame < HELP_CHECK_FRAMES) {
+		return false;
+	}
+	notNeeded = needsHelp() ? 0 : notNeeded + 1;
+	return notNeeded >= 2;
 }
 
 }  // namespace reason8

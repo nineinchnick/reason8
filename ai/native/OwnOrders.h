@@ -7,7 +7,8 @@
  * free a builder that got stuck. With the commands our own, each is handled
  * here: an order ends when its builder is idle again, when it makes no
  * progress for STUCK_FRAMES, or when a guard has lasted GUARD_FRAMES or its
- * factory is no longer the bottleneck (FactoryHelp.h); a build
+ * factory is no longer the bottleneck (FactoryHelp.h), or, without those
+ * guard limits, is no longer the team's; a build
  * that started nothing is placed again up to PLACE_ATTEMPTS times; a metal
  * spot, a site or a feature belongs to one builder's order at a time. */
 
@@ -62,6 +63,7 @@ enum class End {
 	STUCK,            // no progress for STUCK_FRAMES: stopped
 	TIMED_OUT,        // a guard that lasted GUARD_FRAMES, a wait that was waited out
 	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
+	FACTORY_LOST,     // without the guard limits, a guard of a factory that is no longer the team's
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
 };
@@ -81,6 +83,7 @@ inline const char* EndName(End end)
 		case End::STUCK: return "stuck";
 		case End::TIMED_OUT: return "timed out";
 		case End::NOT_NEEDED: return "not needed";
+		case End::FACTORY_LOST: return "factory lost";
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
 	}
@@ -94,6 +97,16 @@ constexpr float STUCK_DISTANCE = 32.f;
 /* A guard ends after a minute, as BARb's did, so that the bot decides again
  * for the builder instead of leaving it on one factory for the game. */
 constexpr int GUARD_FRAMES = 60 * 30;
+
+/* When a guard given at `givenFrame` ends by its time: GUARD_FRAMES later
+ * with the guard limits (the AI option factory_guard_limits, on unless
+ * turned off), never (-1) without them. A guard never finishes by itself in
+ * the engine, so without them it ends when its factory is destroyed or no
+ * longer the team's, or its builder is stuck or gone. */
+inline int GuardUntilFrame(bool limits, int givenFrame)
+{
+	return limits ? givenFrame + GUARD_FRAMES : -1;
+}
 /* A builder for which the model chose nothing waits this long and is decided
  * for again: 5 s of game time. */
 constexpr int NOTHING_WAIT_FRAMES = 5 * 30;
@@ -209,8 +222,8 @@ struct OwnOrder {
 
 /* Whether no order of a batch may come after `order`: a guard never finishes
  * by itself, so an order queued after it would never be carried out, and it
- * only ends by its time (GUARD_FRAMES), which the library follows for the
- * order the builder is on first. A guard is therefore the first and only
+ * only ends by its time (GUARD_FRAMES) or its factory, which the library
+ * follows for the order the builder is on first. A guard is therefore the first and only
  * order of its batch, never a later one (BatchTakes); so is a turret's fight
  * (TurretFightPlace), which never ends. */
 inline bool EndsBatch(const OwnOrder& order)

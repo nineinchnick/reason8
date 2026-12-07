@@ -414,6 +414,7 @@ def new_team() -> dict:
         # how much of that fell in the first `EARLY_MINUTES`
         "guards": {},
         "open_guards": {},  # by builder unit: (frame, builder kind) of a guard not ended yet
+        "last_frame": 0,  # the last frame a record of the team names
         "towers_on_fight": 0,  # construction turrets put on fight (again after an empty queue)
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
@@ -461,6 +462,10 @@ def count_place(counts: dict, place: Mapping[str, Any]) -> None:
         policy["places"]["site_finder"] += 1
 
 
+#: How a guard still open when the game ends is counted: without the guard limits (the AI
+#: option factory_guard_limits) a guard can last to the end of the game.
+GAME_OVER = "game over"
+
 #: Guards are also counted in the first minutes of the game, where a builder that guards
 #: a factory with nothing to build with holds the opening back.
 EARLY_MINUTES = 3
@@ -507,6 +512,7 @@ def count_line(teams: dict[int, dict], team: int, text: str) -> None:
 def count_event(teams: dict[int, dict], event: Event) -> None:
     """Add one record of the next order to its team's counts."""
     counts = teams.setdefault(event.team, new_team())
+    counts["last_frame"] = max(counts["last_frame"], event.frame)
     kind = event.kind
     if kind == "tower_on_fight":
         counts["towers_on_fight"] += 1
@@ -769,13 +775,27 @@ def own_orders(counts: Mapping) -> dict | None:
     }
 
 
-def summary(counts: Mapping) -> dict:
+def closed_guards(counts: Mapping, last_frame: int | None) -> dict:
+    """The guards of `counts` with those still open counted as ended `GAME_OVER` at the
+    game's last frame: `last_frame`, or the team's last record when it is later or not
+    given."""
+    end = max(last_frame or 0, counts["last_frame"])
+    guards = {
+        kind: {**found, "ended": dict(found["ended"])} for kind, found in counts["guards"].items()
+    }
+    for start, builder_kind in counts["open_guards"].values():
+        count_guard(guards, start, builder_kind, max(end, start), GAME_OVER)
+    return guards
+
+
+def summary(counts: Mapping, last_frame: int | None = None) -> dict:
     """One team's counts with the shares a reader looks for: of the idle builders, how many
     got an order the model decided and that was carried out, how many orders ended at once,
     by kind of answer, and how many were left to BARb; and the same by kind of builder and by
     game minute. When the bot gives its orders' commands itself (``own_orders``), a decision
     without an order is not left to BARb but waits: those are counted as ``without_order``,
-    and only the decisions the model had no answers for are ``left_to_barb``."""
+    and only the decisions the model had no answers for are ``left_to_barb``. Guards still
+    open at the game's `last_frame` are counted as ended there (`closed_guards`)."""
     idle = counts["idle_builders"]
     decided = decisions(counts["events"], counts["carried"])
     left = _tally(status for *_, status in decided)["left_to_barb"]
@@ -815,8 +835,9 @@ def summary(counts: Mapping) -> dict:
         **{
             name: value
             for name, value in counts.items()
-            if name not in ("events", "carried", "own", "own_ends", "open_guards")
+            if name not in ("events", "carried", "own", "own_ends", "open_guards", "last_frame")
         },
+        "guards": closed_guards(counts, last_frame),
         "policy": policy,
         "own_orders": own,
         "orders_chosen": dict(

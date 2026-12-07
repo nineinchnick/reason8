@@ -181,7 +181,8 @@ constexpr int MAX_FEATURES_SEEN = 30000;
  * not that there is no site, which no search said. */
 const char* const SEARCH_REFUSED_REASON = "the site search budget of this decision or frame is used up";
 /* Why an assist cannot be given when the only targets were factories that
- * are not the bottleneck (FactoryHelp.h). */
+ * are not the bottleneck (FactoryHelp.h); never with the AI option
+ * factory_guard_limits off, when every factory is a target. */
 const char* const NO_FACTORY_NEEDS_HELP = "no factory needs help and nothing is under construction";
 /* The engine's command ids a builder's work is read from (the state export's
  * work lines read the engine's worker task). */
@@ -1499,7 +1500,7 @@ private:
 				}
 			}
 			if (order.command == Command::GUARD) {
-				order.untilFrame = order.givenFrame + GUARD_FRAMES;
+				order.untilFrame = GuardUntilFrame(factoryGuardLimits, order.givenFrame);
 			}
 			return order;
 		}
@@ -1994,7 +1995,8 @@ private:
 	 * reachable for one that can.
 	 *   repair: a damaged finished unit of the team or an ally;
 	 *   assist: a unit under construction (help build it), or a factory of the team
-	 *           that is the bottleneck (guard it, FactoryHelp.h);
+	 *           that is the bottleneck (guard it, FactoryHelp.h), any factory of
+	 *           the team with the AI option factory_guard_limits off;
 	 *   reclaim: a feature with metal or energy in it (a rock, a wreck, a tree:
  *            players reclaim trees for energy) that no other order of ours
  *            reclaims;
@@ -2047,7 +2049,9 @@ private:
 				} else if (what == "assist" && isTeam && !ally->GetCircuitDef()->GetBuildOptions().empty()
 					&& !ally->GetCircuitDef()->IsMobile()) {
 					const auto rests = factoryRests.find(ally->GetId());
-					if ((rests == factoryRests.end() || frame >= rests->second) && NeedsHelp(ally->GetId(), def, false)) {
+					const int restsUntil = rests == factoryRests.end() ? frame : rests->second;
+					if (MayGuardFactory(factoryGuardLimits, frame, restsUntil,
+							[&] { return NeedsHelp(ally->GetId(), def, false); })) {
 						add(ally->GetId(), at, "factory " + name, Command::GUARD);
 					} else {
 						++factoriesWithoutNeed;
@@ -2501,7 +2505,8 @@ private:
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
 		const bool done = end == End::DONE
-			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
+			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED || end == End::FACTORY_LOST)
+				&& order.command == Command::GUARD);
 		if (order.command != Command::WAIT) {
 			UnitOf(Event(events::Kind::order_ended), order.unitId)
 				.Str("answer", order.answer)
@@ -2602,16 +2607,20 @@ private:
 				}
 				continue;
 			}
-			if (order.command == Command::GUARD && frame % HELP_CHECK_FRAMES == 0
-				&& frame - order.givenFrame >= HELP_CHECK_FRAMES) {
-				// the factory builds nothing or the team stalls at two checks in a row: not
-				// in the moment between two of its units, nor for one second's income
-				given.notNeeded = NeedsHelp(order.targetId, unit->GetCircuitDef(), true) ? 0 : given.notNeeded + 1;
-				if (given.notNeeded >= 2) {
-					factoryRests[order.targetId] = frame + HELP_REST_FRAMES;  // no guard on it for a while
-					ending.emplace_back(unit, End::NOT_NEEDED);
-					continue;
-				}
+			// the factory builds nothing or the team stalls at two checks in a row
+			if (order.command == Command::GUARD
+				&& GuardNotNeeded(factoryGuardLimits, frame, order.givenFrame, given.notNeeded,
+					[&] { return NeedsHelp(order.targetId, unit->GetCircuitDef(), true); })) {
+				factoryRests[order.targetId] = frame + HELP_REST_FRAMES;  // no guard on it for a while
+				ending.emplace_back(unit, End::NOT_NEEDED);
+				continue;
+			}
+			// without the limits a guard has no end of its own: it ends when the factory
+			// is no longer the team's, destroyed (which the engine ends as well) or given
+			// or captured, which the builder would otherwise go on helping
+			if (order.command == Command::GUARD && !factoryGuardLimits && circuit->GetTeamUnit(order.targetId) == nullptr) {
+				ending.emplace_back(unit, End::FACTORY_LOST);
+				continue;
 			}
 			if (IsLost(order, frame) && !circuit->GetCallback()->Unit_HasCommands(unitId) && !GovernorHolds(Id(), unitId)) {
 				idle.push_back(unit);
@@ -2635,7 +2644,7 @@ private:
 		for (auto& [unit, end] : ending) {
 			const auto ended = orders.find(unit->GetId());
 			const bool waits = ended != orders.end() && ended->second.order.command == Command::WAIT;
-			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED)) {
+			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED || end == End::FACTORY_LOST)) {
 				unit->GetUnit()->Stop(0, INT_MAX);  // a wait has no command to stop
 			}
 			EndOrder(unit, end);
@@ -2807,7 +2816,7 @@ private:
 			+ "; " + SkillText() + "; " + std::to_string(spots.size()) + " metal spots"
 			+ (spots.empty() ? "" : ", the first worth " + Number(ReadSpots().front().metal))
 			+ "; batches of at most " + std::to_string(batchCap)
-			+ "; economy first " + OnOff(economyFirst));
+			+ "; economy first " + OnOff(economyFirst) + "; factory guard limits " + OnOff(factoryGuardLimits));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
 		event.Int("state_format", found->StateFormat());
@@ -2815,7 +2824,7 @@ private:
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
 		SkillFields(event).Int("batch_cap", batchCap).Int("metal_spots", spots.size());
-		event.Bool("economy_first", economyFirst);
+		event.Bool("economy_first", economyFirst).Bool("factory_guard_limits", factoryGuardLimits);
 		if (!spots.empty()) {
 			event.Num("first_spot_metal", ReadSpots().front().metal);
 		}
@@ -2844,6 +2853,7 @@ private:
 			batchCap = std::clamp(std::atoi(cap), 1, policy::SEQUENCE);
 		}
 		economyFirst = RuleOn("economy_first");
+		factoryGuardLimits = RuleOn("factory_guard_limits");
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
 			if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -3641,6 +3651,7 @@ private:
 	bool logInputs = false;  // the AI option log_inputs: inputs and entities lines
 	int batchCap = BATCH_CAP;
 	bool economyFirst = true;  // the AI option economy_first: what is not economy waits while the team stalls
+	bool factoryGuardLimits = true;  // the AI option factory_guard_limits: guards only of a bottleneck, for a minute
 	QueuedAnswers queuedAnswers;  // by unit: the answers queued after its batch's first
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
