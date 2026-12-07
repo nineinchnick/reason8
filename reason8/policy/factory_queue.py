@@ -313,14 +313,31 @@ def chunk_targets(
     policy_dir: Path,
     split: str,
     source: replay_tables.Source | None = None,
+    repeats: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """`with_targets` for the `orders` of some whole games of a split of the policy table
-    `policy_dir`, with the ``REPEAT`` commands of the replay tables `source` (by default
-    `replay_source`) and the units timelines of the table."""
-    source = source or replay_source(policy_dir)
+    `policy_dir`, with the ``REPEAT`` commands `repeats` (by default `chunk_repeats` of the
+    replay tables `source`) and the units timelines of the table."""
     match_ids = orders["match_id"].unique().sort().to_list()
+    if repeats is None:
+        repeats = chunk_repeats(match_ids, policy_dir, source)
+    lives = (
+        pl.scan_parquet(policy_dir / "timelines" / "units" / f"{split}.parquet")
+        .filter(pl.col("match_id").is_in(match_ids))
+        .select("match_id", "unit_id", "from_frame")
+        .collect()
+    )
+    return with_targets(orders, step_starts(orders), repeats, lives)
+
+
+def chunk_repeats(
+    match_ids: Sequence[int], policy_dir: Path, source: replay_tables.Source | None = None
+) -> pl.DataFrame:
+    """The ``REPEAT`` commands (`repeat_commands`) of the games `match_ids` of the policy
+    table `policy_dir`, from the replay tables `source` (by default `replay_source`)."""
+    source = source or replay_source(policy_dir)
     games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id", "replay"]).filter(
-        pl.col("match_id").is_in(match_ids)
+        pl.col("match_id").is_in(list(match_ids))
     )
     missing = sorted(set(games["replay"].to_list()) - set(source.stored))
     if missing:
@@ -328,10 +345,4 @@ def chunk_targets(
             f"{len(missing)} games of the policy table are not in the replay tables, "
             f"e.g. {missing[0]}: their repeat commands cannot be read"
         )
-    lives = (
-        pl.scan_parquet(policy_dir / "timelines" / "units" / f"{split}.parquet")
-        .filter(pl.col("match_id").is_in(match_ids))
-        .select("match_id", "unit_id", "from_frame")
-        .collect()
-    )
-    return with_targets(orders, step_starts(orders), repeat_commands(source, games), lives)
+    return repeat_commands(source, games)
