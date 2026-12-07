@@ -44,7 +44,7 @@ from reason8.models.evaluate import (
     paired_difference,
     summarize,
 )
-from reason8.policy import network, samples, training
+from reason8.policy import factory_visits, network, samples, training
 
 META = [
     "match_id",
@@ -95,7 +95,10 @@ def predict(
     samples' own. `units` are those of each quantity bucket of the factory queue, for the
     units the policy expects an order to queue."""
     names = training.array_names(
-        model.shape.use_entities, model.shape.use_strategy, model.shape.quantities > 0
+        model.shape.use_entities,
+        model.shape.use_strategy,
+        model.shape.quantities > 0,
+        model.shape.queue_slots > 0,
     )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
@@ -119,7 +122,7 @@ def predict(
             # the step's answer, with the builder's mask (ADR 0007)
             logits = training.masked_what(out["what"][:, 0].float().unsqueeze(1), data, masks)
             probabilities = torch.softmax(logits.squeeze(1), dim=-1).double()
-            truth = data["what"].long()
+            truth = data["what"].long().clamp(min=0)  # a moment without a step: none
             true_probability = probabilities.gather(1, truth.unsqueeze(1)).clamp(min=FLOOR)
             better = (probabilities > true_probability).sum(1)
             ties = (probabilities == true_probability).sum(1) - 1
@@ -149,6 +152,18 @@ def predict(
                     keep("quantity_expected", probabilities @ table)
                 keep("orders_repeat", data["orders_repeat"])
                 keep("repeat_probability", torch.sigmoid(out["repeat"].float()))
+            if model.shape.queue_slots > 0:
+                keep("act_probability", torch.sigmoid(out["act"].float()))
+                keep("adds_probability", torch.sigmoid(out["adds"].float()))
+                keep("visit_repeat_probability", torch.sigmoid(out["visit_repeat"].float()))
+                keep("factory_repeat", data["factory_repeat"])
+                remove = data["remove"].long()
+                probabilities = torch.softmax(out["remove"].float(), dim=-1)
+                true = probabilities.gather(-1, remove.clamp(min=0).unsqueeze(-1)).squeeze(-1)
+                keep("remove_top", probabilities.argmax(-1))
+                keep("remove_log_loss", -torch.log(true.clamp(min=1e-12)))
+                for name in ("act", "act_weight", "adds", "remove", "visit_repeat"):
+                    keep(name, data[name])
             for name in ("orders_target", "orders_spot", "orders_anchor", "orders_cell"):
                 keep(name, data[name])
             if not model.shape.use_entities:
@@ -194,7 +209,18 @@ def predict(
 
 
 def held_out_meta(parts: Sequence[Path]) -> dict[str, np.ndarray]:
-    return training.load_parts(parts, META)
+    """The `META` of every sample of `parts`, with ``moment`` (`factory_visits.STEP` for
+    every sample of samples without the factory visits)."""
+    if parts and (parts[0] / "moment.npy").is_file():
+        return training.load_parts(parts, [*META, "moment"])
+    meta = training.load_parts(parts, META)
+    meta["moment"] = np.full(len(meta["match_id"]), factory_visits.STEP, np.uint8)
+    return meta
+
+
+def subset(arrays: Mapping[str, np.ndarray], rows: np.ndarray) -> dict[str, np.ndarray]:
+    """The rows `rows` (a mask over the samples) of each array."""
+    return {name: array[rows] for name, array in arrays.items()}
 
 
 def drawn_strategies(
@@ -266,7 +292,11 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     unknown = manifest["inputs"]["answers"].index("<unknown>")
     masks = training.mask_table(manifest, device)
     parts = training.parts_of(directory, split)
-    meta = held_out_meta(parts)
+    every_meta = held_out_meta(parts)
+    # the answers and orders are scored on the steps; the factory moments without one have
+    # only the factory visits' targets
+    steps = every_meta["moment"] == factory_visits.STEP
+    meta = subset(every_meta, steps)
     match_ids = meta["match_id"]
     known = meta["what"] != unknown
     every = np.ones(len(match_ids), bool)
@@ -280,20 +310,26 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     what: dict[str, Scores] = {}
     for path in paths:
         model, document = training.load(path, device)
-        found = predict(model, parts, masks, device, units=training.queue_units(manifest))
+        every_found = predict(model, parts, masks, device, units=training.queue_units(manifest))
+        found = subset(every_found, steps)
         found["what_rank"] = np.where(known, found["what_rank"], 10**6)
         what[path.stem] = what_scores(meta, found)
         if model.shape.use_strategy:
-            dropped = predict(model, parts, masks, device, keep_strategy=0.0)
+            dropped = subset(predict(model, parts, masks, device, keep_strategy=0.0), steps)
             dropped["what_rank"] = np.where(known, dropped["what_rank"], 10**6)
             what[f"{path.stem}, strategy not shown"] = what_scores(meta, dropped)
             if drawn is None:
                 position = list(manifest["inputs"]["categorical"]).index("position")
                 drawn = drawn_strategies(parts, position)
-            other = predict(model, parts, masks, device, strategies=drawn)
+            other = subset(predict(model, parts, masks, device, strategies=drawn), steps)
             other["what_rank"] = np.where(known, other["what_rank"], 10**6)
             what[f"{path.stem}, strategy of another player"] = what_scores(meta, other)
-        models[path.stem] = {"document": document, "found": found, "model": model.shape}
+        models[path.stem] = {
+            "document": document,
+            "found": found,
+            "every": every_found,
+            "model": model.shape,
+        }
         del model
         torch.cuda.empty_cache()
 
@@ -377,6 +413,8 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
         lines += order_report(name, entry, meta, rounds)
         if entry["model"].quantities > 0:
             lines += queue_report(name, entry, meta, training.queue_units(manifest), rounds)
+        if entry["model"].queue_slots > 0:
+            lines += visits_report(name, entry["every"], every_meta, rounds)
     lines += ["", "## The files", ""]
     rows = []
     for name, entry in models.items():
@@ -729,4 +767,171 @@ def queue_report(
         ],
         rows,
     )
+    return lines
+
+
+#: The bins of the act-now probability the calibration is shown in.
+ACT_BINS = (0.0, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
+
+
+def weighted_auc(probability: np.ndarray, truth: np.ndarray, weight: np.ndarray) -> float:
+    """The probability that a moment the player came back at ranks above one they did not,
+    each moment counted with its weight (ties half)."""
+    order = np.argsort(probability, kind="stable")
+    probability, truth, weight = probability[order], truth[order], weight[order]
+    negatives_below = 0.0
+    total = 0.0
+    start = 0
+    while start < len(probability):
+        stop = start
+        while stop < len(probability) and probability[stop] == probability[start]:
+            stop += 1
+        positive = float(weight[start:stop][truth[start:stop] == 1].sum())
+        negative = float(weight[start:stop][truth[start:stop] == 0].sum())
+        total += positive * (negatives_below + negative / 2)
+        negatives_below += negative
+        start = stop
+    positives = float(weight[truth == 1].sum())
+    negatives = float(weight[truth == 0].sum())
+    return total / (positives * negatives) if positives and negatives else float("nan")
+
+
+def visits_report(
+    name: str, found: Mapping[str, np.ndarray], meta: Mapping[str, np.ndarray], rounds: int
+) -> list[str]:
+    """When players come back to a busy factory and what they do there, of one model with
+    the factory visits' heads (`reason8.policy.factory_visits`): the act-now probability
+    against the players' rate, its calibration and how well it ranks the moments players
+    came back at above the others; then whether a visit adds a unit and what it takes off."""
+    act = found["act"].astype(np.int64)
+    has = act >= 0
+    truth = act[has]
+    weight = found["act_weight"][has].astype(np.float64)
+    probability = np.clip(found["act_probability"][has].astype(np.float64), 1e-7, 1 - 1e-7)
+    buckets = minute_buckets(meta["frame"][has])
+    rate = float((weight * truth).sum() / weight.sum()) if has.any() else 0.0
+    rate_clipped = min(max(rate, 1e-7), 1 - 1e-7)
+    loss = -(truth * np.log(probability) + (1 - truth) * np.log(1 - probability))
+    rate_loss = -(truth * np.log(rate_clipped) + (1 - truth) * np.log(1 - rate_clipped))
+    lines = [
+        "",
+        f"## Coming back to a busy factory: `{name}`",
+        "",
+        f"{int(truth.sum())} visits to a busy factory and {int((truth == 0).sum())} kept polls "
+        f"without one, standing for {int(weight[truth == 0].sum())} polls: every "
+        f"{factory_visits.POLL_FRAMES // 30} s of a factory's busy time. Act now: the share of "
+        "polls players came back at, and the policy's mean probability; log-loss per poll "
+        "(weighted) against always saying the players' rate; how often a moment players came "
+        "back at ranks above one they did not (0.5: no better than chance).",
+        "",
+    ]
+    rows = []
+    for label, part in [("all", np.ones(len(truth), bool))] + [
+        (f"{low}-{high}", buckets == index) for index, (low, high) in enumerate(MINUTE_BUCKETS)
+    ]:
+        if not part.any() or weight[part].sum() == 0:
+            continue
+        w = weight[part]
+        rows.append(
+            [
+                label,
+                int(truth[part].sum()),
+                int(w[truth[part] == 0].sum()),
+                _percent(float((w * truth[part]).sum() / w.sum())),
+                _percent(float((w * probability[part]).sum() / w.sum())),
+                f"{float((w * loss[part]).sum() / w.sum()):.4f}",
+                f"{float((w * rate_loss[part]).sum() / w.sum()):.4f}",
+                f"{weighted_auc(probability[part], truth[part], w):.3f}",
+            ]
+        )
+    lines += markdown.table(
+        [
+            "minutes",
+            "visits",
+            "polls",
+            "act: players",
+            "policy",
+            "log-loss",
+            "rate's",
+            "ranking",
+        ],
+        rows,
+    )
+    lines += [
+        "",
+        "### Calibration: polls by the policy's act-now probability",
+        "",
+    ]
+    rows = []
+    for low, high in zip(ACT_BINS[:-1], ACT_BINS[1:], strict=True):
+        part = (probability >= low) & (probability < high if high < 1 else probability <= high)
+        if not part.any():
+            continue
+        w = weight[part]
+        rows.append(
+            [
+                f"{100 * low:g}-{100 * high:g}%",
+                int(w.sum()),
+                _percent(float((w * probability[part]).sum() / w.sum())),
+                _percent(float((w * truth[part]).sum() / w.sum())),
+            ]
+        )
+    lines += markdown.table(["probability", "polls", "policy", "players"], rows)
+    visit = found["adds"].astype(np.int64)
+    has_adds = visit >= 0
+    if has_adds.any():
+        adds = visit[has_adds]
+        adds_probability = found["adds_probability"][has_adds].astype(np.float64)
+        adds_rate = float(adds.mean())
+        right = (adds_probability > 0.5) == (adds == 1)
+        summary = summarize(_scores(meta["match_id"][has_adds], right), None, rounds)
+        lines += [
+            "",
+            f"Of {int(has_adds.sum())} visits, players queued a unit at "
+            f"{_percent(adds_rate)}; the policy's mean probability "
+            f"{_percent(float(adds_probability.mean()))}, right at "
+            f"{_percent(summary.top1, summary.top1_interval)} (always adding: "
+            f"{_percent(max(adds_rate, 1 - adds_rate))}).",
+        ]
+    repeat = found["visit_repeat"].astype(np.int64)
+    was_on = (found["factory_repeat"] > 0) & (repeat >= 0)
+    if was_on.any():
+        kept = repeat[was_on]
+        kept_probability = found["visit_repeat_probability"][was_on].astype(np.float64)
+        right = (kept_probability > 0.5) == (kept == 1)
+        summary = summarize(_scores(meta["match_id"][was_on], right), None, rounds)
+        kept_rate = float(kept.mean())
+        lines += [
+            "",
+            f"Of {int(was_on.sum())} visits to a factory on repeat, players left it on at "
+            f"{_percent(kept_rate)}; the policy's mean probability "
+            f"{_percent(float(kept_probability.mean()))}, right at "
+            f"{_percent(summary.top1, summary.top1_interval)} (always the more common: "
+            f"{_percent(max(kept_rate, 1 - kept_rate))}).",
+        ]
+    remove = found["remove"].astype(np.int64)
+    has_remove = remove >= 0
+    if has_remove.any():
+        classes = remove[has_remove]
+        top = found["remove_top"][has_remove]
+        slot_games = np.repeat(meta["match_id"][:, None], remove.shape[1], axis=1)[has_remove]
+        policy = summarize(
+            _scores(slot_games, top == classes, None, found["remove_log_loss"][has_remove]),
+            None,
+            rounds,
+        )
+        shares = np.bincount(classes, minlength=factory_visits.REMOVE_CLASSES) / classes.size
+        taken = classes != factory_visits.REMOVE_KEEP
+        every_unit = float(shares[factory_visits.REMOVE_ALL])
+        kept = float(shares[factory_visits.REMOVE_KEEP])
+        takes = float((top[taken] != factory_visits.REMOVE_KEEP).mean()) if taken.any() else 0.0
+        lines += [
+            "",
+            f"Of {int(classes.size)} slots of the queue at those visits, players took units "
+            f"off {_percent(float(taken.mean()))} ({_percent(every_unit)} every unit of the "
+            f"slot). The policy's class is right at "
+            f"{_percent(policy.top1, policy.top1_interval)} (always keeping: "
+            f"{_percent(kept)}), log-loss {_loss(policy.log_loss, policy.log_loss_interval)}; "
+            f"of the slots players took from, it takes from {_percent(takes)}.",
+        ]
     return lines

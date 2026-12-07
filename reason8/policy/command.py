@@ -2,9 +2,9 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v6/
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v7/
     uv run reason8 policy factory-queue           # policy_samples_v4 -> policy_samples_v6
-    uv run reason8 policy train                   # policy_samples_v6 -> neural_policy_v2.pt
+    uv run reason8 policy train                   # policy_samples_v7 -> neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
     uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
@@ -43,7 +43,7 @@ from reason8.context import inputs_and_answers
 from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
-from reason8.policy import samples
+from reason8.policy import factory_queue_cache, samples
 
 NAME = "neural_policy_v2"
 INPUTS_HELP = (
@@ -98,7 +98,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "factory-queue", help="add the factory orders' targets to samples written without them"
     )
     queue.add_argument("--source", type=Path, default=samples.cache_dir("policy_samples_v4"))
-    queue.add_argument("--out", type=Path, default=samples.cache_dir())
+    queue.add_argument("--out", type=Path, default=samples.cache_dir(factory_queue_cache.NAME))
     queue.add_argument("--policy-table", type=Path, default=policy_dir())
     queue.add_argument("--replay-tables", type=Path, default=None)
     queue.add_argument("--workers", type=int, default=3)
@@ -182,8 +182,6 @@ def run(args: argparse.Namespace) -> int:
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
     if args.action == "factory-queue":
-        from reason8.policy import factory_queue_cache
-
         found = factory_queue_cache.add_targets(
             args.source,
             args.out,

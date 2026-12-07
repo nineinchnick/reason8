@@ -67,16 +67,17 @@ from reason8.headless import tables as state_tables
 from reason8.models.ngram import UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
-from reason8.policy import factory_queue
+from reason8.policy import factory_queue, factory_visits
 from reason8.replays import tables as replay_tables
 
 #: The folder `prepare` writes the samples to under the data directory's cache. Its
 #: samples have the observed build progress of the team's structures under construction,
 #: which those of ``policy_samples_v2`` (format 1) lack, and how many units each factory
 #: order queued and whether repeat was on (`reason8.policy.factory_queue`), which those of
-#: format 3 lack.
-NAME = "policy_samples_v6"
-FORMAT = "reason8.policy-samples/4"
+#: format 3 lack, and the factory's queue with when players come back to a busy factory and
+#: what they do there (`reason8.policy.factory_visits`), which those of format 4 lack.
+NAME = "policy_samples_v7"
+FORMAT = "reason8.policy-samples/5"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -424,6 +425,13 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_quantity": np.full(sequence, factory_queue.NONE, np.int8),
         "orders_repeat": np.full(sequence, factory_queue.NONE, np.int8),
         "batch_size": np.zeros(count, np.int16),
+        **factory_visits.queue_arrays([None] * count, [UNKNOWN]),
+        "act": np.full(count, factory_visits.NONE, np.int8),
+        "act_weight": np.zeros(count, np.uint8),
+        "adds": np.full(count, factory_visits.NONE, np.int8),
+        "visit_repeat": np.full(count, factory_visits.NONE, np.int8),
+        "remove": np.full((count, factory_visits.QUEUE_SLOTS), factory_visits.NONE, np.int8),
+        "moment": np.full(count, factory_visits.STEP, np.uint8),
     }
 
 
@@ -637,6 +645,223 @@ def game_samples(
             previous = where
 
 
+#: The builder's inputs a moment without a step (`factory_visits`) takes from the
+#: factory's own last step: the others are the player's.
+BUILDER_INPUTS = ("builder_kind", "builder_role", "builder_moves", "builder_build_power")
+
+
+@dataclass
+class Moment:
+    """What a sample of a factory moment holds besides its step's vector: its kind
+    (`factory_visits.STEP`, ``VISIT`` or ``POLL``), the factory's queue, and the targets."""
+
+    kind: int
+    snapshot: factory_visits.Snapshot | None
+    act: int = factory_visits.NONE
+    weight: int = 0
+    adds: int = factory_visits.NONE
+    remove: list[int] | None = None
+    repeat: int = factory_visits.NONE
+
+
+def visit_moment(visit: factory_visits.Visit, kind: int) -> Moment:
+    """The moment of a visit to a busy factory: act, with the queue before it as the poll
+    whose window it falls in sees it."""
+    before = visit.before
+    snapshot = factory_visits.Snapshot(
+        before.slots, before.repeat, factory_visits.on_grid(before.since)
+    )
+    return Moment(
+        kind,
+        snapshot,
+        act=1,
+        weight=1,
+        adds=int(visit.adds),
+        remove=factory_visits.remove_classes(before, visit.removed),
+        repeat=int(visit.repeat_after),
+    )
+
+
+def step_moments(
+    steps: pl.DataFrame,
+    orders: pl.DataFrame,
+    moments: Mapping[int, factory_visits.GameMoments],
+) -> list[Moment]:
+    """The `Moment` of each of `steps` (sorted as stored): a factory's order has its queue
+    before it, and the first order of a visit to a busy factory the visit's targets."""
+    keys = ["match_id", "player_slot", "decision_index"]
+    kinds = steps.select(keys).join(
+        orders.select(*keys, "kind"), on=keys, how="left", maintain_order="left"
+    )["kind"]
+    first_add = {
+        (visit.match_id, *visit.first_add): visit
+        for found in moments.values()
+        for visit in found.visits
+        if visit.first_add is not None and visit.before.busy
+    }
+    found: list[Moment] = []
+    for (match_id, slot, decision), kind in zip(
+        steps.select(keys).iter_rows(), kinds.to_list(), strict=True
+    ):
+        if kind != "factory" or match_id not in moments:
+            found.append(Moment(factory_visits.STEP, None))
+            continue
+        visit = first_add.get((match_id, slot, decision))
+        if visit is not None:
+            found.append(visit_moment(visit, factory_visits.STEP))
+        else:
+            found.append(
+                Moment(factory_visits.STEP, moments[match_id].touched.get((slot, decision)))
+            )
+    return found
+
+
+def moment_steps(
+    steps: pl.DataFrame,
+    orders: pl.DataFrame,
+    moments: Mapping[int, factory_visits.GameMoments],
+) -> tuple[pl.DataFrame, list[Moment]]:
+    """The steps of the moments without one (`factory_visits`: visits to a busy factory
+    without an order, and kept polls), sorted by game as `steps` are, and their `Moment`.
+    Each has the columns of `steps` from the player's last step at or before it, the
+    builder's (`BUILDER_INPUTS`, ``builder_unit``,
+    ``builder_previous`` the factory's last answer) from the factory's last step before it,
+    the moment's frame and time, and ``state_frame``, ``centre_x`` and ``centre_z`` for its
+    entities; a moment without both steps is left out."""
+    items: list[tuple[int, int, int, int, Moment]] = []
+    for match_id, found in moments.items():
+        for visit in found.visits:
+            if visit.before.busy and not visit.adds:
+                moment = visit_moment(visit, factory_visits.VISIT)
+                items.append((match_id, visit.player_slot, visit.start, visit.factory, moment))
+        for poll in found.polls:
+            moment = Moment(
+                factory_visits.POLL,
+                poll.before,
+                act=0,
+                weight=factory_visits.KEEP_ONE_IN,
+            )
+            items.append((match_id, poll.player_slot, poll.frame, poll.factory, moment))
+    keys = ["match_id", "player_slot", "decision_index"]
+    with_orders = steps.join(
+        orders.select(*keys, "builder_id", "builder_x", "builder_z", "state_frame"),
+        on=keys,
+        how="left",
+    )
+    wanted = pl.DataFrame(
+        {
+            "match_id": [item[0] for item in items],
+            "player_slot": [item[1] for item in items],
+            "moment_frame": [item[2] for item in items],
+            "factory": [item[3] for item in items],
+            "item": list(range(len(items))),
+        },
+        schema={
+            "match_id": pl.Int64,
+            "player_slot": steps.schema["player_slot"],
+            "moment_frame": pl.Int32,
+            "factory": pl.Int64,
+            "item": pl.Int64,
+        },
+    )
+    following = wanted.sort("moment_frame").join_asof(
+        with_orders.with_columns(pl.col("frame").cast(pl.Int32)).sort("frame"),
+        left_on="moment_frame",
+        right_on="frame",
+        by=["match_id", "player_slot"],
+        strategy="backward",
+        check_sortedness=False,
+    )
+    factory_steps = (
+        with_orders.filter(pl.col("builder_id").is_not_null())
+        .select(
+            "match_id",
+            pl.col("builder_id").cast(pl.Int64).alias("factory"),
+            pl.col("frame").cast(pl.Int32).alias("factory_frame"),
+            *[
+                pl.col(name).alias(f"factory_{name}")
+                for name in BUILDER_INPUTS
+                if name in steps.columns
+            ],
+            pl.col("builder_unit").alias("factory_builder_unit"),
+            pl.col("unit").alias("factory_answer"),
+            pl.col("builder_x").alias("centre_x"),
+            pl.col("builder_z").alias("centre_z"),
+        )
+        .sort("factory_frame")
+    )
+    joined = (
+        following.filter(pl.col("frame").is_not_null())
+        .sort("moment_frame")
+        .join_asof(
+            factory_steps,
+            left_on="moment_frame",
+            right_on="factory_frame",
+            by=["match_id", "factory"],
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .filter(pl.col("factory_frame").is_not_null(), pl.col("centre_x").is_not_null())
+        .sort("match_id", "item")
+    )
+    replaced = {name: pl.col(f"factory_{name}") for name in BUILDER_INPUTS if name in steps.columns}
+    replaced["builder_unit"] = pl.col("factory_builder_unit")
+    if "builder_previous" in steps.columns:
+        replaced["builder_previous"] = pl.col("factory_answer")
+    if "time_s" in steps.columns:
+        replaced["time_s"] = pl.col("moment_frame") / 30
+    replaced["frame"] = pl.col("moment_frame").cast(steps.schema["frame"])
+    replaced["unit"] = pl.lit(None, steps.schema["unit"])
+    replaced["via"] = pl.lit(None, steps.schema["via"])
+    found = joined.with_columns(
+        **{name: expression.cast(steps.schema[name]) for name, expression in replaced.items()}
+    )
+    chosen = [items[item][4] for item in found["item"].to_list()]
+    return (
+        found.select(*steps.columns, "state_frame", "centre_x", "centre_z", "item"),
+        chosen,
+    )
+
+
+def moment_entities(
+    rows: pl.DataFrame,
+    game,
+    type_moves: np.ndarray,
+    arrays: dict[str, np.ndarray],
+    offset: int,
+) -> None:
+    """Fill the entities of rows `offset` onwards of `arrays` with those of one game's
+    moment steps `rows` (`moment_steps`): around the factory, at the state frame of the
+    player's step the moment's vector comes from."""
+    views: dict[tuple[int, int], Any] = {}
+    for sample, (state_frame, slot, x, z) in enumerate(
+        rows.select("state_frame", "player_slot", "centre_x", "centre_z").iter_rows(),
+        start=offset,
+    ):
+        key = (state_frame, slot)
+        if key not in views:
+            views = {key: game.at(*key)}
+        entity_arrays(views[key], (float(x), float(z)), type_moves, arrays, sample)
+
+
+def moment_arrays(found: Sequence[Moment], answers: Sequence[str]) -> dict[str, np.ndarray]:
+    """The queue inputs and the act, adds and remove targets of samples with `found`."""
+    arrays = factory_visits.queue_arrays([moment.snapshot for moment in found], answers)
+    count = len(found)
+    remove = np.full((count, factory_visits.QUEUE_SLOTS), factory_visits.NONE, np.int8)
+    for sample, moment in enumerate(found):
+        if moment.remove is not None:
+            remove[sample] = moment.remove
+    return arrays | {
+        "act": np.array([moment.act for moment in found], np.int8),
+        "act_weight": np.array([moment.weight for moment in found], np.uint8),
+        "adds": np.array([moment.adds for moment in found], np.int8),
+        "visit_repeat": np.array([moment.repeat for moment in found], np.int8),
+        "remove": remove,
+        "moment": np.array([moment.kind for moment in found], np.uint8),
+    }
+
+
 def strategy_arrays(
     steps: pl.DataFrame, strategies: pl.DataFrame, roles: Sequence[str]
 ) -> dict[str, np.ndarray]:
@@ -783,7 +1008,19 @@ def part_samples(
         .select(POLICY_COLUMNS)
         .collect()
     )
-    orders = factory_queue.chunk_targets(orders, policy_dir, split, replays)
+    repeats = factory_queue.chunk_repeats(games, policy_dir, replays)
+    orders = factory_queue.chunk_targets(orders, policy_dir, split, repeats=repeats)
+    factory_moments = chunk_moments(orders, repeats, policy_dir, states, games)
+    extra, extra_moments = moment_steps(steps, orders, factory_moments)
+    if late_share < 1 and split == "train":
+        keep = kept_steps(extra.with_columns(pl.lit(split).alias("split")), late_share)["item"]
+        kept = set(keep.to_list())
+        extra_moments = [
+            moment
+            for moment, item in zip(extra_moments, extra["item"].to_list(), strict=True)
+            if item in kept
+        ]
+        extra = extra.filter(pl.col("item").is_in(list(kept)))
     # the frames each team's entities are looked at: the state frames of the steps' orders
     keys = ["match_id", "player_slot", "decision_index"]
     moments = (
@@ -796,8 +1033,9 @@ def part_samples(
     temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
     temporary.mkdir(parents=True, exist_ok=True)
     connection = views_sql.connect(sql_threads, sql_memory, temporary)
-    arrays = _empty(steps.height)
+    arrays = _empty(steps.height + extra.height)
     offset = 0
+    extra_offset = steps.height
     for index, (match_id, game_steps) in enumerate(steps.group_by("match_id", maintain_order=True)):
         if index % GAMES_PER_RUN == 0:
             together = games[index : index + GAMES_PER_RUN]
@@ -823,19 +1061,69 @@ def part_samples(
             offset,
         )
         offset += game_steps.height
+        game_extra = extra.filter(pl.col("match_id") == match_id[0])
+        moment_entities(game_extra, game, type_moves, arrays, extra_offset)
+        extra_offset += game_extra.height
         del game
     connection.close()
     shutil.rmtree(temporary, ignore_errors=True)
-    arrays |= vector_arrays(steps, inputs)
-    arrays |= meta_arrays(steps, inputs)
+    if extra_offset != steps.height + extra.height:
+        raise RuntimeError(f"{part}: the moments of some games were not filled")
+    every = pl.concat([steps, extra.select(steps.columns)])
+    arrays |= vector_arrays(every, inputs)
+    arrays |= meta_arrays(every, inputs)
+    arrays["what"][steps.height :] = -1  # a moment without a step answers nothing
     strategies = pl.read_parquet(policy_dir / "strategies.parquet")
-    arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays)
-    return {"part": out.name, "samples": steps.height, "seconds": time.monotonic() - started}
+    arrays |= strategy_arrays(every, strategies, inputs.roles)
+    arrays |= moment_arrays(
+        [*step_moments(steps, orders, factory_moments), *extra_moments], inputs.answers
+    )
+    keys = [
+        f"{game}|{unit}" for game, unit in extra.select("game_version", "builder_unit").iter_rows()
+    ]
+    write_part(out, arrays, {MOMENT_MASKS: json.dumps(keys)})
+    return {
+        "part": out.name,
+        "samples": steps.height,
+        "moments": extra.height,
+        "seconds": time.monotonic() - started,
+    }
+
+
+def chunk_moments(
+    orders: pl.DataFrame,
+    repeats: pl.DataFrame,
+    policy_dir: Path,
+    states: Path,
+    games: Sequence[int],
+) -> dict[int, factory_visits.GameMoments]:
+    """The factory moments (`factory_visits.game_moments`) of the `games` of a chunk, from
+    their policy-table `orders` and ``REPEAT`` commands `repeats`."""
+    replays = dict(
+        pl.read_parquet(policy_dir / "games.parquet", columns=["match_id", "replay"])
+        .filter(pl.col("match_id").is_in(list(games)))
+        .iter_rows()
+    )
+    factory = orders.filter(
+        pl.col("kind") == "factory", pl.col("count") != 0, pl.col("builder_id").is_not_null()
+    )
+    return {
+        match_id: factory_visits.game_moments(
+            match_id,
+            factory.filter(pl.col("match_id") == match_id),
+            repeats.filter(pl.col("match_id") == match_id),
+            states,
+            replays[match_id],
+        )
+        for match_id in games
+    }
 
 
 #: What the folder of a chunk is called while it is being written.
 WRITING = ".writing"
+#: The file of a chunk with the builders' keys of its moments without a step, after its
+#: steps' samples (`moment_steps`), for their masks.
+MOMENT_MASKS = "moment_masks.json"
 
 
 def write_part(
@@ -907,6 +1195,9 @@ def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.
     keys = [
         f"{game}|{unit}" for game, unit in steps.select("game_version", "builder_unit").iter_rows()
     ]
+    moment_keys = out / MOMENT_MASKS
+    if moment_keys.is_file():
+        keys += json.loads(moment_keys.read_text())
     masks = np.array([inputs.mask_index.get(key, 0) for key in keys], np.int16)
     if masks.shape != np.load(out / "mask.npy", mmap_mode="r").shape:
         raise RuntimeError(f"{out}: the samples do not match the steps of {part}")
@@ -1015,6 +1306,7 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "factory_queue": factory_queue.settings(),
+            "factory_visits": factory_visits.settings(),
         },
         "samples": {
             split: sum(

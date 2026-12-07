@@ -9,7 +9,10 @@ format ``reason8.neural-policy/1``:
 - the header, JSON: the network's shape, what its inputs are (the answers, the vector's
   numbers and categories by name, the unit types of the entities, the extractors, the
   work tasks), for a network with the factory queue's heads the units each quantity
-  bucket queues (``factory_queue.units``), the samples' sizes and the state format of their entities
+  bucket queues (``factory_queue.units``), for one with the factory visits' heads how
+  often a busy factory is asked, how many slots of its queue the network sees and the
+  units each ``remove`` class takes off (``factory_visits``), the samples' sizes and the
+  state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
   the entities of that format; a file without it is of format 7), the skill quantiles of
   training, and for every tensor its name, shape and where its numbers start;
@@ -39,7 +42,7 @@ from reason8.context import inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
-from reason8.policy import network, samples, training
+from reason8.policy import factory_queue, factory_visits, network, samples, training
 
 FORMAT = "reason8.neural-policy/1"
 MAGIC = b"R8POLICY"
@@ -109,7 +112,25 @@ def _header(
                 f"{len(units)}"
             )
         header["factory_queue"] = {"units": units}
+    if model.shape.queue_slots > 0:
+        header["factory_visits"] = visits_header(model.shape)
     return header, arrays
+
+
+def visits_header(shape: network.Shape) -> dict[str, Any]:
+    """What the library needs to play the factory visits' heads: how often it asks a busy
+    factory, the slots of the queue the network sees, and the units each ``remove`` class
+    takes off a slot (0 none, -1 every unit of it)."""
+    if shape.remove_classes != factory_visits.REMOVE_CLASSES:
+        raise ValueError(
+            f"the network has {shape.remove_classes} remove classes, the library's samples "
+            f"{factory_visits.REMOVE_CLASSES}"
+        )
+    return {
+        "poll_frames": factory_visits.POLL_FRAMES,
+        "queue_slots": shape.queue_slots,
+        "remove_units": [0, *factory_queue.UNITS, -1],
+    }
 
 
 def write_file(
@@ -174,6 +195,8 @@ def export(
 # --- test vectors
 
 
+#: The factory's queue, in the samples of a network with the factory visits' heads.
+QUEUE_ARRAYS = ("queue_what", "queue_units", "factory_repeat", "factory_since")
 SAMPLE_ARRAYS = (
     "numeric",
     "categorical",
@@ -236,6 +259,19 @@ def decision_vectors(
             inputs[name] = (
                 _rounded(values.astype(np.float32)) if values.dtype.kind == "f" else values.tolist()
             )
+        visits: dict[str, Any] = {}
+        if model.shape.queue_slots > 0:
+            slots = int((row["queue_what"] >= 0).sum())
+            inputs["queue_what"] = row["queue_what"][:slots].tolist()
+            inputs["queue_units"] = row["queue_units"][:slots].tolist()
+            inputs["factory_repeat"] = int(row["factory_repeat"])
+            inputs["factory_since"] = float(row["factory_since"])
+            visits = {
+                "act": _rounded(out["act"][sample].numpy()),
+                "adds": _rounded(out["adds"][sample].numpy()),
+                "visit_repeat": _rounded(out["visit_repeat"][sample].numpy()),
+                "remove": _rounded(out["remove"][sample, :slots].numpy()),
+            }
         decisions = []
         for order in range(orders):
             if row["orders_what"][order] < 0:
@@ -264,7 +300,7 @@ def decision_vectors(
                     ),
                 }
             )
-        found.append({"inputs": inputs, "orders": decisions})
+        found.append({"inputs": inputs, **visits, "orders": decisions})
     return found
 
 
@@ -297,6 +333,8 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
         cell_hidden=6,
         use_strategy=False,
         quantities=3,
+        queue_slots=factory_visits.QUEUE_SLOTS,
+        remove_classes=factory_visits.REMOVE_CLASSES,
     )
     torch.manual_seed(seed)
     model = network.Policy(shape)
@@ -312,7 +350,8 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
 
 def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dict[str, np.ndarray]:
     """`count` samples of random inputs: a few dozen units, features and spots each, some
-    of every kind (radar blips, unknown health, wrecks, orders with and without places)."""
+    of every kind (radar blips, unknown health, wrecks, orders with and without places),
+    factory queues of 0 to `factory_visits.QUEUE_SLOTS` slots, the last sample's empty."""
     random = np.random.default_rng(seed)
     arrays = samples._empty(count)
     arrays["numeric"] = samples.signed_log(
@@ -356,6 +395,14 @@ def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dic
         arrays["orders_has_place"][sample, :orders] = has
         arrays["orders_dx"][sample, :orders] = np.where(has, random.integers(-800, 800, orders), 0)
         arrays["orders_dz"][sample, :orders] = np.where(has, random.integers(-800, 800, orders), 0)
+        slots = int(random.integers(0, factory_visits.QUEUE_SLOTS + 1))
+        if sample == count - 1:
+            slots = 0  # one sample of another builder than a factory: no queue, no last order
+        answers = len(inputs["answers"])
+        arrays["queue_what"][sample, :slots] = random.integers(0, answers, slots)
+        arrays["queue_units"][sample, :slots] = random.integers(1, 120, slots)
+        arrays["factory_repeat"][sample] = random.integers(0, 2)
+        arrays["factory_since"][sample] = -1.0 if slots == 0 else random.uniform(0, 300)
     return arrays
 
 
@@ -363,6 +410,8 @@ def validation_batch(samples_dir: Path, count: int) -> dict[str, np.ndarray]:
     """The first `count` steps of the first validation chunk of the samples."""
     part = sorted((samples_dir / "validation").iterdir())[0]
     names = [*SAMPLE_ARRAYS, "orders_what", "orders_dx", "orders_dz", "orders_has_place"]
+    if (part / "queue_what.npy").is_file():
+        names += QUEUE_ARRAYS
     return {name: np.load(part / f"{name}.npy", mmap_mode="r")[:count].copy() for name in names}
 
 
@@ -410,6 +459,9 @@ def check_vectors(path: Path) -> bool:
     batch = batch_of(document["decisions"])
     found = decision_vectors(model, batch, orders=2)
     for written, now in zip(document["decisions"], found, strict=True):
+        for head in ("act", "adds", "remove", "visit_repeat"):
+            if head in written and not np.allclose(written[head], now[head], rtol=1e-3, atol=1e-3):
+                return False
         for first, second in zip(written["orders"], now["orders"], strict=True):
             heads = ["what", "stop", "facing", "target", "spot", "anchors", "cell"]
             heads += [head for head in ("quantity", "repeat") if head in first]
@@ -460,6 +512,12 @@ def batch_of(decisions: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
         for name in SAMPLE_ARRAYS[2:]:
             values = decision["inputs"][name]
             arrays[name][sample, : len(values)] = values
+        if "queue_what" in decision["inputs"]:
+            slots = len(decision["inputs"]["queue_what"])
+            for name in ("queue_what", "queue_units"):
+                arrays[name][sample, :slots] = decision["inputs"][name]
+            arrays["factory_repeat"][sample] = decision["inputs"]["factory_repeat"]
+            arrays["factory_since"][sample] = decision["inputs"]["factory_since"]
         for order, given in enumerate(decision["orders"]):
             arrays["orders_what"][sample, order] = given["answer"]
             arrays["orders_dx"][sample, order] = given["dx"]

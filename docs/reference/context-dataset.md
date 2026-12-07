@@ -948,9 +948,87 @@ into a new cache, copies the mask (`prepare` writes it again in place when it
 resumes), and adds the two arrays, after checking each sample's step against
 the policy table's frame and answers (`reason8.policy.factory_queue_cache`).
 On the first validation chunk (25 games, 67,605 samples) both ways give the
-same 50 arrays. `policy_samples_v6`, made this way from `policy_samples_v4`,
-is what `policy train`, `score`, `export`, `vectors`, `rollout` and `draws`
-read by default.
+same 50 arrays. `policy_samples_v6` was made this way from
+`policy_samples_v4`.
+
+#### Coming back to a busy factory
+
+A factory keeps working through its queue, or around it on repeat, after the
+player's click, and players come back to it now and then to add, take units
+off, clear it or switch repeat off. So that the bot decides when to come back
+too, and what to do there, the samples teach it from the players
+(`reason8.policy.factory_visits`).
+
+Each factory's queue is played back from the player's orders, the `REPEAT`
+commands, the units it built and when it was destroyed or given away, as the
+engine keeps it: a unit built on repeat goes to the back of the queue; a
+factory starts empty after it changes hands. A visit is a run of the player's
+touches of one factory less than 10 s apart (`VISIT_FRAMES`). Every 10 s after
+the last order while the queue is not empty (`POLL_FRAMES`) is a poll: the
+moment the bot asks the factory "act now or not". One poll in 10 without a
+visit is kept, the same each time (a hash of game, factory and frame), with
+weight 10 (`KEEP_ONE_IN`). The weight keeps the network's act-now probability
+at the players' rate while the samples grow by about a tenth of the polls.
+
+Every sample has the factory's queue before it, empty for other builders:
+
+`queue_what`, `queue_units`
+: Up to 8 unit types of the queue (`QUEUE_SLOTS`), in the order each first
+  comes: the type's answer and how many units of it the queue holds; -1 after
+  the last. Units of a type are counted together wherever they are in the
+  queue, since the engine takes units off by type, from the back. The unit
+  under construction is not counted: it leaves the queue when the factory
+  starts it.
+
+`factory_repeat`
+: Whether the factory was on repeat.
+
+`factory_since`
+: Seconds since the player's last order to the factory, rounded up to the 10 s
+  grid of the polls so that a visit looks like the poll whose window it falls
+  in; -1 with none since it changed hands.
+
+And the targets, -1 where they do not apply:
+
+`act`, `act_weight`
+: Whether the player came back at this moment (1 at the first sample of a
+  visit to a busy factory, 0 at a kept poll) and its weight (1 or 10).
+
+`adds`
+: Whether the visit queued a unit.
+
+`remove`
+: For each slot of the queue, the units the visit took off it: 0 none, 1 to 8
+  the bucket of `factory_queue.BOUNDS` of the units, 9 every unit of it. Units
+  queued and taken off within the visit cancel out.
+
+`visit_repeat`
+: Whether the factory was on repeat when the visit ended, so that a visit that
+  only switches repeat off, without an order, teaches it too.
+
+`moment`
+: What the sample is: 0 a step, 1 a visit without an order, 2 a kept poll.
+
+A visit that queued a unit is the step of its first order. A visit without one
+and a kept poll are samples of their own, with no orders: their vector is the
+one of the player's last step at or before the moment, their builder inputs,
+last answer and entities those of the factory's last step, at the moment's
+frame. Taking the player's next step instead left 59% of the polls without one
+within 5 s. `policy score` reports the heads on held-out games: the act-now
+rate by minute against the policy's, the log-loss against always saying the
+players' rate, how often a moment players came back at ranks above one they
+did not, and a calibration table by the policy's probability.
+
+In the 299 validation games, 34,845 visits came to a busy factory (28,799 with
+an order, 6,046 without) against 681,960 polls: players come back at about
+4.9% of the 10 s moments. Of the visits to a factory on repeat, 54% added a
+type not in the queue, 32% one already in it, 44% took units off, 8.5% cleared
+it and 4.9% switched repeat off. The samples grow by 74,242 (+6%), about 5 GB.
+
+`policy prepare` writes them (format `reason8.policy-samples/5`,
+`settings.factory_visits` in the manifest) to `policy_samples_v7`, what
+`policy train`, `score`, `export`, `vectors`, `rollout` and `draws` read by
+default. `rollout` and `draws` keep to the steps (`moment` 0).
 
 ### Strategies
 

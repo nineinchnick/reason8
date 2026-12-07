@@ -106,15 +106,16 @@ order and what each one talks to.
 `policy prepare|factory-queue|train|score|export|vectors|rollout|draws`
 : Write the samples the neural policy learns from (every step of the decision
   table with its entities, its strategy and the orders of its batch, into
-  `data/cache/policy_samples_v6`, with the build progress of structures from
-  the state tables, `--state-dir`, and the factory orders' units and repeat
-  from the replay tables, `--replay-tables`); make the same samples from
-  `data/cache/policy_samples_v4` by adding those factory targets
-  (`factory-queue`); train the policy by imitation on the GPU
-  (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
-  `--training-games`, `--width` for a network with every hidden size
-  multiplied); score saved policies on a split against the first of them and
-  the nearest-candidate baselines
+  `data/cache/policy_samples_v7`, with the build progress of structures from
+  the state tables, `--state-dir`, the factory orders' units and repeat from
+  the replay tables, `--replay-tables`, and when players come back to a busy
+  factory and what they do there); make samples without the visits,
+  `data/cache/policy_samples_v6`, from `data/cache/policy_samples_v4` by
+  adding the factory orders' targets (`factory-queue`); train the policy by
+  imitation on the GPU (`--no-entities`, `--no-strategy` for the ablations,
+  `--epochs`, `--training-games`, `--width` for a network with every hidden
+  size multiplied); score saved policies on a split against the first of them
+  and the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test

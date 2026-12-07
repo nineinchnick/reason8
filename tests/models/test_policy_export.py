@@ -59,3 +59,25 @@ def test_header_names_the_units_of_the_factory_queue(tmp_path):
     vectors = export.decision_vectors(model, export.synthetic_batch(inputs, 2), orders=1)
     assert len(vectors[0]["orders"][0]["quantity"]) == 3
     assert len(vectors[0]["orders"][0]["repeat"]) == 1
+
+
+def test_header_says_how_to_play_the_factory_visits(tmp_path):
+    model, inputs = export.synthetic_model()
+    extra = {"name": "test", "skill_quantiles": {}}
+    export.write_file(tmp_path / "visits.r8policy", model, inputs, extra)
+    header = export.read_header(tmp_path / "visits.r8policy")
+    assert header["factory_visits"] == {
+        "poll_frames": 300,
+        "queue_slots": 8,
+        "remove_units": [0, 1, 2, 3, 5, 10, 15, 20, 100, -1],
+    }
+    batch = export.synthetic_batch(inputs, 4)
+    for vector, slots in zip(
+        export.decision_vectors(model, batch, orders=1),
+        (batch["queue_what"] >= 0).sum(axis=1),
+        strict=True,
+    ):
+        assert len(vector["inputs"]["queue_what"]) == slots
+        assert len(vector["act"]) == 1 and len(vector["adds"]) == 1
+        assert len(vector["visit_repeat"]) == 1
+        assert len(vector["remove"]) == slots * 10  # each slot's classes, slot by slot

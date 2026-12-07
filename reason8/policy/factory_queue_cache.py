@@ -38,6 +38,11 @@ from reason8.policy import factory_queue, samples
 from reason8.replays import tables as replay_tables
 
 SOURCE_FORMAT = "reason8.policy-samples/3"
+#: The samples it writes: those of format 4, with the factory orders' targets and without
+#: the factory visits of format 5 (which need samples of moments without a step).
+FORMAT = "reason8.policy-samples/4"
+#: The folder it writes them to by default.
+NAME = "policy_samples_v6"
 #: The arrays a chunk gets: the ones `add_targets` makes.
 MADE = ("orders_quantity", "orders_repeat")
 #: Arrays copied, not linked: `samples.renumber_masks` writes the mask again in place.
@@ -213,7 +218,7 @@ def add_targets(
             result = future.result()
             log(f"{result['part']}: {result['samples']} samples in {result['seconds']:.0f} s")
     written = {
-        "format": samples.FORMAT,
+        "format": FORMAT,
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "code": _code_version(),
         **{
