@@ -3,14 +3,15 @@
 Usage::
 
     export REASON8_S3_URI=s3://<bucket>            # or pass --s3-uri
-    uv run reason8 sync push                       # every area to the bucket
-    uv run reason8 sync pull replays tables        # some areas from the bucket
+    uv run reason8 sync push --dry-run             # what the push would copy, per area
+    uv run reason8 sync push                       # what is expensive to recompute
+    uv run reason8 sync pull                       # and from it on another machine
+    uv run reason8 sync push datasets samples      # areas outside the default
     uv run reason8 sync pull replays --since 2026-11-01 --until 2026-11-08 --dry-run
     uv run reason8 sync pull replays --match '*Rosetta*'
 
 The bucket is the shared copy and the local data directory a working copy (ADR 0010), with the
-same relative paths on both sides. Each area is a directory of the data directory with the same
-name in the bucket:
+same relative paths on both sides. The areas are:
 
 ``replays``
     raw ``.sdfz`` replays in daily partitions (``date=YYYY-MM-DD/``), and ``manifest.parquet``;
@@ -19,27 +20,55 @@ name in the bucket:
     ``_index.jsonl``;
 ``matches``
     the cached match dumps (``.parquet``) and other downloaded ``.json``;
+``models``
+    the trained networks and baselines of ``models/``, at any depth: ``.pt``, ``.r8policy``,
+    ``.r8army`` and ``.json`` files (the inputs-and-answers definition, the vectors files, the
+    counting baselines), but not the ``.checkpoint.pt`` files of trainings that did not finish;
+``datasets``
+    the derived tables: of each table the code builds (`dataset_families`: the decision,
+    policy, army and openings tables), the newest complete version, ``datasets/<name>_v<n>``,
+    every file in it;
+``samples``
+    the samples the networks learn from: of each cache (`sample_families`: the builders'
+    policy and the army model), the newest complete version, ``cache/<name>_v<n>``, every
+    file in it;
 ``state``
     the game state of re-simulated replays (``reason8 headless batch``, ``reason8 cloud``): a
     state file (``.jsonl.gz``) and its Parquet tables per game, in daily partitions.
 
 A batch in another state format writes to a folder of its own, ``state-<name>`` (e.g.
-``state-v8``), so formats don't mix; such an area has the layout of ``state`` and is copied
-only when it is named (``reason8 sync pull state-v8``).
+``state-v8``), so formats don't mix; such an area has the layout of ``state``.
+
+With no area named, ``sync`` copies what is expensive to recompute (`DEFAULT_AREAS`): the
+replays (fetched at one request a second), the parsed tables, the match dumps, the state the
+tables are built from (`reason8.context.table.STATE_AREA`, re-simulating it takes days) and
+the models (GPU hours of training each). ``datasets`` and ``samples`` are copied only when
+named: they rebuild from the state in hours, and their formats change often. So are ``state``
+(an earlier format) and the other ``state-<name>`` areas (``reason8 sync pull state-v7``).
+
+The newest complete version is the highest-numbered directory of the family that has its
+``manifest.json`` (written last), on the side copied from: a version built by a branch not
+merged yet is copied as soon as it is complete, and a new version needs no change here. Earlier
+versions are not copied, so the bucket holds one complete copy of each family. The samples of
+the builders' policy hard-link the arrays they share with earlier versions (most of
+``policy_samples_v6`` is that of ``policy_samples_v4`` and ``v2``); S3 has no hard links, so
+each version would be another full copy, three times the space for the three. The copy of the
+newest one holds every file's full contents: it stands on its own, and a pull makes a complete
+cache that needs no earlier version and shares no space with one.
 
 A file is copied when the other side doesn't have it or has it with a different size; nothing is
 ever deleted on either side. All the copies of a run share one pool of ``--jobs`` threads, which
 also send the parts of large files (S3 multipart transfers); a file whose transfer was
 interrupted is missing on the other side and is copied again, whole, by the next run. Other
-files in these directories (``.part`` downloads, leftovers of earlier formats, files in the
-wrong partition) are not copied, and data files outside the date partitions (the earlier, flat
-layout) stop the sync until they have been moved. The bookkeeping files (``manifest.parquet``,
-``_index.jsonl``) are merged instead of copied, so rows written on different machines all
-survive: manifest rows by match, the later ``updated_at`` winning; index entries by replay file,
-the copied side winning. ``--match`` (file names) and ``--since``/``--until`` (partitions;
-``--until`` is exclusive) copy only some data files and leave the bookkeeping files alone; areas
-without partitions have no files in a date range. ``push`` writes only to the bucket and
-``pull`` only to the data directory.
+files in these directories (``.part`` and ``.tmp`` files, hidden files, leftovers of earlier
+formats, files in the wrong partition) are not copied, and data files outside the date
+partitions (the earlier, flat layout) stop the sync until they have been moved. The bookkeeping
+files (``manifest.parquet``, ``_index.jsonl``) are merged instead of copied, so rows written on
+different machines all survive: manifest rows by match, the later ``updated_at`` winning; index
+entries by replay file, the copied side winning. ``--match`` (file names) and
+``--since``/``--until`` (partitions; ``--until`` is exclusive) copy only some data files and
+leave the bookkeeping files alone; areas without partitions have no files in a date range.
+``push`` writes only to the bucket and ``pull`` only to the data directory.
 """
 
 from __future__ import annotations
@@ -49,7 +78,7 @@ import fnmatch
 import re
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
@@ -69,6 +98,71 @@ BUCKET_SIDE = "bucket"
 #: The area of re-simulated state; ``state-<name>`` areas have its layout.
 STATE_AREA = "state"
 STATE_AREA_SUFFIX_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+#: Files being written or left by an interrupted run.
+UNFINISHED = ("*.part", "*.tmp")
+#: The directory of a version of a dataset or a sample cache: ``policy_samples_v6``.
+VERSIONED_NAME = re.compile(r"(?P<stem>[A-Za-z0-9_]+?)_v(?P<version>[0-9]+)")
+#: Every dataset and sample cache writes its ``manifest.json`` last.
+COMPLETE_MARKER = "manifest.json"
+
+
+def dataset_families() -> tuple[str, ...]:
+    """The directories the code builds its derived tables in today, relative to the data
+    directory (``datasets/context_v4``, ...): each one names a family of versions."""
+    from reason8.context import army, policy, table
+    from reason8.openings import dataset
+
+    return relative_directories(module.dataset_dir() for module in (table, policy, army, dataset))
+
+
+def sample_families() -> tuple[str, ...]:
+    """The directories the code writes the samples the networks learn from to today, relative
+    to the data directory (``cache/policy_samples_v4``, ...): each one names a family."""
+    from reason8.army import samples as army_samples
+    from reason8.policy import samples as policy_samples
+
+    return relative_directories(module.cache_dir() for module in (policy_samples, army_samples))
+
+
+def current_state_area() -> str:
+    """The state area the tables are built from (``state-v8``)."""
+    from reason8.context import table
+
+    return table.STATE_AREA
+
+
+def relative_directories(directories: Iterable[Path]) -> tuple[str, ...]:
+    root = data_dir()
+    return tuple(directory.relative_to(root).as_posix() for directory in directories)
+
+
+def family(directory: str) -> tuple[str, str]:
+    """The parent and the name without its version of a versioned directory:
+    ``cache/policy_samples_v4`` -> ``("cache", "policy_samples")``."""
+    parent, _, name = directory.rpartition("/")
+    match = VERSIONED_NAME.fullmatch(name)
+    if match is None:
+        raise ValueError(f"{directory!r} is not a versioned directory (<name>_v<number>)")
+    return parent, match["stem"]
+
+
+def newest_complete(
+    directory: str, names: Iterable[str], is_complete: Callable[[str], bool]
+) -> str | None:
+    """The newest complete version of the family ``directory`` belongs to, among the
+    directory names ``names`` of its parent: the highest-numbered one whose
+    `COMPLETE_MARKER` ``is_complete(path)`` finds."""
+    parent, stem = family(directory)
+    versions = []
+    for name in names:
+        match = VERSIONED_NAME.fullmatch(name)
+        if match is not None and match["stem"] == stem:
+            versions.append((int(match["version"]), name))
+    for _, name in sorted(versions, reverse=True):
+        path = f"{parent}/{name}"
+        if is_complete(f"{path}/{COMPLETE_MARKER}"):
+            return path
+    return None
 
 
 @dataclass(frozen=True)
@@ -80,7 +174,18 @@ class Area:
     merged_files: dict[str, Callable[[bytes, bytes], bytes | None]] = field(default_factory=dict)
     #: Whether the data files are kept in date partitions (`reason8.paths`) or at the top.
     partitioned: bool = False
+    #: Whether the data files lie at any depth below the area's directories instead.
+    nested: bool = False
+    #: Shell patterns of file names not copied though they match `patterns`.
+    excluded: tuple[str, ...] = UNFINISHED
+    #: The versioned directories whose newest complete version the area copies (`newest_complete`),
+    #: as the code names them, relative to the data directory and the same in the bucket;
+    #: ``None`` for the one directory of the area's name.
+    families: Callable[[], tuple[str, ...]] | None = None
 
+
+#: Data files at any depth, for the areas whose layout their own code decides.
+EVERY_FILE = ("*",)
 
 AREAS = {
     download.REPLAYS_DIRECTORY: Area(
@@ -90,8 +195,26 @@ AREAS = {
         ("*" + tables.SUFFIX,), {tables.INDEX_NAME: parse.merge_indexes}, partitioned=True
     ),
     "matches": Area(("*.parquet", "*.json")),
+    "models": Area(
+        ("*.pt", "*.r8policy", "*.r8army", "*.json"),
+        nested=True,
+        excluded=(*UNFINISHED, "*.checkpoint.pt"),
+    ),
+    "datasets": Area(EVERY_FILE, nested=True, families=dataset_families),
+    "samples": Area(EVERY_FILE, nested=True, families=sample_families),
     STATE_AREA: Area(("*" + STATE_SUFFIX, "*" + TABLE_SUFFIX), partitioned=True),
 }
+
+
+#: The areas ``sync`` copies when none is named, before the current state area: what is
+#: expensive to recompute.
+DEFAULT_AREAS = (download.REPLAYS_DIRECTORY, tables.AREA, "matches", "models")
+
+
+def default_areas() -> list[str]:
+    """The areas ``sync`` copies when none is named: `DEFAULT_AREAS` and the state area the
+    tables are built from."""
+    return [*DEFAULT_AREAS, current_state_area()]
 
 
 def is_area_name(area_name: str) -> bool:
@@ -117,6 +240,35 @@ def find_area(area_name: str) -> Area:
     raise KeyError(f"unknown area {area_name!r}; choose from {list(AREAS)} or state-<name>")
 
 
+def area_directories(
+    area_name: str,
+    area: Area,
+    direction: str,
+    root: Path,
+    bucket: Bucket,
+    log: Callable[[str], None],
+) -> list[str]:
+    """The directories an area copies, relative to the data directory: the area's own, or the
+    newest complete version of each family on the side copied from."""
+    if area.families is None:
+        return [area_name]
+    directories = []
+    for directory in area.families():
+        parent, stem = family(directory)
+        if direction == PUSH:
+            names = [path.name for path in (root / parent).glob(f"{stem}_v*") if path.is_dir()]
+            newest = newest_complete(directory, names, lambda path: (root / path).is_file())
+        else:
+            names = bucket.list_directories(f"{parent}/{stem}_v")
+            newest = newest_complete(directory, names, bucket.exists)
+        if newest is None:
+            side = LOCAL_SIDE if direction == PUSH else BUCKET_SIDE
+            log(f"no complete {parent}/{stem}_v* in the {side}")
+        else:
+            directories.append(newest)
+    return directories
+
+
 @dataclass
 class SyncSummary:
     files: int = 0
@@ -132,6 +284,7 @@ def is_data_name(name: str, area: Area) -> bool:
         name not in area.merged_files
         and safe_file_name(name)
         and any(fnmatch.fnmatchcase(name, pattern) for pattern in area.patterns)
+        and not any(fnmatch.fnmatchcase(name, pattern) for pattern in area.excluded)
     )
 
 
@@ -142,15 +295,22 @@ def is_data_file(
     since: date | None = None,
     until: date | None = None,
 ) -> bool:
-    """Whether a path relative to the area is a data file in its place, and selected.
+    """Whether a path relative to the area's directory is a data file in its place, and
+    selected.
 
     In a partitioned area a data file lies in the partition of its name, and ``since`` and
-    ``until`` select partitions; elsewhere it lies at the top and no date range selects it.
+    ``until`` select partitions; in a nested area it lies at any depth, in directories whose
+    names don't start with a dot; elsewhere it lies at the top. Only partitions are in a date
+    range.
     """
     path = PurePosixPath(relative_path)
     name, parent = path.name, str(path.parent)
     if area.partitioned:
         in_place = parent == partition(name) and partition_in_range(parent, since, until)
+    elif area.nested:
+        in_place = (
+            all(safe_file_name(part) for part in path.parts) and since is None and until is None
+        )
     else:
         in_place = parent == "." and since is None and until is None
     return (
@@ -207,39 +367,36 @@ def sync_area(
     if direction not in (PUSH, PULL):
         raise ValueError(f"direction must be {PUSH!r} or {PULL!r}, not {direction!r}")
     area = find_area(area_name)
-    local_directory = (data_directory or data_dir()) / area_name
-    local_sizes = local_files(local_directory)
-    bucket_sizes = bucket.list_files(area_name)
-    check_layout(area_name, area, local_sizes, LOCAL_SIDE)
-    check_layout(area_name, area, bucket_sizes, BUCKET_SIDE)
-    source_sizes, destination_sizes = (
-        (local_sizes, bucket_sizes) if direction == PUSH else (bucket_sizes, local_sizes)
-    )
-    paths = sorted(path for path in source_sizes if is_data_file(path, area, match, since, until))
-    to_copy = [path for path in paths if destination_sizes.get(path) != source_sizes[path]]
-    summary = SyncSummary(
-        files=len(paths),
-        already_there=len(paths) - len(to_copy),
-        copied=len(to_copy),
-        bytes=sum(source_sizes[path] for path in to_copy),
-    )
+    root = data_directory or data_dir()
+    summary = SyncSummary()
+    to_copy: list[tuple[str, int]] = []  # paths relative to the data directory, sizes
+    for directory in area_directories(area_name, area, direction, root, bucket, log):
+        local_sizes = local_files(root / directory)
+        bucket_sizes = bucket.list_files(directory)
+        check_layout(area_name, area, local_sizes, LOCAL_SIDE)
+        check_layout(area_name, area, bucket_sizes, BUCKET_SIDE)
+        source_sizes, destination_sizes = (
+            (local_sizes, bucket_sizes) if direction == PUSH else (bucket_sizes, local_sizes)
+        )
+        paths = sorted(
+            path for path in source_sizes if is_data_file(path, area, match, since, until)
+        )
+        changed = [path for path in paths if destination_sizes.get(path) != source_sizes[path]]
+        summary.files += len(paths)
+        summary.already_there += len(paths) - len(changed)
+        to_copy += [(f"{directory}/{path}", source_sizes[path]) for path in changed]
+    summary.copied = len(to_copy)
+    summary.bytes = sum(size for _, size in to_copy)
 
     if dry_run:
-        for path in to_copy:
-            log(f"would {direction} {area_name}/{path} ({source_sizes[path] / 1e6:.2f} MB)")
+        for relative_path, size in to_copy:
+            log(f"would {direction} {relative_path} ({size / 1e6:.2f} MB)")
     else:
-        copy_files(
-            bucket,
-            [(f"{area_name}/{path}", source_sizes[path]) for path in to_copy],
-            direction,
-            local_directory.parent,
-            jobs,
-            log,
-        )
+        copy_files(bucket, to_copy, direction, root, jobs, log)
 
     selected = match is not None or since is not None or until is not None
     for name, merge in area.merged_files.items() if not selected else ():
-        if merge_file(bucket, area_name, name, merge, direction, local_directory, dry_run):
+        if merge_file(bucket, area_name, name, merge, direction, root / area_name, dry_run):
             summary.merged.append(name)
             log(f"{'would merge' if dry_run else 'merged'} {area_name}/{name} ({direction})")
     return summary
@@ -324,7 +481,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "areas",
         nargs="*",
         metavar="AREA",
-        help=f"{', '.join(AREAS)} or state-<name> (default: {', '.join(AREAS)})",
+        help=f"{', '.join(AREAS)} or state-<name> (default: {', '.join(DEFAULT_AREAS)} and the "
+        "state the tables are built from)",
     )
     storage.add_uri_argument(parser)
     parser.add_argument(
@@ -347,7 +505,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"threads for all the transfers, parts of large files included (default "
         f"{DEFAULT_JOBS})",
     )
-    parser.add_argument("--dry-run", action="store_true", help="list what would be copied")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="list what would be copied, and how much per area"
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -369,7 +529,8 @@ def run(args: argparse.Namespace) -> int:
         f"{args.direction}: {data_dir()} and s3://{bucket.name}/{bucket.prefix}",
         file=sys.stderr,
     )
-    for area_name in args.areas or AREAS:
+    total = SyncSummary()
+    for area_name in args.areas or default_areas():
         summary = sync_area(
             bucket,
             area_name,
@@ -385,7 +546,19 @@ def run(args: argparse.Namespace) -> int:
         print(
             f"{area_name}: {summary.files} files, {summary.already_there} already there, "
             f"{summary.copied} {'to copy' if args.dry_run else 'copied'} "
-            f"({summary.bytes / 1e6:.1f} MB){merged}",
+            f"({describe_bytes(summary.bytes)}){merged}",
             file=sys.stderr,
         )
+        total.files += summary.files
+        total.copied += summary.copied
+        total.bytes += summary.bytes
+    print(
+        f"total: {total.files} files, {total.copied} {'to copy' if args.dry_run else 'copied'} "
+        f"({describe_bytes(total.bytes)})",
+        file=sys.stderr,
+    )
     return 0
+
+
+def describe_bytes(count: int) -> str:
+    return f"{count / 1e9:.2f} GB" if count >= 1e9 else f"{count / 1e6:.1f} MB"

@@ -39,6 +39,33 @@ BARb and our library
   (`ai/native`), and BARb's scripts with our hooks (`ai/Reason8`). See
   [`in-game.md`](in-game.md).
 
+## Sharing the data through the bucket
+
+At the end of a working session, and on a new machine before anything else.
+One command copies what is expensive to recompute from the data directory to
+the private S3 bucket, and the same one with `pull` brings it to another
+machine:
+
+```sh
+export REASON8_S3_URI=s3://<bucket>
+uv run reason8 sync push --dry-run   # the files and bytes per area
+uv run reason8 sync push             # data/ -> bucket
+uv run reason8 sync pull             # bucket -> data/, on the other machine
+uv run reason8 sync push datasets samples   # only when named
+```
+
+It copies the replays, the parsed tables, the match dumps, the re-simulated
+games of the current state format (`state-v8`, days to re-simulate) and the
+networks in `models/` (GPU hours each), without the half-trained
+`.checkpoint.pt` files. The datasets and sample caches rebuild from the state
+in hours and change format often, so they go only when named, and then only
+the newest complete version of each: the builders' samples hard-link the
+arrays of earlier versions, and S3 would store each as a full copy. Earlier
+state formats (`state`, other `state-NAME`) also go only when named, and the
+rest of `data/` stays local. Nothing is deleted on either side, and a run that
+stops is finished by running it again
+([details](commands.md#using-the-s3-bucket)).
+
 ## Getting replays and match data
 
 Once on a new machine, and whenever the slice should grow. With access to the
@@ -80,7 +107,7 @@ uv run reason8 download --limit 100             # and download them
 # with the bucket
 export REASON8_S3_URI=s3://<bucket>
 uv run reason8 sync pull replays tables matches # bucket -> data/
-uv run reason8 sync push                        # data/ -> bucket
+uv run reason8 sync push                        # data/ -> bucket: everything
 
 uv run reason8 maps fetch                       # once: BAR's pinned map list
 ```

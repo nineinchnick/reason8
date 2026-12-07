@@ -50,6 +50,13 @@ working copy that can be rebuilt from it.
   merges the bookkeeping files, and never deletes anything on either side.
   `reason8 download` looks in the bucket before asking BAR's servers and
   uploads what it gets from them.
+- `sync` with no area copies what is expensive to recompute: the replays, the
+  parsed tables, the match dumps, the state of the current format (days to
+  re-simulate) and the networks (GPU hours to train). The derived datasets and
+  sample caches rebuild from the state in hours and change format often, so
+  they go only when named, and then only the newest complete version of each:
+  sample caches hard-link the arrays they share with earlier versions, and S3
+  would store each version as a full copy.
 - The bucket is opt-in (`REASON8_S3_URI` or `--s3-uri`), so a fresh clone
   works without AWS. Nothing in it is public, and nothing derived from it is
   published without anonymising it first.

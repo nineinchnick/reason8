@@ -7,7 +7,16 @@ import pytest
 from reason8 import cli
 from reason8.data.download import MANIFEST_NAME, manifest_bytes, merge_manifests, read_manifest
 from reason8.data.storage import MULTIPART_SIZE, Bucket, configured_bucket
-from reason8.data.sync import PULL, PUSH, is_area_name, sync_area
+from reason8.data.sync import (
+    PULL,
+    PUSH,
+    current_state_area,
+    dataset_families,
+    is_area_name,
+    newest_complete,
+    sample_families,
+    sync_area,
+)
 from reason8.paths import LayoutError, partitioned_name
 from reason8.replays.parse import index_text, merge_indexes, parse_index
 from reason8.replays.tables import INDEX_NAME
@@ -305,6 +314,147 @@ def test_area_names(area_name, expected):
 def write_file(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
+
+def build(directory, *files):
+    """A complete dataset or sample cache: its files, then its manifest."""
+    for name in files:
+        write_file(directory / name, name.encode())
+    write_file(directory / "manifest.json", directory.name.encode())
+
+
+def next_version(directory):
+    stem, _, version = directory.rpartition("_v")
+    return f"{stem}_v{int(version) + 1}"
+
+
+def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
+    bucket, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    datasets, samples = dataset_families(), sample_families()
+    for directory in datasets:
+        build(tmp_path / directory, "train.parquet")
+    # the builders' samples: a newer version than the code's, hard-linking an older one
+    older, newest = samples[0], next_version(samples[0])
+    build(tmp_path / older, "train/part-000000/units.npy")
+    write_file(tmp_path / newest / "train" / "part-000000" / "orders.npy", b"new arrays")
+    (tmp_path / newest / "train" / "part-000000" / "units.npy").hardlink_to(
+        tmp_path / older / "train" / "part-000000" / "units.npy"
+    )
+    write_file(tmp_path / newest / "train" / "part-000000" / "complete", b"")
+    write_file(tmp_path / newest / "duckdb-temporary" / "spill.tmp", b"scratch")
+    write_file(tmp_path / newest / "manifest.json", b"newest")
+    # a version still being built: no manifest yet
+    write_file(tmp_path / next_version(newest) / "train" / "x.npy", b"half built")
+    for directory in samples[1:]:
+        build(tmp_path / directory, "train/part-000000/army.npy")
+    write_file(tmp_path / "models" / "policy.pt", b"weights")
+    write_file(tmp_path / "models" / "policy.r8policy", b"exported")
+    write_file(tmp_path / "models" / "army.r8army", b"exported")
+    write_file(tmp_path / "models" / "policy.vectors.json", b"{}")
+    write_file(tmp_path / "models" / "whole_game" / "inputs_and_answers.json", b"{}")
+    write_file(tmp_path / "models" / "half_trained.checkpoint.pt", b"not finished")
+    game = "2026-11-01_10-00-00-000_Map_2026.09.03"
+    write(tmp_path / current_state_area(), game + ".jsonl.gz", b"state")
+    # the earlier state format: copied only when named
+    write(tmp_path / "state", game + ".jsonl.gz", b"old state")
+    uri = f"s3://{bucket.name}/{bucket.prefix}"
+    expensive = [
+        "models/army.r8army",
+        "models/policy.pt",
+        "models/policy.r8policy",
+        "models/policy.vectors.json",
+        "models/whole_game/inputs_and_answers.json",
+        f"{current_state_area()}/date=2026-11-01/{game}.jsonl.gz",
+    ]
+    rebuildable = [
+        *(
+            f"{directory}/{name}"
+            for directory in datasets
+            for name in ("manifest.json", "train.parquet")
+        ),
+        f"{newest}/manifest.json",
+        f"{newest}/train/part-000000/complete",
+        f"{newest}/train/part-000000/orders.npy",
+        f"{newest}/train/part-000000/units.npy",
+        *(
+            f"{directory}/{name}"
+            for directory in samples[1:]
+            for name in ("manifest.json", "train/part-000000/army.npy")
+        ),
+    ]
+
+    def keys():
+        return sorted(key.removeprefix("shared/") for key in all_keys(bucket))
+
+    assert cli.main(["sync", "push", "--s3-uri", uri, "--dry-run"]) == 0
+    planned = capsys.readouterr().err
+    assert keys() == []
+    assert "models: 5 files, 0 already there, 5 to copy" in planned
+    assert f"{current_state_area()}: 1 files" in planned
+    assert "total: 6 files, 6 to copy" in planned
+    for left_out in ("datasets:", "samples:", "state:"):
+        assert left_out not in planned
+
+    assert cli.main(["sync", "push", "--s3-uri", uri]) == 0
+    assert keys() == sorted(expensive)
+
+    assert cli.main(["sync", "push", "datasets", "samples", "--s3-uri", uri, "--dry-run"]) == 0
+    planned = capsys.readouterr().err
+    assert f"datasets: {2 * len(datasets)} files" in planned
+    assert f"samples: {4 + 2 * len(samples[1:])} files" in planned
+    assert f"would push {newest}/train/part-000000/units.npy" in planned
+    assert cli.main(["sync", "push", "datasets", "samples", "--s3-uri", uri]) == 0
+    capsys.readouterr()
+    assert keys() == sorted(expensive + rebuildable)
+    # the hard-linked array is in the bucket in full
+    assert bucket.read(f"{newest}/train/part-000000/units.npy") == b"train/part-000000/units.npy"
+
+    elsewhere = tmp_path / "elsewhere"
+    monkeypatch.setenv("REASON8_DATA_DIR", str(elsewhere))
+
+    def pulled():
+        return sorted(
+            path.relative_to(elsewhere).as_posix()
+            for path in elsewhere.rglob("*")
+            if path.is_file()
+        )
+
+    assert cli.main(["sync", "pull", "--s3-uri", uri]) == 0
+    assert f"total: {len(expensive)} files, {len(expensive)} copied" in capsys.readouterr().err
+    assert pulled() == sorted(expensive)
+    assert cli.main(["sync", "pull", "datasets", "samples", "--s3-uri", uri]) == 0
+    capsys.readouterr()
+    assert pulled() == sorted(expensive + rebuildable)
+    pulled_units = elsewhere / newest / "train" / "part-000000" / "units.npy"
+    assert (pulled_units.read_bytes(), pulled_units.stat().st_nlink) == (
+        b"train/part-000000/units.npy",
+        1,
+    )
+    assert cli.main(["sync", "pull", "--s3-uri", uri]) == 0
+    assert f"total: {len(expensive)} files, 0 copied" in capsys.readouterr().err
+
+
+def test_newest_complete_version():
+    complete = {"cache/policy_samples_v2/manifest.json", "cache/policy_samples_v10/manifest.json"}
+    names = ["policy_samples_v2", "policy_samples_v10", "policy_samples_v11", "policy_samples_v3x"]
+    assert (
+        newest_complete("cache/policy_samples_v4", names, complete.__contains__)
+        == "cache/policy_samples_v10"
+    )
+    assert newest_complete("cache/army_samples_v6", names, complete.__contains__) is None
+
+
+def test_a_missing_family_is_reported(bucket, tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    lines = []
+    summary = sync_area(bucket, "datasets", PULL, data_directory=tmp_path, log=lines.append)
+    assert summary.files == 0
+    assert lines == [
+        f"no complete {directory.rpartition('_v')[0]}_v* in the bucket"
+        for directory in dataset_families()
+    ]
 
 
 def test_large_files_go_in_parts_and_come_back_whole(bucket, tmp_path):

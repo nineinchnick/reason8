@@ -244,11 +244,15 @@ data/
 ```
 
 The areas are replays, tables, match dumps and re-simulated state.
-`reason8 sync` can copy any state version with `state-<name>`. In the bucket,
-`cloud/` also holds the failure records, logs and batch records of the cloud
-workers ([`cloud.md`](cloud.md)); it is not synced.
+`reason8 sync` can copy any state version with `state-<name>`; by default it
+copies `state-v8` and not `state`. In the bucket, `cloud/` also holds the
+failure records, logs and batch records of the cloud workers
+([`cloud.md`](cloud.md)); it is not synced.
 
-The other parts of the data directory are local:
+The other parts of the data directory are below. Of them `reason8 sync` also
+copies the networks of `models/` by default, and the newest complete version
+of each dataset in `datasets/` and each sample cache in `cache/` when named
+([what and why](commands.md#using-the-s3-bucket)); the rest is local:
 
 `datasets/`
 : `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the decision
@@ -264,7 +268,8 @@ The other parts of the data directory are local:
 
 `cache/`, `scratch/`
 : Samples for the policy (`cache/policy_samples_v4`) and the army model
-  (`cache/army_samples_v6`), and intermediate files from preparing them.
+  (`cache/army_samples_v6`), and intermediate files from preparing them
+  (`scratch/`, not synced).
 
 `contact/`, `widgets/`, `logs/`
 : First contact of the re-simulated games, the players' user widgets, and the

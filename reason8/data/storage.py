@@ -69,6 +69,28 @@ class Bucket:
                 sizes[listed_object["Key"].removeprefix(directory_prefix)] = listed_object["Size"]
         return sizes
 
+    def list_directories(self, prefix: str) -> list[str]:
+        """Names of the directories whose path starts with ``prefix``: ``cache/policy_v`` gives
+        ``["policy_v1", "policy_v2"]`` for objects under ``cache/policy_v1/`` and
+        ``cache/policy_v2/``."""
+        key_prefix = self.key(prefix)
+        parent = key_prefix.rpartition("/")[0] + "/" if "/" in key_prefix else ""
+        names = []
+        paginator = self.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.name, Prefix=key_prefix, Delimiter="/"):
+            for common_prefix in page.get("CommonPrefixes", []):
+                names.append(common_prefix["Prefix"].removeprefix(parent).rstrip("/"))
+        return names
+
+    def exists(self, relative_path: str) -> bool:
+        try:
+            self.client.head_object(Bucket=self.name, Key=self.key(relative_path))
+        except ClientError as error:
+            if is_not_found(error):
+                return False
+            raise
+        return True
+
     def download(self, relative_path: str, path: Path) -> bool:
         """Copy an object to ``path``; ``False`` if there is no such object.
 
