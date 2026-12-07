@@ -251,6 +251,12 @@ PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Enco
 	Compare(where + " spot", network.Spots(encoded, given), order["spot"], tolerance);
 	Compare(where + " anchors", network.Anchors(encoded, given, previous.hasPlace), order["anchors"], tolerance);
 	Compare(where + " cell", network.Cells(encoded, given, order["anchor"].asInt()), order["cell"], tolerance);
+	if (order.isMember("quantity") != network.HasFactoryQueue()) {
+		Fail(where + ": the vectors and the file disagree on the factory queue's heads");
+	} else if (network.HasFactoryQueue()) {
+		Compare(where + " quantity", network.Quantity(given), order["quantity"], tolerance);
+		Compare(where + " repeat", {network.Repeat(given)}, order["repeat"], tolerance);
+	}
 	PreviousOrder next;
 	next.answer = answer;
 	next.dx = static_cast<std::int16_t>(order["dx"].asInt());
@@ -343,12 +349,32 @@ void TestMalformedFiles(const std::string& path)
 			shape[1] = Json::Value::UInt64(1) << 32;
 		}},
 		{"a third dimension", [](Json::Value& header) { TensorNamed(header, "stop.weight")["shape"].append(1); }},
+		{"a factory queue of other buckets than its heads", [](Json::Value& header) {
+			header["factory_queue"]["units"].append(100);
+		}},
+		{"a factory queue bucket of no unit", [](Json::Value& header) { header["factory_queue"]["units"][0] = 0; }},
+		{"a factory queue bucket of too many units", [](Json::Value& header) {
+			header["factory_queue"]["units"][0] = 1000000000;
+		}},
+		{"a quantity head of other buckets", [](Json::Value& header) {
+			header["shape"]["quantities"] = header["shape"]["quantities"].asInt() + 1;
+			header["factory_queue"]["units"].append(100);
+		}},
 	};
 	for (const auto& [what, change] : changes) {
 		error.clear();
 		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
 		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
 	}
+	// a file without the factory queue's heads is read as before
+	error.clear();
+	const auto withoutQueue = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["shape"]["quantities"] = 0;
+		header.removeMember("factory_queue");
+	}), error);
+	EXPECT(withoutQueue != nullptr && !withoutQueue->HasFactoryQueue());
+	const auto withQueue = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(withQueue != nullptr && withQueue->HasFactoryQueue() && withQueue->QueueUnits() == std::vector<int>({1, 5, 20}));
 	// a file says which state format its entities are of; one that does not is of format 7
 	error.clear();
 	const auto plain = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);

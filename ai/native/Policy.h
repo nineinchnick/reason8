@@ -10,7 +10,8 @@
  *   2. for each order of the batch, one after the other: Order gives the
  *      answer's logits from the torso and the order before; Given, once the
  *      answer is chosen, the state the other heads read; then Stop, Facing,
- *      Targets, Spots, Anchors and Cells.
+ *      Targets, Spots, Anchors and Cells, and for a
+ *      factory's order, in a policy that has them, Quantity and Repeat.
  *
  * The mask of the answers, the choice and what the game allows come after
  * (NextOrder.cpp). The file and the building blocks are Network.h's; its
@@ -39,6 +40,11 @@
 #include <vector>
 
 namespace reason8 {
+
+/* The most units a bucket of the factory queue may queue: the count file's
+ * most (FactoryCounts.h), the largest bucket training writes. A damaged file
+ * cannot make a factory send thousands of clicks. */
+constexpr int QUEUE_UNITS_MOST = 100;
 
 inline const char* const POLICY_FORMAT = "reason8.neural-policy/1";
 
@@ -209,6 +215,10 @@ public:
 	const std::vector<std::string>& Extractors() const { return extractors; }
 	const std::vector<std::string>& WorkTasks() const { return workTasks; }
 	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }
+	/* Whether the policy has the factory queue's heads (Quantity and Repeat),
+	 * and the units the library queues for each of Quantity's buckets. */
+	bool HasFactoryQueue() const { return !queueUnits.empty(); }
+	const std::vector<int>& QueueUnits() const { return queueUnits; }
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -364,6 +374,12 @@ public:
 
 	std::vector<float> Facing(const std::vector<float>& given) const { return Linear("facing", given); }
 
+	/* For a factory's order, in a policy with the factory queue's heads: the
+	 * logit of each bucket of how many units it queues (QueueUnits), and the
+	 * logit of the factory being on repeat after it. */
+	std::vector<float> Quantity(const std::vector<float>& given) const { return Linear("quantity", given); }
+	float Repeat(const std::vector<float>& given) const { return Linear("repeat", given)[0]; }
+
 	/* The target's logits: the units' slots, then the features'; NEGATIVE where
 	 * there is none. `previous` is the order before this one in the batch. */
 	std::vector<float> Targets(const Encoded& encoded, const std::vector<float>& given, const PreviousOrder& previous) const
@@ -512,6 +528,17 @@ private:
 			for (const Json::Value& task : inputs["work_tasks"]) {
 				workTasks.push_back(task.asString());
 			}
+			const int quantities = header["shape"].get("quantities", 0).asInt();
+			for (const Json::Value& units : header["factory_queue"]["units"]) {
+				queueUnits.push_back(units.asInt());
+			}
+			if (static_cast<int>(queueUnits.size()) != quantities
+				|| std::any_of(queueUnits.begin(), queueUnits.end(),
+					[](int units) { return units < 1 || units > QUEUE_UNITS_MOST; })) {
+				error = "the policy file's factory queue has " + std::to_string(quantities) + " buckets and "
+					+ std::to_string(queueUnits.size()) + " units of 1 to " + std::to_string(QUEUE_UNITS_MOST) + " each";
+				return false;
+			}
 			const Json::Value& quantiles = header["skill_quantiles"];
 			for (const std::string& key : quantiles.getMemberNames()) {
 				skillQuantiles[key] = quantiles[key].asDouble();
@@ -579,6 +606,10 @@ private:
 		const int given = layer("given", order + answer->Columns());
 		layer("stop", given, 1);
 		layer("facing", given, 4);
+		if (HasFactoryQueue()) {
+			layer("quantity", given, static_cast<int>(queueUnits.size()));
+			layer("repeat", given, 1);
+		}
 		const int query = layer("target_query", given);
 		layer("unit_key", entity, query);
 		layer("feature_key", entity, query);
@@ -606,6 +637,7 @@ private:
 	std::vector<std::string> extractors;
 	std::vector<std::string> workTasks;
 	std::map<std::string, double> skillQuantiles;
+	std::vector<int> queueUnits;  // by bucket of the factory queue's Quantity; empty without its heads
 };
 
 }  // namespace reason8
