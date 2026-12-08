@@ -315,6 +315,100 @@ void StaysWithinTheBandUnderLoad()
 	}
 }
 
+void HighPriorityBypassesMilitaryBacklog()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, 1024, sent, frame);
+	throttle.Submit(frame, 1, MOVE, false, false, 100);  // spends the 1 action for this second
+	frame = 1;
+	for (int military = 1; military <= 550; ++military) {
+		throttle.Submit(frame, 100 + military, MOVE, false, false, 1000 + military, false);
+	}
+	frame = 2;
+	throttle.Submit(frame, 901, FIRE_STATE, false, false, 9001, true);
+	throttle.Submit(frame, 902, QUEUED_MOVE, false, false, 9002, true);
+	EXPECT(throttle.Held() == 552);
+
+	frame = 30;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 9001}));
+
+	frame = 60;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 9001, 9002}));
+
+	frame = 90;
+	throttle.Update(frame);
+	EXPECT(sent.ids.size() == 3 + 550);  // all 550 MOVE commands batch into 1 action
+	EXPECT(sent.ids[3] == 1001);
+	EXPECT(throttle.Held() == 0);
+}
+
+void OverflowEvictsLowPriorityBeforeHighPriority()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{300, 1, 0}}, 3, sent, frame);
+	throttle.Submit(frame, 9, MOVE, false, false, 100);
+	frame = 10;
+	throttle.Submit(frame, 1, MOVE, false, false, 101, true);   // high1
+	throttle.Submit(frame, 2, MOVE, false, false, 102, false);  // low1
+	throttle.Submit(frame, 3, MOVE, false, false, 103, false);  // low2
+	throttle.Submit(frame, 4, MOVE, false, false, 104, true);   // evicts low1
+	throttle.Submit(frame, 5, MOVE, false, false, 105, true);   // evicts low2
+	throttle.Submit(frame, 6, MOVE, false, false, 106, false);  // dropped: queue full of high-priority
+	EXPECT(throttle.Held() == 3);
+	EXPECT(throttle.Total().dropped == 3);
+	EXPECT(throttle.Holds(1) && throttle.Holds(4) && throttle.Holds(5) && !throttle.Holds(6));
+	throttle.Submit(frame, 7, MOVE, false, false, 107, true);   // evicts oldest high-priority (high1)
+	EXPECT(throttle.Held() == 3);
+	EXPECT(throttle.Total().dropped == 4);
+	EXPECT(!throttle.Holds(1) && throttle.Holds(7));
+	frame = 300;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 104, 105, 107}));
+}
+
+void PerUnitOrderHoldsAcrossPriorities()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	throttle.Submit(frame, 9, MOVE, false, false, 100);
+	frame = 10;
+	throttle.Submit(frame, 1, MOVE, false, false, 101, false);
+	throttle.Submit(frame, 1, FIRE_STATE, false, false, 102, true);
+	frame = 30;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 101}));  // 102 does not jump ahead of unit 1's 101
+	frame = 60;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 101, 102}));
+}
+
+void NormalPriorityDoesNotStarveUnderHighPriorityLoad()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	throttle.Submit(frame, 99, MOVE, false, false, 100);  // spends the 1 action for frame 0
+	frame = 1;
+	throttle.Submit(frame, 1, 200UL, false, false, 2001, false);  // normal priority
+	throttle.Submit(frame, 2, 201UL, false, false, 2002, false);  // normal priority
+	for (int i = 0; i < 6; ++i) {
+		throttle.Submit(frame, 10 + i, static_cast<reason8::Kind>(100 + i), false, false, 3001 + i, true);
+	}
+	// Distinct kinds make each command count as a separate action.
+	// 3:1 weighted fair sharing sends 3 high-priority actions, then 1 normal-priority action.
+	for (int step = 1; step <= 8; ++step) {
+		frame = step * 30;
+		throttle.Update(frame);
+	}
+	EXPECT(throttle.Held() == 0);
+	EXPECT((sent.ids == std::vector<int>{100, 3001, 3002, 3003, 2001, 3004, 3005, 3006, 2002}));
+}
+
 }  // namespace
 
 int main()
@@ -332,6 +426,10 @@ int main()
 	SupersedingOrderTakesTheHeldOnesPlace();
 	OverflowDropsTheOldest();
 	StaysWithinTheBandUnderLoad();
+	HighPriorityBypassesMilitaryBacklog();
+	OverflowEvictsLowPriorityBeforeHighPriority();
+	PerUnitOrderHoldsAcrossPriorities();
+	NormalPriorityDoesNotStarveUnderHighPriorityLoad();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
