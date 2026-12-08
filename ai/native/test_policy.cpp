@@ -7,7 +7,7 @@
  *
  *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_policy.cpp \
  *       <BARb>/src/lib/json/jsoncpp.cpp -o test_policy
- *   ./test_policy tests/models/policy_vectors.json
+ *   ./test_policy tests/models/policy_vectors.json ...
  *
  * The vectors name the policy file, read from their folder. The test also
  * reports what loading it and deciding take: a decision is the encoding of
@@ -351,7 +351,8 @@ void TestMalformedFiles(const std::string& path)
 	}
 	// a file says which state format its entities are of; one that does not is of format 7
 	error.clear();
-	const auto plain = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	const auto plain = PolicyNetwork::FromBytes(
+		Changed(path, [](Json::Value& header) { header["settings"].removeMember("state_format"); }), error);
 	EXPECT(plain != nullptr && plain->StateFormat() == 7 && !plain->EachSecond());
 	const auto eachSecond =
 		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
@@ -366,21 +367,17 @@ void TestMalformedFiles(const std::string& path)
 	EXPECT(text == nullptr && !error.empty());
 }
 
-int main(int argc, char** argv)
+/* Checks the policy of the vectors at `vectorsPath` against them, and reports
+ * what loading it and deciding take; false when it cannot be read. */
+bool CheckVectors(const std::string& vectorsPath)
 {
-	if (argc != 2) {
-		std::fprintf(stderr, "usage: test_policy <vectors.json>\n");
-		return 2;
-	}
-	TestLiveEntities();
-	const std::string vectorsPath = argv[1];
 	std::ifstream file(vectorsPath, std::ios::binary);
 	Json::CharReaderBuilder builder;
 	Json::Value vectors;
 	std::string errors;
 	if (!Json::parseFromStream(builder, file, &vectors, &errors)) {
 		std::fprintf(stderr, "test_policy: cannot read %s: %s\n", vectorsPath.c_str(), errors.c_str());
-		return 2;
+		return false;
 	}
 	const std::size_t slash = vectorsPath.find_last_of("/\\");
 	const std::string folder = slash == std::string::npos ? "." : vectorsPath.substr(0, slash);
@@ -391,9 +388,10 @@ int main(int argc, char** argv)
 	const double loadSeconds = Seconds(loadStart);
 	if (!network) {
 		std::fprintf(stderr, "test_policy: %s\n", error.c_str());
-		return 1;
+		return false;
 	}
 	TestMalformedFiles(path);
+	const int failuresBefore = failures;
 	const double tolerance = vectors["tolerance"].asDouble();
 	const Json::Value& decisions = vectors["decisions"];
 	int orders = 0;
@@ -403,7 +401,8 @@ int main(int argc, char** argv)
 		PreviousOrder previous;
 		const Json::Value& given = decisions[number]["orders"];
 		for (Json::ArrayIndex position = 0; position < given.size(); ++position) {
-			const std::string where = "decision " + std::to_string(number) + ", order " + std::to_string(position);
+			const std::string where = network->Name() + ": decision " + std::to_string(number) + ", order "
+				+ std::to_string(position);
 			previous = CheckOrder(*network, encoded, static_cast<int>(position), previous, given[position], tolerance, where);
 			++orders;
 		}
@@ -429,13 +428,30 @@ int main(int argc, char** argv)
 	}
 	const double milliseconds = 1000.0 * Seconds(timeStart) / (rounds * std::max<std::size_t>(all.size(), 1));
 	std::printf("test_policy: %s: %zu weights, %.2f MB; loaded in %.3f s; %.3f ms per decision%s\n",
-		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, loadSeconds, milliseconds,
-		sink == 12345.f ? "!" : "");
+		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, loadSeconds,
+		milliseconds, sink == 12345.f ? "!" : "");
+	if (failures == failuresBefore) {
+		std::printf("test_policy: all %d orders of %u decisions of %s reproduced\n", orders, decisions.size(),
+			network->Name().c_str());
+	}
+	return true;
+}
+
+int main(int argc, char** argv)
+{
+	if (argc < 2) {
+		std::fprintf(stderr, "usage: test_policy <vectors.json> ...\n");
+		return 2;
+	}
+	TestLiveEntities();
+	for (int index = 1; index < argc; ++index) {
+		if (!CheckVectors(argv[index])) {
+			return 2;
+		}
+	}
 	if (failures > 0) {
-		std::fprintf(stderr, "test_policy: %d of the checks of %d orders failed\n", failures, orders);
+		std::fprintf(stderr, "test_policy: %d checks failed\n", failures);
 		return 1;
 	}
-	std::printf("test_policy: all %d orders of %u decisions of %s reproduced\n", orders, decisions.size(),
-		network->Name().c_str());
 	return 0;
 }
