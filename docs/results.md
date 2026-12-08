@@ -24,22 +24,27 @@ Measured on
   1,107,569 steps.
 
 ```sh
-uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt --split test
+uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt \
+    data/models/neural_policy_v4_attention_seed1.pt --split test
 ```
 
 | model                                              | top-1             | log-loss            |
 | -------------------------------------------------- | ----------------- | ------------------- |
+| neural policy `neural_policy_v4_attention_seed1`   | 68.8% (68.2–69.5) | 0.965 (0.945–0.983) |
 | neural policy `neural_policy_v2_no_strategy`       | 67.1% (66.4–67.8) | 1.022 (1.002–1.040) |
 | neural policy `neural_policy_v2_no_strategy_seed0` | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
 | neural policy `neural_policy_v2_no_strategy_seed2` | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
 
-The three policies are trainings of one recipe from seeds 1, 0 and 2. They
-score nearly identically on held-out replays yet play very differently in
-games (ranging from 38% to 88% of BARb's built metal at 20:00 with limits
-off). The default build uses seed 1, `neural_policy_v2_no_strategy`. See
+The default build uses `neural_policy_v4_attention_seed1`, whose entities
+nearest to the builder attend to each other: +1.8 points over
+`neural_policy_v2_no_strategy` (paired interval +1.5 to +2.0). It is one
+training. The other three policies are trainings of one recipe without
+attention from seeds 1, 0 and 2. They score nearly identically on held-out
+replays yet play very differently in games (ranging from 38% to 88% of BARb's
+built metal at 20:00 with limits off). See
 [`docs/README.md`](README.md#how-it-compares-to-barb-right-now) and
 [`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb) for
-its current in-game standing (87% of BARb's built metal at 10:00 and 49% at
+its current in-game standing (95% of BARb's built metal at 10:00 and 50% at
 20:00 under the default options), and
 [`policy-on-whole-games.md`](research/policy-on-whole-games.md) for the
 between-seed comparison.

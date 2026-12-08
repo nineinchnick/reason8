@@ -6,12 +6,12 @@ Usage::
     uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
-    uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
+    uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
     uv run reason8 policy vectors                 # tests/models/policy_vectors.json
     uv run reason8 policy vectors --attention     # tests/models/policy_attention_vectors.json
-    uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
-    uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
-    uv run reason8 policy draws data/models/neural_policy_v2_no_strategy.pt
+    uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
+    uv run reason8 policy rollout data/models/neural_policy_v4_attention_seed1.pt
+    uv run reason8 policy draws data/models/neural_policy_v4_attention_seed1.pt
 
 `prepare` turns every decision step of the decision table (``context_v4``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs

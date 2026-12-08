@@ -213,6 +213,7 @@ flowchart LR
     vector["numbers and categories:<br/>builder, time, economy,<br/>order history"]
     entities["128 units, 256 features,<br/>every metal spot,<br/>relative to the builder"]
     encoders["a small network<br/>per entity"]
+    attention["the 96 nearest<br/>attend to each other"]
     pooled["mean and maximum<br/>per group"]
     torso["torso:<br/>two layers"]
     what["what:<br/>unit, building or job"]
@@ -220,9 +221,9 @@ flowchart LR
     stop["another order<br/>of the batch?"]
 
     vector --> torso
-    entities --> encoders --> pooled --> torso
+    entities --> encoders --> attention --> pooled --> torso
     torso --> what --> where --> stop
-    encoders -. "keys the pointers<br/>choose among" .-> where
+    attention -. "keys the pointers<br/>choose among" .-> where
     stop -. "next order" .-> what
 ```
 
@@ -232,9 +233,10 @@ Inputs
   the like) and the map's metal spots.
 
 Body
-: Each entity is encoded on its own by a small network; each group is pooled
-  by mean and maximum; the pooled groups and the vector go through a torso of
-  two layers.
+: Each entity is encoded on its own by a small network; the 96 entities
+  nearest to the builder, the 24 nearest metal spots among them, then attend
+  to each other in two layers; each group is pooled by mean and maximum; the
+  pooled groups and the vector go through a torso of two layers.
 
 Heads
 : First what to do. Then, given that: for a job, a pointer at a unit or
@@ -245,10 +247,10 @@ Heads
   the torso with a key per entity.
 
 What it does not have
-: Nothing is kept from one decision to the next. In the policy the bot plays
-  entities do not see each other; a policy trained with attention lets the
-  entities nearest to the builder take each other into account
-  ([`policy-file.md`](policy-file.md#evaluating-it)).
+: Nothing is kept from one decision to the next. Only the 96 entities nearest
+  to the builder see each other, with attention
+  ([`policy-file.md`](policy-file.md#evaluating-it)); the others are each read
+  on their own.
 
 The measured sizes, the training settings and what each part adds:
 [`neural-policy.md`](../research/neural-policy.md) and
@@ -386,7 +388,7 @@ Re-simulation
 
 Strategy input, "no strategy"
 : An optional input of the policy: a summary of a player's choices in a game.
-  The bot plays the policy trained without it, which the model's name says.
+  The bot plays a policy trained without it.
 
 Stop rule
 : The result, named before an experiment, that would end it.

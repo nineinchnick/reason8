@@ -12,8 +12,10 @@ neither was chosen on, the training of seed 1 built ×1.09 at 10:00 there
 (×1.03 to ×1.15), ×1.20 at 15:00 and ×1.36 at 20:00, and ×1.04 and ×1.01 on
 All That Glitters and Rosetta, both within chance; pooled over the three maps
 ×1.05 (×1.01 to ×1.09). The training of seed 2 was as good on Supreme Isthmus
-(×1.10) and no better elsewhere (×0.96 and ×1.01). Seed 1 is the policy the
-bot plays, `neural_policy_v2_no_strategy`.
+(×1.10) and no better elsewhere (×0.96 and ×1.01). Seed 1,
+`neural_policy_v2_no_strategy`, is the policy the bot played until the one
+with attention between entities replaced it
+([`neural-policy.md`](neural-policy.md#attention-between-nearby-entities)).
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
 More games still help the score on replays, slowly: 63.6%, 65.8% and 67.2%

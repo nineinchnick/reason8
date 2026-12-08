@@ -9,14 +9,14 @@ network and its training are in
 [Machine-learning terms](architecture.md#the-terms).
 
 ```sh
-# the file the bot plays: data/models/neural_policy_v2_no_strategy.r8policy
-uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
+# the file the bot plays: data/models/neural_policy_v4_attention_seed1.r8policy
+uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 policy vectors
 uv run reason8 policy vectors --attention
 # the same for the trained policy, on 64 validation steps, next to its file
-uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
 ```
 
 ## The format
@@ -79,8 +79,8 @@ The header holds:
 : Every tensor's name (as PyTorch's `state_dict` names it), shape and offset
   in floats from the start of the numbers, and how many floats there are.
 
-`neural_policy_v2_no_strategy.r8policy` is 2.26 MB: 554,631 floats (the
-553,627 weights and the vector's normalisation) and a 39 KB header.
+`neural_policy_v4_attention_seed1.r8policy` is 2.71 MB: 667,207 floats (the
+666,203 weights and the vector's normalisation) and a 42 KB header.
 
 Format 1 was the same without attention. The library still reads a file of
 format 1, as one without attention; it refuses one that has attention.
@@ -138,14 +138,15 @@ take; the Python tests check that the committed file still gives the committed
 logits. With `--model` the vectors are the first 64 steps of the validation
 samples, written next to the model with its file.
 
-For `neural_policy_v2_no_strategy`, all 74 orders of the 64 validation steps
-are reproduced.
+For `neural_policy_v4_attention_seed1`, all 74 orders of the 64 validation
+steps are reproduced.
 
 ## In the bot
 
 `reason8 bot build` copies the file to `reason8/policy.r8policy` in the AI
-folder: by default `neural_policy_v2_no_strategy` from the data directory's
-`models/`, another with `--policy`. It is the only model in the default build
+folder: by default `neural_policy_v4_attention_seed1` from the data
+directory's `models/`, another with `--policy`. It is the only model in the
+default build
 ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));
 without the file the build stops. The library reads it, gathers its inputs
 from the game as the samples hold them, masks and draws its answers, takes the
