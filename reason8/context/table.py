@@ -498,9 +498,12 @@ def as_of(
 ) -> pl.DataFrame:
     """`rows` (with ``replay``, ``team`` and ``state_frame``) with the running `sums`
     (`reason8.context.builders.running_sums`) as of their ``state_frame``; 0 before the
-    first change."""
-    return (
-        rows.with_row_index("_row")
+    first change. The join and its sorts take the keys only: the rows of a whole game
+    have about a thousand columns, and a game whose players order hundreds of builders
+    at a time has a million rows, so a copy of them is gigabytes."""
+    found = (
+        rows.select("replay", key, "state_frame")
+        .with_row_index("_row")
         .sort("state_frame")
         .join_asof(
             sums.rename({"frame": "_sums_frame"}).sort("_sums_frame"),
@@ -511,9 +514,9 @@ def as_of(
             check_sortedness=False,
         )
         .sort("_row")
-        .drop("_row", "_sums_frame")
-        .with_columns(pl.col(list(names)).fill_null(0.0))
+        .select(pl.col(list(names)).fill_null(0.0))
     )
+    return rows.with_columns(found.get_columns())
 
 
 def commander_spawns(
@@ -672,13 +675,15 @@ def join_chunk(
     # the changes to the units of every team: the unit counts and the build power use them
     changes = unit_changes(events).collect()
     joined = join_state(with_times(decisions), games, resources, events, roles, changes)
-    rows = builders.order_builders(joined, lives, types, games)
+    chosen = builders.decision_builders(joined, lives, types, games)
     # a job that went to no builder is an order to army units: not a decision of a builder
+    army_only = (joined["kind"][chosen["_decision"]] == builders.JOB_KIND) & (
+        chosen["builders"] == 0
+    )
     if counts is not None:
-        counts["jobs_to_army_units_only"] += rows.filter(
-            pl.col("kind") == builders.JOB_KIND, pl.col("builders") == 0
-        ).height
-    rows = rows.filter((pl.col("kind") != builders.JOB_KIND) | (pl.col("builders") > 0))
+        counts["jobs_to_army_units_only"] += int(army_only.sum())
+    # dropped before the decisions' columns are taken: a copy of them can be gigabytes
+    rows = builders.decision_rows(joined, chosen.filter(~army_only))
     rows = rows.with_columns(
         (pl.col("decision_index").rank("dense").over(PLAYER) - 1)
         .cast(pl.Int32)
