@@ -158,3 +158,35 @@ def test_training_resumes_from_its_checkpoint(directory, tmp_path):
     path = training.train(directory, out, config, log=messages.append)
     assert any("resumed" in message for message in messages)
     assert torch.load(path, weights_only=False)["training"]["steps"] > 3
+
+
+def test_masked_losses_match_indexed_reference_and_handle_empty():
+    torch.manual_seed(0)
+    logits = torch.randn(4, 3, 5, requires_grad=True)
+    labels = torch.tensor([[1, 2, -1], [0, -1, 4], [3, 1, 2], [-1, -1, -1]])
+    where = labels >= 0
+
+    loss, count = training._cross_entropy(logits, labels, where)
+    assert isinstance(count, torch.Tensor) and int(count.item()) == int(where.sum())
+    ref = torch.nn.functional.cross_entropy(logits[where], labels[where])
+    assert torch.allclose(loss, ref)
+    (grad,) = torch.autograd.grad(loss, logits, retain_graph=True)
+    (ref_grad,) = torch.autograd.grad(ref, logits)
+    assert torch.allclose(grad, ref_grad)
+
+    empty = torch.zeros_like(where)
+    empty_loss, empty_count = training._cross_entropy(logits, labels, empty)
+    assert empty_loss.item() == 0.0 and int(empty_count.item()) == 0
+    (empty_grad,) = torch.autograd.grad(empty_loss, logits)
+    assert torch.equal(empty_grad, torch.zeros_like(logits))
+
+    stop_logits = torch.randn(4, 3, requires_grad=True)
+    stop_labels = torch.randint(0, 2, (4, 3)).float()
+    bce, bce_count = training._binary_cross_entropy(stop_logits, stop_labels, where)
+    assert isinstance(bce_count, torch.Tensor) and int(bce_count.item()) == int(where.sum())
+    ref_bce = torch.nn.functional.binary_cross_entropy_with_logits(
+        stop_logits[where], stop_labels[where]
+    )
+    assert torch.allclose(bce, ref_bce)
+    empty_bce, empty_bce_count = training._binary_cross_entropy(stop_logits, stop_labels, empty)
+    assert empty_bce.item() == 0.0 and int(empty_bce_count.item()) == 0
