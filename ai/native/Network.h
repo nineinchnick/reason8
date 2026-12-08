@@ -11,11 +11,11 @@
  *
  * NetworkFile reads it with BARb's jsoncpp, checks that every tensor lies in
  * the file, and evaluates what the networks are made of in plain C++, in
- * 32-bit floats: linear layers, two-layer networks per entity, pooling, keys
- * for pointers. ShapeCheck lets a network check, at load, that every tensor
- * its evaluation reads has the shape it reads it with, so that a malformed
- * file fails the load rather than read outside its numbers at decision time.
- * Nothing here needs the engine. */
+ * 32-bit floats: linear layers, two-layer networks per entity, layer norms,
+ * pooling, keys for pointers. ShapeCheck lets a network check, at load, that
+ * every tensor its evaluation reads has the shape it reads it with, so that a
+ * malformed file fails the load rather than read outside its numbers at
+ * decision time. Nothing here needs the engine. */
 
 #ifndef REASON8_NETWORK_H
 #define REASON8_NETWORK_H
@@ -317,6 +317,26 @@ protected:
 		const int columns = weight.Columns();
 		for (int row = 0; row < weight.Rows(); ++row) {
 			output[row] = bias.data[row] + Dot(weight.data + static_cast<std::size_t>(row) * columns, input, columns);
+		}
+	}
+
+	/* The layer norm of the layer `layer` (its .weight and .bias) over the `size`
+	 * numbers at `input`, into `output`: as torch.nn.LayerNorm with its epsilon. */
+	static void LayerNormInto(const Tensor& weight, const Tensor& bias, const float* input, float* output, int size)
+	{
+		double sum = 0.0;
+		for (int index = 0; index < size; ++index) {
+			sum += input[index];
+		}
+		const double mean = sum / size;
+		double squares = 0.0;
+		for (int index = 0; index < size; ++index) {
+			squares += (input[index] - mean) * (input[index] - mean);
+		}
+		const float scale = static_cast<float>(1.0 / std::sqrt(squares / size + 1e-5));
+		const float centre = static_cast<float>(mean);
+		for (int index = 0; index < size; ++index) {
+			output[index] = (input[index] - centre) * scale * weight.data[index] + bias.data[index];
 		}
 	}
 

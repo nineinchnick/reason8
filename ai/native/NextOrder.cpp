@@ -78,7 +78,7 @@ using circuit::CCircuitUnit;
 using circuit::IBuilderTask;
 using circuit::IUnitTask;
 
-/* The neural policy in the AI's folder (format reason8.neural-policy/1), copied
+/* The neural policy in the AI's folder (format reason8.neural-policy/2), copied
  * there by `reason8 bot build`: it decides when it is there (ADR 0006). */
 const char* const POLICY_FILE = "reason8/policy.r8policy";
 /* How many units a player's factory order makes, by unit type and phase, written

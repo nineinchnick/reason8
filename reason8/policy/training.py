@@ -490,7 +490,7 @@ def train(
     path = out / f"{config.name}.pt"
     torch.save(
         {
-            "format": "reason8.neural-policy/1",
+            "format": "reason8.neural-policy/2",
             "name": config.name,
             "shape": model.shape.to_json(),
             "state": {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()},

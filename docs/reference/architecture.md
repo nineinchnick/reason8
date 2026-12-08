@@ -245,8 +245,10 @@ Heads
   the torso with a key per entity.
 
 What it does not have
-: Entities do not see each other (no attention between them), and nothing is
-  kept from one decision to the next.
+: Nothing is kept from one decision to the next. In the policy the bot plays
+  entities do not see each other; a policy trained with attention lets the
+  entities nearest to the builder take each other into account
+  ([`policy-file.md`](policy-file.md#evaluating-it)).
 
 The measured sizes, the training settings and what each part adds:
 [`neural-policy.md`](../research/neural-policy.md) and
@@ -295,7 +297,14 @@ Body and heads
 
 Attention
 : A way for a network to let each unit take the other units into account,
-  instead of looking at each on its own.
+  instead of looking at each on its own. Each of several heads weighs the
+  others by how well they match a question it asks for the unit, and mixes in
+  what the best matches carry.
+
+Layer norm
+: A step that rescales a unit's numbers to a common average and spread before
+  the next layer reads them, so that training stays stable as layers are
+  stacked.
 
 Sample
 : One example a model learns from: what a team knew at a moment, and what the

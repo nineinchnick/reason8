@@ -71,7 +71,8 @@ check test_events "" "$here/Events.cpp"
 
 # jsoncpp is BARb's file, not ours: compiled without the warnings
 "${compiler[@]}" -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-check test_policy "$models/policy_vectors.json" -I "$json_lib" jsoncpp.o
+check test_policy "$models/policy_vectors.json $models/policy_attention_vectors.json" \
+	-I "$json_lib" jsoncpp.o
 check test_army "$models/army_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army_state "" -I "$json_lib" jsoncpp.o
 check test_team_pings "" -I "$json_lib" jsoncpp.o
