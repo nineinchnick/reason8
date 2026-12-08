@@ -1,7 +1,7 @@
 # 0020. Fit the model first, then look for the cheapest cause of a failure
 
 - **Status:** Accepted
-- **Date:** 2026-12-02
+- **Date:** 2026-12-08
 
 ## Context
 
@@ -30,52 +30,54 @@ fighters for the same result
 
 ## Decision
 
-**While the model is underfitted, its size and design come first.** A model is
-underfitted while its loss on held-out games still falls at the end of
-training, or falls further when the network is made larger or trained longer.
-Until a larger or longer-trained network stops improving prediction on
-held-out games, the size, the training length and the design of the network
-(attention between entities, memory across decisions) are tried before the
-causes below. The policy the bot plays was in this state when this was
-written: 555 thousand weights, trained for under an hour, its validation loss
-still falling at the last step and close to its training loss.
+Work on the bot starts from a **concrete failure seen in a game, a scripted
+scenario or a comparison**, not from chasing small offline replay-accuracy
+gains. Offline next-order accuracy has decoupled from in-game strength (three
+seeds at 67.1%–67.2% spanned 38% to 88% of BARb's built metal at 20:00), so
+scaling network width or training length solely to lower held-out imitation
+loss is no longer the default first step.
 
-Once that stops, work on the bot starts from a failure seen in a game, a
-scripted scenario or a comparison, not from a technique. For a failure, the
-causes are looked for in this order, and the first that explains it is fixed
-first:
+For any measured in-game failure, check causes in this order and fix the
+cheapest one that explains it:
 
-1. **The inputs in the game differ from the inputs in training.** `bot check`
-   measures it.
-2. **The model lacks the information.** Nothing in its inputs tells it what it
-   would need to know.
-3. **The model is trained to do the wrong thing.** Players do it badly on
-   average, or the right answer depends on how it ended, which imitation does
-   not see
+1. **Execution bugs and train/play mismatches.** Check C++ command handling
+   (governor, reaction delays, retreat, site search) and live-vs-training
+   input parity (`bot check --state`) first.
+2. **Missing inputs or state signals.** Check whether the model lacks key game
+   information (factory queues, terrain/footprint context, threat summaries).
+3. **Wrong training objective or loss weighting.** Check whether uniform
+   imitation cross-entropy drowns out critical macro/defence orders or lacks
+   outcome feedback
    ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
-4. **The network cannot represent the answer.**
+4. **Network capacity or architecture.** Change the architecture (attention,
+   memory, spatial encoders) when a specific representational bottleneck is
+   identified.
 
-A change of either kind passes the checks from the cheapest to the dearest,
-and stops at the first it fails: prediction on held-out games
-([ADR 0016](0016-evaluate-on-held-out-games.md)), which can reject a change
-but not accept it; the scripted scenarios
-([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)); and the
-20-game comparison, which decides.
+Every change passes the four-tier fast-fail funnel from cheapest to dearest
+([`machines.md`](../reference/machines.md#the-four-tier-fast-fail-evaluation-funnel)),
+stopping at the first gate it fails: Tier 0 (fast dev training + 1-game
+`bot check --state`), Tier 1 (scripted scenarios,
+[ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)), Tier 2
+(12-game 10-minute screening), and Tier 3 (interleaved 20+20 confirmation).
+Held-out replay accuracy ([ADR 0016](0016-evaluate-on-held-out-games.md)) is a
+sanity check for pure imitation changes; **Stage 2 outcome-driven changes**
+(value heads, loss reweighting, winner fine-tuning, reinforcement learning)
+are **exempt** from requiring lower held-out replay loss because shifting
+probability mass toward winning choices naturally raises imitation log-loss.
 
 ## Consequences
 
-- A sweep of the network's size and training length is run for each model
-  before its failures in games are diagnosed one by one, and again when its
-  samples grow or change.
-- A part of the network that does not improve prediction on held-out games is
-  not written into the library.
-- A larger network costs time in the game with the square of its width; the
-  time of a decision is measured before a larger policy plays.
-- Diagnosing failures one at a time while the model was underfitted cost a
-  week of small fixes that the 20-game comparison could not tell from chance.
+- Do not run full-dataset size or epoch sweeps purely to chase < 2-point
+  held-out accuracy gains without a concrete in-game failure hypothesis.
+- Outcome-driven changes (Stage 2) are judged in scenarios and games, not
+  blocked on held-out imitation log-loss.
+- Decision latency in the game is measured before any larger architecture
+  plays; ONNX Runtime replaces hand-written C++ math so architecture changes
+  no longer pay a double-implementation tax
+  ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)).
 - Failures have to be seen to be worked on: what no game, scenario or
   comparison exercises (other maps, the sea, play past 20 minutes, a human
   opponent) is not improved by the order of causes until something measures
   it.
-- Revisit when a model that is no longer underfitted keeps a failure after the
-  first three causes are ruled out more than once.
+- Revisit when full-game win rate replaces fixed-minute economy as the primary
+  development signal.

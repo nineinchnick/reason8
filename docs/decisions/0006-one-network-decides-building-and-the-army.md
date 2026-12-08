@@ -1,7 +1,7 @@
 # 0006. One network decides building and the army
 
 - **Status:** Accepted
-- **Date:** 2026-12-06
+- **Date:** 2026-12-08
 
 ## Context
 
@@ -51,20 +51,21 @@ popular team maps each start position has an established opening meta
 
 ## Decision
 
-One neural network decides for the bot. Its body reads the game as a player's
-side has it, and separate heads on it decide the builders' and factories'
-orders and the army's answers to threats. It is trained first to predict what
-players did in the re-simulated games, then improved from the bot's own games
-([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)). Our
-library evaluates it in the game and gives the commands itself
-([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)). It is
-learned and played in team games first, as one player of a team; PvE modes and
-free-for-all games are out of scope for now.
+Builder/factory macro and army control stay **two decoupled models** sharing a
+common live-state extraction layer until both independently beat stock BARb.
+Unifying them into one shared-backbone network is deferred until after both
+models work on their own: building (idle-unit triggered, minute-scale economy,
+imitation + offline outcome shaping) and army control (threat- triggered,
+second-scale tactics, scenario/online reinforcement learning) have different
+coordinate frames, time horizons and training losses, and coupling them early
+slows both tracks without proven gain.
 
-**Today the two heads are still two networks**, each with a body of its own.
-They become one when the body is rewritten for attention between entities
-([ADR 0020](0020-look-for-the-cheapest-cause-before-changing-the-model.md)):
-one set of inputs in the library, the heads trained together.
+Both models are trained from re-simulated human games first and improved from
+outcomes ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
+Our library evaluates them in the game and gives the commands itself
+([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md)). Team
+games (8v8) come first; PvE modes and free-for-all games are out of scope for
+now.
 
 ### What it reads
 
@@ -135,14 +136,14 @@ the bot's own games, by what its answers win and lose.
 
 ## Consequences
 
-- The samples of builders' orders and of army moments have to describe the
-  state the same way, so that one body can read both
-  ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
-- A head can be switched off in the game: BARb's army plays while the army
-  head does not command as well as it does.
-- A change to the body is checked on both heads: prediction on held-out games
-  for each, and the comparison in the game. Its cost per decision is measured
-  before it plays.
+- Builder and army tables can evolve their own coordinate frames and entity
+  truncations while sharing the same live-state visibility and unit-tracking
+  helpers in the library.
+- A model can be switched off in the game: BARb's army plays while the army
+  model does not command as well as it does.
+- Changes to the builder network do not block or require retraining the army
+  network (and vice versa). Revisit unification only after both models
+  independently match or beat stock BARb.
 - More re-simulated games become useful: the network trains on all of them,
   and games can be re-simulated in bulk
   ([ADR 0013](0013-re-simulate-in-bulk-on-spot-instances.md)).
@@ -159,5 +160,6 @@ the bot's own games, by what its answers win and lose.
 - Separate models coordinated by a strategist above them are not built. Which
   areas to hold, attacking, scouting and team play (answering help requests,
   following a captain) come as further heads or inputs of this network.
-- Revisit if training the heads together makes either predict worse on
-  held-out games than it does alone.
+- Revisit combining into a single shared backbone once both the builder policy
+  and army model independently beat stock BARb and show clear evidence that
+  cross-domain coordination requires shared weights rather than shared inputs.
