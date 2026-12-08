@@ -190,3 +190,43 @@ def test_masked_losses_match_indexed_reference_and_handle_empty():
     assert torch.allclose(bce, ref_bce)
     empty_bce, empty_bce_count = training._binary_cross_entropy(stop_logits, stop_labels, empty)
     assert empty_bce.item() == 0.0 and int(empty_bce_count.item()) == 0
+
+
+def test_pinned_batch_pool_gathers_and_copies_without_reallocating():
+    pool = training.PinnedBatchPool(slots=2, pin=False)
+    group = {
+        "x": np.arange(20, dtype=np.float32).reshape(10, 2),
+        "y": np.arange(10, dtype=np.int16),
+    }
+    first = pool.gather(group, np.array([1, 3, 5, 7]), capacity=4)
+    second = pool.gather(group, np.array([0, 2]), capacity=4)
+    assert torch.equal(first["y"], torch.tensor([1, 3, 5, 7], dtype=torch.int16))
+    assert torch.equal(second["y"], torch.tensor([0, 2], dtype=torch.int16))
+    assert first["x"].data_ptr() != second["x"].data_ptr()
+    # third call wraps around to slot 0 without reallocating
+    first_ptr = first["x"].data_ptr()
+    third = pool.gather(group, np.array([4, 6, 8, 9]), capacity=4)
+    assert third["x"].data_ptr() == first_ptr
+    assert torch.equal(third["y"], torch.tensor([4, 6, 8, 9], dtype=torch.int16))
+
+    copy_pool = training.PinnedBatchPool(slots=2, pin=False)
+    copied = copy_pool.copy({"u": np.array([1, 2, 3], dtype=np.uint16)}, capacity=4)
+    assert copied["u"].dtype == torch.int32
+    assert copied["u"].tolist() == [1, 2, 3]
+
+
+def test_patience_stops_early_and_keeps_lowest_answer_loss_weights(directory, tmp_path):
+    config = training.Config(
+        name="early",
+        epochs=10,
+        batch=32,
+        warmup_steps=1,
+        learning_rate=0.0,  # constant loss so validation never improves after step 1
+        patience=2,
+        evaluations_per_epoch=2,
+        use_entities=False,
+    )
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    document = torch.load(path, weights_only=False)
+    assert document["training"]["steps"] < int(4 * config.epochs)
+    assert document["training"]["kept_step"] == document["training"]["history"][0]["step"]
