@@ -1,12 +1,14 @@
 /* Reason8 neural policy: the network of ADR 0006, read from its file (format
- * reason8.neural-policy/1, docs/reference/policy-file.md) and evaluated in
+ * reason8.neural-policy/2, docs/reference/policy-file.md) and evaluated in
  * plain C++, as reason8/policy/network.py computes it. GPL-2.0-or-later.
  *
  * A decision has two parts:
  *
  *   1. Encode: the inputs of one builder's decision, encoded as
  *      reason8.policy.samples stores a sample (PolicyInputs), give the torso
- *      and every unit's, feature's and metal spot's encoding and keys;
+ *      and every unit's, feature's and metal spot's encoding and keys; with
+ *      attention, the entities nearest to the builder attend to each other
+ *      before they are pooled (Attend);
  *   2. for each order of the batch, one after the other: Order gives the
  *      answer's logits from the torso and the order before; Given, once the
  *      answer is chosen, the state the other heads read; then Stop, Facing,
@@ -40,7 +42,10 @@
 
 namespace reason8 {
 
-inline const char* const POLICY_FORMAT = "reason8.neural-policy/1";
+inline const char* const POLICY_FORMAT = "reason8.neural-policy/2";
+/* The format before attention: a file of it is one of the current format
+ * without attention. */
+inline const char* const POLICY_FORMAT_WITHOUT_ATTENTION = "reason8.neural-policy/1";
 
 namespace policy {
 
@@ -54,6 +59,7 @@ constexpr int CELL = 32;
 constexpr int HALF_GRID = GRID * CELL / 2;
 constexpr int CELLS = GRID * GRID;
 constexpr int TARGETS = MAX_UNITS + MAX_FEATURES;
+constexpr int ENTITIES = MAX_UNITS + MAX_FEATURES + MAX_SPOTS;
 constexpr int ANCHOR_BUILDER = 0;
 constexpr int ANCHOR_PREVIOUS = 1;
 constexpr int ANCHOR_UNITS = 2;
@@ -315,6 +321,9 @@ public:
 			row.push_back(inputs.spotsMetal[slot] * 0.5f);
 			Mlp("entities.spots", row, &encoded.spotEncoded[slot * entity]);
 		}
+		if (attentionLayers > 0) {
+			Attend(encoded, inputs, parts, entity);
+		}
 		Pool(parts, encoded.unitEncoded, encoded.unitPresent.data(), policy::MAX_UNITS, entity);
 		Pool(parts, encoded.featureEncoded, encoded.featurePresent.data(), policy::MAX_FEATURES, entity);
 		Pool(parts, encoded.spotEncoded, encoded.spotPresent.data(), policy::MAX_SPOTS, entity);
@@ -460,18 +469,252 @@ public:
 		return Linear("cell.2", Relu(Linear("cell.0", input)));
 	}
 
+	int AttentionLayers() const { return attentionLayers; }
+
 private:
 	PolicyNetwork() = default;
+	// the attention's tensors point into the file's own tensors
+	PolicyNetwork(const PolicyNetwork&) = delete;
+	PolicyNetwork& operator=(const PolicyNetwork&) = delete;
+
+	/* The tensors of one layer of attention, looked up once at load. */
+	struct AttentionLayer {
+		const Tensor* attentionNormWeight = nullptr;
+		const Tensor* attentionNormBias = nullptr;
+		const Tensor* mixWeight = nullptr;  // query_key_value
+		const Tensor* mixBias = nullptr;
+		const Tensor* attendedWeight = nullptr;
+		const Tensor* attendedBias = nullptr;
+		const Tensor* feedforwardNormWeight = nullptr;
+		const Tensor* feedforwardNormBias = nullptr;
+		const Tensor* feedforwardInWeight = nullptr;  // feedforward.0
+		const Tensor* feedforwardInBias = nullptr;
+		const Tensor* feedforwardOutWeight = nullptr;  // feedforward.2
+		const Tensor* feedforwardOutBias = nullptr;
+	};
+
+	/* The tensors Attend reads, looked up once after Validate found them all,
+	 * so that a decision does no lookups by name. They point into `tensors`,
+	 * which does not change after the load. */
+	void ResolveAttention()
+	{
+		attentionLayerTensors.clear();
+		if (attentionLayers == 0) {
+			return;
+		}
+		contextWeight = &Get("context.weight");
+		contextBias = &Get("context.bias");
+		finalNormWeight = &Get("attention_norm.weight");
+		finalNormBias = &Get("attention_norm.bias");
+		for (int index = 0; index < attentionLayers; ++index) {
+			const std::string prefix = "attention." + std::to_string(index) + ".";
+			AttentionLayer layer;
+			layer.attentionNormWeight = &Get(prefix + "attention_norm.weight");
+			layer.attentionNormBias = &Get(prefix + "attention_norm.bias");
+			layer.mixWeight = &Get(prefix + "query_key_value.weight");
+			layer.mixBias = &Get(prefix + "query_key_value.bias");
+			layer.attendedWeight = &Get(prefix + "attended.weight");
+			layer.attendedBias = &Get(prefix + "attended.bias");
+			layer.feedforwardNormWeight = &Get(prefix + "feedforward_norm.weight");
+			layer.feedforwardNormBias = &Get(prefix + "feedforward_norm.bias");
+			layer.feedforwardInWeight = &Get(prefix + "feedforward.0.weight");
+			layer.feedforwardInBias = &Get(prefix + "feedforward.0.bias");
+			layer.feedforwardOutWeight = &Get(prefix + "feedforward.2.weight");
+			layer.feedforwardOutBias = &Get(prefix + "feedforward.2.bias");
+			attentionHidden = std::max(attentionHidden, layer.feedforwardInWeight->Rows());
+			attentionLayerTensors.push_back(layer);
+		}
+	}
+
+	/* An entity of the sample, its slot among the units, then the features,
+	 * then the spots (reason8.policy.network.Policy.attend), and its squared
+	 * distance from the builder in map units. */
+	struct Candidate {
+		std::int64_t distance;
+		int index;
+		bool operator<(const Candidate& other) const
+		{
+			return distance < other.distance || (distance == other.distance && index < other.index);
+		}
+	};
+
+	static std::int64_t SquaredDistance(int dx, int dz)
+	{
+		return static_cast<std::int64_t>(dx) * dx + static_cast<std::int64_t>(dz) * dz;
+	}
+
+	/* The entities that attend, as reason8.policy.network.Policy.attend chooses
+	 * them: with attentionNearest, that many of those present, the nearest to the
+	 * builder, the attentionSpots nearest metal spots first; ties go to the
+	 * lower slot. Every entity present without it. */
+	std::vector<Candidate> Attending(const Encoded& encoded, const PolicyInputs& inputs) const
+	{
+		std::vector<Candidate> chosen;
+		std::vector<Candidate> spots;
+		chosen.reserve(policy::ENTITIES);
+		for (int slot = 0; slot < policy::MAX_UNITS; ++slot) {
+			if (encoded.unitPresent[slot]) {
+				chosen.push_back({SquaredDistance(inputs.unitsDx[slot], inputs.unitsDz[slot]), slot});
+			}
+		}
+		for (int slot = 0; slot < policy::MAX_FEATURES; ++slot) {
+			if (encoded.featurePresent[slot]) {
+				chosen.push_back(
+					{SquaredDistance(inputs.featuresDx[slot], inputs.featuresDz[slot]), policy::MAX_UNITS + slot});
+			}
+		}
+		for (int slot = 0; slot < policy::MAX_SPOTS; ++slot) {
+			if (encoded.spotPresent[slot]) {
+				spots.push_back({SquaredDistance(inputs.spotsDx[slot], inputs.spotsDz[slot]), policy::TARGETS + slot});
+			}
+		}
+		const bool all = attentionNearest == 0 || attentionNearest >= policy::ENTITIES;
+		if (!all) {
+			// the nearest spots go first, then the nearest of everything else
+			const int ahead = std::min({attentionSpots, attentionNearest, static_cast<int>(spots.size())});
+			std::partial_sort(spots.begin(), spots.begin() + ahead, spots.end());
+			for (int index = 0; index < ahead; ++index) {
+				spots[index].distance = -1;
+			}
+		}
+		chosen.insert(chosen.end(), spots.begin(), spots.end());
+		if (!all && attentionNearest < static_cast<int>(chosen.size())) {
+			std::partial_sort(chosen.begin(), chosen.begin() + attentionNearest, chosen.end());
+			chosen.resize(attentionNearest);
+		}
+		return chosen;
+	}
+
+	/* The encoding of the entity at `index` of Attending. */
+	static float* EncodingOf(Encoded& encoded, int index, int entity)
+	{
+		if (index < policy::MAX_UNITS) {
+			return &encoded.unitEncoded[static_cast<std::size_t>(index) * entity];
+		}
+		if (index < policy::TARGETS) {
+			return &encoded.featureEncoded[static_cast<std::size_t>(index - policy::MAX_UNITS) * entity];
+		}
+		return &encoded.spotEncoded[static_cast<std::size_t>(index - policy::TARGETS) * entity];
+	}
+
+	/* The entities' encodings after the attending ones attended to each other and
+	 * to a token made of `context` (the team's vector and categories), then every
+	 * one's layer norm (reason8.policy.network.EntityAttention): each layer is
+	 * multi-head self-attention, then a two-layer network on each token, each
+	 * after a layer norm and added to its input. Entities that are not there are
+	 * neither attended to nor read later, so they are left out. */
+	void Attend(Encoded& encoded, const PolicyInputs& inputs, const std::vector<float>& context, int entity) const
+	{
+		const std::vector<Candidate> attending = Attending(encoded, inputs);
+		const int count = 1 + static_cast<int>(attending.size());
+		const std::size_t size = static_cast<std::size_t>(entity);
+		std::vector<float> tokens(count * size);
+		LinearInto(*contextWeight, *contextBias, context.data(), tokens.data());
+		for (int token = 1; token < count; ++token) {
+			const float* row = EncodingOf(encoded, attending[token - 1].index, entity);
+			std::copy(row, row + entity, &tokens[token * size]);
+		}
+		const int headSize = entity / attentionHeads;
+		const float scale = 1.f / std::sqrt(static_cast<float>(headSize));
+		// the buffers every layer reuses: nothing is allocated per token
+		std::vector<float> normed(size), mixed(count * 3 * size), heads(count * size), scores(count), added(size);
+		std::vector<float> hidden(attentionHidden);
+		for (const AttentionLayer& layer : attentionLayerTensors) {
+			for (int token = 0; token < count; ++token) {
+				LayerNormInto(*layer.attentionNormWeight, *layer.attentionNormBias, &tokens[token * size], normed.data(),
+					entity);
+				LinearInto(*layer.mixWeight, *layer.mixBias, normed.data(), &mixed[token * 3 * size]);
+			}
+			// each token's query against every token's key, head by head: the
+			// query, key and value of head h are columns h * headSize on of the
+			// first, second and third third of the mixed row
+			for (int head = 0; head < attentionHeads; ++head) {
+				const std::size_t column = static_cast<std::size_t>(head) * headSize;
+				for (int token = 0; token < count; ++token) {
+					const float* query = &mixed[token * 3 * size + column];
+					float largest = -std::numeric_limits<float>::infinity();
+					for (int other = 0; other < count; ++other) {
+						scores[other] = Dot(query, &mixed[other * 3 * size + size + column], headSize) * scale;
+						largest = std::max(largest, scores[other]);
+					}
+					float total = 0.f;
+					for (int other = 0; other < count; ++other) {
+						scores[other] = std::exp(scores[other] - largest);
+						total += scores[other];
+					}
+					float* out = &heads[token * size + column];
+					std::fill(out, out + headSize, 0.f);
+					for (int other = 0; other < count; ++other) {
+						const float weight = scores[other] / total;
+						const float* value = &mixed[other * 3 * size + 2 * size + column];
+						for (int index = 0; index < headSize; ++index) {
+							out[index] += weight * value[index];
+						}
+					}
+				}
+			}
+			for (int token = 0; token < count; ++token) {
+				float* row = &tokens[token * size];
+				LinearInto(*layer.attendedWeight, *layer.attendedBias, &heads[token * size], added.data());
+				for (int index = 0; index < entity; ++index) {
+					row[index] += added[index];
+				}
+				LayerNormInto(*layer.feedforwardNormWeight, *layer.feedforwardNormBias, row, normed.data(), entity);
+				// the per-token network, as Mlp computes it, into the buffers above
+				LinearInto(*layer.feedforwardInWeight, *layer.feedforwardInBias, normed.data(), hidden.data());
+				for (float& value : hidden) {
+					value = std::max(value, 0.f);
+				}
+				LinearInto(*layer.feedforwardOutWeight, *layer.feedforwardOutBias, hidden.data(), added.data());
+				for (int index = 0; index < entity; ++index) {
+					row[index] += added[index];
+				}
+			}
+		}
+		for (int token = 1; token < count; ++token) {
+			float* row = EncodingOf(encoded, attending[token - 1].index, entity);
+			std::copy(&tokens[token * size], &tokens[(token + 1) * size], row);
+		}
+		// every entity present is normed, whether it attended or not
+		const Tensor& normWeight = *finalNormWeight;
+		const Tensor& normBias = *finalNormBias;
+		const auto norm = [&](std::vector<float>& rows, const bool* present, int slots) {
+			for (int slot = 0; slot < slots; ++slot) {
+				if (present[slot]) {
+					float* row = &rows[static_cast<std::size_t>(slot) * entity];
+					std::copy(row, row + entity, normed.begin());
+					LayerNormInto(normWeight, normBias, normed.data(), row, entity);
+				}
+			}
+		};
+		norm(encoded.unitEncoded, encoded.unitPresent.data(), policy::MAX_UNITS);
+		norm(encoded.featureEncoded, encoded.featurePresent.data(), policy::MAX_FEATURES);
+		norm(encoded.spotEncoded, encoded.spotPresent.data(), policy::MAX_SPOTS);
+	}
 
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
 		Json::Value header;
-		if (!ReadFile(data, "R8POLICY", {POLICY_FORMAT}, "policy", header, error)) {
+		if (!ReadFile(data, "R8POLICY", {POLICY_FORMAT, POLICY_FORMAT_WITHOUT_ATTENTION}, "policy", header, error)) {
 			return false;
 		}
 		try {
-			if (header["shape"]["use_strategy"].asBool() || !header["shape"]["use_entities"].asBool()) {
+			const Json::Value& shape = header["shape"];
+			if (shape["use_strategy"].asBool() || !shape["use_entities"].asBool()) {
 				error = "the library evaluates a policy with entities and without the strategy only";
+				return false;
+			}
+			attentionLayers = shape.get("attention_layers", 0).asInt();
+			attentionHeads = shape.get("attention_heads", 1).asInt();
+			attentionNearest = shape.get("attention_nearest", 0).asInt();
+			attentionSpots = shape.get("attention_spots", 0).asInt();
+			if (header["format"].asString() != POLICY_FORMAT && attentionLayers > 0) {
+				error = std::string("a policy file of format ") + POLICY_FORMAT_WITHOUT_ATTENTION + " has no attention";
+				return false;
+			}
+			if (attentionLayers < 0 || attentionLayers > 16 || attentionHeads < 1 || attentionNearest < 0
+				|| attentionSpots < 0) {
+				error = "the policy file's attention is not one the library evaluates";
 				return false;
 			}
 			const Json::Value& settings = header["settings"];
@@ -520,7 +763,11 @@ private:
 			error = std::string("malformed policy file: ") + exception.what();
 			return false;
 		}
-		return Validate(error);
+		if (!Validate(error)) {
+			return false;
+		}
+		ResolveAttention();
+		return true;
 	}
 
 	/* Whether every tensor the evaluation reads is there with the shape it
@@ -590,6 +837,25 @@ private:
 		}
 		layer("near_previous.2", layer("near_previous.0", 2), 1);
 		layer("cell.2", layer("cell.0", given + entity), policy::CELLS);
+		if (attentionLayers > 0) {
+			if (entity % attentionHeads != 0) {
+				check.Fail("an entity of " + std::to_string(entity) + " numbers does not split into "
+					+ std::to_string(attentionHeads) + " heads");
+			}
+			layer("context", torsoInput, entity);
+			for (int index = 0; index < attentionLayers; ++index) {
+				const std::string prefix = "attention." + std::to_string(index) + ".";
+				vectorOf(prefix + "attention_norm.weight", entity);
+				vectorOf(prefix + "attention_norm.bias", entity);
+				layer(prefix + "query_key_value", entity, 3 * entity);
+				layer(prefix + "attended", entity, entity);
+				vectorOf(prefix + "feedforward_norm.weight", entity);
+				vectorOf(prefix + "feedforward_norm.bias", entity);
+				layer(prefix + "feedforward.2", layer(prefix + "feedforward.0", entity), entity);
+			}
+			vectorOf("attention_norm.weight", entity);
+			vectorOf("attention_norm.bias", entity);
+		}
 		error = check.Problem();
 		return check.Ok();
 	}
@@ -606,6 +872,16 @@ private:
 	std::vector<std::string> extractors;
 	std::vector<std::string> workTasks;
 	std::map<std::string, double> skillQuantiles;
+	int attentionLayers = 0;   // layers of attention between the entities, none without
+	int attentionHeads = 1;
+	int attentionNearest = 0;  // how many entities, the nearest, attend; 0 for all
+	int attentionSpots = 0;    // of those, the nearest metal spots first
+	std::vector<AttentionLayer> attentionLayerTensors;
+	const Tensor* contextWeight = nullptr;
+	const Tensor* contextBias = nullptr;
+	const Tensor* finalNormWeight = nullptr;
+	const Tensor* finalNormBias = nullptr;
+	int attentionHidden = 0;  // the widest per-token network's hidden size
 };
 
 }  // namespace reason8

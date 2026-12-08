@@ -14,13 +14,14 @@ uv run reason8 policy export data/models/neural_policy_v2_no_strategy.pt
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 policy vectors
+uv run reason8 policy vectors --attention
 # the same for the trained policy, on 64 validation steps, next to its file
 uv run reason8 policy vectors --model data/models/neural_policy_v2_no_strategy.pt
 ```
 
 ## The format
 
-`reason8.neural-policy/1`, one binary file:
+`reason8.neural-policy/2`, one binary file:
 
 1. the 8 bytes `R8POLICY`;
 2. the length of the header in bytes, a little-endian 32-bit number;
@@ -35,7 +36,11 @@ The header holds:
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
-  only a policy with entities and without the strategy summary.
+  only a policy with entities and without the strategy summary. A policy whose
+  entities attend to each other has `attention_layers` and `attention_heads`,
+  and with `attention_nearest` only that many entities attend, the nearest to
+  the builder, the `attention_spots` nearest metal spots among them; a policy
+  without attention leaves these out.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
@@ -74,6 +79,9 @@ The header holds:
 `neural_policy_v2_no_strategy.r8policy` is 2.26 MB: 554,631 floats (the
 553,627 weights and the vector's normalisation) and a 39 KB header.
 
+Format 1 was the same without attention. The library still reads a file of
+format 1, as one without attention; it refuses one that has attention.
+
 ## Evaluating it
 
 `ai/native/Policy.h` reads the file with BARb's jsoncpp for the header and
@@ -82,7 +90,11 @@ a library:
 
 1. `Encode`: the inputs of one decision, encoded as a sample (`PolicyInputs`),
    give the torso and every unit's, feature's and metal spot's encoding and
-   keys, once per decision;
+   keys, once per decision. With attention, `Attend` chooses the entities that
+   attend as PyTorch does: by their squared distance from the builder in whole
+   map units, the nearest metal spots first, ties to the lower slot, with a
+   partial sort. They and a token made of the vector and its categories attend
+   to each other before the groups are pooled;
 2. for each order of the batch, one after the other: `Order` gives the state
    from the torso and the order before it, `What` the answer's logits; once
    the answer is chosen, `Given` the state the other heads read: `Stop`,
@@ -100,7 +112,11 @@ by its AIs.
 random weights (`policy_vectors.r8policy`, 33 KB) on random inputs: units of
 every side, task and flag, health known and not, wrecks and other features,
 metal spots of every state, and batches of one to three orders with and
-without places. Each decision has:
+without places. `policy_attention_vectors.json` holds the same for a network
+whose entities attend in two layers, the 24 nearest with the 6 nearest metal
+spots among them: fewer than the inputs have, so that the choice is checked,
+with 3 more decisions where it is hard (ties at the cut, fewer entities than
+attend, every entity on the builder). Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity

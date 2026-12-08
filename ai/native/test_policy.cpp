@@ -1,5 +1,6 @@
 /* Tests of Policy.h against the test vectors of the neural policy
- * (tests/models/policy_vectors.json, docs/reference/policy-file.md): for
+ * (tests/models/policy_vectors.json, and policy_attention_vectors.json of a
+ * network whose entities attend to each other; docs/reference/policy-file.md): for
  * every decision and every order of it, the logits of every head as PyTorch
  * computed them; and of the encoding of the live entities (LiveEntities.h)
  * as reason8.policy.samples encodes them. ai/native/build.sh compiles and
@@ -7,7 +8,7 @@
  *
  *   g++ -std=c++20 -O2 -I ai/native -I <BARb>/src/lib ai/native/test_policy.cpp \
  *       <BARb>/src/lib/json/jsoncpp.cpp -o test_policy
- *   ./test_policy tests/models/policy_vectors.json ...
+ *   ./test_policy tests/models/policy_vectors.json tests/models/policy_attention_vectors.json
  *
  * The vectors name the policy file, read from their folder. The test also
  * reports what loading it and deciding take: a decision is the encoding of
@@ -365,6 +366,33 @@ void TestMalformedFiles(const std::string& path)
 	const auto text =
 		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = "eight"; }), error);
 	EXPECT(text == nullptr && !error.empty());
+	// a file of the format before attention is read, unless it has attention
+	error.clear();
+	const auto older = PolicyNetwork::FromBytes(
+		Changed(path, [](Json::Value& header) { header["format"] = reason8::POLICY_FORMAT_WITHOUT_ATTENTION; }), error);
+	EXPECT((older != nullptr) == (plain != nullptr && plain->AttentionLayers() == 0));
+	if (plain == nullptr || plain->AttentionLayers() == 0) {
+		return;
+	}
+	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> attentionChanges = {
+		{"heads that do not split an entity", [](Json::Value& header) { header["shape"]["attention_heads"] = 3; }},
+		{"more layers than it has", [](Json::Value& header) {
+			header["shape"]["attention_layers"] = header["shape"]["attention_layers"].asInt() + 1;
+		}},
+		{"a layer norm too short", [](Json::Value& header) {
+			TensorNamed(header, "attention.0.feedforward_norm.weight")["shape"][0] = 3;
+		}},
+		{"a context as wide as another input", [](Json::Value& header) {
+			Json::Value& shape = TensorNamed(header, "context.weight")["shape"];
+			shape[1] = shape[1].asInt() - 1;
+		}},
+		{"no heads", [](Json::Value& header) { header["shape"]["attention_heads"] = 0; }},
+	};
+	for (const auto& [what, change] : attentionChanges) {
+		error.clear();
+		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
+		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
+	}
 }
 
 /* Checks the policy of the vectors at `vectorsPath` against them, and reports
@@ -427,8 +455,9 @@ bool CheckVectors(const std::string& vectorsPath)
 		}
 	}
 	const double milliseconds = 1000.0 * Seconds(timeStart) / (rounds * std::max<std::size_t>(all.size(), 1));
-	std::printf("test_policy: %s: %zu weights, %.2f MB; loaded in %.3f s; %.3f ms per decision%s\n",
-		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, loadSeconds,
+	std::printf("test_policy: %s: %zu weights, %.2f MB, %d layers of attention; loaded in %.3f s; "
+		"%.3f ms per decision%s\n",
+		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, network->AttentionLayers(), loadSeconds,
 		milliseconds, sink == 12345.f ? "!" : "");
 	if (failures == failuresBefore) {
 		std::printf("test_policy: all %d orders of %u decisions of %s reproduced\n", orders, decisions.size(),
