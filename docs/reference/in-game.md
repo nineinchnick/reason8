@@ -140,8 +140,8 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    generated for the library installed;
 5. the neural policy (`--policy`: a file `reason8 policy export` writes, or
    its name in the data directory's `models/`, by default
-   `neural_policy_v4_attention_seed1`), copied to `reason8/policy.r8policy`.
-   It is built from players' data and never committed; `reason8_build.json`
+   `neural_policy_v4_attention_seed1`), copied to `reason8/policy.r8onnx`. It
+   is built from players' data and never committed; `reason8_build.json`
    records its name, size and SHA-256. Without it the build stops; only
    `--limits-only` builds BARbLimited without one;
 6. an optional experimental army model (`--army-model`), copied to
@@ -439,7 +439,7 @@ The model
 
 : The neural policy of
   [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
-  `reason8/policy.r8policy` in the AI folder
+  `reason8/policy.r8onnx` in the AI folder
   ([`policy-file.md`](policy-file.md)): `neural_policy_v4_attention_seed1`,
   trained without the strategy summary on whole games of state format 8, its
   96 entities nearest to the builder attending to each other
@@ -450,7 +450,7 @@ The model
   per process and logs the policy it read when the AI starts. When the AI's
   folder has no policy, or one it cannot read, it logs why
   (`no policy in the AI's folder ...` or
-  `cannot read reason8/policy.r8policy: ...`, and the notices `no_model` and
+  `cannot read reason8/policy.r8onnx: ...`, and the notices `no_model` and
   `policy_unreadable` in the event file) and leaves every order to BARb.
 
 The inputs
@@ -1357,7 +1357,7 @@ content folder made by `reason8 headless setup`
 # 0. what the bot uses besides the model: the reaction delays
 #    (ai/Reason8/reactions.json, from `reason8 analysis reactions`), the usual
 #    metal spots and the kind of each structure (ai/Reason8/next_order.json);
-#    the model itself is data/models/neural_policy_v4_attention_seed1.r8policy,
+#    the model itself is data/models/neural_policy_v4_attention_seed1.r8onnx,
 #    from `reason8 policy export`
 uv run reason8 bot export-reactions
 uv run reason8 bot export-factory-counts
@@ -1366,7 +1366,7 @@ uv run reason8 bot export-next-order --data-dir data/bar \
 
 # 1. build the AI into the folder the game will run in (the first time this
 #    also builds our BARb library, 5 to 7 minutes), with the policy
-#    data/models/neural_policy_v4_attention_seed1.r8policy, which must be there
+#    data/models/neural_policy_v4_attention_seed1.r8onnx, which must be there
 #    (--policy to pick another)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
@@ -1397,7 +1397,7 @@ uv run reason8 bot check data/runs/reason8/demos/*.sdfz \
     --infolog data/runs/reason8/infolog.txt \
     --state data/runs/reason8.state.jsonl \
     --policy-table data/datasets/policy_v2 \
-    --policy data/models/neural_policy_v4_attention_seed1.r8policy
+    --policy data/models/neural_policy_v4_attention_seed1.r8onnx
 ```
 
 For a team game on the map's recommended positions, `reason8 bot game` writes

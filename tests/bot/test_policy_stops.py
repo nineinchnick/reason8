@@ -1,5 +1,4 @@
 import numpy as np
-import torch
 
 from reason8.bot import model_inputs, policy_inputs
 from reason8.policy import export
@@ -7,7 +6,7 @@ from reason8.policy import export
 
 def test_logged_stops_are_computed_again(tmp_path):
     model, inputs = export.synthetic_model()
-    path = tmp_path / "policy.r8policy"
+    path = tmp_path / "policy.r8onnx"
     export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
     header = export.read_header(path)
     inputs_text = "time_s=12.5; metal=300; faction=Armada; builder_kind=commander"
@@ -21,9 +20,8 @@ def test_logged_stops_are_computed_again(tmp_path):
     arrays["orders_what"][0, 0] = 2
     arrays["orders_dx"][0, 0] = 64
     arrays["orders_has_place"][0, 0] = 1
-    with torch.no_grad():
-        out = export.read_file(path)({name: torch.from_numpy(a) for name, a in arrays.items()})
-    first, second = torch.sigmoid(out["stop"][0, :2]).numpy()
+    logits = export.OnnxPolicy.load(path).stop_logits(arrays)
+    first, second = 1.0 / (1.0 + np.exp(-logits[:2]))
     names = inputs["answers"]
     lines = [
         f"frame 31: armcom 7 commander: inputs {inputs_text}",

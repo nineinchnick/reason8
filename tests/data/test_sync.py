@@ -350,7 +350,7 @@ def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
     for directory in samples[1:]:
         build(tmp_path / directory, "train/part-000000/army.npy")
     write_file(tmp_path / "models" / "policy.pt", b"weights")
-    write_file(tmp_path / "models" / "policy.r8policy", b"exported")
+    write_file(tmp_path / "models" / "policy.r8onnx", b"exported")
     write_file(tmp_path / "models" / "army.r8army", b"exported")
     write_file(tmp_path / "models" / "policy.vectors.json", b"{}")
     write_file(tmp_path / "models" / "whole_game" / "inputs_and_answers.json", b"{}")
@@ -363,7 +363,7 @@ def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
     expensive = [
         "models/army.r8army",
         "models/policy.pt",
-        "models/policy.r8policy",
+        "models/policy.r8onnx",
         "models/policy.vectors.json",
         "models/whole_game/inputs_and_answers.json",
         f"{current_state_area()}/date=2026-11-01/{game}.jsonl.gz",

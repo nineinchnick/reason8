@@ -437,7 +437,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--policy",
         type=Path,
-        help="the policy file the AI played (.r8policy): compute again the stop answers of "
+        help="the policy file the AI played (.r8onnx): compute again the stop answers of "
         "the batches of the decisions whose inputs the library logged",
     )
 

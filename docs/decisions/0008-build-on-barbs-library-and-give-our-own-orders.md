@@ -67,9 +67,9 @@ layer (attention, new heads, value networks, terrain encoders) had to be
 re-implemented and verified twice. Moving model execution to ONNX Runtime lets
 PyTorch export any architecture directly, gives automatic SIMD (AVX2/FMA) and
 GEMM acceleration on CPU, and keeps the same PyTorch-generated JSON
-test-vector parity check on every build. Existing `.r8policy` / `.r8army`
-files remain supported during the migration
-([`policy-file.md`](../reference/policy-file.md)).
+test-vector parity check on every build. The neural policy uses `.r8onnx`
+bundles exclusively ([`policy-file.md`](../reference/policy-file.md)), while
+`.r8army` remains plain C++ until the army model migrates.
 
 **A model's file names the state format of the entities it was trained on, and
 the library gives each model the entities of that format**: where units are

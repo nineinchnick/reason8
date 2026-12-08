@@ -48,6 +48,8 @@ LINUX = "linux"
 WINDOWS = "windows"
 #: The library's file name on each platform, as the engine loads it.
 LIBRARY_NAMES = {LINUX: "libSkirmishAI.so", WINDOWS: "SkirmishAI.dll"}
+#: The bundled ONNX Runtime shared library loaded alongside SkirmishAI.
+RUNTIME_LIBRARY_NAMES = {LINUX: "libonnxruntime.so.1", WINDOWS: "onnxruntime.dll"}
 STOCK = "stock"
 BUILD = "build"
 ENGINE_REPOSITORY = "https://github.com/beyond-all-reason/RecoilEngine"
@@ -123,6 +125,7 @@ class Library:
     path: Path | None
     facts: dict = field(default_factory=dict)
     platform: str = LINUX
+    runtime_path: Path | None = None
 
     @property
     def live_state(self) -> bool:
@@ -164,6 +167,17 @@ def check_built(work_dir: Path, tag: str, platform_name: str = LINUX) -> dict:
         )
     if hashlib.sha256(library.read_bytes()).hexdigest() != manifest.get("library_sha256"):
         raise SystemExit(f"{library} is not the library its {MANIFEST_NAME} describes")
+    runtime_name = manifest.get("runtime_library")
+    if runtime_name:
+        runtime_library = work_dir / runtime_name
+        if not runtime_library.is_file():
+            raise SystemExit(f"{work_dir} has no {runtime_name} listed in {MANIFEST_NAME}")
+        if hashlib.sha256(runtime_library.read_bytes()).hexdigest() != manifest.get(
+            "runtime_library_sha256"
+        ):
+            raise SystemExit(
+                f"{runtime_library} is not the runtime library its {MANIFEST_NAME} describes"
+            )
     return manifest
 
 
@@ -233,6 +247,10 @@ def find_library(
             or manifest.get("sources_sha256") != current
             or manifest_platform(manifest) != platform_name
             or not (work_dir / name).is_file()
+            or bool(
+                manifest.get("runtime_library")
+                and not (work_dir / manifest["runtime_library"]).is_file()
+            )
         ):
             run_build(work_dir, tag, engine_commit, runner, platform_name)
         manifest = check_built(work_dir, tag, platform_name)
@@ -244,6 +262,8 @@ def find_library(
         work_dir = path.parent if path.is_file() else path
         manifest = check_built(work_dir, tag, platform_name)
         source = "path"
+    runtime_name = manifest.get("runtime_library")
+    runtime_path = work_dir / runtime_name if runtime_name else None
     facts = {
         "source": source,
         "platform": platform_name,
@@ -254,4 +274,7 @@ def find_library(
         "sources_sha256": manifest.get("sources_sha256"),
         "sources_current": manifest.get("sources_sha256") == sources_sha256(),
     }
-    return Library(work_dir / name, facts, platform_name)
+    if runtime_name:
+        facts["runtime_library"] = runtime_name
+        facts["runtime_library_sha256"] = manifest.get("runtime_library_sha256")
+    return Library(work_dir / name, facts, platform_name, runtime_path=runtime_path)

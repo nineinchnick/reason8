@@ -2,14 +2,16 @@
 
 The file the bot's library reads the neural policy of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
-from, how the library evaluates it, and the test vectors that check it. The
-network and its training are in
+from, how the library evaluates it via ONNX Runtime
+([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)),
+and the test vectors that check it. The network and its training are in
 [`neural-policy.md`](../research/neural-policy.md); the code is
-`reason8/policy/export.py` and `ai/native/Policy.h`.
+`reason8/policy/export.py`, `ai/native/OnnxPolicy.h`,
+`ai/native/OnnxPolicy.cpp` and `ai/native/Policy.h`.
 [Machine-learning terms](architecture.md#the-terms).
 
 ```sh
-# the file the bot plays: data/models/neural_policy_v4_attention_seed1.r8policy
+# the ONNX Runtime bundle the bot plays: data/models/neural_policy_v4_attention_seed1.r8onnx
 uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
 
 # the test vectors every build of the library checks (tests/models/)
@@ -19,20 +21,20 @@ uv run reason8 policy vectors --attention
 uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
 ```
 
-## The format
+## The ONNX Runtime bundle (`.r8onnx`)
 
-`reason8.neural-policy/2`, one binary file:
+`reason8.neural-policy-onnx/1`, one binary file:
 
-1. the 8 bytes `R8POLICY`;
+1. the 8 bytes `R8ONNX01`;
 2. the length of the header in bytes, a little-endian 32-bit number;
 3. the header, JSON;
-4. the numbers of every tensor, little-endian 32-bit floats, row-major, one
-   tensor after the other.
+4. four serialized ONNX graphs (opset 18), concatenated back-to-back:
+   `encode`, `order`, `heads` and `cell`.
 
 The header holds:
 
 `format`, `name`
-: The format and the model's name.
+: The format (`reason8.neural-policy-onnx/1`) and the model's name.
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
@@ -75,51 +77,51 @@ The header holds:
 : When and from which code and samples it was trained, its weights and its
   multiply-adds a decision.
 
-`tensors`, `floats`
-: Every tensor's name (as PyTorch's `state_dict` names it), shape and offset
-  in floats from the start of the numbers, and how many floats there are.
-
-`neural_policy_v4_attention_seed1.r8policy` is 2.71 MB: 667,207 floats (the
-666,203 weights and the vector's normalisation) and a 42 KB header.
-
-Format 1 was the same without attention. The library still reads a file of
-format 1, as one without attention; it refuses one that has attention.
+`weights`, `model_bytes`, `models`
+: Total parameter count, concatenated ONNX payload size in bytes, and the byte
+  `offset` and `size` of each subgraph (`encode`, `order`, `heads`, `cell`).
 
 ## Evaluating it
 
-`ai/native/Policy.h` reads the file with BARb's jsoncpp for the header and
-computes what `reason8/policy/network.py` computes, in 32-bit floats, without
-a library:
+Splitting the policy into four subgraphs preserves the bot's decision flow:
 
-1. `Encode`: the inputs of one decision, encoded as a sample (`PolicyInputs`),
-   give the torso and every unit's, feature's and metal spot's encoding and
-   keys, once per decision. With attention, `Attend` chooses the entities that
-   attend as PyTorch does: by their squared distance from the builder in whole
-   map units, the nearest metal spots first, ties to the lower slot, with a
-   partial sort. They and a token made of the vector and its categories attend
-   to each other before the groups are pooled;
-2. for each order of the batch, one after the other: `Order` gives the state
-   from the torso and the order before it, `What` the answer's logits; once
-   the answer is chosen, `Given` the state the other heads read: `Stop`,
-   `Facing`, `Targets` (the units' slots, then the features'), `Spots`,
-   `Anchors` (the builder, the previous order, the units, the spots) and
-   `Cells` around one anchor.
+1. `encode` runs once per builder decision: the inputs of one decision,
+   encoded as a sample (`PolicyInputs`), give the torso and every unit's,
+   feature's and metal spot's encoding, keys and validity masks;
+2. `order` runs per order of a batch (`torso` + previous order → order state
+   and `what` logits);
+3. `heads` runs per tried answer (`state` + chosen answer → `given`, `stop`,
+   `facing`, `target`, `spot` and `anchor` logits);
+4. `cell` runs per tried anchor (`given` + chosen anchor encoding → 24 × 24
+   grid logits).
 
-A logit that cannot be chosen (no entity in the slot, an enemy unit as an
-anchor) is −10⁹, as in PyTorch. One file is read once per process and shared
-by its AIs.
+`ai/native/OnnxPolicy.cpp` loads ONNX Runtime's pure C API (`OrtGetApiBase()`)
+dynamically via `dlopen` (`libonnxruntime.so.1` on Linux) or `LoadLibraryW`
+(`onnxruntime.dll` on Windows) from the directory of `libSkirmishAI.so` /
+`SkirmishAI.dll`. Dynamic loading keeps the Linux library link-compatible with
+the engine's glibc 2.17 sysroot, avoids C++ ABI issues with MinGW on Windows,
+and finds the bundled runtime library next to the AI library regardless of the
+engine's working directory. Sessions load directly from memory
+(`CreateSessionFromArray`), use `ORT_ENABLE_ALL` graph optimizations and
+single-threaded execution (1 intra-op and 1 inter-op thread) so many AIs in
+one process do not oversubscribe CPU cores. One file is read once per process
+and shared by its AIs.
+
+For `neural_policy_v4_attention_seed1`, the `.r8onnx` bundle is 3.23 MB, loads
+in 0.05 s, reproduces all 74 orders of the 64 validation steps within 2 ×
+10⁻⁴, and decides in 1.31 ms per decision.
 
 ## Test vectors
 
 `tests/models/policy_vectors.json` holds 4 decisions of a small network with
-random weights (`policy_vectors.r8policy`, 33 KB) on random inputs: units of
-every side, task and flag, health known and not, wrecks and other features,
-metal spots of every state, and batches of one to three orders with and
-without places. `policy_attention_vectors.json` holds the same for a network
-whose entities attend in two layers, the 24 nearest with the 6 nearest metal
-spots among them: fewer than the inputs have, so that the choice is checked,
-with 3 more decisions where it is hard (ties at the cut, fewer entities than
-attend, every entity on the builder). Each decision has:
+random weights (`policy_vectors.r8onnx`) on random inputs: units of every
+side, task and flag, health known and not, wrecks and other features, metal
+spots of every state, and batches of one to three orders with and without
+places. `policy_attention_vectors.json` holds the same for a network whose
+entities attend in two layers, the 24 nearest with the 6 nearest metal spots
+among them: fewer than the inputs have, so that the choice is checked, with 3
+more decisions where it is hard (ties at the cut, fewer entities than attend,
+every entity on the builder). Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity
@@ -134,22 +136,24 @@ attend, every entity on the builder). Each decision has:
 The library must reproduce every logit within `tolerance` (2 × 10⁻⁴ of the
 value, at least of 1). `ai/native/test_policy.cpp` checks them on every build
 of the library, for Linux and Windows, and reports what loading and deciding
-take; the Python tests check that the committed file still gives the committed
-logits. With `--model` the vectors are the first 64 steps of the validation
-samples, written next to the model with its file.
+take; the Python tests check that the committed bundle still gives the
+committed logits. With `--model` the vectors are the first 64 steps of the
+validation samples, written next to the model with its file.
 
 For `neural_policy_v4_attention_seed1`, all 74 orders of the 64 validation
 steps are reproduced.
 
 ## In the bot
 
-`reason8 bot build` copies the file to `reason8/policy.r8policy` in the AI
-folder: by default `neural_policy_v4_attention_seed1` from the data
-directory's `models/`, another with `--policy`. It is the only model in the
-default build
+`reason8 bot build` copies the policy file to `reason8/policy.r8onnx` in the
+AI folder, and bundles `libonnxruntime.so.1` (Linux) or `onnxruntime.dll`
+(Windows) next to `libSkirmishAI.so` / `SkirmishAI.dll`. By default it
+installs `neural_policy_v4_attention_seed1` from the data directory's
+`models/`, or another with `--policy`. It is the only model in the default
+build
 ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));
-without the file the build stops. The library reads it, gathers its inputs
-from the game as the samples hold them, masks and draws its answers, takes the
-target, metal spot or place it scores highest among those the game allows, and
-queues the later orders of a batch until its stop answer
+without the file the build stops. The library reads `reason8/policy.r8onnx`,
+gathers its inputs from the game as the samples hold them, masks and draws its
+answers, takes the target, metal spot or place it scores highest among those
+the game allows, and queues the later orders of a batch until its stop answer
 ([`in-game.md`](in-game.md#when-the-model-decides)).

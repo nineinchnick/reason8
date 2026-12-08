@@ -103,8 +103,8 @@ def make_inputs(tmp_path: Path, stock_factory_hash: str) -> dict:
         for name, content in GAME_FILES.items()
         if name.startswith(prefix)
     }
-    policy = tmp_path / "neural_policy_v9.r8policy"  # a fixture: the library reads none here
-    policy.write_bytes(b"R8POLICY")
+    policy = tmp_path / "neural_policy_v9.r8onnx"  # a fixture: the library reads none here
+    policy.write_bytes(b"R8ONNX01")
     return {
         "base_ai_dir": base_ai_dir,
         "game_side": game_side,
@@ -140,7 +140,7 @@ def test_assemble_limits_only(tmp_path):
     files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), limits_only=True)
     assert facts["short_name"] == build.LIMITS_ONLY_NAME and facts["limits_only"]
     # without a policy in the AI's folder our library leaves every order to BARb
-    assert "reason8/policy.r8policy" not in files and facts["policy"] is None
+    assert "reason8/policy.r8onnx" not in files and facts["policy"] is None
     inputs = make_inputs(tmp_path / "without_policy", stock_hash)
     _, facts = build.assemble(**(inputs | {"policy": None}), limits_only=True)
     assert facts["policy"] is None
@@ -324,14 +324,14 @@ def test_assemble_with_a_policy(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     inputs = make_inputs(tmp_path / "ai", stock_hash)
     files, facts = build.assemble(**inputs)
-    assert files["reason8/policy.r8policy"] == b"R8POLICY"
+    assert files["reason8/policy.r8onnx"] == b"R8ONNX01"
     assert facts["policy"] == {
         "name": "neural_policy_v9",
-        "bytes": len(b"R8POLICY"),
-        "sha256": hashlib.sha256(b"R8POLICY").hexdigest(),
+        "bytes": len(b"R8ONNX01"),
+        "sha256": hashlib.sha256(b"R8ONNX01").hexdigest(),
     }
     files, facts = build.assemble(**make_inputs(tmp_path / "limits", stock_hash), limits_only=True)
-    assert "reason8/policy.r8policy" not in files and facts["policy"] is None
+    assert "reason8/policy.r8onnx" not in files and facts["policy"] is None
     with pytest.raises(SystemExit, match="no policy"):  # a bot without it does not play
         build.assemble(**(make_inputs(tmp_path / "none", stock_hash) | {"policy": None}))
 
@@ -345,11 +345,11 @@ def test_find_policy(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="no policy"):
         build.find_policy("neural_policy_v9")
     (tmp_path / "models").mkdir()
-    policy = tmp_path / "models" / "neural_policy_v9.r8policy"
-    policy.write_bytes(b"R8POLICY")
+    policy = tmp_path / "models" / "neural_policy_v9.r8onnx"
+    policy.write_bytes(b"R8ONNX01")
     assert build.find_policy("neural_policy_v9") == policy.resolve()
-    default = tmp_path / "models" / f"{build.DEFAULT_POLICY}.r8policy"
-    default.write_bytes(b"R8POLICY")
+    default = tmp_path / "models" / f"{build.DEFAULT_POLICY}.r8onnx"
+    default.write_bytes(b"R8ONNX01")
     assert build.find_policy(None) == default.resolve()
     assert build.find_policy(str(policy)) == policy.resolve()
 
@@ -369,3 +369,19 @@ def test_assemble_under_another_short_name(tmp_path):
     assert ai_info.count("value = 'Reason8Stock'") == 2 and "'Reason8'" not in ai_info
     with pytest.raises(SystemExit):
         build.set_short_name("x", "Not a name")
+
+
+def test_assemble_with_onnx_runtime_library(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    inputs = make_inputs(tmp_path / "ai", stock_hash)
+    lib_path = tmp_path / "libSkirmishAI.so"
+    lib_path.write_bytes(b"skirmish")
+    rt_path = tmp_path / "libonnxruntime.so.1"
+    rt_path.write_bytes(b"ort")
+    lib = build.native.Library(
+        lib_path, {"source": "build"}, build.native.LINUX, runtime_path=rt_path
+    )
+    files, facts = build.assemble(**(inputs | {"library": lib}))
+    assert files["reason8/policy.r8onnx"] == b"R8ONNX01"
+    assert files["libonnxruntime.so.1"] == b"ort"
+    assert facts["policy"]["name"] == "neural_policy_v9"

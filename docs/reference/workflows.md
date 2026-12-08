@@ -455,7 +455,7 @@ flowchart LR
     state[("state-v8")]
     samples[("cache/policy_samples_v4")]
     model[("neural_policy_v2*.pt")]
-    file[(".r8policy")]
+    file[(".r8onnx")]
     bot["Reason8 AI"]
     decisions -- "context policy" --> policy_table
     decisions & policy_table & definition & state -- "policy prepare" --> samples
@@ -473,7 +473,7 @@ uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
 uv run reason8 policy score data/models/neural_policy_v4_attention_seed1.pt --split test
 # the batches it gives when it decides them from its own orders, as in the game
 uv run reason8 policy rollout data/models/neural_policy_v4_attention_seed1.pt
-# the file the library reads (.r8policy next to it) and the test vectors
+# the file the library reads (.r8onnx next to it) and the test vectors
 uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
 uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
 ```
@@ -609,7 +609,7 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
 # --state also compares the logged vector of the decision table's inputs,
 # named by the definition of the inputs and answers (--inputs to name another)
 # compute the policy's stop answers again from the logged inputs
-#   --policy data/models/neural_policy_v4_attention_seed1.r8policy
+#   --policy data/models/neural_policy_v4_attention_seed1.r8onnx
 ```
 
 With `--state`, `reason8 bot check` also computes the inputs of each decision

@@ -1,7 +1,7 @@
 """The decision table's inputs as the library computed them in a game, checked against the
 state export of the same game.
 
-With the neural policy (``reason8/policy.r8policy`` in the AI folder) our library logs the
+With the neural policy (``reason8/policy.r8onnx`` in the AI folder) our library logs the
 vector of the decision table's inputs it gives the policy for every fourth decision of a
 team, from the first (``LogInputs`` in ``ai/native/NextOrder.cpp``): every name, every
 number but zero, ``?`` for a missing one::

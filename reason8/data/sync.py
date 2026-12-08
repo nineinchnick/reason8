@@ -21,7 +21,7 @@ same relative paths on both sides. The areas are:
 ``matches``
     the cached match dumps (``.parquet``) and other downloaded ``.json``;
 ``models``
-    the trained networks and baselines of ``models/``, at any depth: ``.pt``, ``.r8policy``,
+    the trained networks and baselines of ``models/``, at any depth: ``.pt``, ``.r8onnx``,
     ``.r8army`` and ``.json`` files (the inputs-and-answers definition, the vectors files, the
     counting baselines), but not the ``.checkpoint.pt`` files of trainings that did not finish;
 ``datasets``
@@ -196,7 +196,7 @@ AREAS = {
     ),
     "matches": Area(("*.parquet", "*.json")),
     "models": Area(
-        ("*.pt", "*.r8policy", "*.r8army", "*.json"),
+        ("*.pt", "*.r8onnx", "*.r8army", "*.json"),
         nested=True,
         excluded=(*UNFINISHED, "*.checkpoint.pt"),
     ),

@@ -83,7 +83,7 @@ flowchart LR
     definition[("inputs and answers")]
     samples[("samples")]
     model[("model, .pt")]
-    file[("policy file,<br/>.r8policy")]
+    file[("policy file,<br/>.r8onnx")]
 
     replays -- "download, parse" --> orders
     replays -- "re-simulate<br/>headlessly" --> state
