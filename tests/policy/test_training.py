@@ -278,3 +278,22 @@ def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shap
     legacy_json = unscaled.shape.to_json()
     legacy_json.pop("scaled_pointers")
     assert network.Shape.from_json(legacy_json).scaled_pointers is False
+
+
+def test_runs_ledger_and_overwrite_guard(directory, tmp_path):
+    config = training.Config(name="guarded", epochs=1, batch=32, warmup_steps=1, use_entities=False)
+    out = tmp_path / "models"
+    path = training.train(directory, out, config, log=lambda _: None)
+    ledger = out / "runs.jsonl"
+    assert ledger.is_file()
+    entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "policy" and entries[0]["name"] == "guarded"
+    assert entries[0]["path"] == str(path)
+
+    with pytest.raises(FileExistsError, match="--overwrite"):
+        training.train(directory, out, config, log=lambda _: None)
+
+    training.train(directory, out, config, log=lambda _: None, overwrite=True)
+    entries = [json.loads(line) for line in ledger.read_text().splitlines()]
+    assert len(entries) == 2

@@ -33,3 +33,23 @@ def test_rollout_gives_batches_of_the_samples_shape():
     # an order is decided only after the one before it
     for row, length in enumerate(lengths):
         assert (found["what"][row, :length] >= 0).all() and (found["what"][row, length:] < 0).all()
+
+
+def test_rollout_encodes_each_batch_only_once(monkeypatch):
+    model, inputs = export.synthetic_model()
+    arrays = export.synthetic_batch(inputs, 6)
+    arrays["mask"] = np.zeros(6, np.int16)
+    arrays["builder_kind"] = np.zeros(6, np.int8)
+    inputs = {**inputs, "answers": [*inputs["answers"][:-1], samples.UNKNOWN]}
+    inputs["masks"] = [list(range(len(inputs["answers"])))]
+    calls = 0
+    original_encode = model.encode
+
+    def counted_encode(batch):
+        nonlocal calls
+        calls += 1
+        return original_encode(batch)
+
+    monkeypatch.setattr(model, "encode", counted_encode)
+    rollout.rollout(model, arrays, inputs, seed=1, batch_size=4, device="cpu")
+    assert calls == 2  # 6 steps in batches of 4 -> 2 encode calls total

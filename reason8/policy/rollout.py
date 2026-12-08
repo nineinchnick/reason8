@@ -100,7 +100,8 @@ def _place(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Where order `order` goes as the library places it: (dx, dz, has place)."""
     count = answers.shape[0]
-    rows = torch.arange(count)
+    device = answers.device
+    rows = torch.arange(count, device=device)
     is_extractor = extractor[answers]
     is_unit_job = job_units[answers]
     is_feature_job = job_features[answers]
@@ -124,8 +125,10 @@ def _place(
     # any other structure: its most likely anchor, then cell
     anchor = out["anchor"][:, order].argmax(-1)
     previous = torch.stack([batch["orders_dx"], batch["orders_dz"]], -1).float()
-    previous = previous[:, order - 1] if order else torch.zeros(count, 2)
-    anchors = torch.cat([torch.zeros(count, 1, 2), previous.unsqueeze(1), units, spots], 1)
+    previous = previous[:, order - 1] if order else torch.zeros(count, 2, device=device)
+    anchors = torch.cat(
+        [torch.zeros(count, 1, 2, device=device), previous.unsqueeze(1), units, spots], 1
+    )
     cell = model.cell_logits(
         out["given"][:, order : order + 1], out["anchor_entities"], anchor.unsqueeze(1)
     )[:, 0].argmax(-1)
@@ -156,19 +159,28 @@ def rollout(
     inputs: Mapping[str, Any],
     seed: int = 0,
     batch_size: int = 2048,
+    device: torch.device | str | None = None,
 ) -> dict[str, np.ndarray]:
     """For every step: the answers the policy gives its batch in the game (-1 after the
     stop), the stop probability of each, and the stop probability of each of the player's
     orders under teacher forcing."""
+    target_device = torch.device(device) if device is not None else next(model.parameters()).device
+    model = model.to(target_device).eval()
     answers = list(inputs["answers"])
-    masks = torch.zeros(len(inputs["masks"]), len(answers), dtype=torch.bool)
+    masks = torch.zeros(len(inputs["masks"]), len(answers), dtype=torch.bool, device=target_device)
     for row, allowed in enumerate(inputs["masks"]):
         masks[row, allowed] = True
     masks[:, answers.index(samples.UNKNOWN)] = False  # the library cannot give it
-    extractor = torch.tensor([name in set(inputs["extractors"]) for name in answers])
-    job_units = torch.tensor([name in ("assist", "repair") for name in answers])
-    job_features = torch.tensor([name in ("reclaim", "resurrect") for name in answers])
-    generator = torch.Generator().manual_seed(seed)
+    extractor = torch.tensor(
+        [name in set(inputs["extractors"]) for name in answers], device=target_device
+    )
+    job_units = torch.tensor(
+        [name in ("assist", "repair") for name in answers], device=target_device
+    )
+    job_features = torch.tensor(
+        [name in ("reclaim", "resurrect") for name in answers], device=target_device
+    )
+    generator = torch.Generator(device=target_device).manual_seed(seed)
     count = arrays["numeric"].shape[0]
     found = {
         "what": np.full((count, samples.SEQUENCE), -1, np.int16),
@@ -178,27 +190,31 @@ def rollout(
     with torch.no_grad():
         for first in range(0, count, batch_size):
             part = {
-                name: torch.from_numpy(np.ascontiguousarray(array[first : first + batch_size]))
+                name: torch.from_numpy(np.ascontiguousarray(array[first : first + batch_size])).to(
+                    target_device
+                )
                 for name, array in arrays.items()
             }
             rows = part["numeric"].shape[0]
             allowed = masks[part["mask"].long()]
+            # encode entities and torso once per batch instead of repeating on every order
+            torso, entities = model.encode(part)
             # teacher forcing, as scoring does
-            forced = model(part)
-            found["forced_stop"][first : first + rows] = torch.sigmoid(forced["stop"]).numpy()
+            forced = model.decode(torso, entities, part)
+            found["forced_stop"][first : first + rows] = torch.sigmoid(forced["stop"]).cpu().numpy()
             # the policy's own orders
             own = dict(part)
             own["orders_what"] = torch.full_like(part["orders_what"], -1)
             own["orders_dx"] = torch.zeros_like(part["orders_dx"])
             own["orders_dz"] = torch.zeros_like(part["orders_dz"])
             own["orders_has_place"] = torch.zeros_like(part["orders_has_place"])
-            alive = torch.ones(rows, dtype=torch.bool)
+            alive = torch.ones(rows, dtype=torch.bool, device=target_device)
             for order in range(samples.SEQUENCE):
-                out = model(own)
-                logits = out["what"][:, order].masked_fill(~allowed, network.NEGATIVE)
+                state, _ = model.orders(torso, own)
+                logits = model.what(state[:, order]).masked_fill(~allowed, network.NEGATIVE)
                 chosen = draw_answer(torch.softmax(logits, -1), generator)
                 own["orders_what"][:, order] = chosen.short()
-                out = model(own)
+                out = model.decode(torso, entities, own)
                 dx, dz, has = _place(
                     model, out, own, order, chosen, extractor, job_units, job_features
                 )
@@ -206,12 +222,13 @@ def rollout(
                 own["orders_dz"][:, order] = dz
                 own["orders_has_place"][:, order] = has
                 stop = torch.sigmoid(out["stop"][:, order])
-                ends = torch.rand(rows, generator=generator) < stop
+                ends = torch.rand(rows, generator=generator, device=target_device) < stop
+                alive_cpu = alive.cpu().numpy()
                 found["what"][first : first + rows, order] = np.where(
-                    alive.numpy(), chosen.numpy(), -1
+                    alive_cpu, chosen.cpu().numpy(), -1
                 )
                 found["stop"][first : first + rows, order] = np.where(
-                    alive.numpy(), stop.numpy(), np.nan
+                    alive_cpu, stop.cpu().numpy(), np.nan
                 )
                 alive &= ~ends
                 if not alive.any():
@@ -302,10 +319,21 @@ def compare(
 
 
 def run(
-    model_path: Path, samples_dir: Path, split: str, parts: int, limit: int | None, seed: int
+    model_path: Path,
+    samples_dir: Path,
+    split: str,
+    parts: int,
+    limit: int | None,
+    seed: int,
+    device: torch.device | str | None = None,
 ) -> dict:
+    resolved = (
+        torch.device(device)
+        if device is not None
+        else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    )
     manifest = json.loads((samples_dir / "manifest.json").read_text())
-    model, _ = training.load(model_path, torch.device("cpu"))
+    model, _ = training.load(model_path, resolved)
     arrays = load_steps(samples_dir, split, parts, limit)
-    found = rollout(model, arrays, manifest["inputs"], seed)
+    found = rollout(model, arrays, manifest["inputs"], seed, device=resolved)
     return compare(arrays, found, manifest["inputs"]["answers"])

@@ -424,10 +424,14 @@ class Policy(nn.Module):
         )
         return state, given
 
-    def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """The logits of every head for every order of the batch, the player's answers
-        given to the heads after ``what``, and the player's anchors to ``cell``."""
-        torso, entities = self.encode(batch)
+    def decode(
+        self,
+        torso: torch.Tensor,
+        entities: Mapping[str, torch.Tensor],
+        batch: Mapping[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        """The logits of every head for every order of the batch from pre-encoded
+        `torso` and `entities`."""
         state, given = self.orders(torso, batch)
         out = {
             "what": self.what(state),
@@ -490,6 +494,12 @@ class Policy(nn.Module):
         out["anchor_entities"] = anchor_entities
         out["given"] = given
         return out
+
+    def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """The logits of every head for every order of the batch, the player's answers
+        given to the heads after ``what``, and the player's anchors to ``cell``."""
+        torso, entities = self.encode(batch)
+        return self.decode(torso, entities, batch)
 
     def cell_logits(
         self, given: torch.Tensor, anchor_entities: torch.Tensor, anchors: torch.Tensor
