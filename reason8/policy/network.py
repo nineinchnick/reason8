@@ -55,6 +55,8 @@ TASKS = 8  # `WORK_TASKS` and none
 SPOT_STATES = 4
 FACINGS = 4
 NEGATIVE = -1e9
+#: The squared distance of an entity that is not there, beyond every one that is.
+FARTHEST = torch.iinfo(torch.int64).max
 
 
 @dataclass
@@ -356,21 +358,23 @@ class Policy(nn.Module):
         nearest = self.shape.attention_nearest
         chosen = None
         if 0 < nearest < rows.shape[1]:
-            dx = torch.cat([batch[f"{group}_dx"] for group in groups], dim=1).float()
-            dz = torch.cat([batch[f"{group}_dz"] for group in groups], dim=1).float()
-            distance = (dx * dx + dz * dz).masked_fill(~present, float("inf"))
+            # squared distances in whole map units, exact, and ties taken in slot order
+            # (a stable sort), so that the library chooses the same entities
+            dx = torch.cat([batch[f"{group}_dx"] for group in groups], dim=1).long()
+            dz = torch.cat([batch[f"{group}_dz"] for group in groups], dim=1).long()
+            distance = (dx * dx + dz * dz).masked_fill(~present, FARTHEST)
             spots = min(self.shape.attention_spots, nearest, entities["spots"].shape[1])
             if spots > 0:
                 first = rows.shape[1] - entities["spots"].shape[1]
                 spot_distance = distance[:, first:]
                 ahead = torch.zeros_like(spot_distance, dtype=torch.bool)
-                ahead.scatter_(1, spot_distance.topk(spots, dim=1, largest=False).indices, True)
+                ahead.scatter_(1, spot_distance.argsort(dim=1, stable=True)[:, :spots], True)
                 ahead &= entities["spots_present"]
                 # the nearest spots go first, then the nearest of everything else
                 distance = torch.cat(
-                    [distance[:, :first], spot_distance.masked_fill(ahead, -1.0)], dim=1
+                    [distance[:, :first], spot_distance.masked_fill(ahead, -1)], dim=1
                 )
-            chosen = distance.topk(nearest, dim=1, largest=False).indices
+            chosen = distance.argsort(dim=1, stable=True)[:, :nearest]
             tokens = torch.gather(rows, 1, chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1]))
             attending = torch.gather(present, 1, chosen)
         else:
