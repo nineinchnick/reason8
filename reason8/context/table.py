@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from reason8.context import builders, inputs_and_answers
@@ -1036,17 +1037,32 @@ def split_parts(
 ) -> dict[Path, int]:
     """Write the rows of the Parquet files `parts`, in their order, into the files of
     `targets`, each of which gets every part passed through its function; the rows written
-    to each. Every part is read once and only one is in memory at a time: streaming the
+    to each. Every part is read once, `PIECE_ROWS` rows at a time: streaming the
     hundreds of columns of the whole-game table took 11 GB with 4 threads, and a sort of
-    all of them more. Columns a part lacks are null, and every part takes the types of the
-    first."""
+    all of them more, and the part of a game with a million rows takes 4 GB in memory.
+    Columns a part lacks are null, and every part takes the types of the first. The rows
+    of each target are written `ROW_GROUP_ROWS` at a time: a row group of the thousand
+    columns has its metadata in the file's footer and in the writer's memory, and with
+    a row group per piece the train file's footer alone took 1.7 GB to read."""
     writers: dict[Path, pq.ParquetWriter] = {}
+    waiting: dict[Path, list[pa.Table]] = {target: [] for target in targets}
+
+    def flush(target: Path, last: bool = False) -> None:
+        """Write the whole row groups of the rows waiting for `target`, the rest too if
+        `last`."""
+        rows = pa.concat_tables(waiting[target]) if waiting[target] else None
+        if rows is None:
+            return
+        whole = rows.num_rows if last else rows.num_rows - rows.num_rows % ROW_GROUP_ROWS
+        if whole:
+            writers[target].write_table(rows.slice(0, whole), row_group_size=ROW_GROUP_ROWS)
+        waiting[target] = [rows.slice(whole)] if whole < rows.num_rows else []
+
     schemas: dict[Path, dict[str, pl.DataType]] = {}
     written = dict.fromkeys(targets, 0)
     temporary = {target: target.with_name(target.name + ".tmp") for target in targets}
     try:
-        for part in parts:
-            read = pl.read_parquet(part)
+        for read in _pieces(parts):
             for target, rows in targets.items():
                 frame = rows(read)
                 schema = schemas.setdefault(target, dict(frame.schema))
@@ -1065,10 +1081,14 @@ def split_parts(
                     writers[target] = pq.ParquetWriter(
                         temporary[target], table.schema, compression="zstd"
                     )
-                writers[target].write_table(table.cast(writers[target].schema))
+                waiting[target].append(table.cast(writers[target].schema))
                 written[target] += frame.height
+                if sum(piece.num_rows for piece in waiting[target]) >= ROW_GROUP_ROWS:
+                    flush(target)
                 del frame, table
             del read
+        for target in writers:
+            flush(target, last=True)
     finally:
         for writer in writers.values():
             writer.close()
@@ -1077,6 +1097,25 @@ def split_parts(
             pl.DataFrame(schema=schemas.get(target, {})).write_parquet(temporary[target])
         os.replace(temporary[target], target)
     return written
+
+
+#: Rows of a part `split_parts` holds in memory at a time: about 250 MB of the whole-game
+#: table's thousand columns.
+PIECE_ROWS = 65_536
+#: Rows of a row group of the files `split_parts` writes, about 550 MB of the whole-game
+#: table in memory while each is gathered: about 500 row groups for its train split.
+ROW_GROUP_ROWS = 131_072
+
+
+def _pieces(parts: Sequence[Path]) -> Iterable[pl.DataFrame]:
+    """The rows of the Parquet files `parts`, in their order, `PIECE_ROWS` at a time."""
+    for part in parts:
+        file = pq.ParquetFile(part)
+        if file.metadata.num_rows == 0:
+            yield pl.read_parquet(part)  # no rows, but the columns
+            continue
+        for batch in file.iter_batches(batch_size=PIECE_ROWS):
+            yield pl.from_arrow(pa.Table.from_batches([batch]))
 
 
 def append_parts(
