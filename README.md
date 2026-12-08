@@ -36,11 +36,15 @@ build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
 
 Over whole human games held out from training, the shipped policy predicts
-67.1% of players' next orders. In its latest 20 games against stock BARb,
-Reason8 had built 87% of BARb's metal value at 10:00 and 37% at 20:00.
-[`results.md`](docs/results.md) gives the replay scores and
+67.1% of players' next orders. In the latest 20 games against stock BARb under
+the default options, Reason8 built 87% of BARb's metal value at 10:00 and 49%
+at 20:00 (with human-like limits off and one order per decision, the same
+policy reached 104% at 10:00 and 88% at 20:00). Start with
+[`docs/README.md`](docs/README.md) for a plain-English explanation of how it
+plays and why it loses after minute 10; [`results.md`](docs/results.md) holds
+the replay scores and
 [`evaluation.md`](docs/reference/evaluation.md#the-shipped-policy-against-barb)
-gives the in-game comparison.
+is the single source of truth for in-game numbers.
 
 ## How it works
 

@@ -656,12 +656,13 @@ sequenceDiagram
 
 ```sh
 # once: the AI in a copy of the engine (previous sections)
+# default options (human-like limits on, batch_cap=16); add
+# --ai-option reaction_delays=off --ai-option command_budget=off
+# --ai-option batch_cap=1 to measure decisions without the limits
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
     --seeds 10 --jobs 7 \
-    --ai-option reaction_delays=off --ai-option command_budget=off \
-    --ai-option batch_cap=1 \
     --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 uv run reason8 eval breakdown data/eval/reason8-vs-barb \
