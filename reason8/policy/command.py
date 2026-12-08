@@ -146,6 +146,34 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="replace an existing model file of the same name",
     )
+    trainer.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="initialise weights from an existing policy checkpoint for fine-tuning",
+    )
+    trainer.add_argument(
+        "--kl-weight",
+        type=float,
+        default=None,
+        help="forward KL anchor weight toward --init-from on masked answer logits (default: 0.0)",
+    )
+    trainer.add_argument(
+        "--outcome-weights",
+        action="store_true",
+        help="weight training samples by position-normalised match outcomes",
+    )
+    trainer.add_argument(
+        "--action-weights",
+        action="store_true",
+        help="weight training orders by action leverage (clicks, factories, defences, T2)",
+    )
+    trainer.add_argument(
+        "--objectives-dir",
+        type=Path,
+        default=None,
+        help="directory holding players.parquet, minutes.parquet and unit_types.parquet",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -231,11 +259,18 @@ def run(args: argparse.Namespace) -> int:
             ("attention_spots", "attention_spots"),
             ("patience", "patience"),
             ("loss_weighting", "loss_weighting"),
+            ("kl_weight", "kl_weight"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
             if value is not None:
                 setattr(config, field, value)
+        if args.init_from is not None:
+            config.init_from = str(args.init_from)
+        if args.objectives_dir is not None:
+            config.objectives_dir = str(args.objectives_dir)
+        config.outcome_weights = args.outcome_weights
+        config.action_weights = args.action_weights
         config.use_entities = not args.no_entities
         config.use_strategy = not args.no_strategy
         config.compile = args.compile

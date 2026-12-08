@@ -345,6 +345,19 @@ Log-loss, nat
   probability. Lower is better. A nat is the unit when using the natural
   logarithm to compute that penalty.
 
+KL divergence, KL anchor
+: A measure (in nats) of how far one model's predicted probabilities have
+  moved from another's. A KL anchor adds a small penalty during fine-tuning
+  that keeps the new policy close to the starting imitation policy so it does
+  not forget how to play normal situations.
+
+Outcome weighting, action leverage weighting
+: Re-weighting training examples during fine-tuning so the model learns more
+  from players who won and out-built others in the same map position (outcome
+  weighting) and more from high-leverage choices such as fighters, defences,
+  extractors and factories than from automated clicks or excess construction
+  turrets (action leverage weighting).
+
 Bootstrap interval
 : A range showing how much a result could vary across sets of games. Resample
   the measured games with replacement and recompute the score on each draw,

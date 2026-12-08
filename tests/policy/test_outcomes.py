@@ -1,0 +1,494 @@
+"""Tests for outcome weighting, action leverage weighting, weighted losses, and KL fine-tuning."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+
+from reason8.policy import command, outcomes, samples, training
+from tests.policy.test_training import synthetic_part
+
+RICH_ANSWERS = [
+    "armck",
+    "armnanotc",
+    "armmex",
+    "armwin",
+    "armllt",
+    "armvp",
+    "armavp",
+    "armmoho",
+    "armpw",
+    "assist",
+    "reclaim",
+    "<unknown>",
+]
+
+
+def _rich_inputs() -> samples.Inputs:
+    return samples.Inputs(
+        answers=RICH_ANSWERS,
+        numeric=["time_s", "metal"],
+        categorical={"faction": ["Armada", "Cortex"], "position": ["P1", "P2"]},
+        roles=["mex", "solar", "other"],
+        unit_types=["armck", "armmex", "<radar>"],
+        masks=[list(range(len(RICH_ANSWERS))), [1, 2, 3, 4, 8, 9, 10]],
+        mask_index={},
+        extractors=["armmex", "armmoho"],
+        maps=["MapA"],
+    )
+
+
+def _write_objectives(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    # Build two distinct positions on MapA:
+    # - P1 (frontline): moderate eco (2000-4000), high military (2000-6000)
+    # - P8 (backline eco): high eco (8000-14000), zero military at minute 10
+    player_rows = []
+    minute_rows = []
+    match_id = 100
+    for game_index in range(8):
+        replay = f"replay_{game_index}"
+        split = "train" if game_index < 6 else "validation"
+        # team 0 (P1 front): alternates strong winner vs collapsed loser
+        strong_front = game_index % 2 == 0
+        player_rows.append(
+            {
+                "match_id": match_id + game_index,
+                "replay": replay,
+                "map": "MapA",
+                "split": split,
+                "team": 0,
+                "position": "P1",
+                "role": "front",
+                "won": strong_front,
+                "skill": 25.0,
+            }
+        )
+        # team 1 (P8 backline eco): strong eco, zero mil at minute 10
+        strong_eco = game_index % 2 == 0
+        player_rows.append(
+            {
+                "match_id": match_id + game_index,
+                "replay": replay,
+                "map": "MapA",
+                "split": split,
+                "team": 1,
+                "position": "P8",
+                "role": "tech",
+                "won": strong_eco,
+                "skill": 25.0,
+            }
+        )
+        eco_front = 4200.0 + 100.0 * game_index if strong_front else 1600.0 + 50.0 * game_index
+        mil_front = 5500.0 + 200.0 * game_index if strong_front else 900.0 + 50.0 * game_index
+        eco_back = 13500.0 + 200.0 * game_index if strong_eco else 7500.0 + 100.0 * game_index
+        minute_rows.append(
+            {
+                "replay": replay,
+                "team": 0,
+                "minute": 10,
+                "unit_value": eco_front + mil_front,
+                "eco_value": eco_front,
+                "mil_value": mil_front,
+                "metal_income": 25.0,
+            }
+        )
+        minute_rows.append(
+            {
+                "replay": replay,
+                "team": 1,
+                "minute": 10,
+                "unit_value": eco_back,
+                "eco_value": eco_back,
+                "mil_value": 0.0,
+                "metal_income": 40.0,
+            }
+        )
+        # Leave game 4 without minute 15 to test short-game fallback cleanly.
+        if game_index != 4:
+            minute_rows.append(
+                {
+                    "replay": replay,
+                    "team": 0,
+                    "minute": 15,
+                    "unit_value": 2.0 * (eco_front + mil_front),
+                    "eco_value": 2.0 * eco_front,
+                    "mil_value": 2.0 * mil_front,
+                    "metal_income": 45.0,
+                }
+            )
+            minute_rows.append(
+                {
+                    "replay": replay,
+                    "team": 1,
+                    "minute": 15,
+                    "unit_value": 2.0 * eco_back,
+                    "eco_value": 2.0 * eco_back,
+                    "mil_value": 500.0 if strong_eco else 100.0,
+                    "metal_income": 80.0,
+                }
+            )
+
+    pl.DataFrame(player_rows).with_columns(
+        pl.col("match_id").cast(pl.Int64),
+        pl.col("team").cast(pl.Int16),
+    ).write_parquet(directory / "players.parquet")
+    pl.DataFrame(minute_rows).with_columns(
+        pl.col("team").cast(pl.Int16),
+        pl.col("minute").cast(pl.Int32),
+    ).write_parquet(directory / "minutes.parquet")
+
+    unit_rows = [
+        {"unit_def": "armck", "bucket": "builders", "tech": 1, "static": False},
+        {"unit_def": "armnanotc", "bucket": "builders", "tech": 1, "static": True},
+        {"unit_def": "armmex", "bucket": "economy", "tech": 1, "static": True},
+        {"unit_def": "armwin", "bucket": "economy", "tech": 1, "static": True},
+        {"unit_def": "armllt", "bucket": "defense", "tech": 1, "static": True},
+        {"unit_def": "armvp", "bucket": "factories", "tech": 1, "static": True},
+        {"unit_def": "armavp", "bucket": "factories", "tech": 2, "static": True},
+        {"unit_def": "armmoho", "bucket": "economy", "tech": 2, "static": True},
+        {"unit_def": "armpw", "bucket": "army", "tech": 1, "static": False},
+    ]
+    pl.DataFrame(unit_rows).write_parquet(directory / "unit_types.parquet")
+    return directory
+
+
+@pytest.fixture
+def rich_samples_dir(tmp_path: Path) -> Path:
+    generator = np.random.default_rng(7)
+    samples_dir = tmp_path / "samples"
+    for split, games in (("train", 3), ("validation", 2)):
+        for game in range(games):
+            part_dir = samples_dir / split / f"part-{split}-{game:06d}"
+            part_dir.mkdir(parents=True)
+            arrays = synthetic_part(40, 100 + game, generator)
+            arrays["player_slot"] = generator.integers(0, 2, 40).astype(np.int16)
+            arrays["orders_what"][:, :3] = generator.integers(0, len(RICH_ANSWERS) - 1, (40, 3))
+            arrays["what"] = arrays["orders_what"][:, 0].copy()
+            for name, array in arrays.items():
+                np.save(part_dir / f"{name}.npy", array)
+    manifest = {"built_at": "now", "inputs": _rich_inputs().to_json()}
+    (samples_dir / "manifest.json").write_text(json.dumps(manifest))
+    return samples_dir
+
+
+def test_outcome_table_position_normalises_and_falls_back(tmp_path: Path):
+    objectives = _write_objectives(tmp_path / "objectives")
+    table = outcomes.load_outcome_table(objectives)
+
+    # Winners with strong position-relative stats beat losers with collapsed stats,
+    # for both frontline (P1) and backline eco (P8) positions.
+    front_win, front_loss, eco_win, eco_loss, short_game, missing = table.lookup(
+        np.array([100, 101, 100, 101, 104, 999999], dtype=np.int64),
+        np.array([0, 0, 1, 1, 0, 0], dtype=np.int16),
+    )
+    assert front_win > 1.3 and front_loss < 0.75
+    assert eco_win > 1.3 and eco_loss < 0.75
+    assert short_game > 1.3  # game 104 lacks minute 15 but still scores from minute 10 + won
+    assert missing == pytest.approx(1.0)
+
+    # Training-split mean is normalised to 1.0 and values remain safely bounded.
+    train_match_ids = np.repeat(np.arange(100, 106, dtype=np.int64), 2)
+    train_slots = np.tile(np.array([0, 1], dtype=np.int16), 6)
+    train_weights = table.lookup(train_match_ids, train_slots)
+    assert train_weights.mean() == pytest.approx(1.0, abs=1e-5)
+    assert (train_weights >= 0.2).all() and (train_weights <= 2.6).all()
+
+
+def test_action_leverage_weights_prioritise_factories_defences_and_t2(tmp_path: Path):
+    objectives = _write_objectives(tmp_path / "objectives")
+    unit_types = outcomes.load_unit_types(objectives / "unit_types.parquet")
+    answer_weights = outcomes.answer_leverage_weights(
+        RICH_ANSWERS, unit_types, extractors=["armmex", "armmoho"]
+    )
+
+    index_of = {name: idx for idx, name in enumerate(RICH_ANSWERS)}
+    assert answer_weights[index_of["armavp"]] > answer_weights[index_of["armvp"]]
+    assert answer_weights[index_of["armllt"]] > answer_weights[index_of["armwin"]]
+    assert answer_weights[index_of["armmex"]] > answer_weights[index_of["armwin"]]
+    assert answer_weights[index_of["armmoho"]] > answer_weights[index_of["armwin"]]
+    assert answer_weights[index_of["armpw"]] > answer_weights[index_of["assist"]]
+    assert answer_weights[index_of["armck"]] == pytest.approx(1.0)  # mobile constructors preserved
+    assert answer_weights[index_of["armnanotc"]] == pytest.approx(
+        outcomes.CONSTRUCTION_TURRET_MULTIPLIER
+    )  # static construction turrets downweighted
+
+    factory_kind = samples.BUILDER_KINDS.index("factory")
+    tower_kind = samples.BUILDER_KINDS.index("tower")
+    none_kind = samples.BUILDER_KINDS.index("none")
+    construction_kind = samples.BUILDER_KINDS.index("construction")
+
+    clicked = np.array([1, 0, 1, 1], dtype=np.uint8)
+    builder_kind = np.array([factory_kind, tower_kind, none_kind, construction_kind], dtype=np.int8)
+    orders_what = np.array(
+        [
+            [index_of["armpw"], index_of["armck"]],
+            [index_of["assist"], -1],
+            [index_of["armwin"], -1],
+            [index_of["armllt"], index_of["armavp"]],
+        ],
+        dtype=np.int16,
+    )
+    raw = outcomes.raw_action_weights(clicked, builder_kind, orders_what, answer_weights)
+    assert raw[1, 1] == 0.0  # padded orders are zeroed
+    assert raw[0, 0] > raw[1, 0]  # clicked factory fighter >> unclicked tower assist
+    assert raw[0, 1] == pytest.approx(outcomes.FACTORY_BUILDER_MULTIPLIER)
+    assert raw[0, 0] > 2.0 * raw[0, 1]  # fighters favoured over mobile builders in factories
+    assert raw[2, 0] == pytest.approx(outcomes.UNCLICKED_MULTIPLIER)  # builder_kind == "none"
+    assert raw[3, 1] > raw[3, 0] > 1.0  # T2 factory > T1 defence > baseline
+
+
+def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
+    rich_samples_dir: Path, tmp_path: Path
+):
+    objectives = _write_objectives(tmp_path / "objectives")
+    manifest = json.loads((rich_samples_dir / "manifest.json").read_text())
+    train_parts = training.parts_of(rich_samples_dir, "train")
+    weighter = outcomes.SampleWeighter(
+        manifest,
+        use_outcome_weights=True,
+        use_action_weights=True,
+        objectives_path=objectives,
+        train_parts=train_parts,
+    )
+
+    names = training.array_names(use_entities=False, use_strategy=False)
+    pool = training.PinnedBatchPool(slots=3, pin=False)
+    all_weights = []
+    all_valid = []
+    for batch in training.batches(
+        train_parts,
+        names,
+        size=32,
+        generator=np.random.default_rng(0),
+        parts_at_once=2,
+        shuffle=False,
+        pool=pool,
+        weighter=weighter,
+    ):
+        assert "order_weights" in batch
+        # Temporary metadata arrays used to compute weights should not stay in model batches.
+        assert "match_id" not in batch and "clicked" not in batch
+        all_weights.append(batch["order_weights"].clone())
+        all_valid.append(batch["orders_what"] >= 0)
+
+    weights_tensor = torch.cat(all_weights, dim=0)
+    valid_tensor = torch.cat(all_valid, dim=0)
+    assert weights_tensor[~valid_tensor].abs().max().item() == 0.0
+    assert weights_tensor[valid_tensor].mean().item() == pytest.approx(1.0, abs=1e-4)
+
+
+def test_weighted_cross_entropy_and_bce_match_reference():
+    torch.manual_seed(0)
+    logits = torch.randn(3, 4, 5, requires_grad=True)
+    labels = torch.tensor([[1, 2, -1, -1], [0, 4, 3, -1], [-1, -1, -1, -1]])
+    where = labels >= 0
+    weights = torch.tensor([[2.0, 0.5, 9.0, 0.0], [1.5, 0.25, 3.0, 5.0], [1.0, 1.0, 1.0, 1.0]])
+
+    loss, count = training._cross_entropy(logits, labels, where, weights)
+    assert int(count.item()) == int(where.sum())
+    per_item = torch.nn.functional.cross_entropy(logits[where], labels[where], reduction="none")
+    w_valid = weights[where]
+    ref = (per_item * w_valid).sum() / w_valid.sum()
+    assert torch.allclose(loss, ref)
+
+    (grad,) = torch.autograd.grad(loss, logits, retain_graph=True)
+    (ref_grad,) = torch.autograd.grad(ref, logits)
+    assert torch.allclose(grad, ref_grad)
+
+    # Constant weight 1.0 matches unweighted path identically.
+    ones = torch.ones_like(weights)
+    unweighted, _ = training._cross_entropy(logits, labels, where)
+    ones_loss, _ = training._cross_entropy(logits, labels, where, ones)
+    assert torch.allclose(ones_loss, unweighted)
+
+    # Empty mask yields 0 loss and 0 gradient.
+    empty = torch.zeros_like(where)
+    empty_loss, empty_count = training._cross_entropy(logits, labels, empty, weights)
+    assert empty_loss.item() == 0.0 and int(empty_count.item()) == 0
+    (empty_grad,) = torch.autograd.grad(empty_loss, logits)
+    assert torch.equal(empty_grad, torch.zeros_like(logits))
+
+    # Weighted binary cross entropy.
+    stop_logits = torch.randn(3, 4, requires_grad=True)
+    stop_labels = torch.randint(0, 2, (3, 4)).float()
+    bce, bce_count = training._binary_cross_entropy(stop_logits, stop_labels, where, weights)
+    assert int(bce_count.item()) == int(where.sum())
+    per_bce = torch.nn.functional.binary_cross_entropy_with_logits(
+        stop_logits[where], stop_labels[where], reduction="none"
+    )
+    ref_bce = (per_bce * w_valid).sum() / w_valid.sum()
+    assert torch.allclose(bce, ref_bce)
+
+
+def test_kl_divergence_and_combine_losses():
+    torch.manual_seed(1)
+    anchor_logits = torch.randn(2, 3, 6)
+    current_logits = anchor_logits.clone().detach().requires_grad_(True)
+    allowed = torch.tensor(
+        [
+            [[True, True, False, True, False, False]] * 3,
+            [[False, True, True, True, True, False]] * 3,
+        ]
+    )
+    where = torch.tensor([[True, True, False], [True, False, False]])
+
+    # Identical logits give exactly 0 KL even with huge garbage in masked-out slots.
+    noisy_current = current_logits.clone()
+    noisy_current[~allowed] = 1e6
+    zero_kl, count = training._kl_divergence(noisy_current, anchor_logits, allowed, where)
+    assert int(count.item()) == 3
+    assert zero_kl.item() == pytest.approx(0.0, abs=1e-6)
+
+    # Shifted logits give positive finite KL matching explicit forward KL over allowed slots.
+    shifted = (anchor_logits + 0.5 * torch.randn_like(anchor_logits)).requires_grad_(True)
+    kl, _ = training._kl_divergence(shifted, anchor_logits, allowed, where)
+    assert torch.isfinite(kl) and kl.item() > 0.0
+    (grad,) = torch.autograd.grad(kl, shifted)
+    assert torch.isfinite(grad).all()
+    assert torch.equal(grad[~where], torch.zeros_like(grad[~where]))
+
+    found = {
+        "what": (torch.tensor(2.0), torch.tensor(100)),
+        "spot": (torch.tensor(4.0), torch.tensor(4)),
+        "kl": (torch.tensor(0.5), torch.tensor(100)),
+    }
+    combined = training.combine_losses(found, weighting="sqrt", kl_weight=0.2)
+    assert torch.isclose(combined, torch.tensor(2.0 + 4.0 * 0.2 + 0.2 * 0.5))
+
+
+def test_init_from_validation_and_kl_finetuning(rich_samples_dir: Path, tmp_path: Path):
+    objectives = _write_objectives(tmp_path / "objectives")
+    models_out = tmp_path / "models"
+
+    # Default Config.to_json keeps backward compatibility by omitting new default fields.
+    default_json = training.Config().to_json()
+    for field in ("init_from", "kl_weight", "outcome_weights", "action_weights", "objectives_dir"):
+        assert field not in default_json
+
+    base_config = training.Config(
+        name="base",
+        epochs=1,
+        batch=32,
+        warmup_steps=1,
+        use_entities=False,
+        use_strategy=False,
+        seed=0,
+    )
+    base_path = training.train(rich_samples_dir, models_out, base_config, log=lambda _: None)
+    base_doc = torch.load(base_path, weights_only=False)
+
+    # Validation errors on invalid flags or incompatible checkpoint shapes.
+    with pytest.raises(ValueError, match="requires init_from"):
+        training.train(
+            rich_samples_dir,
+            models_out,
+            training.Config(name="bad1", kl_weight=0.1),
+            log=lambda _: None,
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        training.train(
+            rich_samples_dir,
+            models_out,
+            training.Config(name="bad2", init_from=str(base_path), kl_weight=-0.1),
+            log=lambda _: None,
+        )
+    with pytest.raises(ValueError, match="shape does not match"):
+        training.train(
+            rich_samples_dir,
+            models_out,
+            training.Config(
+                name="bad3",
+                init_from=str(base_path),
+                use_entities=True,  # base was trained with use_entities=False
+                use_strategy=False,
+            ),
+            log=lambda _: None,
+        )
+
+    # Fine-tune with outcome weights, action weights, and strong vs zero KL anchor.
+    finetune_zero_kl = training.Config(
+        name="ft_zero_kl",
+        epochs=2,
+        batch=32,
+        learning_rate=5e-3,
+        warmup_steps=1,
+        use_entities=False,
+        use_strategy=False,
+        loss_weighting="sqrt",
+        init_from=str(base_path),
+        kl_weight=0.0,
+        outcome_weights=True,
+        action_weights=True,
+        objectives_dir=str(objectives),
+        seed=1,
+    )
+    finetune_strong_kl = training.Config(
+        name="ft_strong_kl",
+        epochs=2,
+        batch=32,
+        learning_rate=5e-3,
+        warmup_steps=1,
+        use_entities=False,
+        use_strategy=False,
+        loss_weighting="sqrt",
+        init_from=str(base_path),
+        kl_weight=5.0,
+        outcome_weights=True,
+        action_weights=True,
+        objectives_dir=str(objectives),
+        seed=1,
+    )
+    zero_path = training.train(rich_samples_dir, models_out, finetune_zero_kl, log=lambda _: None)
+    strong_path = training.train(
+        rich_samples_dir, models_out, finetune_strong_kl, log=lambda _: None
+    )
+
+    zero_doc = torch.load(zero_path, weights_only=False)
+    strong_doc = torch.load(strong_path, weights_only=False)
+
+    # Normalisation buffers from --init-from are preserved verbatim.
+    assert torch.equal(strong_doc["state"]["numeric_mean"], base_doc["state"]["numeric_mean"])
+    assert torch.equal(strong_doc["state"]["numeric_scale"], base_doc["state"]["numeric_scale"])
+
+    # Validation history logs finite KL without counting it inside validation["total"].
+    val = strong_doc["training"]["history"][-1]["validation"]
+    assert "kl" in val and np.isfinite(val["kl"]) and val["kl"] >= 0.0
+    head_sum = sum(v for k, v in val.items() if k not in ("total", "kl"))
+    assert val["total"] == pytest.approx(head_sum, abs=1e-6)
+
+    # Strong KL keeps the fine-tuned model closer to the base checkpoint than zero KL.
+    base_what_w = base_doc["state"]["what.weight"]
+    drift_zero = (zero_doc["state"]["what.weight"] - base_what_w).norm().item()
+    drift_strong = (strong_doc["state"]["what.weight"] - base_what_w).norm().item()
+    assert drift_strong < drift_zero
+
+
+def test_command_parses_finetune_flags():
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    command.add_arguments(parser)
+    args = parser.parse_args(
+        [
+            "train",
+            "--init-from",
+            "/tmp/base.pt",
+            "--kl-weight",
+            "0.1",
+            "--outcome-weights",
+            "--action-weights",
+            "--objectives-dir",
+            "/tmp/objectives",
+        ]
+    )
+    assert args.init_from == Path("/tmp/base.pt")
+    assert args.kl_weight == pytest.approx(0.1)
+    assert args.outcome_weights is True
+    assert args.action_weights is True
+    assert args.objectives_dir == Path("/tmp/objectives")
