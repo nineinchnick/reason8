@@ -1144,33 +1144,50 @@ def write_splits(parts: Sequence[Path], work_dir: Path) -> dict[str, int]:
 
 
 def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
-    """Openings, decisions, steps and builder rows of the parts of a build, by split."""
+    """Openings, decisions, steps and builder rows of the parts of a build, by split.
+
+    Each part is counted on its own and the counts added: a player's rows are all in the
+    part of their game, and a scan of all the parts at once took 10 GB."""
+    openings_kept: Counter[str] = Counter()
+    decisions: Counter[str] = Counter()
+    by_kind: Counter[str] = Counter()
+    by_builders: Counter[int] = Counter()
+    steps = 0
+    columns = [
+        *PLAYER,
+        "split",
+        "builder_index",
+        "decision_index",
+        "frame",
+        "kind",
+        "answer",
+        "builders",
+    ]
+    for part in parts:
+        rows = pl.read_parquet(part, columns=columns)
+        first = rows.filter(pl.col("builder_index") == 0)
+        openings_kept.update(rows.select(*PLAYER, "split").unique()["split"].to_list())
+        decisions.update(first["split"].to_list())
+        by_kind.update(first["kind"].to_list())
+        by_builders.update(first["builders"].clip(0, 3).to_list())
+        steps += (
+            first.sort(*PLAYER, "decision_index")
+            .select(
+                openings.step_starts(
+                    PLAYER, answer="answer", decides=pl.col("answer").is_not_null()
+                ).sum()
+            )
+            .item()
+        )
     if not parts:
         return {"openings": {}, "decisions": {}, "steps": 0, "decisions_by_kind": {}}
-    rows = pl.scan_parquet(parts)
-    first = rows.filter(pl.col("builder_index") == 0)
-    openings_kept = rows.select(*PLAYER, "split").unique().collect()
-    decisions = first.select("split", "kind").collect()
-    steps = (
-        first.sort(*PLAYER, "decision_index")
-        .select(
-            openings.step_starts(
-                PLAYER, answer="answer", decides=pl.col("answer").is_not_null()
-            ).sum()
-        )
-        .collect()
-        .item()
-    )
-    by_builders = (
-        first.group_by(pl.col("builders").clip(0, 3)).agg(pl.len()).sort("builders").collect()
-    )
     return {
-        "openings": openings._counts_by_split(openings_kept),
-        "decisions": openings._counts_by_split(decisions),
-        "decisions_by_kind": dict(Counter(decisions["kind"].to_list()).most_common()),
+        "openings": {split: openings_kept[split] for split, _ in openings.SPLITS},
+        "decisions": {split: decisions[split] for split, _ in openings.SPLITS},
+        "decisions_by_kind": dict(by_kind.most_common()),
         "decisions_by_builders": {
-            ("3 or more" if count == 3 else str(count)): number
-            for count, number in by_builders.iter_rows()
+            ("3 or more" if count == 3 else str(count)): by_builders[count]
+            for count in sorted(by_builders)
         },
         "steps": steps,
     }
