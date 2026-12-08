@@ -11,11 +11,13 @@
 #include "Choice.h"
 #include "Model.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -153,6 +155,120 @@ private:
 	std::string previousStep = START_ANSWER;
 	std::map<std::string, int> byAnswer;
 	std::unordered_map<int, std::string> builderPrevious;
+};
+
+/* What the team has queued, the decision table's "queued" group
+ * (reason8.context.queued): the units of each type in the queues of the team's
+ * factories, their sum and that of the construction units, the finished
+ * factories on repeat with a queue and those with an empty one, and the
+ * structures of each type in the queues of its other builders, each once
+ * however many builders have it (by type and place). A queue is counted
+ * as the engine holds it, the unit under construction included. The types are
+ * those of the policy's factory_queued_<type> and construction_queued_<type>
+ * inputs (QueuedTypes), every other type counting as OTHER_TYPE. */
+inline const char* const FACTORY_QUEUED = "factory_queued_";
+inline const char* const CONSTRUCTION_QUEUED = "construction_queued_";
+inline const char* const FACTORY_QUEUED_TOTAL = "factory_queued_total";
+inline const char* const FACTORY_QUEUED_CONSTRUCTORS = "factory_queued_constructors";
+inline const char* const FACTORIES_ON_REPEAT = "factories_on_repeat";
+inline const char* const FACTORIES_EMPTY = "factories_empty";
+
+/* The types of the queued inputs among a policy's input names. */
+struct QueuedTypes {
+	std::set<std::string> factory;
+	std::set<std::string> construction;
+	bool read = false;  // whether the policy reads any queued input, totals included
+
+	/* Takes `name` if it is a per-type queued input; returns whether it did. */
+	bool Take(const std::string& name)
+	{
+		const std::string factoryPrefix = FACTORY_QUEUED, constructionPrefix = CONSTRUCTION_QUEUED;
+		if (name == FACTORY_QUEUED_TOTAL || name == FACTORY_QUEUED_CONSTRUCTORS
+			|| name == FACTORIES_ON_REPEAT || name == FACTORIES_EMPTY) {
+			read = true;
+			return false;
+		}
+		if (name.compare(0, factoryPrefix.size(), factoryPrefix) == 0) {
+			factory.insert(name.substr(factoryPrefix.size()));
+			read = true;
+			return true;
+		}
+		if (name.compare(0, constructionPrefix.size(), constructionPrefix) == 0) {
+			construction.insert(name.substr(constructionPrefix.size()));
+			read = true;
+			return true;
+		}
+		return false;
+	}
+};
+
+/* A build order of a queue: the unit it builds, whether that unit is a
+ * construction unit (builder kind CONSTRUCTION), and where a structure goes. */
+struct QueuedUnit {
+	std::string unit;
+	bool constructor = false;
+	float x = 0.f;
+	float z = 0.f;
+};
+
+class QueuedCounts {
+public:
+	explicit QueuedCounts(const QueuedTypes& types) : types(types) {}
+
+	/* A factory of the team with the build orders of its queue; `finished`
+	 * when it is no longer under construction, `repeat` when it is on repeat. */
+	void AddFactory(const std::vector<QueuedUnit>& queue, bool finished, bool repeat)
+	{
+		for (const QueuedUnit& order : queue) {
+			++factory[TypeOf(order.unit, types.factory)];
+			if (order.constructor) {
+				++constructors;
+			}
+		}
+		total += static_cast<int>(queue.size());
+		if (finished) {
+			onRepeat += repeat && !queue.empty() ? 1 : 0;
+			empty += queue.empty() ? 1 : 0;
+		}
+	}
+
+	/* A builder of the team that is not a factory, with its queue's build
+	 * orders: a structure another builder has queued already is not counted
+	 * again. */
+	void AddBuilder(const std::vector<QueuedUnit>& builds)
+	{
+		for (const QueuedUnit& order : builds) {
+			// rounded half to even, as the state export's "%.0f" rounds the table's places
+			const auto place = std::make_tuple(
+				order.unit, static_cast<long>(std::nearbyint(order.x)), static_cast<long>(std::nearbyint(order.z)));
+			if (planned.insert(place).second) {
+				++construction[TypeOf(order.unit, types.construction)];
+			}
+		}
+	}
+
+	/* Sets every queued input, 0 for the types nothing is queued of. */
+	void Fill(Inputs& inputs) const
+	{
+		for (const std::string& type : types.factory) {
+			const auto found = factory.find(type);
+			inputs.Set(FACTORY_QUEUED + type, found == factory.end() ? 0 : found->second);
+		}
+		for (const std::string& type : types.construction) {
+			const auto found = construction.find(type);
+			inputs.Set(CONSTRUCTION_QUEUED + type, found == construction.end() ? 0 : found->second);
+		}
+		inputs.Set(FACTORY_QUEUED_TOTAL, total);
+		inputs.Set(FACTORY_QUEUED_CONSTRUCTORS, constructors);
+		inputs.Set(FACTORIES_ON_REPEAT, onRepeat);
+		inputs.Set(FACTORIES_EMPTY, empty);
+	}
+
+private:
+	const QueuedTypes& types;
+	std::map<std::string, int> factory, construction;
+	std::set<std::tuple<std::string, long, long>> planned;  // the structures counted
+	int total = 0, constructors = 0, onRepeat = 0, empty = 0;
 };
 
 }  // namespace reason8

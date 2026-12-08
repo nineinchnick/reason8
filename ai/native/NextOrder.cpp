@@ -2845,6 +2845,7 @@ private:
 			if (name.compare(0, prefix.size(), prefix) == 0) {
 				types.insert(name.substr(prefix.size()));
 			}
+			queuedTypes.Take(name);
 			hasSkill = hasSkill || name == "skill";
 			inputNames.emplace_back(name, false);
 		}
@@ -3064,6 +3065,48 @@ private:
 		return unitFacts.emplace(defId, facts).first->second;
 	}
 
+	/* The build orders of the queue of the unit `unitId`, front first, the one
+	 * under construction included: a factory holds one per unit, and a build
+	 * order's id is minus its unit's type, its parameters x, y, z of the place
+	 * (read with `withPlaces` only: a factory's orders have none). */
+	std::vector<QueuedUnit> QueuedBuilds(int unitId, bool withPlaces)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<QueuedUnit> found;
+		const int count = engine->Unit_getCurrentCommands(Id(), unitId);
+		for (int index = 0; index < count; ++index) {
+			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			if (command < 0) {
+				const UnitFacts& facts = FactsOf(-command);
+				float params[3] = {0.f, 0.f, 0.f};
+				if (withPlaces) {
+					engine->Unit_CurrentCommand_getParams(Id(), unitId, index, params, 3);
+				}
+				found.push_back(
+					{facts.name, facts.kind == CONSTRUCTION && facts.buildPower > 0.f, params[0], params[2]});
+			}
+		}
+		return found;
+	}
+
+	/* Whether the unit `unitId` is on repeat: the first parameter of its REPEAT
+	 * command's description is the state (CCommandAI::SetCommandDescParam0). */
+	bool OnRepeat(int unitId)
+	{
+		constexpr int REPEAT_COMMAND = 115;  // CMD_REPEAT
+		const SSkirmishAICallback* engine = Engine();
+		const int count = engine->Unit_getSupportedCommands(Id(), unitId);
+		for (int index = 0; index < count; ++index) {
+			if (engine->Unit_SupportedCommand_getId(Id(), unitId, index) != REPEAT_COMMAND) {
+				continue;
+			}
+			const char* params[1] = {nullptr};
+			const int found = engine->Unit_SupportedCommand_getParams(Id(), unitId, index, params, 1);
+			return found > 0 && params[0] != nullptr && std::string(params[0]) == "1";
+		}
+		return false;
+	}
+
 	/* Every input of the model for the builder the order is for, as the decision
 	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
 	Inputs GatherInputs(const IdleBuilder& builder)
@@ -3126,6 +3169,9 @@ private:
 			idlePower[kind] = 0.0;
 		}
 		double teamTotal = 0.0, idleTotal = 0.0;
+		// what the team has queued, when the policy reads it
+		QueuedCounts queued(queuedTypes);
+		const bool readsQueued = queuedTypes.read;
 		for (int index = 0; index < count; ++index) {
 			const int defId = engine->Unit_getDef(Id(), units[index]);
 			if (defId < 0) {
@@ -3133,7 +3179,16 @@ private:
 			}
 			const UnitFacts& facts = FactsOf(defId);
 			const std::string type = TypeOf(facts.name, types);
-			if (engine->Unit_isBeingBuilt(Id(), units[index])) {
+			const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), units[index]);
+			// a builder kind with build power, as the table's builder types have it; a
+			// builder's queue only once it is finished, as the state export writes it
+			if (readsQueued && facts.kind == FACTORY && facts.buildPower > 0.f) {
+				const std::vector<QueuedUnit> queue = QueuedBuilds(units[index], false);
+				queued.AddFactory(queue, !beingBuilt, !beingBuilt && !queue.empty() && OnRepeat(units[index]));
+			} else if (readsQueued && !beingBuilt && facts.buildPower > 0.f) {
+				queued.AddBuilder(QueuedBuilds(units[index], true));
+			}
+			if (beingBuilt) {
 				++building[type];
 				continue;
 			}
@@ -3150,6 +3205,9 @@ private:
 		for (const std::string& type : types) {
 			inputs.Set("own_done_" + type, done[type]);
 			inputs.Set("own_building_" + type, building[type]);
+		}
+		if (readsQueued) {
+			queued.Fill(inputs);
 		}
 		inputs.Set("team_build_power", teamTotal);
 		inputs.Set("idle_build_power", idleTotal);
@@ -3630,6 +3688,7 @@ private:
 	std::vector<std::pair<std::string, bool>> inputNames;  // the vector's inputs, and whether each is categorical
 
 	std::set<std::string> types;  // the unit types of own_done_<type>
+	QueuedTypes queuedTypes;       // those of the policy's queued inputs
 	bool hasSkill = false;
 	double skill = std::numeric_limits<double>::quiet_NaN();
 	std::string skillSource;

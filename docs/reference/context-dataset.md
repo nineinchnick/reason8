@@ -685,6 +685,38 @@ and whether that is exactly what the models were trained on.
 : *Exact:* the rule can be followed, but the builder the order is for is idle
   at every decision of the bot and at few of the table's rows; see below.
 
+#### Queued
+
+`factory_queued_<type>`, `factory_queued_total`, `factory_queued_constructors` (not in the definition)
+: *Table:* the units in the queues of the team's factories, by type, in all
+  and of the construction units ([above](#what-the-team-has-queued)), played
+  back from the replay.
+: *Library:* `Unit_getCurrentCommands` of each factory of the team, finished
+  or not, and `Unit_CurrentCommand_getId`: a build order is minus its unit's
+  type, one per unit; a removed unit leaves a `STOP` in its place, which is
+  not counted. The types are those of the policy file's
+  `factory_queued_<type>` inputs.
+: *Exact:* as far as the play-back follows the engine (99.998% of the units
+  factories started were in it).
+
+`factories_on_repeat`, `factories_empty` (not in the definition)
+: *Table:* the finished factories on repeat with a queue, and those with an
+  empty queue.
+: *Library:* the queue as above; repeat is the first parameter of the
+  factory's `REPEAT` command (`Unit_SupportedCommand_getParams`), which the
+  engine sets to the current state.
+: *Exact:* as above.
+
+`construction_queued_<type>` (not in the definition)
+: *Table:* the structures planned in the queues of the team's other builders,
+  from the state's `queues`, each type and place once.
+: *Library:* the build orders of `Unit_getCurrentCommands` of each finished
+  builder of the team that is not a factory, each unit type and place (the
+  order's x and z, rounded) once.
+: *Exact:* yes, but the bot gives its builders batches of at most a few orders
+  where players queue long lists; the values the bot sees are to be compared
+  with the table's before a model reads them.
+
 #### Skill
 
 `skill`

@@ -20,8 +20,11 @@
 
 using reason8::Answers;
 using reason8::Choose;
+using reason8::Inputs;
 using reason8::Mask;
 using reason8::Outcome;
+using reason8::QueuedCounts;
+using reason8::QueuedTypes;
 
 namespace {
 
@@ -349,6 +352,54 @@ void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 	EXPECT(none.outcome == Outcome::NOTHING_POSSIBLE);
 }
 
+void QueuedCountsByTypeAndFactory()
+{
+	QueuedTypes types;
+	for (const char* name : {"factory_queued_pw", "factory_queued_ck", "factory_queued_other", "factory_queued_total",
+			 "factory_queued_constructors", "factories_on_repeat", "factories_empty", "construction_queued_mex",
+			 "construction_queued_other", "own_done_mex"}) {
+		types.Take(name);
+	}
+	EXPECT(types.factory == std::set<std::string>({"pw", "ck", "other"}));
+	EXPECT(types.read);
+	QueuedTypes totalsOnly, none;
+	totalsOnly.Take("factories_empty");
+	none.Take("own_done_mex");
+	EXPECT(totalsOnly.read && totalsOnly.factory.empty());
+	EXPECT(!none.read);
+	EXPECT(types.construction == std::set<std::string>({"mex", "other"}));
+
+	QueuedCounts counts(types);
+	// a cycling factory, one under construction with a queue, and an empty one
+	counts.AddFactory({{"armpw", false}, {"armck", true}, {"armpw", false}}, true, true);
+	counts.AddFactory({{"corck", true}, {"corraid", false}}, false, true);
+	counts.AddFactory({}, true, true);
+	// two extractors and a solar; a second builder given the same list adds the
+	// extractor it has besides
+	counts.AddBuilder({{"armmex", false, 100.f, 100.f}, {"armmex", false, 200.f, 100.f},
+		{"armsolar", false, 300.f, 300.f}});
+	counts.AddBuilder({{"armmex", false, 100.f, 100.f}, {"armsolar", false, 300.f, 300.f},
+		{"armmex", false, 400.f, 100.f}});
+	// a half rounds to even as the export's places do: 100.5 is the 100 above
+	counts.AddBuilder({{"armmex", false, 100.5f, 100.f}});
+	counts.AddBuilder({});
+	Inputs inputs;
+	counts.Fill(inputs);
+	const auto number = [&](const char* name) {
+		const double* found = inputs.Number(name);
+		return found == nullptr ? -1.0 : *found;
+	};
+	EXPECT(number("factory_queued_pw") == 2);
+	EXPECT(number("factory_queued_ck") == 2);
+	EXPECT(number("factory_queued_other") == 1);
+	EXPECT(number("factory_queued_total") == 5);
+	EXPECT(number("factory_queued_constructors") == 2);
+	EXPECT(number("factories_on_repeat") == 1);  // the unfinished factory is not counted
+	EXPECT(number("factories_empty") == 1);
+	EXPECT(number("construction_queued_mex") == 3);
+	EXPECT(number("construction_queued_other") == 1);
+}
+
 }  // namespace
 
 int main()
@@ -373,6 +424,7 @@ int main()
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
+	QueuedCountsByTypeAndFactory();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
