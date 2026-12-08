@@ -1,5 +1,9 @@
 """Tests for the parts of `reason8 headless run` that need no engine."""
 
+import argparse
+import os
+import subprocess
+
 import pytest
 
 from reason8.headless import run
@@ -58,3 +62,106 @@ def test_wslenv_with():
     assert run.wslenv_with("WT_SESSION:SPRING_DATADIR/u", "SPRING_DATADIR/p") == (
         "WT_SESSION:SPRING_DATADIR/p"
     )
+
+
+def test_parse_cpu_list():
+    assert run.parse_cpu_list("") == set()
+    assert run.parse_cpu_list("  \n") == set()
+    assert run.parse_cpu_list("4") == {4}
+    assert run.parse_cpu_list("0-3,8") == {0, 1, 2, 3, 8}
+    assert run.parse_cpu_list("1, 3-5, 7\n") == {1, 3, 4, 5, 7}
+
+
+def test_isolated_and_allowed_cpus(tmp_path, monkeypatch):
+    missing = tmp_path / "missing"
+    assert run.isolated_cpus(missing) == set()
+
+    empty = tmp_path / "empty"
+    empty.write_text("\n", encoding="utf-8")
+    assert run.isolated_cpus(empty) == set()
+
+    isolated = tmp_path / "isolated"
+    isolated.write_text("0-1,6\n", encoding="utf-8")
+    assert run.isolated_cpus(isolated) == {0, 1, 6}
+
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3, 4, 5, 6, 7})
+    assert run.allowed_cpus(isolated) == {2, 3, 4, 5, 7}
+    assert run.resolve_cpu_affinity(None, isolated) == {2, 3, 4, 5, 7}
+    assert run.resolve_cpu_affinity(None, empty) is None
+    assert run.resolve_cpu_affinity({2, 4}, empty) == {2, 4}
+    assert run.resolve_cpu_affinity("0-2,5", empty) == {0, 1, 2, 5}
+
+    # If every available CPU were isolated, do not return an empty affinity set.
+    all_isolated = tmp_path / "all_isolated"
+    all_isolated.write_text("0-7\n", encoding="utf-8")
+    assert run.resolve_cpu_affinity(None, all_isolated) is None
+
+
+def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
+    data_dir = tmp_path / "bar"
+    engine_dir = data_dir / "engine" / "recoil_2026.07.04"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "spring-headless").write_bytes(b"")
+    script = tmp_path / "script.txt"
+    script.write_text("[GAME]\n{\n\tMapName=x;\n}\n", encoding="utf-8")
+
+    isolated = tmp_path / "isolated"
+    isolated.write_text("0-1\n", encoding="utf-8")
+    monkeypatch.setattr(run, "ISOLATED_CPUS_PATH", isolated)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+
+    applied: list[tuple[int, set[int]]] = []
+    monkeypatch.setattr(os, "sched_setaffinity", lambda pid, cpus: applied.append((pid, set(cpus))))
+
+    captured_preexec = []
+
+    class FakeProcess:
+        pid = 12345
+        returncode = 0
+
+    def fake_popen(*args, **kwargs):
+        preexec = kwargs.get("preexec_fn")
+        captured_preexec.append(preexec)
+        if preexec is not None:
+            preexec()
+        return FakeProcess()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(os, "wait4", lambda pid, opts: (pid, 0, None))
+
+    def make_args(**overrides):
+        base = {
+            "data_dir": str(data_dir),
+            "engine_dir": str(engine_dir),
+            "run_dir": str(tmp_path / "run"),
+            "keep": True,
+            "speed": 0,
+            "threads": 0,
+            "timeout": 10,
+            "widget": [],
+            "set": [],
+            "var": [],
+            "snapshots": False,
+            "snapshot_seconds": 5,
+            "max_frame": 0,
+            "out": None,
+            "target": str(script),
+        }
+        return argparse.Namespace(**(base | overrides))
+
+    # Default: excludes isolated CPUs automatically.
+    run.play(make_args())
+    assert applied == [(0, {2, 3})]
+
+    # Explicit cpu_affinity parameter overrides isolated auto-detection.
+    applied.clear()
+    run.play(make_args(run_dir=str(tmp_path / "run2")), cpu_affinity={1, 3})
+    assert applied == [(0, {1, 3})]
+
+    # No isolated CPUs and no explicit affinity: no preexec_fn needed.
+    applied.clear()
+    captured_preexec.clear()
+    isolated.write_text("", encoding="utf-8")
+    run.play(make_args(run_dir=str(tmp_path / "run3")))
+    assert captured_preexec == [None]
+    assert applied == []
