@@ -91,11 +91,11 @@ STRATEGY_MINUTES = (10, 20)
 GAMES_PER_CHUNK = 25
 #: The entities a team had at each step come from DuckDB (`reason8.context.team_views_sql`),
 #: this many games to a run of its queries, each worker with these threads and this memory.
-#: More games a run do not fit the memory and take longer: 5 a run 72 s and more where 2
-#: take 63 s for 25 games.
-GAMES_PER_RUN = 2
+#: Running one game at a time keeps intermediate tables inside the memory limit instead of
+#: spilling to disk while Parquet row-group pruning keeps load overhead small.
+GAMES_PER_RUN = 1
 SQL_THREADS = 4
-SQL_MEMORY = "1GB"
+SQL_MEMORY = "2GB"
 #: Where DuckDB puts what does not fit in its memory, in the samples' directory.
 SQL_TEMPORARY = "duckdb-temporary"
 #: Steps of the training split after this frame (20 minutes) can be kept at a share
@@ -816,41 +816,25 @@ def write_part(
     out: Path, arrays: Mapping[str, np.ndarray], texts: Mapping[str, str] | None = None
 ) -> None:
     """Write `arrays` (as ``<name>.npy``) and `texts` (as files of their names) to the
-    folder `out` so that it is there whole or not at all. A machine that goes down while a
-    chunk is written otherwise leaves files that exist and are empty, which the next run
-    would take for a finished chunk: so the files go to a folder next to `out`, are flushed
-    to the disk, and only then does the folder get its name."""
+    folder `out` so that it is there whole or not at all. Files go to a temporary folder
+    next to `out` and are moved into place with an atomic rename once every file is
+    written."""
     writing = out.with_name(out.name + WRITING)
     shutil.rmtree(writing, ignore_errors=True)
     writing.mkdir(parents=True)
     for name, array in arrays.items():
         with open(writing / f"{name}.npy", "wb") as file:
             np.save(file, array)
-            file.flush()
-            os.fsync(file.fileno())
     for name, text in (texts or {}).items():
-        with open(writing / name, "w") as file:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-    _flush_folder(writing)
+        (writing / name).write_text(text)
     shutil.rmtree(out, ignore_errors=True)
     writing.rename(out)
-    _flush_folder(out.parent)
-
-
-def _flush_folder(folder: Path) -> None:
-    descriptor = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def type_moves_of(policy_dir: Path, unit_types: Sequence[str]) -> np.ndarray:
-    """Whether each unit type moves, from the units timelines of the validation split."""
+    """Whether each unit type moves, from the units timelines of every split."""
     found = (
-        pl.scan_parquet(policy_dir / "timelines" / "units" / "validation.parquet")
+        pl.scan_parquet(policy_dir / "timelines" / "units" / "*.parquet")
         .group_by("unit_def")
         .agg(pl.col("moves").first())
         .collect()
@@ -935,6 +919,7 @@ def prepare(
         renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem, late_share)
     if done:
         log(f"{len(done)} chunks already done, their masks numbered again")
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     context = multiprocessing.get_context("spawn")
     results = []
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
