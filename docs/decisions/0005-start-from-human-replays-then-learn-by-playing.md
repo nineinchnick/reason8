@@ -1,7 +1,7 @@
 # 0005. Start from human replays, then learn to win by playing
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-08
 
 ## Context
 
@@ -44,17 +44,26 @@ Learn in two stages:
    record, is the signal; economy and what a team has built are earlier, less
    noisy ones.
 
-When the second stage starts depends on the kind of game. Short games from a
-fixed situation with a narrow outcome, such as what a fight cost
-([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)), can
-teach the army at once: the outcome follows from the army's answer within a
-minute or two, whatever the rest of the bot does. Learning from who wins whole
-games starts once the imitation policy plays them with its own orders
-([ADR 0006](0006-one-network-decides-building-and-the-army.md)) and holds its
-ground against the enemy: it sees the enemy, defends what it builds and
-controls its army. Learning from whole-game outcomes on top of a bot that
-loses what it builds would mostly learn that it loses. Neither waits until
-imitation "works" by a prediction score.
+**When the second stage starts.** Do not wait for pure imitation to beat or
+hold its ground against BARb before using outcome signals — empirical runs
+show pure behavioral cloning stalls mid-game and fails completely for army
+control (where 90% of human clicks are plain `MOVE` orders without combat
+micro). Outcome-driven learning starts now along three progressive steps,
+anchored to human play (for example via a KL penalty toward the imitation
+policy) so the bot keeps human-like strategies:
+
+1. **Offline outcome shaping on replays and existing bot games:** reweight
+   training losses so high-leverage macro, factory and defence choices are not
+   drowned out by routine widget clicks; fine-tune on top-performing winning
+   games; and add a value head (predicting win probability or five-minute
+   economy lead) to rerank or weight candidate actions.
+2. **Short scripted scenarios for the army**
+   ([ADR 0019](0019-check-fixed-situations-with-scripted-scenarios.md)): use
+   fast fixed-situation scenarios as an online reinforcement-learning loop
+   with fight-exchange rewards so army decisions learn when to commit and when
+   to pull back.
+3. **Whole-game self-play / reinforcement learning** once full-game win-rate
+   evaluation is in place.
 
 ## Consequences
 

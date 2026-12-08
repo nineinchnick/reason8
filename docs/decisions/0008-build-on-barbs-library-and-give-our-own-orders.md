@@ -1,7 +1,7 @@
 # 0008. Build on BARb's library and give our own orders
 
 - **Status:** Accepted
-- **Date:** 2026-12-06
+- **Date:** 2026-12-08
 
 ## Context
 
@@ -60,11 +60,16 @@ cannot be built, `--library stock` installs the engine's: then BARb decides
 every order, under the reaction delays but without the command budget, and the
 live state is unknown.
 
-**Models run inside the library**, consulted during the game: as data files
-the library evaluates with its own code, a runtime such as ONNX only when a
-model needs it, and no second process. The policy is a file of 32-bit weights
-behind a JSON header that `Policy.h` evaluates in plain C++, checked against
-test vectors PyTorch writes ([`policy-file.md`](../reference/policy-file.md)).
+**Models run inside the library via ONNX Runtime (C API)**, with no second
+process. Previously the library evaluated custom binary weight files
+(`.r8policy`, `.r8army`) in hand-written plain C++, which meant every new
+layer (attention, new heads, value networks, terrain encoders) had to be
+re-implemented and verified twice. Moving model execution to ONNX Runtime lets
+PyTorch export any architecture directly, gives automatic SIMD (AVX2/FMA) and
+GEMM acceleration on CPU, and keeps the same PyTorch-generated JSON
+test-vector parity check on every build. Existing `.r8policy` / `.r8army`
+files remain supported during the migration
+([`policy-file.md`](../reference/policy-file.md)).
 
 **A model's file names the state format of the entities it was trained on, and
 the library gives each model the entities of that format**: where units are

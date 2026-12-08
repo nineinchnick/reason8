@@ -1,7 +1,7 @@
 # 0004. Play under human-like limits
 
 - **Status:** Accepted
-- **Date:** 2026-11-29
+- **Date:** 2026-12-08
 
 ## Context
 
@@ -70,11 +70,21 @@ average, kept over any 5 minutes as a running budget.
    cost. Replays record no camera, so this waits until selections and
    re-simulated games show how attention moves.
 
+**Evaluating with and without limits.** Fog-of-war limits (visibility and
+radar) are always on in both training and play, because they define what the
+model sees. Action-rate limits, reaction delays and multi-order batches stay
+the default for lobby builds and fair matched checks against `BARbLimited`,
+but inner-loop model development evaluates with `reaction_delays=off`,
+`command_budget=off` and `batch_cap=1` against stock BARb so decision quality
+is not confounded with speed handicaps or governor bugs.
+
 **Enforcing it.** A command over the budget is held, not dropped, and sent
-later in order by a command governor in our build of BARb's library
+later by a command governor in our build of BARb's library
 ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md),
-[`command-governor.md`](../research/command-governor.md)). Dropping it would
-leave BARb believing the order was given.
+[`command-governor.md`](../research/command-governor.md)). Builder and factory
+orders take priority over BARb's high-rate military micro orders so economy
+never starves behind army spam. Dropping a command would leave BARb believing
+the order was given.
 
 ## Consequences
 
