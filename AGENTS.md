@@ -91,6 +91,11 @@ bring up what a specialist would check or question, without being asked.
 - A finding made along the way goes as a comment on the issue it serves. A new
   issue is for work that will be done, not for a finding. Close an issue when
   its work is done or dropped, with the reason.
+- Keep an issue to one piece of work with one result that ends it. When its
+  findings grow long or start serving other work, split it: narrow issues
+  whose bodies summarize what still matters and link the old comments, and
+  close the broad one pointing to them. A finding about other work goes on
+  that work's issue, not on the one at hand.
 - Work that does not depend on other work in progress runs in parallel, each
   piece given to its own agent in its own worktree. Before starting one, write
   its line in "Status": what it is for, the result that would stop it, its
