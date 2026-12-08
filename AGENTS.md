@@ -21,8 +21,10 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - Keep a commit to one change. When a message needs "and" to join two
   unrelated things, split the commit.
 - One branch and one PR per issue; link it with `Closes #N` (or `Part of #N`).
-- Push and open the PR without asking. The maintainer reviews and merges on
-  GitHub; never merge, and never push to `main`.
+- Push and open a PR for verified, decision-aligned changes without asking.
+  Speculative experiments stay on branches and issues until their stop rule
+  passes. The maintainer reviews and merges on GitHub; never merge, and never
+  push to `main`.
 - Verify a PR before asking for review: run everything it changes, including
   the steps it needs beyond the tests (a sample build, a training, games), and
   put the results in the description. A PR that still waits on such a step is
@@ -37,10 +39,9 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   change that deserve the reviewer's attention.
 - Do refactors (renames, moves, reformatting existing files) in separate
   commits that come before the change that needs them.
-- Fold review fixes into the commit they belong to (fixup + autosquash)
-  instead of adding "address review" commits, then force-push the branch.
 - Address each review comment with a fix and a reply in the thread, then
-  resolve the thread.
+  resolve the thread. Small review fixes can be normal follow-up commits
+  unless the maintainer asks for a squashed history.
 
 ## Decisions and questions
 
@@ -80,14 +81,42 @@ bring up what a specialist would check or question, without being asked.
   play so far.
 - When a question can be read two ways, say which reading is answered.
 
+## Compute, experiments and two-host discipline
+
+Follow [`docs/reference/machines.md`](docs/reference/machines.md) for host
+resource budgets, job routing across the RTX 4090 and RTX 5080 machines, and
+the four-tier fast-fail evaluation funnel.
+
+- **Budget before running.** Before launching > 15 minutes of GPU training, a
+  dataset/sample rebuild or > 5 headless games, state five lines in the issue
+  or conversation: *hypothesis*, *change*, *baseline*, *pass/fail stop rule*,
+  and *expected runtime / RAM / VRAM*.
+- **Screen cheaply first.** Test new features and architectures on a fast dev
+  slice (e.g. 600 games, 3 epochs) and a 1-game `bot check --state` before
+  full-dataset or multi-seed trainings, and run Tier 1–2 screening (scenarios
+  and 10-minute games) before a full 20-game confirmation.
+- **Respect the noise floor.** Do not treat a change smaller than the
+  evaluation noise floor (×1.10 at 10:00 or ×1.38 at 20:00 in 20 games) as a
+  win, and do not chase small (< 2 point) offline replay-accuracy gains
+  without a concrete in-game failure mechanism.
+- **Stay in the active roadmap phase.** Do not build Phase 3–4 polish (extra
+  team rules, lobby etiquette) or bulk re-simulate thousands more replays
+  while the current phase's exit gate is unmet
+  ([`README.md`](README.md#roadmap)).
+- **Use both hosts cleanly.** Check running jobs (`nvidia-smi`, `free -h`)
+  first, leave at least 8 GB RAM free, run 2-seed trainings in parallel across
+  the two GPUs, size headless concurrency to available RAM
+  (`floor((MemAvailable_GB - 8) / 6.5)`: 6–7 on the 56 GB host, 3–4 on the 32
+  GB host), and transfer large caches over LAN `rsync` rather than
+  round-tripping through S3.
+
 ## Tracking the work
 
-- One pinned issue, "Status", holds what is being worked on now. It lists, in
-  order of priority: each bet in progress with the result that would stop it,
-  what is running and where, what waits on the maintainer, and what is parked
-  and why. Update it at the end of every working session and whenever a
-  priority changes. Anyone should learn from it alone what happens now and
-  what comes next.
+- One pinned issue, "Status", holds the milestone-level view: active bets with
+  their stop rules, what long jobs are running and where, what waits on the
+  maintainer, and what is parked and why. Update it when a bet starts, changes
+  priority or finishes — not on every minor sub-task — so parallel agents do
+  not overwrite each other.
 - A finding made along the way goes as a comment on the issue it serves. A new
   issue is for work that will be done, not for a finding. Close an issue when
   its work is done or dropped, with the reason.
@@ -119,15 +148,17 @@ bring up what a specialist would check or question, without being asked.
 - When a change removes, renames or replaces something (a table, cache, model,
   command or option), search the repo for its name and fix every mention in
   the same PR: docs, defaults, code comments.
-- Record each decision that shapes further development as an architecture
-  decision record in `docs/decisions/` (see its README). When a decision
-  changes, rewrite its record so it states what holds now. Research docs keep
-  the evidence and link to the record instead of restating the decision.
-- Research docs keep evidence that lasts: about players, the game, methods,
-  and measured comparisons of models. A diagnosis of the bot as it plays today
-  (why it loses, what is broken) goes in the issue it serves, not in the repo:
-  the fixes it leads to make it outdated at once. Keep the measurement as a
-  command, and the current numbers in the reference docs.
+- Record cross-cutting architectural decisions in `docs/decisions/` (see its
+  README); keep tactical rules and minor feature details in `docs/reference/`.
+  Never renumber existing decision records. When a decision changes, rewrite
+  its record so it states what holds now. Research docs keep the evidence and
+  link to the record instead of restating the decision.
+- Keep current headline numbers in one place
+  ([`docs/reference/evaluation.md`](docs/reference/evaluation.md)) and the
+  plain-English player summary in [`docs/README.md`](docs/README.md). Detailed
+  game-by-game bug diagnoses still belong on the issue they serve; update
+  [`docs/README.md`](docs/README.md) only when a roadmap phase or major
+  bottleneck changes.
 - Start every research doc with a concise summary: first the verdict in plain
   words, including when the result is negative or the numbers are low, then
   what can be used from it. A reader should know the conclusion and what to do
@@ -141,8 +172,8 @@ bring up what a specialist would check or question, without being asked.
   skip them.
 - The tests are not a hook: the suite takes over a minute. Run `uv run pytest`
   before pushing a change to Python code; CI runs it on every pull request.
-- Keep every file in the repo formatted, not just the ones you touch.
-- Reformatting existing files goes in its own commit, before other changes.
+- Format every file you touch; CI runs the hooks across the whole repo, so do
+  not reformat unrelated files in feature PRs.
 
 ## Markdown
 
