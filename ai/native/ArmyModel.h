@@ -706,7 +706,7 @@ private:
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
 		Json::Value header;
-		if (!ReadFile(data, "R8ARMYMD", ARMY_MODEL_FORMAT, "army model", header, error)) {
+		if (!ReadFile(data, "R8ARMYMD", {ARMY_MODEL_FORMAT}, "army model", header, error)) {
 			return false;
 		}
 		try {

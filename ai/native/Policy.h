@@ -466,7 +466,7 @@ private:
 	bool Read(const std::vector<char>& data, std::string& error)
 	{
 		Json::Value header;
-		if (!ReadFile(data, "R8POLICY", POLICY_FORMAT, "policy", header, error)) {
+		if (!ReadFile(data, "R8POLICY", {POLICY_FORMAT}, "policy", header, error)) {
 			return false;
 		}
 		try {

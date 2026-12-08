@@ -121,12 +121,14 @@ protected:
 	NetworkFile() = default;
 
 	/* Reads the header and the numbers of a file of `kind` (for messages) that
-	 * starts with the 8 bytes `magic` and whose header's format is `format`;
-	 * the header into `header`. False with `error` set when it is not one, or
-	 * when a tensor does not lie within its numbers. */
-	bool ReadFile(const std::vector<char>& data, const char* magic, const std::string& format, const std::string& kind,
-		Json::Value& header, std::string& error)
+	 * starts with the 8 bytes `magic` and whose header's format is one of
+	 * `formats`, the current one first; the header into `header`. False with
+	 * `error` set when it is not one, or when a tensor does not lie within its
+	 * numbers. */
+	bool ReadFile(const std::vector<char>& data, const char* magic, const std::vector<std::string>& formats,
+		const std::string& kind, Json::Value& header, std::string& error)
 	{
+		const std::string& format = formats.front();
 		const std::size_t magicSize = 8;
 		if (data.size() < magicSize + 4 || std::memcmp(data.data(), magic, magicSize) != 0) {
 			error = "not " + kind + " file (" + format + ")";
@@ -149,7 +151,7 @@ protected:
 			return false;
 		}
 		try {
-			if (header["format"].asString() != format) {
+			if (std::find(formats.begin(), formats.end(), header["format"].asString()) == formats.end()) {
 				error = "a " + kind + " file of format " + header["format"].asString() + ", not " + format;
 				return false;
 			}
