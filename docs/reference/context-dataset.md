@@ -380,9 +380,11 @@ In `data/datasets/context_v4/`:
 
 `context_v4`, the whole games, is 2.2 GB and 81.7 million rows of about 860
 columns for the 2,986 games, built in 26 minutes with 5 processes. Each
-process joins 4 games at a time, at most 3.5 GB, the build keeps each chunk
-until all are joined and then appends the chunks to the split files, one at a
-time and each read once
+process joins 4 games at a time: most chunks take 1 to 2.5 GB, the heaviest
+5.9 GB, with a game of 1.1 million rows because a player gave orders to a
+thousand builders at once. The build keeps each chunk until all are joined,
+then writes the split files and counts the rows a part at a time, each part
+read once
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild)).
 
 ## Checking the join
