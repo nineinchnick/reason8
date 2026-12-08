@@ -23,3 +23,5 @@ with friendly as (
 select * from friendly
 union all
 select * from enemies_in_view;
+
+drop table if exists enemies_in_view;

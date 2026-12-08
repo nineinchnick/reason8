@@ -1,8 +1,8 @@
 -- The units of a team's view (`TeamView.units`): each with its side, where it is, its
 -- health and build progress, and what it works on. An enemy on radar only has the radar
--- blip's type. The task is that of the last work line of the unit's id up to the moment,
--- whichever life had it; -1 for a unit without work lines, which most units are: only
--- those with any are looked up. The team's and its allies' structures being built have the
+-- blip's type. The task is that of the last work line of the unit's life up to the moment,
+-- or -1 for a unit without work lines in its life, which most units are: only those with
+-- any are looked up. The team's and its allies' structures being built have the
 -- last build progress of their life in ``builds`` (`GameEntities`): the places keep none.
 create or replace temp table view_units as
 with workers as materialized (
@@ -23,6 +23,7 @@ tasks as (
         and work.unit_id = unit.unit_id
         and work.frame <= unit.frame
     join work_tasks on work_tasks.task = work.task::varchar
+    where work.frame >= unit.from_frame
 ),
 
 building as (
@@ -32,12 +33,10 @@ building as (
         unit.viewer_team,
         unit.unit_id,
         reading.build_pct::float / 100::float as build
-    from (select * from unit_states where side != 'enemy' and not finished) as unit
-    join lives as life
-        on life.match_id = unit.match_id
-        and life.unit_id = unit.unit_id
-        and life.from_frame = unit.from_frame
-        and not life.moves
+    from (
+        select * from unit_states
+        where side != 'enemy' and not finished and not moves
+    ) as unit
     asof join builds as reading
         on reading.match_id = unit.match_id
         and reading.unit_id = unit.unit_id
@@ -73,3 +72,6 @@ left join tasks
     and tasks.frame = unit.frame
     and tasks.viewer_team = unit.viewer_team
     and tasks.unit_id = unit.unit_id;
+
+drop table if exists unit_states;
+drop table if exists moving_states;

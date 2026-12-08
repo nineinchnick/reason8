@@ -1,7 +1,7 @@
 -- The stretches of frames a viewer takes a metal spot to be someone's: an extractor
 -- within `spot_radius` of the spot's middle is on it, where it was created. The viewer's
 -- own extractor and an ally's count while they live, an enemy's from when the viewer's
--- ally team first had a unit of its id in sight. States: 1 own, 2 ally, 3 enemy.
+-- ally team first had that extractor's life in sight. States: 1 own, 2 ally, 3 enemy.
 create or replace temp table spot_claims as
 with extractors as (
     select life.*
@@ -10,10 +10,15 @@ with extractors as (
     where unit_types.is_extractor
 ),
 
--- when each ally team first had each unit id in sight
+-- when each ally team first had each enemy life in sight
 first_sights as (
-    select match_id, ally_team, unit_id, min(from_frame) as first_frame
-    from sight_lines
+    select
+        match_id,
+        viewer_ally_team as ally_team,
+        unit_id,
+        from_frame,
+        min(seen_from) as first_frame
+    from enemy_sightings
     where in_sight
     group by all
 ),
@@ -49,6 +54,7 @@ claims as (
         on first_sights.match_id = extractor.match_id
         and first_sights.ally_team = viewer.ally_team
         and first_sights.unit_id = extractor.unit_id
+        and first_sights.from_frame = extractor.from_frame
 )
 
 select

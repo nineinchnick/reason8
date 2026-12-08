@@ -135,8 +135,8 @@ def timelines() -> dict[str, pl.DataFrame]:
             work(1, 200, "none"),
             work(1, 420, "resurrect"),
             work(2, 95, "reclaim"),
-            work(9, 100, "repair"),  # before it was captured: the id's last line counts
-            work(4, 150, "capture"),  # of the first unit with the id
+            work(9, 100, "repair"),  # before it was captured: does not carry into the new life
+            work(4, 150, "capture"),  # of the first unit with the id: does not leak to the second
             work(7, 0, "restore"),
         ],
         schema=WORK_SCHEMA,
@@ -235,7 +235,7 @@ def test_the_tiny_game_has_what_makes_a_view_hard():
     assert left[5] == 0.0 and 33.8 < left[9] < 34.0 and left[7] == 15.5
     units = game.at(430, 0).units
     task = dict(zip(units["unit_id"].tolist(), units["task"].tolist(), strict=True))
-    assert task[1] == 4 and task[9] == 2 and task[3] == -1
+    assert task[1] == 4 and task[9] == -1 and task[3] == -1
     build = dict(zip(units["unit_id"].tolist(), units["build"].tolist(), strict=True))
     assert build[2] == 1.0 and build[27] == np.float32(0.3) and build[1] == 1.0
     before = game.at(149, 0).units
@@ -263,3 +263,68 @@ def test_the_tiny_game_has_what_makes_a_view_hard():
     # the enemy's own view: units built in part, and one not begun by any snapshot
     partly = np.unique(game.at(160, 2).units["build"])
     np.testing.assert_allclose(partly, [0.0, 0.1, 0.3, 1.0])
+
+
+def test_recycled_unit_id_does_not_leak_work_task_or_spot_sighting():
+    """A recycled unit id does not inherit a dead builder's work task or an earlier life's
+    fog-of-war sighting onto an unseen enemy extractor."""
+    tables = timelines()
+    # Unit 20 was team 0's extractor on spot 0 until frame 700 (and seen by ally team 1 at 600).
+    # Recycle unit id 40: first a friendly unit in team 0's sight (0..100), then an unseen
+    # enemy extractor on free spot 5 (2000, 2000) from frame 200 onward.
+    recycled_units = pl.DataFrame(
+        [
+            unit(40, "armpw", 0, 100, 100, True, from_frame=0, finished=0, until=100),
+            unit(40, "cormex", 2, 2000, 2000, False, from_frame=200, finished=250, until=None),
+        ],
+        schema=UNIT_SCHEMA,
+    )
+    tables["units"] = pl.concat([tables["units"], recycled_units])
+    recycled_sight = pl.DataFrame(
+        [sight(40, 0, "los", 0, 100)],
+        schema=tables["sight"].schema,
+    )
+    tables["sight"] = pl.concat([tables["sight"], recycled_sight])
+
+    game = GameEntities(tables, TEAMS, SPOTS, VOCABULARY, EXTRACTORS)
+    check_moments = [(330, 0), (330, 2), (430, 0)]
+    connection = views_sql.connect()
+    team_views_sql.load_frames(
+        connection, tables, TEAMS, SPOTS, check_moments, VOCABULARY, EXTRACTORS
+    )
+    team_views_sql.run_queries(connection)
+    sql_game = team_views_sql.GameViews(connection, 1)
+
+    for source in (game, sql_game):
+        # Unit 4 had work(4, 150, "capture") in its first life (0..200); its recycled life
+        # starts at 300 and must have task == -1 at frame 330.
+        units_330 = source.at(330, 2).units
+        task_4 = int(units_330["task"][units_330["unit_id"] == 4][0])
+        assert task_4 == -1
+        # Unit 40's earlier life was in team 0's sight, but the recycled enemy extractor at
+        # (2000, 2000) on spot 5 was never sighted: spot 5 must remain free (0) for team 0.
+        spots_330 = source.at(330, 0).spots
+        spot_5 = int(spots_330["state"][spots_330["spot"] == 5][0])
+        assert spot_5 == 0
+        # Team 2 owns the extractor, so spot 5 is TAKEN_OWN for team 2.
+        own_spots_330 = source.at(330, 2).spots
+        assert int(own_spots_330["state"][own_spots_330["spot"] == 5][0]) == TAKEN_OWN
+
+
+def test_type_moves_of_scans_all_splits(tmp_path):
+    """Rare structures that appear only in train/test splits are not defaulted to mobile."""
+    from reason8.policy.samples import type_moves_of
+
+    units_dir = tmp_path / "timelines" / "units"
+    units_dir.mkdir(parents=True)
+    pl.DataFrame([unit(1, "armpw", 0, 0, 0, True)], schema=UNIT_SCHEMA).write_parquet(
+        units_dir / "validation.parquet"
+    )
+    pl.DataFrame([unit(2, "armfus", 0, 0, 0, False)], schema=UNIT_SCHEMA).write_parquet(
+        units_dir / "train.parquet"
+    )
+    pl.DataFrame([unit(3, "corafus", 0, 0, 0, False)], schema=UNIT_SCHEMA).write_parquet(
+        units_dir / "test.parquet"
+    )
+    result = type_moves_of(tmp_path, ["armpw", "armfus", "corafus", "unseen_unit"])
+    assert result.tolist() == [True, False, False, True]

@@ -20,13 +20,7 @@ select
     coalesce(units.from_frame, 0) as from_frame,
     coalesce(units.finished_frame, getvariable('never_frame')) as finished_frame,
     coalesce(units.until_frame, getvariable('never_frame')) as until_frame,
-    coalesce(units.moves, true) as moves,
-    -- whether the unit id moves is taken from its last life, whichever life is looked at
-    last_value(coalesce(units.moves, true)) over (
-        partition by units.match_id, units.unit_id
-        order by units.from_frame
-        rows between unbounded preceding and unbounded following
-    ) as moves_in_last_life
+    coalesce(units.moves, true) as moves
 from units
 left join teams on teams.match_id = units.match_id and teams.team = units.team
 left join unit_types on unit_types.unit_def = units.unit_def;

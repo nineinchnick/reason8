@@ -21,7 +21,7 @@ where unit_id is not null
 qualify row_number() over (partition by match_id, unit_id, frame order by step_order desc) = 1;
 
 -- The viewer's own army (`ArmyView.army`): each unit with its current order, the last
--- step up to the moment that went to its unit id.
+-- step up to the moment that went to it in its current life.
 create or replace temp table view_army as
 select
     unit.match_id,
@@ -34,11 +34,12 @@ select
     unit.z,
     unit.health,
     unit.place_age,
-    coalesce(last_order.order_index, -1)::tinyint as "order",
-    coalesce(last_order.order_x, 'nan'::float) as order_x,
-    coalesce(last_order.order_z, 'nan'::float) as order_z,
-    coalesce(unit.frame - last_order.frame, -1)::integer as order_age,
-    coalesce(last_order.group_id, -1) as "group",
+    if(last_order.frame >= unit.from_frame, last_order.order_index, -1)::tinyint as "order",
+    if(last_order.frame >= unit.from_frame, last_order.order_x, 'nan'::float) as order_x,
+    if(last_order.frame >= unit.from_frame, last_order.order_z, 'nan'::float) as order_z,
+    if(last_order.frame >= unit.from_frame, unit.frame - last_order.frame, -1)::integer
+        as order_age,
+    if(last_order.frame >= unit.from_frame, last_order.group_id, -1) as "group",
     unit.unit_order
 from unit_states as unit
 asof left join unit_orders as last_order
@@ -84,6 +85,8 @@ select
     if(in_sight, z, z + error.z) as z,
     if(in_sight, health, 'nan'::float) as health,
     in_sight,
-    moves_in_last_life or not in_sight as moves,
+    moves or not in_sight as moves,
     unit_order
 from enemies;
+
+drop table if exists unit_states;
