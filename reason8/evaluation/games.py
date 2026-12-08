@@ -45,9 +45,12 @@ import argparse
 import gzip
 import json
 import shutil
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 
 import polars as pl
@@ -287,12 +290,60 @@ def parse_seeds(text: str) -> list[int]:
     return list(range(1, int(text) + 1))
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
+def available_gigabytes() -> float | None:
+    """The memory the system says is available, or None where it does not say (not Linux)."""
+    try:
+        text = Path("/proc/meminfo").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024**2
+    return None
+
+
+def wait_for_memory(gigabytes: float, log=print, sleep=time.sleep, available=None) -> None:
+    """Wait until `gigabytes` of memory are available before starting another headless game."""
+    if gigabytes <= 0:
+        return
+    check = available_gigabytes if available is None else available
+    told = False
+    while (free := check()) is not None and free < gigabytes:
+        if not told:
+            log(f"waiting: {free:.1f} GB of memory available, {gigabytes:g} wanted", flush=True)
+            told = True
+        sleep(30)
+
+
+@dataclass(frozen=True)
+class CompareTask:
+    """One game in an interleaved A/B evaluation run."""
+
+    label: str  # "A" or "B"
+    spec: GameSpec
+    out_dir: Path
+    engine_dir: Path | None
+    options: Mapping[str, str]
+
+
+def interleave_tasks(
+    tasks_a: Sequence[CompareTask], tasks_b: Sequence[CompareTask]
+) -> list[CompareTask]:
+    """Alternate baseline (A) and candidate (B) tasks so both experience the same host load."""
+    scheduled: list[CompareTask] = []
+    for task_a, task_b in zip_longest(tasks_a, tasks_b):
+        if task_a is not None:
+            scheduled.append(task_a)
+        if task_b is not None:
+            scheduled.append(task_b)
+    return scheduled
+
+
+def _add_shared_game_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-dir", required=True, help="content dir (reason8 headless setup)")
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine-dir", help="engine with the AIs installed (reason8 bot build)")
     parser.add_argument("--map", default="Supreme Isthmus v2.1")
-    parser.add_argument("--ai", default="Reason8", help="the AI evaluated")
     parser.add_argument("--opponent", default="BARb", help="the AI it is compared with")
     parser.add_argument("--sides", nargs=2, default=("Armada", "Cortex"))
     parser.add_argument(
@@ -306,6 +357,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--jobs", type=int, default=6, help="games at a time (about 6 GB each)")
     parser.add_argument("--timeout", type=float, default=3000, help="seconds per game")
     parser.add_argument(
+        "--free-memory",
+        type=float,
+        default=8,
+        metavar="GB",
+        help="wait before each game until this much memory is available (default 8)",
+    )
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_shared_game_arguments(parser)
+    parser.add_argument("--ai", default="Reason8", help="the AI evaluated")
+    parser.add_argument(
         "--ai-option",
         action="append",
         default=[],
@@ -315,6 +378,30 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", type=Path, required=True, help="folder of the games")
 
 
+def add_compare_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_shared_game_arguments(parser)
+    parser.add_argument("--ai-a", default="Reason8", help="evaluated AI for baseline A")
+    parser.add_argument("--engine-dir-a", help="engine dir for baseline A (default: --engine-dir)")
+    parser.add_argument(
+        "--ai-option-a",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="AI option for baseline A (repeatable)",
+    )
+    parser.add_argument("--out-a", type=Path, required=True, help="folder for baseline A games")
+    parser.add_argument("--ai-b", default="Reason8", help="evaluated AI for candidate B")
+    parser.add_argument("--engine-dir-b", help="engine dir for candidate B (default: --engine-dir)")
+    parser.add_argument(
+        "--ai-option-b",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="AI option for candidate B (repeatable)",
+    )
+    parser.add_argument("--out-b", type=Path, required=True, help="folder for candidate B games")
+
+
 def run(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
@@ -322,8 +409,14 @@ def run(args: argparse.Namespace) -> int:
     specs = game_specs(parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides))
     args.out.mkdir(parents=True, exist_ok=True)
     options = parse_options(args.ai_option)
+    free_memory = getattr(args, "free_memory", 8)
+    memory_lock = threading.Lock()
+    print_lock = threading.Lock()
 
     def one(spec: GameSpec) -> dict:
+        if not (args.out / spec.name / RESULT_NAME).is_file():
+            with memory_lock:
+                wait_for_memory(free_memory)
         result = play_game(
             spec,
             out_dir=args.out,
@@ -337,19 +430,91 @@ def run(args: argparse.Namespace) -> int:
             options=options,
         )
         run_facts = result["run"]
-        print(
-            f"{spec.name} {'ok' if result['ok'] else 'FAILED'}: "
-            f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
-            flush=True,
-        )
+        with print_lock:
+            print(
+                f"{spec.name} {'ok' if result['ok'] else 'FAILED'}: "
+                f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
+                flush=True,
+            )
         return result
 
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         results = list(pool.map(one, specs))
     teams = collect(args.out)
     teams.write_parquet(args.out / TEAMS_NAME)
     failed = [result["game"] for result in results if not result["ok"]]
     print(f"{len(results) - len(failed)} of {len(results)} games ok; {teams.height} team rows")
+    if failed:
+        print("failed: " + " ".join(failed))
+    return 1 if failed else 0
+
+
+def run_compare(args: argparse.Namespace) -> int:
+    """Play baseline (A) and candidate (B) games interleaved in one pool to eliminate load drift."""
+    data_dir = Path(args.data_dir).resolve()
+    shared_engine = Path(args.engine_dir).resolve() if args.engine_dir else None
+    engine_a = Path(args.engine_dir_a).resolve() if args.engine_dir_a else shared_engine
+    engine_b = Path(args.engine_dir_b).resolve() if args.engine_dir_b else shared_engine
+    unit_defs = game_unit_defs(data_dir, args.game)
+    seeds = parse_seeds(args.seeds)
+    sides = tuple(args.sides)
+    options_a = parse_options(args.ai_option_a)
+    options_b = parse_options(args.ai_option_b)
+    args.out_a.mkdir(parents=True, exist_ok=True)
+    args.out_b.mkdir(parents=True, exist_ok=True)
+
+    tasks_a = [
+        CompareTask("A", spec, args.out_a, engine_a, options_a)
+        for spec in game_specs(seeds, args.ai_a, args.opponent, sides)
+    ]
+    tasks_b = [
+        CompareTask("B", spec, args.out_b, engine_b, options_b)
+        for spec in game_specs(seeds, args.ai_b, args.opponent, sides)
+    ]
+    scheduled = interleave_tasks(tasks_a, tasks_b)
+    free_memory = getattr(args, "free_memory", 8)
+    memory_lock = threading.Lock()
+    print_lock = threading.Lock()
+
+    def one(task: CompareTask) -> tuple[CompareTask, dict]:
+        if not (task.out_dir / task.spec.name / RESULT_NAME).is_file():
+            with memory_lock:
+                wait_for_memory(free_memory)
+        result = play_game(
+            task.spec,
+            out_dir=task.out_dir,
+            map_name=args.map,
+            game=args.game,
+            data_dir=data_dir,
+            engine_dir=task.engine_dir,
+            minutes=args.minutes,
+            timeout=args.timeout,
+            unit_defs=unit_defs,
+            options=task.options,
+        )
+        run_facts = result["run"]
+        with print_lock:
+            print(
+                f"[{task.label}] {task.spec.name} {'ok' if result['ok'] else 'FAILED'}: "
+                f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
+                flush=True,
+            )
+        return task, result
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        outcomes = list(pool.map(one, scheduled))
+
+    failed: list[str] = []
+    for label, out_dir in (("A", args.out_a), ("B", args.out_b)):
+        teams = collect(out_dir)
+        teams.write_parquet(out_dir / TEAMS_NAME)
+        arm_outcomes = [result for task, result in outcomes if task.label == label]
+        arm_failed = [f"{label}:{result['game']}" for result in arm_outcomes if not result["ok"]]
+        failed += arm_failed
+        print(
+            f"[{label}] {len(arm_outcomes) - len(arm_failed)} of {len(arm_outcomes)} games ok; "
+            f"{teams.height} team rows ({out_dir})"
+        )
     if failed:
         print("failed: " + " ".join(failed))
     return 1 if failed else 0
