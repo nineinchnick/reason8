@@ -72,13 +72,7 @@ draw and two runs are compared by their games' means.
   measured, so one training says little about the recipe. The training that is
   shipped is the one that played best, confirmed against the bot before it on
   game seeds it was not chosen on: the best of several runs on one batch owes
-  part of its lead to chance. The policy the bot plays,
-  `neural_policy_v4_attention_seed1`, was shipped without a second training
-  and against runs of the bot before it played the day before, not in the same
-  batch: the maintainer's call on 2026-12-08, because its one training was
-  ahead at every minute judged in both setups and 1.8 points ahead on the
-  held-out test replays. The trainings of seeds 0 and 2 are played with it in
-  one batch afterwards, as the check this rule asks for.
+  part of its lead to chance.
 - **Win rate** is the goal measure. It needs whole games and many more of
   them, so it is reported when the bot plays games to the end, and it is what
   learning by playing optimises
