@@ -15,12 +15,13 @@ and 82% at 15:00 in between. The policy before it,
 `neural_policy_v2_no_strategy`, had 87% and 49% in games of the day before.
 Built metal counts finished units and structures still standing at the
 measurement time. These games were played with the bot's default options: the
-human-like limits on and up to 16 orders a decision.
-[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
-the result and the comparison rule. The policy's 68.8% accuracy on replays
-held out from training (67.1% for the policy before it) measures how often it
-predicts the players' next orders. Three trainings with nearly identical
-replay scores played differently in games.
+human-like limits on and up to 16 orders a decision. With the limits off and
+one order a decision it had 106%, 107%, 101% and 82% at 5:00, 10:00, 15:00 and
+20:00. [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
+records the result and the comparison rule. The policy's 68.8% accuracy on
+replays held out from training (67.1% for the policy before it) measures how
+often it predicts the players' next orders. Three trainings with nearly
+identical replay scores played differently in games.
 [Replay scores](../results.md#the-whole-game-all-minutes-policy_v2) and
 [comparison between trainings](../research/policy-on-whole-games.md).
 

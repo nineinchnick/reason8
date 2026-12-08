@@ -39,15 +39,15 @@ even).
 
 | setup                                               | 5:00 | 10:00 | 15:00 | 20:00 | what it measures                |
 | --------------------------------------------------- | ---- | ----- | ----- | ----- | ------------------------------- |
-| **Default lobby setup** (human limits on, 16-drag)  | 93%  | 87%   | 76%   | 49%   | playable lobby bot vs unlimited |
-| **Decisions alone** (limits off, 1 order at a time) | —    | 104%  | —     | 88%   | raw build choices vs stock BARb |
+| **Default lobby setup** (human limits on, 16-drag)  | 98%  | 95%   | 82%   | 50%   | playable lobby bot vs unlimited |
+| **Decisions alone** (limits off, 1 order at a time) | 106% | 107%  | 101%  | 82%   | raw build choices vs stock BARb |
 
 What those numbers hide:
 
 - **The two setups are very different opponents.** Stock BARb clicks at
   400–3,000 actions per minute with zero reaction delay. Under the default
   setup Reason8 is capped to human-like action speed and reaction delays,
-  which drops the exact same model from 104% / 88% to 87% / 49%. Comparing
+  which drops the exact same model from 107% / 82% to 95% / 50%. Comparing
   against `BARbLimited` (BARb under the same limits) isolates decision quality
   from the speed handicap.
 - **Built metal at 10:00 can flatter a passive bot.** Reason8 makes roughly
