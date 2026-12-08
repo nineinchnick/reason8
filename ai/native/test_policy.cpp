@@ -387,6 +387,9 @@ void TestMalformedFiles(const std::string& path)
 			shape[1] = shape[1].asInt() - 1;
 		}},
 		{"no heads", [](Json::Value& header) { header["shape"]["attention_heads"] = 0; }},
+		{"every entity attending", [](Json::Value& header) { header["shape"].removeMember("attention_nearest"); }},
+		{"as many attending as there are entities",
+			[](Json::Value& header) { header["shape"]["attention_nearest"] = reason8::policy::ENTITIES; }},
 	};
 	for (const auto& [what, change] : attentionChanges) {
 		error.clear();

@@ -40,7 +40,10 @@ The header holds:
   entities attend to each other has `attention_layers` and `attention_heads`,
   and with `attention_nearest` only that many entities attend, the nearest to
   the builder, the `attention_spots` nearest metal spots among them; a policy
-  without attention leaves these out.
+  without attention leaves these out. The library refuses a policy with
+  attention but without `attention_nearest` (or with one as large as all 544
+  entity slots): every entity attending would take many times the 5 ms a
+  decision may take.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
