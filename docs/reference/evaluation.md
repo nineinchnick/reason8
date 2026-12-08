@@ -9,22 +9,25 @@ and [machine-learning terms](architecture.md#the-terms).
 ## The shipped policy against BARb
 
 In the latest 20 games against stock BARb, the shipped policy
-(`neural_policy_v2_no_strategy`) had 87% of BARb's built metal at 10:00 and
-49% at 20:00 (95% intervals 82.3–92.4% and 41.5–59.1%), with 93% at 5:00 and
-76% at 15:00 in between. Built metal counts finished units and structures
-still standing at the measurement time. These games were played with the bot's
-default options: the human-like limits on and up to 16 orders a decision.
+(`neural_policy_v4_attention_seed1`) had 95% of BARb's built metal at 10:00
+and 50% at 20:00 (95% intervals 92.7–97.2% and 37.5–62.3%), with 98% at 5:00
+and 82% at 15:00 in between. The policy before it,
+`neural_policy_v2_no_strategy`, had 87% and 49% in games of the day before.
+Built metal counts finished units and structures still standing at the
+measurement time. These games were played with the bot's default options: the
+human-like limits on and up to 16 orders a decision.
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
-the result and the comparison rule. The policy's 67.1% accuracy on replays
-held out from training measures how often it predicts the players' next
-orders. Three trainings with nearly identical replay scores played differently
-in games. [Replay scores](../results.md#the-whole-game-all-minutes-policy_v2)
-and [comparison between trainings](../research/policy-on-whole-games.md).
+the result and the comparison rule. The policy's 68.8% accuracy on replays
+held out from training (67.1% for the policy before it) measures how often it
+predicts the players' next orders. Three trainings with nearly identical
+replay scores played differently in games.
+[Replay scores](../results.md#the-whole-game-all-minutes-policy_v2) and
+[comparison between trainings](../research/policy-on-whole-games.md).
 
 ## Running it
 
 ```sh
-# once: the AI with the neural policy neural_policy_v2_no_strategy (from
+# once: the AI with the neural policy neural_policy_v4_attention_seed1 (from
 # `reason8 policy export`; --policy for another), in a copy of the engine, on
 # our BARb library (built the first time, 5 to 7 minutes)
 uv run reason8 bot build --data-dir data/bar \

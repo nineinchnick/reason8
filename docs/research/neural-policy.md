@@ -22,8 +22,9 @@ against 82% for the rate of its kind of order.
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
 Attention between the entities nearest to the builder, played by the library,
-predicts players 1.8 points better than the policy the bot plays and builds no
-less metal against BARb at any minute judged, in both arms of limits
+predicts players 1.8 points better than the policy the bot played before and
+builds no less metal against BARb at any minute judged, in both arms of
+limits; the bot plays it now, from one training
 ([Attention between nearby entities](#attention-between-nearby-entities)).
 
 The single entities are what helps: without them the network is 1.2 points
@@ -490,10 +491,10 @@ on the 299 validation games:
 | multiply-adds a decision (million) | 3.3     | 15.2  |
 
 It is better at every game minute, by 1.0 to 2.4 points of top-1 against the
-policy the bot plays (`neural_policy_v2_no_strategy`; +1.8 over all steps,
-paired interval +1.7 to +2.0), and for every kind of builder; places and the
-stop answer change little. Its validation loss still fell over the last two
-epochs on every head but the facing, and the gap between training and
+policy the bot played before it (`neural_policy_v2_no_strategy`; +1.8 over all
+steps, paired interval +1.7 to +2.0), and for every kind of builder; places
+and the stop answer change little. Its validation loss still fell over the
+last two epochs on every head but the facing, and the gap between training and
 validation loss is about the network's without attention (0.04 for the answer,
 0.49 for the facing in both): 9.6 million training samples for 0.67 million
 weights, about 14 a weight.
