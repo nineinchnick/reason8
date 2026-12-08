@@ -2,16 +2,21 @@
 
 import argparse
 import json
+import math
 import threading
 
+import numpy as np
 import polars as pl
+import pytest
 
+from reason8.evaluation import fights as evaluation_fights
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation.games import (
     TEAM_SCHEMA,
     CompareTask,
     game_specs,
     interleave_tasks,
+    measure_again_many,
     parse_seeds,
     team_measures,
 )
@@ -110,16 +115,28 @@ def team_rows(seed, built):
 
 
 def test_pairs_and_shares():
-    rows = team_rows(1, (1100.0, 1000.0)) + team_rows(2, (900.0, 1000.0))
+    rows = team_rows(1, (1250.0, 1000.0)) + team_rows(2, (800.0, 1000.0))
     teams = pl.DataFrame(rows, schema=TEAM_SCHEMA)
     paired = pairs(teams)
     assert paired.height == 4
     assert set(paired["ai"]) == {"Reason8"} and set(paired["opponent"]) == {"BARb"}
     share, low, high = share_interval(paired, "built_metal")
-    assert share == 1.0 and low <= 1.0 <= high
-    assert share_interval(paired, "metal_income")[0] == 1.0
+    assert share == pytest.approx(1.0) and low < 1.0 < high
+    assert share_interval(paired, "metal_income")[0] == pytest.approx(1.0)
     assert seeds_for(paired, "built_metal") is None  # too few seeds to tell
     assert "| built_metal |" in report(teams)
+
+    # Per-game Student's t interval on raw teams (4 games -> df=3) matches t_quantile(3).
+    game_share, game_low, game_high = share_interval(teams, "built_metal")
+    expected_logs = np.log(np.array([1.25, 1.25, 0.8, 0.8]))
+    expected_half = (
+        evaluation_fights.t_quantile(3) * float(expected_logs.std(ddof=1)) / math.sqrt(4)
+    )
+    assert game_share == pytest.approx(1.0)
+    assert game_low == pytest.approx(math.exp(-expected_half))
+    assert game_high == pytest.approx(math.exp(expected_half))
+    # Per-game interval (df=3) is narrower than per-seed interval (df=1, t=12.71).
+    assert (game_high - game_low) < (high - low)
 
 
 def test_seeds_for_grows_with_the_spread():
@@ -230,3 +247,59 @@ def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(tmp_path
     teams_a = pl.read_parquet(out_a / evaluation_games.TEAMS_NAME)
     teams_b = pl.read_parquet(out_b / evaluation_games.TEAMS_NAME)
     assert teams_a.height == 8 and teams_b.height == 8
+
+
+def test_measure_again_many_reads_each_game_once(tmp_path, monkeypatch):
+    game_dir = tmp_path / "001-a"
+    game_dir.mkdir()
+    lines = state_lines([hit(3000, 0, "armcom", 2, "corak")])
+    lines[1:2] = [
+        snapshot(2850, [resources(0, 3.0, 30.0), resources(2, 4.0, 40.0)], []),
+        snapshot(3150, [resources(0, 9.0, 90.0), resources(2, 8.0, 80.0)], []),
+    ]
+    write_state(game_dir / evaluation_games.STATE_NAME, lines)
+    result = {
+        "game": "001-a",
+        "seed": 1,
+        "ais": ["Reason8", "BARb"],
+        "ok": True,
+        "teams": [
+            {
+                "seed": 1,
+                "game": "a",
+                "team": 0,
+                "ally_team": 0,
+                "ai": "Reason8",
+                "faction": "Armada",
+                "position": "P1",
+            },
+            {
+                "seed": 1,
+                "game": "a",
+                "team": 2,
+                "ally_team": 1,
+                "ai": "BARb",
+                "faction": "Cortex",
+                "position": "P9",
+            },
+        ],
+    }
+    (game_dir / evaluation_games.RESULT_NAME).write_text(json.dumps(result), encoding="utf-8")
+
+    read_calls = 0
+    real_read_records = evaluation_games.read_records
+
+    def counting_read_records(*args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return real_read_records(*args, **kwargs)
+
+    monkeypatch.setattr(evaluation_games, "read_records", counting_read_records)
+
+    measured = measure_again_many(tmp_path, UNIT_DEFS, [2900, 3200])
+    assert read_calls == 1
+    assert set(measured) == {2900, 3200}
+    at_early = measured[2900].sort("team")
+    at_late = measured[3200].sort("team")
+    assert at_early["metal_income"].to_list() == [3.0, 4.0]
+    assert at_late["metal_income"].to_list() == [9.0, 8.0]

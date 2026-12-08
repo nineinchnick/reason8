@@ -115,22 +115,32 @@ def game_specs(
     ]
 
 
-def team_measures(
-    state_path: Path,
+def _state_source(state_path: Path) -> Path:
+    """Prefer the converted Parquet tables next to a `.jsonl[.gz]` state file when present."""
+    if state_path.suffix == ".parquet":
+        return state_path
+    name = state_path.name
+    if name.endswith(".jsonl.gz"):
+        stem = state_path.with_name(name[: -len(".jsonl.gz")])
+    elif name.endswith(".jsonl"):
+        stem = state_path.with_suffix("")
+    else:
+        return state_path
+    required = ("game", "resources", "units", "events")
+    if all(tables.table_path(stem, table_name).is_file() for table_name in required):
+        return tables.table_path(stem, "game")
+    return state_path
+
+
+def _measures_from_snapshots(
+    contact: Mapping[int, int | None],
+    names: Mapping[str, str],
+    snapshots: Sequence[dict],
     unit_defs: Mapping[str, UnitDef],
+    *,
     window_frames: int = WINDOW_FRAMES,
     at_frame: int | None = None,
 ) -> dict[int, dict]:
-    """Per team: its first contact and its economy at the last snapshot before its opening
-    ends (first contact, or the opening window), or before `at_frame` for every team."""
-    contact = first_contact(read_fights(state_path))
-    names: dict[str, str] = {}
-    snapshots: list[dict] = []
-    for record in read_records(state_path, snapshots=True):
-        if record["t"] == "header":
-            names = record["unitdefs"]
-        elif record["t"] == "s":
-            snapshots.append(record)
     measures = {}
     for team, contact_frame in contact.items():
         if at_frame is not None:
@@ -166,6 +176,57 @@ def team_measures(
             "units": units,
         }
     return measures
+
+
+def team_measures(
+    state_path: Path,
+    unit_defs: Mapping[str, UnitDef],
+    window_frames: int = WINDOW_FRAMES,
+    at_frame: int | None = None,
+) -> dict[int, dict]:
+    """Per team: its first contact and its economy at the last snapshot before its opening
+    ends (first contact, or the opening window), or before `at_frame` for every team."""
+    source = _state_source(state_path)
+    contact = first_contact(read_fights(source))
+    names: dict[str, str] = {}
+    snapshots: list[dict] = []
+    for record in read_records(source, snapshots=True):
+        if record["t"] == "header":
+            names = record["unitdefs"]
+        elif record["t"] == "s":
+            snapshots.append(record)
+    return _measures_from_snapshots(
+        contact,
+        names,
+        snapshots,
+        unit_defs,
+        window_frames=window_frames,
+        at_frame=at_frame,
+    )
+
+
+def team_measures_at(
+    state_path: Path,
+    unit_defs: Mapping[str, UnitDef],
+    at_frames: Sequence[int],
+) -> dict[int, dict[int, dict]]:
+    """Measure every team at all requested `at_frames` in a single read of the game's state."""
+    unique_frames = list(dict.fromkeys(at_frames))
+    if not unique_frames:
+        return {}
+    source = _state_source(state_path)
+    contact = first_contact(read_fights(source))
+    names: dict[str, str] = {}
+    snapshots: list[dict] = []
+    for record in read_records(source, snapshots=True):
+        if record["t"] == "header":
+            names = record["unitdefs"]
+        elif record["t"] == "s":
+            snapshots.append(record)
+    return {
+        frame: _measures_from_snapshots(contact, names, snapshots, unit_defs, at_frame=frame)
+        for frame in unique_frames
+    }
 
 
 def play_game(
@@ -255,19 +316,34 @@ def play_game(
     return result
 
 
-def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int) -> pl.DataFrame:
-    """The team rows of every game played into `out_dir`, measured again from the kept state
-    files at the same frame for every team."""
-    rows = []
+def measure_again_many(
+    out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frames: Sequence[int]
+) -> dict[int, pl.DataFrame]:
+    """The team rows of every game played into `out_dir`, measured at every frame in `at_frames`
+    with a single read of each game's state (preferring Parquet tables when present)."""
+    unique_frames = list(dict.fromkeys(at_frames))
+    rows_by_frame: dict[int, list[dict]] = {frame: [] for frame in unique_frames}
+    if not unique_frames:
+        return {}
     for result_path in sorted(out_dir.glob(f"*/{RESULT_NAME}")):
         result = json.loads(result_path.read_text(encoding="utf-8"))
         if not result.get("ok"):
             continue
-        measures = team_measures(result_path.parent / STATE_NAME, unit_defs, at_frame=at_frame)
-        for team in result["teams"]:
-            if team["team"] in measures:
-                rows.append({**team, **measures[team["team"]]})
-    return pl.DataFrame(rows, schema=TEAM_SCHEMA)
+        by_frame = team_measures_at(result_path.parent / STATE_NAME, unit_defs, unique_frames)
+        for frame in unique_frames:
+            measures = by_frame[frame]
+            for team in result["teams"]:
+                if team["team"] in measures:
+                    rows_by_frame[frame].append({**team, **measures[team["team"]]})
+    return {
+        frame: pl.DataFrame(rows_by_frame[frame], schema=TEAM_SCHEMA) for frame in unique_frames
+    }
+
+
+def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int) -> pl.DataFrame:
+    """The team rows of every game played into `out_dir`, measured again from the kept state
+    files at the same frame for every team."""
+    return measure_again_many(out_dir, unit_defs, [at_frame])[at_frame]
 
 
 def collect(out_dir: Path) -> pl.DataFrame:
