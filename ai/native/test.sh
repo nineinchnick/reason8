@@ -45,23 +45,23 @@ fi
 mkdir -p "$work_dir"
 cd "$work_dir"
 
-# Compile test $1 and run it, on the vectors file $2 unless that is empty.
-# What follows is compiled and linked with it.
+# Compile test $1 and run it, on the vectors files $2 (separated by spaces)
+# unless that is empty. What follows is compiled and linked with it.
 check() {
-	local test=$1 vectors=$2
+	local test=$1 vectors=() file
+	read -ra vectors <<<"$2"
 	shift 2
 	"${compiler[@]}" "${options[@]}" "$here/$test.cpp" "$@" "${link_options[@]}" \
 		-o "$test$suffix"
 	if [ -z "$run" ]; then
 		return
 	fi
-	if [ -z "$vectors" ]; then
-		"./$test$suffix"
-	elif [ -n "$windows" ]; then
-		"./$test$suffix" "$(wslpath -w "$vectors")"
-	else
-		"./$test$suffix" "$vectors"
+	if [ -n "$windows" ]; then
+		for file in "${!vectors[@]}"; do
+			vectors[file]=$(wslpath -w "${vectors[file]}")
+		done
 	fi
+	"./$test$suffix" "${vectors[@]}"
 }
 
 check test_budget ""
