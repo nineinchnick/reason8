@@ -97,7 +97,7 @@ WORKERS = 6
 #: many games to a run of its queries, each worker with these threads and this memory.
 GAMES_PER_RUN = 5
 SQL_THREADS = 4
-SQL_MEMORY = "1GB"
+SQL_MEMORY = "2GB"
 #: Where DuckDB puts what does not fit in its memory, in the samples' directory.
 SQL_TEMPORARY = "duckdb-temporary"
 SECOND = army.SECOND
