@@ -1,10 +1,17 @@
 """Tests for `reason8 eval games` and `reason8 eval report` (no engine needed)."""
 
+import argparse
+import json
+import threading
+
 import polars as pl
 
+from reason8.evaluation import games as evaluation_games
 from reason8.evaluation.games import (
     TEAM_SCHEMA,
+    CompareTask,
     game_specs,
+    interleave_tasks,
     parse_seeds,
     team_measures,
 )
@@ -133,3 +140,93 @@ def test_team_measures_at_a_fixed_frame(tmp_path):
     # every team at the same frame, whatever its contact
     assert measures[0]["measured_frame"] == measures[2]["measured_frame"] == 3150
     assert measures[0]["contact_frame"] == 3000 and measures[0]["metal_income"] == 9.0
+
+
+def test_interleave_tasks_alternates_baseline_and_candidate(tmp_path):
+    specs_a = game_specs([1, 2], "Reason8", "BARb", ("Armada", "Cortex"))
+    specs_b = game_specs([1, 2], "Reason8", "BARb", ("Armada", "Cortex"))
+    tasks_a = [CompareTask("A", spec, tmp_path / "a", None, {"m": "off"}) for spec in specs_a]
+    tasks_b = [CompareTask("B", spec, tmp_path / "b", None, {"m": "on"}) for spec in specs_b]
+    scheduled = interleave_tasks(tasks_a, tasks_b)
+    assert [(task.label, task.spec.name) for task in scheduled] == [
+        ("A", "001-a"),
+        ("B", "001-a"),
+        ("A", "001-b"),
+        ("B", "001-b"),
+        ("A", "002-a"),
+        ("B", "002-a"),
+        ("A", "002-b"),
+        ("B", "002-b"),
+    ]
+
+
+def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(tmp_path, monkeypatch):
+    out_a = tmp_path / "baseline"
+    out_b = tmp_path / "candidate"
+    monkeypatch.setattr(evaluation_games, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+
+    memory_checks: list[float] = []
+    monkeypatch.setattr(evaluation_games, "wait_for_memory", lambda gb: memory_checks.append(gb))
+
+    call_order: list[tuple[str, str, dict]] = []
+    lock = threading.Lock()
+
+    def fake_play_game(spec, *, out_dir, options, engine_dir, **kwargs):
+        with lock:
+            call_order.append((out_dir.name, spec.name, dict(options or {})))
+        game_dir = out_dir / spec.name
+        game_dir.mkdir(parents=True, exist_ok=True)
+        built = (1000.0, 1000.0) if out_dir == out_a else (1200.0, 1000.0)
+        rows = [row for row in team_rows(spec.seed, built) if row["game"] == spec.game]
+        result = {
+            "game": spec.name,
+            "seed": spec.seed,
+            "ais": list(spec.ais),
+            "run": {"wall_seconds": 1.0, "peak_rss_mb": 100},
+            "teams": rows,
+            "ok": True,
+        }
+        (game_dir / evaluation_games.RESULT_NAME).write_text(json.dumps(result), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(evaluation_games, "play_game", fake_play_game)
+
+    args = argparse.Namespace(
+        data_dir=str(tmp_path),
+        game="BAR",
+        engine_dir=None,
+        engine_dir_a=None,
+        engine_dir_b=None,
+        map="Supreme Isthmus v2.1",
+        opponent="BARb",
+        sides=("Armada", "Cortex"),
+        seeds="2",
+        minutes=20.5,
+        jobs=1,  # single worker makes interleaving order deterministic
+        timeout=10,
+        free_memory=8,
+        ai_a="Reason8",
+        ai_option_a=["army_model=off"],
+        out_a=out_a,
+        ai_b="Reason8",
+        ai_option_b=["army_model=on"],
+        out_b=out_b,
+    )
+    assert evaluation_games.run_compare(args) == 0
+    assert [entry[:2] for entry in call_order] == [
+        ("baseline", "001-a"),
+        ("candidate", "001-a"),
+        ("baseline", "001-b"),
+        ("candidate", "001-b"),
+        ("baseline", "002-a"),
+        ("candidate", "002-a"),
+        ("baseline", "002-b"),
+        ("candidate", "002-b"),
+    ]
+    assert call_order[0][2]["army_model"] == "off"
+    assert call_order[1][2]["army_model"] == "on"
+    assert memory_checks == [8] * 8
+
+    teams_a = pl.read_parquet(out_a / evaluation_games.TEAMS_NAME)
+    teams_b = pl.read_parquet(out_b / evaluation_games.TEAMS_NAME)
+    assert teams_a.height == 8 and teams_b.height == 8

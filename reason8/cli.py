@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 from reason8.analysis import (
     apm,
@@ -146,6 +146,15 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         "play evaluation games and compare the AIs (ADR 0003)",
         [
             ("games", evaluation_games, "play paired 8v8 games and measure each team"),
+            (
+                "compare",
+                SimpleNamespace(
+                    __doc__=evaluation_games.run_compare.__doc__,
+                    add_arguments=evaluation_games.add_compare_arguments,
+                    run=evaluation_games.run_compare,
+                ),
+                "play baseline and candidate 8v8 games interleaved in one pool",
+            ),
             ("report", evaluation_report, "compare the evaluated AI with its opponent"),
             ("openings", evaluation_openings, "tell the bot's openings from human ones"),
             ("breakdown", evaluation_breakdown, "break each team's game down by minute"),
