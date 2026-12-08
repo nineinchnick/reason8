@@ -54,9 +54,11 @@ import gzip
 import json
 import shutil
 import statistics
+import threading
 import time
 import tomllib
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -487,7 +489,7 @@ def play_game(
         if measure_again and "measures" in result:
             records = bot_events.load(run_dir / "infolog.txt", (ai,), teams={BOT_TEAM})
             result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
-            result_path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+            _write_json_atomic(result_path, result)
         return result
     if game_dir.exists():
         shutil.rmtree(game_dir)
@@ -541,8 +543,14 @@ def play_game(
         ok = result["god_mode"] and result["orders_given"] == len(scenario.enemy.orders)
     shutil.rmtree(run_dir / "cache", ignore_errors=True)
     result["ok"] = ok
-    result_path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+    _write_json_atomic(result_path, result)
     return result
+
+
+def _write_json_atomic(path: Path, payload: Mapping) -> None:
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+    tmp_path.replace(path)
 
 
 def god_mode_on(infolog: Path) -> bool:
@@ -649,6 +657,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="10 (1 to 10, the default: the games of a comparison), 5-12 or 1,4,9",
     )
     parser.add_argument("--repeats", type=int, default=1, help="games per seed")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="games at a time (default 1; ~5-6 GB of RAM each)",
+    )
     parser.add_argument("--timeout", type=float, default=900, help="seconds per game")
     parser.add_argument(
         "--free-memory",
@@ -681,37 +695,50 @@ def play_scenario(
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
     options = parse_options(args.ai_option)
     out_dir.mkdir(parents=True, exist_ok=True)
-    failed = []
-    # one game at a time: a scenario is short, and its numbers are compared between games
-    for seed in parse_seeds(args.seeds):
-        for repeat in range(1, args.repeats + 1):
-            game_dir = out_dir / f"{seed:03d}-{repeat}"
-            if not (game_dir / RESULT_NAME).is_file():
+    jobs = max(1, getattr(args, "jobs", 1))
+    tasks = [
+        (seed, repeat) for seed in parse_seeds(args.seeds) for repeat in range(1, args.repeats + 1)
+    ]
+    memory_lock = threading.Lock()
+    print_lock = threading.Lock()
+
+    def one(task: tuple[int, int]) -> dict:
+        seed, repeat = task
+        game_dir = out_dir / f"{seed:03d}-{repeat}"
+        if not (game_dir / RESULT_NAME).is_file():
+            with memory_lock:
                 wait_for_memory(args.free_memory)
-            result = play_game(
-                scenario,
-                game_dir,
-                game=args.game,
-                ai=args.ai,
-                seed=seed,
-                data_dir=data_dir,
-                engine_dir=engine_dir,
-                timeout=args.timeout,
-                unit_defs=unit_defs,
-                measure_again=args.measure_again,
-                options=options,
-            )
-            run_facts = result["run"]
+        result = play_game(
+            scenario,
+            game_dir,
+            game=args.game,
+            ai=args.ai,
+            seed=seed,
+            data_dir=data_dir,
+            engine_dir=engine_dir,
+            timeout=args.timeout,
+            unit_defs=unit_defs,
+            measure_again=args.measure_again,
+            options=options,
+        )
+        run_facts = result["run"]
+        with print_lock:
             print(
                 f"{scenario.name} {result['game']} {'ok' if result['ok'] else 'FAILED'}: "
                 f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
                 flush=True,
             )
-            if not result["ok"]:
-                failed.append(f"{scenario.name} {result['game']}")
+        return result
+
+    if jobs == 1:
+        played = [one(task) for task in tasks]
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            played = list(pool.map(one, tasks))
+    failed = [f"{scenario.name} {result['game']}" for result in played if not result["ok"]]
     results = collect(out_dir)
     table = spread(results)
-    (out_dir / SPREAD_NAME).write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
+    _write_json_atomic(out_dir / SPREAD_NAME, table)
     print(f"{scenario.name}: {sum(1 for result in results if result.get('ok'))} games")
     print(spread_text(table))
     return failed

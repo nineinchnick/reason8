@@ -1,7 +1,9 @@
 """Tests for `reason8 eval scenario` (no engine needed)."""
 
+import argparse
 import json
 import re
+import threading
 
 import pytest
 
@@ -380,3 +382,94 @@ def test_spread_leaves_out_failed_games_and_missing_values():
     assert "extractors_lost      2         3     1.41        2        4" in scenario.spread_text(
         table
     )
+
+
+def test_play_scenario_parallel_jobs_and_memory_guard(tmp_path, monkeypatch):
+    parsed = parse_scenario("two-raiders", TEXT)
+    out_dir = tmp_path / "out"
+    # Pre-populate seed 1 so only seeds 2, 3, 4 trigger wait_for_memory.
+    existing_dir = out_dir / "001-1"
+    existing_dir.mkdir(parents=True)
+    existing_result = {
+        "scenario": parsed.name,
+        "game": "001-1",
+        "ok": True,
+        "run": {"wall_seconds": 1.0, "peak_rss_mb": 100},
+        "measures": dict.fromkeys(MEASURES, 0),
+    }
+    (existing_dir / scenario.RESULT_NAME).write_text(json.dumps(existing_result), encoding="utf-8")
+
+    memory_checks: list[float] = []
+    monkeypatch.setattr(scenario, "wait_for_memory", lambda gb: memory_checks.append(gb))
+
+    barrier = threading.Barrier(3, timeout=5)
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def fake_play_game(sc, game_dir, *, seed, **kwargs):
+        nonlocal active, max_active
+        result_path = game_dir / scenario.RESULT_NAME
+        if result_path.is_file():
+            return json.loads(result_path.read_text(encoding="utf-8"))
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            # Verify all 3 unplayed games run concurrently when jobs=3.
+            barrier.wait()
+            game_dir.mkdir(parents=True, exist_ok=True)
+            ok = seed != 3
+            result = {
+                "scenario": sc.name,
+                "game": game_dir.name,
+                "ok": ok,
+                "run": {"wall_seconds": 2.0, "peak_rss_mb": 200},
+                "measures": dict.fromkeys(MEASURES, seed),
+            }
+            result_path.write_text(json.dumps(result), encoding="utf-8")
+            return result
+        finally:
+            with state_lock:
+                active -= 1
+
+    monkeypatch.setattr(scenario, "play_game", fake_play_game)
+
+    args = argparse.Namespace(
+        data_dir=str(tmp_path),
+        game="Game 1",
+        engine_dir=None,
+        ai="Reason8",
+        seeds="4",
+        repeats=1,
+        jobs=3,
+        timeout=10,
+        free_memory=8,
+        measure_again=False,
+        ai_option=[],
+    )
+    failed = scenario.play_scenario(parsed, out_dir, args, UNIT_DEFS)
+    assert failed == ["two-raiders 003-1"]
+    assert max_active == 3
+    assert memory_checks == [8, 8, 8]
+    saved_spread = json.loads((out_dir / scenario.SPREAD_NAME).read_text(encoding="utf-8"))
+    assert saved_spread["extractors_lost"]["games"] == 3
+
+
+def test_scenario_cli_jobs_flag():
+    parser = argparse.ArgumentParser()
+    scenario.add_arguments(parser)
+    args = parser.parse_args(
+        [
+            "raid_on_extractors",
+            "--data-dir",
+            "data/bar",
+            "--game",
+            "BAR",
+            "--out",
+            "out",
+            "--jobs",
+            "6",
+        ]
+    )
+    assert args.jobs == 6
