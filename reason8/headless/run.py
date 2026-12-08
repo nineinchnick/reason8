@@ -35,6 +35,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Collection
 from pathlib import Path
 
 from reason8.replays import sdfz
@@ -54,6 +55,55 @@ BASE_SETTINGS = {
 
 #: The headless engine's file name: on Linux, and on Windows.
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")
+ISOLATED_CPUS_PATH = Path("/sys/devices/system/cpu/isolated")
+
+
+def parse_cpu_list(text: str) -> set[int]:
+    """Parse a Linux CPU list such as ``0-3,8`` into a set of CPU numbers."""
+    cpus: set[int] = set()
+    for part in text.strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_text, end_text = part.split("-", 1)
+            cpus.update(range(int(start_text), int(end_text) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def isolated_cpus(path: Path | None = None) -> set[int]:
+    """CPUs excluded from the kernel scheduler via ``isolcpus``, or empty if none/unavailable."""
+    target = ISOLATED_CPUS_PATH if path is None else path
+    try:
+        return parse_cpu_list(target.read_text(encoding="utf-8"))
+    except OSError:
+        return set()
+
+
+def allowed_cpus(isolated_path: Path | None = None) -> set[int] | None:
+    """Online CPUs available to this process minus any isolated CPUs, or None if unsupported."""
+    if not hasattr(os, "sched_getaffinity"):
+        return None
+    return set(os.sched_getaffinity(0)) - isolated_cpus(isolated_path)
+
+
+def resolve_cpu_affinity(
+    cpu_affinity: Collection[int] | str | None = None,
+    isolated_path: Path | None = None,
+) -> set[int] | None:
+    """CPU set to pin the headless engine to on Linux, or None to inherit the parent's."""
+    if not hasattr(os, "sched_setaffinity"):
+        return None
+    if cpu_affinity is not None:
+        cpus = parse_cpu_list(cpu_affinity) if isinstance(cpu_affinity, str) else set(cpu_affinity)
+        return cpus or None
+    isolated = isolated_cpus(isolated_path)
+    if not isolated:
+        return None
+    allowed = allowed_cpus(isolated_path)
+    return allowed or None
 
 
 def headless_executable(engine_dir: Path) -> Path | None:
@@ -134,7 +184,7 @@ def desyncs(infolog: Path) -> tuple[int, int | None]:
     return len(frames), (min(frames) if frames else None)
 
 
-def play(args: argparse.Namespace) -> dict:
+def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None = None) -> dict:
     data_dir = Path(args.data_dir).resolve()
     target = Path(args.target).resolve()
     is_replay = target.suffix.lower() in (".sdfz", ".sdf")
@@ -221,6 +271,15 @@ def play(args: argparse.Namespace) -> dict:
     environment = {**os.environ, "SPRING_DATADIR": str(data_dir)}
     if windows:
         environment["WSLENV"] = wslenv_with(environment.get("WSLENV", ""), "SPRING_DATADIR/p")
+    requested_affinity = (
+        cpu_affinity if cpu_affinity is not None else getattr(args, "cpu_affinity", None)
+    )
+    target_cpus = None if windows else resolve_cpu_affinity(requested_affinity)
+
+    def apply_affinity() -> None:
+        assert target_cpus is not None
+        os.sched_setaffinity(0, target_cpus)
+
     start_time = time.monotonic()
     timed_out = False
     with (run_dir / "stdout.txt").open("w") as stdout_file:
@@ -231,6 +290,7 @@ def play(args: argparse.Namespace) -> dict:
             stderr=subprocess.STDOUT,
             env=environment,
             start_new_session=True,
+            preexec_fn=apply_affinity if target_cpus else None,
         )
         peak_threads = 0
         deadline = start_time + args.timeout
@@ -447,10 +507,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--max-frame", type=int, default=0, help="replay: stop at this frame")
     parser.add_argument("--out", help="copy the state file here")
+    parser.add_argument(
+        "--cpu-affinity",
+        default=None,
+        help="Linux CPU list (e.g. 0-3,8); default excludes isolated CPUs",
+    )
 
 
-def run(args: argparse.Namespace) -> int:
-    result = play(args)
+def run(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None = None) -> int:
+    result = play(args, cpu_affinity=cpu_affinity)
     print(json.dumps(result, indent=1))
     ok = result["exit_code"] == 0 and not result["timed_out"] and not result["desyncs"]
     return 0 if ok else 1
