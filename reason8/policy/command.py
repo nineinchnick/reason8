@@ -130,6 +130,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="compile the network with torch.compile during training",
     )
+    trainer.add_argument(
+        "--loss-weighting",
+        choices=("uniform", "frequency", "sqrt"),
+        default=None,
+        help="how to weight per-head losses (default: uniform)",
+    )
+    trainer.add_argument(
+        "--scaled-pointers",
+        action="store_true",
+        help="scale pointer dot products by 1/sqrt(query_dim)",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -209,6 +220,7 @@ def run(args: argparse.Namespace) -> int:
             ("attention_nearest", "attention_nearest"),
             ("attention_spots", "attention_spots"),
             ("patience", "patience"),
+            ("loss_weighting", "loss_weighting"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
@@ -217,6 +229,7 @@ def run(args: argparse.Namespace) -> int:
         config.use_entities = not args.no_entities
         config.use_strategy = not args.no_strategy
         config.compile = args.compile
+        config.scaled_pointers = args.scaled_pointers
         path = training.train(args.samples, args.out, config)
         print(path)
         return 0

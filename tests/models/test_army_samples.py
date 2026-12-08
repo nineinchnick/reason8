@@ -92,6 +92,31 @@ def test_network_learns_and_leaves_given_units_out():
     assert (out["threat"][~batch["threats_mask"]] < -1e8).all()
 
 
+def test_scaled_pointers_scales_army_dot_products_and_preserves_legacy_shapes():
+    unscaled, inputs = export.synthetic_model(seed=1)
+    scaled_shape = unscaled.shape.__class__(**{**unscaled.shape.to_json(), "scaled_pointers": True})
+    scaled = unscaled.__class__(scaled_shape)
+    scaled.load_state_dict(unscaled.state_dict())
+    batch = training.to_tensors(export.synthetic_batch(inputs, 4, seed=2), pin=False)
+    with torch.no_grad():
+        out_unscaled = unscaled(batch)
+        out_scaled = scaled(batch)
+    factor = scaled.shape.query**-0.5
+    assert torch.allclose(
+        out_scaled["threat"][batch["threats_mask"]],
+        out_unscaled["threat"][batch["threats_mask"]] * factor,
+        atol=1e-5,
+    )
+    assert torch.allclose(
+        out_scaled["anchor"][out_unscaled["anchor_valid"]],
+        out_unscaled["anchor"][out_unscaled["anchor_valid"]] * factor,
+        atol=1e-5,
+    )
+    legacy_json = unscaled.shape.to_json()
+    legacy_json.pop("scaled_pointers")
+    assert unscaled.shape.__class__.from_json(legacy_json).scaled_pointers is False
+
+
 class _View:
     def __init__(self, unit_ids, classes):
         self.army = {"unit_id": np.array(unit_ids), "class": np.array(classes)}
