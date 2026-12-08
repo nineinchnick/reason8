@@ -483,9 +483,9 @@ the builder attend to each other
 ([`neural-policy.md`](../research/neural-policy.md#attention-between-nearby-entities)),
 which `bot build` installs by default; `--policy <name>` builds it with
 another (next section). A candidate to replace it is trained at least twice
-and each training played; this one was shipped from one training, with the
-trainings of seeds 0 and 2 to follow as a check
-([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
+and each training played
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)); this
+one was shipped from one training, by the maintainer's choice.
 
 ## Exporting for the bot and building it
 
