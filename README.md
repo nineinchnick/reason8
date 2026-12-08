@@ -146,44 +146,107 @@ the commands of each usual task in order.
 
 ## Roadmap
 
-The same two methods apply to all three areas of play. Work focuses on
-whichever area holds the bot back.
+Work moves through four sequential phases with explicit **exit gates**. Each
+phase has a clear goal in BAR terms and measurable numbers that decide when it
+is done; features from later phases stay parked until the current gate passes.
 
-The methods
+The same two learning methods apply across the phases
 ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
 
-1. **Copy players.** A model is trained to predict what players did in
-   replays. This gives human strategies, but only as good as the average
-   player, and with no sense of what wins.
-2. **Learn from the bot's own games.** The model is improved from the outcomes
-   of headless games it plays itself, under the same limits. An area moves to
-   this method when copying players is not enough.
+1. **Copy players (imitation).** Train a model to predict what players did in
+   replays. This teaches human openings and unit choices, but only up to an
+   average player's level and with no sense of what wins.
+2. **Learn from the bot's own games (reinforcement learning).** Improve the
+   model from outcomes of headless games and scenarios it plays itself, using
+   a value head (a network output estimating who is ahead). Move an area here
+   as soon as copying players stops paying off.
 
-The areas:
+### Phase 1: Match BARb's economy and stop collapsing past 10:00 *(current)*
 
-Building: what to build, where, and on what to work
-: *Goal:* an economy at least as large as stock BARb's at 10:00 and 20:00.
-  *Now:* a network trained by copying players decides what idle builders and
-  factories do. In the latest comparison, the gap grew from 10:00 to 20:00.
+Goal
+: Keep growing from 10:00 to 20:00 without starving builders behind BARb's
+  army spam, leaving factories idle, overflowing metal storage or losing
+  builders on the way to expansions.
 
-The army: react to the enemy and win fights
-: *Goal:* the bot keeps what it builds and holds its expansions against stock
-  BARb. *Now:* BARb's own code commands the army. A model that copies players'
-  answers to threats loses more than BARb's army does, so this area is moving
-  to learning from the bot's own games.
+Key work
+: Fix the C++ execution bottlenecks (command governor priority and refill
+  math, builder/commander retreat under fire, factory repeat/idle delays), fix
+  train/play input mismatches (radar blips, dying units, extractors), give
+  factories queue visibility, and land entity-to-entity attention with
+  balanced multi-head loss weighting.
 
-The map and the team
-: *Goal:* choosing which areas to hold, and playing with teammates: answering
-  help requests, joining raids, following the captain. *Now:* not started,
-  apart from sharing builders with teammates and map pings.
+Exit gate (default options, 20+20 interleaved games on Supreme Isthmus)
+: - Built metal **≥ 95% of stock BARb at 10:00** and **≥ 85% at 20:00**
+    (currently 87% / 49%).
+  - Metal full-storage time **< 10%** in minutes 15–20.
+  - Fighter metal built **≥ 85% of BARb's** at 20:00.
 
-One network is to decide all of it, with a part of its own for each area
-([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md)).
-The measures and the current numbers are in
+### Phase 2: Win full games across all three maps
+
+Goal
+: Close out full games to victory against `BARbLimited` and stock BARb on
+  Supreme Isthmus, All That Glitters and Rosetta — not just survive to 20:30.
+
+Key work
+: Add full-game win-rate mode to the evaluation harness (removing
+  `deathmode=neverend` with a 45–60 minute cap), evaluate on all three maps
+  including sea starts, fix >50 ms frame stalls in the native library, prune
+  hand-written override rules that fight the policy, and measure
+  human-likeness on the neural policy.
+
+Exit gate (full games to win/loss, default options, all three maps)
+: - **≥ 50% win rate vs `BARbLimited`** (at least 40 games, 95% lower bound
+    above 40%).
+  - **≥ 35% win rate vs stock BARb**.
+  - Zero bot-side decision stalls above 50 ms.
+  - Human-likeness score measured and recorded in
+    [`evaluation.md`](docs/reference/evaluation.md).
+
+### Phase 3: Own army control and learning from the bot's own games
+
+Goal
+: Turn off BARb's military manager so Reason8 commands its own army, holds its
+  expansions, and improves from its own games rather than pure imitation.
+
+Key work
+: Add a value head estimating win probability / economy lead, apply
+  outcome-weighted or advantage-weighted updates anchored to human play, and
+  train army decisions in fast scripted scenarios and full games where combat
+  trades and survival give direct feedback.
+
+Exit gate (BARb military manager off, default options, all three maps)
+: - **≥ 50% win rate vs stock BARb** under human-like limits.
+  - Fight exchange share and extractors lost per threat **at least as good as
+    BARb's** in `eval fights` and scripted scenarios.
+
+### Phase 4: Human-like lobby play, team coordination and upkeep
+
+Goal
+: Play convincingly alongside and against human players in real 8v8 lobbies.
+
+Key work
+: Tune action-budget priority and reaction realism, answer teammate pings and
+  coordinate raids/unit sharing, and run automated periodic retraining after
+  major balance patches.
+
+Exit gate
+: - Finished-build human-likeness classifier **≤ 60% accuracy** (near the 50%
+    indistinguishable mark).
+  - Measurable positive effect of team ping responses in 8v8 games.
+  - One automated end-to-end post-patch retrain verified.
+
+### Parked until earlier phases pass
+
+To avoid spending compute and engineering time on polish while core play is
+below BARb parity, the following stay parked until their phase is active:
+extra team-coordination rules (pings beyond what exists, sharing non-builder
+units), bulk re-simulation of thousands more replays while existing format-8
+data is under-used, chasing small (< 2 point) offline replay-accuracy gains
+without an in-game hypothesis, and pure-imitation army tweaks.
+
+PvE modes (Scavengers, Raptors) and free-for-all games remain out of scope.
+Current measurements live in [`docs/README.md`](docs/README.md) and
 [`evaluation.md`](docs/reference/evaluation.md).
-
-PvE modes (Scavengers, Raptors) and free-for-all games are out of scope for
-now.
 
 ## Read more
 
