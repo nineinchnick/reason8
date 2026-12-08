@@ -56,7 +56,17 @@ SPOT_STATES = 4
 FACINGS = 4
 NEGATIVE = -1e9
 #: The squared distance of an entity that is not there, beyond every one that is.
-FARTHEST = torch.iinfo(torch.int64).max
+#: Leaves 10 bits of headroom for the slot tie-breaker used by `_nearest_indices`.
+FARTHEST = 1 << 50
+#: Multiplier separating squared map distance from the slot index tie-breaker (> 544 slots).
+SLOT_STRIDE = 1024
+
+
+def _nearest_indices(distance: torch.Tensor, count: int) -> torch.Tensor:
+    """Indices of the `count` smallest distances along dim 1, ties broken by lower slot."""
+    slots = torch.arange(distance.shape[1], device=distance.device, dtype=torch.int64).unsqueeze(0)
+    key = distance * SLOT_STRIDE + slots
+    return torch.topk(key, count, dim=1, largest=False, sorted=True).indices
 
 
 @dataclass
@@ -369,13 +379,13 @@ class Policy(nn.Module):
                 first = rows.shape[1] - entities["spots"].shape[1]
                 spot_distance = distance[:, first:]
                 ahead = torch.zeros_like(spot_distance, dtype=torch.bool)
-                ahead.scatter_(1, spot_distance.argsort(dim=1, stable=True)[:, :spots], True)
-                ahead &= entities["spots_present"]
+                ahead = ahead.scatter(1, _nearest_indices(spot_distance, spots), True)
+                ahead = ahead & entities["spots_present"]
                 # the nearest spots go first, then the nearest of everything else
                 distance = torch.cat(
                     [distance[:, :first], spot_distance.masked_fill(ahead, -1)], dim=1
                 )
-            chosen = distance.argsort(dim=1, stable=True)[:, :nearest]
+            chosen = _nearest_indices(distance, nearest)
             tokens = torch.gather(rows, 1, chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1]))
             attending = torch.gather(present, 1, chosen)
         else:
