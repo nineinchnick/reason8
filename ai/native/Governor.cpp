@@ -205,7 +205,8 @@ struct Governor {
 	int teamId = -1;
 	int minute = 0;
 	std::unique_ptr<Throttle<HeldCommand>> throttle;
-	std::unordered_map<int, bool> mobileDefs;  // unit def -> can move
+	std::unordered_map<int, bool> mobileDefs;   // unit def -> can move
+	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	CommandObserver observer;                  // told of every unit command sent to the engine
@@ -284,6 +285,20 @@ bool IsMobile(Governor& governor, int unitId)
 	return mobile;
 }
 
+bool IsEconomyUnit(Governor& governor, int unitId)
+{
+	const int defId = governor.inner->Unit_getDef(governor.skirmishAIId, unitId);
+	const auto found = governor.economyDefs.find(defId);
+	if (found != governor.economyDefs.end()) {
+		return found->second;
+	}
+	const bool economy = defId >= 0
+		&& (governor.inner->UnitDef_isBuilder(governor.skirmishAIId, defId)
+			|| governor.inner->UnitDef_getBuildSpeed(governor.skirmishAIId, defId) > 0.f);
+	governor.economyDefs[defId] = economy;
+	return economy;
+}
+
 int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId, int topic, void* data)
 {
 	Governor& governor = *governors.at(skirmishAIId);
@@ -308,8 +323,9 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	// unit's orders replace each other.
 	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
 	const bool supersedes = collapsible && (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) == 0;
+	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, common->unitId);
 	return governor.throttle->Submit(
-		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held));
+		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority);
 }
 
 Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)

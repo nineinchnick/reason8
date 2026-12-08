@@ -220,12 +220,14 @@ struct Tally {
 };
 
 /* Holds the commands that do not fit the budget and sends them later, in the
- * order they were given. Commands to one unit keep their order; a unit with a
- * held command has every later command held behind it. A new order that
+ * order they were given, draining high-priority commands (builders, factories)
+ * ahead of normal-priority ones. Commands to one unit keep their order; a unit
+ * with a held command has every later command held behind it. A new order that
  * replaces a unit's queue (`supersedes`) takes the place of the held orders to
  * that unit that it would replace (`collapsible`), since they would be gone as
- * soon as it arrived. When `capacity` commands are held, the oldest is
- * dropped and counted. */
+ * soon as it arrived. When `capacity` commands are held, the oldest
+ * normal-priority command is dropped first so economy orders are not evicted
+ * by military spam. */
 template <typename Payload>
 class Throttle {
 public:
@@ -238,7 +240,8 @@ public:
 
 	/* A command given at `frame`; returns the engine's result when it was sent
 	 * at once, 0 when it is held. */
-	int Submit(int frame, int unitId, Kind kind, bool supersedes, bool collapsible, Payload payload)
+	int Submit(int frame, int unitId, Kind kind, bool supersedes, bool collapsible, Payload payload,
+		bool highPriority = false)
 	{
 		Count([](Tally& tally) { ++tally.seen; });
 		if (supersedes && heldByUnit.count(unitId) != 0) {
@@ -256,45 +259,52 @@ public:
 			Count([](Tally& tally) { ++tally.sentAtOnce; });
 			return Dispatch(unitId, frame, kind, payload);
 		}
-		if (held.size() >= capacity) {
+		if (capacity == 0) {
 			Count([](Tally& tally) { ++tally.dropped; });
-			Forget(held.front().unitId);
-			held.pop_front();
+			return 0;
+		}
+		if (held.size() >= capacity) {
+			auto victim = std::find_if(held.begin(), held.end(), [](const Entry& entry) { return !entry.highPriority; });
+			if (victim == held.end()) {
+				if (!highPriority) {
+					Count([](Tally& tally) { ++tally.dropped; });
+					return 0;
+				}
+				victim = held.begin();
+			}
+			Count([](Tally& tally) { ++tally.dropped; });
+			Forget(victim->unitId);
+			held.erase(victim);
 		}
 		Count([](Tally& tally) { ++tally.deferred; });
 		++heldByUnit[unitId];
-		held.push_back({unitId, frame, kind, collapsible, std::move(payload)});
+		held.push_back({unitId, frame, kind, collapsible, highPriority, std::move(payload)});
 		return 0;
 	}
 
-	/* Sends what fits at `frame`, oldest first. Call once a frame, before the AI
-	 * gives that frame's commands. */
+	/* Sends what fits at `frame`, draining high-priority commands (builders,
+	 * factories) ahead of normal-priority ones with 3:1 weighted fair sharing
+	 * so military commands cannot starve behind sustained economy bursts.
+	 * Call once a frame, before the AI gives that frame's commands. */
 	void Update(int frame)
 	{
-		if (held.empty()) {
-			return;
-		}
-		std::unordered_set<int> blocked;
-		for (auto it = held.begin(); it != held.end();) {
-			if (blocked.count(it->unitId) != 0) {
-				++it;
+		while (!held.empty()) {
+			const bool preferHigh = highPriorityStreak < HIGH_PRIORITY_BURST;
+			const DrainResult first = DrainOne(frame, preferHigh);
+			if (first.sent) {
+				if (first.counted) {
+					highPriorityStreak = preferHigh ? highPriorityStreak + 1 : 0;
+				}
 				continue;
 			}
-			if (counter.Counts(it->unitId, frame, it->kind) && !counter.Fits(frame)) {
-				blocked.insert(it->unitId);
-				++it;
+			const DrainResult second = DrainOne(frame, !preferHigh);
+			if (second.sent) {
+				if (second.counted) {
+					highPriorityStreak = preferHigh ? 0 : highPriorityStreak;
+				}
 				continue;
 			}
-			const int delay = frame - it->frame;
-			Count([delay](Tally& tally) {
-				++tally.sentLater;
-				tally.worstDelay = std::max(tally.worstDelay, delay);
-			});
-			if (Dispatch(it->unitId, frame, it->kind, it->payload) != 0) {
-				Count([](Tally& tally) { ++tally.failed; });
-			}
-			Forget(it->unitId);
-			it = held.erase(it);
+			break;
 		}
 	}
 
@@ -321,8 +331,45 @@ private:
 		int frame;  // when the AI gave it
 		Kind kind;
 		bool collapsible;
+		bool highPriority;
 		Payload payload;
 	};
+
+	struct DrainResult {
+		bool sent = false;
+		bool counted = false;
+	};
+
+	DrainResult DrainOne(int frame, bool wantHighPriority)
+	{
+		std::unordered_set<int> blocked;
+		for (auto it = held.begin(); it != held.end(); ++it) {
+			if (blocked.count(it->unitId) != 0) {
+				continue;
+			}
+			if (it->highPriority != wantHighPriority) {
+				blocked.insert(it->unitId);
+				continue;
+			}
+			if (counter.Counts(it->unitId, frame, it->kind) && !counter.Fits(frame)) {
+				blocked.insert(it->unitId);
+				continue;
+			}
+			const int delay = frame - it->frame;
+			Count([delay](Tally& tally) {
+				++tally.sentLater;
+				tally.worstDelay = std::max(tally.worstDelay, delay);
+			});
+			bool counted = false;
+			if (Dispatch(it->unitId, frame, it->kind, it->payload, &counted) != 0) {
+				Count([](Tally& tally) { ++tally.failed; });
+			}
+			Forget(it->unitId);
+			held.erase(it);
+			return {true, counted};
+		}
+		return {};
+	}
 
 	template <typename Change>
 	void Count(Change change)
@@ -331,13 +378,17 @@ private:
 		change(minute);
 	}
 
-	int Dispatch(int unitId, int frame, Kind kind, Payload& payload)
+	int Dispatch(int unitId, int frame, Kind kind, Payload& payload, bool* countedOut = nullptr)
 	{
-		if (counter.Record(unitId, frame, kind)) {
+		const bool counted = counter.Record(unitId, frame, kind);
+		if (counted) {
 			Count([frame](Tally& tally) {
 				++tally.actions;
 				tally.actionFrames.push_back(frame);
 			});
+		}
+		if (countedOut != nullptr) {
+			*countedOut = counted;
 		}
 		return send(payload);
 	}
@@ -350,11 +401,14 @@ private:
 		}
 	}
 
+	static constexpr int HIGH_PRIORITY_BURST = 3;
+
 	ActionCounter counter;
 	std::size_t capacity;
 	Send send;
 	std::list<Entry> held;
 	std::unordered_map<int, int> heldByUnit;
+	int highPriorityStreak = 0;
 	Tally total;
 	Tally minute;
 };
