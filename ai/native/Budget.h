@@ -62,12 +62,12 @@ inline std::vector<Window> Band30To40()
  * new unit at once.
  *
  * Every window is kept exactly, and spending is paced too: each window also
- * has a bucket that holds up to a quarter of its cap and refills at the rate
- * that spends the other three quarters evenly over the window. An action
- * needs a whole token in every bucket. Without pacing a busy AI spends a
- * window's cap in a few seconds and then has to wait for the rest of it: in a
- * test with a command every other frame, two minutes at a time once the
- * 5-minute budget was used up. Paced, it acts every second or two. */
+ * has a small burst bucket (up to 5 tokens, or a quarter of its cap when
+ * smaller) and refills at `(cap - size) / frames`. Keeping `size + refill ==
+ * cap` guarantees the bucket can never overspend a sliding window (avoiding
+ * minute-long stalls under saturation) while capping `size` at 5 keeps
+ * sustained throughput at 98% of the 5-minute cap (49 of 50 APM). An action
+ * needs a whole token in every bucket. Paced, it acts every second or two. */
 class ActionCounter {
 public:
 	explicit ActionCounter(std::vector<Window> windows) : windows(std::move(windows))
@@ -75,7 +75,7 @@ public:
 		for (const Window& window : this->windows) {
 			longest = std::max(longest, window.frames);
 			Bucket bucket;
-			bucket.size = std::max(1.0, window.cap / 4.0);
+			bucket.size = std::min(5.0, std::max(1.0, window.cap / 4.0));
 			const double refill = window.cap > bucket.size ? window.cap - bucket.size : window.cap;
 			bucket.perFrame = refill / window.frames;
 			bucket.tokens = bucket.size;
