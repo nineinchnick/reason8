@@ -1,19 +1,19 @@
 """The policy's file for the bot's library, and the test vectors the library is checked with.
 
-The library evaluates the network in plain C++ (``ai/native/Policy.h``), without PyTorch.
-`export` writes a trained network (`reason8.policy.training`) to a file it reads itself,
-format ``reason8.neural-policy/2`` (format 1 was the same without attention between the
-entities: the library still reads it):
+The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), without PyTorch.
+`export` writes a trained network (`reason8.policy.training`) to a single ``.r8onnx`` bundle
+(format ``reason8.neural-policy-onnx/1``, ``docs/reference/policy-file.md``):
 
-- the magic bytes ``R8POLICY``, then the length of the header as a little-endian 32-bit
+- the magic bytes ``R8ONNX01``, then the length of the header as a little-endian 32-bit
   number;
 - the header, JSON: the network's shape, what its inputs are (the answers, the vector's
   numbers and categories by name, the unit types of the entities, the extractors, the
   work tasks), the samples' sizes and the state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
   the entities of that format; a file without it is of format 7), the skill quantiles of
-  training, and for every tensor its name, shape and where its numbers start;
-- the numbers of every tensor, little-endian 32-bit floats, row-major.
+  training, the weight count, and for each of the four ONNX subgraphs (``encode``,
+  ``order``, ``heads``, ``cell``) its byte offset and size;
+- the concatenated serialized ONNX subgraph bytes.
 
 `write_vectors` writes test vectors: decisions with their inputs, encoded as
 `reason8.policy.samples` stores a sample, and every head's logits as the network computes
@@ -36,6 +36,8 @@ from typing import Any
 
 import numpy as np
 import torch
+from torch import nn
+from torch.nn import functional
 
 from reason8.context import inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
@@ -43,9 +45,10 @@ from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 
-FORMAT = "reason8.neural-policy/2"
-MAGIC = b"R8POLICY"
-SUFFIX = ".r8policy"
+FORMAT = "reason8.neural-policy-onnx/1"
+MAGIC = b"R8ONNX01"
+SUFFIX = ".r8onnx"
+ONNX_OPSET = 18
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "policy_vectors.json"
 #: The same for a small network whose entities attend to each other.
 ATTENTION_VECTORS = VECTORS.with_name("policy_attention_vectors.json")
@@ -71,14 +74,8 @@ def _header(
     inputs: Mapping[str, Any],
     extra: Mapping[str, Any],
     entities_format: int | None = None,
-) -> tuple[dict[str, Any], list[np.ndarray]]:
-    tensors, arrays, offset = [], [], 0
-    for name, tensor in model.state_dict().items():
-        array = np.ascontiguousarray(tensor.detach().cpu().float().numpy(), dtype="<f4")
-        tensors.append({"name": name, "shape": list(array.shape), "offset": offset})
-        arrays.append(array)
-        offset += array.size
-    header = {
+) -> dict[str, Any]:
+    header: dict[str, Any] = {
         "format": FORMAT,
         "shape": model.shape.to_json(),
         "inputs": {
@@ -100,12 +97,299 @@ def _header(
             "distance_scale": network.DISTANCE_SCALE,
         },
         **extra,
-        "tensors": tensors,
-        "floats": offset,
     }
     if entities_format is not None:
         header["settings"]["state_format"] = entities_format
-    return header, arrays
+    return header
+
+
+class _EncodeGraph(nn.Module):
+    """Subgraph 1: encode one decision's inputs once for every order of its batch."""
+
+    def __init__(self, policy: network.Policy) -> None:
+        super().__init__()
+        self.policy = policy
+
+    def forward(self, *args: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        batch = dict(zip(SAMPLE_ARRAYS, args, strict=True))
+        torso, entities = self.policy.encode(batch)
+        units_key = self.policy.unit_key(entities["units"])
+        features_key = self.policy.feature_key(entities["features"])
+        spots_key = self.policy.spot_key(entities["spots"])
+        target_keys = torch.cat([units_key, features_key], dim=1)
+        target_present = torch.cat([entities["units_present"], entities["features_present"]], dim=1)
+        target_offsets = torch.cat(
+            [
+                torch.stack([batch["units_dx"], batch["units_dz"]], dim=-1),
+                torch.stack([batch["features_dx"], batch["features_dz"]], dim=-1),
+            ],
+            dim=1,
+        ).float()
+        special = self.policy.special_anchors.unsqueeze(0).expand(torso.shape[0], -1, -1)
+        anchor_entities = torch.cat([special, entities["units"], entities["spots"]], dim=1)
+        anchor_keys = torch.cat([self.policy.special_key(special), units_key, spots_key], dim=1)
+        friendly = entities["units_present"] & (batch["units_side"] <= 1)
+        anchor_static_valid = torch.cat(
+            [
+                torch.ones_like(friendly[:, :1]),
+                torch.zeros_like(friendly[:, :1]),
+                friendly,
+                entities["spots_present"],
+            ],
+            dim=1,
+        )
+        return (
+            torso,
+            anchor_entities,
+            target_keys,
+            spots_key,
+            anchor_keys,
+            target_present,
+            entities["spots_present"],
+            anchor_static_valid,
+            target_offsets,
+        )
+
+
+class _OrderGraph(nn.Module):
+    """Subgraph 2: compute the state and answer logits for one order of a batch."""
+
+    def __init__(self, policy: network.Policy) -> None:
+        super().__init__()
+        self.policy = policy
+
+    def forward(
+        self,
+        torso: torch.Tensor,
+        previous_answer: torch.Tensor,
+        previous_dx: torch.Tensor,
+        previous_dz: torch.Tensor,
+        previous_has_place: torch.Tensor,
+        position: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        previous_what = previous_answer.clamp(0, self.policy.shape.answers)
+        pos = position.clamp(0, samples.SEQUENCE - 1)
+        dx = previous_dx / network.DISTANCE_SCALE * previous_has_place
+        dz = previous_dz / network.DISTANCE_SCALE * previous_has_place
+        previous_place = torch.stack([dx, dz, previous_has_place], dim=-1)
+        state = torso + self.policy.previous(
+            torch.cat(
+                [self.policy.answer(previous_what), previous_place, self.policy.position(pos)],
+                dim=-1,
+            )
+        )
+        state = functional.relu(self.policy.order(functional.relu(state)))
+        return state, self.policy.what(state)
+
+
+class _HeadsGraph(nn.Module):
+    """Subgraph 3: compute given state and stop/facing/target/spot/anchor logits for one answer."""
+
+    def __init__(self, policy: network.Policy) -> None:
+        super().__init__()
+        self.policy = policy
+
+    def forward(
+        self,
+        state: torch.Tensor,
+        answer: torch.Tensor,
+        target_keys: torch.Tensor,
+        target_present: torch.Tensor,
+        target_offsets: torch.Tensor,
+        spot_keys: torch.Tensor,
+        spot_present: torch.Tensor,
+        anchor_keys: torch.Tensor,
+        anchor_static_valid: torch.Tensor,
+        previous_dx: torch.Tensor,
+        previous_dz: torch.Tensor,
+        previous_has_place: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        given = functional.relu(
+            self.policy.given(torch.cat([state, self.policy.answer(answer.clamp(min=0))], dim=-1))
+        )
+        stop = self.policy.stop(given).squeeze(-1)
+        facing = self.policy.facing(given)
+        target = torch.einsum("bq,beq->be", self.policy.target_query(given), target_keys)
+        previous = torch.stack([previous_dx, previous_dz], dim=-1).unsqueeze(1)
+        apart = torch.linalg.vector_norm(target_offsets - previous, dim=-1)
+        near = torch.stack(
+            [torch.log1p(apart / 100.0), previous_has_place.unsqueeze(-1).expand_as(apart)],
+            dim=-1,
+        )
+        target = target + self.policy.near_previous(near).squeeze(
+            -1
+        ) * previous_has_place.unsqueeze(-1)
+        target = target.masked_fill(~target_present, network.NEGATIVE)
+        spot = torch.einsum("bq,beq->be", self.policy.spot_query(given), spot_keys)
+        spot = spot.masked_fill(~spot_present, network.NEGATIVE)
+        anchor = torch.einsum("bq,beq->be", self.policy.anchor_query(given), anchor_keys)
+        anchor_valid = torch.cat(
+            [
+                anchor_static_valid[:, :1],
+                (previous_has_place > 0).unsqueeze(1),
+                anchor_static_valid[:, 2:],
+            ],
+            dim=1,
+        )
+        anchor = anchor.masked_fill(~anchor_valid, network.NEGATIVE)
+        return given, stop, facing, target, spot, anchor
+
+
+class _CellGraph(nn.Module):
+    """Subgraph 4: compute cell logits around one chosen anchor."""
+
+    def __init__(self, policy: network.Policy) -> None:
+        super().__init__()
+        self.policy = policy
+
+    def forward(
+        self,
+        given: torch.Tensor,
+        anchor_entities: torch.Tensor,
+        anchor: torch.Tensor,
+    ) -> torch.Tensor:
+        index = anchor.clamp(min=0).view(-1, 1, 1).expand(-1, 1, anchor_entities.shape[-1])
+        chosen = torch.gather(anchor_entities, 1, index).squeeze(1)
+        return self.policy.cell(torch.cat([given, chosen], dim=-1))
+
+
+def _export_subgraph(
+    module: nn.Module,
+    args: tuple[torch.Tensor, ...],
+    input_names: Sequence[str],
+    output_names: Sequence[str],
+) -> bytes:
+    import onnx
+
+    program = torch.onnx.export(
+        module.eval(),
+        args,
+        input_names=list(input_names),
+        output_names=list(output_names),
+        opset_version=ONNX_OPSET,
+        dynamo=True,
+        external_data=False,
+    )
+    assert program is not None
+    proto = program.model_proto
+    onnx.checker.check_model(proto)
+    return proto.SerializeToString()
+
+
+def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
+    """Export `model` into the four ONNX subgraphs evaluated by the native library."""
+    shape = model.shape
+    if shape.use_strategy or not shape.use_entities:
+        raise ValueError("ONNX export supports policies with entities and without strategy only")
+    model = model.cpu().eval()
+    empty = samples._empty(1)
+    encode_args = (
+        torch.zeros((1, shape.numeric), dtype=torch.float32),
+        torch.zeros((1, len(shape.categories)), dtype=torch.int32),
+        torch.from_numpy(empty["units_type"].copy()),
+        torch.from_numpy(empty["units_side"].copy()),
+        torch.from_numpy(empty["units_task"].copy()),
+        torch.from_numpy(empty["units_dx"].copy()),
+        torch.from_numpy(empty["units_dz"].copy()),
+        torch.from_numpy(empty["units_health"].copy()),
+        torch.from_numpy(empty["units_build"].copy()),
+        torch.from_numpy(empty["units_age"].copy()),
+        torch.from_numpy(empty["units_flags"].copy()),
+        torch.from_numpy(empty["features_dx"].copy()),
+        torch.from_numpy(empty["features_dz"].copy()),
+        torch.zeros((1, samples.MAX_FEATURES), dtype=torch.float32),
+        torch.zeros((1, samples.MAX_FEATURES), dtype=torch.float32),
+        torch.from_numpy(empty["features_wreck"].copy()),
+        torch.from_numpy(empty["features_present"].copy()),
+        torch.from_numpy(empty["spots_dx"].copy()),
+        torch.from_numpy(empty["spots_dz"].copy()),
+        torch.zeros((1, samples.MAX_SPOTS), dtype=torch.float32),
+        torch.from_numpy(empty["spots_state"].copy()),
+    )
+    encode_outputs = (
+        "torso",
+        "anchor_entities",
+        "target_keys",
+        "spot_keys",
+        "anchor_keys",
+        "target_present",
+        "spot_present",
+        "anchor_static_valid",
+        "target_offsets",
+    )
+    targets = samples.MAX_UNITS + samples.MAX_FEATURES
+    anchors = 2 + samples.MAX_UNITS + samples.MAX_SPOTS
+    torso = torch.zeros((1, shape.torso), dtype=torch.float32)
+
+    encode_bytes = _export_subgraph(_EncodeGraph(model), encode_args, SAMPLE_ARRAYS, encode_outputs)
+    order_bytes = _export_subgraph(
+        _OrderGraph(model),
+        (
+            torso,
+            torch.zeros((1,), dtype=torch.int64),
+            torch.zeros((1,), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.int64),
+        ),
+        (
+            "torso",
+            "previous_answer",
+            "previous_dx",
+            "previous_dz",
+            "previous_has_place",
+            "position",
+        ),
+        ("state", "what"),
+    )
+    heads_bytes = _export_subgraph(
+        _HeadsGraph(model),
+        (
+            torch.zeros((1, shape.torso), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.int64),
+            torch.zeros((1, targets, shape.query), dtype=torch.float32),
+            torch.zeros((1, targets), dtype=torch.bool),
+            torch.zeros((1, targets, 2), dtype=torch.float32),
+            torch.zeros((1, samples.MAX_SPOTS, shape.query), dtype=torch.float32),
+            torch.zeros((1, samples.MAX_SPOTS), dtype=torch.bool),
+            torch.zeros((1, anchors, shape.query), dtype=torch.float32),
+            torch.zeros((1, anchors), dtype=torch.bool),
+            torch.zeros((1,), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.float32),
+        ),
+        (
+            "state",
+            "answer",
+            "target_keys",
+            "target_present",
+            "target_offsets",
+            "spot_keys",
+            "spot_present",
+            "anchor_keys",
+            "anchor_static_valid",
+            "previous_dx",
+            "previous_dz",
+            "previous_has_place",
+        ),
+        ("given", "stop", "facing", "target", "spot", "anchor"),
+    )
+    cell_bytes = _export_subgraph(
+        _CellGraph(model),
+        (
+            torch.zeros((1, shape.torso), dtype=torch.float32),
+            torch.zeros((1, anchors, shape.entity), dtype=torch.float32),
+            torch.zeros((1,), dtype=torch.int64),
+        ),
+        ("given", "anchor_entities", "anchor"),
+        ("cell",),
+    )
+    return {
+        "encode": encode_bytes,
+        "order": order_bytes,
+        "heads": heads_bytes,
+        "cell": cell_bytes,
+    }
 
 
 def write_file(
@@ -115,18 +399,26 @@ def write_file(
     extra: Mapping[str, Any],
     entities_format: int | None = None,
 ) -> int:
-    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) to `path`,
-    its entities of the state format `entities_format` (not said: format 7); the bytes
-    written."""
-    header, arrays = _header(model, inputs, extra, entities_format)
+    """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) as an ONNX
+    Runtime bundle (``.r8onnx``) to `path`, its entities of the state format
+    `entities_format` (not said: format 7); returns bytes written."""
+    subgraphs = _onnx_subgraphs(model)
+    models_meta: dict[str, dict[str, int]] = {}
+    payload = bytearray()
+    for name, raw in subgraphs.items():
+        models_meta[name] = {"offset": len(payload), "size": len(raw)}
+        payload.extend(raw)
+    header = _header(model, inputs, extra, entities_format)
+    header["weights"] = network.weights(model)
+    header["models"] = models_meta
+    header["model_bytes"] = len(payload)
     text = json.dumps(header, separators=(",", ":")).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as file:
         file.write(MAGIC)
         file.write(struct.pack("<I", len(text)))
         file.write(text)
-        for array in arrays:
-            file.write(array.tobytes())
+        file.write(payload)
     return path.stat().st_size
 
 
@@ -138,7 +430,10 @@ def skill_quantiles(inputs_file: Path | None = None) -> dict[str, float]:
 
 
 def export(
-    model_path: Path, samples_dir: Path, out: Path, inputs_file: Path | None = None
+    model_path: Path,
+    samples_dir: Path,
+    out: Path,
+    inputs_file: Path | None = None,
 ) -> dict[str, Any]:
     """Write the policy `model_path` (with the inputs of the samples in `samples_dir` and
     the skill quantiles of `inputs_file`, by default the one the models share) to `out`;
@@ -423,14 +718,17 @@ def write_vectors(
 
 
 def check_vectors(path: Path) -> bool:
-    """Whether the vectors at `path` still hold for the network they were written with:
-    the exported file read back gives the same logits (for `reason8 policy vectors`)."""
+    """Whether the vectors at `path` still hold for the exported `.r8onnx` bundle:
+    evaluating the ONNX subgraphs gives the same logits (for `reason8 policy vectors`)."""
     document = json.loads(path.read_text())
-    model = read_file(path.parent / document["model_file"])
+    policy = OnnxPolicy.load(path.parent / document["model_file"])
     batch = batch_of(document["decisions"])
-    found = decision_vectors(model, batch, orders=2)
-    for written, now in zip(document["decisions"], found, strict=True):
-        for first, second in zip(written["orders"], now["orders"], strict=True):
+    for sample, written in enumerate(document["decisions"]):
+        found = policy.evaluate_decision(
+            {name: batch[name][sample : sample + 1] for name in SAMPLE_ARRAYS},
+            written["orders"],
+        )
+        for first, second in zip(written["orders"], found, strict=True):
             for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
                 # Loose enough for another processor's arithmetic: the same file gives
                 # logits that differ in the fifth digit between machines.
@@ -440,33 +738,188 @@ def check_vectors(path: Path) -> bool:
 
 
 def read_header(path: Path) -> dict[str, Any]:
-    """The header of a policy file written by `write_file`."""
+    """The header of an ONNX policy bundle written by `write_file`."""
     with path.open("rb") as file:
         data = file.read(len(MAGIC) + 4)
         if data[: len(MAGIC)] != MAGIC:
-            raise ValueError(f"{path}: not a policy file")
+            raise ValueError(f"{path}: not an ONNX policy file")
         (length,) = struct.unpack_from("<I", data, len(MAGIC))
         return json.loads(file.read(length))
 
 
-def read_file(path: Path) -> network.Policy:
-    """The network of a policy file written by `write_file`."""
-    data = path.read_bytes()
-    if data[: len(MAGIC)] != MAGIC:
-        raise ValueError(f"{path}: not a policy file")
-    (length,) = struct.unpack_from("<I", data, len(MAGIC))
-    start = len(MAGIC) + 4
-    header = json.loads(data[start : start + length])
-    numbers = np.frombuffer(data, dtype="<f4", offset=start + length)
-    shape = network.Shape.from_json(header["shape"])
-    model = network.Policy(shape)
-    state = {}
-    for tensor in header["tensors"]:
-        size = int(np.prod(tensor["shape"])) if tensor["shape"] else 1
-        values = numbers[tensor["offset"] : tensor["offset"] + size]
-        state[tensor["name"]] = torch.from_numpy(values.reshape(tensor["shape"]).copy())
-    model.load_state_dict(state)
-    return model.eval()
+class OnnxPolicy:
+    """Reference Python evaluator for an exported `.r8onnx` bundle (for test vector
+    verification and `reason8 bot check --policy`)."""
+
+    def __init__(
+        self,
+        header: dict[str, Any],
+        evaluators: dict[str, Any],
+        input_dtypes: dict[str, dict[str, np.dtype[Any]]],
+    ) -> None:
+        self.header = header
+        self._evaluators = evaluators
+        self._input_dtypes = input_dtypes
+
+    @classmethod
+    def load(cls, path: Path) -> OnnxPolicy:
+        import onnx
+        from onnx import helper
+        from onnx.reference import ReferenceEvaluator
+        from onnx.reference.op_run import OpRun
+
+        class GatherElements(OpRun):
+            """Avoids NumPy's 64-array limit in onnx.reference's default np.choose."""
+
+            def _run(self, data: np.ndarray, indices: np.ndarray, axis: int = 0) -> tuple[Any]:
+                return (np.take_along_axis(data, indices, axis=axis),)
+
+        data = path.read_bytes()
+        if data[: len(MAGIC)] != MAGIC:
+            raise ValueError(f"{path}: not an ONNX policy file")
+        (length,) = struct.unpack_from("<I", data, len(MAGIC))
+        start = len(MAGIC) + 4
+        header = json.loads(data[start : start + length])
+        payload = data[start + length :]
+        evaluators: dict[str, Any] = {}
+        input_dtypes: dict[str, dict[str, np.dtype[Any]]] = {}
+        for name, info in header["models"].items():
+            raw = payload[info["offset"] : info["offset"] + info["size"]]
+            proto = onnx.load_from_string(raw)
+            input_dtypes[name] = {
+                inp.name: helper.tensor_dtype_to_np_dtype(inp.type.tensor_type.elem_type)
+                for inp in proto.graph.input
+            }
+            evaluators[name] = ReferenceEvaluator(proto, new_ops=[GatherElements])
+        return cls(header, evaluators, input_dtypes)
+
+    def _run(self, subgraph: str, feeds: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+        evaluator = self._evaluators[subgraph]
+        dtypes = self._input_dtypes[subgraph]
+        typed = {name: np.asarray(feeds[name], dtype=dtype) for name, dtype in dtypes.items()}
+        outputs = evaluator.run(None, typed)
+        return dict(zip(evaluator.output_names, outputs, strict=True))
+
+    def encode(self, batch: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return self._run("encode", {name: batch[name] for name in SAMPLE_ARRAYS})
+
+    def evaluate_decision(
+        self, batch: Mapping[str, np.ndarray], orders: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, np.ndarray]]:
+        """Evaluate every head of `orders` for a single-sample `batch`."""
+        encoded = self.encode(batch)
+        no_previous = int(self.header["shape"]["answers"])
+        previous_answer, previous_dx, previous_dz, previous_has_place = no_previous, 0.0, 0.0, 0.0
+        results: list[dict[str, np.ndarray]] = []
+        for position, order in enumerate(orders):
+            order_out = self._run(
+                "order",
+                {
+                    "torso": encoded["torso"],
+                    "previous_answer": np.array([previous_answer]),
+                    "previous_dx": np.array([previous_dx]),
+                    "previous_dz": np.array([previous_dz]),
+                    "previous_has_place": np.array([previous_has_place]),
+                    "position": np.array([position]),
+                },
+            )
+            answer = int(order["answer"])
+            heads_out = self._run(
+                "heads",
+                {
+                    "state": order_out["state"],
+                    "answer": np.array([answer]),
+                    "target_keys": encoded["target_keys"],
+                    "target_present": encoded["target_present"],
+                    "target_offsets": encoded["target_offsets"],
+                    "spot_keys": encoded["spot_keys"],
+                    "spot_present": encoded["spot_present"],
+                    "anchor_keys": encoded["anchor_keys"],
+                    "anchor_static_valid": encoded["anchor_static_valid"],
+                    "previous_dx": np.array([previous_dx]),
+                    "previous_dz": np.array([previous_dz]),
+                    "previous_has_place": np.array([previous_has_place]),
+                },
+            )
+            anchor = (
+                int(order["anchor"]) if "anchor" in order else int(heads_out["anchor"][0].argmax())
+            )
+            cell_out = self._run(
+                "cell",
+                {
+                    "given": heads_out["given"],
+                    "anchor_entities": encoded["anchor_entities"],
+                    "anchor": np.array([anchor]),
+                },
+            )
+            results.append(
+                {
+                    "what": order_out["what"][0],
+                    "stop": heads_out["stop"][0],
+                    "facing": heads_out["facing"][0],
+                    "target": heads_out["target"][0],
+                    "spot": heads_out["spot"][0],
+                    "anchors": heads_out["anchor"][0],
+                    "cell": cell_out["cell"][0],
+                }
+            )
+            previous_answer = answer
+            previous_dx = float(order["dx"])
+            previous_dz = float(order["dz"])
+            previous_has_place = 1.0 if order["has_place"] else 0.0
+        return results
+
+    def stop_logits(self, arrays: Mapping[str, np.ndarray]) -> np.ndarray:
+        """Stop logits for a single-sample batch carrying `orders_what/dx/dz/has_place`."""
+        encoded = self.encode(arrays)
+        no_previous = int(self.header["shape"]["answers"])
+        previous_answer, previous_dx, previous_dz, previous_has_place = no_previous, 0.0, 0.0, 0.0
+        count = int(arrays["orders_what"].shape[1])
+        stops = np.zeros(count, dtype=np.float32)
+        for position in range(count):
+            answer = int(arrays["orders_what"][0, position])
+            order_out = self._run(
+                "order",
+                {
+                    "torso": encoded["torso"],
+                    "previous_answer": np.array([previous_answer]),
+                    "previous_dx": np.array([previous_dx]),
+                    "previous_dz": np.array([previous_dz]),
+                    "previous_has_place": np.array([previous_has_place]),
+                    "position": np.array([position]),
+                },
+            )
+            heads_out = self._run(
+                "heads",
+                {
+                    "state": order_out["state"],
+                    "answer": np.array([max(answer, 0)]),
+                    "target_keys": encoded["target_keys"],
+                    "target_present": encoded["target_present"],
+                    "target_offsets": encoded["target_offsets"],
+                    "spot_keys": encoded["spot_keys"],
+                    "spot_present": encoded["spot_present"],
+                    "anchor_keys": encoded["anchor_keys"],
+                    "anchor_static_valid": encoded["anchor_static_valid"],
+                    "previous_dx": np.array([previous_dx]),
+                    "previous_dz": np.array([previous_dz]),
+                    "previous_has_place": np.array([previous_has_place]),
+                },
+            )
+            stops[position] = float(np.asarray(heads_out["stop"]).reshape(-1)[0])
+            if answer >= 0:
+                previous_answer = answer
+                previous_dx = float(arrays["orders_dx"][0, position])
+                previous_dz = float(arrays["orders_dz"][0, position])
+                previous_has_place = 1.0 if arrays["orders_has_place"][0, position] else 0.0
+            else:
+                previous_answer, previous_dx, previous_dz, previous_has_place = (
+                    no_previous,
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+        return stops
 
 
 def batch_of(decisions: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:

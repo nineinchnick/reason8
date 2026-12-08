@@ -275,7 +275,12 @@ def run(args: argparse.Namespace) -> int:
 
         if args.action == "export":
             out = args.out or args.model.with_suffix(export.SUFFIX)
-            print(json.dumps(export.export(args.model, args.samples, out, args.inputs), indent=1))
+            print(
+                json.dumps(
+                    export.export(args.model, args.samples, out, args.inputs),
+                    indent=1,
+                )
+            )
             return 0
         if args.model is None:
             out = args.out or (export.ATTENTION_VECTORS if args.attention else export.VECTORS)
