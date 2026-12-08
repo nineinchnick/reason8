@@ -90,16 +90,68 @@ void AFinishedUnitsFirstCommandsAreFree()
 
 void PacesSpending()
 {
-	// 8 in any 10 s: a bucket of 2, refilled with one token every 50 frames
+	// 8 in any 10 s: a bucket of 2, refilled at (8 - 2) / 300 (one token every 50 frames)
 	ActionCounter counter({{300, 8, 0}});
 	EXPECT(counter.Record(1, 0, MOVE));
 	EXPECT(counter.Fits(1));
 	EXPECT(counter.Record(2, 1, MOVE));
 	EXPECT(!counter.Fits(2));  // the bucket is empty
 	EXPECT(!counter.Fits(49));
-	EXPECT(counter.Fits(52));
-	EXPECT(counter.Record(3, 52, MOVE));
-	EXPECT(!counter.Fits(53));
+	EXPECT(counter.Fits(50));
+	EXPECT(counter.Record(3, 50, MOVE));
+	EXPECT(!counter.Fits(51));
+}
+
+void SustainedRateMatchesWindowCap()
+{
+	// 250 actions in 5 minutes (50 APM): burst capped at 5 tokens so sustained
+	// refill reaches 49 APM (98% of cap) without ever hitting the sliding-window wall.
+	ActionCounter single({{5 * reason8::FRAMES_PER_MINUTE, 250, 0}});
+	int burst = 0;
+	for (int unit = 1; unit <= 100 && single.Fits(0); ++unit) {
+		if (single.Record(unit, 0, MOVE + unit)) {
+			++burst;
+		}
+	}
+	EXPECT(burst == 5);
+	EXPECT(!single.Fits(0));
+
+	// Under continuous load on Band30To40, minutes 5-10 sustain ~49 APM
+	// with zero multi-second sliding-window stalls and every window cap held.
+	ActionCounter band(reason8::Band30To40());
+	std::vector<int> actions;
+	int unit = 0;
+	for (int frame = 0; frame < 10 * reason8::FRAMES_PER_MINUTE; ++frame) {
+		if (band.Fits(frame)) {
+			++unit;
+			if (band.Record(unit, frame, MOVE)) {
+				actions.push_back(frame);
+			}
+		}
+	}
+	int secondHalf = 0;
+	int maxGap = 0;
+	for (std::size_t i = 0; i < actions.size(); ++i) {
+		if (actions[i] >= 5 * reason8::FRAMES_PER_MINUTE) {
+			++secondHalf;
+		}
+		if (i > 0) {
+			maxGap = std::max(maxGap, actions[i] - actions[i - 1]);
+		}
+	}
+	EXPECT(secondHalf >= 244 && secondHalf <= 250);
+	EXPECT(maxGap <= 60);
+	for (const Window& window : reason8::Band30To40()) {
+		std::size_t first = 0;
+		for (std::size_t last = 0; last < actions.size(); ++last) {
+			while (actions[first] <= actions[last] - window.frames) {
+				++first;
+			}
+			if (window.untilFrame == 0 || actions[last] < window.untilFrame) {
+				EXPECT(static_cast<int>(last - first + 1) <= window.cap);
+			}
+		}
+	}
 }
 
 void WindowEndsAtItsFrame()
@@ -272,6 +324,7 @@ int main()
 	AFinishedUnitsFirstCommandsAreFree();
 	HoldsAKindThatDoesNotFit();
 	PacesSpending();
+	SustainedRateMatchesWindowCap();
 	WindowEndsAtItsFrame();
 	HoldsAndSendsInOrder();
 	FreeCommandsPassHeldOnes();
