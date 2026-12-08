@@ -37,6 +37,7 @@ def small_definition() -> inputs_and_answers.InputsAndAnswers:
         "skill",
     ]
     features += [{"name": name, "group": "x", "type": "numeric"} for name in numbers]
+    features.append({"name": "factory_queued_pw", "group": "queued", "type": "numeric"})
     return inputs_and_answers.from_document(
         {
             "format": inputs_and_answers.FORMAT,
@@ -147,7 +148,7 @@ def test_compare_finds_what_differs():
         "builder_previous=<start>; builder_moves=1; builder_build_power=300; time_s=1.03333333; "
         f"{economy}; own_done_com=1; own_building_mex=1; team_build_power=300; "
         "team_build_power_commander=300; idle_build_power=300; idle_build_power_commander=300; "
-        "skill=43.9"
+        "factory_queued_pw=5; skill=43.9"
     )
     lines = ["frame 31: armcom 100 commander: model chose armmex 0.90; 1 of 2 possible", logged]
     layout = maps.Layout(2, 8, ((maps.SpawnPoint("P1", 0, 0, "front"),),))
@@ -164,6 +165,8 @@ def test_compare_finds_what_differs():
     }
     assert result["decisions_logged"] == 1 and result["rows_equal"] == 1
     assert result["inputs_differing"] == {} and result["skill"] == [43.9]
+    # what the team has queued is reported, not compared: the export has no factory queues
+    assert result["queued_means"] == {"factory_queued_pw": 5.0}
 
     # one more extractor under construction than the export had before frame 31
     wrong = [lines[0], logged.replace("own_building_mex=1", "own_building_mex=2")]

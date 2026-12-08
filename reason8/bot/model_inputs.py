@@ -30,7 +30,10 @@ counts where the two differ:
   eight, with its role;
 - the time: the frame over 30.
 
-Skill is chosen, not computed, and is only reported. The inputs compared, their kinds and
+Skill is chosen, not computed, and is only reported. So are the inputs of the ``queued``
+group (what the team's factories and builders have queued): the state export has no
+factory queues, so they are reported as the mean of the logged values, to be set beside
+the decision table's. The inputs compared, their kinds and
 the builders' facts are those of the definition of the inputs and answers the models share
 (`reason8.context.inputs_and_answers`); both rows are encoded as it encodes them
 (`Input.encode`) and compared too.
@@ -48,6 +51,8 @@ from reason8.bot.events import Event
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 
 MISSING = "?"
+#: The group of the inputs that are reported, not compared (the module's docstring).
+QUEUED_GROUP = "queued"
 START = "<start>"
 OTHER = "other"
 STEP_FRAMES = 6
@@ -406,6 +411,8 @@ def compare(
     rows_equal = 0
     compared = 0
     skill: set[float] = set()
+    queued_names = [entry.name for entry in definition.inputs if entry.group == QUEUED_GROUP]
+    queued_sums: Counter[str] = Counter()
     for decision in decisions:
         while busy and busy[0][0] < decision["frame"]:
             state.advance(busy[0][0] + 1)
@@ -414,6 +421,9 @@ def compare(
         logged = decision["logged"]
         if isinstance(logged.get("skill"), float):
             skill.add(logged["skill"])
+        for name in queued_names:
+            value = logged.get(name, 0.0)
+            queued_sums[name] += float(value) if isinstance(value, (int, float)) else 0.0
         compared += 1
         row_logged = definition.encode(
             {name: logged.get(name, 0.0) for name in _names(definition)} | _missing(logged)
@@ -426,7 +436,12 @@ def compare(
         )
         equal = True
         for feature, left, right in zip(definition.inputs, row_logged, row_expected, strict=True):
-            if feature.name == "skill" or (math.isnan(left) and math.isnan(right)) or left == right:
+            if (
+                feature.name == "skill"
+                or feature.group == QUEUED_GROUP
+                or (math.isnan(left) and math.isnan(right))
+                or left == right
+            ):
                 continue
             equal = False
             name = feature.name
@@ -450,6 +465,9 @@ def compare(
         "largest_difference": {name: round(value, 4) for name, value in sorted(largest.items())},
         "examples": examples,
         "skill": sorted(skill),
+        "queued_means": {
+            name: round(queued_sums[name] / compared, 3) for name in queued_names if compared
+        },
         "start": team_start,
     }
 
