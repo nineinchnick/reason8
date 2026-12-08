@@ -299,9 +299,29 @@ def test_a_manifest_without_a_platform_is_linux(tmp_path):
     assert library.find_library(str(tmp_path), Path(f"recoil_{TAG}")).platform == library.LINUX
 
 
+def test_runtime_library_is_checked_when_listed(tmp_path):
+    write_build(tmp_path, TAG, library.sources_sha256())
+    runtime = tmp_path / "libonnxruntime.so.1"
+    runtime.write_bytes(b"ort-bytes")
+    manifest = json.loads((tmp_path / library.MANIFEST_NAME).read_text())
+    manifest["runtime_library"] = runtime.name
+    manifest["runtime_library_sha256"] = hashlib.sha256(b"ort-bytes").hexdigest()
+    (tmp_path / library.MANIFEST_NAME).write_text(json.dumps(manifest))
+    found = library.find_library(str(tmp_path), Path(f"recoil_{TAG}"))
+    assert found.runtime_path == runtime
+    assert found.facts["runtime_library"] == runtime.name
+    runtime.write_bytes(b"corrupted")
+    with pytest.raises(SystemExit, match="not the runtime library"):
+        library.find_library(str(tmp_path), Path(f"recoil_{TAG}"))
+    runtime.unlink()
+    with pytest.raises(SystemExit, match="has no libonnxruntime.so.1"):
+        library.find_library(str(tmp_path), Path(f"recoil_{TAG}"))
+
+
 def test_build_sh_knows_the_libraries_of_both_platforms():
     script = library.BUILD_SCRIPT.read_text(encoding="utf-8")
     for platform_name, name in library.LIBRARY_NAMES.items():
-        assert f"{platform_name}) library_name={name} ;;" in script
+        assert f"library_name={name}" in script
+        assert f"runtime_library_name={library.RUNTIME_LIBRARY_NAMES[platform_name]}" in script
     # the image is pinned by digest, not by a tag that can move
     assert "recoil-build-amd64-windows@sha256:" in script

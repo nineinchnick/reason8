@@ -325,15 +325,13 @@ def decision_arrays(
 
 def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, Any]:
     """The stop probabilities the library computed for the orders of the batches of the
-    decisions whose entities it logged, against the policy computed again in PyTorch from
-    the same inputs and the same earlier orders of the batch: how many there were, at which
+    decisions whose entities it logged, against the ONNX policy bundle evaluated from the
+    same inputs and the same earlier orders of the batch: how many there were, at which
     orders, and how far apart the two are."""
-    import torch
-
     from reason8.policy import export
 
-    header = export.read_header(policy_file)
-    model = export.read_file(policy_file)
+    policy = export.OnnxPolicy.load(policy_file)
+    header = policy.header
     answers = {name: index for index, name in enumerate(header["inputs"]["answers"])}
     by_decision: dict[tuple[int, int], dict[str, Any]] = {}
     for event in engine_log.records(lines, engine_log.next_order):
@@ -366,9 +364,8 @@ def compare_stops(lines: Iterable[Event | str], policy_file: Path) -> dict[str, 
             arrays["orders_dx"][0, order - 1] = dx
             arrays["orders_dz"][0, order - 1] = dz
             arrays["orders_has_place"][0, order - 1] = int(placed)
-        with torch.no_grad():
-            out = model({name: torch.from_numpy(array) for name, array in arrays.items()})
-        stops = torch.sigmoid(out["stop"][0]).numpy()
+        logits = policy.stop_logits(arrays)
+        stops = 1.0 / (1.0 + np.exp(-logits))
         for order, _, _, _, _, logged in decision["orders"]:
             differences.append(abs(float(stops[order - 1]) - logged))
             by_order[order] = by_order.get(order, 0) + 1

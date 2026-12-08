@@ -119,7 +119,7 @@ order and what each one talks to.
   the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
-  to the file the bot's library reads (`.r8policy` next to it), and the test
+  to the file the bot's library reads (`.r8onnx` next to it), and the test
   vectors the library is checked with (`tests/models/policy_vectors.json`,
   `--attention` for `policy_attention_vectors.json`; with `--model`, a trained
   policy's, next to it) ([`policy-file.md`](policy-file.md)); decide the
@@ -167,7 +167,7 @@ order and what each one talks to.
   into `ai/Reason8`; build the Reason8 AI from BARb, our build of BARb's
   library, `ai/Reason8` and the neural policy (`--policy`, by default
   `neural_policy_v4_attention_seed1`). The Reason8 build requires an exported
-  `.r8policy` file. `--army-model` also installs an experimental army model,
+  `.r8onnx` file. `--army-model` also installs an experimental army model,
   enabled in a game with `army_model=on`. `--limits-only` builds
   `BARbLimited`, stock BARb under the bot's limits, without a policy
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
@@ -245,7 +245,7 @@ With no area named, `sync` copies what is expensive to recompute:
   format the code names: re-simulating them takes days.
 
 `models`
-: Every network and baseline in `models/` (`.pt`, `.r8policy`, `.r8army`,
+: Every network and baseline in `models/` (`.pt`, `.r8onnx`, `.r8army`,
   `.json`): each network took GPU hours to train. The `.checkpoint.pt` files
   of trainings that did not finish are left out.
 

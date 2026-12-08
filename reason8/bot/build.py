@@ -35,10 +35,11 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      its reaction delays from army_reactions.json (`reason8 army reactions`).
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
-     neural_policy_v4_attention_seed1), copied to reason8/policy.r8policy: our
-     library plays it. It is required; it is made from private data and never
-     committed, so `reason8 policy train` and `reason8 policy export` make it
-     first. `--limits-only` installs none, so BARb decides every order.
+     neural_policy_v4_attention_seed1), copied to reason8/policy.r8onnx: our
+     library plays it via ONNX Runtime. It is required; it is made from private
+     data and never committed, so `reason8 policy train` and
+     `reason8 policy export` make it first. `--limits-only` installs none, so
+     BARb decides every order.
      script/<profile>/reason8/live_state.as is generated for the library: it
      reads the live state from ours, and says "unknown" (-1) with the stock one.
 
@@ -84,12 +85,12 @@ LIVE_STATE = "reason8/live_state.as"
 REACTION_TABLE = "reason8/reaction_table.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 FACTORY_COUNTS = "reason8/factory_counts.txt"  # read by our library (ai/native/FactoryCounts.h)
-POLICY = "reason8/policy.r8policy"  # the neural policy, read by our library
+POLICY = "reason8/policy.r8onnx"  # ONNX Runtime neural policy bundle
 # in <REASON8_DATA_DIR>/models/: the policy the bot plays, required for a build. It is made
 # from players' data and not published: `reason8 policy train` trains it and
 # `reason8 policy export` writes this file (docs/reference/workflows.md)
 DEFAULT_POLICY = "neural_policy_v4_attention_seed1"
-POLICY_SUFFIX = ".r8policy"
+POLICY_SUFFIX = ".r8onnx"
 ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0006)
 # none by default: BARb's military manager keeps the army until the army model plays better
 DEFAULT_ARMY_MODEL = "none"
@@ -354,6 +355,8 @@ def assemble(
         if name not in files:
             raise SystemExit(f"{base_ai_dir} has no {name} to replace")
         files[name] = library.path.read_bytes()
+        if library.runtime_path is not None:
+            files[library.runtime_path.name] = library.runtime_path.read_bytes()
 
     # 2. the game's BARb scripts and configs for the profile
     stock = profile_files(game_side, profile)
@@ -447,12 +450,11 @@ def assemble(
 
 def find_policy(choice: str | None) -> Path:
     """The neural policy to install: a file, or a name in the data directory's models/
-    (``neural_policy_v4_attention_seed1`` finds
-    ``models/neural_policy_v4_attention_seed1.r8policy``). The policy, the default one
-    too, must exist: a bot without it does not play."""
+    (``neural_policy_v4_attention_seed1`` finds ``models/neural_policy_v4_attention_seed1.r8onnx``).
+    The policy, the default one too, must exist: a bot without it does not play."""
     choice = choice or DEFAULT_POLICY
     path = Path(choice)
-    if not path.suffix:
+    if path.suffix != POLICY_SUFFIX:
         path = data_dir() / "models" / f"{choice}{POLICY_SUFFIX}"
     if path.is_file():
         return path.resolve()
@@ -551,7 +553,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--policy",
         default=DEFAULT_POLICY,
         help="the neural policy the bot plays, required: a name in <data dir>/models/ "
-        f"(default {DEFAULT_POLICY}) or a .r8policy file, written by `reason8 policy "
+        f"(default {DEFAULT_POLICY}) or a .r8onnx file, written by `reason8 policy "
         "export` (--limits-only needs none)",
     )
     parser.add_argument(
