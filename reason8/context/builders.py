@@ -534,6 +534,17 @@ def order_builders(
     columns null. ``builder_index`` numbers the builders of a decision by build power,
     most first, then by unit id; the row with ``builder_index`` 0 stands for the decision.
     """
+    return decision_rows(decisions, decision_builders(decisions, lives, types, games))
+
+
+def decision_builders(
+    decisions: pl.DataFrame, lives: pl.DataFrame, types: pl.DataFrame, games: pl.DataFrame
+) -> pl.DataFrame:
+    """The rows of `order_builders` without the decisions' columns: the decision's key,
+    ``_decision`` (its row in `decisions`), ``targets``, ``builders``, ``other_units`` and
+    the builder (`BUILDER_COLUMNS`); `decision_rows` adds the rest. A decision has about a
+    thousand columns and can go to a thousand builders, so the rows are chosen, sorted and
+    filtered without them, and their columns taken once."""
     key = ["match_id", "player_slot", "decision_index"]
     targets = (
         decisions.select(*key, "replay", "frame", "unit", "kind", "job", "targets")
@@ -599,14 +610,23 @@ def order_builders(
             pl.col("builder_build_power").cast(pl.Float32),
         )
     )
-    rows = (
-        decisions.drop("targets")
+    return (
+        decisions.select(key)
+        .with_row_index("_decision")
         .join(counts, on=key, how="left")
         .with_columns(pl.col("targets", "builders", "other_units").fill_null(0))
         .join(chosen, on=key, how="left")
         .with_columns(pl.col("builder_index").fill_null(0))
+        .sort(*key, "builder_index")
     )
-    return rows.sort(*key, "builder_index")
+
+
+def decision_rows(decisions: pl.DataFrame, builders: pl.DataFrame) -> pl.DataFrame:
+    """The rows of `decision_builders` with the columns of their `decisions`."""
+    key = ["match_id", "player_slot", "decision_index"]
+    return decisions.drop("targets")[builders["_decision"]].with_columns(
+        builders.drop(*key, "_decision").get_columns()
+    )
 
 
 def with_builder_history(rows: pl.DataFrame) -> pl.DataFrame:
@@ -614,7 +634,9 @@ def with_builder_history(rows: pl.DataFrame) -> pl.DataFrame:
     went to the same builder (`START` for its first), null for rows without a builder. A
     builder given to another player keeps its history; ordered by player instead, a later
     order of a player with a lower slot came first."""
-    with_builder = rows.filter(pl.col("builder_id").is_not_null(), pl.col("answer").is_not_null())
+    with_builder = rows.select(
+        "match_id", "player_slot", "decision_index", "frame", "builder_id", "answer"
+    ).filter(pl.col("builder_id").is_not_null(), pl.col("answer").is_not_null())
     previous = with_builder.sort("match_id", "frame", "player_slot", "decision_index").select(
         "match_id",
         "player_slot",
@@ -626,12 +648,10 @@ def with_builder_history(rows: pl.DataFrame) -> pl.DataFrame:
         .fill_null(START)
         .alias("builder_previous"),
     )
-    return rows.join(
-        previous,
-        on=["match_id", "player_slot", "decision_index", "builder_id"],
-        how="left",
-        maintain_order="left",
-    )
+    # joined on the keys only: a copy of the rows of a whole game can be gigabytes
+    keys = ["match_id", "player_slot", "decision_index", "builder_id"]
+    found = rows.select(keys).join(previous, on=keys, how="left", maintain_order="left")
+    return rows.with_columns(found["builder_previous"])
 
 
 # --- build power and idle builders over time
