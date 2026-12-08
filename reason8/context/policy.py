@@ -50,7 +50,7 @@ from reason8.context import builders, entities, strategy
 from reason8.context import table as decision_table
 from reason8.game.metal_spots import METAL_SQUARE, maps_metal_spots
 from reason8.game.unitdefs import game_unit_defs
-from reason8.game.versions import current_unit_name
+from reason8.game.versions import UNIT_RENAMES, current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.openings import dataset as openings
 from reason8.paths import data_dir, file_date
@@ -644,8 +644,10 @@ def join_chunk(
         how="left",
     )
     rows = with_places(with_commands(rows, commands))
+    del commands, orders
     lives = builders.unit_lives(events).collect()
     rows = resolve_unit_targets(rows, lives, teams)
+    del lives, teams
     features = read("features")
     rows = target_status(resolve_feature_targets(rows, features))
     snapshots = read("units").filter(pl.col("frame") <= span_frames)
@@ -673,10 +675,12 @@ def join_chunk(
         ),
     )
     rows = with_target_places(with_builder_places(rows, places), places)
+    del wanted, places
     rows = with_spots(rows, spots, extractors, SPOT_RADIUS)
     rows = with_batches(rows)
+    renames = {name: current_unit_name(name) for name in UNIT_RENAMES}
     rows = rows.with_columns(
-        pl.col("target_def").map_elements(current_unit_name, return_dtype=pl.String),
+        pl.col("target_def").replace(renames),
     ).select(ROW_COLUMNS)
 
     moving = (
@@ -802,6 +806,7 @@ def build_policy_table(
     todo = [(part, chunk) for part, chunk in zip(parts, chunks, strict=True) if not part.is_dir()]
     done = games.height - sum(chunk.height for _, chunk in todo)
     log(f"{done} of {games.height} games joined before; {len(todo)} chunks to go")
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
         futures = [pool.submit(_join_chunk_to, part, chunk, settings) for part, chunk in todo]

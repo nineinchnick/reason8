@@ -900,6 +900,7 @@ def build_table(
     if joined:
         log(f"{joined} of {included.height} games joined before")
     if workers > 1 and todo:
+        os.environ.setdefault("POLARS_MAX_THREADS", "4")
         context = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(workers, mp_context=context) as pool:
             futures = {
