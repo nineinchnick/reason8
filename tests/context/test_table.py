@@ -3,6 +3,7 @@
 import json
 
 import polars as pl
+import pyarrow.parquet as pq
 import pytest
 
 from reason8.context import builders, check, table
@@ -669,3 +670,24 @@ def test_split_parts_reads_each_part_once_into_every_target(tmp_path):
     assert table.append_parts(parts, one, lambda frame: frame.drop("split")) == 4
     assert pl.read_parquet(one)["rows"].to_list() == [1, 2, 3, 4]
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_split_parts_writes_whole_row_groups_across_pieces_and_parts(tmp_path, monkeypatch):
+    monkeypatch.setattr(table, "PIECE_ROWS", 2)
+    monkeypatch.setattr(table, "ROW_GROUP_ROWS", 4)
+    parts = []
+    for index, rows in enumerate(([1, 2, 3], [4, 5, 6, 7, 8], [9])):
+        part = tmp_path / f"part-{index}.parquet"
+        pl.DataFrame({"rows": rows}).write_parquet(part)
+        parts.append(part)
+    one = tmp_path / "one.parquet"
+
+    assert table.append_parts(parts, one) == 9
+
+    assert pl.read_parquet(one)["rows"].to_list() == list(range(1, 10))
+    metadata = pq.ParquetFile(one).metadata
+    assert [metadata.row_group(index).num_rows for index in range(metadata.num_row_groups)] == [
+        4,
+        4,
+        1,
+    ]
