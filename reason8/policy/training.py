@@ -238,15 +238,35 @@ def target_groups(kind: torch.Tensor, units: int, total: int) -> torch.Tensor:
     )
 
 
-def _cross_entropy(logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor):
-    if not where.any():
-        return logits.sum() * 0.0, 0
-    return functional.cross_entropy(logits[where].float(), labels[where].long()), int(where.sum())
+def _cross_entropy(
+    logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    count = where.sum()
+    masked_labels = torch.where(where, labels.long(), -100)
+    total = functional.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]).float(),
+        masked_labels.reshape(-1),
+        ignore_index=-100,
+        reduction="sum",
+    )
+    return total / count.clamp(min=1), count
+
+
+def _binary_cross_entropy(
+    logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    count = where.sum()
+    safe_logits = torch.where(where, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
+    safe_labels = torch.where(where, labels.float(), torch.zeros_like(labels, dtype=torch.float32))
+    per_item = functional.binary_cross_entropy_with_logits(
+        safe_logits, safe_labels, reduction="none"
+    )
+    return (per_item * where.float()).sum() / count.clamp(min=1), count
 
 
 def losses(
     model: network.Policy, batch: Mapping[str, torch.Tensor], masks: torch.Tensor
-) -> dict[str, tuple[torch.Tensor, int]]:
+) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     """The mean loss of each head over the orders it applies to, and their number."""
     out = model(batch)
     what = batch["orders_what"].long()
@@ -258,10 +278,7 @@ def losses(
         "what": _cross_entropy(out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid)
     }
     stop = batch["orders_stop"].float()
-    found["stop"] = (
-        functional.binary_cross_entropy_with_logits(out["stop"][valid].float(), stop[valid]),
-        int(valid.sum()),
-    )
+    found["stop"] = _binary_cross_entropy(out["stop"], stop, valid)
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0))
     if not model.shape.use_entities:
@@ -275,11 +292,8 @@ def losses(
     anchor = batch["orders_anchor"].long()
     placed = valid & (anchor >= 0) & (batch["orders_cell"] >= 0)
     found["anchor"] = _cross_entropy(out["anchor"], anchor, placed)
-    if placed.any():
-        cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
-        found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed)
-    else:
-        found["cell"] = (out["anchor"].sum() * 0.0, 0)
+    cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
+    found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed)
     return found
 
 
@@ -332,17 +346,18 @@ def evaluate_losses(
 ) -> dict[str, float]:
     """The mean loss of each head on `parts`, with the whole strategy shown."""
     model.eval()
-    sums: dict[str, float] = {}
-    counts: dict[str, int] = {}
+    sums: dict[str, torch.Tensor] = {}
+    counts: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
     with torch.no_grad(), autocast(device):
         for cpu in batches(parts, names, batch, generator, len(parts), shuffle=False):
             found = losses(model, with_strategy_kept(to_device(cpu, device), 1.0, 1.0), masks)
             for head, (value, count) in found.items():
-                sums[head] = sums.get(head, 0.0) + float(value) * count
-                counts[head] = counts.get(head, 0) + count
+                weighted = value.detach() * count
+                sums[head] = sums[head] + weighted if head in sums else weighted
+                counts[head] = counts[head] + count if head in counts else count.clone()
     model.train()
-    per_head = {head: sums[head] / max(counts[head], 1) for head in sums}
+    per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
     per_head["total"] = sum(per_head.values())
     return per_head
 
@@ -364,8 +379,10 @@ def train(
         chosen = generator.permutation(len(train_parts))
         wanted = math.ceil(config.training_games / samples.GAMES_PER_CHUNK)
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
-    validation_parts = parts_of(directory, "validation")[:: max(1, 12 // config.validation_parts)]
-    validation_parts = validation_parts[: config.validation_parts]
+    all_validation_parts = parts_of(directory, "validation")
+    validation_parts = all_validation_parts[
+        :: max(1, len(all_validation_parts) // config.validation_parts)
+    ][: config.validation_parts]
     names = array_names(config.use_entities, config.use_strategy)
     train_samples = sum(
         np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
@@ -418,7 +435,8 @@ def train(
         # the batches after a resumption are drawn anew
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
-    running: dict[str, float] = {}
+    running: dict[str, torch.Tensor] = {}
+    window_steps = 0
     window_started = time.monotonic()
 
     def minutes() -> float:
@@ -442,18 +460,23 @@ def train(
         optimiser.step()
         scheduler.step()
         step += 1
+        window_steps += 1
         for head, (value, _) in found.items():
-            running[head] = running.get(head, 0.0) + float(value.detach())
+            detached = value.detach()
+            if head in running:
+                running[head].add_(detached)
+            else:
+                running[head] = detached.clone()
         if step % evaluate_every == 0 or step == total_steps:
             seconds = time.monotonic() - window_started
-            train_losses = {head: value / evaluate_every for head, value in running.items()}
+            train_losses = {head: value.item() / window_steps for head, value in running.items()}
             validation = evaluate_losses(model, validation_parts, names, masks, device)
             record = {
                 "step": step,
                 "epoch": round(step / steps_per_epoch, 3),
                 "train": train_losses,
                 "validation": validation,
-                "samples_per_second": evaluate_every * config.batch / max(seconds, 1e-9),
+                "samples_per_second": window_steps * config.batch / max(seconds, 1e-9),
                 "minutes": minutes(),
             }
             history.append(record)
@@ -471,7 +494,9 @@ def train(
             torch.save(
                 {
                     "config": config.to_json(),
-                    "model": model.state_dict(),
+                    "model": {
+                        name: tensor.detach().cpu() for name, tensor in model.state_dict().items()
+                    },
                     "optimiser": optimiser.state_dict(),
                     "scheduler": scheduler.state_dict(),
                     "step": step,
@@ -484,6 +509,7 @@ def train(
             )
             checkpoint.with_suffix(".tmp").replace(checkpoint)
             running = {}
+            window_steps = 0
             window_started = time.monotonic()
 
     assert best is not None

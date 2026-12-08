@@ -29,11 +29,16 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch.nn import functional
 
 from reason8.army import command, network, samples
 from reason8.openings.dataset import _code_version
-from reason8.policy.training import autocast, prefetched, to_device
+from reason8.policy.training import (
+    _binary_cross_entropy,
+    _cross_entropy,
+    autocast,
+    prefetched,
+    to_device,
+)
 
 FORMAT = "reason8.army-model/2"
 #: The arrays of one sample, besides the entities and the team vector.
@@ -210,12 +215,6 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel
     return network.ArmyModel(shape, type_classes(inputs))
 
 
-def _cross_entropy(logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor):
-    if not where.any():
-        return logits.sum() * 0.0, 0
-    return functional.cross_entropy(logits[where].float(), labels[where].long()), int(where.sum())
-
-
 def moving(batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
     answer = batch["answer"].long()
     found = torch.zeros_like(answer, dtype=torch.bool)
@@ -226,36 +225,28 @@ def moving(batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
 
 def losses(
     model: network.ArmyModel, batch: Mapping[str, torch.Tensor]
-) -> dict[str, tuple[torch.Tensor, int]]:
+) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     """The mean loss of each head over the samples it applies to, and their number."""
     out = model(batch)
-    found = {"what": _cross_entropy(out["what"], batch["answer"], torch.ones_like(moving(batch)))}
+    is_moving = moving(batch)
+    found = {"what": _cross_entropy(out["what"], batch["answer"], torch.ones_like(is_moving))}
     found["threat"] = _cross_entropy(
-        out["threat"], batch["threat_label"], moving(batch) & (batch["threat_label"] >= 0)
+        out["threat"], batch["threat_label"], is_moving & (batch["threat_label"] >= 0)
     )
-    moved = moving(batch) & (batch["true_units"] > 0)
+    moved = is_moving & (batch["true_units"] > 0)
     present = batch["army_mask"] & moved.unsqueeze(-1)
     present &= batch["army_given"] == 0
-    if present.any():
-        found["units"] = (
-            functional.binary_cross_entropy_with_logits(
-                out["units"][present].float(), batch["army_chosen"][present].float()
-            ),
-            int(moved.sum()),
-        )
-    else:
-        found["units"] = (out["units"].sum() * 0.0, 0)
+    units_loss, present_count = _binary_cross_entropy(out["units"], batch["army_chosen"], present)
+    units_count = torch.where(present_count > 0, moved.sum(), torch.zeros_like(present_count))
+    found["units"] = (units_loss, units_count)
     place = torch.stack([batch["place_dx"], batch["place_dz"]], dim=-1).float()
     anchor, cell = network.place_labels(out["anchor_places"], out["anchor_valid"], place)
-    placed = moving(batch) & (batch["has_place"] > 0) & (anchor >= 0)
+    placed = is_moving & (batch["has_place"] > 0) & (anchor >= 0)
     found["anchor"] = _cross_entropy(out["anchor"], anchor, placed)
-    if placed.any():
-        logits = model.cell_logits(out["placed"], out["anchor_encodings"], anchor)
-        found["cell"] = _cross_entropy(logits, cell, placed)
-    else:
-        found["cell"] = (out["anchor"].sum() * 0.0, 0)
+    logits = model.cell_logits(out["placed"], out["anchor_encodings"], anchor)
+    found["cell"] = _cross_entropy(logits, cell, placed)
     command = batch["command"].long()
-    found["command"] = _cross_entropy(out["command"], command, moving(batch) & (command >= 0))
+    found["command"] = _cross_entropy(out["command"], command, is_moving & (command >= 0))
     return found
 
 
@@ -272,16 +263,17 @@ def evaluate_losses(
     model: network.ArmyModel, parts: Sequence[Path], device: torch.device, batch: int = 4096
 ) -> dict[str, float]:
     model.eval()
-    sums: dict[str, float] = {}
-    counts: dict[str, int] = {}
+    sums: dict[str, torch.Tensor] = {}
+    counts: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
     with torch.no_grad(), autocast(device):
         for cpu in batches(parts, batch, generator, len(parts), shuffle=False):
             for head, (value, count) in losses(model, to_device(cpu, device)).items():
-                sums[head] = sums.get(head, 0.0) + float(value) * count
-                counts[head] = counts.get(head, 0) + count
+                weighted = value.detach() * count
+                sums[head] = sums[head] + weighted if head in sums else weighted
+                counts[head] = counts[head] + count if head in counts else count.clone()
     model.train()
-    per_head = {head: sums[head] / max(counts[head], 1) for head in sums}
+    per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
     per_head["total"] = sum(per_head.values())
     return per_head
 
@@ -349,7 +341,8 @@ def train(
         best = saved.get("best", best)
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
-    running: dict[str, float] = {}
+    running: dict[str, torch.Tensor] = {}
+    window_steps = 0
     window_started = time.monotonic()
 
     def minutes() -> float:
@@ -375,17 +368,22 @@ def train(
         optimiser.step()
         scheduler.step()
         step += 1
+        window_steps += 1
         for head, (value, _) in found.items():
-            running[head] = running.get(head, 0.0) + float(value.detach())
+            detached = value.detach()
+            if head in running:
+                running[head].add_(detached)
+            else:
+                running[head] = detached.clone()
         if step % evaluate_every == 0 or step == total_steps:
             seconds = time.monotonic() - window_started
             validation = evaluate_losses(model, validation_parts, device)
             record = {
                 "step": step,
                 "epoch": round(step / steps_per_epoch, 3),
-                "train": {head: value / evaluate_every for head, value in running.items()},
+                "train": {head: value.item() / window_steps for head, value in running.items()},
                 "validation": validation,
-                "samples_per_second": evaluate_every * config.batch / max(seconds, 1e-9),
+                "samples_per_second": window_steps * config.batch / max(seconds, 1e-9),
                 "minutes": minutes(),
             }
             history.append(record)
@@ -409,7 +407,9 @@ def train(
             torch.save(
                 {
                     "config": config.to_json(),
-                    "model": model.state_dict(),
+                    "model": {
+                        name: tensor.detach().cpu() for name, tensor in model.state_dict().items()
+                    },
                     "optimiser": optimiser.state_dict(),
                     "scheduler": scheduler.state_dict(),
                     "step": step,
@@ -421,6 +421,7 @@ def train(
             )
             checkpoint.with_suffix(".tmp").replace(checkpoint)
             running = {}
+            window_steps = 0
             window_started = time.monotonic()
 
     kept_step = step
