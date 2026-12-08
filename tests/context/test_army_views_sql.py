@@ -78,7 +78,7 @@ def timelines() -> dict[str, pl.DataFrame]:
         unit(9, "corak", 0, 700, 300, True, from_frame=250),  # captured
         unit(10, "corsolar", 2, 600, 900, False, from_frame=100, finished=400),
         unit(11, "corak", 2, 300, 900, True, finished=None),  # never finished
-        # a structure whose id a unit that moves has later: the id is taken to move
+        # a structure whose id a unit that moves has later: must keep moves=False in its own life
         unit(12, "corsolar", 2, 500, 500, False, until=150),
         unit(12, "armpw", 0, 100, 300, True, from_frame=180, finished=180),
     ]
@@ -349,3 +349,97 @@ def test_a_game_read_moment_by_moment_lists_entities_as_the_loader_does():
                 rows = getattr(found, group)[name]
                 assert rows.dtype == values.dtype, (group, name)
                 np.testing.assert_array_equal(rows, values, f"{group}.{name} at {frame}")
+
+
+def test_recycled_unit_id_does_not_leak_moves_orders_or_sightings():
+    """Recycled unit ids must not leak future-life moves, dead-unit army orders/groups, or
+    prior-life fog-of-war sightings in either ArmyGame or army_views_sql."""
+    tables = timelines()
+    # Add a recycled own army unit (id 15): first life gets an order at frame 40 and dies at
+    # 100; second life starts at 200 with no order yet.
+    extra_units = pl.DataFrame(
+        [
+            unit(15, "armpw", 0, 150, 150, True, from_frame=0, finished=0, until=100),
+            unit(15, "armpw", 0, 160, 160, True, from_frame=200, finished=200, until=None),
+        ],
+        schema=tables["units"].schema,
+    )
+    tables["units"] = pl.concat([tables["units"], extra_units])
+    extra_steps = pl.concat(
+        [
+            steps(),
+            pl.DataFrame(
+                {
+                    "unit_ids": [[15]],
+                    "frame": [40],
+                    "command": ["ATTACK"],
+                    "point_x": [300.0],
+                    "point_z": [300.0],
+                    "group_id": [7],
+                },
+                schema=steps().schema,
+            ),
+        ]
+    )
+    check_moments = [(40, 0), (250, 0), (360, 0)]
+    game = ArmyGame(
+        GameEntities(tables, TEAMS, SPOTS, VOCABULARY, []), extra_steps, hurt(), TYPE_CLASS
+    )
+    connection = views_sql.connect()
+    army_views_sql.load_frames(
+        connection, tables, TEAMS, extra_steps, hurt(), check_moments, VOCABULARY, TYPE_CLASS
+    )
+    army_views_sql.run_queries(connection)
+    sql_game = army_views_sql.GameViews(connection, 1)
+
+    for source in (game, sql_game):
+        # 1. moves: unit 12 is an enemy corsolar (moves=False) in sight at frame 40; its id is
+        # recycled as a mobile armpw at frame 180, which must not leak into frame 40.
+        enemies_40 = source.at(40, 0).enemies
+        idx_12 = int(np.nonzero(enemies_40["unit_id"] == 12)[0][0])
+        assert bool(enemies_40["in_sight"][idx_12]) is True
+        assert bool(enemies_40["moves"][idx_12]) is False
+
+        # 2. army order/group: unit 15's second life (from_frame=200) must not inherit the
+        # ATTACK order / group 7 from its first life (frame 40).
+        army_250 = source.at(250, 0).army
+        idx_15 = int(np.nonzero(army_250["unit_id"] == 15)[0][0])
+        assert int(army_250["order"][idx_15]) == -1
+        assert int(army_250["order_age"][idx_15]) == -1
+        assert int(army_250["group"][idx_15]) == -1
+        assert np.isnan(army_250["order_x"][idx_15]) and np.isnan(army_250["order_z"][idx_15])
+
+        # 3. fog-of-war first_sightings: unit 4 was team 0's own unit in sight (0..200), then
+        # recycled as an enemy corak (from_frame=300) seen only on radar (310..350). At frame
+        # 360 (remembered), team 0 must NOT know its type or class.
+        rem_360 = source.at(360, 0).remembered
+        idx_4 = int(np.nonzero(rem_360["unit_id"] == 4)[0][0])
+        assert int(rem_360["type"][idx_4]) == VOCABULARY.index("<radar>")
+        assert int(rem_360["class"][idx_4]) == -1
+
+
+def test_remembered_radar_blips_stay_stationary_across_frames():
+    """A remembered enemy last seen on radar only keeps its radar-error position from when
+    it was last seen, rather than teleporting every RADAR_ERROR_FRAMES."""
+    from reason8.context.army_loader import RADAR_ERROR_FRAMES
+
+    tables = timelines()
+    # Unit 11 is an enemy corak seen on radar 40..80 and remembered for REMEMBER_MOBILE frames.
+    check_frames = [100, 100 + RADAR_ERROR_FRAMES, 100 + 2 * RADAR_ERROR_FRAMES]
+    check_moments = [(frame, 0) for frame in check_frames]
+    game = ArmyGame(GameEntities(tables, TEAMS, SPOTS, VOCABULARY, []), steps(), hurt(), TYPE_CLASS)
+    connection = views_sql.connect()
+    army_views_sql.load_frames(
+        connection, tables, TEAMS, steps(), hurt(), check_moments, VOCABULARY, TYPE_CLASS
+    )
+    army_views_sql.run_queries(connection)
+    sql_game = army_views_sql.GameViews(connection, 1)
+
+    for source in (game, sql_game):
+        positions = []
+        for frame in check_frames:
+            rem = source.at(frame, 0).remembered
+            idx_11 = int(np.nonzero(rem["unit_id"] == 11)[0][0])
+            positions.append((float(rem["x"][idx_11]), float(rem["z"][idx_11])))
+        assert positions[0] == positions[1] == positions[2]
+        assert positions[0] != (310.0, 900.0)

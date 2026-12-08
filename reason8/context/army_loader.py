@@ -73,11 +73,14 @@ RADAR_ERROR = 72.0
 RADAR_ERROR_FRAMES = 15 * SECOND
 
 
-def radar_error(unit_ids: np.ndarray, frame: int) -> tuple[np.ndarray, np.ndarray]:
-    """The error radar adds to the places of `unit_ids` at `frame`: drawn from a hash of
-    the unit and the stretch of `RADAR_ERROR_FRAMES`, so that it is the same each time."""
+def radar_error(unit_ids: np.ndarray, frame: int | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The error radar adds to the places of `unit_ids` at `frame` (one frame, or one per
+    unit): drawn from a hash of the unit and the stretch of `RADAR_ERROR_FRAMES`, so that
+    it is the same each time."""
     key = unit_ids.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
-    key ^= np.uint64(((frame // RADAR_ERROR_FRAMES) * 0xBF58476D1CE4E5B9) % (1 << 64))
+    bucket = (np.asarray(frame, dtype=np.int64) // RADAR_ERROR_FRAMES).astype(np.uint64)
+    with np.errstate(over="ignore"):
+        key ^= bucket * np.uint64(0xBF58476D1CE4E5B9)
     found = []
     for _ in range(2):
         key ^= key >> np.uint64(31)
@@ -136,8 +139,6 @@ class ArmyGame:
         self.entities = entities
         self.type_class = type_class
         self.radar_type = entities.unknown_type
-        # whether each unit id moves (its last life's type), for the enemies of a view
-        self.moves_of = dict(zip(entities.unit_id.tolist(), entities.moves.tolist(), strict=False))
         self.life_order = np.lexsort((entities.from_frame, entities.unit_id))
         self.life_key = (
             entities.unit_id[self.life_order].astype(np.int64) << 32
@@ -168,7 +169,6 @@ class ArmyGame:
         self.order_group = orders["group_id"].to_numpy().astype(np.int32)
         self._sight_ends: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._sight_ended: dict[int, tuple[np.ndarray, ...]] = {}
-        self._sight_first: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         hurt = hurt.sort("frame")
         self.hurt = {
             "team": hurt["team"].to_numpy().astype(np.int32),
@@ -190,12 +190,18 @@ class ArmyGame:
         found[known] = self.type_class[types[known]]
         return found
 
-    def _orders(self, unit_ids: np.ndarray, frame: int) -> dict[str, np.ndarray]:
-        """The last step up to `frame` that went to each unit."""
+    def _life_at(self, unit_ids: np.ndarray, frame: int) -> np.ndarray:
+        """The index in `self.entities` of each alive unit's life at `frame`."""
+        wanted = (unit_ids.astype(np.int64) << 32) | np.int64(frame)
+        return self.life_order[np.searchsorted(self.life_key, wanted, side="right") - 1]
+
+    def _orders(self, unit_ids: np.ndarray, frame: int, since: np.ndarray) -> dict[str, np.ndarray]:
+        """The last step up to `frame` that went to each unit in its current life (`since`)."""
         wanted = (unit_ids.astype(np.int64) << 32) | np.int64(frame)
         found = np.searchsorted(self.order_key, wanted, side="right") - 1
         valid = found >= 0
         valid[valid] = (self.order_key[found[valid]] >> 32) == unit_ids[valid]
+        valid[valid] = self.order_frame[found[valid]] >= since[valid]
         at = np.maximum(found, 0)
         return {
             "order": np.where(valid, self.order_command[at], -1).astype(np.int8),
@@ -255,19 +261,6 @@ class ArmyGame:
             )
         return self._sight_ended[ally_team]
 
-    def _first_in_sight(self, ally_team: int) -> tuple[np.ndarray, np.ndarray]:
-        """The units `ally_team` ever had in sight (not radar only), sorted, and the first
-        frame of each in sight."""
-        if ally_team not in self._sight_first:
-            game = self.entities
-            rows = (game.sight_ally == ally_team) & game.sight_los
-            units, first = game.sight_unit[rows], game.sight_from[rows]
-            order = np.lexsort((first, units))
-            units, first = units[order], first[order]
-            once = np.r_[True, units[1:] != units[:-1]] if units.size else np.zeros(0, bool)
-            self._sight_first[ally_team] = (units[once], first[once])
-        return self._sight_first[ally_team]
-
     def remembered(self, frame: int, team: int) -> dict[str, np.ndarray]:
         """The enemy units the team's ally team saw before `frame` and does not see then
         (`ArmyView.remembered`)."""
@@ -325,12 +318,8 @@ class ArmyGame:
             moves[keep],
             age[keep],
         )
-        # once in sight: the unit's first line in sight had begun by the frame
-        sighted, first_sighted = self._first_in_sight(ally_team)
-        in_sight = np.zeros(unit_ids.size, bool)
-        if sighted.size:
-            at = np.minimum(np.searchsorted(sighted, unit_ids), sighted.size - 1)
-            in_sight = (sighted[at] == unit_ids) & (first_sighted[at] <= frame)
+        # once in sight: this enemy life was first in sight by the frame
+        in_sight = game.first_sighted_by_life(ally_team)[life] <= frame
         # whether the stretch that ended last was in sight, not on radar only: a stretch
         # in sight of that unit and end that had begun by the frame
         ends, began = self._in_sight_ends(ally_team)
@@ -348,7 +337,7 @@ class ArmyGame:
             mx[valid], mz[valid] = found["x"][valid], found["z"][valid]
             x[moves], z[moves] = mx, mz
         # last seen on radar only: where radar showed it; never in sight: not known to move
-        error_x, error_z = radar_error(unit_ids, frame)
+        error_x, error_z = radar_error(unit_ids, until)
         x = np.where(last_in_sight, x, x + error_x)
         z = np.where(last_in_sight, z, z + error_z)
         return {
@@ -376,11 +365,13 @@ class ArmyGame:
             return found
 
         own_units = pick(own, ("unit_id", "type", "x", "z", "health", "place_age"))
-        own_units.update(self._orders(own_units["unit_id"], frame))
-        enemies = pick(enemy, ("unit_id", "type", "x", "z", "health", "in_sight"))
-        enemies["moves"] = np.array(
-            [self.moves_of.get(int(unit), True) for unit in enemies["unit_id"]], bool
+        own_lives = self._life_at(own_units["unit_id"], frame)
+        own_units.update(
+            self._orders(own_units["unit_id"], frame, self.entities.from_frame[own_lives])
         )
+        enemies = pick(enemy, ("unit_id", "type", "x", "z", "health", "in_sight"))
+        enemy_lives = self._life_at(enemies["unit_id"], frame)
+        enemies["moves"] = self.entities.moves[enemy_lives].copy()
         # on radar only the team knows neither health nor whether it moves, and radar
         # shows it off its place (`radar_error`)
         radar = ~enemies["in_sight"]

@@ -619,6 +619,7 @@ class GameEntities:
         self.sight_from = _array(sight, "from_frame", np.int32, 0)
         self.sight_until = _array(sight, "until_frame", np.int32, NEVER)
         self._sight_of: dict[int, tuple[np.ndarray, ...]] = {}
+        self._first_sighted: dict[int, np.ndarray] = {}
         # the span of the unit ids of the units and the sight lines, for `among`
         ids = np.concatenate([self.unit_id, self.sight_unit])
         self._id_low = int(ids.min()) if ids.size else 0
@@ -643,6 +644,7 @@ class GameEntities:
         self.work_key = (work["unit_id"].to_numpy().astype(np.int64) << 32) | work[
             "frame"
         ].to_numpy().astype(np.int64)
+        self.work_frame = self.work_key & 0xFFFFFFFF
         self.work_task = (
             work["task"].to_physical().to_numpy().astype(np.int8)
             if work.height
@@ -673,6 +675,43 @@ class GameEntities:
         begins, unit, los, until = self._sight_of[ally_team]
         count = int(np.searchsorted(begins, frame, side="right"))
         return unit[:count], los[:count], until[:count]
+
+    def first_sighted_by_life(self, ally_team: int) -> np.ndarray:
+        """For each life of `self.unit_id`, the first frame `ally_team` had that enemy life
+        in sight (not radar only), or `NEVER` if never sighted during that life."""
+        if ally_team not in self._first_sighted:
+            first = np.full(self.unit_id.size, NEVER, np.int32)
+            rows = (self.sight_ally == ally_team) & self.sight_los
+            enemy_idx = np.nonzero((self.ally_team != ally_team) & (self.ally_team >= 0))[0]
+            if rows.any() and enemy_idx.size:
+                lives_df = pl.DataFrame(
+                    {
+                        "life": enemy_idx,
+                        "unit_id": self.unit_id[enemy_idx],
+                        "from_frame": self.from_frame[enemy_idx],
+                        "until_frame": self.until_frame[enemy_idx],
+                    }
+                )
+                sight_df = pl.DataFrame(
+                    {
+                        "unit_id": self.sight_unit[rows],
+                        "sight_from": self.sight_from[rows],
+                        "sight_until": self.sight_until[rows],
+                    }
+                )
+                found = (
+                    lives_df.join(sight_df, on="unit_id")
+                    .filter(
+                        (pl.col("from_frame") < pl.col("sight_until"))
+                        & (pl.col("until_frame") > pl.col("sight_from"))
+                    )
+                    .group_by("life")
+                    .agg(pl.max_horizontal("from_frame", "sight_from").min().alias("first"))
+                )
+                if found.height:
+                    first[found["life"].to_numpy()] = found["first"].to_numpy()
+            self._first_sighted[ally_team] = first
+        return self._first_sighted[ally_team]
 
     def among(self, unit_ids: np.ndarray, members: np.ndarray) -> np.ndarray:
         """Whether each of `unit_ids` is among `members`, both of them ids of the game's
@@ -852,6 +891,7 @@ class GameEntities:
         sight = np.where(side == ENEMY, in_los[index], True)
         types[(side == ENEMY) & ~sight] = self.unknown_type
         work = self._last(self.work_key, ids, frame)
+        work[_pick(self.work_frame, work, -1) < self.from_frame[index]] = -1
         task = _pick(self.work_task, work, -1).astype(np.int8)
         units = {
             "unit_id": ids,
@@ -892,8 +932,7 @@ class GameEntities:
 
         state = np.full(self.spot.size, FREE, np.int8)
         if self.spot.size:
-            seen_unit, seen_los, _ = self.sight_begun(self.teams[team], frame)
-            known_enemy = enemy & self.among(self.unit_id, seen_unit[seen_los])
+            known_enemy = enemy & (self.first_sighted_by_life(self.teams[team]) <= frame)
             for owner, mask in (
                 (TAKEN_ENEMY, known_enemy),
                 (TAKEN_ALLY, friendly & (self.team != team)),

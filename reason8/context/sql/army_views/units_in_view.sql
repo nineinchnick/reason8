@@ -24,3 +24,5 @@ with friendly_army as (
 select * from friendly_army
 union all
 select * from enemies_in_view;
+
+drop table if exists enemies_in_view;

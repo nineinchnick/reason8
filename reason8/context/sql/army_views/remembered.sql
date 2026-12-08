@@ -57,10 +57,15 @@ from sight_lines
 where in_sight
 group by all;
 
--- When an ally team first had each unit in sight: from then it knows the unit's type.
+-- When an ally team first had each enemy life in sight: from then it knows the unit's type.
 create or replace temp table first_sightings as
-select match_id, ally_team, unit_id, min(from_frame) as first_sighted_frame
-from sight_lines
+select
+    match_id,
+    viewer_ally_team as ally_team,
+    unit_id,
+    from_frame,
+    min(seen_from) as first_sighted_frame
+from enemy_sightings
 where in_sight
 group by all;
 
@@ -94,6 +99,7 @@ select
     unit.unseen_from,
     unit.unseen_until,
     unit.last_seen_frame,
+    unit.from_frame,
     unit.until_frame,
     unit.type,
     unit.class_index,
@@ -183,6 +189,7 @@ left join first_sightings
     on first_sightings.match_id = unit.match_id
     and first_sightings.ally_team = unit.ally_team
     and first_sightings.unit_id = unit.unit_id
+    and first_sightings.from_frame = unit.from_frame
 left join sight_ends_in_sight
     on sight_ends_in_sight.match_id = unit.match_id
     and sight_ends_in_sight.ally_team = unit.ally_team
@@ -201,7 +208,7 @@ with remembered as (
         unit.* exclude (match_id),
         coalesce(unit.first_sighted_frame <= moments.frame, false) as once_in_sight,
         coalesce(unit.last_seen_in_sight_from <= moments.frame, false) as last_seen_in_sight,
-        radar_error(unit.unit_id, moments.frame) as error
+        radar_error(unit.unit_id, unit.last_seen_frame) as error
     from moments
     join remembered_stretches as unit
         on unit.match_id = moments.match_id
