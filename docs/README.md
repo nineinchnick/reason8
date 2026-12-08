@@ -127,9 +127,10 @@ A newcomer (especially a BAR player)
 An agent picking up a task
 : Read [`AGENTS.md`](../AGENTS.md) for the conventions, the decision index for
   the records the task touches, then the reference doc of the part you change
-  ([`workflows.md`](reference/workflows.md) maps tasks to commands). Check a
-  claim against the code before building on it, and when the task changes a
-  decision, rewrite its record.
+  ([`workflows.md`](reference/workflows.md) maps tasks to commands, and
+  [`machines.md`](reference/machines.md) covers two-host budgets and the
+  fast-fail funnel). Check a claim against the code before building on it, and
+  when the task changes a decision, rewrite its record.
 
 Which doc owns what
 : Decision records own the decisions; the reference docs own how things work
@@ -200,6 +201,9 @@ How to run things:
 
 - [`workflows.md`](reference/workflows.md): which commands to run, in which
   order, for each usual task.
+- [`machines.md`](reference/machines.md): how to split training, headless
+  re-simulation and evaluations across the two GPU hosts without wasting
+  compute.
 - [`commands.md`](reference/commands.md): what each `reason8` command does.
 - [`cloud.md`](reference/cloud.md): re-simulating replays on spot instances.
 

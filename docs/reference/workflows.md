@@ -679,7 +679,9 @@ uv run reason8 eval fights data/eval/without-change data/eval/with-change
 A game with a `result.json` is not played again, so an interrupted run goes on
 with the same command. A game needs about 6 GB of memory, which decides
 `--jobs`; what the games cost in time is in
-[`evaluation.md`](evaluation.md#what-the-games-cost).
+[`evaluation.md`](evaluation.md#what-the-games-cost), and the fast-fail
+evaluation funnel and two-host job routing live in
+[`machines.md`](machines.md).
 
 ## Scripted scenarios
 
