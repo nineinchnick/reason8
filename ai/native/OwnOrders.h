@@ -64,6 +64,7 @@ enum class End {
 	NOT_NEEDED,       // a guard of a factory that is no longer the bottleneck (FactoryHelp.h)
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
+	RETREATED,        // damaged under fire: handed off to BARb's retreat task
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */
@@ -83,8 +84,29 @@ inline const char* EndName(End end)
 		case End::NOT_NEEDED: return "not needed";
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
+		case End::RETREATED: return "retreated";
 	}
 	return "?";
+}
+
+/* Fallback health fraction below which a mobile builder or commander abandons
+ * its own order to retreat when BARb's per-unit threshold is unset. */
+constexpr float DEFAULT_RETREAT_HEALTH = 0.8f;
+
+/* Whether a damaged builder should abort its own order and hand off to BARb's
+ * retreat task: immobile units (turrets, factories) cannot retreat; disarmed
+ * mobile builders always retreat; otherwise retreat once health drops to or
+ * below BARb's retreat threshold (or DEFAULT_RETREAT_HEALTH when unset). */
+inline bool ShouldRetreatOnDamage(bool mobile, float healthFraction, float unitRetreatThreshold, bool disarmed)
+{
+	if (!mobile) {
+		return false;
+	}
+	if (disarmed) {
+		return true;
+	}
+	const float threshold = unitRetreatThreshold >= 0.f ? unitRetreatThreshold : DEFAULT_RETREAT_HEALTH;
+	return healthFraction <= threshold;
 }
 
 /* A builder that has neither moved STUCK_DISTANCE nor worked for this long is

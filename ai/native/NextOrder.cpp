@@ -28,6 +28,7 @@
 #include "resource/MetalManager.h"
 #include "spring/SpringCallback.h"
 #include "spring/SpringMap.h"
+#include "task/RetreatTask.h"
 #include "task/UnitTask.h"
 #include "task/builder/BuilderTask.h"
 #include "module/TaskModule.h"
@@ -1137,6 +1138,39 @@ public:
 		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
+	/* The unit of an order took damage: if a mobile builder or commander drops
+	 * below its retreat threshold (or is disarmed), end its own order cleanly
+	 * and hand it off to BARb's retreat task so it does not keep building under
+	 * fire until destroyed. */
+	void Damaged(CCircuitUnit* unit, IUnitTask* task)
+	{
+		if (unit == nullptr || task == nullptr) {
+			return;
+		}
+		const auto found = orders.find(unit->GetId());
+		if (found == orders.end() || found->second.task != task) {
+			return;
+		}
+		circuit::CCircuitDef* def = unit->GetCircuitDef();
+		if (def == nullptr) {
+			return;
+		}
+		const int frame = circuit->GetLastFrame();
+		if (!ShouldRetreatOnDamage(def->IsMobile(), unit->GetHealthPercent(), def->GetRetreat(), unit->IsDisarmed(frame))) {
+			return;
+		}
+		circuit::ITaskModule* manager = task->GetManager();
+		if (manager == nullptr) {
+			return;
+		}
+		circuit::CRetreatTask* retreat = manager->EnqueueRetreat();
+		if (retreat == nullptr) {
+			return;
+		}
+		EndOrder(unit, End::RETREATED);
+		manager->AssignTask(unit, retreat);
+	}
+
 	/* The unit of an order is gone: destroyed, or given to another team,
 	 * which BARb reports to the unit's task as destroyed. */
 	void Destroyed(CCircuitUnit* unit, IUnitTask* task)
@@ -1224,7 +1258,7 @@ private:
 		void Start(CCircuitUnit* unit) override { orders->Start(unit, this); }
 		void Update() override {}
 		void OnUnitIdle(CCircuitUnit* unit) override { orders->OrderIdle(unit, this); }
-		void OnUnitDamaged(CCircuitUnit*, circuit::CEnemyInfo*) override {}
+		void OnUnitDamaged(CCircuitUnit* unit, circuit::CEnemyInfo*) override { orders->Damaged(unit, this); }
 		void OnUnitDestroyed(CCircuitUnit* unit, circuit::CEnemyInfo*) override
 		{
 			orders->Destroyed(unit, this);
@@ -2509,7 +2543,8 @@ private:
 			if (end == End::NOTHING_STARTED && order.command != Command::BUILD && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (!Gone(end) && order.command != Command::FIGHT && EndedAtOnce(order.answer, done, lasted)) {
+			if (!Gone(end) && end != End::RETREATED && order.command != Command::FIGHT
+				&& EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}
