@@ -1,35 +1,128 @@
-# The docs
+# Reason8 docs: how the bot plays, why it loses, and where to read more
+
+This page starts with a plain-English summary for Beyond All Reason players
+who do not want to wade through machine-learning papers to see what Reason8
+does, how strong it is today, and what holds it back. The full map of
+decisions, reference docs and research follows below.
+
+## What Reason8 controls today
+
+Reason8 runs on top of BARb's library and replaces parts of it step by step
+([ADR 0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+In the default build:
+
+| area of play                         | who decides today                                     |
+| ------------------------------------ | ----------------------------------------------------- |
+| builders and commander build orders  | Reason8's neural network (trained from human replays) |
+| factories (which unit to build next) | Reason8's neural network + unit-count table           |
+| army (raids, defence, fights, micro) | stock BARb's military manager                         |
+| sharing T2 builders & fight pings    | small hand-written rules                              |
+| action speed and reaction delays     | command governor (limits off or on, see below)        |
+
+The neural network — called the *policy* (a model that picks the next action
+from the current game state) — wakes up whenever a builder or factory goes
+idle. It reads the team's resources, recent orders, nearby units, wrecks and
+metal spots, then chooses what to build (or repair/reclaim/assist) and where.
+
+An experimental army model exists in the codebase, trained by copying human
+army orders from replays, but it is turned off by default because it loses
+more fights than BARb's built-in military manager.
+
+## How it compares to BARb right now
+
+The single source of truth for game scores is
+[`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb).
+The main yardstick is **built metal**: the total metal cost of finished units
+and structures still standing at a given minute, shown as a percentage of
+stock BARb's built metal in the same 8v8 Supreme Isthmus games (100% means
+even).
+
+| setup                                               | 5:00 | 10:00 | 15:00 | 20:00 | what it measures                |
+| --------------------------------------------------- | ---- | ----- | ----- | ----- | ------------------------------- |
+| **Default lobby setup** (human limits on, 16-drag)  | 93%  | 87%   | 76%   | 49%   | playable lobby bot vs unlimited |
+| **Decisions alone** (limits off, 1 order at a time) | —    | 104%  | —     | 88%   | raw build choices vs stock BARb |
+
+What those numbers hide:
+
+- **The two setups are very different opponents.** Stock BARb clicks at
+  400–3,000 actions per minute with zero reaction delay. Under the default
+  setup Reason8 is capped to human-like action speed and reaction delays,
+  which drops the exact same model from 104% / 88% to 87% / 49%. Comparing
+  against `BARbLimited` (BARb under the same limits) isolates decision quality
+  from the speed handicap.
+- **Built metal at 10:00 can flatter a passive bot.** Reason8 makes roughly
+  2.5× as many constructors and 3.7× as many scouts as BARb by 10:00, while
+  making about a third fewer fighters and light laser towers. That looks fine
+  at 10:00 on paper, then falls apart once BARb pushes.
+- **Training luck still matters too much.** Three runs of the exact same
+  training recipe scored virtually identically on replays (67.1%–67.2%
+  accuracy predicting players' next orders) yet ranged from **38% to 88%** of
+  BARb's built metal at 20:00 in games. Replay accuracy alone no longer tells
+  a strong bot from a weak one.
+- **Win rate is not measured yet.** Evaluation games currently end at 20:30
+  with `deathmode=neverend` to measure economy cleanly; playing games to
+  victory or defeat starts once the mid-game collapse is fixed.
+
+## Why Reason8 loses after minute 10
+
+Five concrete, BAR-level problems explain almost the entire drop between 10:00
+and 20:00:
+
+1. **The action budget starves builders behind BARb's army spam.** All
+   commands share one first-in-first-out throttle queue. After minute 10,
+   BARb's military manager floods it with 1,100–3,200 single-unit micro orders
+   per minute, pushing builder and factory orders to the back of the line (and
+   dropping them when the queue fills). A bucket-refill bug also caps
+   sustained speed at 37.5 actions per minute instead of 50.
+2. **Factories sit idle instead of running on repeat.** Human players turn on
+   repeat or queue units while factories are still busy. Reason8 waits until a
+   factory finishes its queue, then applies a human-like idle reaction delay
+   (mean 16.5 seconds, up to 47 seconds after minute 6) before queuing again.
+3. **Commanders and builders never retreat under fire.** Because Reason8 takes
+   builders away from BARb's builder manager and leaves the under-attack
+   callback empty, commanders and constructors walk straight into raids
+   instead of pulling back, losing builders on the way to T2 extractors.
+4. **An economy–army mismatch loses the map.** Factories are the network's
+   weakest decision (42% replay accuracy): the bot over-builds constructors
+   and scouts and under-builds combat units and LLTs. BARb's military manager
+   waits at home until its squad matches the enemy's, so BARb's raiders walk
+   in and kill Reason8's extractors — leaving 1–2 standing at 20:00 against
+   BARb's 7–8.
+5. **Clumped buildings cause chain explosions.** The network sees nearby units
+   and metal spots, not terrain cliffs, water or building footprints.
+   First-structure placement lands a median of 225 map units away from human
+   choices, and friendly chain-reaction explosions cost 4–7× as much metal as
+   BARb loses to its own blasts.
+
+See the [four-phase roadmap](../README.md#roadmap) for how work is ordered and
+what exit gate ends each phase.
+
+## How the docs are organized
 
 Three folders, each answering one kind of question:
 
 [`decisions/`](decisions/README.md)
-: What is decided and why: one short record per decision, in reading order
-  from the most fundamental to the most specific. Each states what holds
-  today.
+: What is decided and why: one short record per decision. Each states what
+  holds today.
 
 [`reference/`](reference/)
 : How things work and how to run them: the data and its formats, the bot, the
-  evaluation harness, the commands and the usual workflows.
+  evaluation harness, the commands, the two hosts and the usual workflows.
 
 [`research/`](research/)
 : The evidence: measurements and studies behind the decisions. Each starts
   with its verdict and what can be used from it.
 
-[`results.md`](results.md) holds the shipped policy's held-out scores and
-opening baselines. Earlier comparisons live with their studies.
+[`results.md`](results.md) holds the shipped policy's held-out replay scores;
+earlier comparisons live with their studies.
 
-## Where to start
-
-A newcomer
-: Read the [README](../README.md) for what the bot is, where it stands and the
-  roadmap, and [`architecture.md`](reference/architecture.md) for the parts
-  and how they fit. Then read the decision records 0003 to 0008: the goal, the
-  limits, how the bot learns, the network for builders' orders (the policy),
-  how it decides each idle builder's next order, and how it is built on BARb's
-  library. Then [`in-game.md`](reference/in-game.md#when-the-model-decides)
-  for what the bot does in a game and
-  [`evaluation.md`](reference/evaluation.md) for how it measures up against
-  BARb. Go to the research a record links when you want the evidence.
+A newcomer (especially a BAR player)
+: Read the [README](../README.md) and the sections above first. Go to
+  [`architecture.md`](reference/architecture.md) for how the parts fit
+  together and for plain-English definitions of the machine-learning terms,
+  and to [`evaluation.md`](reference/evaluation.md) for the full game
+  measurements. Read individual decision records and research docs only when
+  you want the evidence behind a specific choice.
 
 An agent picking up a task
 : Read [`AGENTS.md`](../AGENTS.md) for the conventions, the decision index for
@@ -54,18 +147,20 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0003](decisions/0003-set-the-goal-and-judge-it-in-the-game.md): what the
   bot is for and how success is judged.
 - [0004](decisions/0004-play-under-human-like-limits.md): the limits it plays
-  under: sight, actions, attention.
+  under (fog of war always on; limits-off for inner-loop R&D, limits-on vs
+  `BARbLimited` for fair lobby checks).
 - [0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
-  how it learns: replays first, then its own games.
-- [0006](decisions/0006-one-network-decides-building-and-the-army.md): one
-  network is intended to decide the builders' orders and the army's answers to
-  threats, with one part of the network for each job. The default build plays
-  the builders' policy and uses BARb's army control.
+  how it learns: replays first, moving to outcome-driven learning (value head,
+  reweighting, scenario RL) without waiting for pure imitation to beat BARb.
+- [0006](decisions/0006-one-network-decides-building-and-the-army.md): keep
+  the builder and army models decoupled until both beat BARb independently,
+  sharing live state extraction rather than forcing a single backbone early.
 - [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
   when the bot decides a builder's next order and how the neural policy
   chooses it.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
-  how the bot is built on BARb's library and gives its own orders.
+  how the bot is built on BARb's library, gives its own orders, and moves
+  model execution to ONNX Runtime instead of hand-writing layers in C++.
 - [0009](decisions/0009-choose-the-games-to-learn-from.md): which games are
   learned from.
 - [0010](decisions/0010-download-and-store-the-data.md): how replays are
@@ -89,9 +184,9 @@ The [index](decisions/README.md) lists every record under its subject.
 - [0019](decisions/0019-check-fixed-situations-with-scripted-scenarios.md):
   short games from fixed situations as local checks next to the 20 games.
 - [0020](decisions/0020-look-for-the-cheapest-cause-before-changing-the-model.md):
-  try changes to the network's size and design while it can substantially
-  improve its predictions. Then check the possible causes of failures in a set
-  order.
+  diagnose concrete in-game failures and train-play mismatches before chasing
+  small offline accuracy gains; exempt outcome-driven learning from the
+  replay-loss gate.
 - [0021](decisions/0021-share-second-tier-builders-and-pay-for-them.md): the
   bot gives second-tier builders to its team, pays for its own, and takes the
   tech role of a side without one.
@@ -184,6 +279,8 @@ How people play, and the limits the bot keeps:
 
 The models:
 
+- [`openings-baselines.md`](research/openings-baselines.md): counting
+  baselines (n-grams) on openings before any game state.
 - [`context.md`](research/context.md): what the game state adds to predicting
   the next order.
 - [`whole-game-model.md`](research/whole-game-model.md): a model of the next
