@@ -44,8 +44,8 @@ namespace reason8 {
  *       a start position of the AI's map and its role: the seats of the team,
  *       for sharing second-tier builders (SharingLive.h)
  *
- * The model is the neural policy (Policy.h, ADR 0006), read from
- * reason8/policy.r8policy in the AI's folder when the AI starts: it decides
+ * The model is the neural policy (Policy.h, ADR 0006, ADR 0008), read from
+ * reason8/policy.r8onnx in the AI's folder when the AI starts: it decides
  * the answer, its target, metal spot or place and facing, and whether another
  * order of the batch follows, from the decision table's inputs and the units,
  * features and metal spots the team has (LiveEntities.h). Without a readable
