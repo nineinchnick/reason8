@@ -36,10 +36,10 @@ build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
 
 Over whole human games held out from training, the shipped policy predicts
-67.1% of players' next orders. In the latest 20 games against stock BARb under
-the default options, Reason8 built 87% of BARb's metal value at 10:00 and 49%
+68.8% of players' next orders. In the latest 20 games against stock BARb under
+the default options, Reason8 built 95% of BARb's metal value at 10:00 and 50%
 at 20:00 (with human-like limits off and one order per decision, the same
-policy reached 104% at 10:00 and 88% at 20:00). Start with
+policy reached 107% at 10:00 and 82% at 20:00). Start with
 [`docs/README.md`](docs/README.md) for a plain-English explanation of how it
 plays and why it loses after minute 10; [`results.md`](docs/results.md) holds
 the replay scores and
@@ -172,12 +172,12 @@ Key work
 : Fix the C++ execution bottlenecks (command governor priority and refill
   math, builder/commander retreat under fire, factory repeat/idle delays), fix
   train/play input mismatches (radar blips, dying units, extractors), give
-  factories queue visibility, and land entity-to-entity attention with
-  balanced multi-head loss weighting.
+  factories queue visibility, and balance the heads' loss weighting (attention
+  between nearby entities has landed).
 
 Exit gate (default options, 20+20 interleaved games on Supreme Isthmus)
 : - Built metal **≥ 95% of stock BARb at 10:00** and **≥ 85% at 20:00**
-    (currently 87% / 49%).
+    (currently 95% / 50%).
   - Metal full-storage time **< 10%** in minutes 15–20.
   - Fighter metal built **≥ 85% of BARb's** at 20:00.
 
