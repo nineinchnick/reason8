@@ -38,6 +38,7 @@ from reason8.policy.training import (
     PinnedBatchPool,
     _binary_cross_entropy,
     _cross_entropy,
+    append_run_ledger,
     autocast,
     combine_losses,
     prefetched,
@@ -305,6 +306,7 @@ def train(
     out: Path,
     config: Config,
     log=lambda message: print(message, file=sys.stderr, flush=True),
+    overwrite: bool = False,
 ) -> Path:
     """Train an army model on the samples in `directory`; write it to ``out/<name>.pt``.
     A run that stopped goes on from its checkpoint."""
@@ -312,6 +314,10 @@ def train(
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
         )
+    path = out / f"{config.name}.pt"
+    checkpoint = out / f"{config.name}.checkpoint.pt"
+    if path.exists() and not checkpoint.is_file() and not overwrite:
+        raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
     started = time.monotonic()
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
@@ -361,7 +367,6 @@ def train(
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
-    checkpoint = out / f"{config.name}.checkpoint.pt"
     if checkpoint.is_file():
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
         if saved["config"] != config.to_json():
@@ -480,7 +485,10 @@ def train(
         model.load_state_dict(best["state"])
         kept_step = best["step"]
         log(f"{config.name}: keeping the weights of step {kept_step} (answer {best['loss']:.4f})")
-    path = out / f"{config.name}.pt"
+    trained_at = datetime.now(UTC).isoformat(timespec="seconds")
+    code_version = _code_version()
+    total_minutes = minutes()
+    weight_count = network.weights(model)
     torch.save(
         {
             "format": FORMAT,
@@ -495,21 +503,44 @@ def train(
                 "train_parts": [part.name for part in train_parts],
             },
             "training": {
-                "trained_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                "code": _code_version(),
+                "trained_at": trained_at,
+                "code": code_version,
                 "torch": torch.__version__,
-                "minutes": minutes(),
+                "minutes": total_minutes,
                 "steps": step,
                 "kept_step": kept_step,
                 "history": history,
-                "weights": network.weights(model),
+                "weights": weight_count,
                 "multiply_adds": network.multiply_adds(model.shape),
             },
         },
         path,
     )
     checkpoint.unlink(missing_ok=True)
-    log(f"{path}: {step} steps, {minutes():.0f} min")
+    append_run_ledger(
+        out,
+        {
+            "trained_at": trained_at,
+            "kind": "army",
+            "name": config.name,
+            "path": str(path),
+            "code": code_version,
+            "config": config.to_json(),
+            "samples": {
+                "directory": directory.name,
+                "built_at": manifest["built_at"],
+                "train_samples": train_samples,
+            },
+            "steps": step,
+            "kept_step": kept_step,
+            "minutes": round(total_minutes, 3),
+            "weights": weight_count,
+            "final_validation": history[-1]["validation"] if history else None,
+            "best_validation_what": best["loss"] if best["step"] is not None else None,
+            "best_validation_step": best["step"],
+        },
+    )
+    log(f"{path}: {step} steps, {total_minutes:.0f} min")
     return path
 
 

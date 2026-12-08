@@ -141,6 +141,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="scale pointer dot products by 1/sqrt(query_dim)",
     )
+    trainer.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing model file of the same name",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -177,6 +182,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     roller.add_argument("--parts", type=int, default=4, help="chunks of the split")
     roller.add_argument("--steps", type=int, default=60000)
     roller.add_argument("--seed", type=int, default=0)
+    roller.add_argument(
+        "--device",
+        default=None,
+        help="device for rollout (default: cuda if available, else cpu)",
+    )
     roller.add_argument("--out", type=Path, default=None)
 
     drawer = commands.add_parser("draws", help="rules of the draw in the opening")
@@ -230,7 +240,7 @@ def run(args: argparse.Namespace) -> int:
         config.use_strategy = not args.no_strategy
         config.compile = args.compile
         config.scaled_pointers = args.scaled_pointers
-        path = training.train(args.samples, args.out, config)
+        path = training.train(args.samples, args.out, config, overwrite=args.overwrite)
         print(path)
         return 0
     if args.action in ("rollout", "draws"):
@@ -240,7 +250,13 @@ def run(args: argparse.Namespace) -> int:
             from reason8.policy import rollout
 
             found = rollout.run(
-                args.model, args.samples, args.split, args.parts, args.steps, args.seed
+                args.model,
+                args.samples,
+                args.split,
+                args.parts,
+                args.steps,
+                args.seed,
+                device=args.device,
             )
         else:
             from reason8.policy import draws
