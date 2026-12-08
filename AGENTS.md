@@ -31,6 +31,10 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   a draft, with one line saying which step; it becomes ready for review once
   the step has run and its result is in.
 - A PR can have several commits, each one a self-contained step.
+- **No churn in ready PRs.** Before marking a PR ready for review, squash
+  fixups, self-corrections, and pre-review agent fixes into the commits they
+  belong to so the reviewer never has to read code that a later commit in the
+  same PR rewrites.
 - Before opening a PR that changes the bot's library or scripts (`ai/`), have
   it reviewed by an agent that did not write it, and fix what it finds or list
   it in the description. The library runs inside the game's process, and the
