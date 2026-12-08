@@ -282,3 +282,16 @@ missing on the other side, so running the same command again copies it again,
 whole, and skips what already arrived. With the bucket configured,
 `reason8 download` looks there before asking BAR's servers and uploads what it
 downloads from them.
+
+An interrupted transfer of a large file leaves its parts already sent in the
+bucket, unseen by `aws s3 ls` but billed as storage. The bucket has a
+lifecycle rule that discards such unfinished uploads 7 days after they
+started, long after any run that could still finish them. A new bucket gets
+the same rule with:
+
+```sh
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> \
+  --lifecycle-configuration '{"Rules": [{"ID": "abort-incomplete-multipart-uploads",
+    "Status": "Enabled", "Filter": {},
+    "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}]}'
+```
