@@ -1,5 +1,7 @@
 """Tests for the ``reason8`` command line: every command is there and parses its flags."""
 
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -50,3 +52,21 @@ def test_parse_flags():
 def test_headless_tables_runs_the_state_tables():
     parser = cli.make_parser()
     assert parser.parse_args(["headless", "tables"]).run.__module__ == "reason8.headless.tables"
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["eval", "--help"], ["headless", "run", "--help"]])
+def test_cli_does_not_eagerly_import_heavy_dependencies(argv):
+    code = (
+        "import sys\n"
+        "from reason8 import cli\n"
+        "try:\n"
+        f"    cli.main({argv!r})\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "heavy = [\n"
+        "    name for name in ('torch', 'duckdb', 'xgboost', 'boto3') if name in sys.modules\n"
+        "]\n"
+        "assert not heavy, f'unexpectedly imported: {heavy}'\n"
+    )
+    completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
