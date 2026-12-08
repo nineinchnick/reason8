@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -103,6 +104,11 @@ class Config:
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
     evaluations_per_epoch: int = 2
+    #: Evaluations without a lower validation loss of the answer before training stops,
+    #: keeping the weights with the lowest; None: train to the end of the schedule.
+    patience: int | None = None
+    compile: bool = False
+    cache_validation: bool = True
     seed: int = 0
 
     def to_json(self) -> dict[str, Any]:
@@ -133,8 +139,86 @@ def parts_of(directory: Path, split: str) -> list[Path]:
     return sorted(path for path in (directory / split).iterdir() if path.is_dir())
 
 
+PREFETCH_DEPTH = 8
+
+
+class PinnedBatchPool:
+    """Ring buffer of pre-allocated CPU tensors (pinned on CUDA) to avoid per-batch
+    ``pin_memory()`` (``cudaHostAlloc``) calls during prefetched training."""
+
+    def __init__(self, slots: int, pin: bool) -> None:
+        self._slots = max(1, slots)
+        self._pin = pin
+        self._buffers: list[dict[str, torch.Tensor]] = []
+        self._capacity = 0
+        self._cursor = 0
+
+    def _ensure(
+        self, spec: Mapping[str, tuple[tuple[int, ...], torch.dtype]], capacity: int
+    ) -> None:
+        if self._buffers and self._capacity >= capacity:
+            return
+        self._capacity = capacity
+        self._buffers = [
+            {
+                name: torch.empty((capacity, *tail), dtype=dtype, pin_memory=self._pin)
+                for name, (tail, dtype) in spec.items()
+            }
+            for _ in range(self._slots)
+        ]
+
+    def gather(
+        self, group: Mapping[str, np.ndarray], chosen: np.ndarray, capacity: int
+    ) -> dict[str, torch.Tensor]:
+        """Gather `chosen` rows of every array in `group` into the next buffer slot."""
+        if not self._buffers or self._capacity < capacity:
+            spec = {
+                name: (array.shape[1:], torch.from_numpy(array[:0]).dtype)
+                for name, array in group.items()
+            }
+            self._ensure(spec, capacity)
+        slot = self._buffers[self._cursor]
+        self._cursor = (self._cursor + 1) % self._slots
+        count = len(chosen)
+        out: dict[str, torch.Tensor] = {}
+        for name, array in group.items():
+            target = slot[name][:count]
+            np.take(array, chosen, axis=0, out=target.numpy())
+            out[name] = target
+        return out
+
+    def copy(self, arrays: Mapping[str, np.ndarray], capacity: int) -> dict[str, torch.Tensor]:
+        """Copy already-sliced `arrays` into the next buffer slot (converting uint16)."""
+        converted = {
+            name: (array.astype(np.int32) if array.dtype == np.uint16 else array)
+            for name, array in arrays.items()
+        }
+        if not self._buffers or self._capacity < capacity:
+            spec = {
+                name: (array.shape[1:], torch.from_numpy(array[:0]).dtype)
+                for name, array in converted.items()
+            }
+            self._ensure(spec, capacity)
+        slot = self._buffers[self._cursor]
+        self._cursor = (self._cursor + 1) % self._slots
+        count = next(iter(converted.values())).shape[0]
+        out: dict[str, torch.Tensor] = {}
+        for name, array in converted.items():
+            target = slot[name][:count]
+            target.copy_(torch.from_numpy(np.ascontiguousarray(array)))
+            out[name] = target
+        return out
+
+
 def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndarray]:
-    loaded = [{name: np.load(part / f"{name}.npy") for name in names} for part in parts]
+    def load_one(part: Path) -> dict[str, np.ndarray]:
+        return {name: np.load(part / f"{name}.npy") for name in names}
+
+    if len(parts) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(parts))) as executor:
+            loaded = list(executor.map(load_one, parts))
+    else:
+        loaded = [load_one(part) for part in parts]
     return {name: np.concatenate([part[name] for part in loaded]) for name in names}
 
 
@@ -145,9 +229,11 @@ def batches(
     generator: np.random.Generator,
     parts_at_once: int,
     shuffle: bool = True,
+    pool: PinnedBatchPool | None = None,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Batches of `size` samples of `parts`, read `parts_at_once` at a time and shuffled
-    together (`shuffle`), as pinned CPU tensors; the last batch of a group may be smaller."""
+    together (`shuffle`), as CPU tensors (or pre-allocated pinned buffers when `pool` is
+    given); the last batch of a group may be smaller."""
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
         group = load_parts([parts[k] for k in order[start : start + parts_at_once]], names)
@@ -157,13 +243,13 @@ def batches(
             chosen = rows[first : first + size]
             if shuffle:
                 chosen = np.sort(chosen)  # faster gathers
-            tensors = {
-                name: torch.from_numpy(np.ascontiguousarray(array[chosen]))
-                for name, array in group.items()
-            }
-            if torch.cuda.is_available():
-                tensors = {name: tensor.pin_memory() for name, tensor in tensors.items()}
-            yield tensors
+            if pool is not None:
+                yield pool.gather(group, chosen, size)
+            else:
+                yield {
+                    name: torch.from_numpy(np.ascontiguousarray(array[chosen]))
+                    for name, array in group.items()
+                }
         del group
 
 
@@ -343,14 +429,20 @@ def evaluate_losses(
     masks: torch.Tensor,
     device: torch.device,
     batch: int = 4096,
+    cached_batches: Sequence[Mapping[str, torch.Tensor]] | None = None,
 ) -> dict[str, float]:
     """The mean loss of each head on `parts`, with the whole strategy shown."""
     model.eval()
     sums: dict[str, torch.Tensor] = {}
     counts: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
+    source = (
+        cached_batches
+        if cached_batches is not None
+        else batches(parts, names, batch, generator, len(parts), shuffle=False)
+    )
     with torch.no_grad(), autocast(device):
-        for cpu in batches(parts, names, batch, generator, len(parts), shuffle=False):
+        for cpu in source:
             found = losses(model, with_strategy_kept(to_device(cpu, device), 1.0, 1.0), masks)
             for head, (value, count) in found.items():
                 weighted = value.detach() * count
@@ -373,6 +465,8 @@ def train(
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
     manifest = json.loads((directory / "manifest.json").read_text())
     train_parts = parts_of(directory, "train")
     if config.training_games is not None:
@@ -399,9 +493,13 @@ def train(
     model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
     model.to(device)
     masks = mask_table(manifest, device)
-    optimiser = torch.optim.AdamW(
-        model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
-    )
+    adam_kwargs: dict[str, Any] = {
+        "lr": config.learning_rate,
+        "weight_decay": config.weight_decay,
+    }
+    if device.type == "cuda":
+        adam_kwargs["fused"] = True
+    optimiser = torch.optim.AdamW(model.parameters(), **adam_kwargs)
 
     def learning_rate(step: int) -> float:
         if step < config.warmup_steps:
@@ -414,6 +512,7 @@ def train(
     history: list[dict[str, Any]] = []
     best: dict[str, Any] | None = None
     best_state: dict[str, torch.Tensor] | None = None
+    best_what: dict[str, Any] = {"loss": math.inf, "step": None, "state": None, "since": 0}
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
@@ -431,10 +530,27 @@ def train(
             saved["best"],
             saved["best_state"],
         )
+        best_what = saved.get("best_what", best_what)
         earlier_minutes = saved["minutes"]
         # the batches after a resumption are drawn anew
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
+    active_model: Any = torch.compile(model) if config.compile else model
+    validation_batches = (
+        list(
+            batches(
+                validation_parts,
+                names,
+                4096,
+                np.random.default_rng(0),
+                len(validation_parts),
+                shuffle=False,
+            )
+        )
+        if config.cache_validation and validation_parts
+        else None
+    )
+    pool = PinnedBatchPool(slots=PREFETCH_DEPTH + 4, pin=device.type == "cuda")
     running: dict[str, torch.Tensor] = {}
     window_steps = 0
     window_started = time.monotonic()
@@ -444,15 +560,19 @@ def train(
 
     def stream() -> Iterator[dict[str, torch.Tensor]]:
         while True:
-            yield from batches(train_parts, names, config.batch, generator, config.parts_at_once)
+            yield from batches(
+                train_parts, names, config.batch, generator, config.parts_at_once, pool=pool
+            )
 
     model.train()
-    for cpu in prefetched(stream()):
-        if step >= total_steps:
+    for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
+        if step >= total_steps or (
+            config.patience is not None and best_what["since"] >= config.patience
+        ):
             break
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
-            found = losses(model, batch, masks)
+            found = losses(active_model, batch, masks)
         loss = sum(value for value, _ in found.values())
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -470,7 +590,9 @@ def train(
         if step % evaluate_every == 0 or step == total_steps:
             seconds = time.monotonic() - window_started
             train_losses = {head: value.item() / window_steps for head, value in running.items()}
-            validation = evaluate_losses(model, validation_parts, names, masks, device)
+            validation = evaluate_losses(
+                model, validation_parts, names, masks, device, cached_batches=validation_batches
+            )
             record = {
                 "step": step,
                 "epoch": round(step / steps_per_epoch, 3),
@@ -491,6 +613,18 @@ def train(
                     name: tensor.detach().cpu().clone()
                     for name, tensor in model.state_dict().items()
                 }
+            if validation["what"] < best_what["loss"]:
+                best_what = {
+                    "loss": validation["what"],
+                    "step": step,
+                    "state": {
+                        name: tensor.detach().cpu().clone()
+                        for name, tensor in model.state_dict().items()
+                    },
+                    "since": 0,
+                }
+            else:
+                best_what["since"] += 1
             torch.save(
                 {
                     "config": config.to_json(),
@@ -503,6 +637,7 @@ def train(
                     "history": history,
                     "best": best,
                     "best_state": best_state,
+                    "best_what": best_what,
                     "minutes": minutes(),
                 },
                 checkpoint.with_suffix(".tmp"),
@@ -512,6 +647,14 @@ def train(
             window_steps = 0
             window_started = time.monotonic()
 
+    kept_step = step
+    if config.patience is not None and best_what["state"] is not None:
+        model.load_state_dict(best_what["state"])
+        kept_step = best_what["step"]
+        log(
+            f"{config.name}: keeping the weights of step {kept_step} "
+            f"(answer {best_what['loss']:.4f})"
+        )
     assert best is not None
     path = out / f"{config.name}.pt"
     torch.save(
@@ -533,6 +676,7 @@ def train(
                 "torch": torch.__version__,
                 "minutes": minutes(),
                 "steps": step,
+                "kept_step": kept_step,
                 "lowest_validation_loss": best,
                 "history": history,
                 "weights": network.weights(model),
@@ -541,7 +685,7 @@ def train(
         },
         path,
     )
-    checkpoint.unlink()
+    checkpoint.unlink(missing_ok=True)
     log(f"{path}: {step} steps, {minutes():.0f} min")
     return path
 

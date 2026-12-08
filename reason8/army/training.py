@@ -33,6 +33,8 @@ import torch
 from reason8.army import command, network, samples
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import (
+    PREFETCH_DEPTH,
+    PinnedBatchPool,
     _binary_cross_entropy,
     _cross_entropy,
     autocast,
@@ -78,6 +80,8 @@ class Config:
     #: Evaluations without a lower validation loss of the answer before training stops,
     #: keeping the weights with the lowest; None: train to the end of the schedule.
     patience: int | None = None
+    compile: bool = False
+    cache_validation: bool = True
     seed: int = 0
 
     def to_json(self) -> dict[str, Any]:
@@ -170,11 +174,12 @@ def batches(
     parts_at_once: int,
     shuffle: bool = True,
     extra: Sequence[str] = (),
+    pool: PinnedBatchPool | None = None,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Batches of `size` samples of `parts`, read `parts_at_once` at a time and shuffled
-    together (`shuffle`), padded, as CPU tensors (pinned when there is a GPU)."""
+    together (`shuffle`), padded, as CPU tensors (or pre-allocated pinned buffers when `pool`
+    is given)."""
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
-    pin = torch.cuda.is_available()
     for start in range(0, len(order), parts_at_once):
         arrays = load_parts([parts[k] for k in order[start : start + parts_at_once]], extra)
         count = arrays["answer"].shape[0]
@@ -183,7 +188,10 @@ def batches(
             chosen = rows[first : first + size]
             if shuffle:
                 chosen = np.sort(chosen)
-            yield to_tensors(padded(arrays, chosen), pin)
+            if pool is not None:
+                yield pool.copy(padded(arrays, chosen), size)
+            else:
+                yield to_tensors(padded(arrays, chosen), pin=False)
         del arrays
 
 
@@ -260,14 +268,23 @@ def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.nda
 
 
 def evaluate_losses(
-    model: network.ArmyModel, parts: Sequence[Path], device: torch.device, batch: int = 4096
+    model: network.ArmyModel,
+    parts: Sequence[Path],
+    device: torch.device,
+    batch: int = 4096,
+    cached_batches: Sequence[Mapping[str, torch.Tensor]] | None = None,
 ) -> dict[str, float]:
     model.eval()
     sums: dict[str, torch.Tensor] = {}
     counts: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
+    source = (
+        cached_batches
+        if cached_batches is not None
+        else batches(parts, batch, generator, len(parts), shuffle=False)
+    )
     with torch.no_grad(), autocast(device):
-        for cpu in batches(parts, batch, generator, len(parts), shuffle=False):
+        for cpu in source:
             for head, (value, count) in losses(model, to_device(cpu, device)).items():
                 weighted = value.detach() * count
                 sums[head] = sums[head] + weighted if head in sums else weighted
@@ -290,6 +307,8 @@ def train(
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
     manifest = json.loads((directory / "manifest.json").read_text())
     train_parts = samples.parts_of(directory, "train")
     if config.training_games is not None:
@@ -312,9 +331,13 @@ def train(
     mean, scale = numeric_normalisation(train_parts)
     model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
     model.to(device)
-    optimiser = torch.optim.AdamW(
-        model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
-    )
+    adam_kwargs: dict[str, Any] = {
+        "lr": config.learning_rate,
+        "weight_decay": config.weight_decay,
+    }
+    if device.type == "cuda":
+        adam_kwargs["fused"] = True
+    optimiser = torch.optim.AdamW(model.parameters(), **adam_kwargs)
 
     def learning_rate(step: int) -> float:
         if step < config.warmup_steps:
@@ -341,6 +364,21 @@ def train(
         best = saved.get("best", best)
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
+    active_model: Any = torch.compile(model) if config.compile else model
+    validation_batches = (
+        list(
+            batches(
+                validation_parts,
+                4096,
+                np.random.default_rng(0),
+                len(validation_parts),
+                shuffle=False,
+            )
+        )
+        if config.cache_validation and validation_parts
+        else None
+    )
+    pool = PinnedBatchPool(slots=PREFETCH_DEPTH + 4, pin=device.type == "cuda")
     running: dict[str, torch.Tensor] = {}
     window_steps = 0
     window_started = time.monotonic()
@@ -350,17 +388,19 @@ def train(
 
     def stream() -> Iterator[dict[str, torch.Tensor]]:
         while True:
-            yield from batches(train_parts, config.batch, generator, config.parts_at_once)
+            yield from batches(
+                train_parts, config.batch, generator, config.parts_at_once, pool=pool
+            )
 
     model.train()
-    for cpu in prefetched(stream()):
+    for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
         if step >= total_steps or (
             config.patience is not None and best["since"] >= config.patience
         ):
             break
         batch = to_device(cpu, device)
         with autocast(device):
-            found = losses(model, batch)
+            found = losses(active_model, batch)
         loss = sum(value for value, _ in found.values())
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -377,7 +417,9 @@ def train(
                 running[head] = detached.clone()
         if step % evaluate_every == 0 or step == total_steps:
             seconds = time.monotonic() - window_started
-            validation = evaluate_losses(model, validation_parts, device)
+            validation = evaluate_losses(
+                model, validation_parts, device, cached_batches=validation_batches
+            )
             record = {
                 "step": step,
                 "epoch": round(step / steps_per_epoch, 3),

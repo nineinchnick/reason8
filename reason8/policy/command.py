@@ -119,6 +119,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="of the entities that attend, at least this many metal spots, the nearest",
     )
+    trainer.add_argument(
+        "--patience",
+        type=int,
+        default=None,
+        help="stop after this many evaluations without a lower validation answer loss",
+    )
+    trainer.add_argument(
+        "--compile",
+        action="store_true",
+        help="compile the network with torch.compile during training",
+    )
     trainer.add_argument("--seed", type=int, default=None)
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -197,6 +208,7 @@ def run(args: argparse.Namespace) -> int:
             ("attention_heads", "attention_heads"),
             ("attention_nearest", "attention_nearest"),
             ("attention_spots", "attention_spots"),
+            ("patience", "patience"),
             ("seed", "seed"),
         ):
             value = getattr(args, option)
@@ -204,6 +216,7 @@ def run(args: argparse.Namespace) -> int:
                 setattr(config, field, value)
         config.use_entities = not args.no_entities
         config.use_strategy = not args.no_strategy
+        config.compile = args.compile
         path = training.train(args.samples, args.out, config)
         print(path)
         return 0
