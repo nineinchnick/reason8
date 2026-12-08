@@ -3229,7 +3229,7 @@ private:
 		std::vector<LiveUnit> units;
 		std::vector<Extractor> extractors;
 		ReadFriendly(units, extractors, stateFrame, PolicyEachSecond());
-		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond());
+		ReadEnemies(units, extractors, stateFrame, PolicyEachSecond(), true);
 		std::vector<LiveSpot> spots = ReadSpots();
 		MarkSpots(spots, extractors);
 		FillEntities(inputs, slots, builder.x, builder.z, units, ReadFeatures(), spots);
@@ -3288,11 +3288,11 @@ private:
 
 	/* The enemy units in the team's sight (`withRadar`: or on its radar), and
 	 * the enemy extractors it has seen that are still there as far as BARb
-	 * knows. A unit on radar only has the radar blip's type. The engine's
-	 * getEnemyUnits lists the units in sight only: the policy reads those, as it
-	 * did when it was measured; the army reads both, as its samples have them. */
+	 * knows. A unit on radar only has the radar blip's type and no health.
+	 * Both the policy and the army read radar and sight, as their samples
+	 * have them. */
 	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool eachSecond,
-		bool withRadar = false)
+		bool withRadar = true)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
@@ -3306,7 +3306,7 @@ private:
 			const bool inSight = health >= 0.f;  // the engine tells health in sight only
 			LiveUnit unit;
 			unit.id = id;
-			unit.defId = defId;
+			unit.defId = inSight ? defId : -1;
 			unit.side = policy::ENEMY;
 			unit.inSight = inSight;
 			float position[3];
@@ -3470,7 +3470,7 @@ private:
 		std::vector<int> ids(MAX_TEAM_UNITS);
 		std::unordered_set<int> present;
 		for (const bool enemy : {false, true}) {
-			const int count = std::min(enemy ? engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS)
+			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
 			                                 : engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS),
 				MAX_TEAM_UNITS);
 			for (int index = 0; index < count; ++index) {
