@@ -115,18 +115,18 @@ order and what each one talks to.
   `--attention-layers` and `--attention-heads` for attention between the
   entities, `--attention-nearest` to let only the entities nearest to the
   builder attend, `--attention-spots` for how many of them are the nearest
-  metal spots; the library cannot evaluate attention yet); score saved
-  policies on a split against the first of them and the nearest-candidate
-  baselines
+  metal spots); score saved policies on a split against the first of them and
+  the nearest-candidate baselines
   ([ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md),
   [`neural-policy.md`](../research/neural-policy.md)); write a trained policy
   to the file the bot's library reads (`.r8policy` next to it), and the test
-  vectors the library is checked with (`tests/models/policy_vectors.json`;
-  with `--model`, a trained policy's, next to it)
-  ([`policy-file.md`](policy-file.md)); decide the batches of held-out steps
-  from the policy's own earlier orders, as the library does, and set them
-  beside the players'; compare rules for drawing among early orders with
-  `draws` ([workflow](workflows.md#training-the-neural-policy)).
+  vectors the library is checked with (`tests/models/policy_vectors.json`,
+  `--attention` for `policy_attention_vectors.json`; with `--model`, a trained
+  policy's, next to it) ([`policy-file.md`](policy-file.md)); decide the
+  batches of held-out steps from the policy's own earlier orders, as the
+  library does, and set them beside the players'; compare rules for drawing
+  among early orders with `draws`
+  ([workflow](workflows.md#training-the-neural-policy)).
 
 `army prepare|train|score|rollout|export|vectors|reactions|outcomes|outcome-scores`
 : Write the samples the army model learns from (one per gesture of every

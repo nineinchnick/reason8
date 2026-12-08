@@ -47,3 +47,22 @@ def test_header_names_the_state_format_of_the_entities(tmp_path):
     # a file that does not say is of format 7 to the library
     assert "state_format" not in export.read_header(tmp_path / "old.r8policy")["settings"]
     assert export.read_header(tmp_path / "new.r8policy")["settings"]["state_format"] == 8
+
+
+def test_attention_vectors_hold_for_their_file():
+    assert export.read_header(export.ATTENTION_VECTORS.with_suffix(export.SUFFIX))["shape"][
+        "attention_layers"
+    ]
+    assert export.check_vectors(export.ATTENTION_VECTORS)
+
+
+def test_a_file_with_attention_reads_back_to_the_same_network(tmp_path):
+    model, inputs = export.synthetic_model(seed=3, attention=True)
+    path = tmp_path / "policy.r8policy"
+    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
+    read = export.read_file(path)
+    assert read.shape == model.shape
+    batch = export.synthetic_batch(inputs, 3, seed=4)
+    assert export.decision_vectors(model, batch, orders=2) == export.decision_vectors(
+        read, batch, orders=2
+    )

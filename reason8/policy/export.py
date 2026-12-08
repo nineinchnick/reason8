@@ -2,7 +2,8 @@
 
 The library evaluates the network in plain C++ (``ai/native/Policy.h``), without PyTorch.
 `export` writes a trained network (`reason8.policy.training`) to a file it reads itself,
-format ``reason8.neural-policy/1``:
+format ``reason8.neural-policy/2`` (format 1 was the same without attention between the
+entities: the library still reads it):
 
 - the magic bytes ``R8POLICY``, then the length of the header as a little-endian 32-bit
   number;
@@ -18,8 +19,9 @@ format ``reason8.neural-policy/1``:
 `reason8.policy.samples` stores a sample, and every head's logits as the network computes
 them in PyTorch. Without a model it makes a small network with random weights and random
 inputs, written to ``tests/models/`` and checked by every build of the library
-(``ai/native/test_policy.cpp``); with a model, steps of the validation samples, written
-next to the model file.
+(``ai/native/test_policy.cpp``): one without attention, and one whose nearest entities
+attend to each other, some of them metal spots; with a model, steps of the validation
+samples, written next to the model file.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import json
 import struct
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -40,10 +43,12 @@ from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 
-FORMAT = "reason8.neural-policy/1"
+FORMAT = "reason8.neural-policy/2"
 MAGIC = b"R8POLICY"
 SUFFIX = ".r8policy"
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "policy_vectors.json"
+#: The same for a small network whose entities attend to each other.
+ATTENTION_VECTORS = VECTORS.with_name("policy_attention_vectors.json")
 #: Logits are written with this many significant digits, and compared within this much.
 DIGITS = 7
 TOLERANCE = 2e-4
@@ -250,8 +255,12 @@ def decision_vectors(
     return found
 
 
-def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
-    """A small network with random weights, and inputs named to go with it."""
+def synthetic_model(
+    seed: int = 1, attention: bool = False
+) -> tuple[network.Policy, dict[str, Any]]:
+    """A small network with random weights, and inputs named to go with it; with
+    `attention`, two layers of it between the 24 entities nearest to the builder, the 6
+    nearest metal spots among them (fewer than the random inputs have of each kind)."""
     generator = torch.Generator().manual_seed(seed)
     categorical = {"faction": ["Armada", "Cortex"], "builder_kind": ["commander", "factory"]}
     inputs = {
@@ -278,6 +287,10 @@ def synthetic_model(seed: int = 1) -> tuple[network.Policy, dict[str, Any]]:
         cell_hidden=6,
         use_strategy=False,
     )
+    if attention:
+        shape = replace(
+            shape, attention_layers=2, attention_heads=2, attention_nearest=24, attention_spots=6
+        )
     torch.manual_seed(seed)
     model = network.Policy(shape)
     with torch.no_grad():
@@ -339,6 +352,27 @@ def synthetic_batch(inputs: Mapping[str, Any], count: int, seed: int = 2) -> dic
     return arrays
 
 
+def synthetic_edge_batch(inputs: Mapping[str, Any], seed: int = 5) -> dict[str, np.ndarray]:
+    """Three samples of random inputs where the choice of the entities that attend is hard:
+    every entity on a few places a hundred map units apart (ties at the cut), only three
+    units, three features and two spots (fewer than attend, fewer spots than go first),
+    and every entity on the builder."""
+    arrays = synthetic_batch(inputs, 3, seed)
+    empty = samples._empty(1)
+    random = np.random.default_rng(seed)
+    for name in SAMPLE_ARRAYS[2:]:
+        group = name.split("_")[0]
+        if group in ("units", "features", "spots"):
+            keep = {"units": 3, "features": 3, "spots": 2}[group]
+            arrays[name][1, keep:] = empty[name][0, keep:]
+        if name.endswith(("_dx", "_dz")):
+            arrays[name][0] = random.integers(-2, 3, arrays[name].shape[1]) * 100
+            arrays[name][2] = 0
+    counts = [_counts({name: arrays[name][1] for name in arrays})]
+    assert counts == [(3, 3, 2)], counts
+    return arrays
+
+
 def validation_batch(samples_dir: Path, count: int) -> dict[str, np.ndarray]:
     """The first `count` steps of the first validation chunk of the samples."""
     part = sorted((samples_dir / "validation").iterdir())[0]
@@ -352,16 +386,22 @@ def write_vectors(
     samples_dir: Path | None = None,
     inputs_file: Path | None = None,
     count: int | None = None,
+    attention: bool = False,
 ) -> dict[str, Any]:
     """Test vectors at `out`: with `model_path`, its decisions on the first steps of the
     validation samples, the model exported next to it (`export`); without, a small random
-    network on random inputs, its file next to the vectors."""
+    network on random inputs (with `attention`, one whose entities attend), its file next
+    to the vectors."""
     started = time.monotonic()
     if model_path is None:
-        model, inputs = synthetic_model()
+        model, inputs = synthetic_model(attention=attention)
         batch = synthetic_batch(inputs, count or 4)
+        if attention:
+            edges = synthetic_edge_batch(inputs)
+            batch = {name: np.concatenate([batch[name], edges[name]]) for name in batch}
         model_file = out.with_suffix(SUFFIX)
-        write_file(model_file, model, inputs, {"name": "synthetic", "skill_quantiles": {}})
+        name = "synthetic with attention" if attention else "synthetic"
+        write_file(model_file, model, inputs, {"name": name, "skill_quantiles": {}})
     else:
         assert samples_dir is not None
         model_file = model_path.with_suffix(SUFFIX)
