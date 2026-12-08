@@ -37,7 +37,7 @@ import torch
 from torch.nn import functional
 
 from reason8.openings.dataset import _code_version
-from reason8.policy import network, samples
+from reason8.policy import network, outcomes, samples
 
 VECTOR = ["numeric", "categorical", "mask"]
 STRATEGY = ["strategy_opening", "strategy_factories", "strategy_roles", "strategy_known"]
@@ -113,6 +113,11 @@ class Config:
     compile: bool = False
     cache_validation: bool = True
     seed: int = 0
+    init_from: str | None = None
+    kl_weight: float = 0.0
+    outcome_weights: bool = False
+    action_weights: bool = False
+    objectives_dir: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         document = dataclasses.asdict(self)
@@ -126,6 +131,16 @@ class Config:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if self.init_from is None:
+            del document["init_from"]
+        if self.kl_weight == 0.0:
+            del document["kl_weight"]
+        if not self.outcome_weights:
+            del document["outcome_weights"]
+        if not self.action_weights:
+            del document["action_weights"]
+        if self.objectives_dir is None:
+            del document["objectives_dir"]
         return document
 
 
@@ -233,13 +248,24 @@ def batches(
     parts_at_once: int,
     shuffle: bool = True,
     pool: PinnedBatchPool | None = None,
+    weighter: outcomes.SampleWeighter | None = None,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Batches of `size` samples of `parts`, read `parts_at_once` at a time and shuffled
     together (`shuffle`), as CPU tensors (or pre-allocated pinned buffers when `pool` is
     given); the last batch of a group may be smaller."""
+    use_weights = weighter is not None and weighter.enabled
+    extra_names = (
+        [name for name in weighter.required_arrays() if name not in names] if use_weights else []
+    )
+    load_names = [*names, *extra_names]
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
-        group = load_parts([parts[k] for k in order[start : start + parts_at_once]], names)
+        group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
+        if use_weights and weighter is not None:
+            order_weights = weighter(group)
+            for extra in extra_names:
+                del group[extra]
+            group["order_weights"] = order_weights
         count = len(group[names[0]])
         rows = generator.permutation(count) if shuffle else np.arange(count)
         for first in range(0, count, size):
@@ -328,21 +354,36 @@ def target_groups(kind: torch.Tensor, units: int, total: int) -> torch.Tensor:
 
 
 def _cross_entropy(
-    logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    where: torch.Tensor,
+    weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     count = where.sum()
     masked_labels = torch.where(where, labels.long(), -100)
-    total = functional.cross_entropy(
+    if weights is None:
+        total = functional.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]).float(),
+            masked_labels.reshape(-1),
+            ignore_index=-100,
+            reduction="sum",
+        )
+        return total / count.clamp(min=1), count
+    per_item = functional.cross_entropy(
         logits.reshape(-1, logits.shape[-1]).float(),
         masked_labels.reshape(-1),
         ignore_index=-100,
-        reduction="sum",
-    )
-    return total / count.clamp(min=1), count
+        reduction="none",
+    ).reshape(where.shape)
+    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
+    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
 
 
 def _binary_cross_entropy(
-    logits: torch.Tensor, labels: torch.Tensor, where: torch.Tensor
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    where: torch.Tensor,
+    weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     count = where.sum()
     safe_logits = torch.where(where, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
@@ -350,44 +391,77 @@ def _binary_cross_entropy(
     per_item = functional.binary_cross_entropy_with_logits(
         safe_logits, safe_labels, reduction="none"
     )
-    return (per_item * where.float()).sum() / count.clamp(min=1), count
+    if weights is None:
+        return (per_item * where.float()).sum() / count.clamp(min=1), count
+    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
+    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+
+
+def _kl_divergence(
+    current_logits: torch.Tensor,
+    anchor_logits: torch.Tensor,
+    allowed: torch.Tensor,
+    where: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Forward KL(p_anchor || p_current) on masked ``what`` logits, uniformly over valid orders."""
+    count = where.sum()
+    masked_current = current_logits.float().masked_fill(~allowed, network.NEGATIVE)
+    masked_anchor = anchor_logits.float().masked_fill(~allowed, network.NEGATIVE)
+    log_p_current = functional.log_softmax(masked_current, dim=-1)
+    log_p_anchor = functional.log_softmax(masked_anchor, dim=-1)
+    p_anchor = torch.where(allowed, log_p_anchor.exp(), torch.zeros_like(log_p_anchor))
+    diff = torch.where(allowed, log_p_anchor - log_p_current, torch.zeros_like(log_p_anchor))
+    per_order = (p_anchor * diff).sum(dim=-1)
+    return (per_order * where.float()).sum() / count.clamp(min=1), count
 
 
 def losses(
-    model: network.Policy, batch: Mapping[str, torch.Tensor], masks: torch.Tensor
+    model: network.Policy,
+    batch: Mapping[str, torch.Tensor],
+    masks: torch.Tensor,
+    anchor_model: network.Policy | None = None,
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     """The mean loss of each head over the orders it applies to, and their number."""
     out = model(batch)
+    order_weights = batch.get("order_weights")
     what = batch["orders_what"].long()
     valid = what >= 0
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
     found = {
-        "what": _cross_entropy(out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid)
+        "what": _cross_entropy(
+            out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid, order_weights
+        )
     }
     stop = batch["orders_stop"].float()
-    found["stop"] = _binary_cross_entropy(out["stop"], stop, valid)
+    found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
-    found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0))
+    found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    if anchor_model is not None:
+        with torch.no_grad():
+            anchor_out = anchor_model(batch)
+        found["kl"] = _kl_divergence(out["what"], anchor_out["what"], allowed, valid)
     if not model.shape.use_entities:
         return found
     target = batch["orders_target"].long()
     groups = target_groups(kind, samples.MAX_UNITS, out["target"].shape[-1])
     target_logits = out["target"].masked_fill(~groups, network.NEGATIVE)
-    found["target"] = _cross_entropy(target_logits, target, valid & (target >= 0))
+    found["target"] = _cross_entropy(target_logits, target, valid & (target >= 0), order_weights)
     spot = batch["orders_spot"].long()
-    found["spot"] = _cross_entropy(out["spot"], spot, valid & (spot >= 0))
+    found["spot"] = _cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
     anchor = batch["orders_anchor"].long()
     placed = valid & (anchor >= 0) & (batch["orders_cell"] >= 0)
-    found["anchor"] = _cross_entropy(out["anchor"], anchor, placed)
+    found["anchor"] = _cross_entropy(out["anchor"], anchor, placed, order_weights)
     cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
-    found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed)
+    found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
     return found
 
 
 def combine_losses(
-    found: Mapping[str, tuple[torch.Tensor, torch.Tensor]], weighting: str = "uniform"
+    found: Mapping[str, tuple[torch.Tensor, torch.Tensor]],
+    weighting: str = "uniform",
+    kl_weight: float = 0.0,
 ) -> torch.Tensor:
     """Combine per-head mean losses into one scalar training loss.
 
@@ -395,16 +469,23 @@ def combine_losses(
     ``"frequency"`` weights each head by ``count / what_count`` so sparse heads
     with only a few examples in a batch do not inject gradient spikes equal to
     a full batch of ``what`` orders. ``"sqrt"`` weights by ``sqrt(count / what_count)``
-    as an intermediate compromise.
+    as an intermediate compromise. If ``"kl"`` is present and ``kl_weight > 0``,
+    adds ``kl_weight * kl`` on top of the combined prediction loss.
     """
+    head_items = [(head, pair) for head, pair in found.items() if head != "kl"]
     if weighting == "uniform":
-        return sum(value for value, _ in found.values())
-    base = found["what"][1].clamp(min=1).float()
-    if weighting == "frequency":
-        return sum(value * (count.float() / base) for value, count in found.values())
-    if weighting == "sqrt":
-        return sum(value * torch.sqrt(count.float() / base) for value, count in found.values())
-    raise ValueError(f"unknown loss_weighting {weighting!r}; expected one of {LOSS_WEIGHTINGS}")
+        total = sum(value for _, (value, _) in head_items)
+    elif weighting == "frequency":
+        base = found["what"][1].clamp(min=1).float()
+        total = sum(value * (count.float() / base) for _, (value, count) in head_items)
+    elif weighting == "sqrt":
+        base = found["what"][1].clamp(min=1).float()
+        total = sum(value * torch.sqrt(count.float() / base) for _, (value, count) in head_items)
+    else:
+        raise ValueError(f"unknown loss_weighting {weighting!r}; expected one of {LOSS_WEIGHTINGS}")
+    if "kl" in found and kl_weight > 0.0:
+        total = total + kl_weight * found["kl"][0]
+    return total
 
 
 def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.ndarray, np.ndarray]:
@@ -455,6 +536,7 @@ def evaluate_losses(
     device: torch.device,
     batch: int = 4096,
     cached_batches: Sequence[Mapping[str, torch.Tensor]] | None = None,
+    anchor_model: network.Policy | None = None,
 ) -> dict[str, float]:
     """The mean loss of each head on `parts`, with the whole strategy shown."""
     model.eval()
@@ -468,15 +550,38 @@ def evaluate_losses(
     )
     with torch.no_grad(), autocast(device):
         for cpu in source:
-            found = losses(model, with_strategy_kept(to_device(cpu, device), 1.0, 1.0), masks)
+            found = losses(
+                model,
+                with_strategy_kept(to_device(cpu, device), 1.0, 1.0),
+                masks,
+                anchor_model=anchor_model,
+            )
             for head, (value, count) in found.items():
                 weighted = value.detach() * count
                 sums[head] = sums[head] + weighted if head in sums else weighted
                 counts[head] = counts[head] + count if head in counts else count.clone()
     model.train()
     per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
-    per_head["total"] = sum(per_head.values())
+    per_head["total"] = sum(value for head, value in per_head.items() if head != "kl")
     return per_head
+
+
+def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.Tensor]:
+    """Load and validate weights from an existing policy checkpoint into ``model``."""
+    document = torch.load(path, map_location="cpu", weights_only=False)
+    if "shape" not in document or "state" not in document:
+        raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
+    init_shape = network.Shape.from_json(document["shape"])
+    if init_shape != model.shape:
+        diffs = [
+            f"{field.name}: checkpoint={getattr(init_shape, field.name)!r} "
+            f"!= target={getattr(model.shape, field.name)!r}"
+            for field in dataclasses.fields(network.Shape)
+            if getattr(init_shape, field.name) != getattr(model.shape, field.name)
+        ]
+        raise ValueError(f"{path} shape does not match target model ({'; '.join(diffs)})")
+    model.load_state_dict(document["state"])
+    return document["state"]
 
 
 def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
@@ -499,6 +604,10 @@ def train(
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
         )
+    if config.kl_weight < 0.0:
+        raise ValueError(f"kl_weight must be non-negative, got {config.kl_weight}")
+    if config.kl_weight > 0.0 and config.init_from is None:
+        raise ValueError("kl_weight > 0 requires init_from")
     path = out / f"{config.name}.pt"
     checkpoint = out / f"{config.name}.checkpoint.pt"
     if path.exists() and not checkpoint.is_file() and not overwrite:
@@ -531,9 +640,37 @@ def train(
     )
 
     model = make_model(manifest, config)
-    mean, scale = numeric_normalisation(train_parts)
-    model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
+    anchor_model: network.Policy | None = None
+    if config.init_from is not None:
+        init_path = Path(config.init_from)
+        init_state = load_initial_weights(init_path, model)
+        log(f"{config.name}: initialised weights from {init_path}")
+        if config.kl_weight > 0.0:
+            anchor_model = make_model(manifest, config)
+            anchor_model.load_state_dict(init_state)
+            anchor_model.to(device).eval()
+            for parameter in anchor_model.parameters():
+                parameter.requires_grad_(False)
+            log(f"{config.name}: KL anchor enabled (weight {config.kl_weight})")
+    else:
+        mean, scale = numeric_normalisation(train_parts)
+        model.set_normalisation(torch.from_numpy(mean), torch.from_numpy(scale))
     model.to(device)
+    weighter: outcomes.SampleWeighter | None = None
+    if config.outcome_weights or config.action_weights:
+        objectives_path = Path(config.objectives_dir) if config.objectives_dir else None
+        weighter = outcomes.SampleWeighter(
+            manifest,
+            use_outcome_weights=config.outcome_weights,
+            use_action_weights=config.action_weights,
+            objectives_path=objectives_path,
+            train_parts=train_parts,
+        )
+        log(
+            f"{config.name}: sample weighting enabled "
+            f"(outcome={config.outcome_weights}, action={config.action_weights}, "
+            f"scale={weighter.combined_scale:.4f})"
+        )
     masks = mask_table(manifest, device)
     adam_kwargs: dict[str, Any] = {
         "lr": config.learning_rate,
@@ -577,6 +714,11 @@ def train(
         generator = np.random.default_rng([config.seed, step])
         log(f"{config.name}: resumed from {checkpoint} at step {step}")
     active_model: Any = torch.compile(model) if config.compile else model
+    active_anchor: Any = (
+        torch.compile(anchor_model)
+        if (config.compile and anchor_model is not None)
+        else anchor_model
+    )
     validation_batches = (
         list(
             batches(
@@ -602,7 +744,13 @@ def train(
     def stream() -> Iterator[dict[str, torch.Tensor]]:
         while True:
             yield from batches(
-                train_parts, names, config.batch, generator, config.parts_at_once, pool=pool
+                train_parts,
+                names,
+                config.batch,
+                generator,
+                config.parts_at_once,
+                pool=pool,
+                weighter=weighter,
             )
 
     model.train()
@@ -613,8 +761,8 @@ def train(
             break
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
-            found = losses(active_model, batch, masks)
-        loss = combine_losses(found, config.loss_weighting)
+            found = losses(active_model, batch, masks, anchor_model=active_anchor)
+        loss = combine_losses(found, config.loss_weighting, kl_weight=config.kl_weight)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -632,7 +780,13 @@ def train(
             seconds = time.monotonic() - window_started
             train_losses = {head: value.item() / window_steps for head, value in running.items()}
             validation = evaluate_losses(
-                model, validation_parts, names, masks, device, cached_batches=validation_batches
+                model,
+                validation_parts,
+                names,
+                masks,
+                device,
+                cached_batches=validation_batches,
+                anchor_model=anchor_model,
             )
             record = {
                 "step": step,
