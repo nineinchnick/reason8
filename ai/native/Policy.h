@@ -667,6 +667,13 @@ private:
 				error = "the policy file's attention is not one the library evaluates";
 				return false;
 			}
+			if (attentionLayers > 0 && (attentionNearest == 0 || attentionNearest >= policy::ENTITIES)) {
+				// every entity attending takes many times what a decision may take in the game
+				error = "the policy file lets every entity attend: the library evaluates attention only between the "
+					"entities nearest to the builder (attention_nearest below "
+					+ std::to_string(policy::ENTITIES) + ")";
+				return false;
+			}
 			const Json::Value& settings = header["settings"];
 			if (settings["max_units"].asInt() != policy::MAX_UNITS || settings["max_features"].asInt() != policy::MAX_FEATURES
 				|| settings["max_spots"].asInt() != policy::MAX_SPOTS || settings["grid"].asInt() != policy::GRID
