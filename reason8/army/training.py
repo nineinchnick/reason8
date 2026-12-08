@@ -33,11 +33,13 @@ import torch
 from reason8.army import command, network, samples
 from reason8.openings.dataset import _code_version
 from reason8.policy.training import (
+    LOSS_WEIGHTINGS,
     PREFETCH_DEPTH,
     PinnedBatchPool,
     _binary_cross_entropy,
     _cross_entropy,
     autocast,
+    combine_losses,
     prefetched,
     to_device,
 )
@@ -73,6 +75,8 @@ class Config:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
+    scaled_pointers: bool = False
+    loss_weighting: str = "uniform"
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 2  # chunks of the validation split the loss is watched on
@@ -219,6 +223,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel
         use_enemies=config.use_enemies,
         use_remembered=config.use_remembered,
         use_hurt=config.use_hurt,
+        scaled_pointers=config.scaled_pointers,
     )
     return network.ArmyModel(shape, type_classes(inputs))
 
@@ -303,6 +308,10 @@ def train(
 ) -> Path:
     """Train an army model on the samples in `directory`; write it to ``out/<name>.pt``.
     A run that stopped goes on from its checkpoint."""
+    if config.loss_weighting not in LOSS_WEIGHTINGS:
+        raise ValueError(
+            f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
+        )
     started = time.monotonic()
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
@@ -401,7 +410,7 @@ def train(
         batch = to_device(cpu, device)
         with autocast(device):
             found = losses(active_model, batch)
-        loss = sum(value for value, _ in found.values())
+        loss = combine_losses(found, config.loss_weighting)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

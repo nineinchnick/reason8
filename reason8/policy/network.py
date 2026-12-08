@@ -83,6 +83,7 @@ class Shape:
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
+    scaled_pointers: bool = False
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -442,6 +443,8 @@ class Policy(nn.Module):
         keys = torch.cat([units_key, features_key], dim=1)
         present = torch.cat([entities["units_present"], entities["features_present"]], dim=1)
         target = torch.einsum("bkq,beq->bke", self.target_query(given), keys)
+        if self.shape.scaled_pointers:
+            target = target * (self.shape.query**-0.5)
         offsets = torch.cat(
             [
                 torch.stack([batch["units_dx"], batch["units_dz"]], dim=-1),
@@ -460,6 +463,8 @@ class Policy(nn.Module):
         target = target + self.near_previous(near).squeeze(-1) * previous_has.unsqueeze(-1)
         out["target"] = target.masked_fill(~present.unsqueeze(1), NEGATIVE)
         spot = torch.einsum("bkq,beq->bke", self.spot_query(given), spots_key)
+        if self.shape.scaled_pointers:
+            spot = spot * (self.shape.query**-0.5)
         out["spot"] = spot.masked_fill(~entities["spots_present"].unsqueeze(1), NEGATIVE)
         # anchors: the builder, the previous order, friendly units, spots, with the keys
         # of the targets and spots
@@ -467,6 +472,8 @@ class Policy(nn.Module):
         anchor_entities = torch.cat([special, entities["units"], entities["spots"]], dim=1)
         anchor_keys = torch.cat([self.special_key(special), units_key, spots_key], dim=1)
         anchor = torch.einsum("bkq,beq->bke", self.anchor_query(given), anchor_keys)
+        if self.shape.scaled_pointers:
+            anchor = anchor * (self.shape.query**-0.5)
         friendly = entities["units_present"] & (batch["units_side"] <= 1)
         anchor_valid = torch.cat(
             [

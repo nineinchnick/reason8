@@ -89,6 +89,7 @@ class Shape:
     use_enemies: bool = True
     use_remembered: bool = True
     use_hurt: bool = True
+    scaled_pointers: bool = False
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -378,6 +379,8 @@ class ArmyModel(nn.Module):
         """The logit of each open threat being the one answered (samples, threats)."""
         keys = self.threat_key(entities["threats"])
         logits = torch.einsum("bq,bnq->bn", self.threat_query(given), keys)
+        if self.shape.scaled_pointers:
+            logits = logits * (self.shape.query**-0.5)
         return logits.masked_fill(~batch["threats_mask"], NEGATIVE)
 
     def threat_place(self, batch, threat: torch.Tensor) -> torch.Tensor:
@@ -414,7 +417,10 @@ class ArmyModel(nn.Module):
         keys = keys + self.relation_key(relation)
         bias = bias + self.relation_bias(relation).squeeze(-1)
         present = present & (batch["army_given"] == 0)
-        logits = torch.einsum("bq,bnq->bn", self.unit_query(given), keys) + bias
+        dot = torch.einsum("bq,bnq->bn", self.unit_query(given), keys)
+        if self.shape.scaled_pointers:
+            dot = dot * (self.shape.query**-0.5)
+        logits = dot + bias
         return logits.masked_fill(~present, NEGATIVE)
 
     def anchors(
@@ -489,6 +495,8 @@ class ArmyModel(nn.Module):
         for group in self.shape.anchor_groups():
             keys.append(self.anchor_keys[group](entities[group]))
         logits = torch.einsum("bq,baq->ba", self.anchor_query(placed), torch.cat(keys, dim=1))
+        if self.shape.scaled_pointers:
+            logits = logits * (self.shape.query**-0.5)
         return {
             "anchor": logits.masked_fill(~valid, NEGATIVE),
             "placed": placed,

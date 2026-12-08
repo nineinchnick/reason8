@@ -230,3 +230,51 @@ def test_patience_stops_early_and_keeps_lowest_answer_loss_weights(directory, tm
     document = torch.load(path, weights_only=False)
     assert document["training"]["steps"] < int(4 * config.epochs)
     assert document["training"]["kept_step"] == document["training"]["history"][0]["step"]
+
+
+def test_combine_losses_weights_sparse_heads():
+    found = {
+        "what": (torch.tensor(2.0), torch.tensor(100)),
+        "spot": (torch.tensor(4.0), torch.tensor(4)),
+        "facing": (torch.tensor(0.0), torch.tensor(0)),
+    }
+    assert torch.isclose(training.combine_losses(found, "uniform"), torch.tensor(6.0))
+    assert torch.isclose(
+        training.combine_losses(found, "frequency"), torch.tensor(2.0 + 4.0 * 0.04)
+    )
+    assert torch.isclose(training.combine_losses(found, "sqrt"), torch.tensor(2.0 + 4.0 * 0.2))
+    with pytest.raises(ValueError, match="unknown loss_weighting"):
+        training.combine_losses(found, "bogus")
+
+
+def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shapes(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    unscaled = training.make_model(manifest, training.Config(scaled_pointers=False))
+    scaled = training.make_model(manifest, training.Config(scaled_pointers=True))
+    scaled.load_state_dict(unscaled.state_dict())
+    names = training.array_names(True, True)
+    batch = next(
+        training.batches(
+            training.parts_of(directory, "train"), names, 8, np.random.default_rng(0), 1
+        )
+    )
+    batch = training.with_strategy_kept(batch, 1.0, 1.0)
+    with torch.no_grad():
+        out_unscaled = unscaled(batch)
+        out_scaled = scaled(batch)
+    factor = scaled.shape.query**-0.5
+    spot_valid = batch["spots_state"] >= 0
+    assert torch.allclose(
+        out_scaled["spot"][:, 0][spot_valid],
+        out_unscaled["spot"][:, 0][spot_valid] * factor,
+        atol=1e-5,
+    )
+    assert torch.allclose(
+        out_scaled["anchor"][:, 0, 0],
+        out_unscaled["anchor"][:, 0, 0] * factor,
+        atol=1e-5,
+    )
+    # legacy shape json without scaled_pointers defaults to False
+    legacy_json = unscaled.shape.to_json()
+    legacy_json.pop("scaled_pointers")
+    assert network.Shape.from_json(legacy_json).scaled_pointers is False

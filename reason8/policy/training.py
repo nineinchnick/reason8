@@ -80,6 +80,7 @@ UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR)
 FEATURE_TARGETS = (samples.RESURRECT,)
 EITHER_TARGETS = (samples.RECLAIM_FEATURE, samples.RECLAIM_UNIT)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
+LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
 
 
 @dataclass
@@ -94,6 +95,8 @@ class Config:
     keep_counts: float = 0.5
     use_entities: bool = True
     use_strategy: bool = True
+    scaled_pointers: bool = False
+    loss_weighting: str = "uniform"
     width: float = 1.0  # every hidden size of the network, times this
     entity: int | None = None  # the size of an entity's encoding, after the width
     attention_layers: int = 0  # layers of attention between the entities
@@ -383,6 +386,27 @@ def losses(
     return found
 
 
+def combine_losses(
+    found: Mapping[str, tuple[torch.Tensor, torch.Tensor]], weighting: str = "uniform"
+) -> torch.Tensor:
+    """Combine per-head mean losses into one scalar training loss.
+
+    ``"uniform"`` sums every head with weight 1 (the historical default).
+    ``"frequency"`` weights each head by ``count / what_count`` so sparse heads
+    with only a few examples in a batch do not inject gradient spikes equal to
+    a full batch of ``what`` orders. ``"sqrt"`` weights by ``sqrt(count / what_count)``
+    as an intermediate compromise.
+    """
+    if weighting == "uniform":
+        return sum(value for value, _ in found.values())
+    base = found["what"][1].clamp(min=1).float()
+    if weighting == "frequency":
+        return sum(value * (count.float() / base) for value, count in found.values())
+    if weighting == "sqrt":
+        return sum(value * torch.sqrt(count.float() / base) for value, count in found.values())
+    raise ValueError(f"unknown loss_weighting {weighting!r}; expected one of {LOSS_WEIGHTINGS}")
+
+
 def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.ndarray, np.ndarray]:
     """The mean and spread of the vector's numbers over the first `count` training parts."""
     numeric = np.concatenate(
@@ -407,6 +431,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_heads=config.attention_heads,
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
+        scaled_pointers=config.scaled_pointers,
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
@@ -461,6 +486,10 @@ def train(
     log=lambda message: print(message, file=sys.stderr, flush=True),
 ) -> Path:
     """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``."""
+    if config.loss_weighting not in LOSS_WEIGHTINGS:
+        raise ValueError(
+            f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
+        )
     started = time.monotonic()
     torch.manual_seed(config.seed)
     generator = np.random.default_rng(config.seed)
@@ -573,7 +602,7 @@ def train(
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
             found = losses(active_model, batch, masks)
-        loss = sum(value for value, _ in found.values())
+        loss = combine_losses(found, config.loss_weighting)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
