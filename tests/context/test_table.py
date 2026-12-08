@@ -478,6 +478,10 @@ def test_build_table_and_check(tmp_path):
     assert first["team_build_power"].to_list() == [450] * 7
     assert first["skill"].to_list() == [20.0] * 7
     assert first["step_idx"].to_list() == [0, None, 1, None, 2, 3, 4]
+    # the armpw ordered in frame 60 is queued at the state of the removal after it
+    assert manifest["queued"]["factory_types"] == ["pw", "other"]
+    assert first["factory_queued_pw"].to_list() == [0, 0, 0, 1, 0, 0, 0]
+    assert first["factories_empty"].to_list() == [1, 1, 1, 0, 1, 1, 1]
 
     roles = manifest["unit_roles"]["roles"]
     first_rows = rows.filter(pl.col("kind") != "job")

@@ -33,7 +33,7 @@ def test_the_decision_table_gets_the_processes_that_fit(monkeypatch, tmp_path):
     definition = rebuild.inputs_and_answers.InputsAndAnswers("t", [], "?", [], {}, {})
     monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
     monkeypatch.setattr(rebuild.pl, "read_parquet", lambda path: None)
-    monkeypatch.setattr(rebuild, "complete", lambda directory: directory.name != "context_v4-t")
+    monkeypatch.setattr(rebuild, "complete", lambda directory: directory.name != "context_v5-t")
     parser = rebuild.argparse.ArgumentParser()
     rebuild.add_arguments(parser)
     peak = rebuild.PEAK_GB["decisions"]

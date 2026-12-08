@@ -246,8 +246,9 @@ matter only if the loader, not the network, were the bottleneck.
 ## What state format 7 lacks
 
 These gaps explain which fields were added to state format 8. The policy uses
-the health and positions it records. Builders' queues are available in the
-state export, separate from the policy inputs.
+the health and positions it records, and the decision table the builders'
+queues it records
+([`context-dataset.md`](../reference/context-dataset.md#what-the-team-has-queued)).
 
 - **The health of finished structures.** Snapshots list only units that move
   or are being built, so a damaged building's health is unknown: 47% of the

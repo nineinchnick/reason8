@@ -61,7 +61,7 @@ def main() -> None:
     datasets = data_dir() / "datasets"
     policy = datasets / "policy_v2"
     games = (
-        pl.read_parquet(datasets / "context_v4" / "games.parquet")
+        pl.read_parquet(datasets / "context_v5" / "games.parquet")
         .filter(pl.col("split") == "validation")
         .sort("match_id")
     )

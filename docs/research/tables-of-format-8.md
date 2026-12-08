@@ -259,12 +259,6 @@ Weapon targets and unit states
   *Needs:* a model of orders to single units in a fight, which ADR 0006 leaves
   to BARb; the library can read both live.
 
-Builders' queues as an input
-: *What:* how many orders a builder still has, and which: the policy decides
-  only for idle builders, but a builder's queue says what its team is about to
-  build. *Needs:* an input of the policy, the same input in the library, and a
-  measurement of what it adds.
-
 The area a team has seen
 : *What:* `coverage`, the squares of the map in each ally team's sight and
   radar every 5 s: where the team has not looked, for scouting. *Needs:* a

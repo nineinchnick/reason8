@@ -373,7 +373,7 @@ the army table and the army model's samples, each from the tables before it
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
     uv run reason8 context rebuild --memory 19 --workers 6
 # then the checks
-uv run reason8 context check --table data/datasets/context_v4
+uv run reason8 context check --table data/datasets/context_v5
 uv run reason8 context queues
 ```
 
@@ -416,14 +416,14 @@ sequenceDiagram
     Person->>Context: context build
     Context->>Data: reads openings_v2, the sample, state tables, replay tables
     Context->>Content: unit files of each game version
-    Context->>Data: datasets/context_v4/
+    Context->>Data: datasets/context_v5/
     Person->>Context: context check
     Context->>Data: compares rows of some games with the state tables
 ```
 
 ```sh
 uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
-                                              # data/state-v8 -> data/datasets/context_v4/
+                                              # data/state-v8 -> data/datasets/context_v5/
 uv run reason8 context check                  # the join, on 20 games
 ```
 
@@ -449,7 +449,7 @@ Training runs on the GPU. The network and its scores are in
 
 ```mermaid
 flowchart LR
-    decisions[("context_v4")]
+    decisions[("context_v5")]
     definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     state[("state-v8")]
@@ -465,7 +465,7 @@ flowchart LR
 ```
 
 ```sh
-uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
+uv run reason8 context policy    # context_v5 + data/state-v8 -> data/datasets/policy_v2/
 uv run reason8 policy prepare    # -> data/cache/policy_samples_v4/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --name neural_policy_v2_no_strategy

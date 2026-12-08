@@ -18,7 +18,7 @@ follows [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)
 ## What it is used for
 
 The players and the splits
-: The decision table `context_v4` takes its players, their columns (map,
+: The decision table `context_v5` takes its players, their columns (map,
   faction, position, skill, where their opening ends) and the split of each
   game from here, and its rows up to each opening's end are this dataset's
   rows; its orders after the opening are numbered by the same code

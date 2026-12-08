@@ -1,4 +1,4 @@
-# The decision table (`context_v4`)
+# The decision table (`context_v5`)
 
 The orders players gave their builders in their whole games, build orders and
 jobs, with the builders that got them and the game state just before each. It
@@ -18,8 +18,8 @@ What the builders, the jobs and the context add to prediction is measured in
 uv run reason8 context sample                  # once: which games
 uv run reason8 context rebuild --only policy   # all of it, then the policy table and samples
 uv run reason8 context build --keep-roles-of data/models/whole_game/inputs_and_answers_v2.json
-                                               # data/state-v8 -> data/datasets/context_v4/
-uv run reason8 context check --table data/datasets/context_v4   # the join, on 20 games
+                                               # data/state-v8 -> data/datasets/context_v5/
+uv run reason8 context check --table data/datasets/context_v5   # the join, on 20 games
 ```
 
 `--span` says how far into each game the table goes: `whole` by default, to
@@ -38,7 +38,7 @@ flowchart LR
     tables[("replay tables<br/>job orders, selections")]
     state[("state tables<br/>game, resources, events")]
     units[("unit files<br/>in data/bar")]
-    table[("context_v4<br/>decision table")]
+    table[("context_v5<br/>decision table")]
     build["reason8 context build"]
     draw["reason8 context sample"]
     draw --> sample
@@ -86,9 +86,9 @@ The job orders
 The state
 : The Parquet tables next to each state file in the state directory
   (`reason8/headless/tables.py`): `game` (teams, wind range, game version),
-  `resources` (every second) and `events` (units created, finished, given and
-  destroyed, and builders going idle). Other state tables are used farther
-  down the pipeline
+  `resources` (every second), `events` (units created, finished, given and
+  destroyed, and builders going idle) and `queues` (builders' queues, from
+  format 8). Other state tables are used farther down the pipeline
   ([below](#what-the-state-has-that-the-table-does-not-read)).
 
 The unit types
@@ -306,10 +306,85 @@ skill
 : `skill`: the player's rating before the game, the column of the opening
   dataset.
 
+queued
+: What the team has queued (below): `factory_queued_<type>`,
+  `factory_queued_total`, `factory_queued_constructors`,
+  `factories_on_repeat`, `factories_empty` and `construction_queued_<type>`.
+
 Nothing about the enemy and nothing about what any team could see is in the
 table: everything in it is the player's own team or its allies, which the bot
 can read through the engine's AI interface
 ([ADR 0008](../decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
+
+### What the team has queued
+
+A factory with a long queue, or on repeat, asks for no orders, and neither
+does a builder carrying out a list of structures it was given with shift: what
+they build next is the team's plan, which players see in BAR's queue widgets.
+The `queued` group holds it, for the state before each order
+(`reason8/context/queued.py`):
+
+`factory_queued_<type>`
+: The units of each type in the queues of the team's factories, finished or
+  under construction, the unit a factory is building included: the queue as
+  the engine holds it.
+
+`factory_queued_total`, `factory_queued_constructors`
+: Their sum, and the sum over the construction units (builder kind
+  `construction`).
+
+`factories_on_repeat`
+: The team's finished factories on repeat with a queue: they build it again
+  and again for as long as repeat stays on.
+
+`factories_empty`
+: The team's finished factories with an empty queue.
+
+`construction_queued_<type>`
+: The structures of each type planned in the queues of the team's other
+  builders (commanders, construction units, turrets), the one under
+  construction included. A structure is counted once however many builders
+  have it queued: players often give a group of builders the same list, and
+  the count is of what will be built, not of the hands on it. Two build orders
+  are the same structure when they build the same unit type at the same place.
+
+The types are those of the definition of the inputs and answers
+(`--keep-roles-of`, [below](#the-inputs-and-answers-the-models-share)), or
+without it the table's own, that a factory can make (`factory_types` in the
+manifest's `queued`) and that another builder can build
+(`construction_types`), each with `other` last for every other type. A unit
+type is its name today without the faction prefix.
+
+The builders' queues come from the state's `queues` table, which has each
+builder's queue whenever it changed; a queue goes with its builder to an
+allied team, and ends when the builder is destroyed or given to an enemy. A
+build order there has the negative number of the unit type it builds, which
+the `unit_defs` of the `game` table name.
+
+The state has no factory queues: the export leaves factories out. They are
+played back from the orders of the table and the replay's `REPEAT` commands,
+as the engine plays them (`FactoryCAI.cpp` of the engine):
+
+- an order adds its units (1, 5 with shift, 20 with ctrl, 100 with both), and
+  a removal takes off as many as it says, but not more than are queued;
+- a unit leaves the queue when it is finished, not when the factory starts it;
+  on repeat it goes back to the end, so a repeat switched on while the factory
+  builds its last unit keeps the factory cycling;
+- a `STOP` leaves the build queue as it is; the queue and repeat go with a
+  factory given to an allied team, and are cleared when it goes to an enemy or
+  is destroyed.
+
+Two cases of the engine are not played back: a unit inserted at the front of a
+queue on repeat (with alt) is built once and leaves it, and a unit the factory
+refuses to start (at the unit limit) is dropped; the play-back keeps both.
+
+On the first 20 validation games of `context_v4`, 99.998% of the 66,229 units
+factories started had their type in the queue played back this way, against
+83% when a unit leaves the queue as it is started (nearly all the rest with
+repeat on). When a factory went idle its queue was empty 93% of the time, on
+repeat 5%, and held units with repeat off 2% (48 of 2,370). The builders'
+counts equal those of the state's queues rebuilt with
+`reason8.headless.tables.expand_queues` at 200 orders of 4 validation games.
 
 ## What the state has that the table does not read
 
@@ -340,7 +415,7 @@ The unit types as loaded
 
 ## Files
 
-In `data/datasets/context_v4/`:
+In `data/datasets/context_v5/`:
 
 `train.parquet`, `validation.parquet`, `test.parquet`
 : The rows of each split, by player, `decision_index` and `builder_index`.
@@ -378,11 +453,13 @@ In `data/datasets/context_v4/`:
 `README.md`
 : The counts, for a reader of the data directory.
 
-`context_v4`, the whole games, is 2.2 GB and 81.7 million rows of about 860
-columns for the 2,986 games, built in 26 minutes with 5 processes. Each
-process joins 4 games at a time, at most 3.5 GB, the build keeps each chunk
-until all are joined and then appends the chunks to the split files, one at a
-time and each read once
+`context_v5`, the whole games, is 2.2 GB and 81.7 million rows of about 1,080
+columns for the 2,986 games, built in an hour with 1 process. A process joins
+4 games at a time: most chunks take 1 to 2 GB, the heaviest 6.3 GB, a game
+with 1.1 million rows because a player gave orders to a thousand builders at
+once (`--workers` adds a process and its chunk's memory). The build keeps each
+chunk until all are joined, then writes the split files and counts the rows a
+part at a time, each part read once
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild)).
 
 ## Checking the join
@@ -640,7 +717,7 @@ widgets send the next one
 
 ## The policy table (`policy_v2`)
 
-The orders of `context_v4` with what the policy of
+The orders of `context_v5` with what the policy of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 decides besides the answer: where a structure goes, what a job is done on, and
 the entities of the game just before the order. Same games, splits, orders and
@@ -653,7 +730,7 @@ team ID. The replay also has a participant slot, which includes spectators and
 uses a different numbering.
 
 ```sh
-uv run reason8 context policy          # context_v4 + data/state-v8 -> data/datasets/policy_v2/
+uv run reason8 context policy          # context_v5 + data/state-v8 -> data/datasets/policy_v2/
 uv run reason8 context policy --limit 3 --out data/datasets/policy_try   # a quick try
 ```
 
@@ -673,8 +750,8 @@ the chunks are kept until the build is done.
 ### Rows
 
 `train.parquet`, `validation.parquet`, `test.parquet` have one row per order
-and builder, as `context_v4`, with its columns about the order and the builder
-(not the context groups: join `context_v4` on the keys for those) and:
+and builder, as `context_v5`, with its columns about the order and the builder
+(not the context groups: join `context_v5` on the keys for those) and:
 
 `seq`, `state_frame`
 : The command's place in the replay's stream, and the frame whose state the

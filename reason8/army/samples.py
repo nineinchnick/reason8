@@ -26,7 +26,7 @@ the team vector
     the team's state as the builders' policy has it (`reason8.policy.samples`): time,
     economy, the player's units by role done and being built, build power, skill, and the
     faction, map, start position and its role, from the decision table's last builder order
-    of the player at or before the moment (``context_v4``), with how old it is.
+    of the player at or before the moment (``context_v5``), with how old it is.
 the entities
     as the team knew them (`reason8.context.army_loader`), nearest to any open threat: the
     player's own army with each unit's current order, kept group and whether an earlier

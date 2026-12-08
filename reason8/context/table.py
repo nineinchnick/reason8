@@ -3,7 +3,7 @@ jobs, with the builders that got it and the game state at its frame.
 
 Usage::
 
-    uv run reason8 context build        # the re-simulated games of the sample -> context_v4/
+    uv run reason8 context build        # the re-simulated games of the sample -> context_v5/
     uv run reason8 context build --out data/datasets/context_try --sample other.parquet
 
 The build orders are the rows of the opening dataset (`reason8.openings.dataset`,
@@ -25,7 +25,7 @@ unit events make (`unit_changes`), the same units `reason8.headless.standing` re
 and build power the same way. Building again reads whatever games are re-simulated by
 then and rewrites the table. docs/reference/context-dataset.md describes every column.
 
-The output, in ``<data dir>/datasets/context_v4/``:
+The output, in ``<data dir>/datasets/context_v5/``:
 
 ``train.parquet``, ``validation.parquet``, ``test.parquet``
     One row per order and builder (``decision_index``, ``builder_index``): the columns of
@@ -48,7 +48,8 @@ The context columns come in groups (`GROUPS`) that a model can switch on and off
 ``time``, ``pace``, ``economy``, ``wind``, ``own_units`` and ``allies`` (the state, the
 same for every builder of an order; `STATE_GROUPS`), ``builder`` (its kind, type,
 whether it moves and its previous answer), ``build_power`` (the builder's, and the team's
-finished and idle builders' by kind) and ``skill``.
+finished and idle builders' by kind), ``skill`` and ``queued`` (what the team's factories
+and builders have queued, `reason8.context.queued`).
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from reason8.context import builders, inputs_and_answers
+from reason8.context import builders, inputs_and_answers, queued
 from reason8.context.sample import description_path, sample_file
 from reason8.game.maps import MapMetadata, load_map_list
 from reason8.game.positions import position_of, spot_radii
@@ -83,8 +84,8 @@ from reason8.paths import data_dir, partition
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-NAME = "context_v4"
-FORMAT = "reason8.context/4"
+NAME = "context_v5"
+FORMAT = "reason8.context/5"
 SOURCE_DATASET = openings.NAME
 #: How far into each game the table goes by default: to the end of its state, the whole
 #: game in state format 8 (a span longer than any game; format 7 games stop at 20 minutes,
@@ -122,8 +123,12 @@ def unit_counts_columns(prefix: str, roles: Sequence[str]) -> list[str]:
     return [f"{prefix}_{state}_{role}" for role in roles for state in ("done", "building")]
 
 
-def groups(roles: Sequence[str]) -> dict[str, list[str]]:
-    """The context columns of each group, for the unit types `roles` (`OTHER` included)."""
+def groups(
+    roles: Sequence[str], factory: Sequence[str] = (), construction: Sequence[str] = ()
+) -> dict[str, list[str]]:
+    """The context columns of each group, for the unit types `roles` (`OTHER` included),
+    with the types queued in factories `factory` and in other builders `construction`
+    (`reason8.context.queued`)."""
     return {
         "time": ["time_s"],
         "pace": ["since_previous_s"],
@@ -140,6 +145,7 @@ def groups(roles: Sequence[str]) -> dict[str, list[str]]:
             *builders.power_columns("idle_build_power"),
         ],
         "skill": ["skill"],
+        "queued": queued.columns(factory, construction),
     }
 
 
@@ -653,6 +659,9 @@ def join_chunk(
     roles: Sequence[str],
     counts: Counter[str] | None = None,
     map_list: Mapping[str, MapMetadata] | None = None,
+    queues: pl.DataFrame | None = None,
+    unit_defs: pl.DataFrame | None = None,
+    queued_types: tuple[Sequence[str], Sequence[str]] | None = None,
 ) -> pl.DataFrame:
     """The rows of the decision table of some games: their decisions (build orders and
     jobs), one row per builder, with the state before each, and each player's start and
@@ -664,7 +673,11 @@ def join_chunk(
     state's tables; `types` the builder types of the versions
     (`reason8.context.builders.builder_types`). `counts` gets the number of job orders
     left out because they reached no builder (``jobs_to_army_units_only``). `map_list`
-    defaults to the cached pinned map list.
+    defaults to the cached pinned map list. With `queued_types` (the types queued in
+    factories and in other builders, `reason8.context.queued.factory_roles` and
+    `construction_roles`) the rows get the ``queued`` group, from the state's `queues`
+    and the ``unit_defs`` of the games' ``game`` rows (`unit_defs`: ``replay``,
+    ``unit_defs``).
     """
     orders = with_spawn_positions(
         orders,
@@ -700,11 +713,37 @@ def join_chunk(
         commands, events, builders.builder_unit_ids(lives, types, games)
     )
     rows = as_of(rows, builders.idle_build_power(transitions, lives, types, games), idle_power)
+    if queued_types is not None:
+        factory, construction = queued_types
+        names = queued.columns(factory, construction)
+        sums = queued.queued_sums(
+            rows,
+            commands,
+            events,
+            queues
+            if queues is not None
+            else pl.DataFrame(schema=state_tables.TABLE_SCHEMAS["queues"]),
+            games.join(unit_defs, on="replay", how="left") if unit_defs is not None else games,
+            types,
+            factory,
+            construction,
+        )
+        rows = as_of(rows, sums, names).with_columns(pl.col(names).cast(pl.Int32))
     return rows.with_columns(
         pl.sum_horizontal(team_power).alias("team_build_power"),
         pl.sum_horizontal(idle_power).alias("idle_build_power"),
         builders.builder_idle(rows, transitions),
     ).drop("team")
+
+
+def _unit_defs(path: Path) -> pl.DataFrame:
+    """The ``replay`` and ``unit_defs`` of a ``game`` table; none in a table without them."""
+    schema = {"replay": pl.String, "unit_defs": state_tables.TABLE_SCHEMAS["game"]["unit_defs"]}
+    if "unit_defs" not in pl.read_parquet_schema(path):
+        return pl.read_parquet(path, columns=["replay"]).select(
+            pl.col("replay").cast(pl.String), pl.lit([], schema["unit_defs"]).alias("unit_defs")
+        )
+    return pl.read_parquet(path, columns=list(schema)).cast(schema)
 
 
 def _join_part(part: Path, chunk: pl.DataFrame, settings: Mapping[str, Any]) -> None:
@@ -743,6 +782,17 @@ def _join_part(part: Path, chunk: pl.DataFrame, settings: Mapping[str, Any]) -> 
         .with_columns(pl.col("replay").cast(pl.String))
         .collect()
     )
+    queue_paths = [state_tables.table_path(stem, "queues") for stem in stems]
+    queue_paths = [path for path in queue_paths if path.is_file()]
+    queues = (
+        state_tables.scan_files(queue_paths, "queues").collect()
+        if queue_paths
+        else pl.DataFrame(schema=state_tables.TABLE_SCHEMAS["queues"])
+    )
+    unit_defs = pl.concat(
+        [_unit_defs(state_tables.table_path(stem, "game")) for stem in stems],
+        how="vertical_relaxed",
+    )
     joined = join_chunk(
         orders,
         chunk,
@@ -755,6 +805,9 @@ def _join_part(part: Path, chunk: pl.DataFrame, settings: Mapping[str, Any]) -> 
         settings["roles"],
         left_out,
         settings["map_list"],
+        queues,
+        unit_defs,
+        settings["queued_types"],
     )
     joined.drop("seq").with_columns(
         (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
@@ -789,6 +842,8 @@ def build_table(
     `keep_roles` are unit roles the table has columns for whether or not its games make
     them common (those of the definition of the inputs and answers the models share,
     `reason8.context.inputs_and_answers`), before its own.
+    The ``queued`` group has columns for the types of `keep_roles` (of the table's
+    roles without them) that a factory, or another builder, can build.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
     ``<out_dir>.building/parts``; a stopped build keeps the chunks it wrote and goes on
@@ -877,6 +932,13 @@ def build_table(
     roles_path.write_text(json.dumps(roles))
     if types is None:
         types = builders.builder_types(included["game"].to_list(), content)
+    # the queued types of the definition the models share when there is one, so that its
+    # `other` holds every type it lacks, as the library counts it
+    queued_base = list(keep_roles) or roles
+    queued_types = (
+        queued.factory_roles(types, queued_base),
+        queued.construction_roles(types, queued_base),
+    )
 
     for stale in ("splits", *(f"{split}.parquet" for split, _ in openings.SPLITS)):
         if (work_dir / stale).is_dir():
@@ -892,6 +954,7 @@ def build_table(
         "types": types,
         "roles": roles,
         "map_list": map_list,
+        "queued_types": queued_types,
     }
     parts = []
     todo = []
@@ -996,7 +1059,14 @@ def build_table(
             "builder_kinds": list(builders.BUILDER_KINDS),
             "steps": "step_index(answer='answer', decides=answer is not null)",
         },
-        "groups": groups(roles),
+        "queued": {
+            "factory_types": queued_types[0],
+            "construction_types": queued_types[1],
+            "factories": "played back from the factory orders, REPEAT commands and the units "
+            "they finished",
+            "builders": "the state's queues",
+        },
+        "groups": groups(roles, *queued_types),
         "categorical": list(CATEGORICAL),
         "counts": {
             "games_by_status": dict(Counter(games["status"].to_list()).most_common()),

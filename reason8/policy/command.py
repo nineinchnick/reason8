@@ -13,7 +13,7 @@ Usage::
     uv run reason8 policy rollout data/models/neural_policy_v2_no_strategy.pt
     uv run reason8 policy draws data/models/neural_policy_v2_no_strategy.pt
 
-`prepare` turns every decision step of the decision table (``context_v4``) and the policy
+`prepare` turns every decision step of the decision table (``context_v5``) and the policy
 table (``policy_v2``) into fixed-size arrays (`reason8.policy.samples`), with the inputs
 of the inputs and answers the models share (`reason8.context.inputs_and_answers`), and
 the build progress of structures from the state tables. `train`

@@ -3,9 +3,9 @@ and the entities of the game just before it.
 
 Usage::
 
-    uv run reason8 context policy       # context_v4's games -> data/datasets/policy_v2/
+    uv run reason8 context policy       # context_v5's games -> data/datasets/policy_v2/
 
-The decision table (`reason8.context.table`, ``context_v4``) says what each order to a
+The decision table (`reason8.context.table`, ``context_v5``) says what each order to a
 builder or factory was: a unit to build or a job. The policy of ADR 0006 also decides
 where a structure goes and what a job is done on, from the units, features and metal spots
 of the game one by one. This table adds that to the same orders, with the same keys

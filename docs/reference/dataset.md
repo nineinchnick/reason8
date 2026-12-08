@@ -256,7 +256,7 @@ of each dataset in `datasets/` and each sample cache in `cache/` when named
 
 `datasets/`
 : `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the decision
-  table `context_v4`, the policy table `policy_v2` and the army table
+  table `context_v5`, the policy table `policy_v2` and the army table
   `army_v5`. [Decision and policy tables](context-dataset.md) and
   [army table](army-dataset.md).
 
