@@ -21,6 +21,11 @@ land a median 80 away. Whether a batch goes on is right 92% of the time
 against 82% for the rate of its kind of order.
 [Machine-learning terms](../reference/architecture.md#the-terms).
 
+Attention between the entities nearest to the builder, played by the library,
+predicts players 1.8 points better than the policy the bot plays and builds no
+less metal against BARb at any minute judged, in both arms of limits
+([Attention between nearby entities](#attention-between-nearby-entities)).
+
 The single entities are what helps: without them the network is 1.2 points
 worse at the answer and cannot point at anything. The strategy summary adds
 nothing measurable: a network trained without it scores the same, and one
@@ -458,6 +463,62 @@ unresolved. The game rules that carry orders out are in
   160 spots: 0.65 ms on validation steps and 0.86 ms in 8v8 games on one core,
   plus 0.8 ms to read the game
   ([`policy-file.md`](../reference/policy-file.md)).
+
+## Attention between nearby entities
+
+Letting the 96 entities nearest to the builder attend to each other, with the
+24 nearest metal spots always among them, predicts players better and plays no
+worse. Attention lets each entity's encoding take the others into account: two
+layers, each one of self-attention with four heads and a small network on each
+entity, with a token made of the team's vector attending too; the other
+entities keep their own encoding
+([`policy-file.md`](../reference/policy-file.md#evaluating-it)).
+`neural_policy_v4_attention_seed1` was trained as the policy without it (10
+epochs on `policy_samples_v4`, no strategy, seed 1) and compared with
+`neural_policy_v4_friendly_progress_no_strategy`, the same without attention,
+on the 299 validation games:
+
+| measure                            | without | with  |
+| ---------------------------------- | ------- | ----- |
+| answer top-1, all steps (%)        | 67.8    | 69.4  |
+| answer top-1, clicked orders (%)   | 51.6    | 53.8  |
+| answer log-loss                    | 1.001   | 0.952 |
+| extractor spot top-1 (%)           | 52.4    | 56.9  |
+| guard target top-1 (%)             | 53.0    | 57.9  |
+| feature reclaim target top-1 (%)   | 38.7    | 44.4  |
+| weights (thousands)                | 554     | 666   |
+| multiply-adds a decision (million) | 3.3     | 15.2  |
+
+It is better at every game minute, by 1.0 to 2.4 points of top-1 against the
+policy the bot plays (`neural_policy_v2_no_strategy`; +1.8 over all steps,
+paired interval +1.7 to +2.0), and for every kind of builder; places and the
+stop answer change little. Its validation loss still fell over the last two
+epochs on every head but the facing, and the gap between training and
+validation loss is about the network's without attention (0.04 for the answer,
+0.49 for the facing in both): 9.6 million training samples for 0.67 million
+weights, about 14 a weight.
+
+In the game, against BARb on 10 seeds (160 pairs of teams), its built metal
+against BARb's is no lower than the policy without attention at any minute
+judged, in both arms:
+
+| arm                          | policy  | 5:00   | 10:00  | 15:00  | 20:00 |
+| ---------------------------- | ------- | ------ | ------ | ------ | ----- |
+| default limits, batches ≤ 16 | without | 93.0%  | 87.4%  | 75.6%  | 49.4% |
+| default limits, batches ≤ 16 | with    | 97.5%  | 95.0%  | 81.7%  | 49.7% |
+| limits off                   | without | 102.4% | 98.8%  | 89.9%  | 73.1% |
+| limits off                   | with    | 105.7% | 107.1% | 101.3% | 82.3% |
+
+The runs without attention were played the day before from builds of nearly
+the same code, so the arms are not paired; at 20:00 the intervals are about
+±10 points wide. With attention the bot has more units against BARb (124%
+against 100% at 10:00 by default) but fewer fighters standing at 20:00 (1,659
+against 2,077 by default; 2,006 against 2,887 with limits off).
+
+A decision costs 1.9 ms on 64 validation steps in the library's test, against
+0.3 ms without attention; in the games a decision of the library, with the
+reading of the game and the search for a site, takes a median 3.7 ms against
+2.3 ms, the 99th percentile 9 ms against 8 ms.
 
 ## What it does not do
 
