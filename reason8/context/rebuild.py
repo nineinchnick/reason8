@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -89,6 +90,7 @@ def names(suffix: str) -> dict[str, Path]:
 
 
 def rebuild_policy(args: argparse.Namespace, log) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     found = names(args.suffix)
     decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
     if complete(decisions):
@@ -141,6 +143,7 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
 
 
 def rebuild_army(args: argparse.Namespace, log) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     found = names(args.suffix)
     decisions, tables = found["decisions"], found["policy"]
     out, cache = found["army"], found["army samples"]
