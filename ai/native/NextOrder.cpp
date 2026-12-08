@@ -79,9 +79,9 @@ using circuit::CCircuitUnit;
 using circuit::IBuilderTask;
 using circuit::IUnitTask;
 
-/* The neural policy in the AI's folder (format reason8.neural-policy/2), copied
- * there by `reason8 bot build`: it decides when it is there (ADR 0006). */
-const char* const POLICY_FILE = "reason8/policy.r8policy";
+/* The neural policy in the AI's folder (ONNX Runtime bundle reason8/policy.r8onnx),
+ * copied there by `reason8 bot build`: it decides when it is there (ADR 0006, ADR 0008). */
+const char* const POLICY_FILE = "reason8/policy.r8onnx";
 /* How many units a player's factory order makes, by unit type and phase, written
  * by `reason8 bot build` (FactoryCounts.h); without it a factory order makes one. */
 const char* const FACTORY_COUNTS_FILE = "reason8/factory_counts.txt";
@@ -277,9 +277,13 @@ public:
 		decision.previous = previous;
 		decision.previousX = x;
 		decision.previousZ = z;
-		decision.state = network->Order(decision.encoded, position, previous);
+		PolicyNetwork::OrderEvaluation order = network->EvaluateOrder(decision.encoded, position, previous);
+		decision.state = std::move(order.state);
 		decision.heads.clear();
-		const std::vector<float> logits = network->What(decision.state);
+		const std::vector<float>& logits = order.what;
+		if (logits.empty() || logits.size() != network->Answers().size()) {
+			return {};
+		}
 		const float largest = *std::max_element(logits.begin(), logits.end());
 		Answers answers;
 		answers.reserve(logits.size());
@@ -307,14 +311,19 @@ public:
 				return &heads;
 			}
 		}
+		PolicyNetwork::HeadsEvaluation evaluated = network->EvaluateHeads(decision.encoded, decision.state, index, decision.previous);
+		if (evaluated.given.empty() || evaluated.facing.size() < 4 || evaluated.targets.size() != policy::TARGETS
+			|| evaluated.spots.size() != policy::MAX_SPOTS || evaluated.anchors.size() != policy::ANCHORS) {
+			return nullptr;
+		}
 		Heads heads;
 		heads.answer = index;
-		heads.given = network->Given(decision.state, index);
-		heads.stop = 1.f / (1.f + std::exp(-network->Stop(heads.given)));
-		heads.facing = network->Facing(heads.given);
-		heads.targets = network->Targets(decision.encoded, heads.given, decision.previous);
-		heads.spots = network->Spots(decision.encoded, heads.given);
-		heads.anchors = network->Anchors(decision.encoded, heads.given, decision.previous.hasPlace);
+		heads.given = std::move(evaluated.given);
+		heads.stop = 1.f / (1.f + std::exp(-evaluated.stop));
+		heads.facing = std::move(evaluated.facing);
+		heads.targets = std::move(evaluated.targets);
+		heads.spots = std::move(evaluated.spots);
+		heads.anchors = std::move(evaluated.anchors);
 		decision.heads.push_back(std::move(heads));
 		return &decision.heads.back();
 	}
@@ -392,7 +401,7 @@ public:
 	{
 		// the model decides whenever the AI's folder has the policy and it can be
 		// read; `reason8 bot build --limits-only` installs none, and BARb decides
-		std::string why = std::string("no policy in the AI's folder (") + POLICY_FILE + ")";
+		std::string why = std::string("no ") + POLICY_FILE + " in the AI's folder";
 		on = HasFile(POLICY_FILE) && LoadModel(why);  // at the start, while the game loads
 		if (on) {
 			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
@@ -1464,6 +1473,9 @@ private:
 				what = "unit " + std::to_string(slots.unitIds[slot]);
 			}
 			const std::vector<float> cells = LogSoftmax(policyModel->Cells(heads, anchor));
+			if (cells.size() != policy::CELLS) {
+				continue;
+			}
 			for (int cell = 0; cell < policy::CELLS; ++cell) {
 				const auto [dx, dz] = policy::CellCentre(cell);
 				RankedPlace place;

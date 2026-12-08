@@ -33,17 +33,26 @@ here=$(dirname "$(realpath "$0")")
 models=$(realpath "$here/../../tests/models")
 options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
 suffix=
-link_options=()
+link_options=(-ldl)
+ort_platform=linux
+ort_lib=libonnxruntime.so.1
 run=1
 if [ -n "$windows" ]; then
 	suffix=.exe
 	link_options=(-static)
+	ort_platform=windows
+	ort_lib=onnxruntime.dll
 	if [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
 		run=
 	fi
 fi
 mkdir -p "$work_dir"
 cd "$work_dir"
+
+ort_dir=$work_dir/onnxruntime
+"$here/fetch_onnxruntime.sh" "$ort_platform" "$ort_dir"
+cp "$ort_dir/$ort_lib" "$work_dir/$ort_lib"
+options+=(-I "$ort_dir/include")
 
 # Compile test $1 and run it, on the vectors files $2 (separated by spaces)
 # unless that is empty. What follows is compiled and linked with it.
@@ -71,8 +80,11 @@ check test_events "" "$here/Events.cpp"
 
 # jsoncpp is BARb's file, not ours: compiled without the warnings
 "${compiler[@]}" -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-check test_policy "$models/policy_vectors.json $models/policy_attention_vectors.json" \
-	-I "$json_lib" jsoncpp.o
+# Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
+# stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
+ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0" \
+	check test_policy "$models/policy_vectors.json $models/policy_attention_vectors.json" \
+	"$here/OnnxPolicy.cpp" -I "$json_lib" jsoncpp.o
 check test_army "$models/army_vectors.json" -I "$json_lib" jsoncpp.o
 check test_army_state "" -I "$json_lib" jsoncpp.o
 check test_team_pings "" -I "$json_lib" jsoncpp.o

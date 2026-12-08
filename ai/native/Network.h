@@ -99,7 +99,7 @@ public:
 	};
 
 	std::size_t Bytes() const { return bytes; }
-	std::size_t Weights() const { return floats.size(); }
+	std::size_t Weights() const { return weightCount; }
 	/* The state format of the entities the model was trained on. */
 	int StateFormat() const { return stateFormat; }
 	/* Whether those entities have units placed each second and structures' health. */
@@ -201,7 +201,15 @@ protected:
 			return false;
 		}
 		bytes = data.size();
+		weightCount = floats.size();
 		return true;
+	}
+
+	void SetFileMetadata(std::size_t fileBytes, std::size_t weights, int format)
+	{
+		bytes = fileBytes;
+		weightCount = weights;
+		stateFormat = format;
 	}
 
 	/* Checks of the tensors' shapes at load: each call notes the first problem
@@ -430,6 +438,7 @@ protected:
 
 private:
 	std::size_t bytes = 0;
+	std::size_t weightCount = 0;
 	int stateFormat = network::SNAPSHOT_STATE_FORMAT;
 };
 

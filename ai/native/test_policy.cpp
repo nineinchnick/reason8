@@ -242,16 +242,16 @@ void Compare(const std::string& what, const std::vector<float>& found, const Jso
 PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Encoded& encoded, int position,
 	const PreviousOrder& previous, const Json::Value& order, double tolerance, const std::string& where)
 {
-	const std::vector<float> state = network.Order(encoded, position, previous);
-	Compare(where + " what", network.What(state), order["what"], tolerance);
+	const PolicyNetwork::OrderEvaluation orderEval = network.EvaluateOrder(encoded, position, previous);
+	Compare(where + " what", orderEval.what, order["what"], tolerance);
 	const int answer = order["answer"].asInt();
-	const std::vector<float> given = network.Given(state, answer);
-	Compare(where + " stop", {network.Stop(given)}, order["stop"], tolerance);
-	Compare(where + " facing", network.Facing(given), order["facing"], tolerance);
-	Compare(where + " target", network.Targets(encoded, given, previous), order["target"], tolerance);
-	Compare(where + " spot", network.Spots(encoded, given), order["spot"], tolerance);
-	Compare(where + " anchors", network.Anchors(encoded, given, previous.hasPlace), order["anchors"], tolerance);
-	Compare(where + " cell", network.Cells(encoded, given, order["anchor"].asInt()), order["cell"], tolerance);
+	const PolicyNetwork::HeadsEvaluation heads = network.EvaluateHeads(encoded, orderEval.state, answer, previous);
+	Compare(where + " stop", {heads.stop}, order["stop"], tolerance);
+	Compare(where + " facing", heads.facing, order["facing"], tolerance);
+	Compare(where + " target", heads.targets, order["target"], tolerance);
+	Compare(where + " spot", heads.spots, order["spot"], tolerance);
+	Compare(where + " anchors", heads.anchors, order["anchors"], tolerance);
+	Compare(where + " cell", network.Cells(encoded, heads.given, order["anchor"].asInt()), order["cell"], tolerance);
 	PreviousOrder next;
 	next.answer = answer;
 	next.dx = static_cast<std::int16_t>(order["dx"].asInt());
@@ -290,102 +290,40 @@ std::vector<char> Changed(const std::string& path, const std::function<void(Json
 	return result;
 }
 
-Json::Value& TensorNamed(Json::Value& header, const std::string& tensorName)
-{
-	for (Json::Value& tensor : header["tensors"]) {
-		if (tensor["name"].asString() == tensorName) {
-			return tensor;
-		}
-	}
-	static Json::Value none;
-	return none;
-}
-
-/* A complete policy file whose header is wrong in one way is refused when it
- * is loaded, not read outside its numbers when it decides. */
+/* A complete ONNX policy bundle whose header is wrong in one way is refused
+ * when it is loaded. */
 void TestMalformedFiles(const std::string& path)
 {
 	std::string error;
-	EXPECT(PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error) != nullptr);
+	const auto valid = PolicyNetwork::FromBytes(Changed(path, [](Json::Value&) {}), error);
+	EXPECT(valid != nullptr);
 	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> changes = {
-		{"a tensor left out", [](Json::Value& header) {
-			Json::Value kept(Json::arrayValue);
-			for (const Json::Value& tensor : header["tensors"]) {
-				if (tensor["name"].asString() != "entities.side.weight") {
-					kept.append(tensor);
-				}
-			}
-			header["tensors"] = kept;
-		}},
-		{"a weight as wide as another input", [](Json::Value& header) {
-			Json::Value& shape = TensorNamed(header, "vector.weight")["shape"];
-			std::swap(shape[0], shape[1]);  // as many numbers, read the wrong way
-		}},
-		{"a bias shorter than its weight", [](Json::Value& header) {
-			TensorNamed(header, "torso.0.bias")["shape"][0] = 3;
-		}},
-		{"an answer embedding without the first order's row", [](Json::Value& header) {
-			Json::Value& shape = TensorNamed(header, "answer.weight")["shape"];
-			shape[0] = shape[0].asInt() - 1;
-		}},
-		{"a unit type embedding without the radar blip's row", [](Json::Value& header) {
-			// a radar blip that is no unit type of the file takes the row after them:
-			// an embedding with a row for each unit type but not that one is refused
-			header["inputs"]["radar_blip"] = "<not a unit type>";
-			TensorNamed(header, "entities.unit_type.weight")["shape"][0] = header["inputs"]["unit_types"].size();
-		}},
-		{"too few positions", [](Json::Value& header) {
-			TensorNamed(header, "position.weight")["shape"][0] = 15;
-		}},
+		{"wrong format", [](Json::Value& header) { header["format"] = "reason8.neural-policy-onnx/99"; }},
+		{"a missing subgraph", [](Json::Value& header) { header["models"].removeMember("heads"); }},
+		{"a subgraph outside the file", [](Json::Value& header) { header["models"]["encode"]["size"] = 999999999; }},
+		{"zero-length subgraph", [](Json::Value& header) { header["models"]["cell"]["size"] = 0; }},
+		{"wrong payload byte count", [](Json::Value& header) { header["model_bytes"] = 1; }},
 		{"no answers", [](Json::Value& header) { header["inputs"]["answers"] = Json::Value(Json::arrayValue); }},
-		{"a shape whose size overflows", [](Json::Value& header) {
-			Json::Value& shape = TensorNamed(header, "cell.2.weight")["shape"];
-			shape[0] = Json::Value::UInt64(1) << 32;
-			shape[1] = Json::Value::UInt64(1) << 32;
-		}},
-		{"a third dimension", [](Json::Value& header) { TensorNamed(header, "stop.weight")["shape"].append(1); }},
+		{"unsupported state format", [](Json::Value& header) { header["settings"]["state_format"] = 9; }},
+		{"non-integer state format", [](Json::Value& header) { header["settings"]["state_format"] = "eight"; }},
 	};
 	for (const auto& [what, change] : changes) {
 		error.clear();
 		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
 		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
 	}
-	// a file says which state format its entities are of; one that does not is of format 7
 	error.clear();
 	const auto plain = PolicyNetwork::FromBytes(
 		Changed(path, [](Json::Value& header) { header["settings"].removeMember("state_format"); }), error);
 	EXPECT(plain != nullptr && plain->StateFormat() == 7 && !plain->EachSecond());
-	const auto eachSecond =
-		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
+	const auto eachSecond = PolicyNetwork::FromBytes(
+		Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
 	EXPECT(eachSecond != nullptr && eachSecond->StateFormat() == 8 && eachSecond->EachSecond());
-	error.clear();
-	const auto later =
-		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 9; }), error);
-	EXPECT(later == nullptr && !error.empty());
-	error.clear();
-	const auto text =
-		PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = "eight"; }), error);
-	EXPECT(text == nullptr && !error.empty());
-	// a file of the format before attention is read, unless it has attention
-	error.clear();
-	const auto older = PolicyNetwork::FromBytes(
-		Changed(path, [](Json::Value& header) { header["format"] = reason8::POLICY_FORMAT_WITHOUT_ATTENTION; }), error);
-	EXPECT((older != nullptr) == (plain != nullptr && plain->AttentionLayers() == 0));
 	if (plain == nullptr || plain->AttentionLayers() == 0) {
 		return;
 	}
 	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> attentionChanges = {
 		{"heads that do not split an entity", [](Json::Value& header) { header["shape"]["attention_heads"] = 3; }},
-		{"more layers than it has", [](Json::Value& header) {
-			header["shape"]["attention_layers"] = header["shape"]["attention_layers"].asInt() + 1;
-		}},
-		{"a layer norm too short", [](Json::Value& header) {
-			TensorNamed(header, "attention.0.feedforward_norm.weight")["shape"][0] = 3;
-		}},
-		{"a context as wide as another input", [](Json::Value& header) {
-			Json::Value& shape = TensorNamed(header, "context.weight")["shape"];
-			shape[1] = shape[1].asInt() - 1;
-		}},
 		{"no heads", [](Json::Value& header) { header["shape"]["attention_heads"] = 0; }},
 		{"every entity attending", [](Json::Value& header) { header["shape"].removeMember("attention_nearest"); }},
 		{"as many attending as there are entities",
@@ -418,7 +356,7 @@ bool CheckVectors(const std::string& vectorsPath)
 	const std::shared_ptr<const PolicyNetwork> network = PolicyNetwork::Load(path, error);
 	const double loadSeconds = Seconds(loadStart);
 	if (!network) {
-		std::fprintf(stderr, "test_policy: %s\n", error.c_str());
+		std::fprintf(stderr, "test_policy: %s: %s\n", path.c_str(), error.c_str());
 		return false;
 	}
 	TestMalformedFiles(path);
@@ -450,18 +388,17 @@ bool CheckVectors(const std::string& vectorsPath)
 	for (int round = 0; round < rounds; ++round) {
 		for (const PolicyInputs& inputs : all) {
 			const PolicyNetwork::Encoded encoded = network->Encode(inputs);
-			const std::vector<float> state = network->Order(encoded, 0, PreviousOrder());
-			const std::vector<float> given = network->Given(state, 0);
-			sink += network->What(state)[0] + network->Stop(given) + network->Facing(given)[0]
-				+ network->Targets(encoded, given, PreviousOrder())[0] + network->Spots(encoded, given)[0]
-				+ network->Anchors(encoded, given, false)[0] + network->Cells(encoded, given, 0)[0];
+			const PolicyNetwork::OrderEvaluation orderEval = network->EvaluateOrder(encoded, 0, PreviousOrder());
+			const PolicyNetwork::HeadsEvaluation heads = network->EvaluateHeads(encoded, orderEval.state, 0, PreviousOrder());
+			sink += orderEval.what[0] + heads.stop + heads.facing[0] + heads.targets[0] + heads.spots[0] + heads.anchors[0]
+				+ network->Cells(encoded, heads.given, 0)[0];
 		}
 	}
 	const double milliseconds = 1000.0 * Seconds(timeStart) / (rounds * std::max<std::size_t>(all.size(), 1));
 	std::printf("test_policy: %s: %zu weights, %.2f MB, %d layers of attention; loaded in %.3f s; "
 		"%.3f ms per decision%s\n",
-		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, network->AttentionLayers(), loadSeconds,
-		milliseconds, sink == 12345.f ? "!" : "");
+		network->Name().c_str(), network->Weights(), network->Bytes() / 1e6, network->AttentionLayers(),
+		loadSeconds, milliseconds, sink == 12345.f ? "!" : "");
 	if (failures == failuresBefore) {
 		std::printf("test_policy: all %d orders of %u decisions of %s reproduced\n", orders, decisions.size(),
 			network->Name().c_str());
