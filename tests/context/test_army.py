@@ -223,3 +223,20 @@ def test_events_bring_the_next_moment_sooner_but_not_within_a_second(monkeypatch
     # the losses make one moment at 1 s; the group's units go idle at 70: the next
     assert frames[:4] == [0, SECOND, 70, 70 + army.DECISION_STEP]
     assert answers["frame"].to_list() == [SECOND]
+
+
+def test_a_chunk_writes_each_table_sorted(tmp_path, monkeypatch):
+    # the split files take a chunk's parts in pieces, so the parts are sorted when written
+    def tables_of(row, settings):
+        match = row["match_id"]
+        return {
+            "steps": pl.DataFrame({"match_id": [match] * 3, "player_slot": [2, 0, 1]}),
+            "hurt": pl.DataFrame({"match_id": [match] * 3, "frame": [90, 30, 60]}),
+        }
+
+    monkeypatch.setattr(army, "game_tables", tables_of)
+    army._chunk(tmp_path / "part", [{"match_id": "b"}, {"match_id": "a"}], {})
+    steps = pl.read_parquet(tmp_path / "part" / "steps.parquet")
+    hurt = pl.read_parquet(tmp_path / "part" / "hurt.parquet")
+    assert steps.rows() == [("a", 0), ("a", 1), ("a", 2), ("b", 0), ("b", 1), ("b", 2)]
+    assert hurt["frame"].to_list() == [30, 60, 90, 30, 60, 90]

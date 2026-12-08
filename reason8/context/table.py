@@ -1038,7 +1038,9 @@ def split_parts(
 ) -> dict[Path, int]:
     """Write the rows of the Parquet files `parts`, in their order, into the files of
     `targets`, each of which gets every part passed through its function; the rows written
-    to each. Every part is read once, `PIECE_ROWS` rows at a time: streaming the
+    to each. Every part is read once, `PIECE_ROWS` rows at a time, and each piece goes
+    through the functions on its own, so they must work row by row (filter, select,
+    with_columns), never across rows (sort, unique, a window): sort the parts before. streaming the
     hundreds of columns of the whole-game table took 11 GB with 4 threads, and a sort of
     all of them more, and the part of a game with a million rows takes 4 GB in memory.
     Columns a part lacks are null, and every part takes the types of the first. The rows
@@ -1125,7 +1127,8 @@ def append_parts(
     rows: Callable[[pl.DataFrame], pl.DataFrame] = lambda frame: frame,
 ) -> int:
     """Write the rows of the Parquet files `parts`, in their order and each passed through
-    `rows`, into one file `target`, one part at a time (`split_parts`); the rows written."""
+    `rows`, into one file `target`, one part at a time (`split_parts`, which passes `rows`
+    pieces of each part, so it must work row by row); the rows written."""
     return split_parts(parts, {target: rows})[target]
 
 
@@ -1148,6 +1151,8 @@ def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
 
     Each part is counted on its own and the counts added: a player's rows are all in the
     part of their game, and a scan of all the parts at once took 10 GB."""
+    if not parts:
+        return {"openings": {}, "decisions": {}, "steps": 0, "decisions_by_kind": {}}
     openings_kept: Counter[str] = Counter()
     decisions: Counter[str] = Counter()
     by_kind: Counter[str] = Counter()
@@ -1179,8 +1184,6 @@ def row_counts_of(parts: Sequence[Path]) -> dict[str, Any]:
             )
             .item()
         )
-    if not parts:
-        return {"openings": {}, "decisions": {}, "steps": 0, "decisions_by_kind": {}}
     return {
         "openings": {split: openings_kept[split] for split, _ in openings.SPLITS},
         "decisions": {split: decisions[split] for split, _ in openings.SPLITS},

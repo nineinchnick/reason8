@@ -1654,6 +1654,11 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     }
 
 
+def _order(name: str) -> tuple[str, ...]:
+    """The columns the rows of table `name` are sorted by in its files."""
+    return ("match_id", "frame") if name == "hurt" else ("match_id", "player_slot")
+
+
 def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
     started = time.monotonic()
     tables: dict[str, list[pl.DataFrame]] = {}
@@ -1672,7 +1677,11 @@ def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
     for name, frames in tables.items():
-        pl.concat(frames, how="diagonal_relaxed").write_parquet(staging / f"{name}.parquet")
+        # sorted here, a chunk at a time: the split files take the parts in pieces, and a
+        # sort of a piece would not order the rows across pieces
+        pl.concat(frames, how="diagonal_relaxed").sort(
+            *_order(name), maintain_order=True
+        ).write_parquet(staging / f"{name}.parquet")
     (staging / "failed.json").write_text(json.dumps(failed))
     staging.rename(path)
     return {"games": len(games), "failed": failed, "seconds": time.monotonic() - started}
@@ -1742,15 +1751,12 @@ def build(
     for name in TABLES:
         (work_dir / name).mkdir(exist_ok=True)
         files = [part / f"{name}.parquet" for part in parts if (part / f"{name}.parquet").is_file()]
-        order = ("match_id", "frame") if name == "hurt" else ("match_id", "player_slot")
         for split in SPLITS:
             # the parts hold games in order, a part at a time keeps the memory bounded
             counts[name][split] = decision_table.append_parts(
                 files,
                 work_dir / name / f"{split}.parquet",
-                lambda frame, split=split, order=order: frame.filter(pl.col("split") == split).sort(
-                    *order, maintain_order=True
-                ),
+                lambda frame, split=split: frame.filter(pl.col("split") == split),
             )
     ids = games.select("match_id")
     settings["players"].join(ids, on="match_id").write_parquet(work_dir / "players.parquet")
