@@ -145,10 +145,10 @@ int DrawBatch(const string& in kind)
 	return mean <= 1 ? 1 : AiRandom(1, 2 * mean - 1);
 }
 
-// Called when a task ends. A finished task uses up as much of its unit's batch as it
-// started units: a factory order of the model as many as it queued, a builder's batch one
-// for each of its orders, as a player's drag counts; when the batch is used up, the
-// unit's next idle draws a delay.
+// Called when a task ends. A finished factory task uses one unit of its attention
+// batch so queuing a multi-unit policy order does not exhaust the whole batch at once;
+// a builder's batch still counts each of its orders, as a player's drag does. When the
+// batch is used up, the unit's next idle draws a delay.
 void TaskEnded(IUnitTask@ task, bool done)
 {
 	for (uint i = 0; i < givenTasks.length(); ++i) {
@@ -167,7 +167,7 @@ void TaskEnded(IUnitTask@ task, bool done)
 			batchLeft.insertLast(DrawBatch(kind));
 			batch = int(batchUnits.length()) - 1;
 		}
-		batchLeft[batch] -= OrderUnits(task);
+		batchLeft[batch] -= kind == "factory" ? 1 : OrderUnits(task);
 		if (batchLeft[batch] > 0)
 			return;
 		batchUnits.removeAt(batch);
