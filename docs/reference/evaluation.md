@@ -10,10 +10,10 @@ and [machine-learning terms](architecture.md#the-terms).
 
 In the latest 20 games against stock BARb, the shipped policy
 (`neural_policy_v2_no_strategy`) had 87% of BARb's built metal at 10:00 and
-37% at 20:00 (95% intervals 84.5–90.1% and 32.9–40.2%), with 94% at 5:00 and
-67% at 15:00 in between. Built metal counts finished units and structures
+49% at 20:00 (95% intervals 82.3–92.4% and 41.5–59.1%), with 93% at 5:00 and
+76% at 15:00 in between. Built metal counts finished units and structures
 still standing at the measurement time. These games were played with the bot's
-default options: the human-like limits on and up to 8 orders a decision.
+default options: the human-like limits on and up to 16 orders a decision.
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
 the result and the comparison rule. The policy's 67.1% accuracy on replays
 held out from training measures how often it predicts the players' next

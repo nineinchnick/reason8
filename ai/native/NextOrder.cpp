@@ -135,7 +135,7 @@ constexpr int ENTITIES_LOGGED_EVERY = 32;
  * says otherwise (the policy was trained on at most 16): later orders follow
  * from the policy's own earlier ones, whose mistakes carry on, and the
  * builder is not decided for again until the batch is done. */
-constexpr int BATCH_CAP = 8;
+constexpr int BATCH_CAP = 16;
 /* A structure's place: the cells around the policy's most likely anchors are
  * tried in the order of their joint probability, at most this many of each. */
 constexpr int ANCHORS_TRIED = 3;

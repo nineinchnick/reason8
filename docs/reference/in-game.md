@@ -660,7 +660,7 @@ Batches
   queue. The policy draws whether the order is the last of its batch with the
   probability its stop answer gives; while it is not, the next order is
   decided from the one before it (the policy's answers for that order of the
-  batch, masked and drawn as the first, and its place or target), up to 8
+  batch, masked and drawn as the first, and its place or target), up to 16
   orders; the AI option `batch_cap` sets another most, 1 for one order a
   decision. A later order that cannot be given ends the batch, and one does
   not take a spot, target or site an earlier one took. A guard ends it too: it
