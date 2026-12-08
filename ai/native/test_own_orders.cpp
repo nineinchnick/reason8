@@ -599,6 +599,26 @@ void ABuilderGivenAwayIsGoneButNotDestroyed()
 	EXPECT(reason8::Gone(reason8::End::GIVEN));
 	EXPECT(reason8::Gone(reason8::End::DESTROYED));
 	EXPECT(!reason8::Gone(reason8::End::NOTHING_STARTED));
+	EXPECT(std::string(reason8::EndName(reason8::End::RETREATED)) == "retreated");
+	EXPECT(!reason8::Gone(reason8::End::RETREATED));
+}
+
+void ADamagedMobileBuilderRetreatsBelowThreshold()
+{
+	using reason8::ShouldRetreatOnDamage;
+	// mobile builder with BARb's 0.8 threshold
+	EXPECT(!ShouldRetreatOnDamage(true, 0.9f, 0.8f, false));
+	EXPECT(ShouldRetreatOnDamage(true, 0.8f, 0.8f, false));
+	EXPECT(ShouldRetreatOnDamage(true, 0.5f, 0.8f, false));
+	// unset threshold (< 0) falls back to DEFAULT_RETREAT_HEALTH; 0.f disables HP retreat
+	EXPECT(!ShouldRetreatOnDamage(true, 0.85f, -1.f, false));
+	EXPECT(ShouldRetreatOnDamage(true, 0.75f, -1.f, false));
+	EXPECT(!ShouldRetreatOnDamage(true, 0.1f, 0.f, false));
+	// disarmed mobile builder retreats regardless of health
+	EXPECT(ShouldRetreatOnDamage(true, 1.0f, 0.8f, true));
+	// immobile units (construction turrets, factories) never retreat
+	EXPECT(!ShouldRetreatOnDamage(false, 0.2f, 0.8f, false));
+	EXPECT(!ShouldRetreatOnDamage(false, 0.2f, 0.8f, true));
 }
 
 }  // namespace
@@ -632,6 +652,7 @@ int main()
 	AFactoryIsHelpedOnlyWhenItIsTheBottleneck();
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();
+	ADamagedMobileBuilderRetreatsBelowThreshold();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
