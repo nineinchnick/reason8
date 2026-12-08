@@ -16,6 +16,8 @@ def model_and_batch(
     entity: int = 32,
     nearest: int = 0,
     spots: int = 0,
+    summary: bool = False,
+    norm_attended: bool = False,
 ):
     manifest = json.loads((directory / "manifest.json").read_text())
     config = training.Config(
@@ -24,6 +26,8 @@ def model_and_batch(
         entity=entity,
         attention_nearest=nearest,
         attention_spots=spots,
+        attention_summary=summary,
+        attention_norm_attended=norm_attended,
     )
     torch.manual_seed(0)
     model = training.make_model(manifest, config).eval()
@@ -168,3 +172,54 @@ def test_the_nearest_spots_attend_when_asked(directory, spots, seen):  # noqa: F
     attended = before["features_present"]
     differs = not torch.allclose(before["features"][attended], after["features"][attended])
     assert differs == seen
+
+
+@pytest.mark.parametrize(("summary", "norm_attended"), [(True, False), (False, True), (True, True)])
+def test_the_summary_and_the_attended_norm_keep_absent_entities_out(
+    directory,  # noqa: F811
+    summary,
+    norm_attended,
+):
+    model, batch, _ = model_and_batch(
+        directory, 2, nearest=8, spots=3, summary=summary, norm_attended=norm_attended
+    )
+    plain, _, _ = model_and_batch(directory, 2, nearest=8, spots=3)
+    assert model.torso[0].in_features == plain.torso[0].in_features + 32 * summary
+    changed = dict(batch, units_dx=batch["units_dx"].clone())
+    absent = (batch["units_flags"].int() & samples.UNIT_PRESENT) == 0
+    assert absent.any()
+    changed["units_dx"][absent] = 777
+    with torch.no_grad():
+        before, after = model(batch), model(changed)
+    for name in ("what", "target", "spot", "anchor"):
+        assert torch.isfinite(before[name]).all(), name
+        assert torch.allclose(before[name], after[name], atol=1e-5), name
+
+
+def test_the_summary_follows_what_attends(directory):  # noqa: F811
+    # the context token, after it attended, changes with an entity that attended
+    model, batch, _ = model_and_batch(directory, 1, nearest=8, spots=3, summary=True)
+    changed = dict(batch, spots_metal=batch["spots_metal"] + 3)
+    with torch.no_grad():
+        _, entities = model.encode(batch)
+        _, changed_entities = model.encode(changed)
+    assert entities["summary"].shape == (batch["numeric"].shape[0], 32)
+    assert not torch.allclose(entities["summary"], changed_entities["summary"])
+
+
+def test_the_attended_norm_leaves_the_others_as_encoded(directory):  # noqa: F811
+    model, batch, _ = model_and_batch(directory, 1, nearest=8, norm_attended=True)
+    with torch.no_grad():
+        raw = model.entities(batch)
+        _, attended = model.encode(batch)
+    # the farthest unit of each sample did not attend: its encoding is the encoder's
+    farthest = batch["units_dx"].abs().argmax(1)
+    rows = torch.arange(len(farthest))
+    assert torch.allclose(raw["units"][rows, farthest], attended["units"][rows, farthest])
+
+
+def test_files_without_the_summary_and_the_norm_stay_as_they_were():
+    shape = network.Shape(answers=5, unit_types=3, roles=2, numeric=2, categories=(3,))
+    assert not {"attention_summary", "attention_norm_attended"} & set(shape.to_json())
+    config = training.Config().to_json()
+    assert not {"attention_summary", "attention_norm_attended"} & set(config)

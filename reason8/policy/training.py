@@ -99,6 +99,8 @@ class Config:
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
+    attention_summary: bool = False  # the attended context token goes into the torso
+    attention_norm_attended: bool = False  # the final norm on the attended tokens only
     training_games: int | None = None  # None: every training game
     parts_at_once: int = 4  # chunks of games shuffled together
     validation_parts: int = 4  # chunks of the validation split the loss is watched on
@@ -117,6 +119,10 @@ class Config:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if not self.attention_summary:
+            del document["attention_summary"]
+        if not self.attention_norm_attended:
+            del document["attention_norm_attended"]
         return document
 
 
@@ -307,6 +313,8 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_heads=config.attention_heads,
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
+        attention_summary=config.attention_summary,
+        attention_norm_attended=config.attention_norm_attended,
     )
     shape = shape.widened(config.width)
     if config.entity is not None:

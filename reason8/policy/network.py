@@ -83,6 +83,8 @@ class Shape:
     attention_heads: int = 4
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
+    attention_summary: bool = False  # the attended context token goes into the torso
+    attention_norm_attended: bool = False  # the final norm on the attended tokens only
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -93,6 +95,10 @@ class Shape:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if not self.attention_summary:
+            del document["attention_summary"]
+        if not self.attention_norm_attended:
+            del document["attention_norm_attended"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -271,6 +277,8 @@ class Policy(nn.Module):
                     for _ in range(shape.attention_layers)
                 )
                 self.attention_norm = nn.LayerNorm(shape.entity)
+                if shape.attention_summary:
+                    torso_inputs += shape.entity
             torso_inputs += 6 * shape.entity
         self.torso = nn.Sequential(
             nn.Linear(torso_inputs, shape.torso),
@@ -341,6 +349,8 @@ class Policy(nn.Module):
             entities = self.entities(batch)
             if self.shape.attention_layers > 0:
                 entities = self.attend(entities, torch.cat(parts, dim=-1), batch)
+                if self.shape.attention_summary:
+                    parts.append(entities["summary"])
             for group in ("units", "features", "spots"):
                 parts.append(_pool(entities[group], entities[f"{group}_present"]))
         return self.torso(torch.cat(parts, dim=-1)), entities
@@ -383,14 +393,26 @@ class Policy(nn.Module):
         attending = torch.cat([torch.ones_like(attending[:, :1]), attending], dim=1)
         for layer in self.attention:
             tokens = layer(tokens, attending)
+        if self.shape.attention_norm_attended:
+            # the attended tokens only: the others keep their own encoding, of another
+            # distribution, as the network without attention reads them
+            tokens = self.attention_norm(tokens)
         if chosen is None:
             rows = tokens[:, 1:]
         else:
             index = chosen.unsqueeze(-1).expand(-1, -1, rows.shape[-1])
             rows = rows.scatter(1, index, tokens[:, 1:].to(rows.dtype))
-        rows = self.attention_norm(rows)
+        if not self.shape.attention_norm_attended:
+            rows = self.attention_norm(rows)
         sizes = [entities[group].shape[1] for group in groups]
         attended = dict(entities)
+        if self.shape.attention_summary:
+            # the context token after it attended: a summary of what the builder sees,
+            # normed as the entities are
+            summary = tokens[:, 0]
+            if not self.shape.attention_norm_attended:
+                summary = self.attention_norm(summary)
+            attended["summary"] = summary
         attended.update(zip(groups, rows.split(sizes, dim=1), strict=True))
         return attended
 
