@@ -59,7 +59,7 @@ from reason8.game.positions import position_order
 from reason8.game.unitdefs import game_unit_defs
 from reason8.headless.state import read_records
 from reason8.markdown import table
-from reason8.openings.contact import first_contact, is_commander, read_fights
+from reason8.openings.contact import SCOUTS, is_commander
 from reason8.openings.dataset import INCLUDED, dataset_dir
 from reason8.openings.dataset import NAME as OPENING_DATASET
 from reason8.openings.extract import OPENING_SECONDS
@@ -203,20 +203,34 @@ def built_units(
 ) -> dict[int, list[str]]:
     """Per team of a state file, the units it finished, in order, until its first contact
     (measured in the same file) or the opening window; commanders left out."""
-    contact = first_contact(read_fights(state_path))
     names: dict[str, str] = {}
-    built: dict[int, list[str]] = {}
+    teams: set[int] = set()
+    contact: dict[int, int] = {}
+    finished: list[tuple[int, int, str]] = []
     for record in read_records(state_path):
-        if record["t"] == "header":
+        frame = record.get("f")
+        if frame is not None and frame > window_frames:
+            break
+        kind = record["t"]
+        if kind == "header":
+            if record.get("v", 1) < 2:
+                raise ValueError(f"{state_path}: written before the widget recorded damage")
             names = record["unitdefs"]
-        elif record["t"] == "finished":
+            teams = {team["team"] for team in record["teams"] if not team.get("gaia")}
+        elif kind == "hit":
             team = record["team"]
-            frame = record["f"]
-            end = contact.get(team)
-            end = min(end, window_frames) if end is not None else window_frames
             unit = names.get(str(record["d"]))
-            if frame <= end and unit and not is_commander(unit):
-                built.setdefault(team, []).append(unit)
+            if team in teams and team not in contact and unit not in SCOUTS:
+                contact[team] = record["f"]
+        elif kind == "finished":
+            unit = names.get(str(record["d"]))
+            if unit and not is_commander(unit):
+                finished.append((record["team"], record["f"], unit))
+    built: dict[int, list[str]] = {}
+    for team, frame, unit in finished:
+        end = contact.get(team)
+        if end is None or frame <= end:
+            built.setdefault(team, []).append(unit)
     return built
 
 
@@ -399,7 +413,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="what was built (ADR 0003) or what was ordered",
     )
     parser.add_argument("--state-dir", type=Path, help="re-simulated games: <data dir>/state")
-    parser.add_argument("--data-dir", default="data/bar", help="content dir with the game")
+    parser.add_argument("--data-dir", type=Path, help="content dir with the game: <data dir>/bar")
     parser.add_argument(
         "--game",
         default="Beyond All Reason test-32018-ad135b9",
@@ -421,7 +435,8 @@ def run(args: argparse.Namespace) -> int:
     if openings.is_empty():
         raise SystemExit("no human openings at the bot's positions (re-simulate test games)")
     print(f"Compared: what was {'built' if args.compare == BUILDS else 'ordered'}.")
-    unit_defs = game_unit_defs(Path(args.data_dir).resolve(), args.game)
+    bar_dir = (Path(args.data_dir) if args.data_dir is not None else data_dir() / "bar").resolve()
+    unit_defs = game_unit_defs(bar_dir, args.game)
     static = {name for name, unit in unit_defs.items() if unit.is_static}
     print(report({view: classify(openings, static, view) for view in VIEWS}))
     return 0
