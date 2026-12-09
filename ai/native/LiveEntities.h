@@ -394,6 +394,77 @@ struct Extractor {
 	int state = policy::SPOT_OWN;  // SPOT_OWN, SPOT_ALLY or SPOT_ENEMY
 };
 
+/* Enemy extractors the team has seen in sight: remembered after they leave
+ * sight and radar (matching reason8.context.entities.GameEntities.at and
+ * team_views/spots.sql) until destroyed, reused by another unit, or their
+ * place comes back into sight without them. */
+class EnemyExtractors {
+public:
+	struct Entry {
+		float x = 0.f;
+		float z = 0.f;
+		bool visible = true;
+		int untilFrame = 0;  // frame it left sight
+	};
+
+	void Seen(int unitId, float x, float z)
+	{
+		Entry& entry = entries[unitId];
+		entry.x = x;
+		entry.z = z;
+		entry.visible = true;
+	}
+
+	void LeftSight(int unitId, int frame)
+	{
+		const auto found = entries.find(unitId);
+		if (found != entries.end() && found->second.visible) {
+			found->second.visible = false;
+			found->second.untilFrame = frame;
+		}
+	}
+
+	/* Marks extractors not in `visibleIds` as having left sight at `frame`. */
+	template <typename Set>
+	void PresentInSight(const Set& visibleIds, int frame)
+	{
+		for (auto& [unitId, entry] : entries) {
+			if (entry.visible && visibleIds.count(unitId) == 0) {
+				entry.visible = false;
+				entry.untilFrame = frame;
+			}
+		}
+	}
+
+	void Forget(int unitId) { entries.erase(unitId); }
+
+	/* Forgets remembered extractors out of sight since `before` or earlier
+	 * whose place `inSight(x, z)` says the team sees again without them. */
+	template <typename InSight>
+	void ForgetGone(int before, InSight inSight)
+	{
+		for (auto entry = entries.begin(); entry != entries.end();) {
+			const Entry& remembered = entry->second;
+			const bool gone = !remembered.visible && remembered.untilFrame <= before
+				&& inSight(remembered.x, remembered.z);
+			entry = gone ? entries.erase(entry) : std::next(entry);
+		}
+	}
+
+	void AppendTo(std::vector<Extractor>& extractors) const
+	{
+		for (const auto& [unitId, entry] : entries) {
+			(void)unitId;
+			extractors.push_back({entry.x, entry.z, policy::SPOT_ENEMY});
+		}
+	}
+
+	std::size_t Size() const { return entries.size(); }
+
+private:
+	std::unordered_map<int, Entry> entries;
+};
+
 /* Each spot's state from the extractors within SPOT_RADIUS of it: the team's
  * own over an ally's over an enemy's, as the samples mark them. */
 inline void MarkSpots(std::vector<LiveSpot>& spots, const std::vector<Extractor>& extractors)

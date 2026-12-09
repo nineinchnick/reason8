@@ -31,7 +31,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,45 @@
+@@ -77,6 +84,49 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -60,12 +60,16 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::NextOrderUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data)->unit);
 +			reason8::ArmyUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data));
 +		}
-+		if (topic == EVENT_ENEMY_ENTER_LOS)  // Reason8: what the team sees of the enemy
++		if (topic == EVENT_ENEMY_ENTER_LOS) {  // Reason8: what the team sees of the enemy
++			reason8::NextOrderEnemyEnterLOS(skirmishAIId, static_cast<const SEnemyEnterLOSEvent*>(data)->enemy);
 +			reason8::ArmyEnemySeen(skirmishAIId, static_cast<const SEnemyEnterLOSEvent*>(data)->enemy, true);
++		}
 +		if (topic == EVENT_ENEMY_ENTER_RADAR)
 +			reason8::ArmyEnemySeen(skirmishAIId, static_cast<const SEnemyEnterRadarEvent*>(data)->enemy, false);
-+		if (topic == EVENT_ENEMY_LEAVE_LOS)
++		if (topic == EVENT_ENEMY_LEAVE_LOS) {
++			reason8::NextOrderEnemyLeaveLOS(skirmishAIId, static_cast<const SEnemyLeaveLOSEvent*>(data)->enemy);
 +			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveLOSEvent*>(data)->enemy);
++		}
 +		if (topic == EVENT_ENEMY_LEAVE_RADAR)
 +			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveRadarEvent*>(data)->enemy);
 +		if (topic == EVENT_ENEMY_DESTROYED) {

@@ -1,7 +1,6 @@
-/* Tests of Choice.h, OrderBook.h and ModelInputs.h without the engine. ai/native/build.sh
- * compiles and runs it before it builds the library:
- *
- *   g++ -std=c++20 -I ai/native ai/native/test_next_order.cpp -o test_next_order && ./test_next_order
+/* Tests of Choice.h, LiveEntities.h, OrderBook.h and ModelInputs.h without the engine.
+ * ai/native/test.sh compiles and runs it (with jsoncpp's include path) before building
+ * the library.
  *
  * GPL-2.0-or-later. */
 
@@ -412,6 +411,56 @@ void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 	EXPECT(dying.Size() == 0);
 }
 
+void EnemyExtractorsAreRememberedOnMetalSpots()
+{
+	namespace policy = reason8::policy;
+	auto makeSpots = []() {
+		std::vector<reason8::LiveSpot> spots(2);
+		spots[0] = {0, 1000.f, 500.f, 2.f, policy::SPOT_FREE};
+		spots[1] = {1, 2000.f, 500.f, 2.f, policy::SPOT_FREE};
+		return spots;
+	};
+	auto markWith = [&](const reason8::EnemyExtractors& remembered,
+		const std::vector<reason8::Extractor>& friendly) {
+		std::vector<reason8::LiveSpot> spots = makeSpots();
+		std::vector<reason8::Extractor> all = friendly;
+		remembered.AppendTo(all);
+		reason8::MarkSpots(spots, all);
+		return spots;
+	};
+
+	reason8::EnemyExtractors remembered;
+	// (a) spotted then leaves sight/radar -> spot stays enemy-held
+	remembered.Seen(100, 1010.f, 500.f);
+	remembered.Seen(101, 2005.f, 500.f);
+	remembered.LeftSight(100, 300);
+	remembered.PresentInSight(std::set<int>{}, 300);
+	auto spots = markWith(remembered, {});
+	EXPECT(spots[0].state == policy::SPOT_ENEMY && spots[1].state == policy::SPOT_ENEMY);
+
+	// stale LOS map right after leaving sight does not falsely clear it
+	remembered.ForgetGone(300 - reason8::SNAPSHOT_FRAMES, [](float, float) { return true; });
+	EXPECT(remembered.Size() == 2);
+
+	// (b) spot re-entered in sight with no enemy extractor -> spot clears; other spot untouched
+	remembered.ForgetGone(300, [](float x, float) { return x < 1500.f; });
+	spots = markWith(remembered, {});
+	EXPECT(spots[0].state == policy::SPOT_FREE && spots[1].state == policy::SPOT_ENEMY);
+
+	// unit destroyed clears its spot immediately
+	remembered.Forget(101);
+	spots = markWith(remembered, {});
+	EXPECT(spots[1].state == policy::SPOT_FREE);
+
+	// (c) friendly extractor built on an enemy-remembered spot overrides it as friendly
+	remembered.Seen(102, 1000.f, 500.f);
+	remembered.LeftSight(102, 600);
+	spots = markWith(remembered, {{1000.f, 500.f, policy::SPOT_OWN}});
+	EXPECT(spots[0].state == policy::SPOT_OWN);
+	spots = markWith(remembered, {{1000.f, 500.f, policy::SPOT_ALLY}});
+	EXPECT(spots[0].state == policy::SPOT_ALLY);
+}
+
 }  // namespace
 
 int main()
@@ -437,6 +486,7 @@ int main()
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
+	EnemyExtractorsAreRememberedOnMetalSpots();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
