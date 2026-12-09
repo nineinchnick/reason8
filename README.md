@@ -195,11 +195,11 @@ Goal
   Supreme Isthmus, All That Glitters and Rosetta — not just survive to 20:30.
 
 Key work
-: Add full-game win-rate mode to the evaluation harness (removing
-  `deathmode=neverend` with a 45–60 minute cap), evaluate on all three maps
-  including sea starts, fix >50 ms frame stalls in the native library, prune
-  hand-written override rules that fight the policy, and measure
-  human-likeness on the neural policy.
+: Add full-game win-rate mode to the evaluation harness (using `deathmode=com`
+  with a 45–60 minute cap), evaluate on all three maps including sea starts,
+  fix >50 ms frame stalls in the native library, prune hand-written override
+  rules that fight the policy, and measure human-likeness on the neural
+  policy.
 
 Exit gate (full games to win/loss, default options, all three maps)
 : - **≥ 50% win rate vs `BARbLimited`** (at least 40 games, 95% lower bound

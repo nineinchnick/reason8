@@ -44,10 +44,11 @@ def test_team_game_script():
     assert "Name=Reason8-P2; ShortName=Reason8; Team=1;" in script
     assert "Name=BARb-P4; ShortName=BARb; Version=stable; Team=3;" in script
     assert "deathmode=neverend;" in script
+    assert "deathmode=com;" not in script
     assert "debugcommands=900:quitforce;" in script
 
 
-def test_team_game_script_full_game_omits_neverend():
+def test_team_game_script_full_game_uses_deathmode_com():
     script = team_game_script(
         map_name="Some Map",
         game="Some Game test-1",
@@ -58,8 +59,51 @@ def test_team_game_script_full_game_omits_neverend():
         frames=90000,
         full_game=True,
     )
+    assert "deathmode=com;" in script
     assert "deathmode=neverend;" not in script
     assert "debugcommands=90000:quitforce;" in script
+
+
+def test_team_game_script_explicit_deathmode_override():
+    killall_script = team_game_script(
+        map_name="Some Map",
+        game="Some Game test-1",
+        layout=LAYOUT,
+        ais=("Reason8", "BARb"),
+        sides=("Armada", "Cortex"),
+        seed=7,
+        frames=90000,
+        full_game=True,
+        deathmode="killall",
+    )
+    assert "deathmode=killall;" in killall_script
+    assert "deathmode=com;" not in killall_script
+
+    builders_script = team_game_script(
+        map_name="Some Map",
+        game="Some Game test-1",
+        layout=LAYOUT,
+        ais=("Reason8", "BARb"),
+        sides=("Armada", "Cortex"),
+        seed=7,
+        frames=900,
+        full_game=False,
+        deathmode="builders",
+    )
+    assert "deathmode=builders;" in builders_script
+    assert "deathmode=neverend;" not in builders_script
+
+    with pytest.raises(SystemExit, match="bad deathmode"):
+        team_game_script(
+            map_name="Some Map",
+            game="Some Game test-1",
+            layout=LAYOUT,
+            ais=("Reason8", "BARb"),
+            sides=("Armada", "Cortex"),
+            seed=7,
+            frames=900,
+            deathmode="com; cheating=1",
+        )
 
 
 def test_team_game_script_supports_barb_limited():
@@ -83,10 +127,16 @@ def test_bot_game_cli_full_game_flag():
     add_arguments(parser)
     default_args = parser.parse_args(["--map", "M", "--game", "G", "--out", "script.txt"])
     assert default_args.full_game is False
+    assert default_args.deathmode is None
     full_args = parser.parse_args(
         ["--map", "M", "--game", "G", "--out", "script.txt", "--full-game"]
     )
     assert full_args.full_game is True
+    assert full_args.deathmode is None
+    override_args = parser.parse_args(
+        ["--map", "M", "--game", "G", "--out", "script.txt", "--deathmode", "killall"]
+    )
+    assert override_args.deathmode == "killall"
 
 
 def test_team_game_script_with_ai_options():

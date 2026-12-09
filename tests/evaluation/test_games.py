@@ -381,10 +381,25 @@ def test_eval_games_cli_parsing():
     assert resolve_maps(args.map, args.maps) == list(DEFAULT_MAPS)
     assert args.opponent == "BARbLimited"
     assert args.full_game is True
+    assert args.deathmode is None
     assert resolve_timing(args.minutes, args.timeout, full_game=args.full_game) == (
         FULL_GAME_MINUTES,
         FULL_GAME_TIMEOUT,
     )
+    override_args = parser.parse_args(
+        [
+            "--data-dir",
+            "data/bar",
+            "--game",
+            "BAR",
+            "--full-game",
+            "--deathmode",
+            "builders",
+            "--out",
+            "out",
+        ]
+    )
+    assert override_args.deathmode == "builders"
 
 
 def test_read_outcome_variants(tmp_path):

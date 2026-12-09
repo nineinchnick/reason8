@@ -58,6 +58,7 @@ from pathlib import Path
 import polars as pl
 
 from reason8.bot.game import (
+    DEATHMODES,
     FRAMES_PER_MINUTE,
     parse_options,
     team_game_layout,
@@ -76,8 +77,8 @@ DEFAULT_MAP = DEFAULT_MAPS[0]
 DEFAULT_MINUTES = 20.5
 DEFAULT_TIMEOUT = 3000.0
 #: Defaults for ``--full-game``: 50 game minutes is long enough for most 8v8 matches to end
-#: by elimination while capping stalled games; 5400 s (90 min) wall-clock accommodates late
-#: unit counts.
+#: under ``deathmode=com`` while capping stalled games; 5400 s (90 min) wall-clock accommodates
+#: late unit counts.
 FULL_GAME_MINUTES = 50.0
 FULL_GAME_TIMEOUT = 5400.0
 GAMES = ("a", "b")
@@ -391,6 +392,7 @@ def play_game(
     unit_defs: Mapping[str, UnitDef],
     options: Mapping[str, str] | None = None,
     full_game: bool = False,
+    deathmode: str | None = None,
 ) -> dict:
     """Play one game (unless it was played) and measure its teams. `options` are AI options
     of the evaluated AI, whichever ally team it plays in this game."""
@@ -415,6 +417,7 @@ def play_game(
             options=options,
             options_ally_team=0 if spec.game == GAMES[0] else 1,
             full_game=full_game,
+            deathmode=deathmode,
         ),
         encoding="utf-8",
     )
@@ -633,9 +636,16 @@ def _add_shared_game_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         default=False,
         help=(
-            "play until elimination instead of neverend "
-            f"(defaults: {FULL_GAME_MINUTES:g} min cap, {FULL_GAME_TIMEOUT:g} s timeout)"
+            "use deathmode=com (BAR's ranked replay victory rule: commander ends) "
+            f"instead of deathmode=neverend (defaults: {FULL_GAME_MINUTES:g} min cap, "
+            f"{FULL_GAME_TIMEOUT:g} s timeout)"
         ),
+    )
+    parser.add_argument(
+        "--deathmode",
+        choices=DEATHMODES,
+        default=None,
+        help="override BAR deathmode (default: com with --full-game, neverend otherwise)",
     )
     parser.add_argument(
         "--free-memory",
@@ -689,6 +699,7 @@ def run(args: argparse.Namespace) -> int:
     unit_defs = game_unit_defs(data_dir, args.game)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
     full_game = getattr(args, "full_game", False)
+    deathmode = getattr(args, "deathmode", None)
     minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     specs = game_specs(
         parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides), maps=maps
@@ -715,6 +726,7 @@ def run(args: argparse.Namespace) -> int:
             unit_defs=unit_defs,
             options=options,
             full_game=full_game,
+            deathmode=deathmode,
         )
         run_facts = result["run"]
         with print_lock:
@@ -747,6 +759,7 @@ def run_compare(args: argparse.Namespace) -> int:
     sides = tuple(args.sides)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
     full_game = getattr(args, "full_game", False)
+    deathmode = getattr(args, "deathmode", None)
     minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     options_a = parse_options(args.ai_option_a)
     options_b = parse_options(args.ai_option_b)
@@ -782,6 +795,7 @@ def run_compare(args: argparse.Namespace) -> int:
             unit_defs=unit_defs,
             options=task.options,
             full_game=full_game,
+            deathmode=deathmode,
         )
         run_facts = result["run"]
         with print_lock:
