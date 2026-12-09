@@ -160,8 +160,9 @@ constexpr float CELL_SITE_RADIUS = 16.f;
  * runs out in rings from SEARCH_FIRST_RING, so one that finds a site near
  * the centre costs little. A structure type a search of POLICY_SITE_RADIUS
  * or more found no site for around a place (a square of UNPLACEABLE_CELL) is
- * not searched for there again for UNPLACEABLE_FRAMES: 10 s, two decisions of
- * a builder that waits. A builder whose order was refused for the budget
+ * not searched for there again by builders of the same mobility class for
+ * UNPLACEABLE_FRAMES: 10 s, two decisions of a builder that waits. A builder
+ * whose order was refused for the budget
  * waits SEARCH_REFUSED_WAIT_FRAMES, not NOTHING_WAIT_FRAMES: the site may be
  * free to search next frame. */
 constexpr std::int64_t SEARCH_PLACES_PER_DECISION = 60000;
@@ -1679,15 +1680,16 @@ private:
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
+		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId);
 		};
-		// its predicate is the same for every order of the type near here: remembered
-		springai::AIFloat3 site = SiteSearch(built, center, SITE_SEARCH_RADIUS, facing, predicate, true);
+		// its predicate is the same for every builder of this mobility class near here: remembered
+		springai::AIFloat3 site = SiteSearch(built, mobileId, center, SITE_SEARCH_RADIUS, facing, predicate, true);
 		std::string what = "a free site";
 		if (!geom::is_valid(site)) {
-			site = SiteWhereItCanStand(built, center, facing, predicate, what, true);
+			site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true);
 		}
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
@@ -1721,13 +1723,14 @@ private:
 			return -RgtVector;
 		}
 		const int unitId = unit->GetId();
+		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return !RefusedNear(order, position.x, position.z, REFUSED_PLACE_RADIUS)
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
 				&& !batchTaken.Overlaps(position.x, position.z, radius)
 				&& terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance());
 		};
-		return SiteSearch(built, place, CELL_SITE_RADIUS, facing, predicate, false);
+		return SiteSearch(built, mobileId, place, CELL_SITE_RADIUS, facing, predicate, false);
 	}
 
 	/* The place of a structure the policy decides: its facing, then the cells it
@@ -1786,6 +1789,7 @@ private:
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		const float radius = built->GetRadius();
 		const int unitId = unit->GetId();
+		const int mobileId = unit->GetCircuitDef()->GetMobileId();
 		circuit::CTerrainManager::TerrainPredicate predicate = [&](const springai::AIFloat3& position) {
 			return terrain->CanReachAtSafe(unit, position, unit->GetCircuitDef()->GetBuildDistance())
 				&& !claims.SiteTakenByOther(position.x, position.z, radius, unitId)
@@ -1794,12 +1798,12 @@ private:
 		};
 		// places refused for this order and sites its batch took make the result its own
 		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
-		springai::AIFloat3 site = SiteSearch(built, center, POLICY_SITE_RADIUS, order.facing, predicate, shared);
+		springai::AIFloat3 site = SiteSearch(built, mobileId, center, POLICY_SITE_RADIUS, order.facing, predicate, shared);
 		std::string where = "near the policy's place";
 		if (!geom::is_valid(site)) {
 			// nothing near it: a structure that floats or needs water, or ground
 			// the builder cannot reach safely; the nearest site where it can stand
-			site = SiteWhereItCanStand(built, center, order.facing, predicate, where, shared);
+			site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared);
 		}
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
@@ -1844,7 +1848,7 @@ private:
 	 * is within SITE_SEARCH_RADIUS, the site BARb's site finder gives nearest
 	 * `place` itself, within that sector's reach; otherwise the site nearest
 	 * that sector's centre. `what` says which. Invalid when there is none. */
-	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, const springai::AIFloat3& place, int facing,
+	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, int facing,
 		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
@@ -1855,27 +1859,28 @@ private:
 		}
 		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
 			what = "the nearest site where it can stand, the place cannot hold it";
-			return SiteSearch(built, place, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
+			return SiteSearch(built, mobileId, place, distance + POLICY_SITE_RADIUS, facing, predicate, shared);
 		}
 		springai::AIFloat3 center = sector;
 		circuit::CTerrainManager::CorrectPosition(center);
 		what = "a site in the nearest area where it can stand, " + std::to_string(static_cast<int>(distance))
 			+ " from the place";
-		return SiteSearch(built, center, POLICY_SITE_RADIUS, facing, predicate, shared);
+		return SiteSearch(built, mobileId, center, POLICY_SITE_RADIUS, facing, predicate, shared);
 	}
 
 	/* BARb's site finder within `radius` of `center`, every search of the
 	 * library, run by RunSiteSearch: in rings charged to the budget of places,
-	 * those within a distance a search from about here found nothing lately
-	 * skipped, remembered when it finds nothing and is `shared` (its predicate
-	 * has no term of one order or batch). Invalid when there is no site or the
-	 * budget refuses a ring, which sets `searchRefused`. */
-	springai::AIFloat3 SiteSearch(CCircuitDef* built, const springai::AIFloat3& center, float radius, int facing,
+	 * those within a distance a search for this builder mobility class from
+	 * about here found nothing lately skipped, remembered when it finds nothing
+	 * and is `shared` (its predicate has no term of one order or batch).
+	 * Invalid when there is no site or the budget refuses a ring, which sets
+	 * `searchRefused`. */
+	springai::AIFloat3 SiteSearch(CCircuitDef* built, int mobileId, const springai::AIFloat3& center, float radius, int facing,
 		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		springai::AIFloat3 site = -RgtVector;
-		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), center.x, center.z, radius,
+		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), mobileId, center.x, center.z, radius,
 			SEARCH_FIRST_RING, POLICY_SITE_RADIUS, shared, circuit->GetLastFrame(), [&](float ring) {
 				const auto start = std::chrono::steady_clock::now();
 				site = terrain->FindBuildSite(built, center, ring, facing, predicate);
