@@ -1724,8 +1724,8 @@ private:
 		// its predicate is the same for every builder of this mobility class near here: remembered
 		springai::AIFloat3 site = SiteSearch(built, mobileId, center, SITE_SEARCH_RADIUS, facing, predicate, true);
 		std::string what = "a free site";
-		if (!geom::is_valid(site)) {
-			site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true);
+		if (!geom::is_valid(site) && !searchRefused) {
+			site = SiteWhereItCanStand(built, mobileId, center, facing, predicate, what, true, SITE_SEARCH_RADIUS);
 		}
 		std::vector<Candidate> sites;
 		if (geom::is_valid(site)) {
@@ -1836,10 +1836,11 @@ private:
 		const bool shared = order.refused.empty() && batchTaken.sites.empty() && batchTaken.ids.empty();
 		springai::AIFloat3 site = SiteSearch(built, mobileId, center, POLICY_SITE_RADIUS, order.facing, predicate, shared);
 		std::string where = "near the policy's place";
-		if (!geom::is_valid(site)) {
-			// nothing near it: a structure that floats or needs water, or ground
-			// the builder cannot reach safely; the nearest site where it can stand
-			site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared);
+		if (!geom::is_valid(site) && !searchRefused) {
+			// nothing near it: a structure that floats or needs water, crowded
+			// ground around the policy's place, or ground the builder cannot
+			// reach safely; widen or search the nearest sector where it can stand
+			site = SiteWhereItCanStand(built, mobileId, center, order.facing, predicate, where, shared, POLICY_SITE_RADIUS);
 		}
 		if (!geom::is_valid(site)) {
 			reason = "no site to build it near the policy's place (" + std::to_string(tried) + " cells tried)";
@@ -1853,7 +1854,9 @@ private:
 			+ " cells that cannot be built on";
 		order.placed = PlaceFacts();
 		order.placed.what = "site";
-		order.placed.by = where == "near the policy's place" ? "site_near_policy" : "site_where_it_stands";
+		order.placed.by = (where == "near the policy's place" || where == "further from the policy's place")
+			? "site_near_policy"
+			: "site_where_it_stands";
 		order.placed.cells = tried;
 		return true;
 	}
@@ -1880,17 +1883,32 @@ private:
 	}
 
 	/* A site for `built` where it can stand when no site was found near `place`
-	 * (a shipyard's place on land): when the nearest sector where it can stand
-	 * is within SITE_SEARCH_RADIUS, the site BARb's site finder gives nearest
-	 * `place` itself, within that sector's reach; otherwise the site nearest
-	 * that sector's centre. `what` says which. Invalid when there is none. */
+	 * (a shipyard's place on land, or crowded ground around the policy's place):
+	 * when `place` is already in a sector where `built` can stand and only a
+	 * narrower search (`searchedRadius < SITE_SEARCH_RADIUS`) has run, widen
+	 * the search around `place` to SITE_SEARCH_RADIUS without repeating the
+	 * inner ring. Otherwise, when the nearest sector where it can stand is
+	 * within SITE_SEARCH_RADIUS, search around `place` out to that sector's
+	 * reach; else search around that sector's centre. `what` says which.
+	 * Invalid when there is none. */
 	springai::AIFloat3 SiteWhereItCanStand(CCircuitDef* built, int mobileId, const springai::AIFloat3& place, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared)
+		circuit::CTerrainManager::TerrainPredicate& predicate, std::string& what, bool shared,
+		float searchedRadius = SITE_SEARCH_RADIUS)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		if (terrain == nullptr) {
+			return -RgtVector;
+		}
 		float distance = 0.f;
 		const springai::AIFloat3 sector = NearestSectorToStand(built, place, distance);
 		if (!geom::is_valid(sector)) {
+			const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
+			if (!searchRefused && searchedRadius < SITE_SEARCH_RADIUS
+				&& (type == nullptr || type->sector.count(terrain->GetSectorIndex(place)) > 0)) {
+				what = "further from the policy's place";
+				return SiteSearch(built, mobileId, place, SITE_SEARCH_RADIUS, facing, predicate, shared,
+					std::max(SEARCH_FIRST_RING, searchedRadius * 2.f));
+			}
 			return sector;
 		}
 		if (distance + POLICY_SITE_RADIUS <= SITE_SEARCH_RADIUS) {
@@ -1912,12 +1930,12 @@ private:
 	 * Invalid when there is no site or the budget refuses a ring, which sets
 	 * `searchRefused`. */
 	springai::AIFloat3 SiteSearch(CCircuitDef* built, int mobileId, const springai::AIFloat3& center, float radius, int facing,
-		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared)
+		circuit::CTerrainManager::TerrainPredicate& predicate, bool shared, float firstRing = SEARCH_FIRST_RING)
 	{
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		springai::AIFloat3 site = -RgtVector;
 		const SearchEnd end = RunSiteSearch(siteSearches, unplaceable, built->GetId(), mobileId, center.x, center.z, radius,
-			SEARCH_FIRST_RING, POLICY_SITE_RADIUS, shared, circuit->GetLastFrame(), [&](float ring) {
+			firstRing, POLICY_SITE_RADIUS, shared, circuit->GetLastFrame(), [&](float ring) {
 				const auto start = std::chrono::steady_clock::now();
 				site = terrain->FindBuildSite(built, center, ring, facing, predicate);
 				const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

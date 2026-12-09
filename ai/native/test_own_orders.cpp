@@ -532,6 +532,82 @@ void ASiteSearchRunsInBudgetedRings()
 	}
 }
 
+void AWidenedPolicySiteSearchSkipsTheInnerRing()
+{
+	using reason8::SearchEnd;
+	std::vector<float> rings;
+	const auto finds = [&](float atRing) {
+		return [&rings, atRing](float ring) {
+			rings.push_back(ring);
+			return ring >= atRing;
+		};
+	};
+	// 64 policy cells + 400 ring + widened {800, 1600} rings stay within the 60,000 decision budget,
+	// remember 1600 on failure, and subsequent 400 + 1600 searches hit REMEMBERED with zero cost
+	{
+		reason8::SiteSearchBudget budget(60000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		for (int cell = 0; cell < 64; ++cell) {
+			EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 16.f, 400.f, 400.f, false, 10, finds(1e9f))
+				== SearchEnd::NONE);
+		}
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		EXPECT(rings == std::vector<float>({400.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 400.f);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		EXPECT(rings == std::vector<float>({800.f, 1600.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 1600.f);
+		const std::int64_t charged = budget.Charged();
+		EXPECT(charged == 64 * 4 + 2500 + 10000 + 40000);
+		EXPECT(charged <= 60000 && budget.Refused() == 0);
+		// next decision at the same place: both 400 and widened 1600 hit REMEMBERED with zero calls or budget
+		budget.NewDecision(11);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 11, finds(1e9f))
+			== SearchEnd::REMEMBERED);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 11, finds(1e9f))
+			== SearchEnd::REMEMBERED);
+		EXPECT(rings.empty());
+		EXPECT(budget.Charged() == charged);
+	}
+	// unshared widening (refused places or batch sites) still skips the 400 ring via firstRing = 800
+	{
+		reason8::SiteSearchBudget budget(60000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		EXPECT(rings == std::vector<float>({400.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 0.f);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, false, 10, finds(1600.f))
+			== SearchEnd::FOUND);
+		EXPECT(rings == std::vector<float>({800.f, 1600.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 0.f);
+	}
+	// shared widening finding a site at 800 stops without running 1600 and keeps the 400 entry
+	{
+		reason8::SiteSearchBudget budget(60000, 80000);
+		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
+		budget.NewDecision(10);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, true, 10, finds(1e9f))
+			== SearchEnd::NONE);
+		rings.clear();
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 800.f, 400.f, true, 10, finds(800.f))
+			== SearchEnd::FOUND);
+		EXPECT(rings == std::vector<float>({800.f}));
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 10) == 400.f);
+		EXPECT(budget.Charged() == 2500 + 10000);
+	}
+}
+
 void TimesAreKeptInFixedMemory()
 {
 	reason8::TimeHistogram times;
@@ -671,6 +747,7 @@ int main()
 	TheNearestSectorWhereItCanStandIsFound();
 	SiteSearchIsBudgetedInPlacesExamined();
 	ASiteSearchRunsInBudgetedRings();
+	AWidenedPolicySiteSearchSkipsTheInnerRing();
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();
