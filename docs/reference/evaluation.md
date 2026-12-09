@@ -234,18 +234,55 @@ tests each).
 
 ## Human-likeness
 
-`reason8 eval openings` compares the units finished by the bot and by players
-at the same start position and faction. Pass the evaluation run directory and
-`--state-dir data/state-v8` to use the whole-game state files for the human
-side. It uses build sequences up to first contact or eight minutes and keeps
-each game together when splitting examples for training and testing. An
-accuracy near 50% means the sequences are hard to tell apart. The retired
-opening-table bot was distinguishable from people in 91.5% of finished-build
-sequences (89.4–93.4%). Splitting human sequences randomly in two gave 47.2%
-on the order-based check. The shipped policy has yet to be measured with this
-classifier.
+`reason8 eval openings` compares the units finished by the bot and by human
+players at the same start position and faction, using build sequences up to
+first contact or eight minutes (with consecutive runs of the same unit
+collapsed to one step). A simple linear classifier (logistic regression) is
+trained to tell bot and human openings apart while keeping all players from
+one game in the same train or test fold (5-fold game-grouped
+cross-validation). An accuracy near 50% means the sequences are
+indistinguishable; 95% ranges come from resampling held-out games. By default
+the command reads the human side from `data/state` (the 10-minute re-simulated
+games of the `openings_v2` test split, which cover twice as many test games as
+`data/state-v8`); pass `--state-dir data/state-v8` to use the whole-game state
+files instead, or `--compare orders` to compare raw build orders rather than
+finished units.
 [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) sets
 the criterion.
+
+On the 20-game Supreme Isthmus confirmation run
+(`neural_policy_v4_attention_stage2_opt1_v4`, 160 bot openings versus 160
+matched human openings from `data/state`), the shipped policy is 15.4
+percentage points closer to human openings than stock BARb and 10.3 points
+closer than the retired opening-table bot:
+
+| comparison (Supreme Isthmus, finished builds unless noted) | combined                | separate                |
+| ---------------------------------------------------------- | ----------------------- | ----------------------- |
+| human vs human (null check)                                | 49.3% (47.4%–51.1%)     | 49.8% (47.9%–51.6%)     |
+| Reason8 (`opt1_v4`) vs human                               | **81.2%** (76.4%–85.8%) | **86.6%** (82.4%–90.4%) |
+| retired opening-table bot vs human                         | 91.5% (89.4%–93.4%)     | —                       |
+| stock BARb vs human                                        | 96.6% (94.3%–98.4%)     | 96.9% (94.7%–98.6%)     |
+| Reason8 (`opt1_v4`) vs stock BARb                          | 98.4% (96.9%–99.7%)     | 96.2% (94.1%–98.1%)     |
+| Reason8 (`opt1_v4`) vs human (`--compare orders`)          | 92.5% (88.9%–95.4%)     | 82.8% (78.3%–86.8%)     |
+
+The `separate` column scores structure sequences and factory-unit sequences
+independently so interleaving timing does not count. Passing
+`--state-dir data/state-v8` gives a consistent result: 80.6% (76.0%–84.8%)
+combined and 84.1% (79.9%–88.3%) separate.
+
+- **Length and variety.** Before first contact, Reason8 finishes a median of
+  26.0 units per opening versus 30.0 for humans and 22.0 for stock BARb.
+  Across 10 games per position it plays 8–10 distinct 10-step openings per
+  position, matching human opening variety. Reason8 versus stock BARb scores
+  98.4%, confirming a distinct, non-BARb opening style.
+- **What still gives the bot away.** Compared with humans at the same
+  positions, Reason8 under-builds energy storage, metal converters, solar
+  collectors and radar, and over-builds wind-to-shipyard and distinctive
+  sea-opening transitions.
+- **What the headline hides.** This baseline covers Supreme Isthmus only; All
+  That Glitters and Rosetta still need to be measured once multi-map 20-game
+  runs exist. At 81.2%, the shipped policy is also still well above the Phase
+  4 target (at most 60% distinguishability).
 
 ## Comparing under the same limits
 
