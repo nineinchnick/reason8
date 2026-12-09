@@ -35,7 +35,7 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      its reaction delays from army_reactions.json (`reason8 army reactions`).
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
-     neural_policy_v4_attention_seed1), copied to reason8/policy.r8onnx: our
+     neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
      library plays it via ONNX Runtime. It is required; it is made from private
      data and never committed, so `reason8 policy train` and
      `reason8 policy export` make it first. `--limits-only` installs none, so
@@ -89,7 +89,7 @@ POLICY = "reason8/policy.r8onnx"  # ONNX Runtime neural policy bundle
 # in <REASON8_DATA_DIR>/models/: the policy the bot plays, required for a build. It is made
 # from players' data and not published: `reason8 policy train` trains it and
 # `reason8 policy export` writes this file (docs/reference/workflows.md)
-DEFAULT_POLICY = "neural_policy_v4_attention_seed1"
+DEFAULT_POLICY = "neural_policy_v4_attention_stage2_opt1_v4"
 POLICY_SUFFIX = ".r8onnx"
 ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0006)
 # none by default: BARb's military manager keeps the army until the army model plays better
@@ -450,7 +450,8 @@ def assemble(
 
 def find_policy(choice: str | None) -> Path:
     """The neural policy to install: a file, or a name in the data directory's models/
-    (``neural_policy_v4_attention_seed1`` finds ``models/neural_policy_v4_attention_seed1.r8onnx``).
+    (``neural_policy_v4_attention_stage2_opt1_v4`` finds
+    ``models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx``).
     The policy, the default one too, must exist: a bot without it does not play."""
     choice = choice or DEFAULT_POLICY
     path = Path(choice)
