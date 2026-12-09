@@ -66,9 +66,12 @@ def team_game_script(
     frames: int,
     options: Mapping[str, str] | None = None,
     options_ally_team: int = 0,
+    full_game: bool = False,
 ) -> str:
     """The start script: one AI team per recommended position, a spectating host.
-    `options` are given to the AI of ally team `options_ally_team`, the first by default."""
+    `options` are given to the AI of ally team `options_ally_team`, the first by default.
+    When `full_game` is True, ``deathmode=neverend`` is omitted so BAR's normal victory rule
+    ends the match on elimination while `frames` stays as the hard ``quitforce`` time cap."""
     teams, ai_sections = [], []
     team_id = 0
     for ally_team, spawn_points in enumerate(layout.sides):
@@ -85,6 +88,10 @@ def team_game_script(
             )
             team_id += 1
     ally_teams = [f"\t[ALLYTEAM{index}] {{ NumAllies=0; }}" for index in range(len(layout.sides))]
+    mod_options = [
+        *(() if full_game else ("\t\tdeathmode=neverend;",)),
+        f"\t\tdebugcommands={frames}:quitforce;",
+    ]
     return "\n".join(
         [
             "[GAME]",
@@ -103,8 +110,7 @@ def team_game_script(
             "\tHostPort=0;",
             "\t[MODOPTIONS]",
             "\t{",
-            "\t\tdeathmode=neverend;",
-            f"\t\tdebugcommands={frames}:quitforce;",
+            *mod_options,
             "\t}",
             *ally_teams,
             *teams,
@@ -125,6 +131,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sides", nargs=2, choices=SIDES, default=("Armada", "Cortex"))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--minutes", type=float, default=6, help="game time before the end")
+    parser.add_argument(
+        "--full-game",
+        action="store_true",
+        default=False,
+        help="omit deathmode=neverend so elimination ends the game (--minutes stays as hard cap)",
+    )
     parser.add_argument(
         "--ai-option",
         action="append",
@@ -174,6 +186,7 @@ def run(args: argparse.Namespace) -> int:
         seed=args.seed,
         frames=round(args.minutes * FRAMES_PER_MINUTE),
         options=parse_options(args.ai_option),
+        full_game=args.full_game,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(script, encoding="utf-8")

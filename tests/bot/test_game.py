@@ -1,8 +1,17 @@
 """Tests for `reason8 bot game` (no engine needed)."""
 
+import argparse
+
 import pytest
 
-from reason8.bot.game import ai_options, parse_options, team_game_script, team_positions
+from reason8.bot.game import (
+    add_arguments,
+    ai_fields,
+    ai_options,
+    parse_options,
+    team_game_script,
+    team_positions,
+)
 from reason8.game.maps import Layout, SpawnPoint
 
 LAYOUT = Layout(
@@ -34,7 +43,50 @@ def test_team_game_script():
     # players are named by AI and position, and BARb gets its version
     assert "Name=Reason8-P2; ShortName=Reason8; Team=1;" in script
     assert "Name=BARb-P4; ShortName=BARb; Version=stable; Team=3;" in script
+    assert "deathmode=neverend;" in script
     assert "debugcommands=900:quitforce;" in script
+
+
+def test_team_game_script_full_game_omits_neverend():
+    script = team_game_script(
+        map_name="Some Map",
+        game="Some Game test-1",
+        layout=LAYOUT,
+        ais=("Reason8", "BARb"),
+        sides=("Armada", "Cortex"),
+        seed=7,
+        frames=90000,
+        full_game=True,
+    )
+    assert "deathmode=neverend;" not in script
+    assert "debugcommands=90000:quitforce;" in script
+
+
+def test_team_game_script_supports_barb_limited():
+    assert ai_fields("BARb") == "ShortName=BARb; Version=stable;"
+    assert ai_fields("BARbLimited") == "ShortName=BARbLimited;"
+    script = team_game_script(
+        map_name="Some Map",
+        game="Some Game test-1",
+        layout=LAYOUT,
+        ais=("Reason8", "BARbLimited"),
+        sides=("Armada", "Cortex"),
+        seed=7,
+        frames=900,
+    )
+    assert "Name=BARbLimited-P4; ShortName=BARbLimited; Team=3;" in script
+    assert "Version=stable;" not in script
+
+
+def test_bot_game_cli_full_game_flag():
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    default_args = parser.parse_args(["--map", "M", "--game", "G", "--out", "script.txt"])
+    assert default_args.full_game is False
+    full_args = parser.parse_args(
+        ["--map", "M", "--game", "G", "--out", "script.txt", "--full-game"]
+    )
+    assert full_args.full_game is True
 
 
 def test_team_game_script_with_ai_options():
