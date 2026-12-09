@@ -83,6 +83,11 @@ void NextOrderUnitDestroyed(int skirmishAIId, int unitId);
  * the engine keeps listing a destroyed enemy while its death script runs. */
 void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
 
+/* Called when an enemy enters or leaves the AI's ally team's sight: tracks
+ * spotted enemy extractors on metal spots even after they leave sight. */
+void NextOrderEnemyEnterLOS(int skirmishAIId, int enemyId);
+void NextOrderEnemyLeaveLOS(int skirmishAIId, int enemyId);
+
 }  // namespace reason8
 
 #endif  // REASON8_NEXT_ORDER_H

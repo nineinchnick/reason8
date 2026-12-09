@@ -196,7 +196,7 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::NextOrderEnemyDestroyed' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::NextOrderEnemyLeaveLOS' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi

@@ -23,7 +23,7 @@
 #include "CircuitAI.h"
 #include "module/BuilderManager.h"
 #include "module/EconomyManager.h"
-#include "unit/enemy/EnemyManager.h"
+#include "map/MapManager.h"
 #include "resource/EnergyManager.h"
 #include "resource/MetalManager.h"
 #include "spring/SpringCallback.h"
@@ -1220,6 +1220,43 @@ public:
 		const int frame = Engine()->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(enemyId, frame);
 		seen.Forget(enemyId);
+		enemyExtractors.Forget(enemyId);
+	}
+
+	/* An enemy entered the ally team's sight: remember extractors even when no
+	 * builder happens to decide while they are visible. */
+	void EnemyEnterLOS(int enemyId)
+	{
+		if (!on || !circuit->IsInitialized()) {
+			return;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		const int frame = engine->Game_getCurrentFrame(Id());
+		const float health = engine->Unit_getHealth(Id(), enemyId);
+		if (!IsAliveEnemy(enemyId, frame, health, dyingUnits)) {
+			return;
+		}
+		const int defId = engine->Unit_getDef(Id(), enemyId);
+		if (defId < 0) {
+			return;
+		}
+		if (FactsOf(defId).isExtractor) {
+			float position[3];
+			engine->Unit_getPos(Id(), enemyId, position);
+			enemyExtractors.Seen(enemyId, position[0], position[2]);
+		} else {
+			enemyExtractors.Forget(enemyId);
+		}
+	}
+
+	/* An enemy left the ally team's sight: remembered extractors stay on their
+	 * spots until destroyed or seen empty in sight again. */
+	void EnemyLeaveLOS(int enemyId)
+	{
+		if (!on || !circuit->IsInitialized()) {
+			return;
+		}
+		enemyExtractors.LeftSight(enemyId, Engine()->Game_getCurrentFrame(Id()));
 	}
 
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
@@ -1230,6 +1267,7 @@ public:
 		}
 		// a new unit: nothing known of a gone one whose id it got
 		dyingUnits.Forget(unitId);
+		enemyExtractors.Forget(unitId);
 		seen.Forget(unitId);
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
@@ -3307,6 +3345,7 @@ private:
 			if (!IsAliveFriendly(id, stateFrame, engine->Unit_getHealth(Id(), id), dyingUnits)) {
 				continue;
 			}
+			enemyExtractors.Forget(id);  // captured or reused id is now friendly
 			const int defId = engine->Unit_getDef(Id(), id);
 			if (defId < 0) {
 				continue;
@@ -3336,10 +3375,10 @@ private:
 	}
 
 	/* The enemy units in the team's sight (`withRadar`: or on its radar), and
-	 * the enemy extractors it has seen that are still there as far as BARb
-	 * knows. A unit on radar only has the radar blip's type and no health.
-	 * Both the policy and the army read radar and sight, as their samples
-	 * have them. */
+	 * the enemy extractors the team has seen in sight that have not been
+	 * destroyed or seen gone. A unit on radar only has the radar blip's type
+	 * and no health. Both the policy and the army read radar and sight, as
+	 * their samples have them. */
 	void ReadEnemies(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool eachSecond,
 		bool withRadar = true)
 	{
@@ -3371,9 +3410,9 @@ private:
 				unit.type = facts.policyType;
 				unit.moves = facts.moves;
 				if (facts.isExtractor) {
-					enemyExtractors[id] = {unit.x, unit.z};
+					enemyExtractors.Seen(id, unit.x, unit.z);
 				} else {
-					enemyExtractors.erase(id);  // the id of a gone extractor, given to another unit
+					enemyExtractors.Forget(id);  // the id of a gone extractor, given to another unit
 				}
 			} else {
 				unit.type = policyNetwork ? policyNetwork->RadarBlip() : -1;
@@ -3387,15 +3426,7 @@ private:
 			PlaceAsSeen(unit, stateFrame, record, eachSecond, newlySeen ? HealthPercent(id, health) : policy::HEALTH_UNKNOWN);
 			units.push_back(unit);
 		}
-		circuit::CEnemyManager* enemies = circuit->GetEnemyManager();
-		for (auto extractor = enemyExtractors.begin(); extractor != enemyExtractors.end();) {
-			if (enemies->GetEnemyUnit(extractor->first) == nullptr) {
-				extractor = enemyExtractors.erase(extractor);  // destroyed, as far as the team knows
-				continue;
-			}
-			extractors.push_back({extractor->second.first, extractor->second.second, policy::SPOT_ENEMY});
-			++extractor;
-		}
+		enemyExtractors.AppendTo(extractors);
 	}
 
 	/* What a builder of the team works on, as the export's work lines name it
@@ -3522,6 +3553,7 @@ private:
 		std::vector<int> ids(MAX_TEAM_UNITS);
 		std::unordered_set<int> listed;
 		std::unordered_set<int> present;
+		std::unordered_set<int> enemiesInSight;
 		for (const bool enemy : {false, true}) {
 			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
 			                                 : engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS),
@@ -3546,6 +3578,16 @@ private:
 					}
 					continue;
 				}
+				if (enemy) {
+					enemiesInSight.insert(id);
+					if (FactsOf(defId).isExtractor) {
+						enemyExtractors.Seen(id, position[0], position[2]);
+					} else {
+						enemyExtractors.Forget(id);
+					}
+				} else {
+					enemyExtractors.Forget(id);
+				}
 				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
 				if (!FactsOf(defId).moves && !beingBuilt) {
 					if (EachSecond()) {
@@ -3564,9 +3606,24 @@ private:
 					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
 			}
 		}
+		enemyExtractors.PresentInSight(enemiesInSight, frame);
 		if (whole) {
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
 			dyingUnits.Prune(listed, frame);
+			// BARb refreshes its sight map every 10 frames at best, so an extractor
+			// that left sight is checked for absence only a snapshot later
+			if (circuit->IsInitialized()) {
+				const circuit::CMapManager* sight = circuit->GetMapManager();
+				circuit::CMap* map = circuit->GetMap();
+				if (sight != nullptr && map != nullptr) {
+					const float width = static_cast<float>(circuit::CTerrainManager::GetTerrainWidth());
+					const float height = static_cast<float>(circuit::CTerrainManager::GetTerrainHeight());
+					enemyExtractors.ForgetGone(frame - SNAPSHOT_FRAMES, [&](float x, float z) {
+						return x >= 0.f && z >= 0.f && x < width && z < height
+							&& sight->IsInLOS(springai::AIFloat3(x, map->GetElevationAt(x, z), z));
+					});
+				}
+			}
 		}
 	}
 
@@ -3714,7 +3771,7 @@ private:
 	std::unordered_map<std::string, int> taskIndex;  // WORK_TASKS
 	SeenPlaces seen;  // where the state export would have seen each unit
 	DyingUnits dyingUnits;  // destroyed units the engine may still list while their death script runs
-	std::unordered_map<int, std::pair<float, float>> enemyExtractors;  // seen, by unit id
+	EnemyExtractors enemyExtractors;  // spotted enemy extractors, remembered out of sight
 	std::unordered_set<int> worked;  // builders that have had work
 	std::unordered_map<int, FeatureFacts> featureFacts;
 	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
@@ -3849,6 +3906,22 @@ void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->EnemyDestroyed(enemyId);
+	}
+}
+
+void NextOrderEnemyEnterLOS(int skirmishAIId, int enemyId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->EnemyEnterLOS(enemyId);
+	}
+}
+
+void NextOrderEnemyLeaveLOS(int skirmishAIId, int enemyId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->EnemyLeaveLOS(enemyId);
 	}
 }
 
