@@ -199,6 +199,9 @@ constexpr int TIMES_LOGGED_EVERY = 512;
 /* A decision that takes this long writes where its time went (slow_decision):
  * a hitch a player would see. */
 constexpr double SLOW_DECISION_MS = 50.0;
+/* Sentinel frame for uninitialized or invalidated per-frame caches (frame -1
+ * can occur during AI initialization before frame 0). */
+constexpr int NO_CACHED_FRAME = std::numeric_limits<int>::min();
 /* The option of a command queued after the unit's others (shift). */
 constexpr short SHIFT_OPTION = 32;
 
@@ -423,6 +426,7 @@ public:
 		if (!on) {
 			return;
 		}
+		InvalidateEntityCaches();
 		FollowCommands(frame);
 		Watch(frame);
 		if (sharer != nullptr) {
@@ -482,16 +486,22 @@ public:
 	/* An idle event of one of the team's units: it is idle until it gets an order. */
 	void UnitIdle(int unitId)
 	{
-		if (on) {
-			const int frame = Engine()->Game_getCurrentFrame(Id());
-			idle[unitId] = {frame, -1};
-			if (policyModel != nullptr || snapshots) {
-				// the export writes an idle line, with the unit's place, for builders and
-				// factories only
-				const int defId = Engine()->Unit_getDef(Id(), unitId);
-				if (defId >= 0 && FactsOf(defId).buildPower > 0.f) {
-					SeenLine(unitId, frame);
-				}
+		if (!on) {
+			return;
+		}
+		friendlyCache.frame = NO_CACHED_FRAME;
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		const int frame = engine->Game_getCurrentFrame(Id());
+		idle[unitId] = {frame, -1};
+		if ((policyModel != nullptr || snapshots) && circuit->IsInitialized()) {
+			// the export writes an idle line, with the unit's place, for builders and
+			// factories only
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId >= 0 && FactsOf(defId).buildPower > 0.f) {
+				SeenLine(unitId, frame);
 			}
 		}
 	}
@@ -1139,7 +1149,7 @@ public:
 		if (built == nullptr) {
 			return std::nullopt;
 		}
-		const std::vector<StandingExtractor> extractors = FriendlyExtractors();
+		const std::vector<StandingExtractor>& extractors = FriendlyExtractors();
 		const StandingExtractor* made = BuiltForAnAlly(order.x, order.z, built->GetExtractsM(), extractors);
 		if (made == nullptr) {
 			return std::nullopt;
@@ -1195,7 +1205,12 @@ public:
 	/* The engine is moving `unitId` to another team: given away (the tech
 	 * seat's second-tier builders, Sharing.h) or captured. BARb's handling of
 	 * the event, which follows at once, ends the unit's task as destroyed. */
-	void UnitLeaving(int unitId) { leaving = unitId; }
+	void UnitLeaving(int unitId)
+	{
+		leaving = unitId;
+		friendlyCache.frame = NO_CACHED_FRAME;
+		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
+	}
 
 	/* The engine destroyed one of the team's units: it keeps listing it in
 	 * getTeamUnits and getFriendlyUnits until its death script finishes. */
@@ -1204,7 +1219,12 @@ public:
 		if (!on) {
 			return;
 		}
-		const int frame = Engine()->Game_getCurrentFrame(Id());
+		InvalidateEntityCaches();
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(unitId, frame);
 		seen.Forget(unitId);
 		idle.erase(unitId);
@@ -1217,7 +1237,13 @@ public:
 		if (!on) {
 			return;
 		}
-		const int frame = Engine()->Game_getCurrentFrame(Id());
+		enemyCache.frame = NO_CACHED_FRAME;
+		cachedFeaturesFrame = NO_CACHED_FRAME;
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(enemyId, frame);
 		seen.Forget(enemyId);
 		enemyExtractors.Forget(enemyId);
@@ -1230,7 +1256,11 @@ public:
 		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
+		enemyCache.frame = NO_CACHED_FRAME;
 		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
 		const int frame = engine->Game_getCurrentFrame(Id());
 		const float health = engine->Unit_getHealth(Id(), enemyId);
 		if (!IsAliveEnemy(enemyId, frame, health, dyingUnits)) {
@@ -1256,12 +1286,18 @@ public:
 		if (!on || !circuit->IsInitialized()) {
 			return;
 		}
-		enemyExtractors.LeftSight(enemyId, Engine()->Game_getCurrentFrame(Id()));
+		enemyCache.frame = NO_CACHED_FRAME;
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		enemyExtractors.LeftSight(enemyId, engine->Game_getCurrentFrame(Id()));
 	}
 
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
 	{
+		InvalidateEntityCaches();
 		if (sharer != nullptr) {
 			sharer->UnitCreated(unitId, builderId);
 		}
@@ -1934,16 +1970,26 @@ private:
 	}
 
 	/* The extractors of the team and its allies, at the places they were built on. */
-	std::vector<StandingExtractor> FriendlyExtractors()
+	const std::vector<StandingExtractor>& FriendlyExtractors()
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> ids(MAX_TEAM_UNITS);
-		const int count = std::min(engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		if (engine == nullptr || !circuit->IsInitialized()) {
+			cachedFriendlyExtractors.clear();
+			cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
+			return cachedFriendlyExtractors;
+		}
+		const int currentFrame = engine->Game_getCurrentFrame(Id());
+		if (cachedFriendlyExtractorsFrame == currentFrame) {
+			return cachedFriendlyExtractors;
+		}
+		cachedFriendlyExtractors.clear();
+		const int frame = circuit->GetLastFrame();
+		int* ids = UnitIdsBuffer();
+		const int count = std::min(engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
 		const int team = circuit->GetTeamId();
-		std::vector<StandingExtractor> extractors;
 		for (int index = 0; index < count; ++index) {
 			const int unitId = ids[index];
-			if (!IsAliveFriendly(unitId, circuit->GetLastFrame(), engine->Unit_getHealth(Id(), unitId), dyingUnits)) {
+			if (!IsAliveFriendly(unitId, frame, engine->Unit_getHealth(Id(), unitId), dyingUnits)) {
 				continue;
 			}
 			const int defId = engine->Unit_getDef(Id(), unitId);
@@ -1951,7 +1997,7 @@ private:
 				continue;
 			}
 			CCircuitDef* def = circuit->GetCircuitDef(defId);
-			if (!def->IsMex()) {
+			if (def == nullptr || !def->IsMex()) {
 				continue;
 			}
 			float position[3];
@@ -1962,9 +2008,10 @@ private:
 			extractor.extracts = def->GetExtractsM();
 			extractor.own = engine->Unit_getTeam(Id(), unitId) == team;
 			extractor.finished = !engine->Unit_isBeingBuilt(Id(), unitId);
-			extractors.push_back(extractor);
+			cachedFriendlyExtractors.push_back(extractor);
 		}
-		return extractors;
+		cachedFriendlyExtractorsFrame = currentFrame;
+		return cachedFriendlyExtractors;
 	}
 
 	/* The metal spots an extractor `built` can go on: one without an extractor
@@ -2412,18 +2459,17 @@ private:
 	}
 
 	/* One of the team's resources as the engine gives it (FactoryHelp.h). */
-	Stock ReadStock(const char* name) const
+	Stock ReadStock(int resourceId) const
 	{
-		const SSkirmishAICallback* engine = Engine();
 		Stock stock;
-		const int id = engine->getResourceByName(Id(), name);
-		if (id < 0) {
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr || resourceId < 0) {
 			return stock;
 		}
-		stock.current = engine->Economy_getCurrent(Id(), id);
-		stock.storage = engine->Economy_getStorage(Id(), id);
-		stock.income = engine->Economy_getIncome(Id(), id);
-		stock.pull = engine->Economy_getPull(Id(), id);
+		stock.current = engine->Economy_getCurrent(Id(), resourceId);
+		stock.storage = engine->Economy_getStorage(Id(), resourceId);
+		stock.income = engine->Economy_getIncome(Id(), resourceId);
+		stock.pull = engine->Economy_getPull(Id(), resourceId);
 		return stock;
 	}
 
@@ -2457,7 +2503,7 @@ private:
 	 * when the helper guards it already. */
 	bool NeedsHelp(int factoryId, const CCircuitDef* helper, bool guarding) const
 	{
-		return FactoryNeedsHelp(FactoryBuildee(factoryId), ReadStock("Metal"), ReadStock("Energy"),
+		return FactoryNeedsHelp(FactoryBuildee(factoryId), ReadStock(MetalResourceId()), ReadStock(EnergyResourceId()),
 			helper->GetWorkerTime(), guarding);
 	}
 
@@ -2968,9 +3014,21 @@ private:
 		}
 		extractorNames.insert(loaded->Extractors().begin(), loaded->Extractors().end());
 		const std::vector<std::string>& tasks = loaded->WorkTasks();
+		std::unordered_map<std::string, int> taskByName;
 		for (std::size_t index = 0; index < tasks.size(); ++index) {
-			taskIndex[tasks[index]] = static_cast<int>(index);
+			taskByName[tasks[index]] = static_cast<int>(index);
 		}
+		auto findTask = [&](const char* name) {
+			const auto found = taskByName.find(name);
+			return found == taskByName.end() ? -1 : found->second;
+		};
+		taskIds.none = findTask("none");
+		taskIds.build = findTask("build");
+		taskIds.repair = findTask("repair");
+		taskIds.reclaim = findTask("reclaim");
+		taskIds.resurrect = findTask("resurrect");
+		taskIds.capture = findTask("capture");
+		taskIds.restore = findTask("restore");
 		SetSkill(loaded->SkillQuantiles());
 		auto learned = std::make_unique<PolicyModel>(loaded,
 			[this](const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots) {
@@ -3137,12 +3195,61 @@ private:
 		return built == nullptr ? "" : built->GetDef()->GetName();
 	}
 
+	int MetalResourceId() const
+	{
+		if (metalResourceId < 0) {
+			const SSkirmishAICallback* engine = Engine();
+			if (engine != nullptr) {
+				metalResourceId = engine->getResourceByName(Id(), "Metal");
+			}
+		}
+		return metalResourceId;
+	}
+
+	int EnergyResourceId() const
+	{
+		if (energyResourceId < 0) {
+			const SSkirmishAICallback* engine = Engine();
+			if (engine != nullptr) {
+				energyResourceId = engine->getResourceByName(Id(), "Energy");
+			}
+		}
+		return energyResourceId;
+	}
+
+	int* UnitIdsBuffer() const
+	{
+		if (unitIdsBuffer.size() < static_cast<std::size_t>(MAX_TEAM_UNITS)) {
+			unitIdsBuffer.resize(MAX_TEAM_UNITS);
+		}
+		return unitIdsBuffer.data();
+	}
+
+	int* FeatureIdsBuffer() const
+	{
+		if (featureIdsBuffer.size() < static_cast<std::size_t>(MAX_FEATURES_SEEN)) {
+			featureIdsBuffer.resize(MAX_FEATURES_SEEN);
+		}
+		return featureIdsBuffer.data();
+	}
+
+	void InvalidateEntityCaches()
+	{
+		friendlyCache.frame = NO_CACHED_FRAME;
+		enemyCache.frame = NO_CACHED_FRAME;
+		cachedFeaturesFrame = NO_CACHED_FRAME;
+		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
+	}
+
 	Economy ReadEconomy(int frame)
 	{
 		Economy economy;
 		economy.frame = frame;
 		const SSkirmishAICallback* engine = Engine();
-		const int resources[2] = {engine->getResourceByName(Id(), "Metal"), engine->getResourceByName(Id(), "Energy")};
+		if (engine == nullptr) {
+			return Economy();
+		}
+		const int resources[2] = {MetalResourceId(), EnergyResourceId()};
 		for (int resource = 0; resource < 2; ++resource) {
 			const int id = resources[resource];
 			if (id < 0) {
@@ -3185,8 +3292,8 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		Inputs inputs;
-		std::vector<int> units(MAX_TEAM_UNITS);
-		const int count = std::min(engine->getTeamUnits(Id(), units.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		int* units = UnitIdsBuffer();
+		const int count = std::min(engine->getTeamUnits(Id(), units, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
 
 		// the order history
 		if (faction.empty()) {
@@ -3333,13 +3440,33 @@ private:
 	}
 
 	/* The team's and its allies' units, and their extractors; `eachSecond` for
-	 * a model of state format 8 (PlaceAsSeen). */
+	 * a model of state format 8 (PlaceAsSeen). Cached per frame; on a same-frame
+	 * hit, builders' current tasks are refreshed so orders issued earlier in the
+	 * frame are reflected identically to a full scan. */
 	void ReadFriendly(std::vector<LiveUnit>& units, std::vector<Extractor>& extractors, int stateFrame, bool eachSecond)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> ids(MAX_TEAM_UNITS);
-		const int count = std::min(engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		if (engine == nullptr || !circuit->IsInitialized()) {
+			return;
+		}
+		const int currentFrame = engine->Game_getCurrentFrame(Id());
+		if (friendlyCache.frame == currentFrame && friendlyCache.stateFrame == stateFrame
+			&& friendlyCache.eachSecond == eachSecond) {
+			for (const auto& [unitIndex, defId] : friendlyCache.builderIndices) {
+				LiveUnit& cached = friendlyCache.units[unitIndex];
+				cached.task = TaskOf(cached.id, FactsOf(defId));
+			}
+			units.insert(units.end(), friendlyCache.units.begin(), friendlyCache.units.end());
+			extractors.insert(extractors.end(), friendlyCache.extractors.begin(), friendlyCache.extractors.end());
+			return;
+		}
+		friendlyCache.units.clear();
+		friendlyCache.extractors.clear();
+		friendlyCache.builderIndices.clear();
+		int* ids = UnitIdsBuffer();
+		const int count = std::min(engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
 		const int team = circuit->GetTeamId();
+		const std::size_t enemyExtractorsBefore = enemyExtractors.Size();
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
 			if (!IsAliveFriendly(id, stateFrame, engine->Unit_getHealth(Id(), id), dyingUnits)) {
@@ -3365,13 +3492,25 @@ private:
 			unit.inSight = true;
 			unit.task = TaskOf(id, facts);
 			if (facts.isExtractor) {
-				extractors.push_back({unit.x, unit.z, unit.side == policy::OWN ? policy::SPOT_OWN : policy::SPOT_ALLY});
+				friendlyCache.extractors.push_back(
+					{unit.x, unit.z, unit.side == policy::OWN ? policy::SPOT_OWN : policy::SPOT_ALLY});
 			}
 			// a finished structure with no health line yet was finished since the
 			// last: at full health, as the table has it until its first line
 			PlaceAsSeen(unit, stateFrame, seen.Find(id), eachSecond, 100);
-			units.push_back(unit);
+			if (facts.buildPower > 0.f) {
+				friendlyCache.builderIndices.emplace_back(friendlyCache.units.size(), defId);
+			}
+			friendlyCache.units.push_back(unit);
 		}
+		if (enemyExtractors.Size() != enemyExtractorsBefore) {
+			enemyCache.frame = NO_CACHED_FRAME;
+		}
+		friendlyCache.frame = currentFrame;
+		friendlyCache.stateFrame = stateFrame;
+		friendlyCache.eachSecond = eachSecond;
+		units.insert(units.end(), friendlyCache.units.begin(), friendlyCache.units.end());
+		extractors.insert(extractors.end(), friendlyCache.extractors.begin(), friendlyCache.extractors.end());
 	}
 
 	/* The enemy units in the team's sight (`withRadar`: or on its radar), and
@@ -3383,9 +3522,21 @@ private:
 		bool withRadar = true)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> ids(MAX_TEAM_UNITS);
-		const int listed = withRadar ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
-		                             : engine->getEnemyUnits(Id(), ids.data(), MAX_TEAM_UNITS);
+		if (engine == nullptr || !circuit->IsInitialized()) {
+			return;
+		}
+		const int currentFrame = engine->Game_getCurrentFrame(Id());
+		if (enemyCache.frame == currentFrame && enemyCache.stateFrame == stateFrame
+			&& enemyCache.eachSecond == eachSecond && enemyCache.withRadar == withRadar) {
+			units.insert(units.end(), enemyCache.units.begin(), enemyCache.units.end());
+			extractors.insert(extractors.end(), enemyCache.extractors.begin(), enemyCache.extractors.end());
+			return;
+		}
+		enemyCache.units.clear();
+		enemyCache.extractors.clear();
+		int* ids = UnitIdsBuffer();
+		const int listed = withRadar ? engine->getEnemyUnitsInRadarAndLos(Id(), ids, MAX_TEAM_UNITS)
+		                             : engine->getEnemyUnits(Id(), ids, MAX_TEAM_UNITS);
 		const int count = std::min(listed, MAX_TEAM_UNITS);
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
@@ -3424,9 +3575,15 @@ private:
 			const bool newlySeen = eachSecond && inSight && unit.finished && !unit.moves
 				&& (record == nullptr || record->positionFrame < 0);
 			PlaceAsSeen(unit, stateFrame, record, eachSecond, newlySeen ? HealthPercent(id, health) : policy::HEALTH_UNKNOWN);
-			units.push_back(unit);
+			enemyCache.units.push_back(unit);
 		}
-		enemyExtractors.AppendTo(extractors);
+		enemyExtractors.AppendTo(enemyCache.extractors);
+		enemyCache.frame = currentFrame;
+		enemyCache.stateFrame = stateFrame;
+		enemyCache.eachSecond = eachSecond;
+		enemyCache.withRadar = withRadar;
+		units.insert(units.end(), enemyCache.units.begin(), enemyCache.units.end());
+		extractors.insert(extractors.end(), enemyCache.extractors.begin(), enemyCache.extractors.end());
 	}
 
 	/* What a builder of the team works on, as the export's work lines name it
@@ -3438,41 +3595,57 @@ private:
 			return -1;
 		}
 		const SSkirmishAICallback* engine = Engine();
-		std::string task = "none";
+		bool working = false;
+		int index = taskIds.none;
 		if (engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
 			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
 			if (command < 0 || command == CMD_GUARD_ID) {
-				task = "build";  // building, or helping what it guards build
+				working = true;
+				index = taskIds.build;  // building, or helping what it guards build
 			} else if (command == CMD_REPAIR_ID) {
-				task = "repair";
+				working = true;
+				index = taskIds.repair;
 			} else if (command == CMD_RECLAIM_ID) {
-				task = "reclaim";
+				working = true;
+				index = taskIds.reclaim;
 			} else if (command == CMD_RESURRECT_ID) {
-				task = "resurrect";
+				working = true;
+				index = taskIds.resurrect;
 			} else if (command == CMD_CAPTURE_ID) {
-				task = "capture";
+				working = true;
+				index = taskIds.capture;
 			} else if (command == CMD_RESTORE_ID) {
-				task = "restore";
+				working = true;
+				index = taskIds.restore;
 			}
 		}
-		if (task != "none") {
+		if (working) {
 			worked.insert(unitId);
-		} else if (worked.count(unitId) == 0) {
-			return -1;
+			return index;
 		}
-		const auto found = taskIndex.find(task);
-		return found == taskIndex.end() ? -1 : found->second;
+		return worked.count(unitId) == 0 ? -1 : taskIds.none;
 	}
 
 	/* The features the team sees, with the metal and energy left in them. */
-	std::vector<LiveFeature> ReadFeatures()
+	const std::vector<LiveFeature>& ReadFeatures()
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> ids(MAX_FEATURES_SEEN);
-		const int count = std::min(engine->getFeatures(Id(), ids.data(), MAX_FEATURES_SEEN), MAX_FEATURES_SEEN);
-		const int resources[2] = {engine->getResourceByName(Id(), "Metal"), engine->getResourceByName(Id(), "Energy")};
-		std::vector<LiveFeature> features;
-		features.reserve(count);
+		if (engine == nullptr || !circuit->IsInitialized()) {
+			cachedFeatures.clear();
+			cachedFeaturesFrame = NO_CACHED_FRAME;
+			return cachedFeatures;
+		}
+		const int currentFrame = engine->Game_getCurrentFrame(Id());
+		if (cachedFeaturesFrame == currentFrame) {
+			return cachedFeatures;
+		}
+		cachedFeatures.clear();
+		int* ids = FeatureIdsBuffer();
+		const int count = std::min(engine->getFeatures(Id(), ids, MAX_FEATURES_SEEN), MAX_FEATURES_SEEN);
+		const int resources[2] = {MetalResourceId(), EnergyResourceId()};
+		if (count > 0) {
+			cachedFeatures.reserve(static_cast<std::size_t>(count));
+		}
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
 			const int defId = engine->Feature_getDef(Id(), id);
@@ -3492,7 +3665,7 @@ private:
 				const int wreckDef = engine->Feature_getResurrectDef(Id(), id);
 				if (wreckDef >= 0) {
 					const char* wreckName = engine->UnitDef_getName(Id(), wreckDef);
-					facts.wreck = wreckName == nullptr ? -1 : policyNetwork->TypeIndex(wreckName);
+					facts.wreck = (wreckName == nullptr || !policyNetwork) ? -1 : policyNetwork->TypeIndex(wreckName);
 				}
 				known = featureFacts.emplace(id, facts).first;
 			}
@@ -3514,9 +3687,10 @@ private:
 			feature.metal = contained->second.first * left;
 			feature.energy = contained->second.second * left;
 			feature.wreck = facts.wreck;
-			features.push_back(feature);
+			cachedFeatures.push_back(feature);
 		}
-		return features;
+		cachedFeaturesFrame = currentFrame;
+		return cachedFeatures;
 	}
 
 	/* The map's metal spots in BARb's order, with what each is worth as the
@@ -3524,20 +3698,30 @@ private:
 	 * 255 to 1): the game's spot finder, which BARb reads, sums the squares'
 	 * bytes, 255 times as much (2299.9 against 9.02 for the first spot of
 	 * Supreme Isthmus). */
-	std::vector<LiveSpot> ReadSpots() const
+	const std::vector<LiveSpot>& ReadSpots() const
 	{
-		std::vector<LiveSpot> spots;
-		const auto& found = circuit->GetMetalManager()->GetSpots();
+		const int frame = circuit->GetLastFrame();
+		if (cachedSpotsFrame == frame) {
+			return cachedSpots;
+		}
+		cachedSpots.clear();
+		circuit::CMetalManager* metal = circuit->GetMetalManager();
+		if (metal == nullptr) {
+			return cachedSpots;
+		}
+		const auto& found = metal->GetSpots();
 		const float scale = 1.f / 255.f;
+		cachedSpots.reserve(found.size());
 		for (int index = 0; index < static_cast<int>(found.size()); ++index) {
 			LiveSpot spot;
 			spot.index = index;
 			spot.x = found[index].position.x;
 			spot.z = found[index].position.z;
 			spot.metal = found[index].income * scale;
-			spots.push_back(spot);
+			cachedSpots.push_back(spot);
 		}
-		return spots;
+		cachedSpotsFrame = frame;
+		return cachedSpots;
 	}
 
 	/* The export's snapshot at the end of `frame`: where every unit that moves or
@@ -3549,14 +3733,18 @@ private:
 	 * export's health lines. */
 	void Snapshot(int frame, bool whole)
 	{
+		InvalidateEntityCaches();
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> ids(MAX_TEAM_UNITS);
+		if (engine == nullptr) {
+			return;
+		}
+		int* ids = UnitIdsBuffer();
 		std::unordered_set<int> listed;
 		std::unordered_set<int> present;
 		std::unordered_set<int> enemiesInSight;
 		for (const bool enemy : {false, true}) {
-			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
-			                                 : engine->getFriendlyUnits(Id(), ids.data(), MAX_TEAM_UNITS),
+			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids, MAX_TEAM_UNITS)
+			                                 : engine->getFriendlyUnits(Id(), ids, MAX_TEAM_UNITS),
 				MAX_TEAM_UNITS);
 			for (int index = 0; index < count; ++index) {
 				const int id = ids[index];
@@ -3768,7 +3956,44 @@ private:
 	std::shared_ptr<const PolicyNetwork> policyNetwork;
 	PolicyModel* policyModel = nullptr;  // owned by `model`
 	std::set<std::string> extractorNames;
-	std::unordered_map<std::string, int> taskIndex;  // WORK_TASKS
+	struct TaskIds {
+		int none = -1;
+		int build = -1;
+		int repair = -1;
+		int reclaim = -1;
+		int resurrect = -1;
+		int capture = -1;
+		int restore = -1;
+	};
+	struct FriendlyCache {
+		int frame = NO_CACHED_FRAME;
+		int stateFrame = NO_CACHED_FRAME;
+		bool eachSecond = false;
+		std::vector<LiveUnit> units;
+		std::vector<Extractor> extractors;
+		std::vector<std::pair<std::size_t, int>> builderIndices;  // (index in units, defId)
+	};
+	struct EnemyCache {
+		int frame = NO_CACHED_FRAME;
+		int stateFrame = NO_CACHED_FRAME;
+		bool eachSecond = false;
+		bool withRadar = true;
+		std::vector<LiveUnit> units;
+		std::vector<Extractor> extractors;
+	};
+	TaskIds taskIds;  // pre-resolved WORK_TASKS indices
+	mutable int metalResourceId = -1;
+	mutable int energyResourceId = -1;
+	mutable std::vector<int> unitIdsBuffer;
+	mutable std::vector<int> featureIdsBuffer;
+	FriendlyCache friendlyCache;
+	EnemyCache enemyCache;
+	int cachedFeaturesFrame = NO_CACHED_FRAME;
+	std::vector<LiveFeature> cachedFeatures;
+	int cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
+	std::vector<StandingExtractor> cachedFriendlyExtractors;
+	mutable int cachedSpotsFrame = NO_CACHED_FRAME;
+	mutable std::vector<LiveSpot> cachedSpots;
 	SeenPlaces seen;  // where the state export would have seen each unit
 	DyingUnits dyingUnits;  // destroyed units the engine may still list while their death script runs
 	EnemyExtractors enemyExtractors;  // spotted enemy extractors, remembered out of sight
