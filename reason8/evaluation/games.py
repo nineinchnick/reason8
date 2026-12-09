@@ -44,9 +44,11 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import shutil
 import threading
 import time
+import zlib
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -62,6 +64,7 @@ from reason8.bot.game import (
     team_game_script,
     team_positions,
 )
+from reason8.data.matches import DEFAULT_MAPS
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 from reason8.headless import tables
@@ -69,12 +72,21 @@ from reason8.headless.state import read_records
 from reason8.openings.contact import first_contact, read_fights
 from reason8.openings.extract import OPENING_SECONDS
 
+DEFAULT_MAP = DEFAULT_MAPS[0]
+DEFAULT_MINUTES = 20.5
+DEFAULT_TIMEOUT = 3000.0
+#: Defaults for ``--full-game``: 50 game minutes is long enough for most 8v8 matches to end
+#: by elimination while capping stalled games; 5400 s (90 min) wall-clock accommodates late
+#: unit counts.
+FULL_GAME_MINUTES = 50.0
+FULL_GAME_TIMEOUT = 5400.0
 GAMES = ("a", "b")
 STATE_NAME = "state.jsonl.gz"
 RESULT_NAME = "result.json"
 TEAMS_NAME = "teams.parquet"
 WINDOW_FRAMES = OPENING_SECONDS * 30
 TEAM_SCHEMA = {
+    "map": pl.String,
     "seed": pl.Int32,
     "game": pl.String,
     "team": pl.Int32,
@@ -92,27 +104,164 @@ TEAM_SCHEMA = {
 }
 
 
+def map_slug(map_name: str) -> str:
+    """Filesystem-safe slug of a map name for nested multi-map game folders."""
+    return re.sub(r"[^a-z0-9]+", "-", map_name.lower()).strip("-")
+
+
+def resolve_maps(
+    map_arg: str | Sequence[str] | None = None, maps_arg: str | None = None
+) -> list[str]:
+    """Resolve ``--map`` (single or repeatable) and ``--maps`` (``all`` or comma-separated)
+    into a deduplicated list of map names, defaulting to `DEFAULT_MAP`."""
+    selected: list[str] = []
+    if maps_arg:
+        if maps_arg.strip().lower() == "all":
+            selected.extend(DEFAULT_MAPS)
+        else:
+            selected.extend(part.strip() for part in maps_arg.split(",") if part.strip())
+    if map_arg:
+        if isinstance(map_arg, str):
+            selected.append(map_arg)
+        else:
+            selected.extend(map_arg)
+    if not selected:
+        return [DEFAULT_MAP]
+    return list(dict.fromkeys(selected))
+
+
+def resolve_timing(
+    minutes: float | None, timeout: float | None, *, full_game: bool = False
+) -> tuple[float, float]:
+    """Resolve ``--minutes`` and ``--timeout`` using full-game defaults when requested."""
+    resolved_minutes = (
+        minutes if minutes is not None else (FULL_GAME_MINUTES if full_game else DEFAULT_MINUTES)
+    )
+    resolved_timeout = (
+        timeout if timeout is not None else (FULL_GAME_TIMEOUT if full_game else DEFAULT_TIMEOUT)
+    )
+    return resolved_minutes, resolved_timeout
+
+
 @dataclass(frozen=True)
 class GameSpec:
     seed: int
     game: str  # "a" or "b"
     ais: tuple[str, str]  # by ally team
     sides: tuple[str, str]
+    map_name: str | None = None
+    nested: bool = False
 
     @property
     def name(self) -> str:
-        return f"{self.seed:03d}-{self.game}"
+        base = f"{self.seed:03d}-{self.game}"
+        if self.nested and self.map_name:
+            return f"{map_slug(self.map_name)}/{base}"
+        return base
 
 
 def game_specs(
-    seeds: Sequence[int], ai: str, opponent: str, sides: tuple[str, str]
+    seeds: Sequence[int],
+    ai: str,
+    opponent: str,
+    sides: tuple[str, str],
+    maps: Sequence[str] | None = None,
 ) -> list[GameSpec]:
-    """Two games per seed, the AIs swapped between the ally teams."""
+    """Two games per seed (per map when `maps` is given), the AIs swapped between ally teams.
+    A single map uses the flat ``<seed:03d>-<game>`` layout; multiple maps nest under
+    ``<map-slug>/<seed:03d>-<game>``."""
+    if maps is None:
+        return [
+            GameSpec(seed, game, (ai, opponent) if game == "a" else (opponent, ai), sides)
+            for seed in seeds
+            for game in GAMES
+        ]
+    nested = len(maps) > 1
     return [
-        GameSpec(seed, game, (ai, opponent) if game == "a" else (opponent, ai), sides)
+        GameSpec(
+            seed,
+            game,
+            (ai, opponent) if game == "a" else (opponent, ai),
+            sides,
+            map_name=map_name,
+            nested=nested,
+        )
+        for map_name in maps
         for seed in seeds
         for game in GAMES
     ]
+
+
+def resolve_winner_ai(winning_ally_teams: Sequence[int], ais: Sequence[str]) -> str:
+    """Map winning ally team ids to the winning AI short name, or ``"draw"`` when empty
+    or shared across multiple ally teams."""
+    if len(winning_ally_teams) == 1:
+        ally_team = winning_ally_teams[0]
+        if 0 <= ally_team < len(ais):
+            return ais[ally_team]
+    return "draw"
+
+
+def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | None:
+    """Read the ``{"t": "end", ...}`` record from `state_path` (or its converted Parquet
+    ``game`` table when present) without parsing every snapshot line.
+
+    Returns ``None`` when the file is missing, unreadable, or has no end record.
+    """
+    source = _state_source(state_path)
+    end_reason: str | None = None
+    end_frame: int | None = None
+    winning_ally_teams: list[int] = []
+    if source.suffix == ".parquet":
+        try:
+            row = pl.read_parquet(source).row(0, named=True)
+        except OSError:
+            return None
+        if not row.get("complete"):
+            return None
+        end_reason = row.get("end_reason")
+        end_frame = int(row["last_frame"])
+        winning_ally_teams = [int(team) for team in (row.get("winners") or [])]
+    else:
+        if not state_path.is_file():
+            return None
+        opener = gzip.open if state_path.name.endswith(".gz") else open
+        record: dict | None = None
+        try:
+            with opener(state_path, "rt", encoding="utf-8") as handle:
+                for line in handle:
+                    if '"t":"end"' not in line and '"t": "end"' not in line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("t") == "end":
+                        record = parsed
+        except OSError, EOFError, zlib.error, UnicodeDecodeError:
+            return None
+        if record is None or "f" not in record:
+            return None
+        end_reason = record.get("reason")
+        end_frame = int(record["f"])
+        winning_ally_teams = [int(team) for team in (record.get("winners") or [])]
+
+    if ais is not None:
+        winner_ai: str | None = resolve_winner_ai(winning_ally_teams, ais)
+    else:
+        winner_ai = "draw" if len(winning_ally_teams) != 1 else None
+    return {
+        "end_reason": end_reason,
+        "end_frame": end_frame,
+        "winning_ally_teams": winning_ally_teams,
+        "winner_ai": winner_ai,
+    }
+
+
+def result_paths(out_dir: Path) -> list[Path]:
+    """Discover ``result.json`` files in both flat (``*/``) and nested (``*/*/``) layouts."""
+    found = list(out_dir.glob(f"*/{RESULT_NAME}")) + list(out_dir.glob(f"*/*/{RESULT_NAME}"))
+    return sorted(found)
 
 
 def _state_source(state_path: Path) -> Path:
@@ -241,6 +390,7 @@ def play_game(
     timeout: float,
     unit_defs: Mapping[str, UnitDef],
     options: Mapping[str, str] | None = None,
+    full_game: bool = False,
 ) -> dict:
     """Play one game (unless it was played) and measure its teams. `options` are AI options
     of the evaluated AI, whichever ally team it plays in this game."""
@@ -264,6 +414,7 @@ def play_game(
             frames=round(minutes * FRAMES_PER_MINUTE),
             options=options,
             options_ally_team=0 if spec.game == GAMES[0] else 1,
+            full_game=full_game,
         ),
         encoding="utf-8",
     )
@@ -286,7 +437,15 @@ def play_game(
         target=str(script),
     )
     played = headless_run.play(run_args)
-    result: dict = {"game": spec.name, "seed": spec.seed, "ais": list(spec.ais), "run": played}
+    result: dict = {
+        "game": spec.name,
+        "map": map_name,
+        "seed": spec.seed,
+        "ais": list(spec.ais),
+        "run": played,
+    }
+    if full_game:
+        result["full_game"] = True
     if state.is_file():
         with state.open("rb") as source, gzip.open(game_dir / STATE_NAME, "wb") as target:
             shutil.copyfileobj(source, target)
@@ -298,6 +457,7 @@ def play_game(
             if team in measures:
                 teams.append(
                     {
+                        "map": map_name,
                         "seed": spec.seed,
                         "game": spec.game,
                         "team": team,
@@ -309,6 +469,9 @@ def play_game(
                     }
                 )
         result["teams"] = teams
+        outcome = read_outcome(game_dir / STATE_NAME, ais=spec.ais)
+        if outcome is not None:
+            result["outcome"] = outcome
     shutil.rmtree(game_dir / "run" / "cache", ignore_errors=True)
     ok = played["exit_code"] == 0 and not played["timed_out"] and not played["desyncs"]
     result["ok"] = ok and bool(result.get("teams"))
@@ -325,16 +488,20 @@ def measure_again_many(
     rows_by_frame: dict[int, list[dict]] = {frame: [] for frame in unique_frames}
     if not unique_frames:
         return {}
-    for result_path in sorted(out_dir.glob(f"*/{RESULT_NAME}")):
+    for result_path in result_paths(out_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
         if not result.get("ok"):
             continue
+        map_name = result.get("map")
         by_frame = team_measures_at(result_path.parent / STATE_NAME, unit_defs, unique_frames)
         for frame in unique_frames:
             measures = by_frame[frame]
             for team in result["teams"]:
                 if team["team"] in measures:
-                    rows_by_frame[frame].append({**team, **measures[team["team"]]})
+                    row = {**team, **measures[team["team"]]}
+                    if "map" not in row:
+                        row["map"] = map_name
+                    rows_by_frame[frame].append(row)
     return {
         frame: pl.DataFrame(rows_by_frame[frame], schema=TEAM_SCHEMA) for frame in unique_frames
     }
@@ -349,10 +516,15 @@ def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int
 def collect(out_dir: Path) -> pl.DataFrame:
     """The team rows of every game played into `out_dir`."""
     rows = []
-    for result_path in sorted(out_dir.glob(f"*/{RESULT_NAME}")):
+    for result_path in result_paths(out_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
         if result.get("ok"):
-            rows += result["teams"]
+            map_name = result.get("map")
+            for team in result["teams"]:
+                row = dict(team)
+                if "map" not in row:
+                    row["map"] = map_name
+                rows.append(row)
     return pl.DataFrame(rows, schema=TEAM_SCHEMA)
 
 
@@ -419,7 +591,17 @@ def _add_shared_game_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-dir", required=True, help="content dir (reason8 headless setup)")
     parser.add_argument("--game", required=True, help="installed game version, by name")
     parser.add_argument("--engine-dir", help="engine with the AIs installed (reason8 bot build)")
-    parser.add_argument("--map", default="Supreme Isthmus v2.1")
+    parser.add_argument(
+        "--map",
+        action="append",
+        default=None,
+        help=f"map name, repeatable (default: {DEFAULT_MAP})",
+    )
+    parser.add_argument(
+        "--maps",
+        default=None,
+        help="map preset ('all' for the 3 training maps) or comma-separated map names",
+    )
     parser.add_argument("--opponent", default="BARb", help="the AI it is compared with")
     parser.add_argument("--sides", nargs=2, default=("Armada", "Cortex"))
     parser.add_argument(
@@ -428,10 +610,33 @@ def _add_shared_game_arguments(parser: argparse.ArgumentParser) -> None:
         help="10 (1 to 10, the default: 20 games, ADR 0003), 5-12 or 1,4,9",
     )
     parser.add_argument(
-        "--minutes", type=float, default=20.5, help="game time of each game (default 20.5)"
+        "--minutes",
+        type=float,
+        default=None,
+        help=(
+            f"game time of each game (default {DEFAULT_MINUTES:g}, "
+            f"or {FULL_GAME_MINUTES:g} with --full-game)"
+        ),
     )
     parser.add_argument("--jobs", type=int, default=6, help="games at a time (about 6 GB each)")
-    parser.add_argument("--timeout", type=float, default=3000, help="seconds per game")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=(
+            f"seconds per game (default {DEFAULT_TIMEOUT:g}, "
+            f"or {FULL_GAME_TIMEOUT:g} with --full-game)"
+        ),
+    )
+    parser.add_argument(
+        "--full-game",
+        action="store_true",
+        default=False,
+        help=(
+            "play until elimination instead of neverend "
+            f"(defaults: {FULL_GAME_MINUTES:g} min cap, {FULL_GAME_TIMEOUT:g} s timeout)"
+        ),
+    )
     parser.add_argument(
         "--free-memory",
         type=float,
@@ -482,7 +687,12 @@ def run(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
     unit_defs = game_unit_defs(data_dir, args.game)
-    specs = game_specs(parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides))
+    maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
+    full_game = getattr(args, "full_game", False)
+    minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
+    specs = game_specs(
+        parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides), maps=maps
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     options = parse_options(args.ai_option)
     free_memory = getattr(args, "free_memory", 8)
@@ -496,14 +706,15 @@ def run(args: argparse.Namespace) -> int:
         result = play_game(
             spec,
             out_dir=args.out,
-            map_name=args.map,
+            map_name=spec.map_name or maps[0],
             game=args.game,
             data_dir=data_dir,
             engine_dir=engine_dir,
-            minutes=args.minutes,
-            timeout=args.timeout,
+            minutes=minutes,
+            timeout=timeout,
             unit_defs=unit_defs,
             options=options,
+            full_game=full_game,
         )
         run_facts = result["run"]
         with print_lock:
@@ -534,6 +745,9 @@ def run_compare(args: argparse.Namespace) -> int:
     unit_defs = game_unit_defs(data_dir, args.game)
     seeds = parse_seeds(args.seeds)
     sides = tuple(args.sides)
+    maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
+    full_game = getattr(args, "full_game", False)
+    minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     options_a = parse_options(args.ai_option_a)
     options_b = parse_options(args.ai_option_b)
     args.out_a.mkdir(parents=True, exist_ok=True)
@@ -541,11 +755,11 @@ def run_compare(args: argparse.Namespace) -> int:
 
     tasks_a = [
         CompareTask("A", spec, args.out_a, engine_a, options_a)
-        for spec in game_specs(seeds, args.ai_a, args.opponent, sides)
+        for spec in game_specs(seeds, args.ai_a, args.opponent, sides, maps=maps)
     ]
     tasks_b = [
         CompareTask("B", spec, args.out_b, engine_b, options_b)
-        for spec in game_specs(seeds, args.ai_b, args.opponent, sides)
+        for spec in game_specs(seeds, args.ai_b, args.opponent, sides, maps=maps)
     ]
     scheduled = interleave_tasks(tasks_a, tasks_b)
     free_memory = getattr(args, "free_memory", 8)
@@ -559,14 +773,15 @@ def run_compare(args: argparse.Namespace) -> int:
         result = play_game(
             task.spec,
             out_dir=task.out_dir,
-            map_name=args.map,
+            map_name=task.spec.map_name or maps[0],
             game=args.game,
             data_dir=data_dir,
             engine_dir=task.engine_dir,
-            minutes=args.minutes,
-            timeout=args.timeout,
+            minutes=minutes,
+            timeout=timeout,
             unit_defs=unit_defs,
             options=task.options,
+            full_game=full_game,
         )
         run_facts = result["run"]
         with print_lock:

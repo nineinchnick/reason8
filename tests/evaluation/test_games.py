@@ -9,18 +9,36 @@ import numpy as np
 import polars as pl
 import pytest
 
+from reason8.data.matches import DEFAULT_MAPS
 from reason8.evaluation import fights as evaluation_fights
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation.games import (
+    DEFAULT_MINUTES,
+    DEFAULT_TIMEOUT,
+    FULL_GAME_MINUTES,
+    FULL_GAME_TIMEOUT,
     TEAM_SCHEMA,
     CompareTask,
+    add_arguments,
+    collect,
     game_specs,
     interleave_tasks,
+    map_slug,
     measure_again_many,
     parse_seeds,
+    read_outcome,
+    resolve_maps,
+    resolve_timing,
     team_measures,
 )
-from reason8.evaluation.report import pairs, report, seeds_for, share_interval
+from reason8.evaluation.report import (
+    pairs,
+    report,
+    seeds_for,
+    share_interval,
+    wilson_interval,
+    win_rate_lines,
+)
 from reason8.game.unitdefs import UnitDef
 from tests.openings.test_contact import hit, state_lines, write_state
 
@@ -303,3 +321,299 @@ def test_measure_again_many_reads_each_game_once(tmp_path, monkeypatch):
     at_late = measured[3200].sort("team")
     assert at_early["metal_income"].to_list() == [3.0, 4.0]
     assert at_late["metal_income"].to_list() == [9.0, 8.0]
+
+
+def test_resolve_maps_and_timing():
+    assert resolve_maps() == [DEFAULT_MAPS[0]]
+    assert resolve_maps("Rosetta 1.4.4") == ["Rosetta 1.4.4"]
+    assert resolve_maps(["Map A", "Map B"]) == ["Map A", "Map B"]
+    assert resolve_maps(maps_arg="all") == list(DEFAULT_MAPS)
+    assert resolve_maps(maps_arg="Map A, Map B, Map A") == ["Map A", "Map B"]
+    assert resolve_maps(["Map B"], maps_arg="Map A") == ["Map A", "Map B"]
+
+    assert resolve_timing(None, None, full_game=False) == (DEFAULT_MINUTES, DEFAULT_TIMEOUT)
+    assert resolve_timing(None, None, full_game=True) == (FULL_GAME_MINUTES, FULL_GAME_TIMEOUT)
+    assert resolve_timing(35.0, 4000.0, full_game=True) == (35.0, 4000.0)
+
+
+def test_game_specs_single_vs_multi_map():
+    single = game_specs(
+        [1], "Reason8", "BARbLimited", ("Armada", "Cortex"), maps=["Supreme Isthmus v2.1"]
+    )
+    assert [(spec.name, spec.map_name, spec.ais) for spec in single] == [
+        ("001-a", "Supreme Isthmus v2.1", ("Reason8", "BARbLimited")),
+        ("001-b", "Supreme Isthmus v2.1", ("BARbLimited", "Reason8")),
+    ]
+
+    multi = game_specs(
+        [1],
+        "Reason8",
+        "BARb",
+        ("Armada", "Cortex"),
+        maps=["Supreme Isthmus v2.1", "Rosetta 1.4.4"],
+    )
+    assert [(spec.name, spec.map_name) for spec in multi] == [
+        (f"{map_slug('Supreme Isthmus v2.1')}/001-a", "Supreme Isthmus v2.1"),
+        (f"{map_slug('Supreme Isthmus v2.1')}/001-b", "Supreme Isthmus v2.1"),
+        (f"{map_slug('Rosetta 1.4.4')}/001-a", "Rosetta 1.4.4"),
+        (f"{map_slug('Rosetta 1.4.4')}/001-b", "Rosetta 1.4.4"),
+    ]
+
+
+def test_eval_games_cli_parsing():
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(
+        [
+            "--data-dir",
+            "data/bar",
+            "--game",
+            "BAR",
+            "--maps",
+            "all",
+            "--opponent",
+            "BARbLimited",
+            "--full-game",
+            "--out",
+            "out",
+        ]
+    )
+    assert resolve_maps(args.map, args.maps) == list(DEFAULT_MAPS)
+    assert args.opponent == "BARbLimited"
+    assert args.full_game is True
+    assert resolve_timing(args.minutes, args.timeout, full_game=args.full_game) == (
+        FULL_GAME_MINUTES,
+        FULL_GAME_TIMEOUT,
+    )
+
+
+def test_read_outcome_variants(tmp_path):
+    # Missing file
+    assert read_outcome(tmp_path / "missing.jsonl.gz", ais=("Reason8", "BARb")) is None
+
+    # Corrupt gzip file
+    corrupt = tmp_path / "corrupt.jsonl.gz"
+    corrupt.write_bytes(b"not valid gzip")
+    assert read_outcome(corrupt, ais=("Reason8", "BARb")) is None
+
+    # Gameover win by ally team 0
+    win_lines = state_lines([])
+    win_lines[-1] = {"t": "end", "f": 54000, "reason": "gameover", "winners": [0]}
+    win_path = write_state(tmp_path / "win.jsonl.gz", win_lines)
+    assert read_outcome(win_path, ais=("Reason8", "BARb")) == {
+        "end_reason": "gameover",
+        "end_frame": 54000,
+        "winning_ally_teams": [0],
+        "winner_ai": "Reason8",
+    }
+    assert read_outcome(win_path)["winner_ai"] is None
+
+    # Gameover loss (ally team 1 wins)
+    loss_lines = state_lines([])
+    loss_lines[-1] = {"t": "end", "f": 45000, "reason": "gameover", "winners": [1]}
+    loss_path = write_state(tmp_path / "loss.jsonl.gz", loss_lines)
+    assert read_outcome(loss_path, ais=("Reason8", "BARbLimited")) == {
+        "end_reason": "gameover",
+        "end_frame": 45000,
+        "winning_ally_teams": [1],
+        "winner_ai": "BARbLimited",
+    }
+
+    # Gameover draw (>1 winner)
+    draw_lines = state_lines([])
+    draw_lines[-1] = {"t": "end", "f": 60000, "reason": "gameover", "winners": [0, 1]}
+    draw_path = write_state(tmp_path / "draw.jsonl.gz", draw_lines)
+    assert read_outcome(draw_path, ais=("Reason8", "BARb"))["winner_ai"] == "draw"
+
+    # Shutdown cap (empty winners)
+    cap_lines = state_lines([])
+    cap_lines[-1] = {"t": "end", "f": 90000, "reason": "shutdown", "winners": []}
+    cap_path = write_state(tmp_path / "cap.jsonl.gz", cap_lines)
+    assert read_outcome(cap_path, ais=("Reason8", "BARb")) == {
+        "end_reason": "shutdown",
+        "end_frame": 90000,
+        "winning_ally_teams": [],
+        "winner_ai": "draw",
+    }
+
+
+def test_collect_and_measure_again_discover_flat_and_nested_layouts(tmp_path):
+    # Legacy flat layout (no "map" field in result.json)
+    flat_dir = tmp_path / "flat"
+    flat_game = flat_dir / "001-a"
+    flat_game.mkdir(parents=True)
+    lines = state_lines([hit(3000, 0, "armcom", 2, "corak")])
+    lines[1:2] = [snapshot(2850, [resources(0, 3.0, 30.0), resources(2, 4.0, 40.0)], [])]
+    write_state(flat_game / evaluation_games.STATE_NAME, lines)
+    flat_result = {
+        "game": "001-a",
+        "seed": 1,
+        "ais": ["Reason8", "BARb"],
+        "ok": True,
+        "teams": [row for row in team_rows(1, (1100.0, 1000.0)) if row["game"] == "a"],
+    }
+    (flat_game / evaluation_games.RESULT_NAME).write_text(json.dumps(flat_result), encoding="utf-8")
+    flat_df = collect(flat_dir)
+    assert flat_df.height == 2
+    assert flat_df["map"].to_list() == [None, None]
+
+    # Multi-map nested layout
+    nested_dir = tmp_path / "nested"
+    for map_name in ("Supreme Isthmus v2.1", "Rosetta 1.4.4"):
+        game_dir = nested_dir / map_slug(map_name) / "001-a"
+        game_dir.mkdir(parents=True)
+        write_state(game_dir / evaluation_games.STATE_NAME, lines)
+        nested_result = {
+            "game": f"{map_slug(map_name)}/001-a",
+            "map": map_name,
+            "seed": 1,
+            "ais": ["Reason8", "BARb"],
+            "ok": True,
+            "teams": [
+                {
+                    "seed": 1,
+                    "game": "a",
+                    "team": 0,
+                    "ally_team": 0,
+                    "ai": "Reason8",
+                    "faction": "Armada",
+                    "position": "P1",
+                    "contact_frame": 3000,
+                    "measured_frame": 2850,
+                    "metal_income": 3.0,
+                    "energy_income": 30.0,
+                    "built_metal": 1000.0,
+                    "built_energy": 10000.0,
+                    "units": 5,
+                },
+                {
+                    "seed": 1,
+                    "game": "a",
+                    "team": 2,
+                    "ally_team": 1,
+                    "ai": "BARb",
+                    "faction": "Cortex",
+                    "position": "P9",
+                    "contact_frame": None,
+                    "measured_frame": 2850,
+                    "metal_income": 4.0,
+                    "energy_income": 40.0,
+                    "built_metal": 900.0,
+                    "built_energy": 9000.0,
+                    "units": 4,
+                },
+            ],
+        }
+        (game_dir / evaluation_games.RESULT_NAME).write_text(
+            json.dumps(nested_result), encoding="utf-8"
+        )
+
+    nested_df = collect(nested_dir)
+    assert nested_df.height == 4
+    assert set(nested_df["map"].to_list()) == {"Supreme Isthmus v2.1", "Rosetta 1.4.4"}
+
+    remeasured = measure_again_many(nested_dir, UNIT_DEFS, [2900])[2900]
+    assert remeasured.height == 4
+    assert set(remeasured["map"].to_list()) == {"Supreme Isthmus v2.1", "Rosetta 1.4.4"}
+
+
+def test_wilson_interval():
+    low, high = wilson_interval(0, 0)
+    assert math.isnan(low) and math.isnan(high)
+
+    low, high = wilson_interval(5, 10)
+    assert low == pytest.approx(1.0 - high)
+    assert 0.23 < low < 0.24 and 0.76 < high < 0.77
+
+    low_zero, high_zero = wilson_interval(0, 10)
+    assert low_zero == 0.0 and 0.2 < high_zero < 0.35
+
+    low_all, high_all = wilson_interval(10, 10)
+    assert 0.65 < low_all < 0.8 and high_all == pytest.approx(1.0)
+
+
+def test_report_multi_map_pairing_and_by_map_table():
+    rows = []
+    for map_name, built in (
+        ("Supreme Isthmus v2.1", (1200.0, 1000.0)),
+        ("Rosetta 1.4.4", (900.0, 1000.0)),
+    ):
+        for seed in (1, 2):
+            for row in team_rows(seed, built):
+                rows.append({"map": map_name, **row})
+    teams = pl.DataFrame(rows, schema=TEAM_SCHEMA)
+    paired = pairs(teams)
+    # 2 maps * 2 seeds * 2 positions = 8 pairs (no cross-map pairing)
+    assert paired.height == 8
+    text = report(teams, when="at 10:00")
+    assert "2 maps, 2 seeds, 8 pairs" in text
+    assert "## By map" in text
+    assert "| Rosetta 1.4.4 |" in text
+    assert "| Supreme Isthmus v2.1 |" in text
+
+
+def test_win_rate_lines_and_per_map_breakdown(tmp_path):
+    # Regular economy run (shutdown only, full_game=False) -> no Win rate section
+    econ_dir = tmp_path / "econ"
+    (econ_dir / "001-a").mkdir(parents=True)
+    (econ_dir / "001-a" / evaluation_games.RESULT_NAME).write_text(
+        json.dumps(
+            {
+                "game": "001-a",
+                "map": "Supreme Isthmus v2.1",
+                "ok": True,
+                "outcome": {
+                    "end_reason": "shutdown",
+                    "end_frame": 36900,
+                    "winning_ally_teams": [],
+                    "winner_ai": "draw",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert win_rate_lines(econ_dir) == []
+
+    # Multi-map full-game run with wins, losses, and a cap
+    full_dir = tmp_path / "full"
+    entries = [
+        # Map A: 2 wins (game a ally 0 wins, game b ally 1 wins)
+        ("Supreme Isthmus v2.1", "001-a", "gameover", 36000, [0]),  # 20:00 win
+        ("Supreme Isthmus v2.1", "001-b", "gameover", 54000, [1]),  # 30:00 win
+        # Map B: 1 loss (game a ally 1 wins) and 1 shutdown cap
+        ("Rosetta 1.4.4", "001-a", "gameover", 45000, [1]),  # 25:00 loss
+        ("Rosetta 1.4.4", "001-b", "shutdown", 90000, []),  # 50:00 draw/cap
+    ]
+    for map_name, name, reason, end_frame, winners in entries:
+        game_dir = full_dir / map_slug(map_name) / name
+        game_dir.mkdir(parents=True)
+        (game_dir / evaluation_games.RESULT_NAME).write_text(
+            json.dumps(
+                {
+                    "game": f"{map_slug(map_name)}/{name}",
+                    "map": map_name,
+                    "full_game": True,
+                    "ok": True,
+                    "outcome": {
+                        "end_reason": reason,
+                        "end_frame": end_frame,
+                        "winning_ally_teams": winners,
+                        "winner_ai": "draw" if len(winners) != 1 else "Reason8",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    lines = win_rate_lines(full_dir)
+    text = "\n".join(lines)
+    assert "## Win rate" in text
+    # Overall: 4 games, 2 wins, 1 loss, 1 draw/cap -> decisive 66.7%, overall 50.0%, median 27:30
+    assert "| overall" in text
+    assert "| overall | 4 | 2 | 1 | 1 |" in text
+    assert "66.7% (" in text
+    assert "50.0% (" in text
+    assert "| 27:30" in text
+    # Per-map rows present
+    assert "| Rosetta 1.4.4" in text
+    assert "| Supreme Isthmus v2.1" in text
