@@ -50,7 +50,12 @@ COMBINED_WEIGHT_BOUNDS = (0.15, 4.5)
 UNCLICKED_MULTIPLIER = 0.35
 FACTORY_BUILDER_MULTIPLIER = 1.5
 
-#: Order-level multipliers by BAR unit category and tech tier.
+#: Order-level multipliers by BAR unit category and tech tier (``T2`` covers all
+#: ``tech >= 2``, including Tech 3 gantries and units). Values are anchored to
+#: ``eval breakdown`` gaps against stock BARb (under-built fighters/defences/extractors
+#: and ~5x over-built static construction turrets) while keeping mobile constructors at
+#: ``1.0`` so factories and shipyards do not starve; adjust via Tier 0 validation
+#: probability-mass slices followed by Tier 2 game checks.
 EXTRACTOR_MULTIPLIER = 1.6
 DEFENSE_MULTIPLIER = 2.0
 DEFENSE_T2_MULTIPLIER = 2.2
@@ -197,7 +202,8 @@ def load_outcome_table(
     Joins ``players.parquet`` and ``minutes.parquet`` on ``(replay, team)`` at minutes
     10 and 15, compares ``eco_value`` and ``mil_value`` against the median and IQR of
     training-split players in the same ``(map, position)``, combines with ``won``, clamps
-    to ``bounds``, and normalises the reference split to mean 1.0.
+    to ``bounds``, and normalises the reference split to mean 1.0. Runs once at training
+    startup in Polars (~80 ms) so weights stay independent of the cached sample files.
     """
     players = pl.read_parquet(directory / "players.parquet")
     required_player_columns = {"match_id", "replay", "map", "position", "team", "won"}
