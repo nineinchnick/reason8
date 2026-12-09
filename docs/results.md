@@ -25,27 +25,45 @@ Measured on
 
 ```sh
 uv run reason8 policy score data/models/neural_policy_v2_no_strategy*.pt \
-    data/models/neural_policy_v4_attention_seed1.pt --split test
+    data/models/neural_policy_v4_attention_seed1.pt \
+    data/models/neural_policy_v4_attention_stage2_opt1_v4.pt --split test
 ```
 
-| model                                              | top-1             | log-loss            |
-| -------------------------------------------------- | ----------------- | ------------------- |
-| neural policy `neural_policy_v4_attention_seed1`   | 68.8% (68.2–69.5) | 0.965 (0.945–0.983) |
-| neural policy `neural_policy_v2_no_strategy`       | 67.1% (66.4–67.8) | 1.022 (1.002–1.040) |
-| neural policy `neural_policy_v2_no_strategy_seed0` | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
-| neural policy `neural_policy_v2_no_strategy_seed2` | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
+| model                                                     | top-1             | log-loss            |
+| --------------------------------------------------------- | ----------------- | ------------------- |
+| neural policy `neural_policy_v4_attention_stage2_opt1_v4` | 68.2% (67.5–68.9) | 0.984 (0.965–1.003) |
+| neural policy `neural_policy_v4_attention_seed1`          | 68.8% (68.2–69.5) | 0.965 (0.945–0.983) |
+| neural policy `neural_policy_v2_no_strategy`              | 67.1% (66.4–67.8) | 1.022 (1.002–1.040) |
+| neural policy `neural_policy_v2_no_strategy_seed0`        | 67.2% (66.5–67.9) | 1.019 (0.999–1.038) |
+| neural policy `neural_policy_v2_no_strategy_seed2`        | 67.1% (66.5–67.9) | 1.019 (0.999–1.037) |
 
-The default build uses `neural_policy_v4_attention_seed1`, whose entities
-nearest to the builder attend to each other: +1.8 points over
-`neural_policy_v2_no_strategy` (paired interval +1.5 to +2.0). It is one
-training. The other three policies are trainings of one recipe without
-attention from seeds 1, 0 and 2. They score nearly identically on held-out
-replays yet play very differently in games (ranging from 38% to 88% of BARb's
-built metal at 20:00 with limits off). See
-[`docs/README.md`](README.md#how-it-compares-to-barb-right-now) and
+The default build uses `neural_policy_v4_attention_stage2_opt1_v4` (666,203
+weights, 3.23 MB `.r8onnx` bundle, state format 8): Stage 2 outcome- and
+action-weighted fine-tuning with a 0.05 forward KL anchor on top of
+`neural_policy_v4_attention_seed1`. On the test split it also scores 88.1%
+top-3 (87.8–88.4%), 45.6% factory top-1 (44.4–46.9%), and 92.4% stop right
+(92.1–92.7%).
+
+Its −0.6 percentage points lower imitation accuracy on average human replays
+compared with `neural_policy_v4_attention_seed1` (+0.019 nats log-loss)
+illustrates the replay-vs-game tradeoff recorded in
+[ADR 0003](decisions/0003-set-the-goal-and-judge-it-in-the-game.md) and
+[ADR 0005](decisions/0005-start-from-human-replays-then-learn-by-playing.md):
+weighting examples by match outcome and high-leverage actions steers the
+policy toward winning build paths rather than average replay clicks, producing
++74 percentage points higher built metal at 20:00 in live games (124.4% vs 50%
+of BARb under default options).
+
+`neural_policy_v4_attention_seed1` is its imitation-only starting checkpoint,
+whose entities nearest to the builder attend to each other (+1.8 points over
+`neural_policy_v2_no_strategy`, paired interval +1.5 to +2.0). The other three
+policies are trainings of one recipe without attention from seeds 1, 0 and 2.
+They score nearly identically on held-out replays yet play very differently in
+games (ranging from 38% to 88% of BARb's built metal at 20:00 with limits
+off). See [`docs/README.md`](README.md#how-it-compares-to-barb-right-now) and
 [`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb) for
-its current in-game standing (95% of BARb's built metal at 10:00 and 50% at
-20:00 under the default options), and
+the shipped policy's current in-game standing (102.1% of BARb's built metal at
+10:00 and 124.4% at 20:00 under the default options), and
 [`policy-on-whole-games.md`](research/policy-on-whole-games.md) for the
 between-seed comparison.
 
