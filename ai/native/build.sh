@@ -160,20 +160,40 @@ fi
 #    the engine tag the library is built for, and the patches to BARb's own files
 ort_dir=$work_dir/onnxruntime
 "$here/fetch_onnxruntime.sh" "$platform" "$ort_dir"
-cp "$ort_dir/$runtime_library_name" "$work_dir/$runtime_library_name"
+rsync --checksum "$ort_dir/$runtime_library_name" "$work_dir/$runtime_library_name"
 
 barb=recoil/AI/Skirmish/BARb
-cp "$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp" \
-	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h" \
-	"$here/Network.h" "$here/OnnxPolicy.h" "$here/OnnxPolicy.cpp" "$here/Policy.h" "$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h" "$here/OrderBook.h" "$here/OwnOrders.h" \
-	"$here/PlacesAndTargets.h" "$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h" "$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp" \
-	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h" "$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp" \
-	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp" \
-	"$here/Sha256.h" \
-	"$ort_dir/include/onnxruntime_c_api.h" "$ort_dir/include/onnxruntime_error_code.h" "$ort_dir/include/onnxruntime_ep_c_api.h" \
-	"$barb/src/"
+added_source_file=0
+native_sources=(
+	"$here/Budget.h" "$here/Governor.h" "$here/Governor.cpp"
+	"$here/LiveState.h" "$here/LiveState.cpp" "$here/Choice.h" "$here/Model.h"
+	"$here/Network.h" "$here/OnnxPolicy.h" "$here/OnnxPolicy.cpp" "$here/Policy.h"
+	"$here/ArmyModel.h" "$here/LiveEntities.h" "$here/ModelInputs.h"
+	"$here/OrderBook.h" "$here/OwnOrders.h" "$here/PlacesAndTargets.h"
+	"$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h"
+	"$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp"
+	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h"
+	"$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp"
+	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
+	"$here/Sha256.h"
+	"$ort_dir/include/onnxruntime_c_api.h"
+	"$ort_dir/include/onnxruntime_error_code.h"
+	"$ort_dir/include/onnxruntime_ep_c_api.h"
+)
+for source_file in "${native_sources[@]}"; do
+	if [ ! -e "$barb/src/$(basename "$source_file")" ]; then
+		added_source_file=1
+		break
+	fi
+done
+# --checksum skips unchanged files (preserving destination mtimes for Ninja)
+# and updates changed files with current mtime so Ninja rebuilds them.
+rsync --checksum "${native_sources[@]}" "$barb/src/"
 build_header="#define REASON8_ENGINE_TAG \"$tag\""
 if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
+	if [ ! -e "$barb/src/Reason8Build.h" ]; then
+		added_source_file=1
+	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
 if ! grep -q 'reason8::ArmyEnemyDestroyed' "$barb/src/AIExport.cpp"; then
@@ -195,32 +215,46 @@ cmake_options=(-G Ninja -Wno-dev
 	-DAI_TYPES=NATIVE "-DAI_EXCLUDE_REGEX=^(CppTestAI|CircuitAI|NullAI.*|.*Test.*)$"
 	-DBUILD_TESTING=OFF -DBUILD_spring-legacy=OFF -DBUILD_spring-headless=OFF
 	-DBUILD_spring-dedicated=OFF)
+cmake_options_stamp=$(printf '%s\n' "${cmake_options[@]}")
+needs_cmake=0
+if [ ! -f build/build.ninja ] || [ "$added_source_file" = 1 ] ||
+	[ "$(cat build/.cmake_options 2>/dev/null)" != "$cmake_options_stamp" ]; then
+	needs_cmake=1
+fi
 json_lib=$work_dir/$barb/src/lib
 if [ "$platform" = linux ]; then
-	"$here/test.sh" "$work_dir" "$json_lib" x86_64-conda-linux-gnu-g++
+	TEST_JOBS="${TEST_JOBS:-$jobs}" "$here/test.sh" "$work_dir" "$json_lib" x86_64-conda-linux-gnu-g++
 
 	export PKG_CONFIG_LIBDIR=$work_dir/spring-static-libs/lib/pkgconfig:$work_dir/tools/env/lib/pkgconfig
 	export CMAKE_PREFIX_PATH=$work_dir/spring-static-libs:$work_dir/tools/env
 	export PREFER_STATIC_LIBS=TRUE
-	cmake -S recoil -B build "${cmake_options[@]}" \
-		-DCMAKE_C_COMPILER=x86_64-conda-linux-gnu-gcc \
-		-DCMAKE_CXX_COMPILER=x86_64-conda-linux-gnu-g++ >/dev/null
+	if [ "$needs_cmake" = 1 ]; then
+		cmake -S recoil -B build "${cmake_options[@]}" \
+			-DCMAKE_C_COMPILER=x86_64-conda-linux-gnu-gcc \
+			-DCMAKE_CXX_COMPILER=x86_64-conda-linux-gnu-g++ >/dev/null
+		printf '%s\n' "${cmake_options[@]}" >build/.cmake_options
+	fi
 	ninja -C build -j "$jobs" BARb
 	x86_64-conda-linux-gnu-strip --strip-unneeded -o "$library_name" \
 		"build/AI/Skirmish/BARb/data/$library_name"
 else
-	# the image cannot run what it builds: the tests run where Windows
-	# programs do (WSL), and are compiled everywhere
-	"$here/test.sh" --windows "$work_dir" "$json_lib" \
-		"${container[@]}" x86_64-w64-mingw32-g++-posix
-
-	# the image's CMAKE_TOOLCHAIN_FILE picks MinGW, its MINGWLIBS the libraries
+	# Run both the standalone Windows test compilation and the BARb build inside
+	# one container invocation (the image's CMAKE_TOOLCHAIN_FILE picks MinGW and
+	# its MINGWLIBS the libraries; the image cannot execute .exe binaries).
 	# shellcheck disable=SC2016 # expanded in the container
 	"${container[@]}" bash -c 'set -e
-		cmake -S recoil -B build "$@" >/dev/null
+		here=$1 work_dir=$2 json_lib=$3 needs_cmake=$4
+		shift 4
+		TEST_JOBS="${TEST_JOBS:-$JOBS}" "$here/test.sh" --windows \
+			"$work_dir" "$json_lib" x86_64-w64-mingw32-g++-posix
+		if [ "$needs_cmake" = 1 ]; then
+			cmake -S recoil -B build "$@" >/dev/null
+			printf "%s\n" "$@" >build/.cmake_options
+		fi
 		ninja -C build -j "$JOBS" BARb
 		x86_64-w64-mingw32-strip --strip-unneeded -o SkirmishAI.dll \
-			build/AI/Skirmish/BARb/data/SkirmishAI.dll' -- "${cmake_options[@]}"
+			build/AI/Skirmish/BARb/data/SkirmishAI.dll' \
+		-- "$here" "$work_dir" "$json_lib" "$needs_cmake" "${cmake_options[@]}"
 fi
 
 # 5. what the library was built from. The hash of our library source files is
