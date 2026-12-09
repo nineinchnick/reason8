@@ -111,7 +111,7 @@ POLICY_PICK = re.compile(
 )
 NEAREST_UNSEEN = re.compile(r"the nearest of (\d+) (target|spot)s?, none of which the policy sees")
 POLICY_CELL = re.compile(r"the policy's place (\d+), p ([\d.]+)")
-SITE_NEAR_POLICY = re.compile(r"near the policy's place, after (\d+) cells")
+SITE_NEAR_POLICY = re.compile(r"(?:near|further from) the policy's place, after (\d+) cells")
 AT = re.compile(r" at (-?\d+) (-?\d+)")
 #: Why an order could not be given when the library's budget of site search refused a
 #: search for it (ai/native/NextOrder.cpp): not that there is no site.
