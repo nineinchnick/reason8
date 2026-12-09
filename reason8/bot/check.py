@@ -290,6 +290,7 @@ def check_infolog(
     ai_short_name: str,
     teams_played: set[int] | None = None,
     game: events.GameEvents | None = None,
+    max_decision_ms: float | None = None,
 ) -> dict:
     """`check_loading` of the engine log and `check_events` of the game's records (`game`,
     by default those `reason8.bot.events.load` finds for the engine log), together."""
@@ -298,7 +299,7 @@ def check_infolog(
     log = check_loading(infolog, ai_short_name, teams_played)
     if reason := not_checked(game):
         return {"source": game.summary(), **log, **dict.fromkeys(RECORD_CHECKS, reason)}
-    found = check_events(game)
+    found = check_events(game, max_decision_ms=max_decision_ms)
     log["errors"] += found.pop("errors")
     return {"source": game.summary(), **log, **found}
 
@@ -337,7 +338,7 @@ RECORD_CHECKS = (
 )
 
 
-def check_events(game: events.GameEvents) -> dict:
+def check_events(game: events.GameEvents, max_decision_ms: float | None = None) -> dict:
     """What the library did, per team, from its records (`reason8.bot.events`): the
     governor, the live state, the reaction delays waited out, the model's orders and the
     army's answers, with the errors among them."""
@@ -375,13 +376,23 @@ def check_events(game: events.GameEvents) -> dict:
         errors += [f"governor of team {team}: {problem}" for problem in checked["problems"]]
     if game.capped:
         errors.append("the event file reached its size cap: the counts end there")
+    next_order_by_team = {
+        team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
+    }
+    if max_decision_ms is not None:
+        for team, found in next_order_by_team.items():
+            slow = found["slow_decisions"]
+            if slow["max_ms"] is not None and slow["max_ms"] > max_decision_ms:
+                errors.append(
+                    f"next order of team {team}: slowest decision took "
+                    f"{slow['max_ms']:.1f} ms ({slow['count']} slow decisions, "
+                    f"limit {max_decision_ms:.1f} ms)"
+                )
     return {
         "governor_by_team": governor,
         "live_state_by_team": dict(sorted(state_lines.items())),
         "reaction_waits_by_team": dict(sorted(waits.items())),
-        "next_order_by_team": {
-            team: next_order.summary(counts) for team, counts in sorted(model_teams.items())
-        },
+        "next_order_by_team": next_order_by_team,
         "army_by_team": army,
         "army": army_answers.total(army) if army else None,
         "errors": errors,
@@ -440,6 +451,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the policy file the AI played (.r8onnx): compute again the stop answers of "
         "the batches of the decisions whose inputs the library logged",
     )
+    parser.add_argument(
+        "--max-decision-ms",
+        type=float,
+        default=None,
+        help="fail when any slow_decision event (emitted at >= 50 ms) exceeds this "
+        "duration in milliseconds",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -453,7 +471,7 @@ def run(args: argparse.Namespace) -> int:
         event_paths=args.events,
         engine_log=args.engine_log,
     )
-    log = check_infolog(args.infolog, args.ai, played, game)
+    log = check_infolog(args.infolog, args.ai, played, game, max_decision_ms=args.max_decision_ms)
     teams = check_replay(Replay(document), args.ai, model_orders=log["next_order_by_team"])
     reason = not_checked(game)
     by_team = {} if reason else game.by_team()

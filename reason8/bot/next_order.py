@@ -417,6 +417,8 @@ def new_team() -> dict:
         "towers_on_fight": 0,  # construction turrets put on fight (again after an empty queue)
         # the neural policy's: the batches, and how places and targets were chosen
         "policy": None,
+        # decisions that took at least SLOW_DECISION_MS (50 ms) in NextOrder.cpp
+        "slow_decisions": {"count": 0, "max_ms": None, "worst": None},
     }
 
 
@@ -548,6 +550,30 @@ def count_event(teams: dict[int, dict], event: Event) -> None:
         counts["policy"]["gather_ms"] = event.gather_ms
         counts["policy"]["network_ms"] = event.network_ms
         counts["policy"]["timed_decisions"] = event.decisions
+    elif kind == "slow_decision":
+        slow = counts["slow_decisions"]
+        slow["count"] += 1
+        ms = event.ms
+        if ms is not None and (slow["max_ms"] is None or ms > slow["max_ms"]):
+            slow["max_ms"] = ms
+            slow["worst"] = {
+                "frame": event.frame,
+                "unit": event.unit,
+                "unit_def": event.unit_def,
+                "builder_kind": event.builder_kind,
+                "ms": ms,
+                "ended_ms": event.ended_ms,
+                "decided_ms": event.decided_ms,
+                "prepared_ms": event.prepared_ms,
+                "fell_back_ms": event.fell_back_ms,
+                "batched_ms": event.batched_ms,
+                "given_ms": event.given_ms,
+                "search_ms": event.search_ms,
+                "search_places": event.search_places,
+                "write_ms": event.write_ms,
+                "draws": event.draws,
+                "answer": event.answer,
+            }
     elif kind == "order":
         if event.command == "guard":
             counts["open_guards"][event.unit] = (event.frame, event.builder_kind)
