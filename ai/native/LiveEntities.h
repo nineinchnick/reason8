@@ -41,6 +41,58 @@ constexpr int POSITION_FRAMES = 30;
 /* An extractor this close to a metal spot's middle is on it
  * (reason8.context.entities.SPOT_RADIUS: 5 squares of 16). */
 constexpr float SPOT_RADIUS = 80.f;
+/* The engine goes on listing a destroyed unit until its death script ends, a
+ * frame to a few seconds; a unit the team saw destroyed is left out for at
+ * most this long (matching ArmyState.h's DYING_FRAMES). Its id cannot come
+ * back sooner: the engine frees a unit's id only when its pool of 32,000 has
+ * no other left. */
+constexpr int DYING_FRAMES = 10 * 30;
+
+/* Units whose destruction event arrived, while the engine may still list them
+ * in getTeamUnits, getFriendlyUnits or getEnemyUnitsInRadarAndLos. */
+class DyingUnits {
+public:
+	void Destroyed(int unitId, int frame) { dying[unitId] = frame; }
+
+	void Forget(int unitId) { dying.erase(unitId); }
+
+	bool IsDying(int unitId, int frame) const
+	{
+		const auto found = dying.find(unitId);
+		return found != dying.end() && frame - found->second <= DYING_FRAMES;
+	}
+
+	/* Drops ids the engine no longer lists, or whose window has passed. */
+	template <typename Set>
+	void Prune(const Set& listed, int frame)
+	{
+		for (auto unit = dying.begin(); unit != dying.end();) {
+			const bool stillListed = listed.count(unit->first) > 0 && frame - unit->second <= DYING_FRAMES;
+			unit = stillListed ? std::next(unit) : dying.erase(unit);
+		}
+	}
+
+	std::size_t Size() const { return dying.size(); }
+
+private:
+	std::unordered_map<int, int> dying;
+};
+
+/* Whether a friendly unit (own or allied) listed by the engine is still alive:
+ * not marked destroyed and with positive health (a unit playing its death
+ * script has health <= 0, and allied units have no UnitDestroyed event). */
+inline bool IsAliveFriendly(int unitId, int frame, float health, const DyingUnits& dying)
+{
+	return !dying.IsDying(unitId, frame) && health > 0.f;
+}
+
+/* Whether an enemy unit listed by the engine is still alive: not marked
+ * destroyed, and if in sight (health >= 0) with positive health. A radar-only
+ * enemy has negative health (-1) and stays alive unless marked destroyed. */
+inline bool IsAliveEnemy(int unitId, int frame, float health, const DyingUnits& dying)
+{
+	return !dying.IsDying(unitId, frame) && health != 0.f;
+}
 
 /* A unit as the team has it at the decision's state frame. */
 struct LiveUnit {

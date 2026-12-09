@@ -6,6 +6,7 @@
  * GPL-2.0-or-later. */
 
 #include "Choice.h"
+#include "LiveEntities.h"
 #include "ModelInputs.h"
 #include "OrderBook.h"
 
@@ -349,6 +350,68 @@ void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 	EXPECT(none.outcome == Outcome::NOTHING_POSSIBLE);
 }
 
+void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
+{
+	reason8::DyingUnits dying;
+	dying.Destroyed(10, 100);
+	dying.Destroyed(20, 100);
+
+	// friendly: dying by destruction event (even with positive health) or health <= 0 (allied death script)
+	EXPECT(!reason8::IsAliveFriendly(10, 100, 120.f, dying));
+	EXPECT(!reason8::IsAliveFriendly(10, 100 + reason8::DYING_FRAMES, 120.f, dying));
+	EXPECT(reason8::IsAliveFriendly(10, 100 + reason8::DYING_FRAMES + 1, 120.f, dying));
+	EXPECT(!reason8::IsAliveFriendly(11, 120, 0.f, dying));
+	EXPECT(!reason8::IsAliveFriendly(12, 120, -5.f, dying));
+	EXPECT(reason8::IsAliveFriendly(13, 120, 50.f, dying));
+
+	// enemy: radar blip (health < 0) stays alive unless marked destroyed; zero health in sight is dying
+	EXPECT(!reason8::IsAliveEnemy(20, 120, -1.f, dying));
+	EXPECT(reason8::IsAliveEnemy(21, 120, -1.f, dying));
+	EXPECT(!reason8::IsAliveEnemy(22, 120, 0.f, dying));
+	EXPECT(reason8::IsAliveEnemy(23, 120, 80.f, dying));
+
+	// counting friendly units, build power and policy entities leaves dying units out
+	struct FakeUnit {
+		int id;
+		float health;
+		float buildPower;
+		float x;
+	};
+	const std::vector<FakeUnit> listed = {
+		{10, 100.f, 100.f, 10.f},   // destroyed own builder still listed by engine
+		{11, 0.f, 80.f, 20.f},      // dying builder with zero health
+		{13, 200.f, 150.f, 30.f},   // alive builder
+	};
+	int finishedCount = 0;
+	double buildPower = 0.0;
+	std::vector<reason8::LiveUnit> entityUnits;
+	for (const FakeUnit& candidate : listed) {
+		if (!reason8::IsAliveFriendly(candidate.id, 120, candidate.health, dying)) {
+			continue;
+		}
+		++finishedCount;
+		buildPower += candidate.buildPower;
+		reason8::LiveUnit live;
+		live.id = candidate.id;
+		live.x = candidate.x;
+		entityUnits.push_back(live);
+	}
+	EXPECT(finishedCount == 1);
+	EXPECT(buildPower == 150.0);
+	reason8::PolicyInputs policyInputs;
+	reason8::EntitySlots entitySlots;
+	reason8::FillEntities(policyInputs, entitySlots, 0.f, 0.f, entityUnits, {}, {});
+	EXPECT(entitySlots.units == 1 && entitySlots.unitIds[0] == 13);
+
+	// Forget frees a reused id immediately; Prune drops ids no longer listed or expired
+	dying.Forget(10);
+	EXPECT(reason8::IsAliveFriendly(10, 120, 100.f, dying));
+	dying.Prune(std::set<int>{20}, 150);
+	EXPECT(dying.Size() == 1 && dying.IsDying(20, 150));
+	dying.Prune(std::set<int>{}, 160);
+	EXPECT(dying.Size() == 0);
+}
+
 }  // namespace
 
 int main()
@@ -373,6 +436,7 @@ int main()
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
+	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

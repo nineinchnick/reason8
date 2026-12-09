@@ -75,6 +75,14 @@ void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);
  * captured, and the order of the unit ends as given, not destroyed. */
 void NextOrderUnitCaptured(int skirmishAIId, int unitId);
 
+/* Called with every unit-destroyed event of an AI, before the AI handles it:
+ * the engine keeps listing a destroyed unit while its death script runs. */
+void NextOrderUnitDestroyed(int skirmishAIId, int unitId);
+
+/* Called with every enemy-destroyed event of an AI, before the AI handles it:
+ * the engine keeps listing a destroyed enemy while its death script runs. */
+void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId);
+
 }  // namespace reason8
 
 #endif  // REASON8_NEXT_ORDER_H
