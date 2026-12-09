@@ -30,20 +30,50 @@ def test_engine_tag():
 
 @pytest.mark.skipif(shutil.which("sha256sum") is None, reason="needs coreutils")
 def test_sources_hash_is_the_one_build_sh_writes(tmp_path):
-    for name in ("b.h", "A.cpp", "a.cpp", "_x.patch"):
+    for name in ("b.h", "A.cpp", "a.cpp", "_x.patch", "build.sh", "test_budget.cpp", "test.sh"):
         (tmp_path / name).write_text(name)
     # the pipeline of build.sh, step 5
     shell = (
-        "find . -maxdepth 1 -type f -printf '%f\\n' | LC_ALL=C sort | "
-        "xargs sha256sum -- | sha256sum | cut -d' ' -f1"
+        "find . -maxdepth 1 -type f ! -name 'test_*.cpp' ! -name 'test.sh' "
+        "-printf '%f\\n' | LC_ALL=C sort | "
+        "xargs -r sha256sum -- | sha256sum | cut -d' ' -f1"
     )
     expected = subprocess.run(
         ["bash", "-c", shell], cwd=tmp_path, capture_output=True, text=True, check=True
     ).stdout.strip()
     assert library.sources_sha256(tmp_path) == expected
     script = library.BUILD_SCRIPT.read_text(encoding="utf-8")
-    for part in ("-printf '%f\\n' | LC_ALL=C sort |", "xargs sha256sum -- | sha256sum"):
+    for part in (
+        "! -name 'test_*.cpp' ! -name 'test.sh'",
+        "-printf '%f\\n' | LC_ALL=C sort |",
+        "xargs -r sha256sum -- | sha256sum",
+    ):
         assert part in script
+
+
+def test_sources_hash_ignores_test_files(tmp_path):
+    for name in ("Budget.h", "Governor.cpp", "build.sh", "test_budget.cpp", "test.sh"):
+        (tmp_path / name).write_text("initial")
+    initial_hash = library.sources_sha256(tmp_path)
+
+    (tmp_path / "test_budget.cpp").write_text("edited unit test")
+    assert library.sources_sha256(tmp_path) == initial_hash
+
+    (tmp_path / "test_extra.cpp").write_text("added unit test")
+    assert library.sources_sha256(tmp_path) == initial_hash
+
+    (tmp_path / "test.sh").write_text("edited test runner")
+    assert library.sources_sha256(tmp_path) == initial_hash
+
+    for production_name in ("Budget.h", "Governor.cpp", "build.sh"):
+        before = library.sources_sha256(tmp_path)
+        (tmp_path / production_name).write_text(f"edited {production_name}")
+        assert library.sources_sha256(tmp_path) != before
+
+    # Production headers or sources with "test" in their name are not excluded.
+    before = library.sources_sha256(tmp_path)
+    (tmp_path / "test_helper.h").write_text("header")
+    assert library.sources_sha256(tmp_path) != before
 
 
 def test_can_build():

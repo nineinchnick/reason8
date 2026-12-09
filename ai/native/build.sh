@@ -223,13 +223,14 @@ else
 			build/AI/Skirmish/BARb/data/SkirmishAI.dll' -- "${cmake_options[@]}"
 fi
 
-# 5. what the library was built from. The hash of our files is over
-#    "<sha256>  <name>" lines in byte order of the names, as
-#    reason8.bot.library computes it
+# 5. what the library was built from. The hash of our library source files is
+#    over "<sha256>  <name>" lines in byte order of the names, excluding unit
+#    tests (test_*.cpp and test.sh), as reason8.bot.library computes it
 library=$work_dir/$library_name
 runtime_library=$work_dir/$runtime_library_name
-sources_sha256=$(cd "$here" && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort |
-	xargs sha256sum -- | sha256sum | cut -d' ' -f1)
+sources_sha256=$(cd "$here" && find . -maxdepth 1 -type f \
+	! -name 'test_*.cpp' ! -name 'test.sh' -printf '%f\n' | LC_ALL=C sort |
+	xargs -r sha256sum -- | sha256sum | cut -d' ' -f1)
 cat >reason8_library.json <<EOF
 {
  "platform": "$platform",

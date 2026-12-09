@@ -92,13 +92,25 @@ def engine_tag(engine_dir: Path) -> str:
     return engine_dir.name.removeprefix("recoil_")
 
 
+def is_library_source(filename: str) -> bool:
+    """Whether a file in ``ai/native`` affects the compiled BARb library.
+
+    Unit tests (``test_*.cpp``) and the test runner (``test.sh``) are excluded so
+    editing tests does not invalidate the cached library.
+    """
+    return filename != "test.sh" and not (
+        filename.startswith("test_") and filename.endswith(".cpp")
+    )
+
+
 def sources_sha256(directory: Path = NATIVE_DIR) -> str:
-    """The SHA-256 of the files in `directory`, as build.sh computes it: of the
-    ``<sha256>  <name>`` lines of ``sha256sum``, the names in byte order."""
+    """The SHA-256 of the library source files in `directory`, as build.sh computes it: of the
+    ``<sha256>  <name>`` lines of ``sha256sum``, the names in byte order, excluding unit tests
+    (``test_*.cpp`` and ``test.sh``)."""
     lines = "".join(
         f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
         for path in sorted(directory.iterdir(), key=lambda path: path.name.encode())
-        if path.is_file()
+        if path.is_file() and is_library_source(path.name)
     )
     return hashlib.sha256(lines.encode()).hexdigest()
 
