@@ -2,8 +2,9 @@
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
 # army's state and pings, the sharing of builders, and the neural policy and
-# the army model against their test vectors (tests/models). build.sh runs it with the
-# compiler of the library before every build, CI with the system's compiler.
+# the army model against their test vectors (tests/models). build.sh runs it
+# with the compiler of the library before every build, CI with the system's
+# compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
 #
@@ -30,16 +31,11 @@ if [ ${#compiler[@]} = 0 ]; then
 	exit 1
 fi
 here=$(dirname "$(realpath "$0")")
-models=$(realpath "$here/../../tests/models")
-options=(-std=c++20 -O2 -Wall -Wextra -Werror -I "$here")
-suffix=
-link_options=(-ldl)
+models=$(realpath -m "$here/../../tests/models")
 ort_platform=linux
 ort_lib=libonnxruntime.so.1
 run=1
 if [ -n "$windows" ]; then
-	suffix=.exe
-	link_options=(-static)
 	ort_platform=windows
 	ort_lib=onnxruntime.dll
 	if [ ! -e /proc/sys/fs/binfmt_misc/WSLInterop ]; then
@@ -49,47 +45,62 @@ fi
 mkdir -p "$work_dir"
 cd "$work_dir"
 
+jobs=${TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}
+if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+	echo "TEST_JOBS must be a positive integer, got: $jobs" >&2
+	exit 1
+fi
+
 ort_dir=$work_dir/onnxruntime
 "$here/fetch_onnxruntime.sh" "$ort_platform" "$ort_dir"
-cp "$ort_dir/$ort_lib" "$work_dir/$ort_lib"
-options+=(-I "$ort_dir/include")
+if ! cmp -s "$ort_dir/$ort_lib" "$work_dir/$ort_lib"; then
+	cp "$ort_dir/$ort_lib" "$work_dir/$ort_lib"
+fi
 
-# Compile test $1 and run it, on the vectors files $2 (separated by spaces)
-# unless that is empty. What follows is compiled and linked with it.
-check() {
-	local test=$1 vectors=() file
-	read -ra vectors <<<"$2"
-	shift 2
-	"${compiler[@]}" "${options[@]}" "$here/$test.cpp" "$@" "${link_options[@]}" \
-		-o "$test$suffix"
-	if [ -z "$run" ]; then
-		return
-	fi
-	if [ -n "$windows" ]; then
-		for file in "${!vectors[@]}"; do
-			vectors[file]=$(wslpath -w "${vectors[file]}")
-		done
-	fi
-	"./$test$suffix" "${vectors[@]}"
-}
+policy_vec_1=$models/policy_vectors.json
+policy_vec_2=$models/policy_attention_vectors.json
+army_vec=$models/army_vectors.json
+if [ -n "$windows" ] && [ -n "$run" ]; then
+	policy_vec_1=$(wslpath -w "$policy_vec_1")
+	policy_vec_2=$(wslpath -w "$policy_vec_2")
+	army_vec=$(wslpath -w "$army_vec")
+fi
 
-check test_budget ""
-check test_next_order ""
-check test_own_orders ""
-check test_events "" "$here/Events.cpp"
+cxx=${compiler[0]}
+cxx_flags=""
+if [ ${#compiler[@]} -gt 1 ]; then
+	printf -v cxx_flags '%s ' "${compiler[@]:1}"
+	cxx_flags=${cxx_flags% }
+fi
 
-# jsoncpp is BARb's file, not ours: compiled without the warnings
-"${compiler[@]}" -std=c++20 -O2 -I "$json_lib" -c "$json_lib/json/jsoncpp.cpp" -o jsoncpp.o
-# Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
-# stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
-ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0" \
-	check test_policy "$models/policy_vectors.json $models/policy_attention_vectors.json" \
-	"$here/OnnxPolicy.cpp" -I "$json_lib" jsoncpp.o
-check test_army "$models/army_vectors.json" -I "$json_lib" jsoncpp.o
-check test_army_state "" -I "$json_lib" jsoncpp.o
-check test_team_pings "" -I "$json_lib" jsoncpp.o
-check test_sharing ""
+cmake_args=(
+	-S "$here/tests"
+	-B "$work_dir/test-build"
+	"-DCMAKE_CXX_COMPILER=$cxx"
+	"-DNATIVE_DIR=$here"
+	"-DJSON_LIB=$json_lib"
+	"-DORT_INCLUDE=$ort_dir/include"
+	"-DOUTPUT_DIR=$work_dir"
+	"-DPOLICY_VECTORS=$policy_vec_1;$policy_vec_2"
+	"-DARMY_VECTORS=$army_vec"
+	"-DTEST_POLICY_ASAN_OPTIONS=${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
+)
+if [ -n "$cxx_flags" ]; then
+	cmake_args+=("-DCMAKE_CXX_FLAGS=$cxx_flags" "-DCMAKE_EXE_LINKER_FLAGS=$cxx_flags")
+fi
+if command -v ninja >/dev/null; then
+	cmake_args+=(-G Ninja)
+fi
+if [ -n "$windows" ]; then
+	cmake_args+=(-DCMAKE_SYSTEM_NAME=Windows)
+fi
+
+cmake "${cmake_args[@]}" >/dev/null
+cmake --build "$work_dir/test-build" -j "$jobs"
 
 if [ -z "$run" ]; then
 	echo "the tests' .exe built but not run: this system runs no Windows programs" >&2
+	exit 0
 fi
+
+ctest --test-dir "$work_dir/test-build" -j "$jobs" --output-on-failure
