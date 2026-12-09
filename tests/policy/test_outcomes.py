@@ -21,8 +21,10 @@ RICH_ANSWERS = [
     "armllt",
     "armvp",
     "armavp",
+    "armshltx",
     "armmoho",
     "armpw",
+    "armraz",
     "assist",
     "reclaim",
     "<unknown>",
@@ -151,8 +153,10 @@ def _write_objectives(directory: Path) -> Path:
         {"unit_def": "armllt", "bucket": "defense", "tech": 1, "static": True},
         {"unit_def": "armvp", "bucket": "factories", "tech": 1, "static": True},
         {"unit_def": "armavp", "bucket": "factories", "tech": 2, "static": True},
+        {"unit_def": "armshltx", "bucket": "factories", "tech": 3, "static": True},
         {"unit_def": "armmoho", "bucket": "economy", "tech": 2, "static": True},
         {"unit_def": "armpw", "bucket": "army", "tech": 1, "static": False},
+        {"unit_def": "armraz", "bucket": "army", "tech": 3, "static": False},
     ]
     pl.DataFrame(unit_rows).write_parquet(directory / "unit_types.parquet")
     return directory
@@ -209,6 +213,8 @@ def test_action_leverage_weights_prioritise_factories_defences_and_t2(tmp_path: 
 
     index_of = {name: idx for idx, name in enumerate(RICH_ANSWERS)}
     assert answer_weights[index_of["armavp"]] > answer_weights[index_of["armvp"]]
+    assert answer_weights[index_of["armshltx"]] == pytest.approx(outcomes.FACTORY_T2_MULTIPLIER)
+    assert answer_weights[index_of["armraz"]] == pytest.approx(outcomes.COMBAT_T2_UNIT_MULTIPLIER)
     assert answer_weights[index_of["armllt"]] > answer_weights[index_of["armwin"]]
     assert answer_weights[index_of["armmex"]] > answer_weights[index_of["armwin"]]
     assert answer_weights[index_of["armmoho"]] > answer_weights[index_of["armwin"]]
