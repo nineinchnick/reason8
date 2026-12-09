@@ -9,10 +9,13 @@
 #include "ModelInputs.h"
 #include "OrderBook.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <numeric>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -461,6 +464,61 @@ void EnemyExtractorsAreRememberedOnMetalSpots()
 	EXPECT(spots[0].state == policy::SPOT_ALLY);
 }
 
+void NearestMatchesStableSortIncludingTiesAndLargeInputs()
+{
+	struct Point {
+		float x = 0.f;
+		float z = 0.f;
+	};
+	auto referenceNearest = [](const std::vector<Point>& points, float x, float z, int limit) {
+		if (limit <= 0 || points.empty()) {
+			return std::vector<int>{};
+		}
+		std::vector<float> squared(points.size());
+		for (std::size_t index = 0; index < points.size(); ++index) {
+			const float dx = points[index].x - x;
+			const float dz = points[index].z - z;
+			squared[index] = dx * dx + dz * dz;
+		}
+		std::vector<int> order(points.size());
+		std::iota(order.begin(), order.end(), 0);
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+		if (static_cast<int>(order.size()) > limit) {
+			order.resize(limit);
+		}
+		return order;
+	};
+
+	// Empty input and zero limit
+	EXPECT(reason8::Nearest(std::vector<Point>{}, 10.f, 20.f, 256).empty());
+	EXPECT(reason8::Nearest(std::vector<Point>{{1.f, 2.f}}, 0.f, 0.f, 0).empty());
+
+	// N <= limit (smaller and equal), with ties
+	const std::vector<Point> few = {
+		{10.f, 0.f}, {0.f, 10.f}, {-10.f, 0.f}, {5.f, 0.f}, {0.f, -5.f},
+	};
+	EXPECT(reason8::Nearest(few, 0.f, 0.f, 10) == referenceNearest(few, 0.f, 0.f, 10));
+	EXPECT(reason8::Nearest(few, 0.f, 0.f, 5) == referenceNearest(few, 0.f, 0.f, 5));
+
+	// Ties straddling the limit boundary must preserve original index order
+	const std::vector<Point> tied = {
+		{10.f, 0.f}, {0.f, 10.f}, {-10.f, 0.f}, {0.f, -10.f}, {1.f, 0.f}, {10.f, 0.f},
+	};
+	const std::vector<int> tiedResult = reason8::Nearest(tied, 0.f, 0.f, 3);
+	EXPECT(tiedResult == referenceNearest(tied, 0.f, 0.f, 3));
+	EXPECT((tiedResult == std::vector<int>{4, 0, 1}));
+
+	// Large N = 30000 with limit = 256 and frequent distance ties (quantized grid)
+	std::mt19937 rng(199);
+	std::uniform_int_distribution<int> coord(-50, 50);
+	std::vector<Point> large(30000);
+	for (Point& point : large) {
+		point.x = static_cast<float>(coord(rng) * 16);
+		point.z = static_cast<float>(coord(rng) * 16);
+	}
+	EXPECT(reason8::Nearest(large, 64.f, -32.f, 256) == referenceNearest(large, 64.f, -32.f, 256));
+}
+
 }  // namespace
 
 int main()
@@ -487,6 +545,7 @@ int main()
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
+	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

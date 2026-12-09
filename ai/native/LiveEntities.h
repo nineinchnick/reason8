@@ -178,6 +178,9 @@ struct EntitySlots {
 template <typename Entity>
 std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, int limit)
 {
+	if (limit <= 0 || entities.empty()) {
+		return {};
+	}
 	std::vector<float> squared(entities.size());
 	for (std::size_t index = 0; index < entities.size(); ++index) {
 		const float dx = entities[index].x - x;
@@ -186,10 +189,14 @@ std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, 
 	}
 	std::vector<int> order(entities.size());
 	std::iota(order.begin(), order.end(), 0);
-	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+	const auto nearer = [&](int a, int b) {
+		return squared[a] < squared[b] || (squared[a] == squared[b] && a < b);
+	};
 	if (static_cast<int>(order.size()) > limit) {
+		std::nth_element(order.begin(), order.begin() + limit, order.end(), nearer);
 		order.resize(limit);
 	}
+	std::sort(order.begin(), order.end(), nearer);
 	return order;
 }
 
