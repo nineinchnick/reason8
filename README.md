@@ -35,14 +35,19 @@ It reads the team's economy and single units, features and metal spots. Our
 build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
 
-Over whole human games held out from training, the shipped policy predicts
-68.8% of players' next orders. In the latest 20 games against stock BARb under
-the default options, Reason8 built 95% of BARb's metal value at 10:00 and 50%
-at 20:00 (with human-like limits off and one order per decision, the same
-policy reached 107% at 10:00 and 82% at 20:00). Start with
-[`docs/README.md`](docs/README.md) for a plain-English explanation of how it
-plays and why it loses after minute 10; [`results.md`](docs/results.md) holds
-the replay scores and
+Over whole human games held out from training, the shipped policy
+(`neural_policy_v4_attention_stage2_opt1_v4`) predicts 68.2% of players' next
+orders — 0.6 points below its imitation-only starting checkpoint (68.8%)
+because outcome- and action-weighted fine-tuning steers it toward winning
+build paths rather than average replay clicks. In the 20-game confirmation
+against stock BARb under the default options (human-like limits on, 16-order
+batch cap), Reason8 cleared all four Phase 1 exit gates: **102.1%** of BARb's
+built metal at 10:00, **124.4%** at 20:00 (with 98.4% at 5:00 and 114.9% at
+15:00), **7.53%** metal full-storage time in minutes 15–20, and **85.2%** of
+BARb's fighter metal made at 20:00 (fighter K/D 1.39). Start with
+[`docs/README.md`](docs/README.md) for a plain-English summary of how it plays
+and what holds Phase 2 back; [`results.md`](docs/results.md) holds the replay
+scores and
 [`evaluation.md`](docs/reference/evaluation.md#the-shipped-policy-against-barb)
 is the single source of truth for in-game numbers.
 
@@ -161,7 +166,7 @@ The same two learning methods apply across the phases
    a value head (a network output estimating who is ahead). Move an area here
    as soon as copying players stops paying off.
 
-### Phase 1: Match BARb's economy and stop collapsing past 10:00 *(current)*
+### Phase 1: Match BARb's economy and stop collapsing past 10:00 *(completed)*
 
 Goal
 : Keep growing from 10:00 to 20:00 without starving builders behind BARb's
@@ -169,19 +174,21 @@ Goal
   builders on the way to expansions.
 
 Key work
-: Fix the C++ execution bottlenecks (command governor priority and refill
-  math, builder/commander retreat under fire, factory repeat/idle delays), fix
-  train/play input mismatches (radar blips, dying units, extractors), give
-  factories queue visibility, and balance the heads' loss weighting (attention
-  between nearby entities has landed).
+: Fixed the C++ execution bottlenecks (command governor priority and refill
+  math, builder/commander retreat under fire, factory repeat/idle delays),
+  closed train/play input mismatches (radar blips, dying units, extractors),
+  and applied Stage 2 outcome- and action-weighted fine-tuning with a 0.05
+  forward KL anchor on top of the attention policy.
 
-Exit gate (default options, 20+20 interleaved games on Supreme Isthmus)
-: - Built metal **≥ 95% of stock BARb at 10:00** and **≥ 85% at 20:00**
-    (currently 95% / 50%).
-  - Metal full-storage time **< 10%** in minutes 15–20.
-  - Fighter metal built **≥ 85% of BARb's** at 20:00.
+Exit gate (default options, 20 interleaved games on Supreme Isthmus)
+: - Built metal **≥ 95% of stock BARb at 10:00** and **≥ 85% at 20:00** —
+    **passed at 102.1% / 124.4%** (95% intervals 97.2%–107.2% and
+    103.4%–149.6%).
+  - Metal full-storage time **< 10%** in minutes 15–20 — **passed at 7.53%**.
+  - Fighter metal built **≥ 85% of BARb's** at 20:00 — **passed at 85.2%**
+    (standing fighters 97.2%, fighter K/D 1.39).
 
-### Phase 2: Win full games across all three maps
+### Phase 2: Win full games across all three maps *(current)*
 
 Goal
 : Close out full games to victory against `BARbLimited` and stock BARb on

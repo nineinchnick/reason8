@@ -11,14 +11,14 @@ and the test vectors that check it. The network and its training are in
 [Machine-learning terms](architecture.md#the-terms).
 
 ```sh
-# the ONNX Runtime bundle the bot plays: data/models/neural_policy_v4_attention_seed1.r8onnx
-uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
+# the ONNX Runtime bundle the bot plays: data/models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx
+uv run reason8 policy export data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
 
 # the test vectors every build of the library checks (tests/models/)
 uv run reason8 policy vectors
 uv run reason8 policy vectors --attention
 # the same for the trained policy, on 64 validation steps, next to its file
-uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
 ```
 
 ## The ONNX Runtime bundle (`.r8onnx`)
@@ -107,9 +107,10 @@ single-threaded execution (1 intra-op and 1 inter-op thread) so many AIs in
 one process do not oversubscribe CPU cores. One file is read once per process
 and shared by its AIs.
 
-For `neural_policy_v4_attention_seed1`, the `.r8onnx` bundle is 3.23 MB, loads
-in 0.05 s, reproduces all 74 orders of the 64 validation steps within 2 ×
-10⁻⁴, and decides in 1.31 ms per decision.
+For `neural_policy_v4_attention_seed1` (same 666,203-weight architecture as
+the shipped `neural_policy_v4_attention_stage2_opt1_v4`), the `.r8onnx` bundle
+is 3.23 MB, loads in 0.05 s, reproduces all 74 orders of the 64 validation
+steps within 2 × 10⁻⁴, and decides in 1.31 ms per decision.
 
 ## Test vectors
 
@@ -148,7 +149,7 @@ steps are reproduced.
 `reason8 bot build` copies the policy file to `reason8/policy.r8onnx` in the
 AI folder, and bundles `libonnxruntime.so.1` (Linux) or `onnxruntime.dll`
 (Windows) next to `libSkirmishAI.so` / `SkirmishAI.dll`. By default it
-installs `neural_policy_v4_attention_seed1` from the data directory's
+installs `neural_policy_v4_attention_stage2_opt1_v4` from the data directory's
 `models/`, or another with `--policy`. It is the only model in the default
 build
 ([ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md));

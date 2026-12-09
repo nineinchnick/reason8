@@ -1,4 +1,4 @@
-# Reason8 docs: how the bot plays, why it loses, and where to read more
+# Reason8 docs: how the bot plays, where it stands, and where to read more
 
 This page starts with a plain-English summary for Beyond All Reason players
 who do not want to wade through machine-learning papers to see what Reason8
@@ -37,62 +37,78 @@ and structures still standing at a given minute, shown as a percentage of
 stock BARb's built metal in the same 8v8 Supreme Isthmus games (100% means
 even).
 
-| setup                                               | 5:00 | 10:00 | 15:00 | 20:00 | what it measures                |
-| --------------------------------------------------- | ---- | ----- | ----- | ----- | ------------------------------- |
-| **Default lobby setup** (human limits on, 16-drag)  | 98%  | 95%   | 82%   | 50%   | playable lobby bot vs unlimited |
-| **Decisions alone** (limits off, 1 order at a time) | 106% | 107%  | 101%  | 82%   | raw build choices vs stock BARb |
+| setup                                                         | 5:00  | 10:00  | 15:00  | 20:00  | what it measures                 |
+| ------------------------------------------------------------- | ----- | ------ | ------ | ------ | -------------------------------- |
+| **Default lobby setup** (human limits on, 16-order batch cap) | 98.4% | 102.1% | 114.9% | 124.4% | playable lobby bot vs stock BARb |
+| **Previous imitation-only policy** (same limits, pre-Phase 1) | 98%   | 95%    | 82%    | 50%    | before Phase 1 fixes & Stage 2   |
+
+In the 20-game confirmation on Supreme Isthmus (`seeds 11–20`, 20.5 minutes,
+default options), the shipped policy
+(`neural_policy_v4_attention_stage2_opt1_v4`) cleared all four Phase 1 exit
+gates: **102.1%** built metal at 10:00, **124.4%** at 20:00 (with **149.2%**
+metal income, **225.7%** energy income, **168.5%** unit count, and **2.28×**
+BARb's extractor value made), **7.53%** metal full-storage time in minutes
+15–20 (Armada 10.22%, Cortex 4.83%), and **85.2%** of BARb's fighter metal
+made at 20:00 (standing fighters **97.2%**, fighter K/D **1.39**).
 
 What those numbers hide:
 
-- **The two setups are very different opponents.** Stock BARb clicks at
-  400–3,000 actions per minute with zero reaction delay. Under the default
-  setup Reason8 is capped to human-like action speed and reaction delays,
-  which drops the exact same model from 107% / 82% to 95% / 50%. Comparing
-  against `BARbLimited` (BARb under the same limits) isolates decision quality
-  from the speed handicap.
-- **Built metal at 10:00 can flatter a passive bot.** Reason8 makes roughly
-  2.5× as many constructors and 3.7× as many scouts as BARb by 10:00, while
-  making about a third fewer fighters and light laser towers. That looks fine
-  at 10:00 on paper, then falls apart once BARb pushes.
-- **Training luck still matters too much.** Three runs of the exact same
-  training recipe scored virtually identically on replays (67.1%–67.2%
-  accuracy predicting players' next orders) yet ranged from **38% to 88%** of
-  BARb's built metal at 20:00 in games. Replay accuracy alone no longer tells
-  a strong bot from a weak one.
-- **Win rate is not measured yet.** Evaluation games currently end at 20:30
-  with `deathmode=neverend` to measure economy cleanly; playing games to
-  victory or defeat starts once the mid-game collapse is fixed.
+- **Strong backline/eco/air positions carry the average.** Backline, eco and
+  air positions strongly beat BARb at 20:00 (105%–247% of BARb's built metal),
+  while front-line positions still suffer heavy combat losses (`P5` 38.6%,
+  `P13` 26.4%, `P14` 46.3%) because BARb's military manager still controls the
+  army.
+- **Pure-sea openings are still late.** On sea positions (`P8` and `P16`), the
+  first shipyard starts late (119–134 s) and mid-game sea metal float remains.
+- **Lower replay accuracy produced a much stronger bot.** The shipped policy
+  starts from the imitation-only checkpoint
+  (`neural_policy_v4_attention_seed1`) and applies Stage 2 *fine-tuning*
+  (continued training with a different objective) weighted by match outcome
+  and high-leverage actions, held close to human play by a 0.05 *forward KL
+  anchor* (a small penalty keeping the updated probabilities near the starting
+  imitation policy). That trades −0.6 percentage points of replay accuracy
+  (68.2% vs 68.8%) for +74 percentage points of 20:00 built metal in live
+  games.
+- **Full-game win rate across all three maps is not confirmed yet.** Phase 1
+  was judged to 20:30 on Supreme Isthmus; playing games to elimination on
+  Supreme Isthmus, All That Glitters and Rosetta against `BARbLimited` and
+  stock BARb is the focus of Phase 2.
 
-## Why Reason8 loses after minute 10
+## What Phase 1 fixed, and what holds Phase 2 back
 
-Five concrete, BAR-level problems explain almost the entire drop between 10:00
-and 20:00:
+Phase 1 cleared the mid-game collapse (50% → 124.4% built metal at 20:00) by
+fixing five concrete bottlenecks:
 
-1. **The action budget starves builders behind BARb's army spam.** All
-   commands share one first-in-first-out throttle queue. After minute 10,
-   BARb's military manager floods it with 1,100–3,200 single-unit micro orders
-   per minute, pushing builder and factory orders to the back of the line (and
-   dropping them when the queue fills). A bucket-refill bug also caps
-   sustained speed at 37.5 actions per minute instead of 50.
-2. **Factories sit idle instead of running on repeat.** Human players turn on
-   repeat or queue units while factories are still busy. Reason8 waits until a
-   factory finishes its queue, then applies a human-like idle reaction delay
-   (mean 16.5 seconds, up to 47 seconds after minute 6) before queuing again.
-3. **Commanders and builders never retreat under fire.** Because Reason8 takes
-   builders away from BARb's builder manager and leaves the under-attack
-   callback empty, commanders and constructors walk straight into raids
-   instead of pulling back, losing builders on the way to T2 extractors.
-4. **An economy–army mismatch loses the map.** Factories are the network's
-   weakest decision (42% replay accuracy): the bot over-builds constructors
-   and scouts and under-builds combat units and LLTs. BARb's military manager
-   waits at home until its squad matches the enemy's, so BARb's raiders walk
-   in and kill Reason8's extractors — leaving 1–2 standing at 20:00 against
-   BARb's 7–8.
-5. **Clumped buildings cause chain explosions.** The network sees nearby units
-   and metal spots, not terrain cliffs, water or building footprints.
-   First-structure placement lands a median of 225 map units away from human
-   choices, and friendly chain-reaction explosions cost 4–7× as much metal as
-   BARb loses to its own blasts.
+1. **Command governor starvation and refill math.** Priority queueing stopped
+   BARb's army micro spam from drowning builder and factory orders, and fixing
+   the token-bucket refill restored the full human-like action budget.
+2. **Factory idle delays.** Factories no longer sit through long human-like
+   idle pauses between batches, keeping fighter production near BARb parity
+   (85.2% made, 97.2% standing).
+3. **Builder and commander retreat under fire.** Commanders and constructors
+   now pull back when attacked instead of walking into raids on the way to
+   expansions.
+4. **Train/play input parity.** Radar blips, dying units and remembered enemy
+   extractors now match what the policy saw during training.
+5. **Outcome- and action-weighted fine-tuning.** Re-weighting training steps
+   toward winning games and high-leverage orders (fighters, defences,
+   extractors, factories) steered the policy away from passive average play
+   without forgetting human openings.
+
+With the Phase 1 economy gate passed, four things hold Phase 2 back:
+
+1. **Full-game win rate across all three maps.** The harness now supports
+   `--maps all` and `--full-game` elimination matches; Reason8 needs to close
+   out full games against `BARbLimited` (≥ 50% win rate) and stock BARb (≥
+   35%) on Supreme Isthmus, All That Glitters and Rosetta.
+2. **Front-line survival.** Front positions (`P5`, `P13`, `P14`) still lose
+   heavy metal in mid-game pushes while stock BARb's military manager commands
+   the army.
+3. **Pure-sea openings.** Late first shipyards (119–134 s at `P8`/`P16`) and
+   mid-game sea metal float hurt water positions.
+4. **Remaining hand-written rules and frame-time checks.** Pruning override
+   rules that fight the policy, verifying zero bot-side decision stalls above
+   50 ms, and measuring human-likeness on the shipped policy finish Phase 2.
 
 See the [four-phase roadmap](../README.md#roadmap) for how work is ordered and
 what exit gate ends each phase.

@@ -470,22 +470,23 @@ uv run reason8 policy prepare    # -> data/cache/policy_samples_v4/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --attention-layers 2 --attention-nearest 96 --attention-spots 24 \
     --name neural_policy_v4_attention_seed1
-uv run reason8 policy score data/models/neural_policy_v4_attention_seed1.pt --split test
+uv run reason8 policy score data/models/neural_policy_v4_attention_stage2_opt1_v4.pt --split test
 # the batches it gives when it decides them from its own orders, as in the game
-uv run reason8 policy rollout data/models/neural_policy_v4_attention_seed1.pt
+uv run reason8 policy rollout data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
 # the file the library reads (.r8onnx next to it) and the test vectors
-uv run reason8 policy export data/models/neural_policy_v4_attention_seed1.pt
-uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_seed1.pt
+uv run reason8 policy export data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
+uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_stage2_opt1_v4.pt
 ```
 
-The bot plays `neural_policy_v4_attention_seed1`, whose entities nearest to
-the builder attend to each other
-([`neural-policy.md`](../research/neural-policy.md#attention-between-nearby-entities)),
-which `bot build` installs by default; `--policy <name>` builds it with
-another (next section). A candidate to replace it is trained at least twice
-and each training played
-([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)); this
-one was shipped from one training, by the maintainer's choice.
+The bot plays `neural_policy_v4_attention_stage2_opt1_v4`, Stage 2 outcome-
+and action-weighted fine-tuning (0.05 forward KL anchor) on top of
+`neural_policy_v4_attention_seed1`, whose entities nearest to the builder
+attend to each other
+([`neural-policy.md`](../research/neural-policy.md#attention-between-nearby-entities)).
+`bot build` installs it by default; `--policy <name>` builds it with another
+(next section). A candidate to replace it is trained at least twice and each
+training played
+([ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)).
 
 ## Exporting for the bot and building it
 
@@ -517,7 +518,7 @@ sequenceDiagram
     Build->>Native: our library for the engine's tag and platform
     Native-->>Build: libSkirmishAI.so or SkirmishAI.dll, cached
     Build->>Repo: our scripts and data files
-    Build->>Models: the policy, neural_policy_v4_attention_seed1 or --policy NAME
+    Build->>Models: the policy, neural_policy_v4_attention_stage2_opt1_v4 or --policy NAME
     Build->>Engine: AI/Skirmish/Reason8/VERSION/, with the model's file
 ```
 
@@ -531,8 +532,8 @@ factories started in the re-simulated games. `reason8 bot export-next-order`
 writes the usual metal spots of each position, from the openings. The neural
 policy decides every builder's next order for the whole game. `bot build`
 copies it from the data directory's `models/` (`--policy`:
-`neural_policy_v4_attention_seed1` by default, another name there or a path);
-it is built from players' data and is never committed, and without it the
+`neural_policy_v4_attention_stage2_opt1_v4` by default, another name there or
+a path); it is built from players' data and is never committed, and without it
 build stops. The game's BARb scripts come from the game package in the content
 folder. The first library build takes 5 to 7 minutes; later builds reuse it
 until `ai/native` changes.
@@ -609,7 +610,7 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
 # --state also compares the logged vector of the decision table's inputs,
 # named by the definition of the inputs and answers (--inputs to name another)
 # compute the policy's stop answers again from the logged inputs
-#   --policy data/models/neural_policy_v4_attention_seed1.r8onnx
+#   --policy data/models/neural_policy_v4_attention_stage2_opt1_v4.r8onnx
 ```
 
 With `--state`, `reason8 bot check` also computes the inputs of each decision

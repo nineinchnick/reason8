@@ -8,29 +8,63 @@ and [machine-learning terms](architecture.md#the-terms).
 
 ## The shipped policy against BARb
 
-In the latest 20 games against stock BARb, the shipped policy
-(`neural_policy_v4_attention_seed1`) had 95% of BARb's built metal at 10:00
-and 50% at 20:00 (95% intervals 92.7–97.2% and 37.5–62.3%), with 98% at 5:00
-and 82% at 15:00 in between. The policy before it,
-`neural_policy_v2_no_strategy`, had 87% and 49% in games of the day before.
+In the 20-game confirmation against stock BARb (`Supreme Isthmus v2.1`,
+`seeds 11–20`, 20.5 minutes, default options: human-like limits on and
+16-order batch cap), the shipped policy
+(`neural_policy_v4_attention_stage2_opt1_v4`) cleared all four Phase 1 exit
+gates:
+
+| measure (20 games vs stock BARb, default options) | value                             | Phase 1 gate |
+| ------------------------------------------------- | --------------------------------- | ------------ |
+| built metal at 5:00                               | 98.4% (96.3%–100.5%)              | —            |
+| built metal at 10:00                              | **102.1%** (97.2%–107.2%)         | ≥ 95% (pass) |
+| built metal at 15:00                              | 114.9% (104.7%–126.1%)            | —            |
+| built metal at 20:00                              | **124.4%** (103.4%–149.6%)        | ≥ 85% (pass) |
+| metal full-storage time (15–20 min)               | **7.53%** (Arm 10.22%, Cor 4.83%) | < 10% (pass) |
+| fighter metal made at 20:00                       | **85.2%** (9,306 vs 10,924)       | ≥ 85% (pass) |
+| standing fighters at 20:00                        | 97.2% (5,559 vs 5,717), K/D 1.39  | —            |
+| metal income at 20:00                             | 149.2% (47.2 vs 30.1)             | —            |
+| energy income / units / made extractor value      | 225.7% / 168.5% / 2.28× BARb      | —            |
+
 Built metal counts finished units and structures still standing at the
-measurement time. These games were played with the bot's default options: the
-human-like limits on and up to 16 orders a decision. With the limits off and
-one order a decision it had 106%, 107%, 101% and 82% at 5:00, 10:00, 15:00 and
-20:00. [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
-records the result and the comparison rule. The policy's 68.8% accuracy on
-replays held out from training (67.1% for the policy before it) measures how
-often it predicts the players' next orders. Three trainings with nearly
-identical replay scores played differently in games.
-[Replay scores](../results.md#the-whole-game-all-minutes-policy_v2) and
-[comparison between trainings](../research/policy-on-whole-games.md).
+measurement time. The policy is Stage 2 outcome- and action-weighted
+fine-tuning with a 0.05 forward KL anchor on top of the imitation-only
+attention policy `neural_policy_v4_attention_seed1` (666,203 weights, 3.23 MB
+`.r8onnx` bundle, state format 8). Before the Phase 1 C++ fixes and Stage 2
+fine-tuning, `neural_policy_v4_attention_seed1` had 98%, 95%, 82% and 50%
+built metal at 5:00, 10:00, 15:00 and 20:00 under the default options (106%,
+107%, 101% and 82% with limits off and one order per decision).
+
+What these numbers hide: backline, eco and air positions strongly beat BARb at
+20:00 (105%–247%), while front-line combat losses (`P5` 38.6%, `P13` 26.4%,
+`P14` 46.3%) and late pure-sea openings (`P8`/`P16` first shipyard 119–134 s,
+mid-game sea metal float) remain; full-game win rate to victory or defeat
+across all three maps is the Phase 2 focus.
+
+A follow-up training on the expanded 4,498-game leak-free sample cache
+(`neural_policy_v5_uniform_attention_stage2_seed1`, trained with Stage 1
+`--loss-weighting uniform` and Stage 2 `--loss-weighting sqrt`) reached 103.0%
+at 10:00, 111.7% at 20:00, 7.81% metal full-storage time, and 83.3% fighter
+metal (9,642 absolute vs 11,569, K/D 1.39, 4× tighter 20:00 variance).
+`neural_policy_v4_attention_stage2_opt1_v4` is shipped because it cleared all
+four exit gates cleanly.
+
+On held-out human replays (`policy_samples_v4`, 285 games, 1,107,569 steps),
+the shipped policy scores 68.2% top-1 accuracy and 0.984 log-loss — 0.6 points
+below its imitation-only anchor `neural_policy_v4_attention_seed1` (68.8%,
+0.965) yet +74 points higher in 20:00 built metal in live games.
+[ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md) records
+the comparison rule;
+[replay scores](../results.md#the-shipped-policy-policy_v2-whole-games) and
+[comparison between trainings](../research/policy-on-whole-games.md) give the
+offline details.
 
 ## Running it
 
 ```sh
-# once: the AI with the neural policy neural_policy_v4_attention_seed1 (from
-# `reason8 policy export`; --policy for another), in a copy of the engine, on
-# our BARb library (built the first time, 5 to 7 minutes)
+# once: the AI with the neural policy neural_policy_v4_attention_stage2_opt1_v4
+# (from `reason8 policy export`; --policy for another), in a copy of the
+# engine, on our BARb library (built the first time, 5 to 7 minutes)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-copy data/bar/engine-variants/reason8
@@ -42,6 +76,13 @@ uv run reason8 eval games --data-dir data/bar \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 
+# Phase 2 full-game win-rate check across all three maps against BARbLimited
+uv run reason8 eval games --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --maps all --opponent BARbLimited --full-game \
+    --seeds 10 --jobs 7 --out data/eval/reason8-vs-barblimited-full
+uv run reason8 eval report data/eval/reason8-vs-barblimited-full
 ```
 
 For an A/A test, use `--ai BARb` and a separate output directory. To measure
@@ -62,9 +103,13 @@ log, replay (`run/demos/`) and state file.
 ## How a comparison works
 
 Game
-: Two sides of eight AIs on Supreme Isthmus, each AI on its recommended start
-  position (`reason8 bot game`). The first side plays Armada, the second
-  Cortex. A game runs to 20:30 (`--minutes`).
+: Two sides of eight AIs on Supreme Isthmus by default (or all three slice
+  maps with `--maps all`, or specific maps with repeatable `--map`), each AI
+  on its recommended start position (`reason8 bot game`). The first side plays
+  Armada, the second Cortex. Economy runs use `deathmode=neverend` to 20:30
+  (`--minutes`). `--full-game` enables normal elimination victory with a
+  default 50-minute cap and 5,400 s wall-clock timeout;
+  `--opponent BARbLimited` runs against BARb under the same human-like limits.
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
@@ -94,11 +139,15 @@ Report
   16 position pairs of a seed share two games). Compare the two runs'
   built-metal shares at 10:00 and 20:00. The change must be at least as good
   at both times. The command reports both (`--at-seconds`, repeatable, for
-  other times). It also reports the economy at each player's own first contact
-  for information. In the 60-game opening-table test this gave the bot 103.4%
-  of BARb's built metal, versus 92–93% at fixed minutes from 3:00 to 7:00. Its
-  median contact was 4:13 versus BARb's 3:21, so the two sides had different
-  amounts of time to build.
+  other times). For multi-map runs it pairs by
+  `(map, seed, faction, position)` and adds a per-map economy table; when
+  games record match outcomes (`--full-game`), it also reports win rate
+  (decisive and overall, with Wilson 95% confidence intervals) and median
+  duration overall and per map. It also reports the economy at each player's
+  own first contact for information. In the 60-game opening-table test this
+  gave the bot 103.4% of BARb's built metal, versus 92–93% at fixed minutes
+  from 3:00 to 7:00. Its median contact was 4:13 versus BARb's 3:21, so the
+  two sides had different amounts of time to build.
   [ADR 0003](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md).
 
 ## The A/A test
@@ -434,10 +483,9 @@ workload to the cloud when it would take this machine more than a night.
 
 ## Not covered
 
-- The main comparison uses Supreme Isthmus, with Armada on the first side and
-  Cortex on the second. The whole-game policy study also tested All That
+- The Phase 1 confirmation above used Supreme Isthmus, with Armada on the
+  first side and Cortex on the second. Multi-map (`--maps all`) and full-game
+  elimination (`--full-game`) runs are now supported in `reason8 eval games`
+  and will produce the Phase 2 baseline across Supreme Isthmus, All That
   Glitters and Rosetta. Legion is outside these comparisons.
-  [Policy trained on whole games](../research/policy-on-whole-games.md).
-- Measuring win rate needs games that run until a side wins. The current
-  comparison ends at 20:30.
 - The game timings above come from local runs.
