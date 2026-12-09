@@ -1,8 +1,9 @@
 """Tests for `reason8 bot check` (no engine needed)."""
 
+import argparse
 from pathlib import Path
 
-from reason8.bot import check
+from reason8.bot import check, events
 from reason8.replays.replay import BuildOrder
 
 
@@ -238,3 +239,55 @@ def test_check_infolog_says_which_teams_logged_no_inputs(tmp_path):
     result = check.check_infolog(write_log(tmp_path, lines), "Reason8")
     assert result["inputs_off_teams"] == [2]
     assert result["notes"] == []  # a note only when a comparison was asked for
+
+
+def test_check_events_max_decision_ms_gate():
+    slow = events.RECORDS["slow_decision"](
+        kind="slow_decision",
+        frame=3000,
+        team=1,
+        ai=0,
+        unit=55,
+        unit_def="armck",
+        builder_kind="construction",
+        ms=75.4,
+        ended_ms=0.1,
+        decided_ms=60.0,
+        prepared_ms=14.0,
+        fell_back_ms=0.0,
+        batched_ms=1.0,
+        given_ms=0.3,
+        search_ms=10.0,
+        search_places=8000,
+        write_ms=0.1,
+        draws=1,
+        answer="armwin",
+    )
+    game = events.GameEvents(source="events", paths=[], events=[slow])
+
+    # Default (no limit): reports slow_decisions without failing
+    no_limit = check.check_events(game)
+    assert no_limit["errors"] == []
+    assert no_limit["next_order_by_team"][1]["slow_decisions"]["count"] == 1
+    assert no_limit["next_order_by_team"][1]["slow_decisions"]["max_ms"] == 75.4
+
+    # Threshold at or above max_ms passes
+    assert check.check_events(game, max_decision_ms=75.4)["errors"] == []
+    assert check.check_events(game, max_decision_ms=100.0)["errors"] == []
+
+    # Threshold below max_ms fails with a diagnostic error
+    failed = check.check_events(game, max_decision_ms=50.0)
+    assert len(failed["errors"]) == 1
+    assert "team 1" in failed["errors"][0]
+    assert "75.4 ms" in failed["errors"][0]
+    assert "limit 50.0 ms" in failed["errors"][0]
+
+    # CLI argument defaults to None and parses a float threshold
+    parser = argparse.ArgumentParser()
+    check.add_arguments(parser)
+    default_args = parser.parse_args(["game.sdfz", "--infolog", "infolog.txt"])
+    assert default_args.max_decision_ms is None
+    gated_args = parser.parse_args(
+        ["game.sdfz", "--infolog", "infolog.txt", "--max-decision-ms", "50"]
+    )
+    assert gated_args.max_decision_ms == 50.0

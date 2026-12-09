@@ -4,7 +4,7 @@ data needed)."""
 import polars as pl
 import pytest
 
-from reason8.bot import next_order
+from reason8.bot import events, next_order
 from reason8.game.unitdefs import UnitDef
 
 
@@ -527,3 +527,76 @@ def test_policy_batches_and_picks_are_counted():
     # the queued orders are no decisions of their own, and their extractors are counted
     assert team["idle_builders"] == 3 and team["carried_out"] == 1
     assert team["extractors"] == {"usual spot": 1, "BARb's metal spot": 0, "other free spot": 1}
+
+
+def test_slow_decisions_are_counted_with_worst_breakdown():
+    teams: dict[int, dict] = {}
+    first = events.RECORDS["slow_decision"](
+        kind="slow_decision",
+        frame=1200,
+        team=2,
+        ai=0,
+        unit=101,
+        unit_def="armck",
+        builder_kind="construction",
+        ms=62.5,
+        ended_ms=0.1,
+        decided_ms=40.0,
+        prepared_ms=20.0,
+        fell_back_ms=0.0,
+        batched_ms=2.0,
+        given_ms=0.4,
+        search_ms=18.5,
+        search_places=12000,
+        write_ms=0.2,
+        draws=2,
+        answer="armwin",
+    )
+    second = events.RECORDS["slow_decision"](
+        kind="slow_decision",
+        frame=4800,
+        team=2,
+        ai=0,
+        unit=202,
+        unit_def="armcom",
+        builder_kind="commander",
+        ms=115.2,
+        ended_ms=0.2,
+        decided_ms=85.0,
+        prepared_ms=25.0,
+        fell_back_ms=1.0,
+        batched_ms=3.5,
+        given_ms=0.5,
+        search_ms=22.0,
+        search_places=25000,
+        write_ms=0.3,
+        draws=3,
+        answer="armlab",
+    )
+    next_order.count_event(teams, first)
+    next_order.count_event(teams, second)
+    team = next_order.summary(teams[2])
+    assert team["slow_decisions"] == {
+        "count": 2,
+        "max_ms": 115.2,
+        "worst": {
+            "frame": 4800,
+            "unit": 202,
+            "unit_def": "armcom",
+            "builder_kind": "commander",
+            "ms": 115.2,
+            "ended_ms": 0.2,
+            "decided_ms": 85.0,
+            "prepared_ms": 25.0,
+            "fell_back_ms": 1.0,
+            "batched_ms": 3.5,
+            "given_ms": 0.5,
+            "search_ms": 22.0,
+            "search_places": 25000,
+            "write_ms": 0.3,
+            "draws": 3,
+            "answer": "armlab",
+        },
+    }
+    empty = next_order.summary(next_order.new_team())
+    assert empty["slow_decisions"] == {"count": 0, "max_ms": None, "worst": None}
