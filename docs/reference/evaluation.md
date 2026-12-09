@@ -107,9 +107,10 @@ Game
   maps with `--maps all`, or specific maps with repeatable `--map`), each AI
   on its recommended start position (`reason8 bot game`). The first side plays
   Armada, the second Cortex. Economy runs use `deathmode=neverend` to 20:30
-  (`--minutes`). `--full-game` enables normal elimination victory with a
-  default 50-minute cap and 5,400 s wall-clock timeout;
-  `--opponent BARbLimited` runs against BARb under the same human-like limits.
+  (`--minutes`). `--full-game` uses `deathmode=com` (commander ends, matching
+  real BAR ranked replays) with a default 50-minute hard cap and 5,400 s
+  wall-clock timeout; `--opponent BARbLimited` runs against BARb under the
+  same human-like limits.
 
 Pairs
 : Every seed is played twice. In game `a` the evaluated AI (`--ai`) is the
@@ -485,7 +486,7 @@ workload to the cloud when it would take this machine more than a night.
 
 - The Phase 1 confirmation above used Supreme Isthmus, with Armada on the
   first side and Cortex on the second. Multi-map (`--maps all`) and full-game
-  elimination (`--full-game`) runs are now supported in `reason8 eval games`
-  and will produce the Phase 2 baseline across Supreme Isthmus, All That
-  Glitters and Rosetta. Legion is outside these comparisons.
+  (`--full-game`, `deathmode=com`) runs are now supported in
+  `reason8 eval games` and will produce the Phase 2 baseline across Supreme
+  Isthmus, All That Glitters and Rosetta. Legion is outside these comparisons.
 - The game timings above come from local runs.
