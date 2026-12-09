@@ -31,7 +31,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,41 @@
+@@ -77,6 +84,45 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -56,8 +56,10 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +		}
 +		if (topic == EVENT_UNIT_CAPTURED)  // Reason8: an order's unit given away is not destroyed
 +			reason8::NextOrderUnitCaptured(skirmishAIId, static_cast<const SUnitCapturedEvent*>(data)->unitId);
-+		if (topic == EVENT_UNIT_DESTROYED)  // Reason8: threats to the team
++		if (topic == EVENT_UNIT_DESTROYED) {  // Reason8: dying units; threats to the team
++			reason8::NextOrderUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data)->unit);
 +			reason8::ArmyUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data));
++		}
 +		if (topic == EVENT_ENEMY_ENTER_LOS)  // Reason8: what the team sees of the enemy
 +			reason8::ArmyEnemySeen(skirmishAIId, static_cast<const SEnemyEnterLOSEvent*>(data)->enemy, true);
 +		if (topic == EVENT_ENEMY_ENTER_RADAR)
@@ -66,8 +68,10 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveLOSEvent*>(data)->enemy);
 +		if (topic == EVENT_ENEMY_LEAVE_RADAR)
 +			reason8::ArmyEnemyLeft(skirmishAIId, static_cast<const SEnemyLeaveRadarEvent*>(data)->enemy);
-+		if (topic == EVENT_ENEMY_DESTROYED)
++		if (topic == EVENT_ENEMY_DESTROYED) {
++			reason8::NextOrderEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +			reason8::ArmyEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
++		}
 +		if (topic == EVENT_UNIT_FINISHED)  // Reason8: its settings take no action
 +			reason8::GovernorUnitFinished(skirmishAIId, static_cast<const SUnitFinishedEvent*>(data)->unit);
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);

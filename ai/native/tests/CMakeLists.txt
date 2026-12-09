@@ -41,7 +41,7 @@ function(add_native_test target)
 endfunction()
 
 add_native_test(test_budget)
-add_native_test(test_next_order)
+add_native_test(test_next_order USES_JSON)
 add_native_test(test_own_orders)
 add_native_test(test_events SOURCES "${NATIVE_DIR}/Events.cpp")
 add_native_test(test_sharing)

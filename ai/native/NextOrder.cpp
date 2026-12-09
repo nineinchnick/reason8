@@ -1197,6 +1197,31 @@ public:
 	 * the event, which follows at once, ends the unit's task as destroyed. */
 	void UnitLeaving(int unitId) { leaving = unitId; }
 
+	/* The engine destroyed one of the team's units: it keeps listing it in
+	 * getTeamUnits and getFriendlyUnits until its death script finishes. */
+	void UnitDestroyed(int unitId)
+	{
+		if (!on) {
+			return;
+		}
+		const int frame = Engine()->Game_getCurrentFrame(Id());
+		dyingUnits.Destroyed(unitId, frame);
+		seen.Forget(unitId);
+		idle.erase(unitId);
+	}
+
+	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
+	 * until its death script finishes. */
+	void EnemyDestroyed(int enemyId)
+	{
+		if (!on) {
+			return;
+		}
+		const int frame = Engine()->Game_getCurrentFrame(Id());
+		dyingUnits.Destroyed(enemyId, frame);
+		seen.Forget(enemyId);
+	}
+
 	/* The engine created `unitId`, started by `builderId`: what a build order started. */
 	void UnitCreated(int unitId, int builderId)
 	{
@@ -1204,6 +1229,7 @@ public:
 			sharer->UnitCreated(unitId, builderId);
 		}
 		// a new unit: nothing known of a gone one whose id it got
+		dyingUnits.Forget(unitId);
 		seen.Forget(unitId);
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
@@ -1878,7 +1904,11 @@ private:
 		const int team = circuit->GetTeamId();
 		std::vector<StandingExtractor> extractors;
 		for (int index = 0; index < count; ++index) {
-			const int defId = engine->Unit_getDef(Id(), ids[index]);
+			const int unitId = ids[index];
+			if (!IsAliveFriendly(unitId, circuit->GetLastFrame(), engine->Unit_getHealth(Id(), unitId), dyingUnits)) {
+				continue;
+			}
+			const int defId = engine->Unit_getDef(Id(), unitId);
 			if (!IsUnitDefId(defId, circuit->GetDefCount())) {
 				continue;
 			}
@@ -1887,13 +1917,13 @@ private:
 				continue;
 			}
 			float position[3];
-			engine->Unit_getPos(Id(), ids[index], position);
+			engine->Unit_getPos(Id(), unitId, position);
 			StandingExtractor extractor;
 			extractor.x = OnBuildGrid(position[0]);
 			extractor.z = OnBuildGrid(position[2]);
 			extractor.extracts = def->GetExtractsM();
-			extractor.own = engine->Unit_getTeam(Id(), ids[index]) == team;
-			extractor.finished = !engine->Unit_isBeingBuilt(Id(), ids[index]);
+			extractor.own = engine->Unit_getTeam(Id(), unitId) == team;
+			extractor.finished = !engine->Unit_isBeingBuilt(Id(), unitId);
 			extractors.push_back(extractor);
 		}
 		return extractors;
@@ -3174,13 +3204,17 @@ private:
 		}
 		double teamTotal = 0.0, idleTotal = 0.0;
 		for (int index = 0; index < count; ++index) {
-			const int defId = engine->Unit_getDef(Id(), units[index]);
+			const int unitId = units[index];
+			if (!IsAliveFriendly(unitId, builder.frame, engine->Unit_getHealth(Id(), unitId), dyingUnits)) {
+				continue;
+			}
+			const int defId = engine->Unit_getDef(Id(), unitId);
 			if (defId < 0) {
 				continue;
 			}
 			const UnitFacts& facts = FactsOf(defId);
 			const std::string type = TypeOf(facts.name, types);
-			if (engine->Unit_isBeingBuilt(Id(), units[index])) {
+			if (engine->Unit_isBeingBuilt(Id(), unitId)) {
 				++building[type];
 				continue;
 			}
@@ -3188,7 +3222,7 @@ private:
 			if (facts.buildPower > 0.f) {
 				teamPower[facts.kind] += facts.buildPower;
 				teamTotal += facts.buildPower;
-				if (IdleBefore(units[index], builder.frame)) {
+				if (IdleBefore(unitId, builder.frame)) {
 					idlePower[facts.kind] += facts.buildPower;
 					idleTotal += facts.buildPower;
 				}
@@ -3270,6 +3304,9 @@ private:
 		const int team = circuit->GetTeamId();
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
+			if (!IsAliveFriendly(id, stateFrame, engine->Unit_getHealth(Id(), id), dyingUnits)) {
+				continue;
+			}
 			const int defId = engine->Unit_getDef(Id(), id);
 			if (defId < 0) {
 				continue;
@@ -3313,8 +3350,11 @@ private:
 		const int count = std::min(listed, MAX_TEAM_UNITS);
 		for (int index = 0; index < count; ++index) {
 			const int id = ids[index];
-			const int defId = engine->Unit_getDef(Id(), id);
 			const float health = engine->Unit_getHealth(Id(), id);
+			if (!IsAliveEnemy(id, stateFrame, health, dyingUnits)) {
+				continue;
+			}
+			const int defId = engine->Unit_getDef(Id(), id);
 			const bool inSight = health >= 0.f;  // the engine tells health in sight only
 			LiveUnit unit;
 			unit.id = id;
@@ -3480,6 +3520,7 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> ids(MAX_TEAM_UNITS);
+		std::unordered_set<int> listed;
 		std::unordered_set<int> present;
 		for (const bool enemy : {false, true}) {
 			const int count = std::min(enemy ? engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_TEAM_UNITS)
@@ -3487,8 +3528,14 @@ private:
 				MAX_TEAM_UNITS);
 			for (int index = 0; index < count; ++index) {
 				const int id = ids[index];
-				const int defId = engine->Unit_getDef(Id(), id);
+				listed.insert(id);
 				const float health = engine->Unit_getHealth(Id(), id);
+				const bool alive = enemy ? IsAliveEnemy(id, frame, health, dyingUnits)
+				                         : IsAliveFriendly(id, frame, health, dyingUnits);
+				if (!alive) {
+					continue;
+				}
+				const int defId = engine->Unit_getDef(Id(), id);
 				const bool inSight = health >= 0.f;
 				float position[3];
 				engine->Unit_getPos(Id(), id, position);
@@ -3519,6 +3566,7 @@ private:
 		}
 		if (whole) {
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
+			dyingUnits.Prune(listed, frame);
 		}
 	}
 
@@ -3665,6 +3713,7 @@ private:
 	std::set<std::string> extractorNames;
 	std::unordered_map<std::string, int> taskIndex;  // WORK_TASKS
 	SeenPlaces seen;  // where the state export would have seen each unit
+	DyingUnits dyingUnits;  // destroyed units the engine may still list while their death script runs
 	std::unordered_map<int, std::pair<float, float>> enemyExtractors;  // seen, by unit id
 	std::unordered_set<int> worked;  // builders that have had work
 	std::unordered_map<int, FeatureFacts> featureFacts;
@@ -3784,6 +3833,22 @@ void NextOrderUnitCaptured(int skirmishAIId, int unitId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitLeaving(unitId);
+	}
+}
+
+void NextOrderUnitDestroyed(int skirmishAIId, int unitId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitDestroyed(unitId);
+	}
+}
+
+void NextOrderEnemyDestroyed(int skirmishAIId, int enemyId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->EnemyDestroyed(enemyId);
 	}
 }
 
