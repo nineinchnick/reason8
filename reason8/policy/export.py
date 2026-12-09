@@ -392,6 +392,89 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
     }
 
 
+def validate_inputs(shape: network.Shape, inputs: Mapping[str, Any]) -> None:
+    """Ensure every vocabulary and input dimension in `inputs` matches `shape`.
+
+    Raises `ValueError` naming every mismatched field so a policy cannot be exported with
+    shifted unit-type, answer, role, numeric or categorical tables.
+    """
+    mismatches: list[str] = []
+    for field in ("unit_types", "answers", "numeric"):
+        expected = getattr(shape, field)
+        actual = len(inputs[field])
+        if actual != expected:
+            mismatches.append(f"{field}: model expects {expected}, samples have {actual}")
+    if "roles" in inputs:
+        actual_roles = len(inputs["roles"])
+        if actual_roles != shape.roles:
+            mismatches.append(f"roles: model expects {shape.roles}, samples have {actual_roles}")
+    elif shape.use_strategy:
+        mismatches.append(f"roles: model expects {shape.roles}, samples have none")
+    categorical_items = list(inputs["categorical"].items())
+    actual_categories = tuple(len(values) + 1 for _, values in categorical_items)
+    expected_categories = tuple(shape.categories)
+    if actual_categories != expected_categories:
+        if len(actual_categories) == len(expected_categories):
+            details = ", ".join(
+                f"{name} (model expects {expected}, samples have {actual})"
+                for (name, _), expected, actual in zip(
+                    categorical_items, expected_categories, actual_categories, strict=True
+                )
+                if expected != actual
+            )
+            mismatches.append(f"categorical: {details}")
+        else:
+            mismatches.append(
+                f"categorical: model expects {expected_categories}, "
+                f"samples have {actual_categories}"
+            )
+    if mismatches:
+        joined = "; ".join(mismatches)
+        raise ValueError(
+            f"policy inputs do not match model shape ({joined}); "
+            "pass the matching --samples directory"
+        )
+
+
+def resolve_samples_dir(
+    document: Mapping[str, Any],
+    samples_dir: Path | None = None,
+    *,
+    model_path: Path | None = None,
+) -> Path:
+    """Resolve the samples directory for a loaded policy checkpoint.
+
+    Uses `samples_dir` when given explicitly; otherwise resolves
+    ``document["samples"]["directory"]`` under the data cache, under the data directory,
+    or as a path, falling back to `samples.cache_dir()` only when the checkpoint records
+    no samples directory. Raises `FileNotFoundError` when a recorded directory does not
+    exist on disk.
+    """
+    if samples_dir is not None:
+        return samples_dir
+    recorded = (document.get("samples") or {}).get("directory")
+    if not recorded:
+        return samples.cache_dir()
+    recorded_path = Path(recorded)
+    if recorded_path.is_absolute():
+        candidates = [recorded_path]
+    else:
+        candidates = [
+            samples.cache_dir(recorded),
+            data_dir() / recorded_path,
+            recorded_path,
+        ]
+    for candidate in candidates:
+        if (candidate / "manifest.json").is_file():
+            return candidate
+    source = f"checkpoint {model_path}" if model_path is not None else "checkpoint"
+    raise FileNotFoundError(
+        f"{source} recorded samples directory {recorded!r}, "
+        f"but no manifest.json was found at {candidates[0]}; "
+        "pass --samples explicitly"
+    )
+
+
 def write_file(
     path: Path,
     model: network.Policy,
@@ -402,6 +485,7 @@ def write_file(
     """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) as an ONNX
     Runtime bundle (``.r8onnx``) to `path`, its entities of the state format
     `entities_format` (not said: format 7); returns bytes written."""
+    validate_inputs(model.shape, inputs)
     subgraphs = _onnx_subgraphs(model)
     models_meta: dict[str, dict[str, int]] = {}
     payload = bytearray()
@@ -431,22 +515,25 @@ def skill_quantiles(inputs_file: Path | None = None) -> dict[str, float]:
 
 def export(
     model_path: Path,
-    samples_dir: Path,
+    samples_dir: Path | None,
     out: Path,
     inputs_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Write the policy `model_path` (with the inputs of the samples in `samples_dir` and
-    the skill quantiles of `inputs_file`, by default the one the models share) to `out`;
-    what was written."""
+    """Write the policy `model_path` (with the inputs of the samples in `samples_dir`,
+    defaulting to the directory recorded in the checkpoint, and the skill quantiles of
+    `inputs_file`, by default the one the models share) to `out`; what was written."""
     model, document = training.load(model_path, torch.device("cpu"))
-    manifest = json.loads((samples_dir / "manifest.json").read_text())
+    resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
+    manifest = json.loads((resolved_samples / "manifest.json").read_text())
+    validate_inputs(model.shape, manifest["inputs"])
+    recorded_samples = (document.get("samples") or {}).get("directory") or resolved_samples.name
     extra = {
         "name": document["name"],
         "skill_quantiles": skill_quantiles(inputs_file),
         "training": {
             "trained_at": document["training"]["trained_at"],
             "code": document["training"]["code"],
-            "samples": document["samples"]["directory"],
+            "samples": recorded_samples,
             "weights": document["training"]["weights"],
             "multiply_adds": document["training"]["multiply_adds"],
         },
@@ -562,6 +649,7 @@ def synthetic_model(
         "answers": ["armmex", "armsolar", "armwin", "armlab", "armck", "assist", "reclaim"],
         "numeric": ["time_s", "metal", "energy", "own_done_mex", "skill"],
         "categorical": categorical,
+        "roles": ["economy", "combat", "support"],
         "unit_types": ["armcom", "armmex", "armsolar", "corak", RADAR_BLIP, "armck"],
         "extractors": ["armmex"],
     }
@@ -698,11 +786,11 @@ def write_vectors(
         name = "synthetic with attention" if attention else "synthetic"
         write_file(model_file, model, inputs, {"name": name, "skill_quantiles": {}})
     else:
-        assert samples_dir is not None
+        model, document = training.load(model_path, torch.device("cpu"))
+        resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
         model_file = model_path.with_suffix(SUFFIX)
-        export(model_path, samples_dir, model_file, inputs_file)
-        model, _ = training.load(model_path, torch.device("cpu"))
-        batch = validation_batch(samples_dir, count or 64)
+        export(model_path, resolved_samples, model_file, inputs_file)
+        batch = validation_batch(resolved_samples, count or 64)
     document = {
         "model_file": model_file.name,
         "tolerance": TOLERANCE,

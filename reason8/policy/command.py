@@ -185,7 +185,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
     exporter = commands.add_parser("export", help="write a policy for the bot's library")
     exporter.add_argument("model", type=Path)
-    exporter.add_argument("--samples", type=Path, default=samples.cache_dir())
+    exporter.add_argument(
+        "--samples",
+        type=Path,
+        default=None,
+        help="samples directory for the model's inputs (default: recorded in the checkpoint)",
+    )
     exporter.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
 
@@ -193,7 +198,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     vectors.add_argument(
         "--model", type=Path, default=None, help="a trained policy (default: a small random one)"
     )
-    vectors.add_argument("--samples", type=Path, default=samples.cache_dir())
+    vectors.add_argument(
+        "--samples",
+        type=Path,
+        default=None,
+        help="samples directory for --model (default: recorded in the checkpoint)",
+    )
     vectors.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
     vectors.add_argument("--out", type=Path, default=None)
     vectors.add_argument("--decisions", type=int, default=None)
