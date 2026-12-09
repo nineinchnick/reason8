@@ -127,18 +127,20 @@ private:
  * shipyard), still runs, the wider one only beyond the distance searched. Only
  * searches whose result does not depend on one order (places refused for it,
  * sites an earlier order of its batch took) are remembered. Entries are kept
- * by the type and the square of `cellSize` they start in, and expired ones
- * are dropped. */
+ * by the structure type, the builder's mobility class (`mobileId`) and the
+ * square of `cellSize` they start in, and expired ones are dropped, so a land
+ * builder that cannot reach water does not block an amphibious or naval
+ * builder trying the same place. */
 class Unplaceable {
 public:
 	Unplaceable(float cellSize, int frames, float reach) : cellSize(cellSize), frames(frames), reach(reach) {}
 
-	void Remember(int type, float x, float z, int frame, float radius)
+	void Remember(int type, int mobileId, float x, float z, int frame, float radius)
 	{
 		if (++remembered % PRUNE_EVERY == 0) {
 			Prune(frame);
 		}
-		std::vector<Failed>& failures = entries[Key(type, x, z)];
+		std::vector<Failed>& failures = entries[Key(type, mobileId, x, z)];
 		for (Failed& failed : failures) {
 			if (Near(failed, x, z)) {
 				failed.radius = frame < failed.until ? std::max(failed.radius, radius) : radius;
@@ -149,11 +151,11 @@ public:
 		failures.push_back({x, z, radius, frame + frames});
 	}
 
-	/* How far a search from within `reach` of (x, z) found nothing lately; 0
-	 * for none. */
-	float SearchedWithout(int type, float x, float z, int frame) const
+	/* How far a search for `type` by a builder of `mobileId` from within
+	 * `reach` of (x, z) found nothing lately; 0 for none. */
+	float SearchedWithout(int type, int mobileId, float x, float z, int frame) const
 	{
-		const auto found = entries.find(Key(type, x, z));
+		const auto found = entries.find(Key(type, mobileId, x, z));
 		if (found == entries.end()) {
 			return 0.f;
 		}
@@ -194,16 +196,16 @@ private:
 		return (failed.x - x) * (failed.x - x) + (failed.z - z) * (failed.z - z) <= reach * reach;
 	}
 
-	std::tuple<int, int, int> Key(int type, float x, float z) const
+	std::tuple<int, int, int, int> Key(int type, int mobileId, float x, float z) const
 	{
-		return {type, static_cast<int>(std::floor(x / cellSize)), static_cast<int>(std::floor(z / cellSize))};
+		return {type, mobileId, static_cast<int>(std::floor(x / cellSize)), static_cast<int>(std::floor(z / cellSize))};
 	}
 
 	float cellSize;
 	int frames;
 	float reach;
 	int remembered = 0;
-	std::map<std::tuple<int, int, int>, std::vector<Failed>> entries;
+	std::map<std::tuple<int, int, int, int>, std::vector<Failed>> entries;
 };
 
 /* How a site search (RunSiteSearch) ended. */
@@ -214,19 +216,20 @@ enum class SearchEnd {
 	REMEMBERED,  // a search from about here found none within this lately: none ran
 };
 
-/* A site search for a structure of `type` from (x, z) out to `radius`: in
- * rings (SearchRings from `firstRing`), each charged to `budget` before it
- * runs and run by `find(ring)`, which tells whether it found a site. A search
- * of `rememberFrom` or wider skips the rings within the distance `unplaceable`
- * remembers having searched from about here, and is remembered when it finds
- * nothing and is `shared` (its result does not depend on one order). A search
- * the budget refused is never remembered. */
+/* A site search for a structure of `type` by a builder of `mobileId` from
+ * (x, z) out to `radius`: in rings (SearchRings from `firstRing`), each
+ * charged to `budget` before it runs and run by `find(ring)`, which tells
+ * whether it found a site. A search of `rememberFrom` or wider skips the rings
+ * within the distance `unplaceable` remembers having searched for this
+ * mobility class from about here, and is remembered when it finds nothing and
+ * is `shared` (its result does not depend on one order). A search the budget
+ * refused is never remembered. */
 template <typename Find>
-SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int type, float x, float z, float radius,
-	float firstRing, float rememberFrom, bool shared, int frame, Find&& find)
+SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int type, int mobileId, float x, float z,
+	float radius, float firstRing, float rememberFrom, bool shared, int frame, Find&& find)
 {
 	const bool wide = radius >= rememberFrom;
-	const float searched = wide ? unplaceable.SearchedWithout(type, x, z, frame) : 0.f;
+	const float searched = wide ? unplaceable.SearchedWithout(type, mobileId, x, z, frame) : 0.f;
 	if (searched >= radius) {
 		return SearchEnd::REMEMBERED;
 	}
@@ -242,7 +245,7 @@ SearchEnd RunSiteSearch(SiteSearchBudget& budget, Unplaceable& unplaceable, int 
 		}
 	}
 	if (wide && shared) {
-		unplaceable.Remember(type, x, z, frame, radius);
+		unplaceable.Remember(type, mobileId, x, z, frame, radius);
 	}
 	return SearchEnd::NONE;
 }

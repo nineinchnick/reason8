@@ -433,17 +433,34 @@ void SiteSearchIsBudgetedInPlacesExamined()
 	EXPECT(budget.Take(11, 40000));  // a new frame
 	EXPECT(budget.Refused() == 2 && budget.Charged() == 92500);
 
+	constexpr int flyingMobility = -1;
+	constexpr int landMobility = 1;
+	constexpr int amphibiousMobility = 2;
+	constexpr int navalMobility = 3;
 	reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-	unplaceable.Remember(42, 100.f, 100.f, 1000, 400.f);
-	EXPECT(unplaceable.SearchedWithout(42, 140.f, 120.f, 1299) == 400.f);  // about the same place, soon after
-	EXPECT(unplaceable.SearchedWithout(42, 400.f, 20.f, 1100) == 0.f);  // the same square, but 300 away
-	EXPECT(unplaceable.SearchedWithout(7, 100.f, 100.f, 1100) == 0.f);  // another type
-	EXPECT(unplaceable.SearchedWithout(42, 100.f, 100.f, 1300) == 0.f);  // forgotten
+	unplaceable.Remember(42, landMobility, 100.f, 100.f, 1000, 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, landMobility, 140.f, 120.f, 1299) == 400.f);  // same mobility, soon after
+	EXPECT(unplaceable.SearchedWithout(42, amphibiousMobility, 100.f, 100.f, 1100) == 0.f);  // different mobility: not blocked
+	EXPECT(unplaceable.SearchedWithout(42, navalMobility, 100.f, 100.f, 1100) == 0.f);  // naval mobility: not blocked
+	EXPECT(unplaceable.SearchedWithout(42, flyingMobility, 100.f, 100.f, 1100) == 0.f);  // flying mobility (-1): not blocked
+	EXPECT(unplaceable.SearchedWithout(42, landMobility, 400.f, 20.f, 1100) == 0.f);  // the same square, but 300 away
+	EXPECT(unplaceable.SearchedWithout(7, landMobility, 100.f, 100.f, 1100) == 0.f);  // another type
+	EXPECT(unplaceable.SearchedWithout(42, landMobility, 100.f, 100.f, 1300) == 0.f);  // forgotten
 	// a wider search that found nothing raises it; a narrower one does not lower it
-	unplaceable.Remember(42, 100.f, 100.f, 1100, 1600.f);
-	unplaceable.Remember(42, 100.f, 100.f, 1150, 400.f);
-	EXPECT(unplaceable.SearchedWithout(42, 100.f, 100.f, 1200) == 1600.f);
-	unplaceable.Prune(5000);  // expired entries go
+	unplaceable.Remember(42, landMobility, 100.f, 100.f, 1100, 1600.f);
+	unplaceable.Remember(42, landMobility, 100.f, 100.f, 1150, 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, landMobility, 100.f, 100.f, 1200) == 1600.f);
+	// another mobility class remembers and expires independently at the same cell
+	unplaceable.Remember(42, amphibiousMobility, 100.f, 100.f, 1200, 800.f);
+	unplaceable.Remember(42, flyingMobility, 100.f, 100.f, 1250, 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, amphibiousMobility, 100.f, 100.f, 1499) == 800.f);
+	EXPECT(unplaceable.SearchedWithout(42, flyingMobility, 100.f, 100.f, 1549) == 400.f);
+	EXPECT(unplaceable.SearchedWithout(42, landMobility, 100.f, 100.f, 1450) == 0.f);  // land expired at 1150 + 300
+	unplaceable.Prune(1450);  // partial prune: land goes, amphibious + flying remain
+	EXPECT(unplaceable.Size() == 2);
+	EXPECT(unplaceable.SearchedWithout(42, amphibiousMobility, 100.f, 100.f, 1499) == 800.f);
+	EXPECT(unplaceable.SearchedWithout(42, amphibiousMobility, 100.f, 100.f, 1500) == 0.f);  // amphibious expired at 1200 + 300
+	unplaceable.Prune(5000);  // remaining expired entries go
 	EXPECT(unplaceable.Size() == 0);
 }
 
@@ -459,20 +476,28 @@ void ASiteSearchRunsInBudgetedRings()
 	};
 	// a search that uses up the budget exactly is allowed, and remembered when it finds nothing
 	{
+		constexpr int landMobility = 1;
+		constexpr int amphibiousMobility = 2;
 		reason8::SiteSearchBudget budget(52500, 52500);
 		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
 		budget.NewDecision(10);
 		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
-			== SearchEnd::NONE);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, landMobility, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10,
+			finds(1e9f)) == SearchEnd::NONE);
 		EXPECT(rings == std::vector<float>({400.f, 800.f, 1600.f}));
-		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 1600.f);
-		// from about the same place soon after: no ring runs
+		EXPECT(unplaceable.SearchedWithout(1, landMobility, 0.f, 0.f, 11) == 1600.f);
+		// from about the same place soon after for the same mobility class: no ring runs
 		rings.clear();
 		budget.NewDecision(11);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 10.f, 0.f, 1600.f, 400.f, 400.f, true, 11, finds(1e9f))
-			== SearchEnd::REMEMBERED);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, landMobility, 10.f, 0.f, 1600.f, 400.f, 400.f, true, 11,
+			finds(1e9f)) == SearchEnd::REMEMBERED);
 		EXPECT(rings.empty());
+		// another mobility class at the exact same place is not blocked by the land failure
+		rings.clear();
+		budget.NewDecision(12);
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, amphibiousMobility, 0.f, 0.f, 1600.f, 400.f, 400.f, true,
+			12, finds(400.f)) == SearchEnd::FOUND);
+		EXPECT(rings == std::vector<float>({400.f}));
 	}
 	// a refused search is not remembered
 	{
@@ -480,19 +505,19 @@ void ASiteSearchRunsInBudgetedRings()
 		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
 		budget.NewDecision(10);
 		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1e9f))
 			== SearchEnd::REFUSED);
 		EXPECT(rings == std::vector<float>({400.f}));  // the 800 ring did not fit
-		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 0.f);
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 11) == 0.f);
 	}
 	// rings within the remembered distance are skipped; a site found is not remembered
 	{
 		reason8::SiteSearchBudget budget(60000, 80000);
 		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
-		unplaceable.Remember(1, 0.f, 0.f, 10, 800.f);
+		unplaceable.Remember(1, 1, 0.f, 0.f, 10, 800.f);
 		budget.NewDecision(10);
 		rings.clear();
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1600.f))
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 1600.f, 400.f, 400.f, true, 10, finds(1600.f))
 			== SearchEnd::FOUND);
 		EXPECT(rings == std::vector<float>({1600.f}));
 	}
@@ -501,9 +526,9 @@ void ASiteSearchRunsInBudgetedRings()
 		reason8::SiteSearchBudget budget(60000, 80000);
 		reason8::Unplaceable unplaceable(512.f, 300, 64.f);
 		budget.NewDecision(10);
-		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
+		EXPECT(reason8::RunSiteSearch(budget, unplaceable, 1, 1, 0.f, 0.f, 400.f, 400.f, 400.f, false, 10, finds(1e9f))
 			== SearchEnd::NONE);
-		EXPECT(unplaceable.SearchedWithout(1, 0.f, 0.f, 11) == 0.f);
+		EXPECT(unplaceable.SearchedWithout(1, 1, 0.f, 0.f, 11) == 0.f);
 	}
 }
 
