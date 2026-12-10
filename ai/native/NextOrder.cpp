@@ -21,11 +21,14 @@
 #include "Timing.h"
 
 #include "CircuitAI.h"
+#include "map/InfluenceMap.h"
+#include "map/MapManager.h"
 #include "module/BuilderManager.h"
 #include "module/EconomyManager.h"
-#include "map/MapManager.h"
+#include "module/FactoryManager.h"
 #include "resource/EnergyManager.h"
 #include "resource/MetalManager.h"
+#include "setup/SetupManager.h"
 #include "spring/SpringCallback.h"
 #include "spring/SpringMap.h"
 #include "task/RetreatTask.h"
@@ -408,6 +411,14 @@ public:
 		std::string why = std::string("no ") + POLICY_FILE + " in the AI's folder";
 		on = HasFile(POLICY_FILE) && LoadModel(why);  // at the start, while the game loads
 		if (on) {
+			for (CCircuitDef& def : circuit->GetCircuitDefs()) {
+				if (def.IsRoleComm()) {
+					// BARb's hard behaviour.json sets commander retreat to 0.6; raise
+					// it here so BARb's own RetreatTask, WaitTask and IdleTask agree
+					// with COMMANDER_RETREAT_HEALTH and do not abort retreats early.
+					def.SetRetreat(EffectiveRetreatThreshold(true, def.GetRetreat()));
+				}
+			}
 			sharer = StartSharing(circuit, [this](const std::string& position, const std::string& role) {
 				SetStart(position, role);  // the tech seat's, as the model's inputs have a player's who sits there
 			});
@@ -1162,25 +1173,43 @@ public:
 		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
-	/* The unit of an order took damage: if a mobile builder or commander drops
-	 * below its retreat threshold (or is disarmed), end its own order cleanly
-	 * and hand it off to BARb's retreat task so it does not keep building under
-	 * fire until destroyed. */
-	void Damaged(CCircuitUnit* unit, IUnitTask* task)
+	/* Whether `unit` should proactively hand off to BARb's retreat task
+	 * instead of waiting or continuing an order, matching CRetreatTask's
+	 * recovery guards so BARb will not immediately recover it again. */
+	bool ShouldRetreat(CCircuitUnit* unit) const
 	{
-		if (unit == nullptr || task == nullptr) {
-			return;
-		}
-		const auto found = orders.find(unit->GetId());
-		if (found == orders.end() || found->second.task != task) {
-			return;
+		if (!on || unit == nullptr || circuit == nullptr || !circuit->IsInitialized()) {
+			return false;
 		}
 		circuit::CCircuitDef* def = unit->GetCircuitDef();
 		if (def == nullptr) {
-			return;
+			return false;
 		}
 		const int frame = circuit->GetLastFrame();
-		if (!ShouldRetreatOnDamage(def->IsMobile(), unit->GetHealthPercent(), def->GetRetreat(), unit->IsDisarmed(frame))) {
+		const springai::AIFloat3& position = unit->GetPos(frame);
+		const circuit::CInfluenceMap* inflMap = circuit->GetInflMap();
+		const bool inEnemyInfluence = inflMap != nullptr && inflMap->GetEnemyInflAt(position) >= INFL_EPS;
+		bool atHavenWithFewWorkers = false;
+		circuit::CBuilderManager* builderMgr = circuit->GetBuilderManager();
+		circuit::CFactoryManager* factoryMgr = circuit->GetFactoryManager();
+		if (builderMgr != nullptr && builderMgr->GetWorkerCount() <= 2 && factoryMgr != nullptr) {
+			springai::AIFloat3 haven = factoryMgr->GetClosestHaven(unit);
+			if (!geom::is_valid(haven) && circuit->GetSetupManager() != nullptr) {
+				haven = circuit->GetSetupManager()->GetBasePos();
+			}
+			const float maxDistance = factoryMgr->GetAssistRange();
+			if (geom::is_valid(haven) && position.SqDistance2D(haven) <= maxDistance * maxDistance) {
+				atHavenWithFewWorkers = true;
+			}
+		}
+		return ShouldProactivelyRetreat(def->IsMobile(), unit->GetHealthPercent(), def->GetRetreat(),
+			unit->IsDisarmed(frame), def->IsRoleComm(), inEnemyInfluence, atHavenWithFewWorkers);
+	}
+
+	/* End `unit`'s own order cleanly and hand it off to BARb's retreat task. */
+	void TryRetreat(CCircuitUnit* unit, IUnitTask* task)
+	{
+		if (unit == nullptr || task == nullptr) {
 			return;
 		}
 		circuit::ITaskModule* manager = task->GetManager();
@@ -1193,6 +1222,30 @@ public:
 		}
 		EndOrder(unit, End::RETREATED);
 		manager->AssignTask(unit, retreat);
+	}
+
+	/* The unit of an order took damage: if a mobile builder or commander drops
+	 * below its retreat threshold (or is disarmed), end its own order cleanly
+	 * and hand it off to BARb's retreat task so it does not keep building or
+	 * waiting under fire until destroyed. */
+	void Damaged(CCircuitUnit* unit, IUnitTask* task)
+	{
+		if (!on || unit == nullptr || task == nullptr || circuit == nullptr || !circuit->IsInitialized()) {
+			return;
+		}
+		const auto found = orders.find(unit->GetId());
+		if (found == orders.end() || found->second.task != task) {
+			return;
+		}
+		circuit::CCircuitDef* def = unit->GetCircuitDef();
+		if (def == nullptr) {
+			return;
+		}
+		if (!ShouldRetreatOnDamage(def->IsMobile(), unit->GetHealthPercent(), def->GetRetreat(),
+				unit->IsDisarmed(circuit->GetLastFrame()), def->IsRoleComm())) {
+			return;
+		}
+		TryRetreat(unit, task);
 	}
 
 	/* The unit of an order is gone: destroyed, or given to another team,
@@ -2873,11 +2926,16 @@ private:
 		if (frame % FRAMES_PER_SEC != 0) {
 			return;
 		}
+		std::vector<std::pair<CCircuitUnit*, IUnitTask*>> retreating;
 		std::vector<std::pair<CCircuitUnit*, End>> ending;
 		std::vector<CCircuitUnit*> idle;
 		for (auto& [unitId, given] : orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
 			if (unit == nullptr || unit->GetTask() != given.task) {
+				continue;
+			}
+			if (ShouldRetreat(unit)) {
+				retreating.emplace_back(unit, given.task);
 				continue;
 			}
 			OwnOrder& order = given.order;
@@ -2918,6 +2976,9 @@ private:
 			if (Stuck(order, frame, position.x, position.z, AtWork(given, frame, position.x, position.z, buildDistance))) {
 				ending.emplace_back(unit, End::STUCK);
 			}
+		}
+		for (const auto& [unit, task] : retreating) {
+			TryRetreat(unit, task);
 		}
 		for (CCircuitUnit* unit : idle) {
 			const auto found = orders.find(unit->GetId());
@@ -4314,6 +4375,9 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8Seat(const string& in, float, float, const string& in)", asMETHOD(NextOrders, Seat), asCALL_THISCALL_ASGLOBAL, object);
+	}
+	if (result >= 0) {
+		result = engine->RegisterGlobalFunction("bool Reason8ShouldRetreat(CCircuitUnit@)", asMETHOD(NextOrders, ShouldRetreat), asCALL_THISCALL_ASGLOBAL, object);
 	}
 	if (result >= 0) {
 		result = engine->RegisterGlobalFunction("void Reason8LogStart(float, float, int, int, int)", asMETHOD(NextOrders, LogStart), asCALL_THISCALL_ASGLOBAL, object);

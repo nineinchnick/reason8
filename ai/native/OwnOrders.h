@@ -89,15 +89,28 @@ inline const char* EndName(End end)
 	return "?";
 }
 
-/* Fallback health fraction below which a mobile builder or commander abandons
- * its own order to retreat when BARb's per-unit threshold is unset. */
+/* Fallback health fraction below which a mobile builder abandons its own order
+ * to retreat when BARb's per-unit threshold is unset. */
 constexpr float DEFAULT_RETREAT_HEALTH = 0.8f;
+/* Minimum health fraction below which a commander abandons its order or wait to
+ * retreat, overriding BARb's lower per-unit config (0.6 in behaviour.json). */
+constexpr float COMMANDER_RETREAT_HEALTH = 0.8f;
 
-/* Whether a damaged builder should abort its own order and hand off to BARb's
- * retreat task: immobile units (turrets, factories) cannot retreat; disarmed
- * mobile builders always retreat; otherwise retreat once health drops to or
- * below BARb's retreat threshold (or DEFAULT_RETREAT_HEALTH when unset). */
-inline bool ShouldRetreatOnDamage(bool mobile, float healthFraction, float unitRetreatThreshold, bool disarmed)
+/* Effective retreat health threshold for a builder: falls back to
+ * DEFAULT_RETREAT_HEALTH when BARb's per-unit threshold is unset (< 0), and
+ * never lets a commander drop below COMMANDER_RETREAT_HEALTH. */
+inline float EffectiveRetreatThreshold(bool isCommander, float unitRetreatThreshold)
+{
+	const float baseThreshold = unitRetreatThreshold >= 0.f ? unitRetreatThreshold : DEFAULT_RETREAT_HEALTH;
+	return isCommander ? std::max(baseThreshold, COMMANDER_RETREAT_HEALTH) : baseThreshold;
+}
+
+/* Whether a damaged builder should abort its own order or wait and hand off to
+ * BARb's retreat task: immobile units (turrets, factories) cannot retreat;
+ * disarmed mobile builders always retreat; otherwise retreat once health drops
+ * to or below EffectiveRetreatThreshold. */
+inline bool ShouldRetreatOnDamage(bool mobile, float healthFraction, float unitRetreatThreshold, bool disarmed,
+	bool isCommander = false)
 {
 	if (!mobile) {
 		return false;
@@ -105,8 +118,30 @@ inline bool ShouldRetreatOnDamage(bool mobile, float healthFraction, float unitR
 	if (disarmed) {
 		return true;
 	}
-	const float threshold = unitRetreatThreshold >= 0.f ? unitRetreatThreshold : DEFAULT_RETREAT_HEALTH;
-	return healthFraction <= threshold;
+	return healthFraction <= EffectiveRetreatThreshold(isCommander, unitRetreatThreshold);
+}
+
+/* Whether an idle, waiting, or already-working builder should proactively hand
+ * off to BARb's retreat task outside a damage callback. Mirrors CRetreatTask's
+ * exact recovery conditions so it never ping-pongs with BARb immediately
+ * recovering the unit: skips builders at their haven when GetWorkerCount() <= 2
+ * (unconditionally, as CRetreatTask::OnUnitIdle does), uses strict `<` against
+ * BARb's `>=` recovery check, and outside enemy influence only keeps retreating
+ * commanders strictly below threshold (matching CRetreatTask::Update). */
+inline bool ShouldProactivelyRetreat(bool mobile, float healthFraction, float unitRetreatThreshold, bool disarmed,
+	bool isCommander, bool inEnemyInfluence, bool atHavenWithFewWorkers)
+{
+	if (!mobile || atHavenWithFewWorkers) {
+		return false;
+	}
+	const bool lowHealth = healthFraction < EffectiveRetreatThreshold(isCommander, unitRetreatThreshold);
+	if (!disarmed && !lowHealth) {
+		return false;
+	}
+	if (!inEnemyInfluence && (!isCommander || !lowHealth)) {
+		return false;
+	}
+	return true;
 }
 
 /* A builder that has neither moved STUCK_DISTANCE nor worked for this long is

@@ -722,6 +722,56 @@ void ADamagedMobileBuilderRetreatsBelowThreshold()
 	EXPECT(!ShouldRetreatOnDamage(false, 0.2f, 0.8f, true));
 }
 
+void ACommanderRetreatsAtFloorEvenWhenBarbConfigIsLower()
+{
+	using reason8::COMMANDER_RETREAT_HEALTH;
+	using reason8::EffectiveRetreatThreshold;
+	using reason8::ShouldRetreatOnDamage;
+	// BARb's hard behaviour.json sets armcom/corcom retreat to 0.6; commanders
+	// still enforce COMMANDER_RETREAT_HEALTH (0.8), while non-commanders respect 0.6
+	EXPECT(EffectiveRetreatThreshold(true, 0.6f) == COMMANDER_RETREAT_HEALTH);
+	EXPECT(EffectiveRetreatThreshold(true, 0.9f) == 0.9f);
+	EXPECT(EffectiveRetreatThreshold(true, 0.f) == COMMANDER_RETREAT_HEALTH);
+	EXPECT(EffectiveRetreatThreshold(true, -1.f) == COMMANDER_RETREAT_HEALTH);
+	EXPECT(EffectiveRetreatThreshold(false, 0.6f) == 0.6f);
+	EXPECT(EffectiveRetreatThreshold(false, -1.f) == reason8::DEFAULT_RETREAT_HEALTH);
+	EXPECT(EffectiveRetreatThreshold(false, 0.f) == 0.f);
+	// commander with 0.6 config retreats at 0.79 and 0.80, stays above 0.80
+	EXPECT(ShouldRetreatOnDamage(true, 0.79f, 0.6f, false, true));
+	EXPECT(ShouldRetreatOnDamage(true, 0.80f, 0.6f, false, true));
+	EXPECT(!ShouldRetreatOnDamage(true, 0.81f, 0.6f, false, true));
+	// non-commander with 0.6 config stays at 0.79 and retreats at 0.60
+	EXPECT(!ShouldRetreatOnDamage(true, 0.79f, 0.6f, false, false));
+	EXPECT(ShouldRetreatOnDamage(true, 0.60f, 0.6f, false, false));
+	// immobile units never retreat regardless of commander flag
+	EXPECT(!ShouldRetreatOnDamage(false, 0.5f, 0.6f, false, true));
+}
+
+void ProactiveRetreatMatchesBarbRecoveryGuards()
+{
+	using reason8::ShouldProactivelyRetreat;
+	// commander below 0.80 floor retreats even outside enemy influence when away from haven
+	EXPECT(ShouldProactivelyRetreat(true, 0.79f, 0.6f, false, true, false, false));
+	// exact 0.80 boundary does not retreat proactively (matches CRetreatTask's >= recovery check)
+	EXPECT(!ShouldProactivelyRetreat(true, 0.80f, 0.6f, false, true, false, false));
+	EXPECT(!ShouldProactivelyRetreat(true, 0.80f, 0.6f, false, true, true, false));
+	// disarmed commander at >= 0.80 HP only retreats under enemy influence (otherwise CRetreatTask recovers)
+	EXPECT(!ShouldProactivelyRetreat(true, 0.90f, 0.6f, true, true, false, false));
+	EXPECT(ShouldProactivelyRetreat(true, 0.90f, 0.6f, true, true, true, false));
+	// early-game builder/commander at haven with <= 2 workers never ping-pongs (CRetreatTask::OnUnitIdle recovers)
+	EXPECT(!ShouldProactivelyRetreat(true, 0.65f, 0.6f, false, true, false, true));
+	EXPECT(!ShouldProactivelyRetreat(true, 0.65f, 0.6f, false, true, true, true));
+	EXPECT(!ShouldProactivelyRetreat(true, 0.65f, 0.6f, true, true, true, true));
+	// non-commander mobile builder outside enemy influence does not ping-pong with CRetreatTask,
+	// even if disarmed, but retreats when inside enemy influence
+	EXPECT(!ShouldProactivelyRetreat(true, 0.50f, 0.85f, false, false, false, false));
+	EXPECT(!ShouldProactivelyRetreat(true, 1.0f, 0.85f, true, false, false, false));
+	EXPECT(ShouldProactivelyRetreat(true, 0.50f, 0.85f, false, false, true, false));
+	EXPECT(ShouldProactivelyRetreat(true, 1.0f, 0.85f, true, false, true, false));
+	// immobile construction turret never retreats
+	EXPECT(!ShouldProactivelyRetreat(false, 0.4f, 0.85f, false, false, true, false));
+}
+
 void ABuilderWorkingOnALargeTargetIsNotStuck()
 {
 	using reason8::AnyOrderInWorkReach;
@@ -812,6 +862,8 @@ int main()
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();
 	ADamagedMobileBuilderRetreatsBelowThreshold();
+	ACommanderRetreatsAtFloorEvenWhenBarbConfigIsLower();
+	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);

@@ -14,10 +14,21 @@ CCircuitUnit@ energizer2 = null;
 
 IUnitTask@ AiMakeTask(CCircuitUnit@ unit)
 {
+	// Reason8: a damaged mobile builder retreats immediately instead of waiting
+	if (Reason8::ShouldRetreat(unit)) {
+		Reason8::CancelReactionWait(unit.id);
+		IUnitTask@ retreat = aiBuilderMgr.EnqueueRetreat();
+		if (retreat !is null)
+			return retreat;
+	}
+
 	// Reason8: an idle builder waits as long as a player takes to notice it
 	const int reactionFrames = Reason8::ReactionWait(unit, false);
-	if (reactionFrames > 0)
-		return aiBuilderMgr.Enqueue(TaskB::Wait(reactionFrames));
+	if (reactionFrames > 0) {
+		IUnitTask@ waitTask = aiBuilderMgr.Enqueue(TaskB::Wait(reactionFrames));
+		Reason8::WaitGiven(unit.id, waitTask);
+		return waitTask;
+	}
 
 	// Reason8: the model decides the builder's next order
 	IUnitTask@ task = Reason8::NextOrderFor(unit, false);
