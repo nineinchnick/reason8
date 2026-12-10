@@ -259,7 +259,7 @@ gone only `unit`:
 
 `batch_ended`
 : The batch ends before `position`: `answer`, `why` (`not_given`, with
-  `reason`, or `guard`).
+  `reason`, `guard`, `wait`, or `reclaim_unit`).
 
 `not_carried_out`
 : An order that cannot be given or did not turn into work: `answer`, `reason`
@@ -275,18 +275,19 @@ gone only `unit`:
 
 `order`
 : An order given (`position` 1) or queued after it (2, 3, ...): `answer`,
-  `command` (`build`, `help_build`, `repair`, `reclaim`, `resurrect`,
-  `guard`), `built`, `units` (a factory's), `x`, `z`, `target`, `spot`, and
-  `place`: how the place or target was chosen, with `pick` (`target`, `spot`,
-  `site`), `what` (`usual_spot`, `metal_spot`, `geothermal_vent`, `site`,
-  `unit`, `feature`, `under_construction`, `factory`), `by` (`policy`,
-  `nearest_unseen`, `nearest_to_policy_place`, `policy_cell`,
-  `site_near_policy`, `site_where_it_stands`, `factory_counts`, or `nearest`
-  for the nearest candidate), `rank` (from 1), `p`, `seen`, `candidates`,
-  `cells`, `usual_rank`, `mean` (a factory order: what players' orders make).
+  `command` (`build`, `help_build`, `repair`, `reclaim`, `reclaim_unit`,
+  `resurrect`, `guard`), `built`, `units` (a factory's), `x`, `z`, `target`,
+  `spot`, and `place`: how the place or target was chosen, with `pick`
+  (`target`, `spot`, `site`), `what` (`usual_spot`, `metal_spot`,
+  `geothermal_vent`, `site`, `unit`, `feature`, `under_construction`,
+  `factory`), `by` (`policy`, `nearest_unseen`, `nearest_to_policy_place`,
+  `policy_cell`, `site_near_policy`, `site_where_it_stands`, `factory_counts`,
+  or `nearest` for the nearest candidate), `rank` (from 1), `p`, `seen`,
+  `candidates`, `cells`, `usual_rank`, `mean` (a factory order: what players'
+  orders make).
 
 `order_wait`
-: The model chose nothing: the builder waits `frames`.
+: The model chose nothing or `stay_idle`: the builder waits `frames`.
 
 `tower_on_fight`
 : A construction turret put on fight next to its own place, as players leave

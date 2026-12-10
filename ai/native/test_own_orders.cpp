@@ -829,6 +829,31 @@ void ABuilderWorkingOnALargeTargetIsNotStuck()
 	EXPECT(!AnyOrderInWorkReach(smallOrder, {largeQueued}, 1000.f, 1000.f, buildDistance, margin));
 }
 
+void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
+{
+	EXPECT(std::string(reason8::CommandName(reason8::Command::RECLAIM_UNIT)) == "reclaim unit");
+	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM_UNIT, 0) == 90);
+	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM, 0) == 90);
+	EXPECT(reason8::STAY_IDLE_WAIT_FRAMES == 900);
+
+	OwnOrder reclaimUnit;
+	reclaimUnit.command = reason8::Command::RECLAIM_UNIT;
+	reclaimUnit.x = 200.f;
+	reclaimUnit.z = 200.f;
+	reclaimUnit.targetRadius = 48.f;
+	EXPECT(reason8::EndsBatch(reclaimUnit) && !reason8::BatchTakes(reclaimUnit));
+	EXPECT(reason8::WithinWorkReach(350.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
+	EXPECT(!reason8::WithinWorkReach(450.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
+
+	OwnOrder stayIdle;
+	stayIdle.command = reason8::Command::WAIT;
+	stayIdle.answer = reason8::STAY_IDLE_ANSWER;
+	stayIdle.givenFrame = 1000;
+	stayIdle.untilFrame = stayIdle.givenFrame + reason8::STAY_IDLE_WAIT_FRAMES;
+	EXPECT(reason8::EndsBatch(stayIdle) && !reason8::BatchTakes(stayIdle));
+	EXPECT(reason8::EngineCommandId(stayIdle.command, 0) == 0);
+}
+
 }  // namespace
 
 int main()
@@ -865,6 +890,7 @@ int main()
 	ACommanderRetreatsAtFloorEvenWhenBarbConfigIsLower();
 	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
+	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

@@ -542,8 +542,15 @@ Carrying it out
     repair, a damaged finished unit of the team or an ally; to assist, a unit
     under construction (help build it) or a factory of the team that is the
     bottleneck (guard it, below); to reclaim, a feature with metal or energy
-    in it (a rock, a wreck or a tree); to resurrect, a wreck. A feature is
-    reclaimed or resurrected by one order at a time.
+    in it (a rock, a wreck or a tree); to reclaim a unit (`reclaim_unit`,
+    neural policy only, commanders and construction units only, and only when
+    `reclaim_unit` is already the policy's top pre-holdback choice — never in
+    fallback, redraws, batches, or low-probability draws), an own reclaimable
+    structure (never a mobile unit, commander, or ally/enemy unit) that the
+    policy sees; to resurrect, a wreck. A feature is reclaimed or resurrected
+    by one order at a time. A T1 factory (`cost < 1500` metal) may also choose
+    `stay_idle` under the neural policy, waiting 30 s before deciding again
+    without recording an order in history.
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It

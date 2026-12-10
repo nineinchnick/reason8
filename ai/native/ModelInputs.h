@@ -11,6 +11,8 @@
 #include "Choice.h"
 #include "Model.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -97,6 +99,43 @@ struct Economy {
 	double values[SIZE] = {};
 };
 
+/* Minimum metal cost for an unfinished structure to count as heavy
+ * (reason8.context.factory_state.HEAVY_METAL_COST). */
+constexpr double HEAVY_METAL_COST = 1000.0;
+
+struct UnfinishedStructure {
+	double metalCost = 0.0;
+	int buildPercent = 0;  // snapshot-rounded integer in [0, 100]
+};
+
+struct UnfinishedBuildScalars {
+	double metalRemaining = 0.0;
+	int heavyCount = 0;
+	double metalSeconds = 0.0;
+};
+
+/* Compute the three unfinished-structure v5 scalars identically to
+ * reason8.context.factory_state.unfinished_structure_scalars. */
+inline UnfinishedBuildScalars ComputeUnfinishedScalars(
+	const std::vector<UnfinishedStructure>& structures, double metalIncome)
+{
+	UnfinishedBuildScalars result;
+	for (const UnfinishedStructure& structure : structures) {
+		const int buildPercent = std::clamp(structure.buildPercent, 0, 100);
+		if (buildPercent >= 100) {
+			continue;
+		}
+		const double cost = std::max<double>(structure.metalCost, 0.0);
+		result.metalRemaining += cost * (1.0 - static_cast<double>(buildPercent) / 100.0);
+		if (cost >= HEAVY_METAL_COST) {
+			++result.heavyCount;
+		}
+	}
+	const double safeIncome = std::max<double>(std::isfinite(metalIncome) ? metalIncome : 0.0, 1.0);
+	result.metalSeconds = result.metalRemaining / safeIncome;
+	return result;
+}
+
 /* The team's earlier orders, the model's and BARb's, for the order history of
  * the next decision. Each order counts once (a decision of the bot is one
  * order; a player's drag counts each building); a run of orders of one answer
@@ -105,16 +144,21 @@ class OrderHistory {
 public:
 	void Record(int unitId, const std::string& answer, int frame)
 	{
-		const bool continues = answer == lastAnswer && frame - lastFrame <= STEP_FRAMES;
+		if (answer == "stay_idle") {
+			return;
+		}
+		// context_v4 records unit and feature reclaims under "reclaim" in previous_1 and ordered_reclaim
+		const std::string recorded = answer == "reclaim_unit" ? "reclaim" : answer;
+		const bool continues = recorded == lastAnswer && frame - lastFrame <= STEP_FRAMES;
 		if (!continues) {
 			++steps;
-			previousStep = answer;
+			previousStep = recorded;
 		}
-		lastAnswer = answer;
+		lastAnswer = recorded;
 		lastFrame = frame;
 		++orders;
-		++byAnswer[answer];
-		builderPrevious[unitId] = answer;
+		++byAnswer[recorded];
+		builderPrevious[unitId] = recorded;
 	}
 
 	int Orders() const { return orders; }

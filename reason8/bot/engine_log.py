@@ -44,11 +44,14 @@ NOT_PLACED_AGAIN = re.compile(
 )
 ON_SPOT = re.compile(r"frame (\d+): \w+ (\d+): \w+ on (usual spot|BARb's metal spot)")
 GAVE = re.compile(
-    WHO + r": gave (\w+): (build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*)$"
+    WHO
+    + r": gave (\w+): (build|help build|repair|reclaim unit|reclaim|resurrect|guard)"
+    + r"(?: (\w+))?, (.*)$"
 )
 QUEUED = re.compile(
-    WHO + r": queued (\w+): (build|help build|repair|reclaim|resurrect|guard)(?: (\w+))?, (.*); "
-    r"order (\d+) of the batch$"
+    WHO
+    + r": queued (\w+): (build|help build|repair|reclaim unit|reclaim|resurrect|guard)"
+    + r"(?: (\w+))?, (.*); order (\d+) of the batch$"
 )
 ORDER_END = re.compile(WHO + r": (\w+) ended ([a-z ]+) after (\d+) frames$")
 WAITS = re.compile(WHO + r": waits (\d+) s, then the model decides again$")

@@ -27,16 +27,25 @@
 
 namespace reason8 {
 
+/* The factory-only stay_idle answer and the unit-only reclaim_unit answer
+ * introduced by policy_samples_v5. */
+inline const char* const STAY_IDLE_ANSWER = "stay_idle";
+inline const char* const RECLAIM_UNIT_ANSWER = "reclaim_unit";
+/* How long a factory waits when the policy chooses stay_idle (30 s, matching
+ * reason8.context.factory_state.IDLE_INTERVAL). */
+constexpr int STAY_IDLE_WAIT_FRAMES = 30 * 30;
+
 /* The engine command an order is given as. */
 enum class Command {
-	BUILD,       // a unit by a factory, or a structure at a place
-	HELP_BUILD,  // repair a structure under construction: help build it
-	REPAIR,      // repair a damaged unit
-	RECLAIM,     // reclaim a feature
-	RESURRECT,   // resurrect a wreck
-	GUARD,       // guard a factory or builder, which assists it
-	FIGHT,       // fight next to its own place: a construction turret finds its own work
-	WAIT,        // no command: the model chose nothing, decide again later
+	BUILD,         // a unit by a factory, or a structure at a place
+	HELP_BUILD,    // repair a structure under construction: help build it
+	REPAIR,        // repair a damaged unit
+	RECLAIM,       // reclaim a feature
+	RECLAIM_UNIT,  // reclaim an own structure
+	RESURRECT,     // resurrect a wreck
+	GUARD,         // guard a factory or builder, which assists it
+	FIGHT,         // fight next to its own place: a construction turret finds its own work
+	WAIT,          // no command: the model chose nothing or stay_idle, decide again later
 };
 
 inline const char* CommandName(Command command)
@@ -46,6 +55,7 @@ inline const char* CommandName(Command command)
 		case Command::HELP_BUILD: return "help build";
 		case Command::REPAIR: return "repair";
 		case Command::RECLAIM: return "reclaim";
+		case Command::RECLAIM_UNIT: return "reclaim unit";
 		case Command::RESURRECT: return "resurrect";
 		case Command::GUARD: return "guard";
 		case Command::FIGHT: return "fight";
@@ -273,7 +283,8 @@ struct OwnOrder {
  * (TurretFightPlace), which never ends. */
 inline bool EndsBatch(const OwnOrder& order)
 {
-	return order.command == Command::GUARD || order.command == Command::FIGHT || order.command == Command::WAIT;
+	return order.command == Command::GUARD || order.command == Command::FIGHT
+		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT;
 }
 
 /* A construction turret's fight goes to a place this far from it on each
@@ -513,7 +524,8 @@ inline int EngineCommandId(Command command, int builtDefId)
 		case Command::BUILD: return -builtDefId;
 		case Command::HELP_BUILD:
 		case Command::REPAIR: return 40;
-		case Command::RECLAIM: return 90;
+		case Command::RECLAIM:
+		case Command::RECLAIM_UNIT: return 90;
 		case Command::RESURRECT: return 125;
 		case Command::GUARD: return 25;
 		case Command::FIGHT: return 16;

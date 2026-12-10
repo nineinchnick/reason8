@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <random>
@@ -537,6 +538,109 @@ void NearestMatchesStableSortIncludingTiesAndLargeInputs()
 	EXPECT(reason8::Nearest(large, 64.f, -32.f, 256) == referenceNearest(large, 64.f, -32.f, 256));
 }
 
+void ReclaimAndReclaimUnitScoreSeparateTargetSlots()
+{
+	namespace policy = reason8::policy;
+	reason8::EntitySlots slots;
+	slots.units = 2;
+	slots.unitIds[0] = 42;  // own structure
+	slots.unitIds[1] = 99;
+	slots.features = 2;
+	slots.featureIds[0] = 42;  // same numeric ID as unit 42 in feature namespace
+	slots.featureIds[1] = 77;
+
+	std::vector<float> logits(policy::TARGETS, policy::NEGATIVE);
+	logits[0] = 5.0f;                   // unit 42: highest overall
+	logits[1] = 1.0f;                   // unit 99
+	logits[policy::MAX_UNITS + 0] = 2.0f;  // feature 42
+	logits[policy::MAX_UNITS + 1] = 4.0f;  // feature 77: highest feature
+
+	// "reclaim" masks out unit slots and picks feature 77 even though unit 42 has higher raw logit
+	const reason8::TargetChoice featurePick = reason8::ScorePolicyTargets(
+		"reclaim", logits, slots, {42, 42, 77}, {false, true, true});
+	EXPECT(featurePick.chosen == 2);
+	EXPECT(featurePick.seen == 2);
+	EXPECT(featurePick.rank == 1);
+
+	// "reclaim_unit" masks out feature slots and picks unit 42 even though feature 77 is present
+	const reason8::TargetChoice unitPick = reason8::ScorePolicyTargets(
+		"reclaim_unit", logits, slots, {42, 99, 77}, {false, false, true});
+	EXPECT(unitPick.chosen == 0);
+	EXPECT(unitPick.seen == 2);
+	EXPECT(unitPick.rank == 1);
+
+	// "reclaim_unit" returns -1 when no candidate unit is in the policy's slots (never blindly falls back)
+	const reason8::TargetChoice unseenUnit = reason8::ScorePolicyTargets(
+		"reclaim_unit", logits, slots, {555}, {false});
+	EXPECT(unseenUnit.chosen == -1);
+	EXPECT(unseenUnit.seen == 0);
+
+	// "reclaim_unit" rejects rank > 1 candidates so filtered-out top units never spill onto other own structures
+	const reason8::TargetChoice spillUnit = reason8::ScorePolicyTargets(
+		"reclaim_unit", logits, slots, {99}, {false});
+	EXPECT(spillUnit.chosen == -1);
+	EXPECT(spillUnit.seen == 1);
+	EXPECT(spillUnit.rank == 0);
+
+	// Tail rolls, holdbacks, and non-finite inputs must not trigger reclaim_unit;
+	// only a top-1 pre-holdback choice passes IsTopChoiceBeforeHoldback.
+	const reason8::Answers tailAnswers = {
+		{"assist", 0.55f}, {"reclaim_unit", 0.15f}, {"armwin", 0.30f},
+	};
+	EXPECT(!reason8::IsTopChoiceBeforeHoldback(tailAnswers, [](const std::string&) { return true; },
+		"reclaim_unit", 0.05f));
+	const reason8::Answers topAnswers = {
+		{"reclaim_unit", 0.45f}, {"assist", 0.35f}, {"armwin", 0.20f},
+	};
+	EXPECT(reason8::IsTopChoiceBeforeHoldback(topAnswers, [](const std::string&) { return true; },
+		"reclaim_unit", 0.05f));
+	const reason8::Answers maskedOutTop = {
+		{"armalab", 0.70f}, {"reclaim_unit", 0.20f}, {"armwin", 0.10f},
+	};
+	EXPECT(reason8::IsTopChoiceBeforeHoldback(
+		maskedOutTop, [](const std::string& name) { return name != "armalab"; }, "reclaim_unit", 0.05f));
+	const reason8::Answers badNumbers = {
+		{"armwin", std::numeric_limits<float>::infinity()},
+		{"assist", std::numeric_limits<float>::quiet_NaN()},
+		{"reclaim_unit", -0.2f},
+	};
+	EXPECT(!reason8::IsTopChoiceBeforeHoldback(badNumbers, [](const std::string&) { return true; },
+		"reclaim_unit", 0.05f));
+}
+
+void V5ScalarsAndHistoryNormalizationMatchPython()
+{
+	const std::vector<reason8::UnfinishedStructure> structures = {
+		{1000.0, 50},  // heavy, 500 metal remaining
+		{400.0, 25},   // light, 300 metal remaining
+		{2000.0, 100}, // already at 100%, ignored
+	};
+	const reason8::UnfinishedBuildScalars scalars = reason8::ComputeUnfinishedScalars(structures, 20.0);
+	EXPECT(std::abs(scalars.metalRemaining - 800.0) < 1e-6);
+	EXPECT(scalars.heavyCount == 1);
+	EXPECT(std::abs(scalars.metalSeconds - 40.0) < 1e-6);
+
+	// Low/zero metal income clamps denominator to 1.0
+	const reason8::UnfinishedBuildScalars lowIncome = reason8::ComputeUnfinishedScalars(structures, 0.2);
+	EXPECT(std::abs(lowIncome.metalSeconds - 800.0) < 1e-6);
+
+	// OrderHistory ignores stay_idle and normalizes reclaim_unit -> reclaim for v4/v5 parity
+	reason8::OrderHistory history;
+	history.Record(10, "armmex", 30);
+	history.Record(20, "stay_idle", 60);
+	EXPECT(history.Steps() == 1 && history.Orders() == 1);
+	history.Record(10, "reclaim_unit", 90);
+	EXPECT(history.Steps() == 2 && history.Orders() == 2);
+
+	reason8::Inputs filled;
+	history.Fill(filled, 10, {"mex", "other"});
+	EXPECT(filled.Name("previous_1") != nullptr && *filled.Name("previous_1") == "reclaim");
+	EXPECT(filled.Name("builder_previous") != nullptr && *filled.Name("builder_previous") == "reclaim");
+	EXPECT(filled.Number("ordered_reclaim") != nullptr && *filled.Number("ordered_reclaim") == 1.0);
+	EXPECT(filled.Number("ordered_other") != nullptr && *filled.Number("ordered_other") == 0.0);
+	EXPECT(reason8::IsJob("reclaim_unit"));
+}
+
 }  // namespace
 
 int main()
@@ -563,6 +667,8 @@ int main()
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
+	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
+	V5ScalarsAndHistoryNormalizationMatchPython();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

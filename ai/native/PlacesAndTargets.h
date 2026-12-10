@@ -45,6 +45,8 @@ struct Candidate {
 	std::string kind;      // what it is, for the events: usual_spot, metal_spot, geothermal_vent, site, unit,
 	                       // feature, under_construction
 	bool forAlly = false;  // a metal spot with an ally's extractor, which the order upgrades for the ally
+
+	bool IsFeature() const { return kind == "feature"; }
 };
 
 /* A coordinate of the place a structure was built on, from the coordinate
