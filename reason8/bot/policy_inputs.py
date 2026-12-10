@@ -24,6 +24,8 @@ with the positions each second and structures' health of format 8, or without.
 
 from __future__ import annotations
 
+import bisect
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,12 +35,14 @@ import polars as pl
 
 from reason8.bot import engine_log, events
 from reason8.bot.events import Event
-from reason8.context import entities
+from reason8.context import builders, entities, factory_state
 from reason8.headless import tables
+from reason8.paths import data_dir
 from reason8.policy import samples
 
 UNIT_FIELDS = ("type", "side", "task", "dx", "dz", "health", "build", "age", "flags")
 FEATURE_FIELDS = ("dx", "dz", "metal", "energy", "wreck")
+V5_SCALAR_TOLERANCE = 1e-3
 #: A place within this many map units of the export's is the same: units that move are
 #: where the last snapshot saw them in both, but the export rounds places to whole units.
 PLACE_TOLERANCE = 2
@@ -89,6 +93,14 @@ def parse_entities(text: str) -> dict[str, Any]:
     return entities_of(event)
 
 
+def _read_state_tables(state: Path) -> dict[str, pl.DataFrame]:
+    if str(state).endswith(".parquet") or tables.converted(state):
+        return tables.read_game(state)
+    from reason8.headless.state import read_lines
+
+    return tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
+
+
 def game_entities(
     state: Path,
     vocabulary: Sequence[str],
@@ -100,12 +112,17 @@ def game_entities(
     with the unit types `vocabulary` and the map's metal spots `spots` (``spot``, ``x``,
     ``z``, ``metal``), as the policy table makes them from a re-simulated replay: with
     `format_8` as from state format 8, else as format 7 placed units."""
-    if str(state).endswith(".parquet") or tables.converted(state):
-        game = tables.read_game(state)
-    else:
-        from reason8.headless.state import read_lines
+    game = _read_state_tables(state)
+    return _entities_from_tables(game, vocabulary, extractors, spots, format_8=format_8)
 
-        game = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
+
+def _entities_from_tables(
+    game: Mapping[str, pl.DataFrame],
+    vocabulary: Sequence[str],
+    extractors: Sequence[str],
+    spots: pl.DataFrame,
+    format_8: bool = False,
+) -> entities.GameEntities:
     rows = game["game"]
     lines = entities.game_timelines(game, format_8=format_8)
     # the build progress of the team's structures, as the policy's samples have it
@@ -244,11 +261,112 @@ def compare(
     }
 
 
+def compare_v5_scalars(
+    lines: Iterable[Event | str],
+    game: entities.GameEntities,
+    team: int,
+    type_moves: np.ndarray,
+    type_metal_costs: np.ndarray,
+    *,
+    factory_timeline: factory_state.FactoryTimeline | None = None,
+    resources: pl.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Compare the five v5 numeric scalars logged in ``inputs`` lines against the state
+    export at each decision's state frame (`frame - 1`), using the exact same formulas as
+    `reason8.policy.samples`."""
+    res_frames: list[int] = []
+    res_incomes: list[float] = []
+    if resources is not None and resources.height > 0 and "metal_income" in resources.columns:
+        team_res = resources.filter(pl.col("team") == team).sort("frame")
+        res_frames = [int(frame) for frame in team_res["frame"].to_list()]
+        res_incomes = [
+            float(value) if value is not None else 0.0
+            for value in team_res["metal_income"].to_list()
+        ]
+
+    checked = dict.fromkeys(factory_state.V5_NUMERIC, 0)
+    equal = dict.fromkeys(factory_state.V5_NUMERIC, 0)
+    max_diff = dict.fromkeys(factory_state.V5_NUMERIC, 0.0)
+    decisions = 0
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind != "inputs":
+            continue
+        logged = events.numbers(event.inputs)
+        present = [name for name in factory_state.V5_NUMERIC if name in logged]
+        if not present:
+            continue
+        decisions += 1
+        state_frame = max(event.frame - 1, 0)
+        view = game.at(state_frame, team)
+        if res_frames:
+            pos = bisect.bisect_right(res_frames, state_frame) - 1
+            metal_income = res_incomes[pos] if pos >= 0 else 0.0
+        else:
+            raw_income = logged.get("metal_income", 0.0)
+            metal_income = float(raw_income) if isinstance(raw_income, (int, float)) else 0.0
+        rem, heavy, seconds = factory_state.unfinished_structure_scalars(
+            view.units, type_moves, type_metal_costs, metal_income
+        )
+        expected: dict[str, float] = {
+            "unfinished_metal_remaining": rem,
+            "unfinished_heavy_count": heavy,
+            "unfinished_metal_seconds": seconds,
+        }
+        if factory_timeline is not None:
+            busy, idle = factory_timeline.counts_at(team, state_frame, exclude_unit_id=event.unit)
+            expected["busy_factories"] = float(busy)
+            expected["idle_factories"] = float(idle)
+        for name in present:
+            if name not in expected:
+                continue
+            logged_val = logged.get(name)
+            actual = float(logged_val) if isinstance(logged_val, (int, float)) else 0.0
+            target = expected[name]
+            diff = abs(actual - target)
+            checked[name] += 1
+            if diff > max_diff[name]:
+                max_diff[name] = diff
+            if math.isclose(
+                actual, target, rel_tol=V5_SCALAR_TOLERANCE, abs_tol=V5_SCALAR_TOLERANCE
+            ):
+                equal[name] += 1
+    return {
+        "decisions": decisions,
+        "checked": checked,
+        "equal": equal,
+        "equal_share": {
+            name: _share(equal[name], checked[name]) for name in factory_state.V5_NUMERIC
+        },
+        "max_diff": {name: round(max_diff[name], 5) for name in factory_state.V5_NUMERIC},
+    }
+
+
+def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) -> pl.DataFrame:
+    rows = []
+    for event in records:
+        if event.kind not in ("carried_out", "barb_ordered"):
+            continue
+        if event.unit_def and event.unit_def not in factory_units:
+            continue
+        if event.answer and event.answer != factory_state.STAY_IDLE:
+            rows.append((event.frame, event.unit, event.answer, 1))
+    if not rows:
+        return pl.DataFrame(
+            schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32}
+        )
+    return pl.DataFrame(
+        rows,
+        schema={"frame": pl.Int32, "builder_id": pl.Int32, "unit": pl.String, "count": pl.Int32},
+        orient="row",
+    )
+
+
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
     map_name: str | None,
     policy_dir: Path | None = None,
+    content_dir: Path | None = None,
 ) -> dict[int, dict[str, Any]]:
     """`compare` for every team with logged entities, with the policy table's unit types and
     metal spots (`policy_dir`, by default the current policy table,
@@ -273,23 +391,75 @@ def compare_game(
         if any(event.kind == "entities" for event in found)
     }
     formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
+    raw_game = _read_state_tables(state) if by_team else None
     games = {
-        state_format: game_entities(
-            state,
+        state_format: _entities_from_tables(
+            raw_game,
             vocabulary,
             extractors,
             spots.select("spot", "x", "z", "metal"),
             format_8=state_format >= tables.ARMY_FORMAT,
         )
         for state_format in sorted(set(formats.values()))
+        if raw_game is not None
     }
-    return {
-        team: {
+    has_v5 = any(
+        any(
+            event.kind == "inputs"
+            and any(name in event.inputs for name in factory_state.V5_NUMERIC)
+            for event in found
+        )
+        for found in by_team.values()
+    )
+    costs: np.ndarray | None = None
+    factory_defs: set[str] = set()
+    ally_teams: dict[int, int] = {}
+    until_frame = 0
+    if has_v5 and raw_game is not None:
+        game_ver = str(raw_game["game"]["game"][0])
+        costs = factory_state.unit_metal_costs(
+            content_dir or (data_dir() / "bar"), game_ver, vocabulary
+        )
+        bt = pl.read_parquet(directory / "builder_types.parquet")
+        factory_defs = set(
+            bt.filter(pl.col("builder_kind") == builders.FACTORY)["unit_def"].unique().to_list()
+        ) | set(
+            bt.filter(pl.col("builder_kind") == builders.FACTORY)["builder_unit"].unique().to_list()
+        )
+        ally_teams = {
+            int(row["team"]): int(row["ally_team"])
+            for row in raw_game["game"]["teams"][0]
+            if not row.get("gaia")
+        }
+        until_frame = int(raw_game["game"]["last_frame"][0] or 0)
+
+    results: dict[int, dict[str, Any]] = {}
+    for team, found in by_team.items():
+        entry: dict[str, Any] = {
             "state_format": formats[team],
             **compare(found, games[formats[team]], team, type_moves),
         }
-        for team, found in by_team.items()
-    }
+        if has_v5 and costs is not None and raw_game is not None:
+            timeline = factory_state.play_back_factories(
+                raw_game["events"],
+                _logged_factory_orders(found, factory_defs),
+                factory_defs,
+                ally_teams,
+                until_frame,
+            )
+            v5_result = compare_v5_scalars(
+                found,
+                games[formats[team]],
+                team,
+                type_moves,
+                costs,
+                factory_timeline=timeline,
+                resources=raw_game.get("resources"),
+            )
+            if v5_result["decisions"] > 0:
+                entry["v5_scalars"] = v5_result
+        results[team] = entry
+    return results
 
 
 def decision_arrays(

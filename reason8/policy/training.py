@@ -75,10 +75,9 @@ ORDERS = [
     "orders_has_place",
     "orders_stop",
 ]
-#: The kinds of orders whose target is a unit, a feature, or either.
-UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR)
-FEATURE_TARGETS = (samples.RESURRECT,)
-EITHER_TARGETS = (samples.RECLAIM_FEATURE, samples.RECLAIM_UNIT)
+#: The kinds of orders whose target is a unit or a feature.
+UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
+FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
 HEADS = ("what", "stop", "facing", "target", "spot", "anchor", "cell")
 LOSS_WEIGHTINGS = ("uniform", "frequency", "sqrt")
 
@@ -230,7 +229,16 @@ class PinnedBatchPool:
 
 def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndarray]:
     def load_one(part: Path) -> dict[str, np.ndarray]:
-        return {name: np.load(part / f"{name}.npy") for name in names}
+        arrays: dict[str, np.ndarray] = {}
+        for name in names:
+            path = part / f"{name}.npy"
+            if name == "sample_weight" and not path.is_file():
+                continue
+            arrays[name] = np.load(path)
+        if "sample_weight" in names and "sample_weight" not in arrays:
+            count = len(next(iter(arrays.values())))
+            arrays["sample_weight"] = np.ones(count, dtype=np.float32)
+        return arrays
 
     if len(parts) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(parts))) as executor:
@@ -257,7 +265,13 @@ def batches(
     extra_names = (
         [name for name in weighter.required_arrays() if name not in names] if use_weights else []
     )
-    load_names = [*names, *extra_names]
+    has_sample_weight = any((part / "sample_weight.npy").is_file() for part in parts)
+    sample_weight_names = (
+        ["sample_weight"]
+        if has_sample_weight and "sample_weight" not in names and "sample_weight" not in extra_names
+        else []
+    )
+    load_names = [*names, *extra_names, *sample_weight_names]
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
         group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
@@ -424,6 +438,10 @@ def losses(
     """The mean loss of each head over the orders it applies to, and their number."""
     out = model(batch)
     order_weights = batch.get("order_weights")
+    sample_weight = batch.get("sample_weight")
+    if sample_weight is not None:
+        expanded = sample_weight.float().unsqueeze(1).expand_as(batch["orders_what"])
+        order_weights = expanded if order_weights is None else order_weights * expanded
     what = batch["orders_what"].long()
     valid = what >= 0
     kind = batch["orders_kind"].long()

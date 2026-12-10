@@ -297,3 +297,109 @@ def test_runs_ledger_and_overwrite_guard(directory, tmp_path):
     training.train(directory, out, config, log=lambda _: None, overwrite=True)
     entries = [json.loads(line) for line in ledger.read_text().splitlines()]
     assert len(entries) == 2
+
+
+def test_sample_weight_trains_and_stays_v4_backward_compatible(directory, tmp_path):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = training.make_model(manifest, training.Config(use_entities=False))
+    masks = training.mask_table(manifest, torch.device("cpu"))
+    names = training.array_names(False, True)
+    train_parts = training.parts_of(directory, "train")
+
+    # v4 cache without sample_weight.npy works with no sample_weight in batch.
+    for part in train_parts:
+        sw_path = part / "sample_weight.npy"
+        if sw_path.exists():
+            sw_path.unlink()
+    v4_batch = next(training.batches(train_parts, names, 16, np.random.default_rng(0), 1))
+    assert "sample_weight" not in v4_batch
+    v4_batch = training.with_strategy_kept(v4_batch, 1.0, 1.0)
+    v4_loss = training.losses(model, v4_batch, masks)["what"][0]
+    assert torch.isfinite(v4_loss)
+
+    # v5 cache with sample_weight.npy loads weights and changes weighted loss vs uniform.
+    for part in train_parts:
+        count = np.load(part / "what.npy").shape[0]
+        weights = np.ones(count, dtype=np.float32)
+        weights[::4] = samples.IDLE_SAMPLE_WEIGHT
+        np.save(part / "sample_weight.npy", weights)
+    v5_batch = next(training.batches(train_parts, names, 16, np.random.default_rng(0), 1))
+    assert "sample_weight" in v5_batch
+    assert float(v5_batch["sample_weight"].max()) == samples.IDLE_SAMPLE_WEIGHT
+    v5_batch = training.with_strategy_kept(v5_batch, 1.0, 1.0)
+    v5_loss = training.losses(model, v5_batch, masks)["what"][0]
+    assert torch.isfinite(v5_loss)
+    assert not torch.isclose(v5_loss, v4_loss)
+
+    # Also combines cleanly with per-order order_weights (outcome/action weights).
+    v5_batch["order_weights"] = torch.full_like(v5_batch["orders_what"], 2.0, dtype=torch.float32)
+    combined_loss = training.losses(model, v5_batch, masks)["what"][0]
+    assert torch.isfinite(combined_loss)
+    assert torch.isclose(combined_loss, v5_loss, atol=1e-5)
+
+
+def test_target_groups_separates_reclaim_unit_and_reclaim_feature():
+    units = 4
+    total = 10
+    kinds = torch.tensor(
+        [[samples.RECLAIM_UNIT, samples.RECLAIM_FEATURE, samples.RESURRECT, samples.REPAIR]],
+        dtype=torch.int8,
+    )
+    groups = training.target_groups(kinds, units, total)
+    assert groups[0, 0, :units].all() and not groups[0, 0, units:].any()
+    assert not groups[0, 1, :units].any() and groups[0, 1, units:].all()
+    assert not groups[0, 2, :units].any() and groups[0, 2, units:].all()
+    assert groups[0, 3, :units].all() and not groups[0, 3, units:].any()
+
+
+def test_export_validates_and_writes_v5_507_numeric_and_563_answers(tmp_path):
+    from reason8.policy import export
+
+    answers = [f"u{i}" for i in range(560)] + [
+        samples.RECLAIM_UNIT_ANSWER,
+        samples.STAY_IDLE,
+        "<unknown>",
+    ]
+    numeric = [f"n{i}" for i in range(502)] + list(samples.V5_NUMERIC)
+    categorical = {"faction": ["Armada", "Cortex"], "builder_kind": ["commander", "factory"]}
+    v5_inputs = {
+        "answers": answers,
+        "numeric": numeric,
+        "categorical": categorical,
+        "roles": ["mex", "lab", "other"],
+        "unit_types": ["armcom", "armlab", "armmex", "<radar>"],
+        "extractors": ["armmex"],
+    }
+    shape = network.Shape(
+        answers=563,
+        unit_types=4,
+        roles=3,
+        numeric=507,
+        categories=(3, 3),
+        entity=8,
+        entity_hidden=6,
+        type_embedding=4,
+        answer_embedding=5,
+        vector=7,
+        strategy=4,
+        torso=12,
+        query=4,
+        cell_hidden=6,
+        use_strategy=False,
+    )
+    model = network.Policy(shape).eval()
+    export.validate_inputs(shape, v5_inputs)
+    out_file = tmp_path / "v5.r8onnx"
+    written = export.write_file(
+        out_file, model, v5_inputs, {"name": "v5_mvp", "skill_quantiles": {}}
+    )
+    assert written > 0
+    header = export.read_header(out_file)
+    assert len(header["inputs"]["numeric"]) == 507
+    assert header["inputs"]["numeric"][-5:] == list(samples.V5_NUMERIC)
+    assert len(header["inputs"]["answers"]) == 563
+    assert header["inputs"]["answers"][-3:] == [
+        samples.RECLAIM_UNIT_ANSWER,
+        samples.STAY_IDLE,
+        "<unknown>",
+    ]
