@@ -296,10 +296,6 @@ gone only `unit`:
 : Something entered the reach of a rezbot waiting with nothing to do: the
   model decides for it again.
 
-`opening_over`
-: `factories`, `extractors`: the opening is over, and choices are drawn among
-  every answer of 10% or more from now on.
-
 `queued_left_out`
 : `answer`: a queued order whose target went away before it was sent.
 

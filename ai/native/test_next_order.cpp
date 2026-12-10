@@ -111,48 +111,6 @@ void TheMaskComesBeforeTheThreshold()
 	EXPECT(wind == 18);
 }
 
-void TheOpeningDrawsNearTheMostLikely()
-{
-	// the commander's first order of a real game: an extractor 0.74, a bot lab 0.22
-	const Answers answers = {{"armmex", 0.74f}, {"armlab", 0.22f}, {"armwin", 0.04f}};
-	std::map<std::string, int> drawn;
-	for (int index = 0; index < 100; ++index) {
-		const float uniform = (index + 0.5f) / 100;
-		const reason8::Choice loose = Choose(answers, Any, uniform);
-		EXPECT(loose.candidates == 2);
-		const reason8::Choice opening = Choose(answers, Any, uniform, reason8::CHOICE_THRESHOLD, reason8::OPENING_SHARE);
-		EXPECT(opening.outcome == Outcome::CHOSEN && opening.candidates == 1);
-		++drawn[opening.chosen.name];
-	}
-	EXPECT(drawn["armmex"] == 100);
-	// half the most likely or more stays possible: 0.5 and 0.3 of a 0.5, 0.3, 0.2 split
-	const Answers close = {{"a", 0.5f}, {"b", 0.3f}, {"c", 0.2f}};
-	EXPECT(Choose(close, Any, 0.99f, reason8::CHOICE_THRESHOLD, reason8::OPENING_SHARE).chosen.name == "b");
-	EXPECT(Choose(close, Any, 0.99f, reason8::CHOICE_THRESHOLD, reason8::OPENING_SHARE).candidates == 2);
-	// the share is of the most likely possible answer, after the mask
-	const reason8::Choice masked = Choose(answers, [](const std::string& name) { return name != "armmex"; }, 0.99f,
-		reason8::CHOICE_THRESHOLD, reason8::OPENING_SHARE);
-	EXPECT(masked.chosen.name == "armlab" && masked.candidates == 1);
-	// below the threshold the share changes nothing
-	Answers flat;
-	for (int index = 0; index < 12; ++index) {
-		flat.push_back({"unit" + std::to_string(index), 1.f});
-	}
-	EXPECT(Choose(flat, Any, 0.5f, reason8::CHOICE_THRESHOLD, reason8::OPENING_SHARE).outcome == Outcome::BELOW_THRESHOLD);
-}
-
-void TheOpeningEndsWithAFactoryAndThreeExtractors()
-{
-	EXPECT(!reason8::OpeningOver(0, 0, 0));
-	EXPECT(!reason8::OpeningOver(100, 1, 2));
-	EXPECT(!reason8::OpeningOver(100, 0, 5));
-	EXPECT(reason8::OpeningOver(100, 1, 3));
-	EXPECT(reason8::OpeningOver(100, 2, 7));
-	// or after two minutes, with or without them
-	EXPECT(!reason8::OpeningOver(reason8::OPENING_FRAMES - 1, 0, 0));
-	EXPECT(reason8::OpeningOver(reason8::OPENING_FRAMES, 0, 0));
-}
-
 void JobsAreKnown()
 {
 	EXPECT(reason8::IsJob("assist") && reason8::IsJob("resurrect"));
@@ -587,8 +545,6 @@ int main()
 	BelowThresholdNamesTheBest();
 	SamplesOnlyAboveTheThreshold();
 	TheMaskComesBeforeTheThreshold();
-	TheOpeningDrawsNearTheMostLikely();
-	TheOpeningEndsWithAFactoryAndThreeExtractors();
 	JobsAreKnown();
 	HistoryCountsStepsAndOrders();
 	HistoryChainsRuns();

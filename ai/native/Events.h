@@ -60,7 +60,6 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(order_wait, "unit unit_def builder_kind frames") \
 	KIND(tower_on_fight, "unit unit_def builder_kind") \
 	KIND(rezbot_woken, "unit unit_def builder_kind") \
-	KIND(opening_over, "factories extractors") \
 	KIND(queued_left_out, "unit answer") \
 	KIND(carried_out, "unit unit_def builder_kind answer chosen_frame queued") \
 	KIND(order_ended, "unit unit_def builder_kind answer end lasted") \

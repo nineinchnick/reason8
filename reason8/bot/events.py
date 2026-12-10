@@ -149,7 +149,6 @@ KINDS: dict[str, tuple[str, ...]] = {
     "order_wait": ("unit", "unit_def", "builder_kind", "frames"),
     "tower_on_fight": ("unit", "unit_def", "builder_kind"),
     "rezbot_woken": ("unit", "unit_def", "builder_kind"),
-    "opening_over": ("factories", "extractors"),
     "queued_left_out": ("unit", "answer"),
     "carried_out": ("unit", "unit_def", "builder_kind", "answer", "chosen_frame", "queued"),
     "order_ended": ("unit", "unit_def", "builder_kind", "answer", "end", "lasted"),
@@ -286,9 +285,9 @@ KINDS: dict[str, tuple[str, ...]] = {
     "capped": ("bytes",),
 }
 
-#: Kinds only older libraries logged, in the engine log alone: what `reason8.bot.engine_log`
-#: reads from their lines.
+#: Kinds only older libraries logged, in engine logs or historical event files.
 LEGACY_KINDS: dict[str, tuple[str, ...]] = {
+    "opening_over": ("factories", "extractors"),
     "helps_build": ("unit",),
     "on_spot": ("unit", "spot"),
     "model_orders_ended": ("reason", "detail"),
@@ -410,7 +409,7 @@ def parse_line(text: str) -> Event | None:
     if not isinstance(line, dict) or not all(name in line for name in ("v", *HEADER)):
         raise ValueError(f"not an event line: {text[:80]}")
     kind = line["kind"]
-    if kind not in KINDS:
+    if kind not in RECORDS:
         return None
     fields = {name: value for name, value in line.items() if name not in ("v", *HEADER)}
     return make(kind, int(line["frame"]), int(line["team"]), int(line["ai"]), **fields)

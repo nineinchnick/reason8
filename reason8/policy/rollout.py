@@ -4,9 +4,8 @@ In training and scoring the later orders of a batch are predicted with the playe
 orders of that batch given (teacher forcing). In the game the library feeds the policy its
 own: the answer it drew, and the place or target it chose for it
 (``ai/native/NextOrder.cpp``). `rollout` does the same on the steps of a split: for each
-order it draws the answer as the library does past the opening (the builder's mask,
-rescaled, among those of at least 10%; in the opening the library also leaves out those
-below half the most likely, `reason8.policy.draws`), takes the target, metal spot or
+order it draws the answer as the library does (the builder's mask, rescaled, among those
+of at least 10%), takes the target, metal spot or
 anchor and cell the policy finds most likely (the library takes the most likely one the
 game allows), gives that place to the next order, and draws the stop answer with the
 policy's probability, up to `SEQUENCE` orders.
