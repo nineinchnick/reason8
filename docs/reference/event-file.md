@@ -244,9 +244,9 @@ gone only `unit`:
   the same decision after an order that could not be given); `outcome`
   (`model_chose`, `below_threshold`, `nothing_possible`, `no_answers`);
   `answer` and `p` (the one chosen, or the most likely below the threshold);
-  `candidates` (answers at 10% or more), `possible` (after the mask),
-  `answers` (all); `top` (the five most likely possible, `[answer, p]`);
-  `held_back` (answers it could not carry out lately).
+  `candidates` (answers at 5% or more), `possible` (after the mask), `answers`
+  (all); `top` (the five most likely possible, `[answer, p]`); `held_back`
+  (answers it could not carry out lately).
 
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,

@@ -14,17 +14,17 @@ def test_a_share_of_the_top_leaves_out_the_outlier():
     # the commander's first order of a real game: an extractor 0.74, a bot lab 0.22
     probabilities = np.array([[0.74, 0.22, 0.04, 0.0, 0.0]])
     rules = draws.rules(probabilities)
-    assert rules["10%"][0].tolist() == [True, True, False, False, False]
-    assert rules["10% and 0.50 of the top"][0].tolist() == [True, False, False, False, False]
+    assert rules["5%"][0].tolist() == [True, True, False, False, False]
+    assert rules["5% and 0.50 of the top"][0].tolist() == [True, False, False, False, False]
     assert rules["the most likely"][0].tolist() == [True, False, False, False, False]
     # top-p 0.8 keeps the answers until 0.8 is reached, the one that reaches it included
-    assert rules["10% and top-p 0.8"][0].tolist() == [True, True, False, False, False]
+    assert rules["5% and top-p 0.8"][0].tolist() == [True, True, False, False, False]
 
 
 def test_measures_of_a_rule():
     probabilities = np.array([[0.6, 0.4, 0.0, 0.0, 0.0], [0.6, 0.4, 0.0, 0.0, 0.0]])
     truth = np.array([0, 1])
-    loose = draws.measures(probabilities, probabilities >= 0.1, truth)
+    loose = draws.measures(probabilities, probabilities >= 0.05, truth)
     assert loose["agree"] == 0.5  # (0.6 + 0.4) / 2
     assert loose["covered"] == 1.0
     assert loose["outlier"] == 0.0  # 0.4 is at least half of 0.6
@@ -83,5 +83,5 @@ def test_compare_reports_every_rule():
     assert found["steps"] == 3
     first = found["commander_decisions"][1]
     assert first["players"]["extractor"] == 1.0
-    assert first["rules"]["10% and 0.50 of the top"]["kinds"]["factory"] == 0.0
-    assert first["rules"]["10%"]["kinds"]["factory"] > 0.0
+    assert first["rules"]["5% and 0.50 of the top"]["kinds"]["factory"] == 0.0
+    assert first["rules"]["5%"]["kinds"]["factory"] > 0.0

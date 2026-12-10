@@ -17,7 +17,7 @@ Model: the model decides the next order of every idle builder of
   the bot for the whole game (ADR 0007). Its log says, per team, how often an
   idle builder needed an order and what came of it
   (`reason8.bot.next_order.summary`): an order the model chose and that was
-  carried out, chosen but not carried out, no answer of at least 10%, nothing
+  carried out, chosen but not carried out, no answer of at least 5%, nothing
   the builder could carry out, or no answer at all; how many orders ended at
   once (the builder idle again, or decided for again, within a second); by
   kind of answer, of builder and by game minute, how many orders the model

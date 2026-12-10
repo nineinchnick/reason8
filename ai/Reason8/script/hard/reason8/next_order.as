@@ -8,7 +8,7 @@
  * be read; otherwise BARb decides every order, as stock BARb. Our library
  * (ai/native/NextOrder.cpp) consults the model, which sees the team's whole state, about
  * the idle builder, removes the answers the builder can never carry out and those it could
- * not carry out in the last 30 s, rescales the rest and draws among those of at least 10%;
+ * not carry out in the last 30 s, rescales the rest and draws among those of at least 5%;
  * it chooses the place or target, sends the commands and follows the order to its end on a
  * task of its own, which BARb's managers leave alone. This script finds the AI's start
  * position and its usual metal spots for it, and calls it from the idle hooks of

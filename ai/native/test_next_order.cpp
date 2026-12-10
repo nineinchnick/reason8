@@ -65,7 +65,7 @@ void NoAnswersAndNothingPossible()
 void BelowThresholdNamesTheBest()
 {
 	Answers answers;
-	for (int index = 0; index < 12; ++index) {
+	for (int index = 0; index < 24; ++index) {
 		answers.push_back({"unit" + std::to_string(index), index == 3 ? 1.1f : 1.f});
 	}
 	const reason8::Choice choice = Choose(answers, Any, 0.5f);
@@ -76,31 +76,32 @@ void BelowThresholdNamesTheBest()
 
 void SamplesOnlyAboveTheThreshold()
 {
-	// after rescaling: a 0.5, b 0.3, c 0.15, d 0.05 (below 10%)
-	const Answers answers = {{"a", 10.f}, {"b", 6.f}, {"c", 3.f}, {"d", 1.f}};
+	// after rescaling: a 0.50, b 0.30, c 0.11, d 0.05 (at 5%), e 0.04 (below 5%)
+	const Answers answers = {{"a", 50.f}, {"b", 30.f}, {"c", 11.f}, {"d", 5.f}, {"e", 4.f}};
 	std::map<std::string, int> drawn;
-	const int draws = 9500;
+	const int draws = 9600;
 	for (int index = 0; index < draws; ++index) {
 		const float uniform = (index + 0.5f) / draws;
 		const reason8::Choice choice = Choose(answers, Any, uniform);
-		EXPECT(choice.outcome == Outcome::CHOSEN && choice.candidates == 3);
+		EXPECT(choice.outcome == Outcome::CHOSEN && choice.candidates == 4);
 		++drawn[choice.chosen.name];
 	}
-	EXPECT(drawn.count("d") == 0);
-	// in proportion among the candidates: 0.5, 0.3 and 0.15 of 0.95
+	EXPECT(drawn.count("e") == 0);
+	// in proportion among the candidates: 0.50, 0.30, 0.11 and 0.05 of 0.96
 	EXPECT(std::abs(drawn["a"] - 5000) <= 1);
 	EXPECT(std::abs(drawn["b"] - 3000) <= 1);
-	EXPECT(std::abs(drawn["c"] - 1500) <= 1);
+	EXPECT(std::abs(drawn["c"] - 1100) <= 1);
+	EXPECT(std::abs(drawn["d"] - 500) <= 1);
 	// the ends of the range stay inside it
 	EXPECT(Choose(answers, Any, 0.f).chosen.name == "a");
-	EXPECT(Choose(answers, Any, 0.99999f).chosen.name == "c");
-	EXPECT(Choose(answers, Any, 1.f).chosen.name == "c");
+	EXPECT(Choose(answers, Any, 0.99999f).chosen.name == "d");
+	EXPECT(Choose(answers, Any, 1.f).chosen.name == "d");
 }
 
 void TheMaskComesBeforeTheThreshold()
 {
-	// 0.09 is below the threshold, but becomes 0.18 once "assist" is removed
-	const Answers answers = {{"assist", 0.5f}, {"armmex", 0.41f}, {"armwin", 0.09f}};
+	// 0.04 is below the threshold, but becomes 0.08 once "assist" is removed
+	const Answers answers = {{"assist", 0.5f}, {"armmex", 0.46f}, {"armwin", 0.04f}};
 	int wind = 0;
 	for (int index = 0; index < 100; ++index) {
 		const reason8::Choice choice = Choose(answers, [](const std::string& name) { return name != "assist"; },
@@ -108,7 +109,7 @@ void TheMaskComesBeforeTheThreshold()
 		EXPECT(choice.candidates == 2);
 		wind += choice.chosen.name == "armwin";
 	}
-	EXPECT(wind == 18);
+	EXPECT(wind == 8);
 }
 
 void JobsAreKnown()
@@ -292,7 +293,7 @@ void AnAnswerNeverTriedIsNotHeldBack()
 void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 {
 	reason8::OrderBook book;
-	const Answers answers = {{"repair", 0.5f}, {"resurrect", 0.4f}, {"reclaim", 0.1f}};
+	const Answers answers = {{"repair", 0.5f}, {"resurrect", 0.46f}, {"reclaim", 0.04f}};
 	const auto possible = [&](const std::string& answer) { return !book.HeldBack(5, answer, 100); };
 	const auto first = Choose(answers, possible, 0.f);
 	EXPECT(first.outcome == Outcome::CHOSEN && first.chosen.name == "repair");
@@ -300,7 +301,7 @@ void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 	EXPECT(book.Failed(5, "repair", 100));  // no target: never given
 	const auto again = Choose(answers, possible, 0.f);
 	EXPECT(again.outcome == Outcome::CHOSEN && again.chosen.name == "resurrect");
-	EXPECT(Near(again.possible.front().probability, 0.8f));  // rescaled without repair
+	EXPECT(Near(again.possible.front().probability, 0.92f));  // rescaled without repair
 	EXPECT(again.candidates == 2);  // reclaim reaches the threshold once repair is out
 
 	// nothing is left once the only answer cannot be given: left to BARb
