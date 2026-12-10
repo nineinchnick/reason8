@@ -511,10 +511,10 @@ Carrying it out
     before and do not count, ADR 0004). The order history records one order,
     as the decision table does. A factory's reaction batch counts the units
     the order queued;
-  - a structure of a type the team is building already: help build it (repair
-    the unfinished structure) instead of starting another, a factory wherever
-    it is, any other structure within 600 of the builder (the distance within
-    which BARb's builders assist a factory);
+  - a structure of a type the team is building already (with the table model):
+    help build it (repair the unfinished structure) instead of starting
+    another, a factory wherever it is, any other structure within 600 of the
+    builder (the distance within which BARb's builders assist a factory);
   - an extractor: build it on a metal spot without an extractor of the team's
     side, or with one finished extractor of a lower tier, the team's own or an
     ally's, which the new one upgrades. An upgrade is ordered exactly on the
@@ -527,13 +527,12 @@ Carrying it out
     there, though the team is not told of its creation. A spot whose extractor
     is no worse than the new one, unfinished, or not the only one on it is not
     offered. The spot is also not taken by another order of the bot or refused
-    by the engine in the last 30 s, not in an ally's area (near an ally's
-    factory), one the game lets the extractor be built on, and one the builder
-    can reach safely. The usual spots of its position come first
-    (`metal_spots` in `next_order.json`, those no further from the AI's own
-    start than the farthest usual spot is from its position's start: a lobby
-    game with fewer players than positions starts a team hundreds of units
-    from the nearest position), then the nearest;
+    by the engine in the last 30 s, one the game lets the extractor be built
+    on, and one the builder can reach safely. The usual spots of its position
+    come first (`metal_spots` in `next_order.json`, those no further from the
+    AI's own start than the farthest usual spot is from its position's start:
+    a lobby game with fewer players than positions starts a team hundreds of
+    units from the nearest position), then the nearest;
   - a geothermal plant: build it on the nearest free vent, likewise;
   - any other structure: build it on the site BARb's site finder gives near
     the builder (within 1,600, facing the middle of the map, not overlapping a
@@ -638,10 +637,10 @@ The policy chooses among these candidates:
   whose spots the policy did not see) is placed again by the nearest
   candidate, since the policy's last decision is by then usually another
   builder's;
-- a structure of a type the team is already building is helped only for a
-  factory: the policy points at a structure to help build with the answer
-  `assist`, and a build order on an unfinished structure's place helps build
-  it.
+- a structure of a type the team is already building is not redirected to
+  help-build (including factories): the policy places its own structures,
+  points at a structure to help build with the answer `assist`, and a build
+  order on an unfinished structure's place helps build it.
 
 Batches
 : With the policy, an order can be the first of a batch, as a player's drag or

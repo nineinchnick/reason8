@@ -101,10 +101,11 @@ constexpr int ECONOMY_FRAMES = 30;
 const char* const DEFAULT_SKILL_QUANTILE = "0.9";
 /* Most units a team can have, for the buffer of getTeamUnits. */
 constexpr int MAX_TEAM_UNITS = 10000;
-/* A builder helps build a structure of the type it was ordered when the team is
- * building one this close to it: the distance within which BARb's builders assist
- * a factory (CEconomyManager::CheckMobileAssistRequired). Any factory under
- * construction is helped, wherever it is: a second one is never what was meant. */
+/* When the table model decides (no neural policy), a builder helps build a
+ * structure of the type it was ordered when the team is building one this
+ * close to it: the distance within which BARb's builders assist a factory
+ * (CEconomyManager::CheckMobileAssistRequired). Any factory under
+ * construction is helped, wherever it is. */
 constexpr float HELP_DISTANCE = 600.f;
 /* The most answers one decision tries: at most ten reach the choice's threshold
  * of 10%. */
@@ -1728,12 +1729,11 @@ private:
 			order.placed.mean = mean;
 			return order;
 		}
-		// a structure of this type the team is building: help build it. The policy
-		// points at a place itself, and at a structure to help build with the
-		// answer assist; a second factory is never what is meant
-		const bool isFactory = !built->GetBuildOptions().empty() && !built->IsMobile();
+		// for the table model, help build a structure of this type the team is
+		// already building; the neural policy places its own structures (including
+		// factories) and uses assist when it wants to help build
 		std::vector<Candidate> helped =
-			policyModel == nullptr || isFactory ? UnderConstruction(unit, built) : std::vector<Candidate>();
+			policyModel == nullptr ? UnderConstruction(unit, built) : std::vector<Candidate>();
 		if (!helped.empty()) {
 			order.command = Command::HELP_BUILD;
 			Take(order, request, Pick::TARGET, helped, reason, "");
@@ -2099,11 +2099,10 @@ private:
 	/* The metal spots an extractor `built` can go on: one without an extractor
 	 * of the team's side, or with a lesser one, the team's own or an ally's,
 	 * which it then goes exactly on to upgrade it (UseOfSpot); not taken by
-	 * another of our orders or refused
-	 * lately, not in an ally's area, one the game lets it be built on and one
-	 * the builder can reach safely; each with its rank among the usual spots.
-	 * An extractor stands on the spot nearest to it, as the game and BARb have
-	 * it, within the reach of an extractor. */
+	 * another of our orders or refused lately, one the game lets it be built on
+	 * and one the builder can reach safely; each with its rank among the usual
+	 * spots. An extractor stands on the spot nearest to it, as the game and
+	 * BARb have it, within the reach of an extractor. */
 	std::vector<Candidate> FreeSpots(CCircuitUnit* unit, CCircuitDef* built)
 	{
 		std::vector<Candidate> candidates;
@@ -2126,8 +2125,7 @@ private:
 			const springai::AIFloat3& spot = spots[index].position;
 			if (claims.TakenByOther(Pick::SPOT, index, unit->GetId())
 				|| batchTaken.Has(Pick::SPOT, index)
-				|| claims.IsRefused(Pick::SPOT, index, frame)
-				|| (circuit->IsAllyAware() && terrain->IsZoneAlly(spot))) {
+				|| claims.IsRefused(Pick::SPOT, index, frame)) {
 				continue;
 			}
 			const auto found = standing.find(index);
