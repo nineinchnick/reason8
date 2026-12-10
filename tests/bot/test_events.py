@@ -274,3 +274,27 @@ def test_a_model_record_names_the_state_format_of_its_entities():
     assert events.state_format(records, "policy") == 7
     assert events.state_format(records, "army") == 8
     assert events.state_format([], "army") == 7
+
+
+def test_legacy_opening_over_parses_from_event_file_and_engine_log(tmp_path):
+    event_file = tmp_path / "legacy.jsonl"
+    event_file.write_text(
+        '{"v":1,"frame":1800,"team":1,"ai":0,"kind":"opening_over","factories":1,"extractors":3}\n',
+        encoding="utf-8",
+    )
+    parsed = events.read_file(event_file)
+    assert parsed.unknown_kinds == {}
+    assert len(parsed.events) == 1
+    assert parsed.events[0] == events.make(
+        "opening_over",
+        1800,
+        1,
+        0,
+        factories=1,
+        extractors=3,
+    )
+    from_log = engine_log.next_order(
+        1, "the opening is over at frame 1800: 1 factories and 3 extractors"
+    )
+    assert from_log is not None and from_log.kind == "opening_over"
+    assert from_log.factories == 1 and from_log.extractors == 3

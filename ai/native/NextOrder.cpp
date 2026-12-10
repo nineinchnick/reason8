@@ -2944,11 +2944,10 @@ private:
 	{
 		const IdleBuilder& builder = last.builder;
 		const Answers& answers = last.answers;
-		const bool opening = InOpening();
 		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
 				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
 			},
-			std::uniform_real_distribution<float>(0.f, 1.f)(random), CHOICE_THRESHOLD, opening ? OPENING_SHARE : 0.f);
+			std::uniform_real_distribution<float>(0.f, 1.f)(random), CHOICE_THRESHOLD);
 		if (position > 1) {
 			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::batch_choice);
 			Unit(event, builder).Int("position", position).Str("outcome", events::Code(OutcomeName(choice.outcome)));
@@ -2987,36 +2986,6 @@ private:
 		book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
 		Busy(builder.unitId, builder.frame);
 		return choice.chosen.name;
-	}
-
-	/* Whether the team is in its opening: until it has OPENING_FACTORIES
-	 * factories and OPENING_EXTRACTORS extractors, finished or under
-	 * construction, for the first time, or until OPENING_FRAMES (ADR 0007).
-	 * The choice is then drawn only among answers close to the most likely
-	 * one. */
-	bool InOpening()
-	{
-		if (openingInPlace) {
-			return false;
-		}
-		const int frame = circuit->GetLastFrame();
-		if (frame == openingCheckedFrame) {
-			return true;  // counted this frame already
-		}
-		openingCheckedFrame = frame;
-		int factories = 0;
-		int extractors = 0;
-		for (const auto& [id, teamUnit] : circuit->GetTeamUnits()) {
-			CCircuitDef* def = teamUnit->GetCircuitDef();
-			extractors += def->IsMex();
-			factories += !def->GetBuildOptions().empty() && !def->IsMobile();
-		}
-		if (!OpeningOver(frame, factories, extractors)) {
-			return true;
-		}
-		openingInPlace = true;
-		Event(events::Kind::opening_over, frame).Int("factories", factories).Int("extractors", extractors);
-		return false;
 	}
 
 	int Id() const { return circuit->GetSkirmishAIId(); }
@@ -4174,8 +4143,6 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
-	bool openingInPlace = false;  // the team had its opening's factory and extractors (InOpening)
-	int openingCheckedFrame = -1;  // the frame InOpening last counted them
 	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
 	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
 	std::unordered_map<int, int> factoryRests;  // by factory: no guard until this frame (HELP_REST_FRAMES)
