@@ -604,7 +604,8 @@ uv run reason8 headless run --data-dir data/bar --threads 1 --snapshots \
     data/runs/team-isthmus/demos/*.sdfz
 uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
     --infolog data/runs/team-isthmus/infolog.txt \
-    --state data/runs/team-isthmus.state.jsonl
+    --state data/runs/team-isthmus.state.jsonl \
+    --max-decision-ms 50
 # --policy-table names another policy table than the current one, for a
 # policy trained on an earlier table
 # --state also compares the logged vector of the decision table's inputs,
@@ -615,13 +616,14 @@ uv run reason8 bot check data/runs/team-isthmus/demos/*.sdfz \
 
 With `--state`, `reason8 bot check` also computes the inputs of each decision
 the library logged again from the state file and says which differ
-([`in-game.md`](in-game.md#the-models-inputs)). `reason8 bot check` exits
-non-zero unless the AI loaded without errors, its command governor kept the
-budget and the model decided orders for every team. With `--state` the
-entities the library gave the policy and the army model are compared with
-those the state export gives, placed as the state format each model was
-trained on places them: the game's event file names it for each model
-(`state_format` of its `model` record).
+([`in-game.md`](in-game.md#the-models-inputs)). `--max-decision-ms 50` fails
+the check if any `slow_decision` event exceeds 50 ms (the Tier 0 stall gate).
+`reason8 bot check` exits non-zero unless the AI loaded without errors, its
+command governor kept the budget and the model decided orders for every team.
+With `--state` the entities the library gave the policy and the army model are
+compared with those the state export gives, placed as the state format each
+model was trained on places them: the game's event file names it for each
+model (`state_format` of its `model` record).
 
 ## Paired evaluation games
 
@@ -674,6 +676,20 @@ uv run reason8 eval breakdown data/eval/reason8-vs-barb \
 # human players on the same map, for comparison
 uv run reason8 eval breakdown --humans "Supreme Isthmus" --games 300 \
     --out data/eval/humans-supreme-isthmus/breakdown
+# fast real 8v8 opening/sea screen (--minutes 5, ~4–6 min) or Tier 2 macro
+# screen (--minutes 10.5, ~10 min)
+uv run reason8 eval games --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --seeds 6 --minutes 5 --jobs 6 \
+    --out data/eval/reason8-opening-screen
+# Phase 2 multi-map full-game confirmation (--maps all --full-game --minutes 45)
+uv run reason8 eval games --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --maps all --opponent BARbLimited --full-game --minutes 45 \
+    --seeds 10 --jobs 7 --out data/eval/reason8-vs-barblimited-full
+uv run reason8 eval report data/eval/reason8-vs-barblimited-full
 # the A/A test
 uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 # a change against the bot without it, played in the same batch
@@ -694,8 +710,12 @@ games, which show a raid or a push a few times a game at moments of their own:
 short games that start from a fixed base and a fixed enemy group
 ([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md),
 [`evaluation.md`](evaluation.md#scripted-scenarios)). The paired games still
-judge a change; the scenarios say whether the bot still defends. Do it before
-the 20 games of an army change, and after any change to see what it broke.
+judge a change; the scenarios say whether the bot still defends. Because
+"Scenario Loadout" places units at frame 0, synthetic mid-game scenarios reset
+`time_s = 0` and start with empty builder order history — use them for army,
+commander, and C++ checks, and prefer short real 8v8 games (`--minutes 5` or
+`--minutes 10.5`) for builder policy macro screening. Do it before the 20
+games of an army change, and after any change to see what it broke.
 
 ```mermaid
 sequenceDiagram
@@ -709,7 +729,7 @@ sequenceDiagram
     participant Compare as reason8 eval scenario-compare
     Person->>Scenario: all --out DIR, once per build
     Scenario->>File: map, minutes, units, the enemy's orders
-    loop each scenario, 10 games, one at a time
+    loop each scenario, 10 games, --jobs at once
         Scenario->>Engine: start script with the units as scenariooptions
         Game->>Engine: place every unit before the first frame
         Engine->>AI: its team's units, as in any game
@@ -728,10 +748,11 @@ uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" --army-model army_v6 \
     --engine-copy data/bar/engine-variants/reason8
 
-# every scenario, 10 games each, with the options of the paired games
+# every scenario, 10 games each, parallelized with --jobs 6 (~4 min for 30 games)
 uv run reason8 eval scenario all --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
+    --jobs 6 \
     --ai-option reaction_delays=off --ai-option command_budget=off \
     --ai-option batch_cap=1 --ai-option army_model=on \
     --out data/eval/scenarios/army-on
@@ -761,14 +782,15 @@ the state file of a game between AIs with `eval scenario-from-state` (the
 state of a replay is refused: nothing of players' games goes into a scenario)
 and edited by hand where the situation should differ.
 
-A game takes under a minute and 5.4 GB of memory. The games are played one at
-a time, and each waits until 8 GB are available (`--free-memory`); 10 games of
-the three scenarios take 23 minutes. A game with a `result.json` is not played
-again; the command prints the table of all games in the folder, and writes it
-as `spread.json`. After a new measure, `--measure-again` measures the games
-played before again from the files they kept. Every scenario game runs with
-the engine's cheats and god mode on, which the host needs to order the enemy's
-units; `result.json` says so.
+A game takes under a minute and 5.4 GB of memory. `--jobs N` (default 1) runs
+games in parallel while each waits until 8 GB are available (`--free-memory`);
+10 games of all three scenarios (30 games) take about 4 minutes at `--jobs 6`
+(about 23 minutes serially at `--jobs 1`). A game with a `result.json` is not
+played again; the command prints the table of all games in the folder, and
+writes it as `spread.json`. After a new measure, `--measure-again` measures
+the games played before again from the files they kept. Every scenario game
+runs with the engine's cheats and god mode on, which the host needs to order
+the enemy's units; `result.json` says so.
 
 ## Playing a lobby game with the bot
 

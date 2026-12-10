@@ -16,7 +16,7 @@ DuckDB workers never trigger out-of-memory kills.
 | ------------------------------- | ----------- | -------------- | -------- | ---------------------------------------- |
 | headless 8v8 game (to 20:30)    | ~1.2 cores  | 5.4–5.9 GB     | none     | 6–7 / 3–4 games                          |
 | headless replay re-simulation   | ~1.2 cores  | 5.4–6.8 GB     | none     | 6–7 / 3–4 games                          |
-| scripted scenario (1v1, 44 s)   | ~1 core     | 5.4 GB         | none     | 6–7 / 3–4 games once parallelized        |
+| scripted scenario (1v1, 44 s)   | ~1 core     | 5.4 GB         | none     | 6–7 / 3–4 games (`--jobs N`)             |
 | policy or army training (GPU)   | 2–4 loaders | 4–8 GB         | 2–6 GB   | 1 training per GPU                       |
 | DuckDB / Polars sample rebuilds | 2–4 / proc  | 2.5–4.5 GB     | none     | 4–6 / 2–4 procs (`POLARS_MAX_THREADS=4`) |
 
@@ -58,30 +58,36 @@ Notes on common traps:
 
 ## The four-tier fast-fail evaluation funnel
 
-A full 20-game paired comparison (or a 2-seed confirmation across both setups)
-takes 1–4 hours of headless CPU time, and built metal at 20:00 has a minimum
-detectable effect of ×1.38 in 20 games
+A full 20-game paired comparison (or a multi-map full-game run) takes 1–4
+hours of headless CPU time, and built metal at 20:00 has a minimum detectable
+effect of ×1.38 in 20 games
 ([`evaluation.md`](evaluation.md#telling-runs-apart)). Do not pay that cost on
-unscreened ideas. Move every change through four cheaper gates first:
+unscreened ideas. Move every change through cheaper gates first:
 
-| tier | check                                          | wall time | purpose and stop rule                                        |
-| ---- | ---------------------------------------------- | --------- | ------------------------------------------------------------ |
-| 0    | fast dev training + 1-game `bot check --state` | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls |
-| 1    | scripted scenarios (`eval scenario`)           | 4–23 min  | check fights and targeted regressions before 8v8 games       |
-| 2    | 12-game 10-minute screen (`--minutes 10.5`)    | ~10 min   | kill regressions early (stop if >8% behind or >2× overflow)  |
-| 3    | interleaved 20+20 games to 20:30 (or full)     | 45–90 min | confirm real winners with Student's *t* (`eval fights`)      |
+| tier | check                                                               | wall time | purpose and stop rule                                        |
+| ---- | ------------------------------------------------------------------- | --------- | ------------------------------------------------------------ |
+| 0    | fast dev training + 1-game `bot check --state --max-decision-ms 50` | 2–5 min   | verify loss trend, C++/Python input parity, no >50 ms stalls |
+| 1    | `eval scenario all --jobs 6` (30 games) or 8v8 `--minutes 5`        | 4–6 min   | scenarios for army/commander/C++; 5m 8v8 for opening/sea     |
+| 2    | 12-game 10-minute 8v8 screen (`--minutes 10.5`)                     | ~10 min   | kill macro regressions early (>8% behind or >2× overflow)    |
+| 3    | interleaved 20+20 games to 20:30 (`eval compare`)                   | 45–90 min | confirm economy/fight winners with Student's *t*             |
+| 4    | multi-map full-game (`--maps all --full-game --minutes 45`)         | 2–4 hr    | confirm `## By map` economy and `## Win rate` across maps    |
 
 Rules for applying the funnel:
 
 - **Screen training changes on a fast dev slice first** (for example, 600
   training games for 3 epochs) before launching a full-dataset multi-seed
   training.
-- **Play baseline and candidate in the same batch** (interleaved across the
-  same time window and host load), because between-run variance across nights
-  is 2–4× larger than within-run variance.
-- **Use `eval fights` (Student's *t*) rather than seed-paired bootstrap** when
-  comparing two runs, because games of the same seed diverge within seconds
-  and seed-paired bootstrap under-estimates uncertainty.
+- **Match the Tier 1 screen to what changed.** Synthetic mid-game scenarios
+  (`Scenario Loadout`) reset `time_s = 0` and builder order history, so they
+  are best for army, commander, and C++ execution checks; use real short 8v8
+  games (`--minutes 5` for ~4–6 min opening/sea checks, `--minutes 10.5` for
+  \~10 min Tier 2 macro checks) for builder policy macro screening.
+- **Play baseline and candidate in the same batch** with `eval compare`
+  (interleaved across the same time window and host load), because between-run
+  variance across nights is 2–4× larger than within-run variance.
+- **Use per-game Student's *t* (`eval report` and `eval fights`) rather than
+  seed-paired bootstrap**, because games of the same seed diverge within
+  seconds and seed-paired bootstrap under-estimates uncertainty.
 
 ## Expensive work to avoid
 
