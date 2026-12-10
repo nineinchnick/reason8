@@ -646,6 +646,63 @@ void ADamagedMobileBuilderRetreatsBelowThreshold()
 	EXPECT(!ShouldRetreatOnDamage(false, 0.2f, 0.8f, true));
 }
 
+void ABuilderWorkingOnALargeTargetIsNotStuck()
+{
+	using reason8::AnyOrderInWorkReach;
+	using reason8::WithinWorkReach;
+	using reason8::WorkReach;
+	constexpr float buildDistance = 112.f;
+	constexpr float margin = 64.f;
+	// large structure (e.g. T2 lab or T3 gantry with radius 115) at origin:
+	// standing at 220 is within buildDistance + targetRadius + margin (291), not stuck
+	const float largeRadius = 115.f;
+	EXPECT(WorkReach(buildDistance, largeRadius, margin) == 291.f);
+	EXPECT(WithinWorkReach(220.f, 0.f, 0.f, 0.f, buildDistance, largeRadius, margin));
+	EXPECT(!WithinWorkReach(500.f, 0.f, 0.f, 0.f, buildDistance, largeRadius, margin));
+	// small structure (radius 24) at origin: 220 exceeds 112 + 24 + 64 = 200
+	const float smallRadius = 24.f;
+	EXPECT(!WithinWorkReach(220.f, 0.f, 0.f, 0.f, buildDistance, smallRadius, margin));
+	EXPECT(WithinWorkReach(190.f, 0.f, 0.f, 0.f, buildDistance, smallRadius, margin));
+	// stuck check stays false while standing at 220 working on the large structure,
+	// and trips after STUCK_FRAMES when stranded at 500
+	OwnOrder largeOrder;
+	largeOrder.x = 0.f;
+	largeOrder.z = 0.f;
+	largeOrder.targetRadius = largeRadius;
+	largeOrder.lastX = 220.f;
+	largeOrder.lastZ = 0.f;
+	largeOrder.progressFrame = 100;
+	const bool workingAtEdge = WithinWorkReach(
+		220.f, 0.f, largeOrder.x, largeOrder.z, buildDistance, largeOrder.targetRadius, margin);
+	EXPECT(workingAtEdge);
+	EXPECT(!reason8::Stuck(largeOrder, 100 + reason8::STUCK_FRAMES, 220.f, 0.f, workingAtEdge));
+	largeOrder.lastX = 500.f;
+	largeOrder.progressFrame = 100;
+	const bool workingFarAway = WithinWorkReach(
+		500.f, 0.f, largeOrder.x, largeOrder.z, buildDistance, largeOrder.targetRadius, margin);
+	EXPECT(!workingFarAway);
+	EXPECT(reason8::Stuck(largeOrder, 100 + reason8::STUCK_FRAMES, 500.f, 0.f, workingFarAway));
+	// negative or zero radii and margins are clamped safely to zero
+	EXPECT(WorkReach(buildDistance, 0.f, margin) == buildDistance + margin);
+	EXPECT(WorkReach(buildDistance, -50.f, margin) == buildDistance + margin);
+	EXPECT(WorkReach(-10.f, -50.f, -5.f) == 0.f);
+	EXPECT(WithinWorkReach(176.f, 0.f, 0.f, 0.f, buildDistance, -50.f, margin));
+	EXPECT(!WithinWorkReach(177.f, 0.f, 0.f, 0.f, buildDistance, -50.f, margin));
+	// batch orders with mixed target radii: working on any order in the batch counts
+	OwnOrder smallOrder;
+	smallOrder.x = 0.f;
+	smallOrder.z = 0.f;
+	smallOrder.targetRadius = smallRadius;
+	OwnOrder largeQueued;
+	largeQueued.x = 0.f;
+	largeQueued.z = 500.f;
+	largeQueued.targetRadius = largeRadius;
+	EXPECT(AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 260.f, buildDistance, margin));
+	EXPECT(!AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 205.f, buildDistance, margin));
+	EXPECT(AnyOrderInWorkReach(smallOrder, {largeQueued}, 0.f, 195.f, buildDistance, margin));
+	EXPECT(!AnyOrderInWorkReach(smallOrder, {largeQueued}, 1000.f, 1000.f, buildDistance, margin));
+}
+
 }  // namespace
 
 int main()
@@ -678,6 +735,7 @@ int main()
 	AnIdleRezbotWaitsLongerEachTime();
 	ABuilderGivenAwayIsGoneButNotDestroyed();
 	ADamagedMobileBuilderRetreatsBelowThreshold();
+	ABuilderWorkingOnALargeTargetIsNotStuck();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

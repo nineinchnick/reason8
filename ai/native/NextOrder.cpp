@@ -120,8 +120,8 @@ constexpr float SITE_SHIFT = 256.f;
 /* A builder that can move looks for the target of a job this far around it:
  * about 40 s of a construction bot's travel, within BARb's 20 to 60 s. */
 constexpr float JOB_RADIUS = 1500.f;
-/* A builder is at its work when it is this much further than its build range
- * from the place or target: the target's own size. */
+/* A builder is at its work when it is within its build distance plus the
+ * target's radius plus this slack for elevation, turning, and pathing. */
 constexpr float REACH_MARGIN = 64.f;
 /* How many of a unit's commands are read to see whether its order's command
  * is with it: the engine may put a command of its own before it (a feature
@@ -1648,6 +1648,7 @@ private:
 			if (order.command == Command::GUARD) {
 				order.untilFrame = order.givenFrame + GUARD_FRAMES;
 			}
+			order.targetRadius = TargetRadius(order);
 			return order;
 		}
 		CCircuitDef* built = circuit->GetCircuitDef(answer.c_str());
@@ -1657,6 +1658,7 @@ private:
 		}
 		order.command = Command::BUILD;
 		order.built = answer;
+		order.targetRadius = std::max(0.f, built->GetRadius());
 		if (Kind(def) == FACTORY) {
 			order.pick = Pick::TARGET;  // made in the factory: no place to choose
 			const double mean = factoryCounts.Mean(answer, order.givenFrame / static_cast<double>(FRAMES_PER_SEC));
@@ -2633,14 +2635,118 @@ private:
 		return false;
 	}
 
-	/* Whether (x, z) is within `reach` of the place of the order or of an order
-	 * of its batch. */
-	static bool AtWork(const Given& given, float x, float z, float reach)
+	/* Looks up a live unit's current (x, z) and model radius, matching Recoil's
+	 * `buildeeRadius` (CUnit::PreInit). Returns false when the unit is gone or
+	 * unavailable so the caller can fall back to the order's stored coordinates
+	 * and radius. */
+	bool LiveUnitTarget(int targetUnitId, int frame, float& targetX, float& targetZ, float& targetRadius) const
 	{
-		auto isNear = [&](const OwnOrder& order) {
-			const float dx = x - order.x;
-			const float dz = z - order.z;
-			return dx * dx + dz * dz <= reach * reach;
+		if (targetUnitId < 0) {
+			return false;
+		}
+		if (circuit::CAllyUnit* target = circuit->GetFriendlyUnit(targetUnitId); target != nullptr) {
+			const springai::AIFloat3& targetPosition = target->GetPos(frame);
+			targetX = targetPosition.x;
+			targetZ = targetPosition.z;
+			if (CCircuitDef* targetDef = target->GetCircuitDef(); targetDef != nullptr) {
+				targetRadius = std::max(0.f, targetDef->GetRadius());
+			}
+			return true;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return false;
+		}
+		const int unitDefId = engine->Unit_getDef(Id(), targetUnitId);
+		if (unitDefId <= 0) {
+			return false;
+		}
+		float targetPosition[3] = {0.f, 0.f, 0.f};
+		engine->Unit_getPos(Id(), targetUnitId, targetPosition);
+		targetX = targetPosition[0];
+		targetZ = targetPosition[2];
+		targetRadius = std::max(0.f, engine->UnitDef_getRadius(Id(), unitDefId));
+		return true;
+	}
+
+	/* Estimated build radius of a feature (wreck, heap, rock, tree): uses the
+	 * resurrected unit's model radius when available (matches Recoil's
+	 * CFeature::buildeeRadius for wrecks), and at least half the feature's
+	 * footprint diagonal as a fallback for non-resurrectable features. */
+	float FeatureRadius(int featureId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr || featureId < 0) {
+			return 0.f;
+		}
+		float radius = 0.f;
+		const int resurrectDefId = engine->Feature_getResurrectDef(Id(), featureId);
+		if (resurrectDefId > 0) {
+			radius = std::max(radius, engine->UnitDef_getRadius(Id(), resurrectDefId));
+		}
+		const int featureDefId = engine->Feature_getDef(Id(), featureId);
+		if (featureDefId > 0) {
+			const float footprintX = static_cast<float>(engine->FeatureDef_getXSize(Id(), featureDefId));
+			const float footprintZ = static_cast<float>(engine->FeatureDef_getZSize(Id(), featureDefId));
+			const float halfDiagonal = 0.5f * static_cast<float>(SQUARE_SIZE) * std::hypot(footprintX, footprintZ);
+			radius = std::max(radius, halfDiagonal);
+		}
+		return radius;
+	}
+
+	/* Target's build radius when an order is prepared, stored on OwnOrder so
+	 * AtWork has it for both the first order and every order in its batch. */
+	float TargetRadius(const OwnOrder& order) const
+	{
+		switch (order.command) {
+			case Command::BUILD: {
+				CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
+				return built == nullptr ? 0.f : std::max(0.f, built->GetRadius());
+			}
+			case Command::HELP_BUILD:
+			case Command::REPAIR:
+			case Command::GUARD: {
+				float unusedX = 0.f;
+				float unusedZ = 0.f;
+				float radius = 0.f;
+				if (LiveUnitTarget(order.targetId, circuit->GetLastFrame(), unusedX, unusedZ, radius)) {
+					return radius;
+				}
+				return 0.f;
+			}
+			case Command::RECLAIM:
+			case Command::RESURRECT:
+				return FeatureRadius(order.targetId);
+			case Command::FIGHT:
+			case Command::WAIT:
+				return 0.f;
+		}
+		return 0.f;
+	}
+
+	/* Whether (x, z) is within working reach of the order or of an order of its
+	 * batch. Recoil's builder range is `buildDistance + buildeeRadius` (the
+	 * structure, unit or feature's model radius), plus REACH_MARGIN for 2D/3D
+	 * elevation and turning slack. */
+	bool AtWork(const Given& given, int frame, float x, float z, float buildDistance) const
+	{
+		const auto isNear = [&](const OwnOrder& order) {
+			float targetX = order.x;
+			float targetZ = order.z;
+			float targetRadius = order.targetRadius;
+			if (order.command == Command::BUILD) {
+				if (order.startedUnit >= 0) {
+					const SSkirmishAICallback* engine = Engine();
+					if (engine != nullptr && engine->Unit_getDef(Id(), order.startedUnit) > 0
+						&& engine->Unit_isBeingBuilt(Id(), order.startedUnit)) {
+						LiveUnitTarget(order.startedUnit, frame, targetX, targetZ, targetRadius);
+					}
+				}
+			} else if (order.command == Command::HELP_BUILD || order.command == Command::REPAIR
+				|| order.command == Command::GUARD) {
+				LiveUnitTarget(order.targetId, frame, targetX, targetZ, targetRadius);
+			}
+			return WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
 		};
 		return isNear(given.order) || std::any_of(given.batch.begin(), given.batch.end(), isNear);
 	}
@@ -2786,8 +2892,8 @@ private:
 				continue;
 			}
 			const springai::AIFloat3& position = unit->GetPos(frame);
-			const float reach = unit->GetCircuitDef()->GetBuildDistance() + REACH_MARGIN;
-			if (Stuck(order, frame, position.x, position.z, AtWork(given, position.x, position.z, reach))) {
+			const float buildDistance = unit->GetCircuitDef()->GetBuildDistance();
+			if (Stuck(order, frame, position.x, position.z, AtWork(given, frame, position.x, position.z, buildDistance))) {
 				ending.emplace_back(unit, End::STUCK);
 			}
 		}
