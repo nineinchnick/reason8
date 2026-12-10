@@ -42,12 +42,12 @@ Outputs, in ``--out``:
     seconds at which it started its first extractor, energy structure and factory
     (``first_extractor_seconds`` and so on; empty for none).
 
-With ``--summary`` it also prints, per AI and team at the last minute played up to 20
-(`summary`): extractors standing and lost, the value lost to the enemy at home (its base
-and its side of the map) and at the front (the middle and the enemy's side), the fighters'
-value standing, lost and killed of the enemy's, and the share of the land army's value
-that stood on the enemy's side, over every minute's snapshot; and when the team started its
-first extractor, energy structure and factory.
+With ``--summary`` it also prints, per AI and team at the last minute played (or up to
+``--minutes``) (`summary`): extractors standing and lost, the value lost to the enemy at home
+(its base and its side of the map) and at the front (the middle and the enemy's side), the
+fighters' value standing, lost and killed of the enemy's, and the share of the land army's
+value that stood on the enemy's side, over every minute's snapshot; and when the team started
+its first extractor, energy structure and factory.
 """
 
 from __future__ import annotations
@@ -271,7 +271,7 @@ def enemy_deaths(
 
 
 def game_breakdown(
-    stem: Path, kinds: pl.DataFrame, minutes: Sequence[int] = MINUTES
+    stem: Path, kinds: pl.DataFrame, minutes: Sequence[int] | None = None
 ) -> dict[str, pl.DataFrame]:
     """The deaths, minutes and starts of one game's state tables (see the module docstring)."""
     tables = {
@@ -344,7 +344,10 @@ def game_breakdown(
         "stood_seconds",
     )
 
-    wanted = [minute for minute in minutes if minute * 60 * GAME_SPEED <= last_frame]
+    if minutes is None:
+        wanted = list(range(1, last_frame // (60 * GAME_SPEED) + 1))
+    else:
+        wanted = [minute for minute in minutes if minute * 60 * GAME_SPEED <= last_frame]
     frames = pl.DataFrame({"minute": wanted}, schema={"minute": pl.Int32}).with_columns(
         (pl.col("minute") * 60 * GAME_SPEED).alias("at")
     )
@@ -724,12 +727,16 @@ def human_games(map_prefix: str, count: int, seed: int = 0) -> list[tuple[Path, 
 
 
 def build(
-    games: Sequence[tuple[Path, dict]], kinds: pl.DataFrame, out_dir: Path, log=print
+    games: Sequence[tuple[Path, dict]],
+    kinds: pl.DataFrame,
+    out_dir: Path,
+    log=print,
+    minutes: Sequence[int] | None = None,
 ) -> dict[str, Path]:
     parts: dict[str, list[pl.DataFrame]] = {"deaths": [], "minutes": [], "teams": []}
     for done, (stem, info) in enumerate(games, 1):
         try:
-            tables = game_breakdown(stem, kinds)
+            tables = game_breakdown(stem, kinds, minutes=minutes)
         except Exception as error:  # a broken game is reported and left out
             log(f"{info['game']}: {error}")
             continue
@@ -758,9 +765,9 @@ def build(
     return paths
 
 
-def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
+def summary(out_dir: Path, minute: int | None = None) -> dict[str, dict[str, float]]:
     """Per AI, the mean per team of what `--summary` prints (module docs), from the tables
-    `build` wrote to `out_dir`, at `minute` or each game's last minute before it."""
+    `build` wrote to `out_dir`, at `minute` (when given) or each game's last minute."""
     minutes = pl.read_parquet(out_dir / "minutes.parquet")
     deaths = pl.read_parquet(out_dir / "deaths.parquet")
     teams = pl.read_parquet(out_dir / "teams.parquet")
@@ -771,11 +778,8 @@ def summary(out_dir: Path, minute: int = 20) -> dict[str, dict[str, float]]:
     ]
     teams = teams.select("run", "game", "team", "ai", *firsts)
     key = ["run", "game", "team"]
-    last = (
-        minutes.filter(pl.col("minute") <= minute)
-        .group_by(key)
-        .agg(pl.col("minute").max().alias("minute"))
-    )
+    scoped = minutes.filter(pl.col("minute") <= minute) if minute is not None else minutes
+    last = scoped.group_by(key).agg(pl.col("minute").max().alias("minute"))
     at = minutes.join(last, on=[*key, "minute"])
     home = pl.col("place").is_in(["base", "own"])
     lost = deaths.join(last, on=key).filter(pl.col("frame") <= pl.col("minute") * 60 * GAME_SPEED)
@@ -842,6 +846,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--out", type=Path, required=True, help="where the tables go")
     parser.add_argument(
+        "--minutes",
+        type=int,
+        default=None,
+        help="measure every minute up to this one (default: every full minute in each game)",
+    )
+    parser.add_argument(
         "--summary",
         action="store_true",
         help="also print the army's measures per AI (extractors, losses, fighters)",
@@ -849,6 +859,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.minutes is not None and args.minutes < 1:
+        print("--minutes must be at least 1", file=sys.stderr)
+        return 1
     if args.humans:
         games = human_games(args.humans, args.games)
     else:
@@ -857,9 +870,12 @@ def run(args: argparse.Namespace) -> int:
         print("no games with state tables", file=sys.stderr)
         return 1
     kinds = kinds_table(game_unit_defs(args.data_dir, args.game))
-    paths = build(games, kinds, args.out, log=lambda message: print(message, file=sys.stderr))
+    minutes = tuple(range(1, args.minutes + 1)) if args.minutes is not None else None
+    paths = build(
+        games, kinds, args.out, log=lambda message: print(message, file=sys.stderr), minutes=minutes
+    )
     for path in paths.values():
         print(path)
     if args.summary:
-        print(json.dumps(summary(args.out), indent=1))
+        print(json.dumps(summary(args.out, minute=args.minutes), indent=1))
     return 0
