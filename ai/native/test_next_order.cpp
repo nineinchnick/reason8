@@ -352,6 +352,65 @@ void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 	EXPECT(none.outcome == Outcome::NOTHING_POSSIBLE);
 }
 
+void BudgetRefusalStopsDecisionWithoutHoldingBack()
+{
+	// Normal refusal in the same decision redraws and holds back the refused answer.
+	const reason8::FailureAction normalRedraw = reason8::DecisionFailure(true, false);
+	EXPECT(normalRedraw.continueDecision);
+	EXPECT(normalRedraw.holdFrames == reason8::NOT_GIVEN_FRAMES);
+	EXPECT(std::string(normalRedraw.then) == "drawn again");
+
+	// Normal refusal outside the same decision stops and waits, still holding back.
+	const reason8::FailureAction differentDecision = reason8::DecisionFailure(false, false);
+	EXPECT(!differentDecision.continueDecision);
+	EXPECT(differentDecision.holdFrames == reason8::NOT_GIVEN_FRAMES);
+	EXPECT(std::string(differentDecision.then) == "waits");
+
+	// Search-budget refusal stops redrawing, does not hold back, and waits.
+	const reason8::FailureAction budgetStop = reason8::DecisionFailure(true, true);
+	EXPECT(!budgetStop.continueDecision);
+	EXPECT(budgetStop.holdFrames == 0);
+	EXPECT(std::string(budgetStop.then) == "waits");
+
+	// Fallback behaves the same: normal refusal tries the next fallback, budget refusal waits.
+	const reason8::FailureAction fallbackContinue = reason8::FallbackFailure(false);
+	EXPECT(fallbackContinue.continueDecision);
+	EXPECT(fallbackContinue.holdFrames == reason8::NOT_GIVEN_FRAMES);
+	EXPECT(std::string(fallbackContinue.then) == "the next one falls back");
+
+	const reason8::FailureAction fallbackStop = reason8::FallbackFailure(true);
+	EXPECT(!fallbackStop.continueDecision);
+	EXPECT(fallbackStop.holdFrames == 0);
+	EXPECT(std::string(fallbackStop.then) == "waits");
+
+	// Draw 1 ("corafus") fails with no site -> held back and redrawn.
+	// Draw 2 ("corgant") fails with search-budget refusal -> pending cleared, not held back,
+	// so after waiting 30 frames the builder can retry "corgant" while "corafus" stays held back.
+	reason8::OrderBook book;
+	const Answers answers = {{"corafus", 0.5f}, {"corgant", 0.35f}, {"assist", 0.15f}};
+	const int decisionFrame = 1000;
+	const auto first = Choose(
+		answers, [&](const std::string& answer) { return !book.HeldBack(9, answer, decisionFrame); }, 0.f);
+	EXPECT(first.outcome == Outcome::CHOSEN && first.chosen.name == "corafus");
+	book.Chosen(9, first.chosen.name, decisionFrame);
+	EXPECT(book.Failed(9, "corafus", decisionFrame, normalRedraw.holdFrames));
+
+	const auto second = Choose(
+		answers, [&](const std::string& answer) { return !book.HeldBack(9, answer, decisionFrame); }, 0.f);
+	EXPECT(second.outcome == Outcome::CHOSEN && second.chosen.name == "corgant");
+	book.Chosen(9, second.chosen.name, decisionFrame);
+	EXPECT(book.Failed(9, "corgant", decisionFrame, budgetStop.holdFrames));
+	EXPECT(!book.TakePending(9));
+	EXPECT(!book.HeldBack(9, "corgant", decisionFrame));
+	EXPECT(book.HeldBack(9, "corafus", decisionFrame + 30));
+	EXPECT(!book.HeldBack(9, "corgant", decisionFrame + 30));
+
+	// Retry 30 frames later with a fresh budget picks "corgant" directly.
+	const auto retry = Choose(
+		answers, [&](const std::string& answer) { return !book.HeldBack(9, answer, decisionFrame + 30); }, 0.f);
+	EXPECT(retry.outcome == Outcome::CHOSEN && retry.chosen.name == "corgant");
+}
+
 void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 {
 	reason8::DyingUnits dying;
@@ -543,6 +602,7 @@ int main()
 	AnOrderNotGivenIsHeldBackUntilTheNextDecision();
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
+	BudgetRefusalStopsDecisionWithoutHoldingBack();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();

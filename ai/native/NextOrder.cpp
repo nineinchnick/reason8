@@ -588,10 +588,13 @@ public:
 	}
 
 	/* The order `order` that Decide chose for the unit cannot be given (`reason`):
-	 * it is held back as an order not carried out is, and the choice is drawn again
-	 * in the same decision, from the same answers without it and without the others
-	 * held back, rescaled, as if the mask had removed it (ADR 0007). Returns the
-	 * order drawn, or "" when none is left: the unit then waits. */
+	 * when the site-search budget refused it, we did not learn that no site
+	 * exists, so it is not held back and nothing else is drawn in this
+	 * exhausted decision: the unit waits for a fresh budget. Otherwise it is
+	 * held back as an order not carried out is, and the choice is drawn again
+	 * in the same decision, from the same answers without it and without the
+	 * others held back, rescaled, as if the mask had removed it (ADR 0007).
+	 * Returns the order drawn, or "" when none is left or the unit waits. */
 	std::string DecideWithout(CCircuitUnit* unit, const std::string& order, const std::string& reason)
 	{
 		if (!on || unit == nullptr) {
@@ -599,10 +602,9 @@ public:
 		}
 		const int frame = circuit->GetLastFrame();
 		const bool isSameDecision = last.builder.unitId == unit->GetId() && last.builder.frame == frame;
-		// refused for the search budget: held back for the rest of this frame only
-		const bool refused = reason == SEARCH_REFUSED_REASON;
-		Fail(unit->GetId(), order, reason, isSameDecision ? "drawn again" : "waits", refused ? 1 : NOT_GIVEN_FRAMES);
-		return isSameDecision ? Choose(unit->GetCircuitDef(), "drawn again: ") : "";
+		const FailureAction action = DecisionFailure(isSameDecision, reason == SEARCH_REFUSED_REASON);
+		Fail(unit->GetId(), order, reason, action.then, action.holdFrames);
+		return action.continueDecision ? Choose(unit->GetCircuitDef(), "drawn again: ") : "";
 	}
 
 	/* BARb gave `task` to a unit the model did not decide for: an order of the bot
@@ -805,7 +807,7 @@ public:
 			}
 			Event(events::Kind::not_tried).Int("unit", unit->GetId()).Str("answer", answer).Int("draws", MAX_DRAWS);
 		}
-		if (!order && lastOutcome != Outcome::NO_ANSWERS) {
+		if (!order && !decisionSearchRefused && lastOutcome != Outcome::NO_ANSWERS) {
 			order = FallBack(unit);
 		}
 		phases.fellBack = phases.batched = Since(phases);
@@ -817,7 +819,7 @@ public:
 			wait.command = Command::WAIT;
 			// a search the budget refused: the site may be searched for next frame
 			int frames = decisionSearchRefused ? SEARCH_REFUSED_WAIT_FRAMES : NOTHING_WAIT_FRAMES;
-			if (IsRezbot(unit->GetCircuitDef())) {
+			if (!decisionSearchRefused && IsRezbot(unit->GetCircuitDef())) {
 				RezbotWait& waiting = rezbotWaits[unit->GetId()];
 				frames = RezbotWaitFrames(++waiting.times);
 				waiting.inReach = TargetsInReach(unit);
@@ -954,9 +956,11 @@ public:
 			std::string reason;
 			std::optional<OwnOrder> order = Prepare(unit, answer.name, reason);
 			if (!order) {
-				// refused for the search budget: held back for the rest of this frame only
-				Fail(unit->GetId(), answer.name, reason, "the next one falls back",
-					reason == SEARCH_REFUSED_REASON ? 1 : NOT_GIVEN_FRAMES);
+				const FailureAction action = FallbackFailure(reason == SEARCH_REFUSED_REASON);
+				Fail(unit->GetId(), answer.name, reason, action.then, action.holdFrames);
+				if (!action.continueDecision) {
+					return std::nullopt;
+				}
 				continue;
 			}
 			Unit(Event(events::Kind::fell_back, builder.frame), builder)
