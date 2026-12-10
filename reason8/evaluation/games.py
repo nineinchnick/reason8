@@ -49,7 +49,7 @@ import shutil
 import threading
 import time
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import zip_longest
@@ -103,6 +103,55 @@ TEAM_SCHEMA = {
     "built_energy": pl.Float64,
     "units": pl.Int32,
 }
+
+
+SKIRMISH_AI_DIR = Path("AI") / "Skirmish"
+AI_INFO_NAME = "AIInfo.lua"
+_SHORT_NAME_PATTERN = re.compile(
+    r"key\s*=\s*['\"]shortName['\"]\s*,\s*value\s*=\s*['\"]([^'\"]+)['\"]"
+)
+
+
+def installed_ais(engine_dir: Path) -> set[str]:
+    """Skirmish AI short names installed under ``<engine_dir>/AI/Skirmish/<ShortName>/<version>/``.
+
+    Recoil only discovers Skirmish AIs at that exact two-level depth (an ``AIInfo.lua`` inside
+    ``<ShortName>/<version>/``), so deeper nested copies are intentionally ignored.
+    """
+    skirmish_dir = engine_dir / SKIRMISH_AI_DIR
+    if not skirmish_dir.is_dir():
+        return set()
+    found: set[str] = set()
+    for info_path in skirmish_dir.glob(f"*/*/{AI_INFO_NAME}"):
+        if not info_path.is_file():
+            continue
+        content = info_path.read_text(encoding="utf-8", errors="replace")
+        match = _SHORT_NAME_PATTERN.search(content)
+        found.add(match.group(1) if match else info_path.parent.parent.name)
+    return found
+
+
+def require_installed_ais(engine_dir: Path, names: Iterable[str]) -> None:
+    """Verify every AI in `names` is installed in `engine_dir`, or fail before launching games."""
+    available = installed_ais(engine_dir)
+    missing = [name for name in dict.fromkeys(names) if name not in available]
+    if not missing:
+        return
+    skirmish_dir = engine_dir / SKIRMISH_AI_DIR
+    installed_text = ", ".join(sorted(available)) if available else "(none)"
+    message = (
+        f"Skirmish AI(s) not installed in {engine_dir} ({skirmish_dir}): "
+        f"{', '.join(missing)}. "
+        f"Installed AIs: {installed_text}. "
+        "Recoil would otherwise silently fall back to NullAI."
+    )
+    if "BARbLimited" in missing:
+        message += (
+            " Install BARbLimited with: "
+            "reason8 bot build --limits-only --short-name BARbLimited "
+            f"--skirmish-dir {skirmish_dir}"
+        )
+    raise FileNotFoundError(message)
 
 
 def map_slug(map_name: str) -> str:
@@ -695,7 +744,12 @@ def add_compare_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
-    engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
+    engine_dir = (
+        Path(args.engine_dir).resolve()
+        if args.engine_dir
+        else headless_run.find_engine(data_dir, None)
+    )
+    require_installed_ais(engine_dir, (args.ai, args.opponent))
     unit_defs = game_unit_defs(data_dir, args.game)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
     full_game = getattr(args, "full_game", False)
@@ -754,6 +808,12 @@ def run_compare(args: argparse.Namespace) -> int:
     shared_engine = Path(args.engine_dir).resolve() if args.engine_dir else None
     engine_a = Path(args.engine_dir_a).resolve() if args.engine_dir_a else shared_engine
     engine_b = Path(args.engine_dir_b).resolve() if args.engine_dir_b else shared_engine
+    if engine_a is None or engine_b is None:
+        default_engine = headless_run.find_engine(data_dir, None)
+        engine_a = engine_a or default_engine
+        engine_b = engine_b or default_engine
+    require_installed_ais(engine_a, (args.ai_a, args.opponent))
+    require_installed_ais(engine_b, (args.ai_b, args.opponent))
     unit_defs = game_unit_defs(data_dir, args.game)
     seeds = parse_seeds(args.seeds)
     sides = tuple(args.sides)

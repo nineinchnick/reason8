@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import threading
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -22,11 +23,13 @@ from reason8.evaluation.games import (
     add_arguments,
     collect,
     game_specs,
+    installed_ais,
     interleave_tasks,
     map_slug,
     measure_again_many,
     parse_seeds,
     read_outcome,
+    require_installed_ais,
     resolve_maps,
     resolve_timing,
     team_measures,
@@ -195,9 +198,33 @@ def test_interleave_tasks_alternates_baseline_and_candidate(tmp_path):
     ]
 
 
+def install_fake_ai(
+    engine_dir: Path, short_name: str, version: str = "0.1", *, info_short_name: str | None = None
+) -> Path:
+    """Create a minimal ``AI/Skirmish/<short_name>/<version>/AIInfo.lua`` under `engine_dir`."""
+    ai_dir = engine_dir / "AI" / "Skirmish" / short_name / version
+    ai_dir.mkdir(parents=True, exist_ok=True)
+    declared = short_name if info_short_name is None else info_short_name
+    ai_info = ai_dir / "AIInfo.lua"
+    ai_info.write_text(
+        "local infos = {\n"
+        f"\t{{ key = 'shortName', value = '{declared}' }},\n"
+        f"\t{{ key = 'version', value = '{version}' }},\n"
+        "}\n"
+        "return infos\n",
+        encoding="utf-8",
+    )
+    return ai_info
+
+
 def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(tmp_path, monkeypatch):
     out_a = tmp_path / "baseline"
     out_b = tmp_path / "candidate"
+    default_engine = tmp_path / "engine" / "recoil_test"
+    default_engine.mkdir(parents=True)
+    (default_engine / "spring-headless").write_text("", encoding="utf-8")
+    install_fake_ai(default_engine, "Reason8")
+    install_fake_ai(default_engine, "BARb", version="stable")
     monkeypatch.setattr(evaluation_games, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
 
     memory_checks: list[float] = []
@@ -632,3 +659,140 @@ def test_win_rate_lines_and_per_map_breakdown(tmp_path):
     # Per-map rows present
     assert "| Rosetta 1.4.4" in text
     assert "| Supreme Isthmus v2.1" in text
+
+
+def test_installed_ais_and_require_installed_ais_valid_engine(tmp_path):
+    engine_dir = tmp_path / "engine"
+    install_fake_ai(engine_dir, "Reason8", version="0.1")
+    install_fake_ai(engine_dir, "BARb", version="stable")
+    install_fake_ai(engine_dir, "BARbLimited", version="0.1")
+    install_fake_ai(engine_dir, "NullAI", version="0.1")
+
+    assert installed_ais(engine_dir) == {"Reason8", "BARb", "BARbLimited", "NullAI"}
+    require_installed_ais(engine_dir, ("Reason8", "BARbLimited"))
+    require_installed_ais(engine_dir, ("BARb", "BARb"))
+
+    # ShortName matching is case-sensitive in Recoil.
+    with pytest.raises(FileNotFoundError, match="barblimited"):
+        require_installed_ais(engine_dir, ("barblimited",))
+
+
+def test_eval_games_fails_loudly_when_opponent_missing(tmp_path, monkeypatch):
+    engine_dir = tmp_path / "engine"
+    install_fake_ai(engine_dir, "Reason8", version="0.1")
+    install_fake_ai(engine_dir, "BARb", version="stable")
+
+    play_called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal play_called
+        play_called = True
+        raise AssertionError("play_game should not be called when an AI is missing")
+
+    monkeypatch.setattr(evaluation_games, "play_game", fail_if_called)
+
+    args = argparse.Namespace(
+        data_dir=str(tmp_path),
+        game="BAR",
+        engine_dir=str(engine_dir),
+        map="Supreme Isthmus v2.1",
+        maps=None,
+        ai="Reason8",
+        opponent="BARbLimited",
+        sides=("Armada", "Cortex"),
+        seeds="1",
+        minutes=20.5,
+        jobs=1,
+        timeout=10,
+        ai_option=[],
+        out=tmp_path / "out",
+    )
+    with pytest.raises(FileNotFoundError) as exc_info:
+        evaluation_games.run(args)
+
+    message = str(exc_info.value)
+    assert "BARbLimited" in message
+    assert str(engine_dir.resolve()) in message
+    assert "BARb, Reason8" in message
+    assert (
+        "reason8 bot build --limits-only --short-name BARbLimited "
+        f"--skirmish-dir {engine_dir.resolve() / 'AI' / 'Skirmish'}"
+    ) in message
+    assert not play_called
+
+
+def test_eval_compare_fails_loudly_when_ai_missing_in_either_engine(tmp_path, monkeypatch):
+    engine_a = tmp_path / "engine-a"
+    engine_b = tmp_path / "engine-b"
+    install_fake_ai(engine_a, "Reason8", version="0.1")
+    install_fake_ai(engine_a, "BARb", version="stable")
+    install_fake_ai(engine_b, "BARb", version="stable")
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("play_game should not be called when an AI is missing")
+
+    monkeypatch.setattr(evaluation_games, "play_game", fail_if_called)
+
+    def make_args(*, ai_a: str, ai_b: str, dir_a: Path, dir_b: Path) -> argparse.Namespace:
+        return argparse.Namespace(
+            data_dir=str(tmp_path),
+            game="BAR",
+            engine_dir=None,
+            engine_dir_a=str(dir_a),
+            engine_dir_b=str(dir_b),
+            map="Supreme Isthmus v2.1",
+            maps=None,
+            opponent="BARb",
+            sides=("Armada", "Cortex"),
+            seeds="1",
+            minutes=20.5,
+            jobs=1,
+            timeout=10,
+            ai_a=ai_a,
+            ai_option_a=[],
+            out_a=tmp_path / "out-a",
+            ai_b=ai_b,
+            ai_option_b=[],
+            out_b=tmp_path / "out-b",
+        )
+
+    # Missing AI in engine_dir_b
+    with pytest.raises(FileNotFoundError) as exc_b:
+        evaluation_games.run_compare(
+            make_args(ai_a="Reason8", ai_b="Reason8", dir_a=engine_a, dir_b=engine_b)
+        )
+    assert "Reason8" in str(exc_b.value)
+    assert str(engine_b.resolve()) in str(exc_b.value)
+    assert "Installed AIs: BARb" in str(exc_b.value)
+
+    # Missing AI in engine_dir_a
+    with pytest.raises(FileNotFoundError) as exc_a:
+        evaluation_games.run_compare(
+            make_args(ai_a="Reason8", ai_b="BARb", dir_a=engine_b, dir_b=engine_a)
+        )
+    assert "Reason8" in str(exc_a.value)
+    assert str(engine_b.resolve()) in str(exc_a.value)
+
+
+def test_installed_ais_ignores_nested_skirmish_directory(tmp_path):
+    engine_dir = tmp_path / "engine"
+    install_fake_ai(engine_dir, "Reason8", version="0.1")
+    nested = (
+        engine_dir
+        / "AI"
+        / "Skirmish"
+        / "BARbLimited"
+        / "0.1"
+        / "BARbLimited"
+        / "0.1"
+        / "AIInfo.lua"
+    )
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "local infos = { { key = 'shortName', value = 'BARbLimited' } }\nreturn infos\n",
+        encoding="utf-8",
+    )
+
+    assert installed_ais(engine_dir) == {"Reason8"}
+    with pytest.raises(FileNotFoundError, match="BARbLimited"):
+        require_installed_ais(engine_dir, ("Reason8", "BARbLimited"))
