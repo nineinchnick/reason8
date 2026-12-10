@@ -204,6 +204,7 @@ struct OwnOrder {
 	bool forAlly = false;  // an extractor ordered on an ally's: the ally's from its start
 	float x = 0.f;       // the place, or the target's position
 	float z = 0.f;
+	float targetRadius = 0.f;  // target's build radius, for working-reach checks
 	int facing = -1;
 	Pick pick = Pick::TARGET;
 	std::string place;   // how the place or target was chosen, for the log
@@ -418,6 +419,38 @@ inline bool RefusedNear(const OwnOrder& order, float x, float z, float radius)
 		}
 	}
 	return false;
+}
+
+/* How far from a target's centre a builder may stand while working on it:
+ * Recoil checks `buildDistance + targetRadius` (the structure, unit or
+ * feature's model radius), plus `margin` for 2D/3D elevation and turning
+ * slack. Negative inputs are clamped to zero. */
+inline float WorkReach(float buildDistance, float targetRadius, float margin)
+{
+	return std::max(0.f, buildDistance) + std::max(0.f, targetRadius) + std::max(0.f, margin);
+}
+
+/* Whether a builder at (builderX, builderZ) is within working reach of a
+ * target of `targetRadius` centred at (targetX, targetZ). */
+inline bool WithinWorkReach(float builderX, float builderZ, float targetX, float targetZ,
+	float buildDistance, float targetRadius, float margin)
+{
+	const float reach = WorkReach(buildDistance, targetRadius, margin);
+	const float deltaX = builderX - targetX;
+	const float deltaZ = builderZ - targetZ;
+	return deltaX * deltaX + deltaZ * deltaZ <= reach * reach;
+}
+
+/* Whether a builder at (builderX, builderZ) is within working reach of
+ * `first` or any order in `batch`, using each order's stored position and
+ * `targetRadius`. */
+inline bool AnyOrderInWorkReach(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+	float builderX, float builderZ, float buildDistance, float margin)
+{
+	const auto isNear = [&](const OwnOrder& order) {
+		return WithinWorkReach(builderX, builderZ, order.x, order.z, buildDistance, order.targetRadius, margin);
+	};
+	return isNear(first) || std::any_of(batch.begin(), batch.end(), isNear);
 }
 
 /* Whether `order`'s builder has made no progress for STUCK_FRAMES at `frame`:
