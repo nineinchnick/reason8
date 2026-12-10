@@ -34,6 +34,7 @@ array<string> batchKinds;  // mean units started per look, by kind (BATCHES)
 array<float> batchMeans;
 array<int> waitingUnits;  // units waiting out a delay, and when it ends
 array<int> releaseFrames;
+array<IUnitTask@> waitingTasks;
 
 void ReadReactions()
 {
@@ -99,6 +100,7 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 			return releaseFrames[waiting] - ai.frame;
 		waitingUnits.removeAt(waiting);
 		releaseFrames.removeAt(waiting);
+		waitingTasks.removeAt(waiting);
 		return 0;
 	}
 	const int busy = busyUnits.find(unit.id);
@@ -110,8 +112,31 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 		return 0;
 	waitingUnits.insertLast(unit.id);
 	releaseFrames.insertLast(ai.frame + frames);
+	waitingTasks.insertLast(null);
 	LogWaitEvent(unit.id, frames);
 	return frames;
+}
+
+// Records the wait task holding `unitId` so aborting it (e.g. to retreat) clears the wait.
+void WaitGiven(int unitId, IUnitTask@ task)
+{
+	const int waiting = waitingUnits.find(unitId);
+	if (waiting >= 0)
+		@waitingTasks[waiting] = task;
+}
+
+// Clears any pending or active reaction wait for `unitId` (e.g. when retreating).
+void CancelReactionWait(int unitId)
+{
+	const int waiting = waitingUnits.find(unitId);
+	if (waiting >= 0) {
+		waitingUnits.removeAt(waiting);
+		releaseFrames.removeAt(waiting);
+		waitingTasks.removeAt(waiting);
+	}
+	const int busy = busyUnits.find(unitId);
+	if (busy >= 0)
+		busyUnits.removeAt(busy);
 }
 
 // Called with the task an idle unit got, to know whose task it is when it finishes.
@@ -151,6 +176,16 @@ int DrawBatch(const string& in kind)
 // batch is used up, the unit's next idle draws a delay.
 void TaskEnded(IUnitTask@ task, bool done)
 {
+	if (task is null)
+		return;
+	for (uint i = 0; i < waitingTasks.length(); ++i) {
+		if (waitingTasks[i] !is task)
+			continue;
+		waitingUnits.removeAt(i);
+		releaseFrames.removeAt(i);
+		waitingTasks.removeAt(i);
+		return;
+	}
 	for (uint i = 0; i < givenTasks.length(); ++i) {
 		if (givenTasks[i] !is task)
 			continue;
