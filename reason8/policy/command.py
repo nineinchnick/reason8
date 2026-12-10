@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v4/
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v5/
     uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation

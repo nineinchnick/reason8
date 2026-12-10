@@ -65,3 +65,68 @@ def test_compare_counts_what_differs():
     # the export has no extractor on the spot, the log the team's own
     assert found["spots_matched"] == 1 and found["spot_states_equal_share"] == 0.0
     assert found["spot_metal_equal_share"] == 1.0
+
+
+def test_compare_v5_scalars_verifies_all_five_with_parity():
+    from reason8.context import factory_state
+
+    def frame(name, rows):
+        schema = entities.TIMELINES[name]
+        return (
+            pl.DataFrame(rows, schema=schema, orient="row") if rows else pl.DataFrame(schema=schema)
+        )
+
+    # Team 0 has 1 finished armlab (id 10), 1 unfinished armshltx (id 20, build_pct=40%),
+    # and 1 unfinished armmex (id 30, build_pct=50%).
+    tables = {
+        "units": frame(
+            "units",
+            [
+                (0, 10, "armlab", 0, 100, 100, 0, 10, None, False),
+                (0, 20, "armshltx", 0, 200, 100, 20, None, None, False),
+                (0, 30, "armmex", 0, 300, 100, 20, None, None, False),
+            ],
+        ),
+        "places": frame("places", []),
+        "builds": pl.DataFrame(
+            [(0, 20, 30, 40), (0, 30, 30, 50)],
+            schema=entities.BUILD_SCHEMA,
+            orient="row",
+        ),
+        "features": frame("features", []),
+        "reclaim": frame("reclaim", []),
+        "sight": frame("sight", []),
+        "work": frame("work", []),
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(
+        tables, {0: 0}, spots, ["armlab", "armshltx", "armmex"], ["armmex"]
+    )
+    type_moves = np.array([False, False, False], dtype=bool)
+    type_costs = np.array([500.0, 7900.0, 50.0], dtype=np.float32)
+    timeline = factory_state.FactoryTimeline(
+        team_frames={0: [10]}, team_counts={0: [(0, 1)]}, idle_intervals=[]
+    )
+    resources = pl.DataFrame({"frame": [30], "team": [0], "metal_income": [40.0]})
+
+    expected_rem = 7900.0 * 0.60 + 50.0 * 0.50  # 4765.0
+    expected_sec = expected_rem / 40.0  # 119.125
+    inputs_line = (
+        f"frame 31: armlab 10 factory: inputs metal_income=40; "
+        f"unfinished_metal_remaining={expected_rem}; unfinished_heavy_count=1; "
+        f"unfinished_metal_seconds={expected_sec}; busy_factories=0; idle_factories=1"
+    )
+    found = policy_inputs.compare_v5_scalars(
+        [inputs_line],
+        game,
+        0,
+        type_moves,
+        type_costs,
+        factory_timeline=timeline,
+        resources=resources,
+    )
+    assert found["decisions"] == 1
+    assert all(found["equal_share"][name] == 1.0 for name in factory_state.V5_NUMERIC)
+    assert all(found["max_diff"][name] == 0.0 for name in factory_state.V5_NUMERIC)

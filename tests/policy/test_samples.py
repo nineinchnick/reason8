@@ -110,3 +110,439 @@ def test_builds_are_the_structures_snapshots_seen_with_health(tmp_path):
     assert found.schema == pl.Schema(BUILD_SCHEMA)
     # the reading without health is of a radar contact; a missing percentage counts as 0
     assert found.rows() == [(7, 1, 150, 5), (7, 1, 450, 0)]
+
+
+def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
+    import json
+
+    from reason8.context import builders, inputs_and_answers
+
+    policy_dir = tmp_path / "policy"
+    policy_dir.mkdir()
+    (policy_dir / "manifest.json").write_text(
+        json.dumps({"strategy": {"roles": ["mex", "lab"]}, "extractors": ["armmex"]})
+    )
+    pl.DataFrame({"type": [0, 1], "unit_def": ["armcom", "armlab"]}).write_parquet(
+        policy_dir / "unit_types.parquet"
+    )
+    pl.DataFrame({"map": ["MapA"]}).write_parquet(policy_dir / "games.parquet")
+    pl.DataFrame(
+        [
+            (
+                "g1",
+                "armlab",
+                "armlab",
+                builders.FACTORY,
+                False,
+                100.0,
+                False,
+                False,
+                False,
+                False,
+                ["armpw"],
+            ),
+            (
+                "g1",
+                "armck",
+                "armck",
+                builders.CONSTRUCTION,
+                True,
+                80.0,
+                True,
+                True,
+                True,
+                False,
+                ["armmex"],
+            ),
+            (
+                "g1",
+                "armcom",
+                "armcom",
+                builders.COMMANDER,
+                True,
+                300.0,
+                True,
+                True,
+                True,
+                False,
+                ["armlab"],
+            ),
+            (
+                "g1",
+                "armrectr",
+                "armrectr",
+                builders.OTHER_BUILDER,
+                True,
+                100.0,
+                False,
+                True,
+                False,
+                True,
+                [],
+            ),
+        ],
+        schema=builders.BUILDER_TYPE_SCHEMA,
+        orient="row",
+    ).write_parquet(policy_dir / "builder_types.parquet")
+
+    definition = inputs_and_answers.InputsAndAnswers(
+        name="test_v2",
+        answers=["armmex", "armlab", "armpw", "assist", "reclaim", "resurrect", "<unknown>"],
+        unknown="<unknown>",
+        inputs=[
+            inputs_and_answers.Input("time_s", "time", inputs_and_answers.NUMERIC),
+            inputs_and_answers.Input("metal_income", "economy", inputs_and_answers.NUMERIC),
+            inputs_and_answers.Input(
+                "builder_kind", "builder", inputs_and_answers.CATEGORICAL, ("commander", "factory")
+            ),
+        ],
+        builders={},
+        skill_quantiles={"0.9": 30.0},
+    )
+    built = samples.make_inputs(definition, policy_dir)
+    assert built.answers == [
+        "armmex",
+        "armlab",
+        "armpw",
+        "assist",
+        "reclaim",
+        "resurrect",
+        samples.RECLAIM_UNIT_ANSWER,
+        samples.STAY_IDLE,
+        "<unknown>",
+    ]
+    assert built.numeric == ["time_s", "metal_income", *samples.V5_NUMERIC]
+
+    stay_idle_idx = built.answers.index(samples.STAY_IDLE)
+    reclaim_idx = built.answers.index("reclaim")
+    reclaim_unit_idx = built.answers.index(samples.RECLAIM_UNIT_ANSWER)
+    lab_mask = built.masks[built.mask_index["g1|armlab"]]
+    ck_mask = built.masks[built.mask_index["g1|armck"]]
+    com_mask = built.masks[built.mask_index["g1|armcom"]]
+    rez_mask = built.masks[built.mask_index["g1|armrectr"]]
+    assert stay_idle_idx in lab_mask
+    assert stay_idle_idx not in ck_mask
+    assert stay_idle_idx not in com_mask
+    assert stay_idle_idx not in rez_mask
+    assert reclaim_unit_idx not in lab_mask
+    assert reclaim_idx in ck_mask and reclaim_unit_idx in ck_mask
+    assert reclaim_idx in com_mask and reclaim_unit_idx in com_mask
+    assert reclaim_idx in rez_mask and reclaim_unit_idx not in rez_mask
+
+
+def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
+    from types import SimpleNamespace
+
+    from reason8.context import entities, factory_state
+
+    built_inputs = samples.Inputs(
+        answers=["armpw", "armmex", samples.STAY_IDLE, "<unknown>"],
+        numeric=[
+            "step_idx",
+            "ordered_mex",
+            "ordered_other",
+            "time_s",
+            "metal_income",
+            "own_done_lab",
+            "own_building_other",
+            "builder_moves",
+            "builder_build_power",
+            "team_build_power",
+            "team_build_power_factory",
+            "skill",
+            *samples.V5_NUMERIC,
+        ],
+        categorical={
+            "faction": ["Armada", "Cortex"],
+            "map": ["MapA"],
+            "position": ["P1"],
+            "role": ["front"],
+            "previous_1": ["<start>", "armmex", "armpw"],
+            "builder_kind": ["commander", "factory"],
+            "builder_role": ["com", "lab"],
+            "builder_previous": ["<start>", "armpw"],
+        },
+        roles=["mex", "lab"],
+        unit_types=["armlab", "armshltx"],
+        masks=[[0, 1, 2, 3], [0, 2, 3]],
+        mask_index={"g1|armlab": 1},
+        extractors=[],
+        maps=["MapA"],
+    )
+    game_steps = pl.DataFrame(
+        {
+            "match_id": [1],
+            "player_slot": [0],
+            "step_idx": [0],
+            "frame": [300],
+            "unit": ["armmex"],
+            "previous_1": ["<start>"],
+            "ordered_mex": [0.0],
+            "ordered_other": [0.0],
+            "faction": ["Armada"],
+            "map": ["MapA"],
+            "position": ["P1"],
+            "role": ["front"],
+            "skill": [30.0],
+        }
+    )
+    factory_orders = pl.DataFrame(
+        {"frame": [500], "builder_id": [10], "unit": ["armpw"], "count": [1]}
+    )
+    resources = pl.DataFrame({"frame": [1500], "team": [0], "metal_income": [25.0]})
+    type_moves = np.array([False, False], dtype=bool)
+    type_costs = np.array([500.0, 7900.0], dtype=np.float32)
+
+    view = SimpleNamespace(
+        units={
+            "unit_id": np.array([10, 20], dtype=np.int32),
+            "type": np.array([0, 1], dtype=np.int16),
+            "side": np.array([entities.OWN, entities.OWN], dtype=np.int8),
+            "task": np.array([0, 0], dtype=np.int8),
+            "x": np.array([100.0, 200.0], dtype=np.float32),
+            "z": np.array([100.0, 200.0], dtype=np.float32),
+            "health": np.array([1.0, 0.5], dtype=np.float32),
+            "build": np.array([1.0, 0.5], dtype=np.float32),
+            "place_age": np.array([0, 0], dtype=np.int32),
+            "finished": np.array([True, False], dtype=bool),
+            "in_sight": np.array([True, True], dtype=bool),
+        },
+        features={
+            "feature_id": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "energy": np.zeros(0, dtype=np.float32),
+            "wreck_of": np.zeros(0, dtype=np.int16),
+        },
+        spots={
+            "spot": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "state": np.zeros(0, dtype=np.int8),
+        },
+    )
+    fake_game = SimpleNamespace(at=lambda _frame, _team: view)
+    timeline = factory_state.FactoryTimeline(
+        team_frames={0: [1000]}, team_counts={0: [(0, 1)]}, idle_intervals=[]
+    )
+    checkpoint = factory_state.IdleCheckpoint(
+        team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=100.0, z=100.0
+    )
+
+    arrays = samples._empty(1)
+    idle_numeric = np.zeros((1, len(built_inputs.numeric)), dtype=np.float16)
+    idle_categorical = np.zeros((1, len(built_inputs.categorical)), dtype=np.int16)
+    idle_meta = {
+        name: np.zeros(1, dtype=dtype)
+        for name, dtype in (
+            ("match_id", np.int64),
+            ("player_slot", np.int16),
+            ("step_idx", np.int32),
+            ("frame", np.int32),
+            ("what", np.int16),
+            ("mask", np.int16),
+            ("builder_kind", np.int8),
+            ("map", np.int8),
+            ("in_opening", np.uint8),
+            ("clicked", np.uint8),
+        )
+    }
+
+    samples.idle_checkpoint_samples(
+        [checkpoint],
+        match_id=1,
+        game_version="g1",
+        game_steps=game_steps,
+        factory_orders=factory_orders,
+        resources=resources,
+        builder_info={"armlab": ("factory", 100.0)},
+        game=fake_game,
+        inputs=built_inputs,
+        type_moves=type_moves,
+        type_metal_costs=type_costs,
+        factory_timeline=timeline,
+        arrays=arrays,
+        offset=0,
+        idle_numeric=idle_numeric,
+        idle_categorical=idle_categorical,
+        idle_meta=idle_meta,
+        idle_offset=0,
+    )
+
+    stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
+    assert arrays["orders_what"][0, 0] == stay_idle_idx
+    assert arrays["orders_what"][0, 1] == -1
+    assert arrays["orders_stop"][0, 0] == 1
+    assert arrays["orders_target"][0, 0] == -1
+    assert arrays["orders_spot"][0, 0] == -1
+    assert arrays["orders_anchor"][0, 0] == -1
+    assert arrays["orders_cell"][0, 0] == -1
+    assert arrays["orders_facing"][0, 0] == -1
+    assert arrays["sample_weight"][0] == samples.IDLE_SAMPLE_WEIGHT
+    assert idle_meta["what"][0] == stay_idle_idx
+    assert idle_meta["mask"][0] == 1
+    # OrderHistory reflects the 1 prior normal step ("armmex") without adding stay_idle.
+    num_idx = {name: pos for pos, name in enumerate(built_inputs.numeric)}
+    expected_rem = float(
+        samples.signed_log(np.array(7900.0 * 0.5, dtype=np.float32)).astype(np.float16)
+    )
+    assert float(idle_numeric[0, num_idx["unfinished_metal_remaining"]]) == expected_rem
+    assert float(idle_numeric[0, num_idx["idle_factories"]]) == float(
+        samples.signed_log(np.array(1.0, dtype=np.float32)).astype(np.float16)
+    )
+    assert idle_categorical[0, list(built_inputs.categorical).index("previous_1")] == 1  # "armmex"
+    assert (
+        idle_categorical[0, list(built_inputs.categorical).index("builder_previous")] == 1
+    )  # "armpw"
+
+
+def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
+    from types import SimpleNamespace
+
+    from reason8.context import entities
+
+    built_inputs = samples.Inputs(
+        answers=["reclaim", samples.RECLAIM_UNIT_ANSWER, samples.STAY_IDLE, "<unknown>"],
+        numeric=["metal_income"],
+        categorical={},
+        roles=[],
+        unit_types=["armcom", "armlab"],
+        masks=[[0, 1, 2, 3]],
+        mask_index={},
+        extractors=[],
+        maps=["MapA"],
+    )
+    steps = pl.DataFrame(
+        {
+            "player_slot": [0, 0, 0, 0, 0, 0, 0],
+            "decision_index": [0, 1, 2, 3, 4, 5, 6],
+            "metal_income": [10.0] * 7,
+            "builder_kind": [
+                "commander",
+                "commander",
+                "commander",
+                "commander",
+                "commander",
+                "commander",
+                "other",
+            ],
+        }
+    )
+    base_job = {
+        "match_id": 1,
+        "player_slot": 0,
+        "kind": "job",
+        "answer": "reclaim",
+        "job": "reclaim",
+        "job_command": "RECLAIM",
+        "job_target": "unit",
+        "target_unit": 20,
+        "target_feature": None,
+        "target_resolved": True,
+        "target_x": 150.0,
+        "target_z": 150.0,
+        "place_x": None,
+        "place_z": None,
+        "facing": None,
+        "spot": None,
+        "builder_id": 10,
+        "builder_x": 100.0,
+        "builder_z": 100.0,
+        "state_frame": 100,
+        "batch_size": 1,
+        "in_batch": 0,
+    }
+    orders = pl.DataFrame(
+        [
+            base_job | {"decision_index": 0, "batch_index": 0, "target_unit": 20},
+            base_job
+            | {
+                "decision_index": 1,
+                "batch_index": 1,
+                "job_target": "feature",
+                "target_unit": None,
+                "target_feature": 99,
+                "target_x": 160.0,
+                "target_z": 160.0,
+            },
+            base_job
+            | {
+                "decision_index": 2,
+                "batch_index": 2,
+                "job_target": "area",
+                "target_unit": None,
+                "target_resolved": False,
+                "target_x": None,
+                "target_z": None,
+                "place_x": 200.0,
+                "place_z": 200.0,
+            },
+            # Enemy, ally, mobile-unit, and other-builder reclaims must not be reclaim_unit.
+            base_job | {"decision_index": 3, "batch_index": 3, "target_unit": 30},
+            base_job | {"decision_index": 4, "batch_index": 4, "target_unit": 40},
+            base_job | {"decision_index": 5, "batch_index": 5, "target_unit": 50},
+            base_job | {"decision_index": 6, "batch_index": 6, "target_unit": 20},
+        ]
+    )
+    view = SimpleNamespace(
+        units={
+            "unit_id": np.array([10, 20, 30, 40, 50], dtype=np.int32),
+            "type": np.array([0, 1, 1, 0, 1], dtype=np.int16),
+            "side": np.array(
+                [entities.OWN, entities.OWN, entities.ENEMY, entities.OWN, entities.ALLY],
+                dtype=np.int8,
+            ),
+            "task": np.array([0, 0, 0, 0, 0], dtype=np.int8),
+            # Enemy unit 30 is closer than own structure 20 to verify the nearest-target baseline.
+            "x": np.array([100.0, 150.0, 110.0, 160.0, 165.0], dtype=np.float32),
+            "z": np.array([100.0, 150.0, 110.0, 160.0, 165.0], dtype=np.float32),
+            "health": np.array([1.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float32),
+            "build": np.array([1.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float32),
+            "place_age": np.array([0, 0, 0, 0, 0], dtype=np.int32),
+            "finished": np.array([True, True, True, True, True], dtype=bool),
+            "in_sight": np.array([True, True, True, True, True], dtype=bool),
+        },
+        features={
+            "feature_id": np.array([99], dtype=np.int32),
+            "x": np.array([160.0], dtype=np.float32),
+            "z": np.array([160.0], dtype=np.float32),
+            "metal": np.array([100.0], dtype=np.float32),
+            "energy": np.array([0.0], dtype=np.float32),
+            "wreck_of": np.array([1], dtype=np.int16),
+        },
+        spots={
+            "spot": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "state": np.zeros(0, dtype=np.int8),
+        },
+    )
+    fake_game = SimpleNamespace(at=lambda _frame, _team: view)
+    arrays = samples._empty(7)
+    samples.game_samples(
+        steps,
+        orders,
+        fake_game,
+        built_inputs,
+        np.array([True, False], dtype=bool),
+        arrays,
+        0,
+    )
+    reclaim_idx = built_inputs.answers.index("reclaim")
+    reclaim_unit_idx = built_inputs.answers.index(samples.RECLAIM_UNIT_ANSWER)
+    assert arrays["orders_kind"][0, 0] == samples.RECLAIM_UNIT
+    assert arrays["orders_what"][0, 0] == reclaim_unit_idx
+    assert arrays["orders_target"][0, 0] == 2  # unit slot for unit_id 20 (behind closer enemy 30)
+    assert arrays["orders_baseline"][0, 0] == 1  # closer enemy 30 does not beat own structure 20
+    assert arrays["orders_kind"][1, 0] == samples.RECLAIM_FEATURE
+    assert arrays["orders_what"][1, 0] == reclaim_idx
+    assert arrays["orders_target"][1, 0] == samples.MAX_UNITS  # feature slot 0 for feature_id 99
+    assert arrays["orders_kind"][2, 0] == samples.AREA_JOB
+    assert arrays["orders_what"][2, 0] == reclaim_idx
+    for sample_idx in (3, 4, 5, 6):
+        assert arrays["orders_kind"][sample_idx, 0] == samples.UNRESOLVED_JOB
+        assert arrays["orders_what"][sample_idx, 0] == reclaim_idx
+        assert arrays["orders_target"][sample_idx, 0] == -1
