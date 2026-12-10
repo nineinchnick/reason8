@@ -98,12 +98,15 @@ public:
 	}
 
 	/* The builder's order `answer` could not be carried out at `frame`: it is
-	 * held back for the builder for `holdFrames`, and dropped if it is still
-	 * pending. Returns whether it was pending (never entered the history). */
+	 * held back for the builder for `holdFrames` (not held back when 0), and
+	 * dropped if it is still pending. Returns whether it was pending (never
+	 * entered the history). */
 	bool Failed(int unitId, const std::string& answer, int frame, int holdFrames = COOL_DOWN_FRAMES)
 	{
-		int& until = heldBack[unitId][answer];
-		until = std::max(until, frame + holdFrames);
+		if (holdFrames > 0) {
+			int& until = heldBack[unitId][answer];
+			until = std::max(until, frame + holdFrames);
+		}
 		const auto found = pending.find(unitId);
 		if (found == pending.end() || found->second.answer != answer) {
 			return false;
@@ -164,6 +167,36 @@ private:
 	std::map<int, Order> pending;  // by builder: chosen, given, not yet carried out
 	std::unordered_map<int, std::map<std::string, int>> heldBack;  // builder -> answer -> until frame
 };
+
+/* What a decision does after an order it chose or fell back to cannot be
+ * given: when the site-search budget refused the order, we did not learn that
+ * no site exists, and continuing inside the same exhausted decision would
+ * starve remaining structure orders and force a zero-search job; the builder
+ * therefore does not hold the answer back and waits for a fresh budget. */
+struct FailureAction {
+	bool continueDecision = true;
+	int holdFrames = NOT_GIVEN_FRAMES;
+	const char* then = "drawn again";
+};
+
+inline FailureAction DecisionFailure(bool isSameDecision, bool searchBudgetRefused)
+{
+	if (searchBudgetRefused) {
+		return {false, 0, "waits"};
+	}
+	if (!isSameDecision) {
+		return {false, NOT_GIVEN_FRAMES, "waits"};
+	}
+	return {true, NOT_GIVEN_FRAMES, "drawn again"};
+}
+
+inline FailureAction FallbackFailure(bool searchBudgetRefused)
+{
+	if (searchBudgetRefused) {
+		return {false, 0, "waits"};
+	}
+	return {true, NOT_GIVEN_FRAMES, "the next one falls back"};
+}
 
 }  // namespace reason8
 
