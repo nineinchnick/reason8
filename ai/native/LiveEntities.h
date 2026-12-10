@@ -492,6 +492,59 @@ inline void MarkSpots(std::vector<LiveSpot>& spots, const std::vector<Extractor>
 	}
 }
 
+struct TargetChoice {
+	int chosen = -1;      // index in candidates, or -1 if none seen
+	int seen = 0;         // candidates present in the policy's slots
+	int rank = 0;         // 1-based rank among all valid target slots
+	float bestLogP = 0.f; // log-probability of the chosen candidate
+};
+
+/* Score target candidates using the policy's target-head logits.
+ * "reclaim" and "resurrect" are strictly feature-only (slots MAX_UNITS..TARGETS-1);
+ * "reclaim_unit", "repair", "assist", and "guard" are strictly unit-only (slots 0..MAX_UNITS-1). */
+inline TargetChoice ScorePolicyTargets(const std::string& answer, const std::vector<float>& rawLogits,
+	const EntitySlots& slots, const std::vector<int>& candidateIds, const std::vector<bool>& candidateIsFeature)
+{
+	TargetChoice result;
+	const bool featureOnly = answer == "reclaim" || answer == "resurrect";
+	std::vector<float> logits = rawLogits;
+	const int limit = std::min(static_cast<int>(logits.size()), policy::TARGETS);
+	for (int slot = 0; slot < limit; ++slot) {
+		if ((slot >= policy::MAX_UNITS) != featureOnly) {
+			logits[slot] = policy::NEGATIVE;
+		}
+	}
+	const std::vector<float> logProbabilities = LogSoftmax(logits);
+	for (std::size_t index = 0; index < candidateIds.size(); ++index) {
+		if (candidateIsFeature[index] != featureOnly) {
+			continue;
+		}
+		const int slot = slots.TargetSlot(candidateIds[index], featureOnly);
+		if (slot < 0 || slot >= static_cast<int>(logProbabilities.size()) || !std::isfinite(logProbabilities[slot])) {
+			continue;
+		}
+		++result.seen;
+		if (result.chosen < 0 || logProbabilities[slot] > result.bestLogP) {
+			result.chosen = static_cast<int>(index);
+			result.bestLogP = logProbabilities[slot];
+		}
+	}
+	if (result.chosen >= 0) {
+		result.rank = 1;
+		for (float other : logProbabilities) {
+			result.rank += std::isfinite(other) && other > result.bestLogP ? 1 : 0;
+		}
+		if (answer == "reclaim_unit" && result.rank != 1) {
+			// own structures are reclaimed only when they are the policy's #1 unit target,
+			// never as a spillover after an enemy, ally, mobile or out-of-reach unit was filtered out
+			result.chosen = -1;
+			result.rank = 0;
+			result.bestLogP = 0.f;
+		}
+	}
+	return result;
+}
+
 }  // namespace reason8
 
 #endif  // REASON8_LIVE_ENTITIES_H

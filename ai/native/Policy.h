@@ -89,6 +89,31 @@ inline std::pair<float, float> CellCentre(int cell)
 
 }  // namespace policy
 
+/* The log-softmax of `logits` over the entries that are not masked
+ * (policy::NEGATIVE); minus infinity for those that are. */
+inline std::vector<float> LogSoftmax(const std::vector<float>& logits)
+{
+	float largest = -std::numeric_limits<float>::infinity();
+	for (float logit : logits) {
+		if (logit > policy::NEGATIVE / 2) {
+			largest = std::max(largest, logit);
+		}
+	}
+	double total = 0.0;
+	for (float logit : logits) {
+		if (logit > policy::NEGATIVE / 2) {
+			total += std::exp(static_cast<double>(logit - largest));
+		}
+	}
+	std::vector<float> found(logits.size(), -std::numeric_limits<float>::infinity());
+	for (std::size_t index = 0; index < logits.size(); ++index) {
+		if (logits[index] > policy::NEGATIVE / 2) {
+			found[index] = static_cast<float>(logits[index] - largest - std::log(total));
+		}
+	}
+	return found;
+}
+
 /* The inputs of one decision, encoded as a sample of reason8.policy.samples:
  * every place an offset from the builder. Empty slots are as the samples leave
  * them. */

@@ -357,37 +357,13 @@ private:
 	int decisions = 0;
 };
 
-/* The log-softmax of `logits` over the entries that are not masked
- * (policy::NEGATIVE); minus infinity for those that are. */
-std::vector<float> LogSoftmax(const std::vector<float>& logits)
-{
-	float largest = -std::numeric_limits<float>::infinity();
-	for (float logit : logits) {
-		if (logit > policy::NEGATIVE / 2) {
-			largest = std::max(largest, logit);
-		}
-	}
-	double total = 0.0;
-	for (float logit : logits) {
-		if (logit > policy::NEGATIVE / 2) {
-			total += std::exp(static_cast<double>(logit - largest));
-		}
-	}
-	std::vector<float> found(logits.size(), -std::numeric_limits<float>::infinity());
-	for (std::size_t index = 0; index < logits.size(); ++index) {
-		if (logits[index] > policy::NEGATIVE / 2) {
-			found[index] = static_cast<float>(logits[index] - largest - std::log(total));
-		}
-	}
-	return found;
-}
-
 /* What the library knows of a unit type for the inputs. */
 struct UnitFacts {
 	std::string name;
 	std::string kind;  // a builder kind of Model.h
 	bool moves = false;
 	float buildPower = 0.f;
+	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
 	bool isExtractor = false;  // among the policy's extractors
 };
@@ -867,7 +843,7 @@ public:
 			for (std::size_t index = 0; index < candidates.size(); ++index) {
 				// a factory comes and goes as it is the bottleneck or not between two units:
 				// not something that entered the reach
-				if (commands[index] != Command::GUARD) {
+				if (commands[index] != Command::GUARD && commands[index] != Command::RECLAIM_UNIT) {
 					found.insert({static_cast<int>(job), candidates[index].id});
 				}
 			}
@@ -956,7 +932,8 @@ public:
 		}
 		CCircuitDef* def = unit->GetCircuitDef();
 		const Answers possible = Mask(last.answers, [&](const std::string& answer) {
-			return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
+			return answer != RECLAIM_UNIT_ANSWER && CanGive(def, builder.kind, answer)
+				&& !book.HeldBack(builder.unitId, answer, builder.frame);
 		});
 		int tried = 0;
 		for (const Answer& answer : possible) {
@@ -979,8 +956,10 @@ public:
 				.Num("p", answer.probability)
 				.Int("tried", tried)
 				.Int("possible", possible.size());
-			book.Chosen(builder.unitId, answer.name, builder.frame);
-			Busy(builder.unitId, builder.frame);
+			if (answer.name != STAY_IDLE_ANSWER) {
+				book.Chosen(builder.unitId, answer.name, builder.frame);
+				Busy(builder.unitId, builder.frame);
+			}
 			return order;
 		}
 		return std::nullopt;
@@ -1035,11 +1014,13 @@ public:
 				break;
 			}
 			if (!BatchTakes(*following)) {
+				const char* why = following->command == Command::WAIT ? "wait"
+					: (following->command == Command::RECLAIM_UNIT ? "reclaim_unit" : "guard");
 				Event(events::Kind::batch_ended)
 					.Int("unit", unit->GetId())
 					.Int("position", position + 1)
 					.Str("answer", answer)
-					.Str("why", "guard");
+					.Str("why", why);
 				break;
 			}
 			batch.push_back(*following);
@@ -1397,10 +1378,10 @@ private:
 	/* What the orders of a batch decided so far took: no later order of the
 	 * batch takes it again. */
 	struct BatchTaken {
-		std::set<std::pair<Pick, int>> ids;
+		std::set<std::tuple<Pick, int, bool>> ids;  // pick, id, isFeature
 		std::vector<std::pair<std::pair<float, float>, float>> sites;  // place, radius
 
-		bool Has(Pick pick, int id) const { return ids.count({pick, id}) > 0; }
+		bool Has(Pick pick, int id, bool isFeature = false) const { return ids.count({pick, id, isFeature}) > 0; }
 		bool Overlaps(float x, float z, float radius) const
 		{
 			for (const auto& [place, other] : sites) {
@@ -1473,7 +1454,7 @@ private:
 		order.placed = PlaceFacts();
 		if (!candidates.empty() && policyModel != nullptr && !placingAgain) {
 			chosen = PolicyChoice(order, request, pick, candidates, how);
-		} else if (!candidates.empty()) {
+		} else if (!candidates.empty() && request.answer != RECLAIM_UNIT_ANSWER) {
 			chosen = places->Choose(request, pick, candidates);
 			how = "the " + places->Name() + " of " + std::to_string(candidates.size()) + " " + PickName(pick)
 				+ (candidates.size() == 1 ? "" : "s");
@@ -1517,32 +1498,23 @@ private:
 		const EntitySlots& slots = policyModel->Current().slots;
 		if (heads != nullptr && pick != Pick::SITE) {
 			const bool spot = pick == Pick::SPOT;
-			const bool feature = request.answer == "reclaim" || request.answer == "resurrect";
-			// the logits of the group the order points into, as training masks them
-			std::vector<float> logits = spot ? heads->spots : heads->targets;
-			if (!spot) {
-				for (int slot = 0; slot < policy::TARGETS; ++slot) {
-					if ((slot >= policy::MAX_UNITS) != feature) {
-						logits[slot] = policy::NEGATIVE;
-					}
-				}
-			}
-			const std::vector<float> logProbabilities = LogSoftmax(logits);
 			int chosen = -1;
 			int seen = 0;
+			int rank = 0;
 			float best = 0.f;
-			for (std::size_t index = 0; index < candidates.size(); ++index) {
-				const int slot = spot ? slots.SpotSlot(candidates[index].id) : slots.TargetSlot(candidates[index].id, feature);
-				if (slot < 0 || !std::isfinite(logProbabilities[slot])) {
-					continue;
-				}
-				++seen;
-				if (chosen < 0 || logProbabilities[slot] > best) {
-					chosen = static_cast<int>(index);
-					best = logProbabilities[slot];
-				}
-			}
 			if (spot) {
+				const std::vector<float> logProbabilities = LogSoftmax(heads->spots);
+				for (std::size_t index = 0; index < candidates.size(); ++index) {
+					const int slot = slots.SpotSlot(candidates[index].id);
+					if (slot < 0 || !std::isfinite(logProbabilities[slot])) {
+						continue;
+					}
+					++seen;
+					if (chosen < 0 || logProbabilities[slot] > best) {
+						chosen = static_cast<int>(index);
+						best = logProbabilities[slot];
+					}
+				}
 				order.ranked.clear();
 				for (int slot = 0; slot < slots.spots; ++slot) {
 					if (std::isfinite(logProbabilities[slot])) {
@@ -1556,12 +1528,29 @@ private:
 				}
 				std::stable_sort(order.ranked.begin(), order.ranked.end(),
 					[](const RankedPlace& a, const RankedPlace& b) { return a.logProbability > b.logProbability; });
+				if (chosen >= 0) {
+					rank = 1;
+					for (float other : logProbabilities) {
+						rank += std::isfinite(other) && other > best ? 1 : 0;
+					}
+				}
+			} else {
+				std::vector<int> candidateIds;
+				std::vector<bool> candidateIsFeature;
+				candidateIds.reserve(candidates.size());
+				candidateIsFeature.reserve(candidates.size());
+				for (const Candidate& candidate : candidates) {
+					candidateIds.push_back(candidate.id);
+					candidateIsFeature.push_back(candidate.IsFeature());
+				}
+				const TargetChoice picked =
+					ScorePolicyTargets(request.answer, heads->targets, slots, candidateIds, candidateIsFeature);
+				chosen = picked.chosen;
+				seen = picked.seen;
+				rank = picked.rank;
+				best = picked.bestLogP;
 			}
 			if (chosen >= 0) {
-				int rank = 1;
-				for (float other : logProbabilities) {
-					rank += std::isfinite(other) && other > best ? 1 : 0;
-				}
 				how = "the policy's choice " + std::to_string(rank) + ", p " + Rounded(std::exp(best)) + ", of "
 					+ std::to_string(seen) + " it sees of " + count;
 				order.placed.by = "policy";
@@ -1570,6 +1559,12 @@ private:
 				order.placed.seen = seen;
 				order.placed.candidates = static_cast<int>(candidates.size());
 				return chosen;
+			}
+			if (request.answer == RECLAIM_UNIT_ANSWER) {
+				order.placed.by = "nearest_unseen";
+				order.placed.seen = 0;
+				order.placed.candidates = static_cast<int>(candidates.size());
+				return -1;  // never blindly reclaim an unseen own structure
 			}
 			how = "the nearest of " + count + ", none of which the policy sees";
 			order.placed.by = "nearest_unseen";
@@ -1589,6 +1584,11 @@ private:
 			how = "the nearest of " + count;
 			order.placed.by = "nearest";
 		} else {
+			if (request.answer == RECLAIM_UNIT_ANSWER) {
+				order.placed.by = "nearest_no_policy_answer";
+				order.placed.candidates = static_cast<int>(candidates.size());
+				return -1;
+			}
 			how = "the nearest of " + count + ", an answer the policy does not have";
 			order.placed.by = "nearest_no_policy_answer";
 		}
@@ -1656,15 +1656,16 @@ private:
 	void TakeForBatch(CCircuitUnit* unit, const OwnOrder& order)
 	{
 		if (order.spot >= 0) {
-			batchTaken.ids.insert({Pick::SPOT, order.spot});
+			batchTaken.ids.insert({Pick::SPOT, order.spot, false});
 		} else if (order.IsStructure() && order.targetId >= 0) {
-			batchTaken.ids.insert({Pick::SITE, order.targetId});
+			batchTaken.ids.insert({Pick::SITE, order.targetId, false});
 		} else if (order.IsStructure()) {
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
 			batchTaken.sites.push_back({{order.x, order.z}, built == nullptr ? 0.f : built->GetRadius()});
 			TakeSite(order, built);  // its gap holds for the batch's later orders too
 		} else if (order.targetId >= 0 && order.command != Command::BUILD) {
-			batchTaken.ids.insert({Pick::TARGET, order.targetId});
+			const bool isFeature = order.command == Command::RECLAIM || order.command == Command::RESURRECT;
+			batchTaken.ids.insert({Pick::TARGET, order.targetId, isFeature});
 		}
 		(void)unit;
 	}
@@ -1687,6 +1688,16 @@ private:
 		OwnOrder order = NewOrder(unit, answer);
 		const PlaceRequest request = RequestFor(unit, answer);
 		CCircuitDef* def = unit->GetCircuitDef();
+		if (answer == STAY_IDLE_ANSWER) {
+			if (Kind(def) != FACTORY) {
+				reason = "only factories can stay idle";
+				return std::nullopt;
+			}
+			order.command = Command::WAIT;
+			order.untilFrame = order.givenFrame + STAY_IDLE_WAIT_FRAMES;
+			order.place = "stay idle for 30 s";
+			return order;
+		}
 		if (IsJob(answer)) {
 			std::vector<Candidate> candidates;
 			std::vector<Command> commands;
@@ -2250,7 +2261,8 @@ private:
 		const float radius = mobile ? JOB_RADIUS : buildDistance * 0.9f;
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		auto add = [&](int id, const springai::AIFloat3& at, const std::string& name, Command command) {
-			if (batchTaken.Has(Pick::TARGET, id)) {
+			const bool isFeature = command == Command::RECLAIM || command == Command::RESURRECT;
+			if (batchTaken.Has(Pick::TARGET, id, isFeature)) {
 				return;  // an earlier order of the batch works on it
 			}
 			Candidate candidate;
@@ -2258,10 +2270,36 @@ private:
 			candidate.x = at.x;
 			candidate.z = at.z;
 			candidate.what = name + " " + std::to_string(id);
-			candidate.kind = command == Command::RECLAIM || command == Command::RESURRECT ? "feature" : "unit";
+			candidate.kind = isFeature ? "feature" : "unit";
 			candidates.push_back(candidate);
 			commands.push_back(command);
 		};
+		if (what == RECLAIM_UNIT_ANSWER) {
+			if (policyModel == nullptr) {
+				return;
+			}
+			circuit->UpdateFriendlyUnits();
+			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
+			for (springai::Unit* candidate : units) {
+				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
+				if (ally == nullptr || !isTeam || ally->GetId() == unit->GetId()) {
+					continue;
+				}
+				CCircuitDef* targetDef = ally->GetCircuitDef();
+				if (targetDef == nullptr || targetDef->IsMobile() || targetDef->IsRoleComm()
+					|| !targetDef->IsReclaimable()) {
+					continue;
+				}
+				springai::AIFloat3 at = candidate->GetPos();
+				circuit::CTerrainManager::CorrectPosition(at);
+				if (mobile && !terrain->CanReachAt(unit, at, buildDistance)) {
+					continue;
+				}
+				add(ally->GetId(), at, targetDef->GetDef()->GetName(), Command::RECLAIM_UNIT);
+			}
+			utils::free(units);
+			return;
+		}
 		if (what == "repair" || what == "assist") {
 			factoriesWithoutNeed = 0;
 			circuit->UpdateFriendlyUnits();
@@ -2508,6 +2546,14 @@ private:
 				} else {
 					engineUnit->Repair(target->GetUnit(), options, INT_MAX);
 				}
+				return true;
+			}
+			case Command::RECLAIM_UNIT: {
+				CCircuitUnit* target = circuit->GetTeamUnit(order.targetId);
+				if (target == nullptr || target->GetUnit() == nullptr) {
+					return false;
+				}
+				engineUnit->ReclaimUnit(target->GetUnit(), options, INT_MAX);
 				return true;
 			}
 			case Command::RECLAIM:
@@ -2777,7 +2823,8 @@ private:
 			}
 			case Command::HELP_BUILD:
 			case Command::REPAIR:
-			case Command::GUARD: {
+			case Command::GUARD:
+			case Command::RECLAIM_UNIT: {
 				float unusedX = 0.f;
 				float unusedZ = 0.f;
 				float radius = 0.f;
@@ -2815,7 +2862,7 @@ private:
 					}
 				}
 			} else if (order.command == Command::HELP_BUILD || order.command == Command::REPAIR
-				|| order.command == Command::GUARD) {
+				|| order.command == Command::GUARD || order.command == Command::RECLAIM_UNIT) {
 				LiveUnitTarget(order.targetId, frame, targetX, targetZ, targetRadius);
 			}
 			return WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
@@ -2849,7 +2896,8 @@ private:
 				.Str("answer", order.answer)
 				.Str("end", events::Code(EndName(end)))
 				.Int("lasted", lasted);
-			if (end == End::NOTHING_STARTED && order.command != Command::BUILD && order.targetId >= 0) {
+			if (end == End::NOTHING_STARTED
+				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
 			if (!Gone(end) && end != End::RETREATED && order.command != Command::FIGHT
@@ -2901,7 +2949,7 @@ private:
 			case COMMAND_UNIT_REPAIR: return EngineCommandId(Command::REPAIR, 0);
 			case COMMAND_UNIT_GUARD: return EngineCommandId(Command::GUARD, 0);
 			case COMMAND_UNIT_FIGHT: return EngineCommandId(Command::FIGHT, 0);
-			case COMMAND_UNIT_RECLAIM_UNIT:
+			case COMMAND_UNIT_RECLAIM_UNIT: return EngineCommandId(Command::RECLAIM_UNIT, 0);
 			case COMMAND_UNIT_RECLAIM_FEATURE:
 			case COMMAND_UNIT_RECLAIM_AREA: return EngineCommandId(Command::RECLAIM, 0);
 			case COMMAND_UNIT_RESURRECT:
@@ -3002,7 +3050,17 @@ private:
 	{
 		const IdleBuilder& builder = last.builder;
 		const Answers& answers = last.answers;
+		// Never sample reclaim_unit from a tail roll, redraw, batch, or holdback:
+		// a builder reclaims an own structure only when reclaim_unit is already
+		// the policy's top choice before other answers fail.
+		const bool allowReclaimUnit = again.empty() && position == 1
+			&& IsTopChoiceBeforeHoldback(
+				answers, [&](const std::string& answer) { return CanGive(def, builder.kind, answer); },
+				RECLAIM_UNIT_ANSWER, CHOICE_THRESHOLD);
 		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
+				if (answer == RECLAIM_UNIT_ANSWER && !allowReclaimUnit) {
+					return false;
+				}
 				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
 			},
 			std::uniform_real_distribution<float>(0.f, 1.f)(random), CHOICE_THRESHOLD);
@@ -3041,8 +3099,10 @@ private:
 		if (choice.outcome != Outcome::CHOSEN) {
 			return "";
 		}
-		book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
-		Busy(builder.unitId, builder.frame);
+		if (choice.chosen.name != STAY_IDLE_ANSWER) {
+			book.Chosen(builder.unitId, choice.chosen.name, builder.frame);  // in the history once carried out
+			Busy(builder.unitId, builder.frame);
+		}
 		return choice.chosen.name;
 	}
 
@@ -3439,6 +3499,7 @@ private:
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
+		facts.metalCost = def == nullptr ? 0.f : def->GetCostM();
 		if (policyNetwork) {
 			facts.policyType = policyNetwork->TypeIndex(facts.name);
 			facts.isExtractor = extractorNames.count(facts.name) > 0;
@@ -3508,6 +3569,9 @@ private:
 			idlePower[kind] = 0.0;
 		}
 		double teamTotal = 0.0, idleTotal = 0.0;
+		std::vector<UnfinishedStructure> unfinishedStructures;
+		int busyFactories = 0;
+		int idleFactories = 0;
 		for (int index = 0; index < count; ++index) {
 			const int unitId = units[index];
 			if (!IsAliveFriendly(unitId, builder.frame, engine->Unit_getHealth(Id(), unitId), dyingUnits)) {
@@ -3521,9 +3585,21 @@ private:
 			const std::string type = TypeOf(facts.name, types);
 			if (engine->Unit_isBeingBuilt(Id(), unitId)) {
 				++building[type];
+				if (!facts.moves) {
+					const SeenPlaces::Seen* record = seen.Find(unitId);
+					const int buildPercent = record != nullptr && record->healthFrame >= 0 ? record->build : 0;
+					unfinishedStructures.push_back({static_cast<double>(facts.metalCost), buildPercent});
+				}
 				continue;
 			}
 			++done[type];
+			if (facts.kind == FACTORY && unitId != builder.unitId) {
+				if (engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
+					++busyFactories;
+				} else {
+					++idleFactories;
+				}
+			}
 			if (facts.buildPower > 0.f) {
 				teamPower[facts.kind] += facts.buildPower;
 				teamTotal += facts.buildPower;
@@ -3543,6 +3619,13 @@ private:
 			inputs.Set("team_build_power_" + kind, power);
 			inputs.Set("idle_build_power_" + kind, idlePower[kind]);
 		}
+		const double metalIncome = lastSecond.frame >= 0 ? lastSecond.values[2] : 0.0;
+		const UnfinishedBuildScalars unfinished = ComputeUnfinishedScalars(unfinishedStructures, metalIncome);
+		inputs.Set("unfinished_metal_remaining", unfinished.metalRemaining);
+		inputs.Set("unfinished_heavy_count", unfinished.heavyCount);
+		inputs.Set("unfinished_metal_seconds", unfinished.metalSeconds);
+		inputs.Set("busy_factories", busyFactories);
+		inputs.Set("idle_factories", idleFactories);
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
@@ -4089,12 +4172,19 @@ private:
 	 * stays possible (ADR 0007). */
 	bool CanGive(const CCircuitDef* def, const std::string& kind, const std::string& answer) const
 	{
+		if (answer == STAY_IDLE_ANSWER) {
+			return kind == FACTORY && policyModel != nullptr && def->GetCostM() < 1500.f;
+		}
 		if (IsJob(answer)) {
 			if (kind == FACTORY) {
 				return false;
 			}
 			if (answer == "assist") return def->IsAbleToAssist();
 			if (answer == "reclaim") return def->IsAbleToReclaim();
+			if (answer == RECLAIM_UNIT_ANSWER) {
+				return policyModel != nullptr && (kind == COMMANDER || kind == CONSTRUCTION)
+					&& def->IsAbleToReclaim();
+			}
 			if (answer == "repair") return def->IsAbleToRepair();
 			return def->IsAbleToResurrect();
 		}

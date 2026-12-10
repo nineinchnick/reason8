@@ -12,6 +12,7 @@
 #define REASON8_CHOICE_H
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <string>
 #include <vector>
@@ -29,7 +30,7 @@ inline const std::vector<std::string>& Jobs()
 inline bool IsJob(const std::string& answer)
 {
 	const std::vector<std::string>& jobs = Jobs();
-	return std::find(jobs.begin(), jobs.end(), answer) != jobs.end();
+	return answer == "reclaim_unit" || std::find(jobs.begin(), jobs.end(), answer) != jobs.end();
 }
 
 struct Answer {
@@ -74,7 +75,7 @@ inline Answers Mask(const Answers& answers, const std::function<bool(const std::
 	Answers kept;
 	float total = 0.f;
 	for (const Answer& answer : answers) {
-		if (answer.probability > 0.f && canGive(answer.name)) {
+		if (std::isfinite(answer.probability) && answer.probability > 0.f && canGive(answer.name)) {
 			kept.push_back(answer);
 			total += answer.probability;
 		}
@@ -88,6 +89,19 @@ inline Answers Mask(const Answers& answers, const std::function<bool(const std::
 	std::stable_sort(kept.begin(), kept.end(),
 		[](const Answer& a, const Answer& b) { return a.probability > b.probability; });
 	return kept;
+}
+
+/* Whether `target` is the highest-probability answer (and at least `threshold`)
+ * under `canGive` alone, before holdbacks remove failed answers and rescale the
+ * remainder. Used so irreversible destructive answers (`reclaim_unit`) require
+ * the policy's top choice instead of a low-probability random draw or holdback
+ * promotion. */
+inline bool IsTopChoiceBeforeHoldback(const Answers& answers,
+	const std::function<bool(const std::string&)>& canGive,
+	const std::string& target, float threshold = CHOICE_THRESHOLD)
+{
+	const Answers base = Mask(answers, canGive);
+	return !base.empty() && base.front().name == target && base.front().probability >= threshold;
 }
 
 /* The choice for one idle builder. `uniform` is a random number in [0, 1).
