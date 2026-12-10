@@ -3,7 +3,7 @@
 The library draws a builder's or factory's next order among the answers the mask leaves, in
 proportion to their probabilities (``ai/native/Choice.h``). `run` sets rules for which
 answers it draws among beside each other on the held-out steps of the first minutes: every
-answer of at least 10% (the rule past the opening), those also at least a share of the most
+answer of at least 5% (the rule past the opening), those also at least a share of the most
 likely one, those of a top-p cut, and the most likely alone. For each rule it gives
 
 - ``agree``: the chance that the answer drawn is the player's;
@@ -32,7 +32,7 @@ from reason8.openings.extract import FACTORY_NAMES, unit_role
 from reason8.policy import network, samples, training
 
 #: The library's choice threshold (``Choice.h``).
-THRESHOLD = 0.10
+THRESHOLD = 0.05
 #: Shares of the most likely answer and top-p cuts compared, besides the threshold alone.
 SHARES = (0.25, 1 / 3, 0.5, 0.75)
 TOP_P = (0.8, 0.9)
@@ -71,15 +71,15 @@ def rules(probabilities: np.ndarray) -> dict[str, np.ndarray]:
     are drawn among."""
     top = probabilities.max(1, keepdims=True)
     reach = probabilities >= THRESHOLD
-    found = {"10%": reach}
+    found = {"5%": reach}
     for share in SHARES:
-        found[f"10% and {share:.2f} of the top"] = reach & (probabilities >= share * top)
+        found[f"5% and {share:.2f} of the top"] = reach & (probabilities >= share * top)
     order = np.argsort(-probabilities, 1, kind="stable")
     ranked = np.take_along_axis(probabilities, order, 1)
     for cut in TOP_P:
         kept = np.zeros_like(reach)
         np.put_along_axis(kept, order, (np.cumsum(ranked, 1) - ranked) < cut, 1)
-        found[f"10% and top-p {cut}"] = reach & kept
+        found[f"5% and top-p {cut}"] = reach & kept
     found["the most likely"] = probabilities >= top
     return found
 

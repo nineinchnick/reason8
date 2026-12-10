@@ -107,11 +107,10 @@ constexpr int MAX_TEAM_UNITS = 10000;
  * (CEconomyManager::CheckMobileAssistRequired). Any factory under
  * construction is helped, wherever it is. */
 constexpr float HELP_DISTANCE = 600.f;
-/* The most answers one decision tries: at most ten reach the choice's threshold
- * of 10%. */
+/* The most answers one decision tries before falling back. */
 constexpr int MAX_DRAWS = 10;
 /* When no answer the decision drew can be given, this many of the most likely
- * answers that can be given at all are tried, at 10% or not, before the
+ * answers that can be given at all are tried, at 5% or not, before the
  * builder waits. */
 constexpr int FALLBACK_TRIES = 5;
 /* A usual metal spot is the game's metal spot this close to it. */
@@ -946,7 +945,7 @@ public:
 
 	/* When nothing the decision drew can be given: the most likely of the
 	 * decision's answers that can be given, over all the answers the mask
-	 * leaves, below the 10% threshold too, at most FALLBACK_TRIES tried. A
+	 * leaves, below the 5% threshold too, at most FALLBACK_TRIES tried. A
 	 * player whose first idea does not work does the next best thing that does
 	 * instead of nothing. None when no answer tried can be given. */
 	std::optional<OwnOrder> FallBack(CCircuitUnit* unit)

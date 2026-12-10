@@ -45,7 +45,7 @@ are not consulted in the game.
   cannot be given now (no target for a job, no free metal spot) is removed
   when drawn, and the choice drawn again.
 - **Choosing:** the bot samples among the answers with a probability of at
-  least 10%, in proportion to their probabilities. When none is left, the
+  least 5%, in proportion to their probabilities. When none is left, the
   builder waits a few seconds and the model decides again; only a unit the
   model has no answers for is left to BARb.
 - **Guarding a factory:** an assist guards a factory only while the factory is

@@ -4,13 +4,12 @@ import torch
 from reason8.policy import export, rollout, samples
 
 
-def test_draw_answer_keeps_answers_of_ten_percent():
-    probabilities = torch.tensor([[0.05, 0.05, 0.9], [0.04, 0.06, 0.08]])
-    probabilities[1] = probabilities[1] / probabilities[1].sum()
+def test_draw_answer_keeps_answers_of_five_percent():
+    probabilities = torch.tensor([[0.04, 0.04, 0.92], [0.04, 0.06, 0.90]])
     generator = torch.Generator().manual_seed(0)
-    drawn = [rollout.draw_answer(probabilities, generator) for _ in range(50)]
-    assert all(int(row[0]) == 2 for row in drawn)  # only the answer of 90% reaches 10%
-    assert {int(row[1]) for row in drawn} <= {0, 1, 2}
+    drawn = [rollout.draw_answer(probabilities, generator) for _ in range(200)]
+    assert all(int(row[0]) == 2 for row in drawn)  # only the answer of 92% reaches 5%
+    assert {int(row[1]) for row in drawn} == {1, 2}  # 6% is kept, 4% is excluded
 
 
 def test_batch_lengths_follow_the_stop_answers():

@@ -75,7 +75,7 @@ ADDED_GROUPS = ("time", "economy", "own_units", "build_power", "skill", "allies"
 VIEWS = ("ask", "order")
 SKILL_QUANTILES = (0.1, 0.9)
 SKILL_BANDS = 3
-TOP_ANSWER_SHARE = 0.10  # ADR 0007: the bot samples among answers of at least 10%
+TOP_ANSWER_SHARE = 0.05  # ADR 0007: the bot samples among answers of at least 5%
 #: The trees' settings that differ from the first table's measurement: on the 1.9 million
 #: training rows of the whole sample, leaves of a few rows on splits of the categorical
 #: history columns made the boosting diverge from the second round (the training loss

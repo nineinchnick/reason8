@@ -482,7 +482,7 @@ The mask and the choice
   without water: BARb's terrain has no sector for it), found the first time a
   builder that can build it is decided for. It also holds back every answer
   this builder could not carry out lately (below). It rescales the rest to sum
-  to one and draws among those of at least 10%, in proportion to their
+  to one and draws among those of at least 5%, in proportion to their
   probabilities. What the team cannot afford stays possible.
 
 Carrying it out
@@ -695,11 +695,11 @@ Drawn again
   decision, 5 s on, when a target may have come, and the choice is drawn again
   at once from the same answers without it, rescaled, as if the mask had
   removed it: the model is not consulted again. This goes on until an order
-  can be given or no answer of 10% is left, at most 10 times.
+  can be given or no answer of 5% is left, at most 10 times.
 
 Waiting, and BARb
-: When no possible answer reaches 10%, or none is left after those that cannot
-  be given, the most likely answers the mask leaves, below 10% too, are tried
+: When no possible answer reaches 5%, or none is left after those that cannot
+  be given, the most likely answers the mask leaves, below 5% too, are tried
   in their order, at most five: the first that can be given is the order, as a
   player whose first idea does not work does the next best thing that does.
   When none can, the builder waits 5 s and the model decides again. A rezbot,
@@ -720,7 +720,7 @@ Waiting, and BARb
 ```mermaid
 flowchart TD
     idle["a builder is idle"] --> model["the model decides,<br/>without the answers held back"]
-    model -->|"no answer of 10%"| fallback
+    model -->|"no answer of 5%"| fallback
     wait --> idle
     model --> place["place or target<br/>(PlacesAndTargets)"]
     place -->|"none"| again["held back 5 s,<br/>drawn again without it"]

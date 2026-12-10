@@ -5,7 +5,7 @@ orders of that batch given (teacher forcing). In the game the library feeds the 
 own: the answer it drew, and the place or target it chose for it
 (``ai/native/NextOrder.cpp``). `rollout` does the same on the steps of a split: for each
 order it draws the answer as the library does (the builder's mask, rescaled, among those
-of at least 10%), takes the target, metal spot or
+of at least 5%), takes the target, metal spot or
 anchor and cell the policy finds most likely (the library takes the most likely one the
 game allows), gives that place to the next order, and draws the stop answer with the
 policy's probability, up to `SEQUENCE` orders.
@@ -31,7 +31,7 @@ import torch
 from reason8.policy import network, samples, training
 
 #: The library's choice threshold (``Choice.h``).
-THRESHOLD = 0.10
+THRESHOLD = 0.05
 ARRAYS = (
     "numeric",
     "categorical",

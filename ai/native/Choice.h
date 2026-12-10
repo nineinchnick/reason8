@@ -39,7 +39,7 @@ struct Answer {
 using Answers = std::vector<Answer>;
 
 /* ADR 0007: the bot samples only among answers at least this likely. */
-constexpr float CHOICE_THRESHOLD = 0.10f;
+constexpr float CHOICE_THRESHOLD = 0.05f;
 
 enum class Outcome {
 	CHOSEN,            // an answer was drawn
