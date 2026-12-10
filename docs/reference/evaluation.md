@@ -76,11 +76,17 @@ uv run reason8 eval games --data-dir data/bar \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barb
 uv run reason8 eval report data/eval/reason8-vs-barb    # at 10:00 and 20:00
 
+# Fast real 8v8 opening/sea screen (~4–6 min) or Tier 2 macro screen (~10 min)
+uv run reason8 eval games --data-dir data/bar \
+    --game "Beyond All Reason test-32018-ad135b9" \
+    --engine-dir data/bar/engine-variants/reason8 \
+    --seeds 6 --minutes 5 --jobs 6 --out data/eval/reason8-opening-screen
+
 # Phase 2 full-game win-rate check across all three maps against BARbLimited
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
-    --maps all --opponent BARbLimited --full-game \
+    --maps all --opponent BARbLimited --full-game --minutes 45 \
     --seeds 10 --jobs 7 --out data/eval/reason8-vs-barblimited-full
 uv run reason8 eval report data/eval/reason8-vs-barblimited-full
 ```
@@ -135,14 +141,14 @@ Measures
   or before that time.
 
 Report
-: For each measure, the evaluated AI's total over the pairs as a share of the
-  opponent's (100% is equal), with a 95% interval from resampling seeds (the
-  16 position pairs of a seed share two games). Compare the two runs'
+: For each measure, the evaluated AI's geometric-mean share of the opponent's
+  (100% is equal), with a 95% Student's *t* interval on the per-game log
+  shares (games are independent draws, not seed-paired). Compare the two runs'
   built-metal shares at 10:00 and 20:00. The change must be at least as good
   at both times. The command reports both (`--at-seconds`, repeatable, for
-  other times). For multi-map runs it pairs by
-  `(map, seed, faction, position)` and adds a per-map economy table; when
-  games record match outcomes (`--full-game`), it also reports win rate
+  other times). For multi-map runs (`--maps all`) it pairs by
+  `(map, seed, faction, position)` and adds a `## By map` economy table; when
+  games record match outcomes (`--full-game`), it also prints `## Win rate`
   (decisive and overall, with Wilson 95% confidence intervals) and median
   duration overall and per map. It also reports the economy at each player's
   own first contact for information. In the 60-game opening-table test this
@@ -304,16 +310,16 @@ tenth of a second; what the bot then does differs from game to game whatever
 the seed, so two builds are compared like two runs, and 10 games each find a
 difference of 0.8 extractors of the 4 of the raid, 2 to 6 fighters, and half
 of the commander's health: whether the commander lives is too coarse for 10
-games. A game takes 44 s and 5.4 GB, the three scenarios 23 minutes a build.
-Scenarios are checks to run next to the paired games, which still judge a
-change
+games. A game takes 44 s and 5.4 GB; with `--jobs 6`, all three scenarios (30
+games) take about 4 minutes (~23 minutes serially at `--jobs 1`). Scenarios
+are checks to run next to the paired games, which still judge a change
 ([ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `reason8 eval scenario NAME` plays the scenario of
-`reason8/evaluation/scenarios/NAME.toml`, 10 games by default, and measures
-each from its state export and the bot's event file
-([`event-file.md`](event-file.md)); `all` plays every scenario, each into its
-own folder. `reason8 eval scenario-compare` compares two folders, and
+`reason8/evaluation/scenarios/NAME.toml`, 10 games by default (parallelized
+with `--jobs N`), and measures each from its state export and the bot's event
+file ([`event-file.md`](event-file.md)); `all` plays every scenario, each into
+its own folder. `reason8 eval scenario-compare` compares two folders, and
 `reason8 eval scenario-from-state` writes a scenario from a game the bot
 played ([workflow](workflows.md#scripted-scenarios)).
 
@@ -469,8 +475,17 @@ both runs.
   shots fall where the enemy waits, not at the extractors.
 - **Cost.** A game takes 44 s (38 to 56), of which 31 s load the game, and 5.4
   GB at most, on one core, measured on a machine busy with other engines; its
-  folder is 3 MB. The games are played one at a time: 10 games of each of the
-  three scenarios take 23 minutes.
+  folder is 3 MB. `--jobs N` runs games in parallel while respecting
+  `--free-memory` (default 8 GB): 10 games of each of the three scenarios (30
+  games) take about 4 minutes at `--jobs 6` (or 23 minutes serially at
+  `--jobs 1`).
+- **Best for army, commander, and C++ checks — not builder macro screening.**
+  Because "Scenario Loadout" spawns units at frame 0, synthetic mid-game
+  scenarios reset `time_s = 0` and start with empty builder order history.
+  That makes them well suited for army, commander retreat, and C++ execution
+  checks, while short real 8v8 games (`eval games --minutes 5` for ~4–6 min
+  opening/sea checks, `--minutes 10.5` for ~10 min Tier 2 macro checks) are
+  preferred for screening builder policy changes.
 - **Not covered:** one team against one, without allies; one map and one start
   position; the sea; scenarios with the human-like limits on.
 

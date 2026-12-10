@@ -179,27 +179,32 @@ order and what each one talks to.
   (`--infolog`, required) that the model decided the AI's orders; with
   `--state`, compare the inputs the library logged with the state export of
   the same game, the policy's entities and the army's threats and inputs among
-  them; with an army model, what it answered and every unit handed back
+  them; with `--max-decision-ms 50`, fail if any `slow_decision` event exceeds
+  50 ms; with an army model, what it answered and every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
-`eval games|report|openings|breakdown|fights`
-: Play 8v8 games against stock BARb, to 20:30 (`--minutes` for another
-  length), and report built metal at 10:00 and 20:00 (`--at-seconds` for other
-  times). Tell the bot's builds until first contact from human openings with a
-  classifier; break every team's game down by minute (made, lost and where,
-  killed, standing, army, stalls, idle build power), for the bot's games or
-  for human games on a map, with `--summary` the army's measures per AI
-  (extractors, losses at home and at the front, fighters); measure the fights
-  at every threat and the economy at 10:00 of one run, or compare two and say
-  whether they differ ([workflow](workflows.md#paired-evaluation-games)).
+`eval games|compare|report|openings|breakdown|fights`
+: Play 8v8 games against stock BARb (or `--opponent BARbLimited`), to 20:30
+  (`--minutes` for short 5 m / 10.5 m screens or another length; `--maps all`
+  for all three maps; `--full-game` for `deathmode=com` to victory or cap), or
+  interleave baseline and candidate runs in one batch with `eval compare`.
+  `eval report` prints built metal and economy shares at 10:00 and 20:00
+  (`--at-seconds` for other times) with per-game Student's *t* 95% intervals,
+  plus `## By map` for multi-map runs and `## Win rate` for full games. Tell
+  the bot's builds until first contact from human openings with `openings`;
+  break every team's game down by minute across the full game (`--minutes` to
+  cap; made, lost and where, killed, standing, army, stalls, idle build power)
+  with `breakdown` (`--summary` for per-AI totals); measure the fights at
+  every threat and the economy at 10:00 of one run, or compare two with
+  `fights` ([workflow](workflows.md#paired-evaluation-games)).
 
 `eval scenario|scenario-compare|scenario-from-state`
 : Play short games from a fixed situation (a scenario file: a raid on the
   bot's extractors, a push on its front, its commander in danger; `all` plays
-  every one) and measure what the bot lost, killed and answered; compare two
-  builds by the games each played, with an interval per measure; write a
-  scenario from a minute of a game the bot played
-  ([workflow](workflows.md#scripted-scenarios),
+  every one; `--jobs N` runs games in parallel) and measure what the bot lost,
+  killed and answered; compare two builds by the games each played, with an
+  interval per measure; write a scenario from a minute of a game the bot
+  played ([workflow](workflows.md#scripted-scenarios),
   [ADR 0019](../decisions/0019-check-fixed-situations-with-scripted-scenarios.md)).
 
 `analysis opening-shift|map-meta|apm|reactions|play-quality|player-objectives|orders|army|pings|state-trial`
