@@ -705,13 +705,22 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
         answers=["armmex", samples.STAY_IDLE, "<unknown>"],
         numeric=[
             "time_s",
+            "step_idx",
+            "ordered_repair",
+            "team_build_power",
+            "idle_build_power",
+            "idle_build_power_construction",
             "builder_moves",
             "builder_build_power",
             *samples.V5_NUMERIC,
             *samples.GLOBAL_AWARENESS_NUMERIC,
             *QUEUE_CANCEL_NUMERIC,
         ],
-        categorical={"builder_kind": ["commander", "construction", "factory"]},
+        categorical={
+            "builder_kind": ["commander", "construction", "factory"],
+            "builder_previous": ["<start>", "armmex", "repair"],
+            "previous_1": ["<start>", "armmex", "repair"],
+        },
         roles=["mex"],
         unit_types=["armcom"],
         masks=[[0, 1, 2]],
@@ -757,7 +766,6 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
             "step_idx": [1],
             "previous_1": ["<start>"],
             "unit": ["armmex"],
-            "builder_id": [10],
             "faction": ["Armada"],
             "map": ["MapA"],
             "position": ["front"],
@@ -798,6 +806,27 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
             ("clicked", np.uint8),
         )
     }
+    # A multi-builder repair on the completion frame, followed by a new
+    # order on the next update. Only the repair is known at observation.
+    orders = samples.queue_history.order_rows(
+        pl.LazyFrame(
+            {
+                "match_id": [1] * 4,
+                "player_slot": [0] * 4,
+                "frame": [100, 300, 300, 301],
+                "decision_index": [0, 1, 1, 2],
+                "builder_id": [10, 11, 10, 10],
+                "builder_index": [0, 0, 1, 0],
+                "answer": ["armmex", "repair", "repair", "armmex"],
+                "unit": ["armmex", None, None, "armmex"],
+            }
+        )
+    )
+
+    def at(frame, team):
+        assert (frame, team) == (300, 0)
+        return view
+
     samples.queue_cancel_checkpoint_samples(
         checkpoints,
         match_id=1,
@@ -805,7 +834,17 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
         game_steps=game_steps,
         resources=pl.DataFrame(),
         builder_info={"armcom": ("commander", 300.0)},
-        game=SimpleNamespace(at=lambda _frame, _team: view),
+        game=SimpleNamespace(at=at),
+        order_rows=orders,
+        resets=pl.DataFrame({"frame": [1], "unit_id": [10]}),
+        idle_power=pl.DataFrame(
+            {
+                "team": [0, 0],
+                "frame": [300, 301],
+                "idle_build_power": [90.0, 0.0],
+                "idle_build_power_construction": [90.0, 0.0],
+            }
+        ),
         inputs=built_inputs,
         type_moves=np.array([True], dtype=bool),
         type_metal_costs=np.array([1200.0], dtype=np.float32),
@@ -820,10 +859,22 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
         type_armed=np.array([True], dtype=bool),
     )
     assert arrays["cancel_label"][0] == 1
+    assert arrays["cancel_unit_id"][0] == 10
     assert arrays["sample_weight"][0] == 1.0
     assert arrays["orders_what"][0, 0] == -1
     assert cancel_meta["what"][0] == -1
     num_idx = {name: pos for pos, name in enumerate(built_inputs.numeric)}
+    assert cancel_categorical[0].tolist() == [0, 2, 2]
+    assert cancel_meta["frame"][0] == 301
+    for name, value in {
+        "ordered_repair": 1,
+        "step_idx": 2,
+        "team_build_power": 300,
+        "idle_build_power": 90,
+        "idle_build_power_construction": 90,
+        "time_s": 301 / 30,
+    }.items():
+        np.testing.assert_allclose(cancel_numeric[0, num_idx[name]], np.log1p(value), rtol=1e-3)
     np.testing.assert_allclose(
         cancel_numeric[0, num_idx["remaining_queue_len"]],
         samples.signed_log(np.array([3.0]))[0],
@@ -836,3 +887,30 @@ def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
     )
     assert cancel_numeric[0, num_idx["next_is_open_ended"]] == 0.0
     assert cancel_numeric[0, num_idx["next_is_job"]] == 0.0
+
+
+def test_queue_history_separates_players_and_reused_ids_and_counts_drag_clicks():
+    from types import SimpleNamespace
+
+    orders = pl.DataFrame(
+        {
+            "player_slot": [0, 0, 1, 0],
+            "frame": [10, 12, 14, 16],
+            "decision_index": [0, 1, 0, 2],
+            "builder_id": [7, 7, 8, 8],
+            "answer": ["armwin", "armwin", "repair", "reclaim"],
+        }
+    )
+    checkpoints = [
+        SimpleNamespace(team=0, frame=frame, unit_id=unit)
+        for frame, unit in [(16, 7), (12, 7), (15, 8), (16, 8)]
+    ]
+    resets = pl.DataFrame({"frame": [13], "unit_id": [7]})
+    history = samples.queue_history.histories(checkpoints, orders, resets, {"win"})
+    assert history[0].builder_previous == "<start>"
+    assert history[1].builder_previous == "armwin"
+    assert history[1].steps == 1
+    assert history[1].ordered == {"win": 2}
+    assert history[2].builder_previous == "<start>"
+    assert history[3].builder_previous == "reclaim"
+    assert history[3].ordered == {"win": 2, "reclaim": 1}
