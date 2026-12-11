@@ -481,3 +481,52 @@ def test_weighted_validation_is_independent_of_batch_size(tmp_path):
     expected = (10 * np.logaddexp(0, 2) + np.logaddexp(0, -2)) / 11
     assert together["cancel"] == pytest.approx(expected)
     assert separate == pytest.approx(together)
+
+
+@pytest.mark.parametrize("selected_labels", ["none", "zero_weight", "usable"])
+def test_export_only_enables_cancellation_trained_on_selected_parts(
+    directory, tmp_path, monkeypatch, selected_labels
+):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+    from reason8.policy import export
+
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["inputs"]["numeric"].extend(QUEUE_CANCEL_NUMERIC)
+    manifest["policy_table"] = "test"
+    manifest_path.write_text(json.dumps(manifest))
+    config = training.Config(epochs=1, batch=40, training_games=1, use_strategy=False)
+    train_parts = training.parts_of(directory, "train")
+    selected = train_parts[np.random.default_rng(config.seed).permutation(len(train_parts))[0]]
+    for part in [*train_parts, *training.parts_of(directory, "validation")]:
+        numeric = np.load(part / "numeric.npy")
+        np.save(part / "numeric.npy", np.pad(numeric, ((0, 0), (0, len(QUEUE_CANCEL_NUMERIC)))))
+        # Validation and excluded training parts always have labeled rows.
+        if part != selected or selected_labels != "none":
+            labels = np.load(part / "cancel_label.npy")
+            labels[:2] = [0, 1]
+            np.save(part / "cancel_label.npy", labels)
+        if part == selected and selected_labels == "zero_weight":
+            weights = np.load(part / "sample_weight.npy")
+            weights[:2] = 0
+            np.save(part / "sample_weight.npy", weights)
+
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    model, document = training.load(path, torch.device("cpu"))
+    assert document["samples"]["train_parts"] == [selected.name]
+    trained = selected_labels == "usable"
+    assert model.shape.cancel_head is trained
+    if not trained:
+        # The same inputs must still work with --init-from on a later labeled slice.
+        fresh = training.make_model(manifest, config)
+        initial = fresh.cancel.weight.detach().clone()
+        training.load_initial_weights(path, fresh)
+        assert torch.equal(fresh.cancel.weight, initial)
+        assert torch.equal(fresh.what.weight, model.what.weight)
+    monkeypatch.setattr(export, "skill_quantiles", lambda _: {})
+    monkeypatch.setattr(export, "table_state_format", lambda _: 8)
+    bundle = tmp_path / "policy.r8onnx"
+    export.export(path, directory, bundle)
+    policy = export.OnnxPolicy.load(bundle)
+    sample = export.synthetic_batch(manifest["inputs"], 1)
+    assert ("cancel" in policy.encode(sample)) is trained

@@ -528,6 +528,10 @@ def export(
     defaulting to the directory recorded in the checkpoint, and the skill quantiles of
     `inputs_file`, by default the one the models share) to `out`; what was written."""
     model, document = training.load(model_path, torch.device("cpu"))
+    # Older checkpoints could include a randomly initialised head even without labels.
+    run = document["training"]
+    history = run.get("history", []) if document.get("config", {}).get("learning_rate") != 0 else []
+    training.disable_untrained_cancel(model, history, run.get("kept_step", 0))
     resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
     manifest = json.loads((resolved_samples / "manifest.json").read_text())
     validate_inputs(model.shape, manifest["inputs"])
@@ -536,11 +540,11 @@ def export(
         "name": document["name"],
         "skill_quantiles": skill_quantiles(inputs_file),
         "training": {
-            "trained_at": document["training"]["trained_at"],
-            "code": document["training"]["code"],
+            "trained_at": run["trained_at"],
+            "code": run["code"],
             "samples": recorded_samples,
-            "weights": document["training"]["weights"],
-            "multiply_adds": document["training"]["multiply_adds"],
+            "weights": run["weights"],
+            "multiply_adds": run["multiply_adds"],
         },
     }
     entities_format = table_state_format(manifest["policy_table"])

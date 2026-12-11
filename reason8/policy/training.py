@@ -630,6 +630,11 @@ def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.T
     if "shape" not in document or "state" not in document:
         raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
     init_shape = network.Shape.from_json(document["shape"])
+    if model.cancel is not None and not init_shape.cancel_head:
+        # A previous run on these inputs may have omitted the untrained head.
+        # Keep its fresh initialisation until the new run actually sees labels.
+        init_shape = dataclasses.replace(init_shape, cancel_head=True)
+        document["state"].update(model.cancel.state_dict(prefix="cancel."))
     if init_shape != model.shape:
         diffs = [
             f"{field.name}: checkpoint={getattr(init_shape, field.name)!r} "
@@ -648,6 +653,23 @@ def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
     with ledger.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(dict(entry)) + "\n")
     return ledger
+
+
+def disable_untrained_cancel(
+    model: network.Policy, history: Sequence[Mapping[str, Any]], kept_step: int
+) -> None:
+    """Live play enables cancellation by the output name alone. For older checkpoints
+    only a nonzero training loss through the retained step proves that labels were seen.
+    """
+    if model.cancel is None:
+        return
+    for record in history:
+        if record["step"] > kept_step:
+            break
+        if record.get("cancel_trained", record.get("train", {}).get("cancel", 0) > 0):
+            return
+    model.cancel = None
+    model.shape = dataclasses.replace(model.shape, cancel_head=False)
 
 
 def train(
@@ -811,12 +833,21 @@ def train(
                 weighter=weighter,
             )
 
+    cancel_trained = any(record.get("cancel_trained", False) for record in history)
     model.train()
     for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
         if step >= total_steps or (
             config.patience is not None and best_what["since"] >= config.patience
         ):
             break
+        # Check only batches actually used, before transfer, without scanning any extra parts.
+        if model.cancel is not None and not cancel_trained and "cancel_label" in cpu:
+            labels = cpu["cancel_label"]
+            usable = (labels == 0) | (labels == 1)
+            if "sample_weight" in cpu:
+                weights = cpu["sample_weight"]
+                usable &= torch.isfinite(weights) & (weights > 0)
+            cancel_trained = config.learning_rate > 0 and bool(usable.any())
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
             found = losses(active_model, batch, masks, anchor_model=active_anchor)
@@ -854,6 +885,8 @@ def train(
                 "samples_per_second": window_steps * config.batch / max(seconds, 1e-9),
                 "minutes": minutes(),
             }
+            if model.cancel is not None:
+                record["cancel_trained"] = cancel_trained
             history.append(record)
             log(
                 f"step {step}/{total_steps} epoch {record['epoch']}: validation "
@@ -909,6 +942,7 @@ def train(
             f"(answer {best_what['loss']:.4f})"
         )
     assert best is not None
+    disable_untrained_cancel(model, history, kept_step)
     trained_at = datetime.now(UTC).isoformat(timespec="seconds")
     code_version = _code_version()
     total_minutes = minutes()

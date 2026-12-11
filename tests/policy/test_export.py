@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -303,3 +304,30 @@ def test_onnx_export_optional_cancel_head(tmp_path: Path) -> None:
         torso, _ = cancel_model.encode(torch_batch)
         expected = cancel_model.cancel(torso).squeeze(-1).numpy()
     np.testing.assert_allclose(cancel_encoded["cancel"], expected, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("kept_step", "learning_rate", "enabled"), [(1, 1e-3, False), (2, 1e-3, True), (2, 0, False)]
+)
+def test_export_legacy_cancel_requires_training_before_kept_step(
+    tmp_path, monkeypatch, kept_step, learning_rate, enabled
+):
+    monkeypatch.setattr(export, "skill_quantiles", lambda _: {})
+    monkeypatch.setattr(export, "table_state_format", lambda _: 8)
+    base, inputs = export.synthetic_model()
+    model = network.Policy(replace(base.shape, cancel_head=True))
+    directory = _write_samples_manifest(tmp_path / "samples", inputs)
+    path = _write_checkpoint(tmp_path / "legacy.pt", model)
+    document = torch.load(path, weights_only=False)
+    document["config"]["learning_rate"] = learning_rate
+    document["training"]["kept_step"] = kept_step
+    document["training"]["history"] = [
+        {"step": 1, "train": {"cancel": 0.0}, "validation": {"cancel": 0.7}},
+        {"step": 2, "train": {"cancel": 0.6}, "validation": {"cancel": 0.5}},
+    ]
+    torch.save(document, path)
+
+    bundle = tmp_path / "legacy.r8onnx"
+    export.export(path, directory, bundle)
+    policy = export.OnnxPolicy.load(bundle)
+    assert ("cancel" in policy.encode(export.synthetic_batch(inputs, 1))) is enabled
