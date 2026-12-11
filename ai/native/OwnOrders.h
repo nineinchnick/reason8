@@ -75,6 +75,7 @@ enum class End {
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
 	RETREATED,        // damaged under fire: handed off to BARb's retreat task
+	CANCELLED,        // remaining batch cancelled by the policy's queue-cancel head
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */
@@ -95,6 +96,7 @@ inline const char* EndName(End end)
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
 		case End::RETREATED: return "retreated";
+		case End::CANCELLED: return "cancelled";
 	}
 	return "?";
 }
@@ -604,6 +606,60 @@ inline void CommandFinished(OwnOrder& order, const std::vector<OwnOrder>& batch,
 	if (!order.olderCommand && IsCommandOf(order, batch, commandId)) {
 		order.arrived = true;
 	}
+}
+
+/* Calibrated probability threshold above which the queue-cancel head clears a
+ * mobile builder's remaining batch after an order finishes. */
+constexpr float CANCEL_QUEUE_THRESHOLD = 0.50f;
+
+/* Whether `command` is an open-ended job (GUARD/PATROL in reason8.context.queue_cancel). */
+inline bool IsOpenEndedOrder(Command command)
+{
+	return command == Command::GUARD;
+}
+
+/* Whether `command` is a non-build job (matching reason8.context.queue_cancel.JOB_COMMANDS). */
+inline bool IsJobOrder(Command command)
+{
+	return command != Command::BUILD && command != Command::WAIT;
+}
+
+/* Whether two orders have the same canonical command/unit type (matching
+ * reason8.context.queue_cancel: REPAIR/HELP_BUILD/GUARD share canonical GUARD,
+ * and BUILD compares the unit type built). */
+inline bool SameOrderType(const OwnOrder& first, const OwnOrder& second)
+{
+	if (first.command == Command::BUILD && second.command == Command::BUILD) {
+		return first.built == second.built;
+	}
+	const auto isRepairOrGuard = [](Command command) {
+		return command == Command::HELP_BUILD || command == Command::REPAIR || command == Command::GUARD;
+	};
+	if (isRepairOrGuard(first.command) && isRepairOrGuard(second.command)) {
+		return true;
+	}
+	return first.command == second.command;
+}
+
+/* Non-destructively advance `cursor` across `order` + `batch` when `commandId`
+ * finishes the active order and at least one order remains. `cursor == 0` means
+ * `order` is active; `cursor >= 1` means `batch[cursor - 1]` is active. Keeps
+ * `order` and `batch` intact for Watch/EndOrder/UnitsStarted invariants. */
+inline bool AdvanceBatchCursor(const OwnOrder& order, const std::vector<OwnOrder>& batch,
+	std::size_t& cursor, int commandId, OwnOrder& finishedOut, OwnOrder& nextOut)
+{
+	if (order.olderCommand || commandId == 0 || cursor >= batch.size()) {
+		return false;
+	}
+	const OwnOrder& current = cursor == 0 ? order : batch[cursor - 1];
+	const bool matchesCurrent = current.commandId == commandId || (commandId == ANY_BUILD && current.commandId < 0);
+	if (!matchesCurrent) {
+		return false;
+	}
+	finishedOut = current;
+	nextOut = batch[cursor];
+	++cursor;
+	return true;
 }
 
 /* Whether the unit of `order`, which has no command and none held at `frame`,

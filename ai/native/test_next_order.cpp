@@ -8,6 +8,7 @@
 #include "LiveEntities.h"
 #include "ModelInputs.h"
 #include "OrderBook.h"
+#include "OwnOrders.h"
 
 #include <algorithm>
 #include <cmath>
@@ -694,6 +695,89 @@ void GlobalAwarenessScalarsMatchPython()
 	EXPECT(std::abs(NumberOf(filled, "ally_combat_metal") - 5039.9) < 1e-6);
 }
 
+void QueueCancelScalarsAndBatchAdvancementMatchPython()
+{
+	reason8::Inputs idleInputs;
+	reason8::QueueCancelScalars{}.Fill(idleInputs);
+	EXPECT(NumberOf(idleInputs, "remaining_queue_len") == 0.0);
+	EXPECT(NumberOf(idleInputs, "next_is_same_as_finished") == 0.0);
+	EXPECT(NumberOf(idleInputs, "next_is_open_ended") == 0.0);
+	EXPECT(NumberOf(idleInputs, "next_is_job") == 0.0);
+
+	reason8::OwnOrder head;
+	head.answer = "armmex";
+	head.command = reason8::Command::BUILD;
+	head.built = "armmex";
+	head.commandId = -10;
+
+	reason8::OwnOrder second;
+	second.answer = "armmex";
+	second.command = reason8::Command::BUILD;
+	second.built = "armmex";
+	second.commandId = -10;
+
+	reason8::OwnOrder third;
+	third.answer = "assist";
+	third.command = reason8::Command::GUARD;
+	third.commandId = 25;
+
+	std::vector<reason8::OwnOrder> batch = {second, third};
+	std::size_t cursor = 0;
+	reason8::OwnOrder finished;
+	reason8::OwnOrder next;
+
+	// Mismatched command does not advance.
+	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, 25, finished, next));
+	EXPECT(cursor == 0 && batch.size() == 2);
+
+	// Older command flag prevents premature advancement.
+	head.olderCommand = true;
+	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
+	head.olderCommand = false;
+
+	// First build finishes: advances cursor without mutating head or batch (remaining=2, same=1, open=0, job=0).
+	EXPECT(reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
+	EXPECT(finished.built == "armmex" && next.built == "armmex");
+	EXPECT(cursor == 1 && batch.size() == 2 && head.built == "armmex");
+	reason8::QueueCancelScalars firstCheck;
+	firstCheck.remainingQueueLen = static_cast<int>(batch.size() - cursor + 1);
+	firstCheck.nextIsSameAsFinished = reason8::SameOrderType(finished, next);
+	firstCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(next.command);
+	firstCheck.nextIsJob = reason8::IsJobOrder(next.command);
+	reason8::Inputs check1Inputs;
+	firstCheck.Fill(check1Inputs);
+	EXPECT(NumberOf(check1Inputs, "remaining_queue_len") == 2.0);
+	EXPECT(NumberOf(check1Inputs, "next_is_same_as_finished") == 1.0);
+	EXPECT(NumberOf(check1Inputs, "next_is_open_ended") == 0.0);
+	EXPECT(NumberOf(check1Inputs, "next_is_job") == 0.0);
+
+	// Second build finishes: advances cursor to GUARD (remaining=1, same=0, open=1, job=1).
+	EXPECT(reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
+	EXPECT(next.command == reason8::Command::GUARD);
+	EXPECT(cursor == 2 && batch.size() == 2);
+	reason8::QueueCancelScalars secondCheck;
+	secondCheck.remainingQueueLen = static_cast<int>(batch.size() - cursor + 1);
+	secondCheck.nextIsSameAsFinished = reason8::SameOrderType(finished, next);
+	secondCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(next.command);
+	secondCheck.nextIsJob = reason8::IsJobOrder(next.command);
+	reason8::Inputs check2Inputs;
+	secondCheck.Fill(check2Inputs);
+	EXPECT(NumberOf(check2Inputs, "remaining_queue_len") == 1.0);
+	EXPECT(NumberOf(check2Inputs, "next_is_same_as_finished") == 0.0);
+	EXPECT(NumberOf(check2Inputs, "next_is_open_ended") == 1.0);
+	EXPECT(NumberOf(check2Inputs, "next_is_job") == 1.0);
+
+	// No remaining orders: does not advance.
+	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, 25, finished, next));
+
+	// REPAIR/HELP_BUILD/GUARD share canonical type.
+	reason8::OwnOrder repairOrder;
+	repairOrder.command = reason8::Command::REPAIR;
+	EXPECT(reason8::SameOrderType(repairOrder, third));
+	EXPECT(!reason8::IsOpenEndedOrder(repairOrder.command));
+	EXPECT(reason8::IsJobOrder(repairOrder.command));
+}
+
 }  // namespace
 
 int main()
@@ -723,6 +807,7 @@ int main()
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
 	GlobalAwarenessScalarsMatchPython();
+	QueueCancelScalarsAndBatchAdvancementMatchPython();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

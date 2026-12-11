@@ -458,18 +458,48 @@ public:
 				Snapshot(frame - 1, false);
 			}
 		}
+		EvaluatePendingCancels(frame);
 	}
 
 	/* The engine finished a command of `unitId`, told by its topic among the
 	 * AI's commands (the event has no other id): when it is of the unit's order,
 	 * the order's command was with the unit, however briefly (a job with nothing
 	 * to do, a place the engine refuses at once), so the idle event that follows
-	 * is the order's. */
+	 * is the order's. When the finished command was the head of a multi-order
+	 * batch, advance the batch and queue a learned queue-cancellation check if
+	 * the loaded policy has a cancel head. */
 	void CommandFinished(int unitId, int topic)
 	{
 		const auto found = orders.find(unitId);
-		if (found != orders.end()) {
-			reason8::CommandFinished(found->second.order, found->second.batch, CommandIdOfTopic(topic));
+		if (found == orders.end()) {
+			return;
+		}
+		const int commandId = CommandIdOfTopic(topic);
+		reason8::CommandFinished(found->second.order, found->second.batch, commandId);
+		if (policyNetwork == nullptr || !policyNetwork->HasCancel()) {
+			return;
+		}
+		CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+		if (unit == nullptr) {
+			return;
+		}
+		const std::string kind = Kind(unit->GetCircuitDef());
+		if (kind != COMMANDER && kind != CONSTRUCTION) {
+			return;
+		}
+		OwnOrder finished;
+		OwnOrder next;
+		if (AdvanceBatchCursor(found->second.order, found->second.batch, found->second.batchCursor,
+				commandId, finished, next)) {
+			PendingCancelCheck check;
+			check.scalars.remainingQueueLen = static_cast<int>(
+				found->second.batch.size() - found->second.batchCursor + 1);
+			check.scalars.nextIsSameAsFinished = SameOrderType(finished, next);
+			check.scalars.nextIsOpenEnded = IsOpenEndedOrder(next.command);
+			check.scalars.nextIsJob = IsJobOrder(next.command);
+			check.finishedAnswer = finished.answer;
+			check.nextAnswer = next.answer;
+			pendingCancelChecks[unitId] = std::move(check);
 		}
 	}
 
@@ -1374,6 +1404,7 @@ private:
 		IUnitTask* task = nullptr;
 		int endAt = -1;  // a frame at which it ends at once: its commands could not be sent
 		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
+		std::size_t batchCursor = 0;  // non-destructive progress across order + batch for cancel checks
 		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
 	};
 
@@ -2888,10 +2919,11 @@ private:
 		endedTask = task;
 		endedUnits = UnitsStarted(order, found->second.batch);
 		orders.erase(found);
+		pendingCancelChecks.erase(order.unitId);
 		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
-		const bool done = end == End::DONE
+		const bool done = end == End::DONE || end == End::CANCELLED
 			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
 		if (order.command != Command::WAIT) {
 			UnitOf(Event(events::Kind::order_ended), order.unitId)
@@ -2902,7 +2934,7 @@ private:
 				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (!Gone(end) && end != End::RETREATED && order.command != Command::FIGHT
+			if (!Gone(end) && end != End::RETREATED && end != End::CANCELLED && order.command != Command::FIGHT
 				&& EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
@@ -2926,6 +2958,63 @@ private:
 				continue;
 			}
 			reason8::FollowCommands(given.order, given.batch, frame, GovernorHolds(Id(), unitId), QueuedCommands(unitId));
+		}
+	}
+
+	/* Evaluate queued post-order cancellation checks for mobile builders whose
+	 * multi-order batch just finished one order with >= 1 remaining. When the
+	 * loaded policy's cancel probability reaches CANCEL_QUEUE_THRESHOLD, clear the
+	 * remaining batch and return the builder to the normal idle/reaction path. */
+	void EvaluatePendingCancels(int frame)
+	{
+		if (pendingCancelChecks.empty()) {
+			return;
+		}
+		std::unordered_map<int, PendingCancelCheck> checks;
+		checks.swap(pendingCancelChecks);
+		if (policyNetwork == nullptr || !policyNetwork->HasCancel() || !circuit->IsInitialized()) {
+			return;
+		}
+		for (const auto& [unitId, check] : checks) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			const auto found = orders.find(unitId);
+			if (unit == nullptr || found == orders.end() || unit->GetTask() != found->second.task) {
+				continue;
+			}
+			CCircuitDef* def = unit->GetCircuitDef();
+			const std::string kind = Kind(def);
+			if (kind != COMMANDER && kind != CONSTRUCTION) {
+				continue;
+			}
+			IdleBuilder builder;
+			builder.skirmishAIId = Id();
+			builder.teamId = circuit->GetTeamId();
+			builder.unitId = unitId;
+			builder.unit = def->GetDef()->GetName();
+			builder.kind = kind;
+			builder.buildPower = def->GetWorkerTime();
+			builder.frame = frame;
+			const springai::AIFloat3& position = unit->GetPos(frame);
+			builder.x = position.x;
+			builder.z = position.z;
+
+			Inputs vector;
+			PolicyInputs policyInputs;
+			EntitySlots slots;
+			GatherPolicy(builder, vector, policyInputs, slots, check.scalars);
+			const float probability = policyNetwork->CancelProbability(policyInputs);
+			if (probability < CANCEL_QUEUE_THRESHOLD) {
+				continue;
+			}
+			Unit(Event(events::Kind::queue_cancelled), builder)
+				.Str("finished", check.finishedAnswer)
+				.Str("next", check.nextAnswer)
+				.Int("remaining", check.scalars.remainingQueueLen)
+				.Num("p", probability);
+			found->second.batch.clear();
+			queuedAnswers.Drop(unitId);
+			unit->GetUnit()->Stop(0, INT_MAX);
+			EndOrder(unit, End::CANCELLED);
 		}
 	}
 
@@ -3513,7 +3602,7 @@ private:
 
 	/* Every input of the model for the builder the order is for, as the decision
 	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
-	Inputs GatherInputs(const IdleBuilder& builder)
+	Inputs GatherInputs(const IdleBuilder& builder, const QueueCancelScalars& queueCancel = {})
 	{
 		const SSkirmishAICallback* engine = Engine();
 		Inputs inputs;
@@ -3657,16 +3746,19 @@ private:
 			}
 		}
 		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
+		queueCancel.Fill(inputs);
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
 		}
-		if (builder.frame - 1 != lastVectorFrame) {
-			previousVector = lastVector;  // the team vector the army model reads
-			previousVectorFrame = lastVectorFrame;
+		if (queueCancel.remainingQueueLen == 0) {
+			if (builder.frame - 1 != lastVectorFrame) {
+				previousVector = lastVector;  // the team vector the army model reads
+				previousVectorFrame = lastVectorFrame;
+			}
+			lastVector = inputs;
+			lastVectorFrame = builder.frame - 1;
 		}
-		lastVector = inputs;
-		lastVectorFrame = builder.frame - 1;
 		return inputs;
 	}
 
@@ -3674,9 +3766,10 @@ private:
 	 * decision table's inputs (GatherInputs), and the units, features and metal spots the
 	 * team has, as the samples encode them (LiveEntities.h). The state is the
 	 * frame before the decision's, as the table reads it. */
-	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots)
+	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots,
+		const QueueCancelScalars& queueCancel = {})
 	{
-		vector = GatherInputs(builder);
+		vector = GatherInputs(builder, queueCancel);
 		std::vector<double> numbers;
 		for (const std::string& name : policyNetwork->NumericNames()) {
 			const double* number = vector.Number(name);
@@ -4335,6 +4428,12 @@ private:
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again
+	struct PendingCancelCheck {
+		QueueCancelScalars scalars;
+		std::string finishedAnswer;
+		std::string nextAnswer;
+	};
+	std::unordered_map<int, PendingCancelCheck> pendingCancelChecks;  // by unit: post-order cancel check
 	std::int64_t emptyRingPlaces = 0;  // examined by rings that found no site, and the time they took
 	double emptyRingMilliseconds = 0.0;
 	bool searchRefused = false;  // the order being prepared had a search refused

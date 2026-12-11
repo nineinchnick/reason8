@@ -669,6 +669,19 @@ Batches
   because the builder had nothing queued when its first build started nothing,
   does not.
 
+Queue cancellation
+: When the loaded `.r8onnx` bundle exports an optional `cancel` head on its
+  `encode` subgraph, a mobile builder (`commander` or `construction`) that
+  finishes one order of a multi-order batch with at least one order remaining
+  evaluates the `cancel` probability on the next frame. The four queue-cancel
+  scalars (`remaining_queue_len`, `next_is_same_as_finished`,
+  `next_is_open_ended`, `next_is_job`) are populated from the finished and
+  next queued orders (all zero on normal idle decisions). When the calibrated
+  probability is at least `0.50`, the library stops the builder, clears the
+  remaining batch, logs `queue_cancelled`, and hands the unit back to the
+  normal idle-builder reaction and governor path. Bundles without a `cancel`
+  output skip this check.
+
 Following it
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again

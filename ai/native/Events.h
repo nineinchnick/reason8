@@ -63,6 +63,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(queued_left_out, "unit answer") \
 	KIND(carried_out, "unit unit_def builder_kind answer chosen_frame queued") \
 	KIND(order_ended, "unit unit_def builder_kind answer end lasted") \
+	KIND(queue_cancelled, "unit unit_def builder_kind finished next remaining p") \
 	KIND(placed_again, "unit unit_def builder_kind answer attempt attempts refused_x refused_z x z place") \
 	KIND(not_placed_again, "unit answer reason code") \
 	KIND(barb_ordered, "unit unit_def builder_kind answer") \

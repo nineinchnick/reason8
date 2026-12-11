@@ -152,6 +152,15 @@ KINDS: dict[str, tuple[str, ...]] = {
     "queued_left_out": ("unit", "answer"),
     "carried_out": ("unit", "unit_def", "builder_kind", "answer", "chosen_frame", "queued"),
     "order_ended": ("unit", "unit_def", "builder_kind", "answer", "end", "lasted"),
+    "queue_cancelled": (
+        "unit",
+        "unit_def",
+        "builder_kind",
+        "finished",
+        "next",
+        "remaining",
+        "p",
+    ),
     "placed_again": (
         "unit",
         "unit_def",
@@ -317,6 +326,7 @@ NEXT_ORDER_KINDS = frozenset(
         "queued_left_out",
         "carried_out",
         "order_ended",
+        "queue_cancelled",
         "placed_again",
         "not_placed_again",
         "barb_ordered",

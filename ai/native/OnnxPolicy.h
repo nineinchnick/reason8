@@ -257,6 +257,44 @@ inline bool CopyBools(const OrtApi* api, OrtValue* value, std::uint8_t* destinat
 	return true;
 }
 
+/* Whether `session` has a graph output named `outputName`. */
+inline bool SessionHasOutput(const OrtApi* api, OrtSession* session, const char* outputName)
+{
+	if (api == nullptr || session == nullptr || outputName == nullptr) {
+		return false;
+	}
+	std::size_t outputCount = 0;
+	if (OrtStatus* status = api->SessionGetOutputCount(session, &outputCount); status != nullptr) {
+		api->ReleaseStatus(status);
+		return false;
+	}
+	OrtAllocator* allocator = nullptr;
+	if (OrtStatus* status = api->GetAllocatorWithDefaultOptions(&allocator); status != nullptr || allocator == nullptr) {
+		if (status != nullptr) {
+			api->ReleaseStatus(status);
+		}
+		return false;
+	}
+	for (std::size_t index = 0; index < outputCount; ++index) {
+		char* name = nullptr;
+		if (OrtStatus* status = api->SessionGetOutputName(session, index, allocator, &name); status != nullptr) {
+			api->ReleaseStatus(status);
+			continue;
+		}
+		const bool matches = name != nullptr && std::strcmp(name, outputName) == 0;
+		if (name != nullptr) {
+			OrtStatus* freeStatus = api->AllocatorFree(allocator, name);
+			if (freeStatus != nullptr) {
+				api->ReleaseStatus(freeStatus);
+			}
+		}
+		if (matches) {
+			return true;
+		}
+	}
+	return false;
+}
+
 }  // namespace onnx_runtime
 
 }  // namespace reason8
