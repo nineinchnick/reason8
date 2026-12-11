@@ -211,7 +211,12 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
-    assert built.numeric == ["time_s", "metal_income", *samples.V5_NUMERIC]
+    assert built.numeric == [
+        "time_s",
+        "metal_income",
+        *samples.V5_NUMERIC,
+        *samples.GLOBAL_AWARENESS_NUMERIC,
+    ]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)
     reclaim_idx = built.answers.index("reclaim")
@@ -251,6 +256,7 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
             "team_build_power_factory",
             "skill",
             *samples.V5_NUMERIC,
+            *samples.GLOBAL_AWARENESS_NUMERIC,
         ],
         categorical={
             "faction": ["Armada", "Cortex"],
@@ -369,6 +375,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         idle_categorical=idle_categorical,
         idle_meta=idle_meta,
         idle_offset=0,
+        type_can_fly=np.array([False, False], dtype=bool),
+        type_armed=np.array([False, False], dtype=bool),
     )
 
     stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
@@ -546,3 +554,141 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
         assert arrays["orders_kind"][sample_idx, 0] == samples.UNRESOLVED_JOB
         assert arrays["orders_what"][sample_idx, 0] == reclaim_idx
         assert arrays["orders_target"][sample_idx, 0] == -1
+
+
+def test_game_samples_fills_global_awareness_scalars():
+    from types import SimpleNamespace
+
+    from reason8.context import entities
+
+    built_inputs = samples.Inputs(
+        answers=["armmex", "<unknown>"],
+        numeric=["metal_income", *samples.V5_NUMERIC, *samples.GLOBAL_AWARENESS_NUMERIC],
+        categorical={},
+        roles=[],
+        unit_types=["armcom", "armpw", "armfig", "armllt"],
+        masks=[[0, 1]],
+        mask_index={},
+        extractors=["armmex"],
+        maps=["MapA"],
+    )
+    steps = pl.DataFrame(
+        {
+            "player_slot": [0],
+            "decision_index": [0],
+            "metal_income": [10.0],
+            "builder_kind": ["commander"],
+        }
+    )
+    orders = pl.DataFrame(
+        [
+            (
+                0,
+                0,
+                "structure",
+                "armmex",
+                None,
+                None,
+                None,
+                None,
+                None,
+                False,
+                None,
+                None,
+                100.0,
+                100.0,
+                0,
+                None,
+                1,
+                100.0,
+                100.0,
+                30,
+                0,
+                1,
+                0,
+            )
+        ],
+        schema=[
+            "player_slot",
+            "decision_index",
+            "kind",
+            "answer",
+            "job",
+            "job_command",
+            "job_target",
+            "target_unit",
+            "target_feature",
+            "target_resolved",
+            "target_x",
+            "target_z",
+            "place_x",
+            "place_z",
+            "facing",
+            "spot",
+            "builder_id",
+            "builder_x",
+            "builder_z",
+            "state_frame",
+            "batch_index",
+            "batch_size",
+            "in_batch",
+        ],
+        orient="row",
+    )
+    view = SimpleNamespace(
+        units={
+            "unit_id": np.array([1, 2, 3, 4, 5], dtype=np.int32),
+            "type": np.array([0, 1, 2, 3, 4], dtype=np.int16),
+            "side": np.array(
+                [entities.OWN, entities.ALLY, entities.ENEMY, entities.ENEMY, entities.ENEMY],
+                dtype=np.int8,
+            ),
+            "task": np.full(5, -1, dtype=np.int8),
+            "x": np.array([100.0, 200.0, 300.0, 400.0, 500.0], dtype=np.float32),
+            "z": np.array([100.0, 100.0, 100.0, 100.0, 100.0], dtype=np.float32),
+            "health": np.array([1.0, 1.0, 1.0, 1.0, np.nan], dtype=np.float32),
+            "build": np.ones(5, dtype=np.float32),
+            "place_age": np.zeros(5, dtype=np.int32),
+            "finished": np.ones(5, dtype=bool),
+            "in_sight": np.array([True, True, True, True, False], dtype=bool),
+        },
+        features={
+            "feature_id": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "energy": np.zeros(0, dtype=np.float32),
+            "wreck_of": np.zeros(0, dtype=np.int16),
+        },
+        spots={
+            "spot": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "state": np.zeros(0, dtype=np.int8),
+        },
+    )
+    fake_game = SimpleNamespace(at=lambda _frame, _team: view)
+    arrays = samples._empty(1)
+    awareness = np.zeros((1, len(samples.GLOBAL_AWARENESS_NUMERIC)), dtype=np.float32)
+    samples.game_samples(
+        steps,
+        orders,
+        fake_game,
+        built_inputs,
+        np.array([True, True, True, False], dtype=bool),
+        arrays,
+        0,
+        type_metal_costs=np.array([1200.0, 48.0, 75.0, 85.0], dtype=np.float32),
+        type_can_fly=np.array([False, False, True, False], dtype=bool),
+        type_armed=np.array([True, True, True, True], dtype=bool),
+        awareness_scalars=awareness,
+    )
+    got = dict(zip(samples.GLOBAL_AWARENESS_NUMERIC, awareness[0].tolist(), strict=True))
+    assert got["enemy_seen_mobile_light"] == 0.0
+    assert got["enemy_seen_air"] == 1.0
+    assert got["enemy_seen_defense"] == 1.0
+    assert got["enemy_seen_metal"] == 160.0
+    assert got["enemy_radar_count"] == 1.0
+    assert got["ally_mobile_light"] == 1.0
+    assert got["ally_combat_metal"] == 48.0

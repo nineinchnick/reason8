@@ -130,3 +130,84 @@ def test_compare_v5_scalars_verifies_all_five_with_parity():
     assert found["decisions"] == 1
     assert all(found["equal_share"][name] == 1.0 for name in factory_state.V5_NUMERIC)
     assert all(found["max_diff"][name] == 0.0 for name in factory_state.V5_NUMERIC)
+
+
+def test_compare_global_awareness_scalars_verifies_all_twelve_with_parity():
+    from reason8.context import global_awareness
+
+    def frame(name, rows):
+        schema = entities.TIMELINES[name]
+        return (
+            pl.DataFrame(rows, schema=schema, orient="row") if rows else pl.DataFrame(schema=schema)
+        )
+
+    # Team 0 (ally_team 0), Team 1 (ally_team 0 -> ALLY), Team 2 (ally_team 1 -> ENEMY)
+    # Vocabulary: ["armcom", "armpw", "armfig", "armllt", "armbull", "armbanth", "armsolar"]
+    vocabulary = ["armcom", "armpw", "armfig", "armllt", "armbull", "armbanth", "armsolar"]
+    type_moves = np.array([True, True, True, False, True, True, False], dtype=bool)
+    type_costs = np.array([1200.0, 48.0, 75.0, 85.0, 900.0, 12000.0, 155.0], dtype=np.float32)
+    type_can_fly = np.array([False, False, True, False, False, False, False], dtype=bool)
+    type_armed = np.array([True, True, True, True, True, True, False], dtype=bool)
+
+    tables = {
+        "units": frame(
+            "units",
+            [
+                # Own unit (ignored)
+                (0, 1, "armcom", 0, 100, 100, 0, 0, None, True),
+                # Ally units (team 1, ally_team 0)
+                (0, 2, "armpw", 1, 200, 100, 0, 0, None, True),  # light mobile (48)
+                (0, 3, "armbull", 1, 210, 100, 0, 0, None, True),  # heavy mobile (900)
+                (0, 4, "armbanth", 1, 220, 100, 0, 0, None, True),  # t3 mobile (12000)
+                (0, 5, "armfig", 1, 230, 100, 0, 0, None, True),  # air (75)
+                (0, 6, "armllt", 1, 240, 100, 0, 0, None, False),  # armed static (85)
+                (0, 7, "armsolar", 1, 250, 100, 0, 0, None, False),  # unarmed static (155)
+                # Enemy units (team 2, ally_team 1)
+                (0, 10, "armpw", 2, 500, 100, 0, 0, None, True),  # seen light (48)
+                (0, 11, "armbull", 2, 510, 100, 0, 0, None, True),  # seen heavy (900)
+                (0, 12, "armbanth", 2, 520, 100, 0, 0, None, True),  # seen t3 (12000)
+                (0, 13, "armfig", 2, 530, 100, 0, 0, None, True),  # seen air (75)
+                (0, 14, "armllt", 2, 540, 100, 0, 0, None, False),  # seen defense (85)
+                (0, 15, "armsolar", 2, 550, 100, 0, 0, None, False),  # seen unarmed (155)
+                (0, 16, "armpw", 2, 900, 100, 0, 0, None, True),  # radar-only
+            ],
+        ),
+        "places": frame("places", []),
+        "features": frame("features", []),
+        "reclaim": frame("reclaim", []),
+        "sight": frame(
+            "sight",
+            [
+                (0, 10, 0, "los", 0, None),
+                (0, 11, 0, "los", 0, None),
+                (0, 12, 0, "los", 0, None),
+                (0, 13, 0, "los", 0, None),
+                (0, 14, 0, "los", 0, None),
+                (0, 15, 0, "los", 0, None),
+                (0, 16, 0, "radar", 0, None),
+            ],
+        ),
+        "work": frame("work", []),
+    }
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    game = entities.GameEntities(tables, {0: 0, 1: 0, 2: 1}, spots, vocabulary, [])
+
+    expected_enemy_metal = 48.0 + 900.0 + 12000.0 + 75.0 + 85.0 + 155.0
+    expected_ally_combat = 48.0 + 900.0 + 12000.0 + 75.0 + 85.0
+    inputs_line = (
+        f"frame 31: armcom 1 commander: inputs "
+        f"enemy_seen_mobile_light=1; enemy_seen_mobile_heavy=1; enemy_seen_mobile_t3=1; "
+        f"enemy_seen_air=1; enemy_seen_defense=1; enemy_seen_metal={expected_enemy_metal}; "
+        f"enemy_radar_count=1; ally_mobile_light=1; ally_mobile_heavy=1; "
+        f"ally_mobile_t3=1; ally_air=1; ally_combat_metal={expected_ally_combat}"
+    )
+    found = policy_inputs.compare_global_awareness_scalars(
+        [inputs_line], game, 0, type_moves, type_costs, type_can_fly, type_armed
+    )
+    assert found["decisions"] == 1
+    assert all(
+        found["equal_share"][name] == 1.0 for name in global_awareness.GLOBAL_AWARENESS_NUMERIC
+    )
+    assert all(found["max_diff"][name] == 0.0 for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
