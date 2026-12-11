@@ -257,3 +257,49 @@ def test_policy_export_raises_when_recorded_samples_missing(
     with pytest.raises(FileNotFoundError, match=r"policy_samples_v4-v5.*--samples"):
         cli.main(["policy", "export", str(checkpoint), "--out", str(out)])
     assert not out.exists()
+
+
+def test_onnx_export_optional_cancel_head(tmp_path: Path) -> None:
+    import numpy as np
+
+    torch.manual_seed(7)
+    base_model, inputs = export.synthetic_model()
+    base_out = tmp_path / "no_cancel.r8onnx"
+    export.write_file(base_out, base_model, inputs, {"name": "no_cancel", "skill_quantiles": {}})
+    base_onnx = export.OnnxPolicy.load(base_out)
+
+    empty = samples._empty(1)
+    sample = {
+        "numeric": np.zeros((1, base_model.shape.numeric), dtype=np.float32),
+        "categorical": np.zeros((1, len(base_model.shape.categories)), dtype=np.int32),
+        **{
+            name: empty[name].astype(np.float32) if empty[name].dtype == np.float16 else empty[name]
+            for name in export.SAMPLE_ARRAYS
+            if name not in ("numeric", "categorical")
+        },
+    }
+    base_encoded = base_onnx.encode(sample)
+    assert "cancel" not in base_encoded
+
+    cancel_shape = network.Shape(
+        answers=base_model.shape.answers,
+        unit_types=base_model.shape.unit_types,
+        roles=base_model.shape.roles,
+        numeric=base_model.shape.numeric,
+        categories=base_model.shape.categories,
+        use_strategy=False,
+        cancel_head=True,
+    )
+    cancel_model = network.Policy(cancel_shape).eval()
+    cancel_out = tmp_path / "with_cancel.r8onnx"
+    export.write_file(
+        cancel_out, cancel_model, inputs, {"name": "with_cancel", "skill_quantiles": {}}
+    )
+    cancel_onnx = export.OnnxPolicy.load(cancel_out)
+    cancel_encoded = cancel_onnx.encode(sample)
+    assert "cancel" in cancel_encoded
+    with torch.no_grad():
+        torch_batch = {name: torch.from_numpy(arr) for name, arr in sample.items()}
+        torso, _ = cancel_model.encode(torch_batch)
+        expected = cancel_model.cancel(torso).squeeze(-1).numpy()
+    np.testing.assert_allclose(cancel_encoded["cancel"], expected, atol=1e-4)

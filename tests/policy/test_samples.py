@@ -216,6 +216,7 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
         "metal_income",
         *samples.V5_NUMERIC,
         *samples.GLOBAL_AWARENESS_NUMERIC,
+        *samples.QUEUE_CANCEL_NUMERIC,
     ]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)
@@ -692,3 +693,146 @@ def test_game_samples_fills_global_awareness_scalars():
     assert got["enemy_radar_count"] == 1.0
     assert got["ally_mobile_light"] == 1.0
     assert got["ally_combat_metal"] == 48.0
+
+
+def test_queue_cancel_checkpoint_samples_encodes_scalars_and_labels():
+    from types import SimpleNamespace
+
+    from reason8.context.factory_state import FactoryTimeline
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC, QueueCancelCheckpoint
+
+    built_inputs = samples.Inputs(
+        answers=["armmex", samples.STAY_IDLE, "<unknown>"],
+        numeric=[
+            "time_s",
+            "builder_moves",
+            "builder_build_power",
+            *samples.V5_NUMERIC,
+            *samples.GLOBAL_AWARENESS_NUMERIC,
+            *QUEUE_CANCEL_NUMERIC,
+        ],
+        categorical={"builder_kind": ["commander", "construction", "factory"]},
+        roles=["mex"],
+        unit_types=["armcom"],
+        masks=[[0, 1, 2]],
+        mask_index={"g1|armcom": 0},
+        extractors=["armmex"],
+        maps=["MapA"],
+    )
+    view = SimpleNamespace(
+        units={
+            "unit_id": np.array([10], dtype=np.int32),
+            "type": np.array([0], dtype=np.int16),
+            "side": np.array([0], dtype=np.int8),
+            "x": np.array([200.0], dtype=np.float32),
+            "z": np.array([300.0], dtype=np.float32),
+            "health": np.array([1.0], dtype=np.float32),
+            "build": np.array([1.0], dtype=np.float32),
+            "finished": np.array([True], dtype=bool),
+            "in_sight": np.array([True], dtype=bool),
+            "on_radar": np.array([True], dtype=bool),
+            "place_age": np.array([10], dtype=np.int32),
+            "task": np.array([0], dtype=np.int8),
+        },
+        features={
+            "feature_id": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "energy": np.zeros(0, dtype=np.float32),
+            "wreck_of": np.zeros(0, dtype=np.int16),
+        },
+        spots={
+            "spot": np.zeros(0, dtype=np.int32),
+            "x": np.zeros(0, dtype=np.float32),
+            "z": np.zeros(0, dtype=np.float32),
+            "metal": np.zeros(0, dtype=np.float32),
+            "state": np.zeros(0, dtype=np.int8),
+        },
+    )
+    game_steps = pl.DataFrame(
+        {
+            "player_slot": [0],
+            "frame": [100],
+            "step_idx": [1],
+            "previous_1": ["<start>"],
+            "unit": ["armmex"],
+            "builder_id": [10],
+            "faction": ["Armada"],
+            "map": ["MapA"],
+            "position": ["front"],
+            "role": ["mex"],
+            "skill": [25.0],
+        }
+    )
+    checkpoints = [
+        QueueCancelCheckpoint(
+            team=0,
+            unit_id=10,
+            unit_def="armcom",
+            builder_unit="armcom",
+            frame=300,
+            cancel=1,
+            sample_weight=1.0,
+            remaining_queue_len=3,
+            next_is_same_as_finished=True,
+            next_is_open_ended=False,
+            next_is_job=False,
+        )
+    ]
+    arrays = samples._empty(1)
+    cancel_numeric = np.zeros((1, len(built_inputs.numeric)), dtype=np.float16)
+    cancel_categorical = np.zeros((1, len(built_inputs.categorical)), dtype=np.int16)
+    cancel_meta = {
+        key: np.zeros(1, dtype=dtype)
+        for key, dtype in (
+            ("match_id", np.int64),
+            ("player_slot", np.int16),
+            ("step_idx", np.int32),
+            ("frame", np.int32),
+            ("what", np.int16),
+            ("mask", np.int16),
+            ("builder_kind", np.int8),
+            ("map", np.int8),
+            ("in_opening", np.uint8),
+            ("clicked", np.uint8),
+        )
+    }
+    samples.queue_cancel_checkpoint_samples(
+        checkpoints,
+        match_id=1,
+        game_version="g1",
+        game_steps=game_steps,
+        resources=pl.DataFrame(),
+        builder_info={"armcom": ("commander", 300.0)},
+        game=SimpleNamespace(at=lambda _frame, _team: view),
+        inputs=built_inputs,
+        type_moves=np.array([True], dtype=bool),
+        type_metal_costs=np.array([1200.0], dtype=np.float32),
+        factory_timeline=FactoryTimeline({}, {}, []),
+        arrays=arrays,
+        offset=0,
+        cancel_numeric=cancel_numeric,
+        cancel_categorical=cancel_categorical,
+        cancel_meta=cancel_meta,
+        cancel_offset=0,
+        type_can_fly=np.array([False], dtype=bool),
+        type_armed=np.array([True], dtype=bool),
+    )
+    assert arrays["cancel_label"][0] == 1
+    assert arrays["sample_weight"][0] == 1.0
+    assert arrays["orders_what"][0, 0] == -1
+    assert cancel_meta["what"][0] == -1
+    num_idx = {name: pos for pos, name in enumerate(built_inputs.numeric)}
+    np.testing.assert_allclose(
+        cancel_numeric[0, num_idx["remaining_queue_len"]],
+        samples.signed_log(np.array([3.0]))[0],
+        rtol=1e-2,
+    )
+    np.testing.assert_allclose(
+        cancel_numeric[0, num_idx["next_is_same_as_finished"]],
+        samples.signed_log(np.array([1.0]))[0],
+        rtol=1e-2,
+    )
+    assert cancel_numeric[0, num_idx["next_is_open_ended"]] == 0.0
+    assert cancel_numeric[0, num_idx["next_is_job"]] == 0.0

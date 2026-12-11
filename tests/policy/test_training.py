@@ -403,3 +403,54 @@ def test_export_validates_and_writes_v5_507_numeric_and_563_answers(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
+
+
+def test_cancel_head_loss_masks_normal_heads_and_weights_samples(tmp_path):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+
+    manifest = {
+        "inputs": {
+            "answers": ["armmex", "armsolar", "<unknown>"],
+            "unit_types": ["armcom", "armmex", "armsolar"],
+            "roles": ["mex", "solar"],
+            "numeric": ["time_s", *QUEUE_CANCEL_NUMERIC],
+            "categorical": {"builder_kind": ["commander", "construction"]},
+        }
+    }
+    model = training.make_model(manifest, training.Config(use_strategy=False))
+    assert model.shape.cancel_head is True
+    assert model.cancel is not None
+
+    batch_size = 4
+    empty = samples._empty(batch_size)
+    batch = {
+        "numeric": torch.zeros((batch_size, len(manifest["inputs"]["numeric"]))),
+        "categorical": torch.zeros((batch_size, 1), dtype=torch.int32),
+        "mask": torch.zeros(batch_size, dtype=torch.int64),
+        "sample_weight": torch.tensor([1.0, 1.0, 10.0, 1.0], dtype=torch.float32),
+        **{
+            k: torch.from_numpy(v.copy())
+            for k, v in empty.items()
+            if v is not None and k not in ("sample_weight", "cancel_label")
+        },
+        "cancel_label": torch.tensor([-1, -1, 0, 1], dtype=torch.int8),
+    }
+    batch["cancel_label"] = torch.tensor([-1, -1, 0, 1], dtype=torch.int8)
+    # Give valid orders to ALL 4 rows — rows 2 and 3 have cancel_label >= 0 and must be masked out.
+    batch["orders_what"][:, 0] = 0
+    batch["orders_stop"][:, 0] = 1
+    masks = torch.ones((1, 3), dtype=torch.bool)
+
+    found = training.losses(model, batch, masks)
+    assert "cancel" in found
+    assert int(found["what"][1].item()) == 2
+    assert int(found["stop"][1].item()) == 2
+    assert int(found["cancel"][1].item()) == 2
+
+    # Missing cancel_label.npy defaults to all -1 for backward compatibility.
+    part = tmp_path / "part-000"
+    part.mkdir()
+    np.save(part / "numeric.npy", np.zeros((3, 5), dtype=np.float16))
+    loaded = training.load_parts([part], ["numeric", "cancel_label"])
+    assert loaded["cancel_label"].dtype == np.int8
+    assert loaded["cancel_label"].tolist() == [-1, -1, -1]

@@ -58,7 +58,14 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
+from reason8.context import (
+    builders,
+    factory_state,
+    inputs_and_answers,
+    queue_cancel,
+    team_views_sql,
+    views_sql,
+)
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
 from reason8.context.entities import ALLY, BUILD_SCHEMA, FREE, OWN, TAKEN_OWN, build_rows
 from reason8.context.factory_state import (
@@ -78,6 +85,11 @@ from reason8.context.global_awareness import (
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
+from reason8.context.queue_cancel import (
+    QUEUE_CANCEL_NUMERIC,
+    QueueCancelCheckpoint,
+    extract_queue_cancel_checkpoints,
+)
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
 from reason8.headless import tables as state_tables
 from reason8.models.ngram import START, UNKNOWN
@@ -288,7 +300,7 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
             categorical[entry.name] = list(entry.categories)
         else:
             numeric.append(entry.name)
-    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC):
+    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC, *QUEUE_CANCEL_NUMERIC):
         if name not in numeric:
             numeric.append(name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
@@ -447,6 +459,7 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_baseline": np.full(sequence, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
+        "cancel_label": np.full(count, -1, np.int8),
     }
 
 
@@ -1012,6 +1025,294 @@ def idle_checkpoint_samples(
         idle_meta["clicked"][idle_row] = 1
 
 
+def queue_cancel_checkpoint_samples(
+    checkpoints: Sequence[QueueCancelCheckpoint],
+    match_id: int,
+    game_version: str,
+    game_steps: pl.DataFrame,
+    resources: pl.DataFrame,
+    builder_info: Mapping[str, tuple[str, float]],
+    game,
+    inputs: Inputs,
+    type_moves: np.ndarray,
+    type_metal_costs: np.ndarray,
+    factory_timeline: FactoryTimeline,
+    arrays: dict[str, np.ndarray],
+    offset: int,
+    cancel_numeric: np.ndarray,
+    cancel_categorical: np.ndarray,
+    cancel_meta: dict[str, np.ndarray],
+    cancel_offset: int,
+    *,
+    type_can_fly: np.ndarray | None = None,
+    type_armed: np.ndarray | None = None,
+) -> None:
+    """Fill entity, vector, label, and metadata arrays for one game's mobile-builder
+    queue-cancellation checkpoints."""
+    if not checkpoints:
+        return
+    numeric_index = {name: pos for pos, name in enumerate(inputs.numeric)}
+    categorical_maps = [
+        (name, {value: code for code, value in enumerate(values)}, len(values))
+        for name, values in inputs.categorical.items()
+    ]
+    kind_index = {kind: position for position, kind in enumerate(BUILDER_KINDS)}
+    map_index = {name: position for position, name in enumerate(inputs.maps)}
+
+    roles = {
+        name.removeprefix("own_done_") for name in inputs.numeric if name.startswith("own_done_")
+    }
+    type_done_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
+    type_building_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
+    type_bp_kind_col = np.full(len(inputs.unit_types), -1, dtype=np.int32)
+    type_bp = np.zeros(len(inputs.unit_types), dtype=np.float32)
+    team_bp_col = numeric_index.get("team_build_power", -1)
+    for type_idx, unit_name in enumerate(inputs.unit_types):
+        role = unit_role(unit_name)
+        role_key = role if role in roles else OTHER
+        type_done_col[type_idx] = numeric_index.get(f"own_done_{role_key}", -1)
+        type_building_col[type_idx] = numeric_index.get(f"own_building_{role_key}", -1)
+        info = builder_info.get(unit_name)
+        if info is not None and info[1] > 0.0:
+            type_bp[type_idx] = info[1]
+            type_bp_kind_col[type_idx] = numeric_index.get(f"team_build_power_{info[0]}", -1)
+
+    ordered_cols = [name for name in inputs.numeric if name.startswith("ordered_")]
+    ordered_col_indices = [numeric_index[name] for name in ordered_cols]
+    player_static: dict[int, dict[str, Any]] = {}
+    player_frames: dict[int, list[int]] = {}
+    player_history: dict[int, list[tuple[int, str, str, np.ndarray]]] = {}
+    builder_prev_frames: dict[int, list[int]] = {}
+    builder_prev_answers: dict[int, list[str]] = {}
+    for (slot,), group in game_steps.group_by("player_slot", maintain_order=True):
+        slot_int = int(slot)
+        first_row = group.row(0, named=True)
+        player_static[slot_int] = {
+            "faction": first_row.get("faction"),
+            "map": first_row.get("map"),
+            "position": first_row.get("position"),
+            "role": first_row.get("role"),
+            "skill": float(first_row["skill"]) if first_row.get("skill") is not None else 0.0,
+        }
+        frames_list = group["frame"].to_list()
+        step_indices = group["step_idx"].to_list()
+        prev_list = group["previous_1"].to_list() if "previous_1" in group.columns else []
+        units_list = group["unit"].to_list()
+        ordered_matrix = (
+            np.column_stack(
+                [group[name].cast(pl.Float32).fill_null(0.0).to_numpy() for name in ordered_cols]
+            )
+            if ordered_cols
+            else np.zeros((group.height, 0), dtype=np.float32)
+        )
+        player_frames[slot_int] = frames_list
+        player_history[slot_int] = [
+            (
+                int(step_indices[i]),
+                str(prev_list[i]) if prev_list and prev_list[i] is not None else START,
+                str(units_list[i]) if units_list[i] is not None else START,
+                ordered_matrix[i],
+            )
+            for i in range(group.height)
+        ]
+        if "builder_id" in group.columns:
+            for bid, bframe, bunit in (
+                group.filter(pl.col("builder_id").is_not_null(), pl.col("unit").is_not_null())
+                .sort("frame")
+                .select("builder_id", "frame", "unit")
+                .iter_rows()
+            ):
+                builder_prev_frames.setdefault(int(bid), []).append(int(bframe))
+                builder_prev_answers.setdefault(int(bid), []).append(str(bunit))
+
+    res_frames: dict[int, list[int]] = {}
+    res_values: dict[int, np.ndarray] = {}
+    if resources.height > 0:
+        present_res = [name for name in RESOURCES if name in resources.columns]
+        for (team,), group in resources.sort("frame").group_by("team", maintain_order=True):
+            team_int = int(team)
+            res_frames[team_int] = group["frame"].to_list()
+            res_values[team_int] = np.column_stack(
+                [group[name].cast(pl.Float32).fill_null(0.0).to_numpy() for name in present_res]
+            )
+        res_col_indices = [numeric_index.get(name, -1) for name in present_res]
+        metal_income_res_pos = (
+            present_res.index("metal_income") if "metal_income" in present_res else -1
+        )
+    else:
+        res_col_indices = []
+        metal_income_res_pos = -1
+
+    v5_col_indices = [numeric_index.get(name, -1) for name in V5_NUMERIC]
+    awareness_col_indices = [numeric_index.get(name, -1) for name in GLOBAL_AWARENESS_NUMERIC]
+    cancel_col_indices = [numeric_index.get(name, -1) for name in QUEUE_CANCEL_NUMERIC]
+    step_idx_col = numeric_index.get("step_idx", -1)
+    time_s_col = numeric_index.get("time_s", -1)
+    builder_moves_col = numeric_index.get("builder_moves", -1)
+    builder_bp_col = numeric_index.get("builder_build_power", -1)
+    skill_col = numeric_index.get("skill", -1)
+
+    views: dict[tuple[int, int], Any] = {}
+    for idx, checkpoint in enumerate(checkpoints):
+        sample = offset + idx
+        cancel_row = cancel_offset + idx
+        slot = checkpoint.team
+        state_frame = max(checkpoint.frame - 1, 0)
+        key = (state_frame, slot)
+        if key not in views:
+            views = {key: game.at(*key)}
+        view = views[key]
+        units = view.units
+
+        centre = (0.0, 0.0)
+        if units["unit_id"].size > 0:
+            matches = np.flatnonzero(units["unit_id"] == checkpoint.unit_id)
+            if matches.size > 0:
+                pos_idx = int(matches[0])
+                centre = (float(units["x"][pos_idx]), float(units["z"][pos_idx]))
+
+        entity_arrays(view, centre, type_moves, arrays, sample)
+        arrays["cancel_label"][sample] = checkpoint.cancel
+        arrays["sample_weight"][sample] = checkpoint.sample_weight
+
+        frames_list = player_frames.get(slot, [])
+        hist_list = player_history.get(slot, [])
+        pos = bisect.bisect_left(frames_list, checkpoint.frame)
+        if pos < len(hist_list):
+            cur_step_idx, prev_1, _, ordered_vec = hist_list[pos]
+        elif hist_list:
+            last_step_idx, _, last_unit, last_ordered = hist_list[-1]
+            cur_step_idx = last_step_idx + 1
+            prev_1 = last_unit
+            ordered_vec = last_ordered.copy()
+            last_col = (
+                f"ordered_{last_unit}"
+                if last_unit in builders.JOBS
+                else f"ordered_{unit_role(last_unit) if unit_role(last_unit) in roles else OTHER}"
+            )
+            if last_col in ordered_cols:
+                ordered_vec[ordered_cols.index(last_col)] += 1.0
+        else:
+            cur_step_idx = 0
+            prev_1 = START
+            ordered_vec = np.zeros(len(ordered_cols), dtype=np.float32)
+
+        b_frames = builder_prev_frames.get(checkpoint.unit_id)
+        if b_frames:
+            b_pos = bisect.bisect_left(b_frames, checkpoint.frame) - 1
+            builder_prev = builder_prev_answers[checkpoint.unit_id][b_pos] if b_pos >= 0 else START
+        else:
+            builder_prev = START
+
+        default_kind = (
+            builders.COMMANDER
+            if "com" in unit_role(checkpoint.builder_unit)
+            else builders.CONSTRUCTION
+        )
+        b_kind, b_power = builder_info.get(checkpoint.builder_unit, (default_kind, 0.0))
+
+        num_row = np.zeros(len(inputs.numeric), dtype=np.float32)
+        if step_idx_col >= 0:
+            num_row[step_idx_col] = float(cur_step_idx)
+        for col_idx, val in zip(ordered_col_indices, ordered_vec, strict=True):
+            num_row[col_idx] = val
+        if time_s_col >= 0:
+            num_row[time_s_col] = checkpoint.frame / GAME_SPEED
+        if builder_moves_col >= 0:
+            num_row[builder_moves_col] = 1.0
+        if builder_bp_col >= 0:
+            num_row[builder_bp_col] = b_power
+        static = player_static.get(slot, {})
+        if skill_col >= 0:
+            num_row[skill_col] = float(static.get("skill", 0.0))
+
+        metal_income = 0.0
+        t_res_frames = res_frames.get(slot)
+        if t_res_frames:
+            r_pos = bisect.bisect_right(t_res_frames, state_frame) - 1
+            if r_pos >= 0:
+                r_row = res_values[slot][r_pos]
+                for col_idx, val in zip(res_col_indices, r_row, strict=True):
+                    if col_idx >= 0:
+                        num_row[col_idx] = val
+                if metal_income_res_pos >= 0:
+                    metal_income = float(r_row[metal_income_res_pos])
+
+        own_mask = units["side"] == OWN
+        if own_mask.any():
+            own_types = np.clip(units["type"][own_mask], 0, len(inputs.unit_types) - 1)
+            own_finished = units["finished"][own_mask]
+            total_bp = 0.0
+            for unit_type, is_done in zip(own_types, own_finished, strict=True):
+                if is_done:
+                    col = type_done_col[unit_type]
+                    if col >= 0:
+                        num_row[col] += 1.0
+                    bp = float(type_bp[unit_type])
+                    if bp > 0.0:
+                        total_bp += bp
+                        bp_col = type_bp_kind_col[unit_type]
+                        if bp_col >= 0:
+                            num_row[bp_col] += bp
+                else:
+                    col = type_building_col[unit_type]
+                    if col >= 0:
+                        num_row[col] += 1.0
+            if team_bp_col >= 0:
+                num_row[team_bp_col] = total_bp
+
+        rem, heavy, seconds = unfinished_structure_scalars(
+            units, type_moves, type_metal_costs, metal_income
+        )
+        busy, idle = factory_timeline.counts_at(slot, state_frame)
+        for col_idx, val in zip(
+            v5_col_indices, (rem, heavy, seconds, float(busy), float(idle)), strict=True
+        ):
+            if col_idx >= 0:
+                num_row[col_idx] = val
+        if type_can_fly is not None and type_armed is not None:
+            awareness_vals = global_awareness_scalars(
+                units, type_moves, type_metal_costs, type_can_fly, type_armed
+            )
+            for col_idx, val in zip(awareness_col_indices, awareness_vals, strict=True):
+                if col_idx >= 0:
+                    num_row[col_idx] = val
+        for col_idx, val in zip(cancel_col_indices, checkpoint.scalars(), strict=True):
+            if col_idx >= 0:
+                num_row[col_idx] = val
+
+        cancel_numeric[cancel_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
+
+        cat_values = {
+            "faction": static.get("faction"),
+            "map": static.get("map"),
+            "position": static.get("position"),
+            "role": static.get("role"),
+            "previous_1": prev_1,
+            "builder_kind": b_kind,
+            "builder_role": unit_role(checkpoint.builder_unit),
+            "builder_previous": builder_prev,
+        }
+        for col_pos, (cat_name, mapping, default_code) in enumerate(categorical_maps):
+            raw_value = cat_values.get(cat_name)
+            cancel_categorical[cancel_row, col_pos] = (
+                mapping.get(str(raw_value), default_code) if raw_value is not None else default_code
+            )
+
+        cancel_meta["match_id"][cancel_row] = match_id
+        cancel_meta["player_slot"][cancel_row] = slot
+        cancel_meta["step_idx"][cancel_row] = cur_step_idx
+        cancel_meta["frame"][cancel_row] = checkpoint.frame
+        cancel_meta["what"][cancel_row] = -1
+        cancel_meta["mask"][cancel_row] = inputs.mask_index.get(
+            f"{game_version}|{checkpoint.builder_unit}", 0
+        )
+        cancel_meta["builder_kind"][cancel_row] = kind_index.get(b_kind, 0)
+        cancel_meta["map"][cancel_row] = map_index.get(static.get("map"), -1)
+        cancel_meta["in_opening"][cancel_row] = 0
+        cancel_meta["clicked"][cancel_row] = 1
+
+
 def strategy_arrays(
     steps: pl.DataFrame, strategies: pl.DataFrame, roles: Sequence[str]
 ) -> dict[str, np.ndarray]:
@@ -1199,15 +1500,16 @@ def part_samples(
             factory_defs_by_game.setdefault(game_ver, set()).add(unit_def)
             factory_defs_by_game[game_ver].add(builder_unit)
 
-    # Play back factory queues and extract subsampled idle-factory checkpoints per game.
+    # Play back factory queues and extract subsampled idle-factory and queue-cancel checkpoints.
     timelines: dict[int, FactoryTimeline] = {}
     idle_by_game: dict[int, list[IdleCheckpoint]] = {}
+    cancel_by_game: dict[int, list[QueueCancelCheckpoint]] = {}
     resources_by_game: dict[int, pl.DataFrame] = {}
     players_by_game = {
         int(match_id): set(group["player_slot"].unique().to_list())
         for (match_id,), group in steps.group_by("match_id")
     }
-    idle_moment_rows: list[tuple[int, int, int]] = []
+    extra_moment_rows: list[tuple[int, int, int]] = []
     for match_id in games:
         meta = game_meta[match_id]
         replay = str(meta["replay"])
@@ -1215,7 +1517,7 @@ def part_samples(
         stem = state_stem(states, replay)
         events_df = pl.read_parquet(state_tables.table_path(stem, "events"))
         game_row = pl.read_parquet(
-            state_tables.table_path(stem, "game"), columns=["teams", "last_frame"]
+            state_tables.table_path(stem, "game"), columns=["teams", "unit_defs", "last_frame"]
         )
         ally_teams = {
             int(team_entry["team"]): int(team_entry["ally_team"])
@@ -1246,14 +1548,35 @@ def part_samples(
             )
         ]
         idle_by_game[match_id] = checkpoints
-        if checkpoints:
+        queues_path = state_tables.table_path(stem, "queues")
+        if queues_path.is_file():
+            cancel_cps = [
+                cp
+                for cp in extract_queue_cancel_checkpoints(
+                    pl.read_parquet(queues_path),
+                    events_df,
+                    game_row,
+                    replay,
+                    subsample=True,
+                    until_frame=until_frame,
+                    allowed_teams=human_players,
+                )
+                if split != "train"
+                or _keep_late_idle(match_id, cp.team, cp.unit_id, cp.frame, late_share)
+            ]
+        else:
+            cancel_cps = []
+        cancel_by_game[match_id] = cancel_cps
+        if checkpoints or cancel_cps:
             resources_by_game[match_id] = pl.read_parquet(
                 state_tables.table_path(stem, "resources")
             )
             for cp in checkpoints:
-                idle_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team))
+                extra_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team))
+            for cp in cancel_cps:
+                extra_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team))
 
-    # the frames each team's entities are looked at: normal steps + idle-factory checkpoints
+    # the frames each team's entities are looked at: normal steps + extra checkpoints
     keys = ["match_id", "player_slot", "decision_index"]
     step_moments = (
         steps.select(keys)
@@ -1264,19 +1587,20 @@ def part_samples(
             pl.col("player_slot").cast(pl.Int16).alias("team"),
         )
     )
-    if idle_moment_rows:
-        idle_moments = pl.DataFrame(
-            idle_moment_rows,
+    if extra_moment_rows:
+        extra_moments = pl.DataFrame(
+            extra_moment_rows,
             schema={"match_id": pl.Int64, "state_frame": pl.Int32, "team": pl.Int16},
             orient="row",
         )
-        moments = pl.concat([step_moments, idle_moments]).unique()
+        moments = pl.concat([step_moments, extra_moments]).unique()
     else:
         moments = step_moments.unique()
 
     normal_count = steps.height
     idle_count = sum(len(cps) for cps in idle_by_game.values())
-    total_count = normal_count + idle_count
+    cancel_count = sum(len(cps) for cps in cancel_by_game.values())
+    total_count = normal_count + idle_count + cancel_count
     # a directory of this chunk's own: the workers' databases must not share one
     temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
     temporary.mkdir(parents=True, exist_ok=True)
@@ -1298,6 +1622,20 @@ def part_samples(
         "in_opening": np.zeros(idle_count, dtype=np.uint8),
         "clicked": np.zeros(idle_count, dtype=np.uint8),
     }
+    cancel_numeric = np.zeros((cancel_count, len(inputs.numeric)), dtype=np.float16)
+    cancel_categorical = np.zeros((cancel_count, len(inputs.categorical)), dtype=np.int16)
+    cancel_meta = {
+        "match_id": np.zeros(cancel_count, dtype=np.int64),
+        "player_slot": np.zeros(cancel_count, dtype=np.int16),
+        "step_idx": np.zeros(cancel_count, dtype=np.int32),
+        "frame": np.zeros(cancel_count, dtype=np.int32),
+        "what": np.zeros(cancel_count, dtype=np.int16),
+        "mask": np.zeros(cancel_count, dtype=np.int16),
+        "builder_kind": np.zeros(cancel_count, dtype=np.int8),
+        "map": np.zeros(cancel_count, dtype=np.int8),
+        "in_opening": np.zeros(cancel_count, dtype=np.uint8),
+        "clicked": np.zeros(cancel_count, dtype=np.uint8),
+    }
 
     raw_by_game = (
         {int(mid): grp for (mid,), grp in raw_steps.group_by("match_id", maintain_order=True)}
@@ -1306,6 +1644,7 @@ def part_samples(
     )
     offset = 0
     idle_offset = 0
+    cancel_offset = 0
     for index, (match_id, game_steps) in enumerate(steps.group_by("match_id", maintain_order=True)):
         mid = int(match_id[0])
         if index % GAMES_PER_RUN == 0:
@@ -1367,6 +1706,30 @@ def part_samples(
                 type_armed=armed,
             )
             idle_offset += len(checkpoints)
+        cancel_cps = cancel_by_game[mid]
+        if cancel_cps:
+            queue_cancel_checkpoint_samples(
+                cancel_cps,
+                mid,
+                game_ver,
+                raw_by_game.get(mid, game_steps),
+                resources_by_game[mid],
+                builder_info_by_game.get(game_ver, {}),
+                game,
+                inputs,
+                type_moves,
+                costs,
+                timeline,
+                arrays,
+                normal_count + idle_count + cancel_offset,
+                cancel_numeric,
+                cancel_categorical,
+                cancel_meta,
+                cancel_offset,
+                type_can_fly=can_fly,
+                type_armed=armed,
+            )
+            cancel_offset += len(cancel_cps)
         del game
     connection.close()
     shutil.rmtree(temporary, ignore_errors=True)
@@ -1386,13 +1749,24 @@ def part_samples(
     if first_reclaim_unit.any():
         base_meta["what"][first_reclaim_unit] = inputs.answers.index(RECLAIM_UNIT_ANSWER)
     strategies = pl.read_parquet(policy_dir / "strategies.parquet")
-    if idle_count > 0:
-        arrays["numeric"] = np.concatenate([base_vector["numeric"], idle_numeric], axis=0)
-        arrays["categorical"] = np.concatenate(
-            [base_vector["categorical"], idle_categorical], axis=0
-        )
+    if idle_count > 0 or cancel_count > 0:
+        num_parts = [base_vector["numeric"]]
+        cat_parts = [base_vector["categorical"]]
+        if idle_count > 0:
+            num_parts.append(idle_numeric)
+            cat_parts.append(idle_categorical)
+        if cancel_count > 0:
+            num_parts.append(cancel_numeric)
+            cat_parts.append(cancel_categorical)
+        arrays["numeric"] = np.concatenate(num_parts, axis=0)
+        arrays["categorical"] = np.concatenate(cat_parts, axis=0)
         for key in base_meta:
-            arrays[key] = np.concatenate([base_meta[key], idle_meta[key]], axis=0)
+            meta_parts = [base_meta[key]]
+            if idle_count > 0:
+                meta_parts.append(idle_meta[key])
+            if cancel_count > 0:
+                meta_parts.append(cancel_meta[key])
+            arrays[key] = np.concatenate(meta_parts, axis=0)
         all_players = pl.DataFrame(
             {"match_id": arrays["match_id"], "player_slot": arrays["player_slot"]}
         )
@@ -1406,6 +1780,7 @@ def part_samples(
         "part": out.name,
         "samples": total_count,
         "idle_samples": idle_count,
+        "cancel_samples": cancel_count,
         "seconds": time.monotonic() - started,
     }
 
@@ -1551,7 +1926,8 @@ def prepare(
             results.append(result)
             log(
                 f"{result['part']}: {result['samples']} samples "
-                f"({result.get('idle_samples', 0)} stay_idle) in {result['seconds']:.0f} s"
+                f"({result.get('idle_samples', 0)} stay_idle, "
+                f"{result.get('cancel_samples', 0)} queue_cancel) in {result['seconds']:.0f} s"
             )
     for part in parts:
         part.unlink()
@@ -1578,6 +1954,12 @@ def prepare(
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
+            "queue_cancel_numeric": list(QUEUE_CANCEL_NUMERIC),
+            "queue_cancel": {
+                "subsample_mod": queue_cancel.CANCEL_SUBSAMPLE_MOD,
+                "negative_weight": queue_cancel.CANCEL_NEGATIVE_WEIGHT,
+                "positive_weight": queue_cancel.CANCEL_POSITIVE_WEIGHT,
+            },
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,

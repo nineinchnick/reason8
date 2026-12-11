@@ -138,7 +138,7 @@ class _EncodeGraph(nn.Module):
             ],
             dim=1,
         )
-        return (
+        outputs = (
             torso,
             anchor_entities,
             target_keys,
@@ -149,6 +149,9 @@ class _EncodeGraph(nn.Module):
             anchor_static_valid,
             target_offsets,
         )
+        if self.policy.cancel is not None:
+            outputs = (*outputs, self.policy.cancel(torso).squeeze(-1))
+        return outputs
 
 
 class _OrderGraph(nn.Module):
@@ -317,6 +320,8 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
         "anchor_static_valid",
         "target_offsets",
     )
+    if model.cancel is not None:
+        encode_outputs = (*encode_outputs, "cancel")
     targets = samples.MAX_UNITS + samples.MAX_FEATURES
     anchors = 2 + samples.MAX_UNITS + samples.MAX_SPOTS
     torso = torch.zeros((1, shape.torso), dtype=torch.float32)

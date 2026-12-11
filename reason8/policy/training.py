@@ -36,6 +36,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
+from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
 
@@ -232,12 +233,14 @@ def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndar
         arrays: dict[str, np.ndarray] = {}
         for name in names:
             path = part / f"{name}.npy"
-            if name == "sample_weight" and not path.is_file():
+            if name in ("sample_weight", "cancel_label") and not path.is_file():
                 continue
             arrays[name] = np.load(path)
+        count = len(next(iter(arrays.values())))
         if "sample_weight" in names and "sample_weight" not in arrays:
-            count = len(next(iter(arrays.values())))
             arrays["sample_weight"] = np.ones(count, dtype=np.float32)
+        if "cancel_label" in names and "cancel_label" not in arrays:
+            arrays["cancel_label"] = np.full(count, -1, dtype=np.int8)
         return arrays
 
     if len(parts) > 1:
@@ -271,7 +274,13 @@ def batches(
         if has_sample_weight and "sample_weight" not in names and "sample_weight" not in extra_names
         else []
     )
-    load_names = [*names, *extra_names, *sample_weight_names]
+    has_cancel_label = any((part / "cancel_label.npy").is_file() for part in parts)
+    cancel_label_names = (
+        ["cancel_label"]
+        if has_cancel_label and "cancel_label" not in names and "cancel_label" not in extra_names
+        else []
+    )
+    load_names = [*names, *extra_names, *sample_weight_names, *cancel_label_names]
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
         group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
@@ -443,7 +452,9 @@ def losses(
         expanded = sample_weight.float().unsqueeze(1).expand_as(batch["orders_what"])
         order_weights = expanded if order_weights is None else order_weights * expanded
     what = batch["orders_what"].long()
-    valid = what >= 0
+    cancel_label = batch.get("cancel_label")
+    is_cancel = cancel_label >= 0 if cancel_label is not None else None
+    valid = (what >= 0) & (~is_cancel.unsqueeze(1)) if is_cancel is not None else what >= 0
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
@@ -456,6 +467,10 @@ def losses(
     found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    if is_cancel is not None and "cancel" in out:
+        found["cancel"] = _binary_cross_entropy(
+            out["cancel"], cancel_label.float(), is_cancel, sample_weight
+        )
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
@@ -531,6 +546,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
         scaled_pointers=config.scaled_pointers,
+        cancel_head=any(name in inputs["numeric"] for name in QUEUE_CANCEL_NUMERIC),
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
