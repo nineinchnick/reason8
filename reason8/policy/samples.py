@@ -71,6 +71,11 @@ from reason8.context.factory_state import (
     unfinished_structure_scalars,
     unit_metal_costs,
 )
+from reason8.context.global_awareness import (
+    GLOBAL_AWARENESS_NUMERIC,
+    global_awareness_scalars,
+    unit_awareness_traits,
+)
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
@@ -283,7 +288,7 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
             categorical[entry.name] = list(entry.categories)
         else:
             numeric.append(entry.name)
-    for name in V5_NUMERIC:
+    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC):
         if name not in numeric:
             numeric.append(name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
@@ -532,15 +537,19 @@ def game_samples(
     offset: int,
     *,
     type_metal_costs: np.ndarray | None = None,
+    type_can_fly: np.ndarray | None = None,
+    type_armed: np.ndarray | None = None,
     factory_timeline: FactoryTimeline | None = None,
     v5_scalars: np.ndarray | None = None,
+    awareness_scalars: np.ndarray | None = None,
 ) -> None:
     """Fill the rows `offset` onwards of `arrays` with the samples of one game's `steps`
     (sorted as stored), from its policy-table `orders` (order view) and its entities.
 
     When `v5_scalars` is provided (shape ``(total_samples, 5)``), also fills the five
     raw v5 numeric scalars (`V5_NUMERIC`) for each step from the full team view and
-    `factory_timeline`.
+    `factory_timeline`. When `awareness_scalars` is provided (shape ``(total_samples, 12)``),
+    also fills the 12 raw global awareness numeric scalars (`GLOBAL_AWARENESS_NUMERIC`).
     """
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
     unknown = answer_index[UNKNOWN]
@@ -584,6 +593,15 @@ def game_samples(
                 else (0, 0)
             )
             v5_scalars[sample] = (rem, heavy, seconds, float(busy), float(idle))
+        if (
+            awareness_scalars is not None
+            and type_metal_costs is not None
+            and type_can_fly is not None
+            and type_armed is not None
+        ):
+            awareness_scalars[sample] = global_awareness_scalars(
+                units, type_moves, type_metal_costs, type_can_fly, type_armed
+            )
         if first["builder_x"] is not None:
             centre = (float(first["builder_x"]), float(first["builder_z"]))
         else:
@@ -727,6 +745,9 @@ def idle_checkpoint_samples(
     idle_categorical: np.ndarray,
     idle_meta: dict[str, np.ndarray],
     idle_offset: int,
+    *,
+    type_can_fly: np.ndarray | None = None,
+    type_armed: np.ndarray | None = None,
 ) -> None:
     """Fill entity, order, vector, and metadata arrays for one game's idle-factory
     checkpoints (`STAY_IDLE`)."""
@@ -833,6 +854,7 @@ def idle_checkpoint_samples(
         metal_income_res_pos = -1
 
     v5_col_indices = [numeric_index.get(name, -1) for name in V5_NUMERIC]
+    awareness_col_indices = [numeric_index.get(name, -1) for name in GLOBAL_AWARENESS_NUMERIC]
     step_idx_col = numeric_index.get("step_idx", -1)
     time_s_col = numeric_index.get("time_s", -1)
     builder_moves_col = numeric_index.get("builder_moves", -1)
@@ -950,6 +972,13 @@ def idle_checkpoint_samples(
         ):
             if col_idx >= 0:
                 num_row[col_idx] = val
+        if type_can_fly is not None and type_armed is not None:
+            awareness_vals = global_awareness_scalars(
+                units, type_moves, type_metal_costs, type_can_fly, type_armed
+            )
+            for col_idx, val in zip(awareness_col_indices, awareness_vals, strict=True):
+                if col_idx >= 0:
+                    num_row[col_idx] = val
 
         idle_numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
 
@@ -1254,6 +1283,7 @@ def part_samples(
     connection = views_sql.connect(sql_threads, sql_memory, temporary)
     arrays = _empty(total_count)
     v5_scalars = np.zeros((normal_count, len(V5_NUMERIC)), dtype=np.float32)
+    awareness_scalars = np.zeros((normal_count, len(GLOBAL_AWARENESS_NUMERIC)), dtype=np.float32)
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
     idle_meta = {
@@ -1294,6 +1324,7 @@ def part_samples(
         game = team_views_sql.GameViews(connection, mid)
         game_ver = str(game_meta[mid]["game"])
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
+        can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
         timeline = timelines[mid]
         game_samples(
             game_steps,
@@ -1304,8 +1335,11 @@ def part_samples(
             arrays,
             offset,
             type_metal_costs=costs,
+            type_can_fly=can_fly,
+            type_armed=armed,
             factory_timeline=timeline,
             v5_scalars=v5_scalars,
+            awareness_scalars=awareness_scalars,
         )
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
@@ -1329,6 +1363,8 @@ def part_samples(
                 idle_categorical,
                 idle_meta,
                 idle_offset,
+                type_can_fly=can_fly,
+                type_armed=armed,
             )
             idle_offset += len(checkpoints)
         del game
@@ -1341,6 +1377,10 @@ def part_samples(
     for col_offset, name in enumerate(V5_NUMERIC):
         if name in numeric_index:
             base_vector["numeric"][:, numeric_index[name]] = encoded_v5[:, col_offset]
+    encoded_awareness = signed_log(np.nan_to_num(awareness_scalars)).astype(np.float16)
+    for col_offset, name in enumerate(GLOBAL_AWARENESS_NUMERIC):
+        if name in numeric_index:
+            base_vector["numeric"][:, numeric_index[name]] = encoded_awareness[:, col_offset]
     base_meta = meta_arrays(steps, inputs)
     first_reclaim_unit = arrays["orders_kind"][:normal_count, 0] == RECLAIM_UNIT
     if first_reclaim_unit.any():
@@ -1537,6 +1577,7 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
+            "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,

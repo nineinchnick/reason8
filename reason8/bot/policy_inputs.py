@@ -35,7 +35,7 @@ import polars as pl
 
 from reason8.bot import engine_log, events
 from reason8.bot.events import Event
-from reason8.context import builders, entities, factory_state
+from reason8.context import builders, entities, factory_state, global_awareness
 from reason8.headless import tables
 from reason8.paths import data_dir
 from reason8.policy import samples
@@ -341,6 +341,58 @@ def compare_v5_scalars(
     }
 
 
+def compare_global_awareness_scalars(
+    lines: Iterable[Event | str],
+    game: entities.GameEntities,
+    team: int,
+    type_moves: np.ndarray,
+    type_metal_costs: np.ndarray,
+    type_can_fly: np.ndarray,
+    type_armed: np.ndarray,
+) -> dict[str, Any]:
+    """Compare the 12 global map awareness scalars logged in ``inputs`` lines against the
+    state export at each decision's state frame (`frame - 1`), using the exact same
+    formulas as `reason8.policy.samples`."""
+    names = global_awareness.GLOBAL_AWARENESS_NUMERIC
+    checked = dict.fromkeys(names, 0)
+    equal = dict.fromkeys(names, 0)
+    max_diff = dict.fromkeys(names, 0.0)
+    decisions = 0
+    for event in engine_log.records(lines, engine_log.next_order):
+        if event.kind != "inputs":
+            continue
+        logged = events.numbers(event.inputs)
+        present = [name for name in names if name in logged]
+        if not present:
+            continue
+        decisions += 1
+        state_frame = max(event.frame - 1, 0)
+        view = game.at(state_frame, team)
+        values = global_awareness.global_awareness_scalars(
+            view.units, type_moves, type_metal_costs, type_can_fly, type_armed
+        )
+        expected = dict(zip(names, values, strict=True))
+        for name in present:
+            logged_val = logged.get(name)
+            actual = float(logged_val) if isinstance(logged_val, (int, float)) else 0.0
+            target = expected[name]
+            diff = abs(actual - target)
+            checked[name] += 1
+            if diff > max_diff[name]:
+                max_diff[name] = diff
+            if math.isclose(
+                actual, target, rel_tol=V5_SCALAR_TOLERANCE, abs_tol=V5_SCALAR_TOLERANCE
+            ):
+                equal[name] += 1
+    return {
+        "decisions": decisions,
+        "checked": checked,
+        "equal": equal,
+        "equal_share": {name: _share(equal[name], checked[name]) for name in names},
+        "max_diff": {name: round(max_diff[name], 5) for name in names},
+    }
+
+
 def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) -> pl.DataFrame:
     rows = []
     for event in records:
@@ -411,27 +463,41 @@ def compare_game(
         )
         for found in by_team.values()
     )
+    has_awareness = any(
+        any(
+            event.kind == "inputs"
+            and any(name in event.inputs for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
+            for event in found
+        )
+        for found in by_team.values()
+    )
     costs: np.ndarray | None = None
+    can_fly: np.ndarray | None = None
+    armed: np.ndarray | None = None
     factory_defs: set[str] = set()
     ally_teams: dict[int, int] = {}
     until_frame = 0
-    if has_v5 and raw_game is not None:
+    if (has_v5 or has_awareness) and raw_game is not None:
         game_ver = str(raw_game["game"]["game"][0])
-        costs = factory_state.unit_metal_costs(
-            content_dir or (data_dir() / "bar"), game_ver, vocabulary
-        )
-        bt = pl.read_parquet(directory / "builder_types.parquet")
-        factory_defs = set(
-            bt.filter(pl.col("builder_kind") == builders.FACTORY)["unit_def"].unique().to_list()
-        ) | set(
-            bt.filter(pl.col("builder_kind") == builders.FACTORY)["builder_unit"].unique().to_list()
-        )
-        ally_teams = {
-            int(row["team"]): int(row["ally_team"])
-            for row in raw_game["game"]["teams"][0]
-            if not row.get("gaia")
-        }
-        until_frame = int(raw_game["game"]["last_frame"][0] or 0)
+        bar_dir = content_dir or (data_dir() / "bar")
+        costs = factory_state.unit_metal_costs(bar_dir, game_ver, vocabulary)
+        if has_awareness:
+            can_fly, armed = global_awareness.unit_awareness_traits(bar_dir, game_ver, vocabulary)
+        if has_v5:
+            bt = pl.read_parquet(directory / "builder_types.parquet")
+            factory_defs = set(
+                bt.filter(pl.col("builder_kind") == builders.FACTORY)["unit_def"].unique().to_list()
+            ) | set(
+                bt.filter(pl.col("builder_kind") == builders.FACTORY)["builder_unit"]
+                .unique()
+                .to_list()
+            )
+            ally_teams = {
+                int(row["team"]): int(row["ally_team"])
+                for row in raw_game["game"]["teams"][0]
+                if not row.get("gaia")
+            }
+            until_frame = int(raw_game["game"]["last_frame"][0] or 0)
 
     results: dict[int, dict[str, Any]] = {}
     for team, found in by_team.items():
@@ -458,6 +524,18 @@ def compare_game(
             )
             if v5_result["decisions"] > 0:
                 entry["v5_scalars"] = v5_result
+        if has_awareness and costs is not None and can_fly is not None and armed is not None:
+            awareness_result = compare_global_awareness_scalars(
+                found,
+                games[formats[team]],
+                team,
+                type_moves,
+                costs,
+                can_fly,
+                armed,
+            )
+            if awareness_result["decisions"] > 0:
+                entry["global_awareness_scalars"] = awareness_result
         results[team] = entry
     return results
 
