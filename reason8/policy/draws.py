@@ -275,7 +275,8 @@ def first_order_probabilities(
     with torch.no_grad():
         for part in parts:
             frames = np.load(part / "frame.npy")
-            rows = np.nonzero(frames < minutes * FRAMES_PER_MINUTE)[0]
+            answers_present = np.load(part / "what.npy") >= 0
+            rows = np.nonzero(answers_present & (frames < minutes * FRAMES_PER_MINUTE))[0]
             if rows.size == 0:
                 continue
             arrays = {name: np.load(part / f"{name}.npy")[rows] for name in names}

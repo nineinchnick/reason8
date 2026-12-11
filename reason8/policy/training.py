@@ -29,6 +29,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,7 @@ import numpy as np
 import torch
 from torch.nn import functional
 
+from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
 
@@ -232,12 +234,14 @@ def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndar
         arrays: dict[str, np.ndarray] = {}
         for name in names:
             path = part / f"{name}.npy"
-            if name == "sample_weight" and not path.is_file():
+            if name in ("sample_weight", "cancel_label") and not path.is_file():
                 continue
             arrays[name] = np.load(path)
+        count = len(next(iter(arrays.values())))
         if "sample_weight" in names and "sample_weight" not in arrays:
-            count = len(next(iter(arrays.values())))
             arrays["sample_weight"] = np.ones(count, dtype=np.float32)
+        if "cancel_label" in names and "cancel_label" not in arrays:
+            arrays["cancel_label"] = np.full(count, -1, dtype=np.int8)
         return arrays
 
     if len(parts) > 1:
@@ -271,7 +275,13 @@ def batches(
         if has_sample_weight and "sample_weight" not in names and "sample_weight" not in extra_names
         else []
     )
-    load_names = [*names, *extra_names, *sample_weight_names]
+    has_cancel_label = any((part / "cancel_label.npy").is_file() for part in parts)
+    cancel_label_names = (
+        ["cancel_label"]
+        if has_cancel_label and "cancel_label" not in names and "cancel_label" not in extra_names
+        else []
+    )
+    load_names = [*names, *extra_names, *sample_weight_names, *cancel_label_names]
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
         group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
@@ -367,13 +377,25 @@ def target_groups(kind: torch.Tensor, units: int, total: int) -> torch.Tensor:
     )
 
 
+def _weighted_loss(
+    per_item: torch.Tensor, where: torch.Tensor, weights: torch.Tensor, totals: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
+    total = (per_item * effective).sum()
+    weight = effective.sum()
+    if totals:
+        return total, weight
+    return total / weight.clamp(min=1e-8), where.sum()
+
+
 def _cross_entropy(
     logits: torch.Tensor,
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    count = where.sum()
     masked_labels = torch.where(where, labels.long(), -100)
     if weights is None:
         total = functional.cross_entropy(
@@ -382,15 +404,15 @@ def _cross_entropy(
             ignore_index=-100,
             reduction="sum",
         )
-        return total / count.clamp(min=1), count
+        count = where.sum()
+        return (total if totals else total / count.clamp(min=1)), count
     per_item = functional.cross_entropy(
         logits.reshape(-1, logits.shape[-1]).float(),
         masked_labels.reshape(-1),
         ignore_index=-100,
         reduction="none",
     ).reshape(where.shape)
-    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+    return _weighted_loss(per_item, where, weights, totals)
 
 
 def _binary_cross_entropy(
@@ -398,17 +420,19 @@ def _binary_cross_entropy(
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    count = where.sum()
     safe_logits = torch.where(where, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
     safe_labels = torch.where(where, labels.float(), torch.zeros_like(labels, dtype=torch.float32))
     per_item = functional.binary_cross_entropy_with_logits(
         safe_logits, safe_labels, reduction="none"
     )
     if weights is None:
-        return (per_item * where.float()).sum() / count.clamp(min=1), count
-    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+        total = (per_item * where.float()).sum()
+        count = where.sum()
+        return (total if totals else total / count.clamp(min=1)), count
+    return _weighted_loss(per_item, where, weights, totals)
 
 
 def _kl_divergence(
@@ -416,6 +440,8 @@ def _kl_divergence(
     anchor_logits: torch.Tensor,
     allowed: torch.Tensor,
     where: torch.Tensor,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward KL(p_anchor || p_current) on masked ``what`` logits, uniformly over valid orders."""
     count = where.sum()
@@ -426,7 +452,8 @@ def _kl_divergence(
     p_anchor = torch.where(allowed, log_p_anchor.exp(), torch.zeros_like(log_p_anchor))
     diff = torch.where(allowed, log_p_anchor - log_p_current, torch.zeros_like(log_p_anchor))
     per_order = (p_anchor * diff).sum(dim=-1)
-    return (per_order * where.float()).sum() / count.clamp(min=1), count
+    total = (per_order * where.float()).sum()
+    return (total if totals else total / count.clamp(min=1)), count
 
 
 def losses(
@@ -434,8 +461,14 @@ def losses(
     batch: Mapping[str, torch.Tensor],
     masks: torch.Tensor,
     anchor_model: network.Policy | None = None,
+    *,
+    totals: bool = False,
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
-    """The mean loss of each head over the orders it applies to, and their number."""
+    """Training uses each head's mean loss and raw count for frequency weighting.
+    With ``totals``, return the loss sum and effective weight to pool validation batches.
+    """
+    cross_entropy = partial(_cross_entropy, totals=totals)
+    binary_cross_entropy = partial(_binary_cross_entropy, totals=totals)
     out = model(batch)
     order_weights = batch.get("order_weights")
     sample_weight = batch.get("sample_weight")
@@ -443,36 +476,42 @@ def losses(
         expanded = sample_weight.float().unsqueeze(1).expand_as(batch["orders_what"])
         order_weights = expanded if order_weights is None else order_weights * expanded
     what = batch["orders_what"].long()
-    valid = what >= 0
+    cancel_label = batch.get("cancel_label")
+    is_cancel = cancel_label >= 0 if cancel_label is not None else None
+    valid = (what >= 0) & (~is_cancel.unsqueeze(1)) if is_cancel is not None else what >= 0
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
     found = {
-        "what": _cross_entropy(
+        "what": cross_entropy(
             out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid, order_weights
         )
     }
     stop = batch["orders_stop"].float()
-    found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
+    found["stop"] = binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
-    found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    found["facing"] = cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    if is_cancel is not None and "cancel" in out:
+        found["cancel"] = binary_cross_entropy(
+            out["cancel"], cancel_label.float(), is_cancel, sample_weight
+        )
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
-        found["kl"] = _kl_divergence(out["what"], anchor_out["what"], allowed, valid)
+        found["kl"] = _kl_divergence(out["what"], anchor_out["what"], allowed, valid, totals=totals)
     if not model.shape.use_entities:
         return found
     target = batch["orders_target"].long()
     groups = target_groups(kind, samples.MAX_UNITS, out["target"].shape[-1])
     target_logits = out["target"].masked_fill(~groups, network.NEGATIVE)
-    found["target"] = _cross_entropy(target_logits, target, valid & (target >= 0), order_weights)
+    found["target"] = cross_entropy(target_logits, target, valid & (target >= 0), order_weights)
     spot = batch["orders_spot"].long()
-    found["spot"] = _cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
+    found["spot"] = cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
     anchor = batch["orders_anchor"].long()
     placed = valid & (anchor >= 0) & (batch["orders_cell"] >= 0)
-    found["anchor"] = _cross_entropy(out["anchor"], anchor, placed, order_weights)
+    found["anchor"] = cross_entropy(out["anchor"], anchor, placed, order_weights)
     cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
-    found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
+    found["cell"] = cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
     return found
 
 
@@ -531,6 +570,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
         scaled_pointers=config.scaled_pointers,
+        cancel_head=any(name in inputs["numeric"] for name in QUEUE_CANCEL_NUMERIC),
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
@@ -559,7 +599,7 @@ def evaluate_losses(
     """The mean loss of each head on `parts`, with the whole strategy shown."""
     model.eval()
     sums: dict[str, torch.Tensor] = {}
-    counts: dict[str, torch.Tensor] = {}
+    weights: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
     source = (
         cached_batches
@@ -573,13 +613,13 @@ def evaluate_losses(
                 with_strategy_kept(to_device(cpu, device), 1.0, 1.0),
                 masks,
                 anchor_model=anchor_model,
+                totals=True,
             )
-            for head, (value, count) in found.items():
-                weighted = value.detach() * count
-                sums[head] = sums[head] + weighted if head in sums else weighted
-                counts[head] = counts[head] + count if head in counts else count.clone()
+            for head, (total, weight) in found.items():
+                sums[head] = sums.get(head, 0) + total.double()
+                weights[head] = weights.get(head, 0) + weight.double()
     model.train()
-    per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
+    per_head = {head: sums[head].item() / max(weights[head].item(), 1e-8) for head in sums}
     per_head["total"] = sum(value for head, value in per_head.items() if head != "kl")
     return per_head
 
@@ -590,6 +630,11 @@ def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.T
     if "shape" not in document or "state" not in document:
         raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
     init_shape = network.Shape.from_json(document["shape"])
+    if model.cancel is not None and not init_shape.cancel_head:
+        # A previous run on these inputs may have omitted the untrained head.
+        # Keep its fresh initialisation until the new run actually sees labels.
+        init_shape = dataclasses.replace(init_shape, cancel_head=True)
+        document["state"].update(model.cancel.state_dict(prefix="cancel."))
     if init_shape != model.shape:
         diffs = [
             f"{field.name}: checkpoint={getattr(init_shape, field.name)!r} "
@@ -608,6 +653,23 @@ def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
     with ledger.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(dict(entry)) + "\n")
     return ledger
+
+
+def disable_untrained_cancel(
+    model: network.Policy, history: Sequence[Mapping[str, Any]], kept_step: int
+) -> None:
+    """Live play enables cancellation by the output name alone. For older checkpoints
+    only a nonzero training loss through the retained step proves that labels were seen.
+    """
+    if model.cancel is None:
+        return
+    for record in history:
+        if record["step"] > kept_step:
+            break
+        if record.get("cancel_trained", record.get("train", {}).get("cancel", 0) > 0):
+            return
+    model.cancel = None
+    model.shape = dataclasses.replace(model.shape, cancel_head=False)
 
 
 def train(
@@ -771,12 +833,21 @@ def train(
                 weighter=weighter,
             )
 
+    cancel_trained = any(record.get("cancel_trained", False) for record in history)
     model.train()
     for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
         if step >= total_steps or (
             config.patience is not None and best_what["since"] >= config.patience
         ):
             break
+        # Check only batches actually used, before transfer, without scanning any extra parts.
+        if model.cancel is not None and not cancel_trained and "cancel_label" in cpu:
+            labels = cpu["cancel_label"]
+            usable = (labels == 0) | (labels == 1)
+            if "sample_weight" in cpu:
+                weights = cpu["sample_weight"]
+                usable &= torch.isfinite(weights) & (weights > 0)
+            cancel_trained = config.learning_rate > 0 and bool(usable.any())
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
             found = losses(active_model, batch, masks, anchor_model=active_anchor)
@@ -814,6 +885,8 @@ def train(
                 "samples_per_second": window_steps * config.batch / max(seconds, 1e-9),
                 "minutes": minutes(),
             }
+            if model.cancel is not None:
+                record["cancel_trained"] = cancel_trained
             history.append(record)
             log(
                 f"step {step}/{total_steps} epoch {record['epoch']}: validation "
@@ -869,6 +942,7 @@ def train(
             f"(answer {best_what['loss']:.4f})"
         )
     assert best is not None
+    disable_untrained_cancel(model, history, kept_step)
     trained_at = datetime.now(UTC).isoformat(timespec="seconds")
     code_version = _code_version()
     total_minutes = minutes()

@@ -228,6 +228,24 @@ inline GlobalAwarenessScalars ComputeGlobalAwarenessScalars(const std::vector<Gl
 	return result;
 }
 
+/* The 4 queue-cancellation scalars (reason8.context.queue_cancel.QUEUE_CANCEL_NUMERIC).
+ * All zero on normal idle-builder decisions; populated from the active batch on
+ * post-order completion checks. */
+struct QueueCancelScalars {
+	int remainingQueueLen = 0;
+	bool nextIsSameAsFinished = false;
+	bool nextIsOpenEnded = false;
+	bool nextIsJob = false;
+
+	void Fill(Inputs& inputs) const
+	{
+		inputs.Set("remaining_queue_len", remainingQueueLen);
+		inputs.Set("next_is_same_as_finished", nextIsSameAsFinished ? 1.0 : 0.0);
+		inputs.Set("next_is_open_ended", nextIsOpenEnded ? 1.0 : 0.0);
+		inputs.Set("next_is_job", nextIsJob ? 1.0 : 0.0);
+	}
+};
+
 /* The team's earlier orders, the model's and BARb's, for the order history of
  * the next decision. Each order counts once (a decision of the bot is one
  * order; a player's drag counts each building); a run of orders of one answer

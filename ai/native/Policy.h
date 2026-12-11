@@ -184,6 +184,7 @@ public:
 		std::array<std::uint8_t, policy::MAX_SPOTS> spotPresentBytes{};
 		std::array<std::uint8_t, policy::ANCHORS> anchorStaticValid{};
 		std::array<float, policy::TARGETS * 2> targetOffsets{};
+		float cancel = 0.f;  // optional queue-cancellation logit (0 when absent)
 	};
 
 	/* Combined output of Order + What for one order of a batch. */
@@ -250,6 +251,7 @@ public:
 	const std::vector<std::string>& Extractors() const { return extractors; }
 	const std::vector<std::string>& WorkTasks() const { return workTasks; }
 	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }
+	bool HasCancel() const { return onnx != nullptr && onnx->hasCancel; }
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -324,10 +326,11 @@ public:
 			"features_energy", "features_wreck", "features_present", "spots_dx", "spots_dz", "spots_metal",
 			"spots_state",
 		};
-		static const char* const outputNames[9] = {
+		static const char* const outputNames[10] = {
 			"torso", "anchor_entities", "target_keys", "spot_keys", "anchor_keys", "target_present", "spot_present",
-			"anchor_static_valid", "target_offsets",
+			"anchor_static_valid", "target_offsets", "cancel",
 		};
+		const std::size_t outputCount = onnx->hasCancel ? 10 : 9;
 		std::array<const OrtValue*, 21> rawInputs{};
 		for (std::size_t index = 0; index < inputValues.size(); ++index) {
 			if (!inputValues[index]) {
@@ -335,11 +338,11 @@ public:
 			}
 			rawInputs[index] = inputValues[index].get();
 		}
-		std::array<OrtValue*, 9> rawOutputs{};
+		std::array<OrtValue*, 10> rawOutputs{};
 		OrtStatus* status = api->Run(onnx->encodeSession.get(), nullptr, inputNames, rawInputs.data(),
-			rawInputs.size(), outputNames, rawOutputs.size(), rawOutputs.data());
-		std::array<onnx_runtime::UniqueValue, 9> outputValues;
-		for (std::size_t index = 0; index < rawOutputs.size(); ++index) {
+			rawInputs.size(), outputNames, outputCount, rawOutputs.data());
+		std::array<onnx_runtime::UniqueValue, 10> outputValues;
+		for (std::size_t index = 0; index < outputCount; ++index) {
 			outputValues[index] = onnx_runtime::UniqueValue(rawOutputs[index], onnx_runtime::ValueDeleter{api});
 		}
 		if (status != nullptr) {
@@ -360,7 +363,99 @@ public:
 		onnx_runtime::CopyBools(api, outputValues[7].get(), encoded.anchorStaticValid.data(), policy::ANCHORS);
 		onnx_runtime::CopyFloatsTo(
 			api, outputValues[8].get(), encoded.targetOffsets.data(), encoded.targetOffsets.size());
+		if (onnx->hasCancel) {
+			onnx_runtime::CopyFloatsTo(api, outputValues[9].get(), &encoded.cancel, 1);
+		}
 		return encoded;
+	}
+
+	/* Evaluate only the optional queue-cancellation logit from the encode subgraph.
+	 * Returns -inf when the loaded bundle has no cancel output or inference fails. */
+	float CancelLogit(const PolicyInputs& inputs) const
+	{
+		const float noCancel = -std::numeric_limits<float>::infinity();
+		if (!HasCancel()) {
+			return noCancel;
+		}
+		const onnx_runtime::OrtRuntime& runtime = *onnx->runtime;
+		const OrtApi* api = runtime.Api();
+		std::vector<float> numeric(numericNames.size(), 0.f);
+		for (std::size_t index = 0; index < std::min(numeric.size(), inputs.numeric.size()); ++index) {
+			numeric[index] = inputs.numeric[index];
+		}
+		std::vector<std::int32_t> cats(categorical.size(), 0);
+		for (std::size_t index = 0; index < std::min(cats.size(), inputs.categorical.size()); ++index) {
+			cats[index] = static_cast<std::int32_t>(inputs.categorical[index]);
+		}
+		const std::vector<std::int64_t> numShape = {1, static_cast<std::int64_t>(numeric.size())};
+		const std::vector<std::int64_t> catShape = {1, static_cast<std::int64_t>(cats.size())};
+		const std::vector<std::int64_t> unitShape = {1, policy::MAX_UNITS};
+		const std::vector<std::int64_t> featShape = {1, policy::MAX_FEATURES};
+		const std::vector<std::int64_t> spotShape = {1, policy::MAX_SPOTS};
+
+		std::array<onnx_runtime::UniqueValue, 21> inputValues = {
+			onnx_runtime::WrapTensor(runtime, numeric.data(), numeric.size(), numShape),
+			onnx_runtime::WrapTensor(runtime, cats.data(), cats.size(), catShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsType.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsSide.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsTask.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsDx.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsDz.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsHealth.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsBuild.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsAge.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.unitsFlags.data(), policy::MAX_UNITS, unitShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresDx.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresDz.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresMetal.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresEnergy.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresWreck.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresPresent.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.spotsDx.data(), policy::MAX_SPOTS, spotShape),
+			onnx_runtime::WrapTensor(runtime, inputs.spotsDz.data(), policy::MAX_SPOTS, spotShape),
+			onnx_runtime::WrapTensor(runtime, inputs.spotsMetal.data(), policy::MAX_SPOTS, spotShape),
+			onnx_runtime::WrapTensor(runtime, inputs.spotsState.data(), policy::MAX_SPOTS, spotShape),
+		};
+		static const char* const inputNames[21] = {
+			"numeric", "categorical", "units_type", "units_side", "units_task", "units_dx", "units_dz", "units_health",
+			"units_build", "units_age", "units_flags", "features_dx", "features_dz", "features_metal",
+			"features_energy", "features_wreck", "features_present", "spots_dx", "spots_dz", "spots_metal",
+			"spots_state",
+		};
+		static const char* const cancelOutput[1] = {"cancel"};
+		std::array<const OrtValue*, 21> rawInputs{};
+		for (std::size_t index = 0; index < inputValues.size(); ++index) {
+			if (!inputValues[index]) {
+				return noCancel;
+			}
+			rawInputs[index] = inputValues[index].get();
+		}
+		OrtValue* rawOutput = nullptr;
+		OrtStatus* status = api->Run(onnx->encodeSession.get(), nullptr, inputNames, rawInputs.data(),
+			rawInputs.size(), cancelOutput, 1, &rawOutput);
+		onnx_runtime::UniqueValue outputValue(rawOutput, onnx_runtime::ValueDeleter{api});
+		if (status != nullptr) {
+			api->ReleaseStatus(status);
+			return noCancel;
+		}
+		float logit = 0.f;
+		if (!onnx_runtime::CopyFloatsTo(api, outputValue.get(), &logit, 1) || !std::isfinite(logit)) {
+			return noCancel;
+		}
+		return logit;
+	}
+
+	/* Model score for cancelling the remaining builder queue (0 when absent or on error). */
+	float CancelProbability(const PolicyInputs& inputs) const
+	{
+		if (!HasCancel()) {
+			return 0.f;
+		}
+		const float logit = CancelLogit(inputs);
+		if (!std::isfinite(logit)) {
+			return 0.f;
+		}
+		return 1.f / (1.f + std::exp(-logit));
 	}
 
 	/* The state and answer logits of order `position` of the batch. */
@@ -541,6 +636,7 @@ private:
 		int torsoSize = 0;
 		int entitySize = 0;
 		int querySize = 0;
+		bool hasCancel = false;
 	};
 
 	bool ReadHeader(const Json::Value& header, std::string& error)
@@ -747,6 +843,7 @@ private:
 			}
 			*targets[index] = onnx_runtime::UniqueSession(rawSession, onnx_runtime::SessionDeleter{api});
 		}
+		backend->hasCancel = onnx_runtime::SessionHasOutput(api, backend->encodeSession.get(), "cancel");
 		onnx = std::move(backend);
 		SetFileMetadata(data.size(), parsedWeights, parsedStateFormat);
 		return true;

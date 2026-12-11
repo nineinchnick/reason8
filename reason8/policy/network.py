@@ -94,6 +94,7 @@ class Shape:
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
+    cancel_head: bool = False
 
     def to_json(self) -> dict:
         document = asdict(self)
@@ -104,6 +105,8 @@ class Shape:
             del document["attention_nearest"]
         if self.attention_spots == 0:
             del document["attention_spots"]
+        if not self.cancel_head:
+            del document["cancel_head"]
         return document
 
     def widened(self, width: float) -> Shape:
@@ -298,6 +301,7 @@ class Policy(nn.Module):
         self.given = nn.Linear(shape.torso + shape.answer_embedding, shape.torso)
         self.stop = nn.Linear(shape.torso, 1)
         self.facing = nn.Linear(shape.torso, FACINGS)
+        self.cancel: nn.Linear | None = nn.Linear(shape.torso, 1) if shape.cancel_head else None
         if shape.use_entities:
             self.target_query = nn.Linear(shape.torso, shape.query)
             self.spot_query = nn.Linear(shape.torso, shape.query)
@@ -448,6 +452,8 @@ class Policy(nn.Module):
             "stop": self.stop(given).squeeze(-1),
             "facing": self.facing(given),
         }
+        if self.cancel is not None:
+            out["cancel"] = self.cancel(torso).squeeze(-1)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])

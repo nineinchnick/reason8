@@ -9,6 +9,7 @@
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -425,6 +426,21 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 			return result;
 		});
 	return &governor->governed;
+}
+
+bool TryStopNow(int skirmishAIId, int unitId)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found == governors.end()) {
+		return false;
+	}
+	const Governor& governor = *found->second;
+	SStopUnitCommand stop{unitId, -1, 0, INT_MAX};
+	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
+	if (governor.throttle && !governor.throttle->CanSendNow(frame, unitId, KindOf(COMMAND_UNIT_STOP, &stop))) {
+		return false;
+	}
+	return GovernedHandleCommand(skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop) == 0;
 }
 
 void UpdateGovernor(int skirmishAIId, int frame)

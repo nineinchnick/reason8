@@ -458,18 +458,39 @@ public:
 				Snapshot(frame - 1, false);
 			}
 		}
+		EvaluatePendingCancels(frame);
 	}
 
 	/* The engine finished a command of `unitId`, told by its topic among the
 	 * AI's commands (the event has no other id): when it is of the unit's order,
 	 * the order's command was with the unit, however briefly (a job with nothing
 	 * to do, a place the engine refuses at once), so the idle event that follows
-	 * is the order's. */
+	 * is the order's. When the finished command was the head of a multi-order
+	 * batch, advance the batch and queue a learned queue-cancellation check if
+	 * the loaded policy has a cancel head. */
 	void CommandFinished(int unitId, int topic)
 	{
 		const auto found = orders.find(unitId);
-		if (found != orders.end()) {
-			reason8::CommandFinished(found->second.order, found->second.batch, CommandIdOfTopic(topic));
+		if (found == orders.end()) {
+			return;
+		}
+		const int commandId = CommandIdOfTopic(topic);
+		reason8::CommandFinished(found->second.order, found->second.batch, commandId);
+		Given& given = found->second;
+		given.awaitingQueue = false;  // too late to identify the full batch after a completion
+		if (given.progress.tags.empty()) {
+			return;  // no cancellation capability, or never saw the complete batch
+		}
+		pendingCancelChecks.erase(unitId);
+		if (given.stopProbability) {
+			if (topic == COMMAND_UNIT_STOP) {
+				return;  // OrderIdle confirms the queue is empty
+			}
+			given.stopProbability.reset();  // another command completed before STOP
+		}
+		if (given.progress.Finish(given.order, given.batch, commandId, Engine()->Game_getCurrentFrame(Id()),
+				BatchQueue(unitId, given.batch.size()), Engine()->Unit_getMax(Id()))) {
+			pendingCancelChecks.insert(unitId);
 		}
 	}
 
@@ -555,7 +576,7 @@ public:
 		}
 		entitiesLogged = logInputs && policyModel != nullptr && decisions % ENTITIES_LOGGED_EVERY == 0;
 		if (entitiesLogged) {
-			LogEntities(builder);
+			LogEntities(builder, policyModel->Current().inputs, policyModel->Current().slots, events::Kind::entities);
 		}
 		if (policyModel != nullptr && policyModel->Decisions() % (ENTITIES_LOGGED_EVERY * 8) == 1) {
 			Event(events::Kind::policy_times)
@@ -674,7 +695,8 @@ public:
 			+ outcome(Outcome::NOTHING_POSSIBLE) + ", no answers " + outcome(Outcome::NO_ANSWERS) + "), "
 			+ std::to_string(ordersGiven) + " orders given, " + std::to_string(ordersCarried) + " carried out, "
 			+ std::to_string(waitsGiven)
-			+ " waits; a decision takes " + Number(decisionTimes.Quantile(0.5)) + " ms, at most "
+			+ " waits, " + std::to_string(cancelChecks) + " queue checks, " + std::to_string(cancellations)
+			+ " cancellations; a decision takes " + Number(decisionTimes.Quantile(0.5)) + " ms, at most "
 			+ Number(decisionTimes.Largest()) + " ms" + (events::On() ? "; the rest is in the event file" : ""));
 	}
 
@@ -691,20 +713,28 @@ public:
 		if (!on || unit == nullptr) {
 			return nullptr;
 		}
-		const auto start = std::chrono::steady_clock::now();
+		BeginDecision();
+		IUnitTask* task = DecideAndGive(unit);
+		FinishDecision(unit, circuit->GetLastFrame());
+		return task;
+	}
+
+	void BeginDecision()
+	{
 		phases = Phases();
-		phases.start = start;
+		phases.start = std::chrono::steady_clock::now();
 		phases.searchMilliseconds = searchMilliseconds;
 		phases.searchPlaces = siteSearches.Charged();
 		phases.writeMilliseconds = events::WriteMilliseconds();
-		IUnitTask* task = DecideAndGive(unit);
-		const double milliseconds
-			= std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-		Timed(milliseconds);
+	}
+
+	void FinishDecision(CCircuitUnit* unit, int frame)
+	{
+		const double milliseconds = Since(phases);
+		Timed(milliseconds, frame);
 		if (milliseconds >= SLOW_DECISION_MS) {
-			SlowDecision(unit, milliseconds);
+			SlowDecision(unit, milliseconds, frame);
 		}
-		return task;
 	}
 
 	/* Where the time of one decision went, by its steps, for a slow one. */
@@ -728,9 +758,9 @@ public:
 	}
 
 	/* A decision that took SLOW_DECISION_MS or more: where its time went. */
-	void SlowDecision(CCircuitUnit* unit, double milliseconds)
+	void SlowDecision(CCircuitUnit* unit, double milliseconds, int frame)
 	{
-		UnitOf(Event(events::Kind::slow_decision), unit->GetId())
+		UnitOf(Event(events::Kind::slow_decision, frame), unit->GetId())
 			.Num("ms", milliseconds)
 			.Num("ended_ms", phases.ended)
 			.Num("decided_ms", phases.decided - phases.ended)
@@ -881,9 +911,8 @@ public:
 
 	/* One decision took `milliseconds`: kept with the frame's, and the
 	 * distribution logged every TIMES_LOGGED_EVERY decisions. */
-	void Timed(double milliseconds)
+	void Timed(double milliseconds, int frame)
 	{
-		const int frame = circuit->GetLastFrame();
 		decisionTimes.Add(milliseconds);
 		if (frame != timedFrame) {
 			if (timedFrame >= 0) {
@@ -906,6 +935,8 @@ public:
 		Event(events::Kind::decision_times)
 			.Bool("final", final)
 			.Int("decisions", decisionTimes.Count())
+			.Int("cancel_checks", cancelChecks)
+			.Int("cancellations", cancellations)
 			.Num("median_ms", decisionTimes.Quantile(0.5))
 			.Num("p99_ms", decisionTimes.Quantile(0.99))
 			.Num("max_ms", decisionTimes.Largest())
@@ -1062,6 +1093,10 @@ public:
 		}
 		SendBatch(unit, found->second.batch, priority - 1);
 		CommandsOnTheirWay(order, found->second.batch, QueuedCommands(unit->GetId()));
+		if (!found->second.batch.empty() && policyNetwork != nullptr && policyNetwork->HasCancel()) {
+			const std::string kind = Kind(unit->GetCircuitDef());
+			found->second.awaitingQueue = kind == COMMANDER || kind == CONSTRUCTION;
+		}
 	}
 
 	/* The orders of the batch, queued after the first in the same frame: one
@@ -1103,7 +1138,28 @@ public:
 		if (found == orders.end() || found->second.task != task || found->second.order.command == Command::WAIT) {
 			return;
 		}
-		OwnOrder& order = found->second.order;
+		Given& given = found->second;
+		if (given.stopProbability) {
+			// Dispatch is asynchronous. Keep the task and its claims until the
+			// engine reports an empty queue, including the missed-idle fallback.
+			const int unitId = unit->GetId();
+			if (Engine()->Unit_getCurrentCommands(Id(), unitId) != 0 || GovernorHolds(Id(), unitId)) {
+				return;
+			}
+			const int frame = Engine()->Game_getCurrentFrame(Id());
+			const std::size_t completed = given.progress.completed;
+			const OwnOrder& finished = completed == 1 ? given.order : given.batch[completed - 2];
+			++cancellations;
+			UnitOf(Event(events::Kind::queue_cancelled, frame), unitId)
+				.Str("finished", finished.answer)
+				.Str("next", given.batch[completed - 1].answer)
+				.Int("remaining", static_cast<int>(given.batch.size() + 1 - completed))
+				.Num("p", *given.stopProbability);
+			queuedAnswers.KeepPrefix(unitId, completed - 1);
+			EndOrder(unit, End::CANCELLED, frame);
+			return;
+		}
+		OwnOrder& order = given.order;
 		if (!order.IsBuild()) {
 			EndOrder(unit, End::DONE);
 			return;
@@ -1374,6 +1430,9 @@ private:
 		IUnitTask* task = nullptr;
 		int endAt = -1;  // a frame at which it ends at once: its commands could not be sent
 		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
+		BatchProgress progress{};  // belongs to this task only
+		std::optional<float> stopProbability{};  // submitted, waiting for the engine to go idle
+		bool awaitingQueue = false;  // eligible batch, waiting for all commands to arrive
 		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
 	};
 
@@ -2877,7 +2936,7 @@ private:
 	 * order book (an order that ended at once was not carried out and is held
 	 * back). The unit goes back to its manager's idle units, whose next idle
 	 * hook decides again. */
-	void EndOrder(CCircuitUnit* unit, End end)
+	void EndOrder(CCircuitUnit* unit, End end, int frame = -1)
 	{
 		const auto found = orders.find(unit->GetId());
 		if (found == orders.end()) {
@@ -2886,15 +2945,19 @@ private:
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
 		endedTask = task;
-		endedUnits = UnitsStarted(order, found->second.batch);
+		endedUnits = end == End::CANCELLED ? UnitsStarted(order, found->second.batch, found->second.progress.completed)
+		                                  : UnitsStarted(order, found->second.batch);
 		orders.erase(found);
+		pendingCancelChecks.erase(order.unitId);
 		FreeClaims(order.unitId);
-		const int frame = circuit->GetLastFrame();
+		if (frame < 0) {
+			frame = circuit->GetLastFrame();
+		}
 		const int lasted = frame - order.givenFrame;
-		const bool done = end == End::DONE
+		const bool done = end == End::DONE || end == End::CANCELLED
 			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
 		if (order.command != Command::WAIT) {
-			UnitOf(Event(events::Kind::order_ended), order.unitId)
+			UnitOf(Event(events::Kind::order_ended, frame), order.unitId)
 				.Str("answer", order.answer)
 				.Str("end", events::Code(EndName(end)))
 				.Int("lasted", lasted);
@@ -2902,7 +2965,7 @@ private:
 				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (!Gone(end) && end != End::RETREATED && order.command != Command::FIGHT
+			if (!Gone(end) && end != End::RETREATED && end != End::CANCELLED && order.command != Command::FIGHT
 				&& EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
@@ -2922,10 +2985,110 @@ private:
 	void FollowCommands(int frame)
 	{
 		for (auto& [unitId, given] : orders) {
-			if (given.order.arrived || given.order.command == Command::WAIT) {
+			if (!given.order.arrived && given.order.command != Command::WAIT) {
+				reason8::FollowCommands(given.order, given.batch, frame, GovernorHolds(Id(), unitId), QueuedCommands(unitId));
+			}
+			if (given.awaitingQueue && given.order.arrived && !GovernorHolds(Id(), unitId)
+				&& given.progress.Bind(given.order, given.batch, BatchQueue(unitId, given.batch.size() + 1),
+					Engine()->Unit_getMax(Id()))) {
+				given.awaitingQueue = false;
+			}
+		}
+	}
+
+	/* Read every command, including targets and tags. A partial queue cannot
+	 * identify the batch and an unexpectedly long one must never be stopped. */
+	std::vector<QueueCommand> BatchQueue(int unitId, std::size_t limit) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int count = engine->Unit_getCurrentCommands(Id(), unitId);
+		if (count <= 0 || count > static_cast<int>(limit)) {
+			return {};
+		}
+		std::vector<QueueCommand> queue(count);
+		for (int index = 0; index < count; ++index) {
+			QueueCommand& command = queue[index];
+			command.id = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			command.tag = engine->Unit_CurrentCommand_getTag(Id(), unitId, index);
+			command.count = engine->Unit_CurrentCommand_getParams(Id(), unitId, index,
+				command.parameters.data(), static_cast<int>(command.parameters.size()));
+		}
+		return queue;
+	}
+
+	/* Only consider the last completion of the previous frame. Recheck the
+	 * actual suffix both before gathering inputs and before sending STOP. */
+	void EvaluatePendingCancels(int frame)
+	{
+		if (pendingCancelChecks.empty()) {
+			return;
+		}
+		std::unordered_set<int> checks;
+		checks.swap(pendingCancelChecks);
+		if (policyNetwork == nullptr || !policyNetwork->HasCancel() || !circuit->IsInitialized()) {
+			return;
+		}
+		for (int unitId : checks) {
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			const auto found = orders.find(unitId);
+			if (unit == nullptr || found == orders.end()) {
 				continue;
 			}
-			reason8::FollowCommands(given.order, given.batch, frame, GovernorHolds(Id(), unitId), QueuedCommands(unitId));
+			const Given& given = found->second;
+			const BatchProgress& progress = given.progress;
+			const std::size_t completed = progress.completed;
+			const auto current = [&]() {
+				return unit->GetTask() == given.task && progress.PendingAt(frame, completed)
+					&& !GovernorHolds(Id(), unitId)
+					&& progress.Matches(given.batch, BatchQueue(unitId, given.batch.size()), Engine()->Unit_getMax(Id()));
+			};
+			if (!current()) {
+				continue;
+			}
+			BeginDecision();
+			const OwnOrder& finished = completed == 1 ? given.order : given.batch[completed - 2];
+			const OwnOrder& next = given.batch[completed - 1];
+			const QueueCancelScalars scalars{static_cast<int>(progress.tags.size() - completed),
+				SameOrderType(finished, next), IsOpenEndedOrder(next.command), IsJobOrder(next.command)};
+			CCircuitDef* def = unit->GetCircuitDef();
+			IdleBuilder builder;
+			builder.skirmishAIId = Id();
+			builder.teamId = circuit->GetTeamId();
+			builder.unitId = unitId;
+			builder.unit = def->GetDef()->GetName();
+			builder.kind = Kind(def);
+			builder.buildPower = def->GetWorkerTime();
+			builder.frame = frame;
+			const springai::AIFloat3& position = unit->GetPos(frame);
+			builder.x = position.x;
+			builder.z = position.z;
+
+			Inputs vector;
+			PolicyInputs policyInputs;
+			EntitySlots slots;
+			GatherPolicy(builder, vector, policyInputs, slots, scalars);
+			const double gathered = Since(phases);
+			const float probability = policyNetwork->CancelProbability(policyInputs);
+			phases.decided = phases.prepared = phases.fellBack = phases.batched = Since(phases);
+			phases.answer = "queue_cancel";
+			const bool accepted = probability >= CANCEL_QUEUE_THRESHOLD && current() && TryStopNow(Id(), unitId);
+			++cancelChecks;
+			Unit(Event(events::Kind::queue_checked, frame), builder)
+				.Str("finished", finished.answer)
+				.Str("next", next.answer)
+				.Int("remaining", scalars.remainingQueueLen)
+				.Num("p", probability)
+				.Bool("accepted", accepted)
+				.Num("gather_ms", gathered)
+				.Num("network_ms", phases.decided - gathered);
+			if (logInputs) {
+				LogInputs(builder, vector, events::Kind::cancel_inputs);
+				LogEntities(builder, policyInputs, slots, events::Kind::cancel_entities);
+			}
+			if (accepted) {
+				found->second.stopProbability = probability;
+			}
+			FinishDecision(unit, frame);
 		}
 	}
 
@@ -3513,7 +3676,7 @@ private:
 
 	/* Every input of the model for the builder the order is for, as the decision
 	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
-	Inputs GatherInputs(const IdleBuilder& builder)
+	Inputs GatherInputs(const IdleBuilder& builder, const QueueCancelScalars& queueCancel = {})
 	{
 		const SSkirmishAICallback* engine = Engine();
 		Inputs inputs;
@@ -3657,16 +3820,19 @@ private:
 			}
 		}
 		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
+		queueCancel.Fill(inputs);
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);
 		}
-		if (builder.frame - 1 != lastVectorFrame) {
-			previousVector = lastVector;  // the team vector the army model reads
-			previousVectorFrame = lastVectorFrame;
+		if (queueCancel.remainingQueueLen == 0) {
+			if (builder.frame - 1 != lastVectorFrame) {
+				previousVector = lastVector;  // the team vector the army model reads
+				previousVectorFrame = lastVectorFrame;
+			}
+			lastVector = inputs;
+			lastVectorFrame = builder.frame - 1;
 		}
-		lastVector = inputs;
-		lastVectorFrame = builder.frame - 1;
 		return inputs;
 	}
 
@@ -3674,9 +3840,10 @@ private:
 	 * decision table's inputs (GatherInputs), and the units, features and metal spots the
 	 * team has, as the samples encode them (LiveEntities.h). The state is the
 	 * frame before the decision's, as the table reads it. */
-	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots)
+	void GatherPolicy(const IdleBuilder& builder, Inputs& vector, PolicyInputs& inputs, EntitySlots& slots,
+		const QueueCancelScalars& queueCancel = {})
 	{
-		vector = GatherInputs(builder);
+		vector = GatherInputs(builder, queueCancel);
 		std::vector<double> numbers;
 		for (const std::string& name : policyNetwork->NumericNames()) {
 			const double* number = vector.Number(name);
@@ -4102,12 +4269,10 @@ private:
 	 * (id:type:side:task:dx:dz:health:build:age:flags), feature
 	 * (id:dx:dz:metal:energy:wreck) and metal spot (index:dx:dz:metal:state) in
 	 * the order of their slots. */
-	void LogEntities(const IdleBuilder& builder)
+	void LogEntities(const IdleBuilder& builder, const PolicyInputs& inputs, const EntitySlots& slots, events::Kind kind)
 	{
-		const PolicyInputs& inputs = policyModel->Current().inputs;
-		const EntitySlots& slots = policyModel->Current().slots;
 		{
-			events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::entities);
+			events::Event event(Id(), circuit->GetTeamId(), builder.frame, kind);
 			Unit(event, builder).Array("centre").Item(slots.centreX).Item(slots.centreZ).End().Array("units");
 			for (int slot = 0; slot < slots.units; ++slot) {
 				event.Array(nullptr)
@@ -4150,9 +4315,9 @@ private:
 
 	/* One line with the inputs of a decision as the model got them: every name, and
 	 * every number but zero, by the model's inputs; "?" for a missing one. */
-	void LogInputs(const IdleBuilder& builder, const Inputs& inputs)
+	void LogInputs(const IdleBuilder& builder, const Inputs& inputs, events::Kind kind = events::Kind::inputs)
 	{
-		events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::inputs);
+		events::Event event(Id(), circuit->GetTeamId(), builder.frame, kind);
 		if (!event.On()) {
 			return;
 		}
@@ -4335,6 +4500,9 @@ private:
 	SiteSearchBudget siteSearches{SEARCH_PLACES_PER_DECISION, SEARCH_PLACES_PER_FRAME};
 	double searchMilliseconds = 0.0;  // in BARb's site finder, for the log
 	std::unordered_map<int, int> placeRetries;  // by unit: the frame its order is placed again
+	std::unordered_set<int> pendingCancelChecks;  // unit ids only, progress belongs to Given
+	int cancelChecks = 0;
+	int cancellations = 0;
 	std::int64_t emptyRingPlaces = 0;  // examined by rings that found no site, and the time they took
 	double emptyRingMilliseconds = 0.0;
 	bool searchRefused = false;  // the order being prepared had a search refused

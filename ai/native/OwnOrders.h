@@ -17,6 +17,7 @@
 #include "PlacesAndTargets.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -75,6 +76,7 @@ enum class End {
 	DESTROYED,        // the builder is gone
 	GIVEN,            // the builder is another team's: given away (or captured)
 	RETREATED,        // damaged under fire: handed off to BARb's retreat task
+	CANCELLED,        // remaining batch cancelled by the policy's queue-cancel head
 };
 
 /* Whether the builder of an order that ended so is no longer the AI's. */
@@ -95,6 +97,7 @@ inline const char* EndName(End end)
 		case End::DESTROYED: return "destroyed";
 		case End::GIVEN: return "given";
 		case End::RETREATED: return "retreated";
+		case End::CANCELLED: return "cancelled";
 	}
 	return "?";
 }
@@ -316,14 +319,16 @@ inline bool BatchTakes(const OwnOrder& order)
  * units started between two looks): a factory order the units it queued, any
  * other order one, so that a builder's drag of five structures uses up five
  * of its batch, as a player's does. */
-inline int UnitsStarted(const OwnOrder& first, const std::vector<OwnOrder>& batch)
+inline int UnitsStarted(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+	std::size_t count = std::numeric_limits<std::size_t>::max())
 {
 	const auto units = [](const OwnOrder& order) {
 		return order.command == Command::BUILD && order.pick == Pick::TARGET ? order.units : 1;
 	};
-	int started = units(first);
-	for (const OwnOrder& queued : batch) {
-		started += units(queued);
+	// A cancelled mobile batch counts only the completed prefix, including first.
+	int started = count > 0 ? units(first) : 0;
+	for (std::size_t index = 0; index < batch.size() && index + 1 < count; ++index) {
+		started += units(batch[index]);
 	}
 	return started;
 }
@@ -373,6 +378,17 @@ public:
 		const auto position = std::find(answers.begin(), answers.end(), answer);
 		if (position != answers.end()) {
 			answers.erase(position);
+		}
+	}
+
+	/* A fast cancellation can arrive before the order book records the
+	 * batch. Keep the queued answers already completed, excluding the head
+	 * which the order book records separately. */
+	void KeepPrefix(int unitId, std::size_t completed)
+	{
+		const auto found = queued.find(unitId);
+		if (found != queued.end() && found->second.second.size() > completed) {
+			found->second.second.resize(completed);
 		}
 	}
 
@@ -605,6 +621,134 @@ inline void CommandFinished(OwnOrder& order, const std::vector<OwnOrder>& batch,
 		order.arrived = true;
 	}
 }
+
+/* Experimental cutoff at the midpoint of the model's output range. */
+constexpr float CANCEL_QUEUE_THRESHOLD = 0.50f;
+
+/* Whether `command` is an open-ended job (GUARD/PATROL in reason8.context.queue_cancel). */
+inline bool IsOpenEndedOrder(Command command)
+{
+	return command == Command::GUARD;
+}
+
+/* Whether `command` is a non-build job (matching reason8.context.queue_cancel.JOB_COMMANDS). */
+inline bool IsJobOrder(Command command)
+{
+	return command != Command::BUILD && command != Command::WAIT;
+}
+
+/* Whether two orders have the same canonical command/unit type (matching
+ * reason8.context.queue_cancel: REPAIR/HELP_BUILD/GUARD share canonical GUARD,
+ * and BUILD compares the unit type built). */
+inline bool SameOrderType(const OwnOrder& first, const OwnOrder& second)
+{
+	if (first.command == Command::BUILD && second.command == Command::BUILD) {
+		return first.built == second.built;
+	}
+	const auto isRepairOrGuard = [](Command command) {
+		return command == Command::HELP_BUILD || command == Command::REPAIR || command == Command::GUARD;
+	};
+	if (isRepairOrGuard(first.command) && isRepairOrGuard(second.command)) {
+		return true;
+	}
+	return first.command == second.command;
+}
+
+/* The engine assigns a fresh tag to each queued command, even for adjacent
+ * builds of the same type. Read one parameter past a four-parameter build so
+ * that longer commands cannot match by a truncated prefix. */
+struct QueueCommand {
+	int id = 0;
+	int tag = 0;
+	int count = 0;
+	std::array<float, 5> parameters{};
+
+	bool Matches(const OwnOrder& order, int maxUnits) const
+	{
+		if (tag <= 0 || id == 0 || id != order.commandId) {
+			return false;
+		}
+		if (order.IsBuild()) {
+			return parameters[0] == order.x && parameters[2] == order.z
+				&& (order.facing < 0 ? count == 3 : count == 4 && parameters[3] == order.facing);
+		}
+		// The engine offsets feature ids for reclaim only (AISCommands.cpp).
+		const int offset = order.command == Command::RECLAIM ? maxUnits : 0;
+		return count == 1 && order.targetId >= 0 && parameters[0] == order.targetId + offset;
+	}
+};
+
+/* Lives with one task. Bind only after the whole issued batch is visible.
+ * Once bound, never rebind to a different generation of the same orders.
+ * A completion topic alone cannot identify a build or its place. */
+struct BatchProgress {
+	std::vector<int> tags;
+	std::size_t completed = 0;
+	int pendingFrame = -1;
+
+	bool PendingAt(int updateFrame, std::size_t expectedCompleted) const
+	{
+		return pendingFrame >= 0 && pendingFrame == updateFrame - 1 && completed == expectedCompleted;
+	}
+
+	bool Bind(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+		const std::vector<QueueCommand>& queue, int maxUnits)
+	{
+		if (first.olderCommand || batch.empty() || !tags.empty() || queue.size() != batch.size() + 1) {
+			return false;
+		}
+		for (std::size_t index = 0; index < queue.size(); ++index) {
+			if (!queue[index].Matches(index == 0 ? first : batch[index - 1], maxUnits)
+				|| std::any_of(queue.begin(), queue.begin() + index, [&](const QueueCommand& earlier) {
+					return earlier.tag == queue[index].tag;
+				})) {
+				return false;
+			}
+		}
+		for (const QueueCommand& command : queue) {
+			tags.push_back(command.tag);
+		}
+		return true;
+	}
+
+	bool Matches(const std::vector<OwnOrder>& batch, const std::vector<QueueCommand>& queue, int maxUnits) const
+	{
+		if (completed == 0 || completed > batch.size() || tags.size() != batch.size() + 1
+			|| queue.size() != tags.size() - completed) {
+			return false;
+		}
+		for (std::size_t index = 0; index < queue.size(); ++index) {
+			if (queue[index].tag != tags[completed + index]
+				|| !queue[index].Matches(batch[completed + index - 1], maxUnits)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/* Recoil pops the command before reporting it. A later completion in
+	 * the same frame supersedes the pending check, including the final one. */
+	bool Finish(const OwnOrder& first, const std::vector<OwnOrder>& batch, int commandId, int frame,
+		const std::vector<QueueCommand>& queue, int maxUnits)
+	{
+		pendingFrame = -1;
+		if (tags.size() != batch.size() + 1 || completed >= tags.size()) {
+			return false;
+		}
+		const OwnOrder& current = completed == 0 ? first : batch[completed - 1];
+		if (commandId == 0 || (commandId != current.commandId && !(commandId == ANY_BUILD && current.IsBuild()))) {
+			tags.clear();  // unexpected completion, the remainder is ambiguous
+			return false;
+		}
+		++completed;
+		if (!Matches(batch, queue, maxUnits)) {
+			tags.clear();  // finished the batch or lost track of it
+			return false;
+		}
+		pendingFrame = frame;
+		return true;
+	}
+};
 
 /* Whether the unit of `order`, which has no command and none held at `frame`,
  * is idle: its command was with it and is gone, or never showed LOST_FRAMES

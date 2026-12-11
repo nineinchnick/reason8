@@ -403,3 +403,130 @@ def test_export_validates_and_writes_v5_507_numeric_and_563_answers(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
+
+
+def test_cancel_head_loss_masks_normal_heads_and_weights_samples(tmp_path):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+
+    manifest = {
+        "inputs": {
+            "answers": ["armmex", "armsolar", "<unknown>"],
+            "unit_types": ["armcom", "armmex", "armsolar"],
+            "roles": ["mex", "solar"],
+            "numeric": ["time_s", *QUEUE_CANCEL_NUMERIC],
+            "categorical": {"builder_kind": ["commander", "construction"]},
+        }
+    }
+    model = training.make_model(manifest, training.Config(use_strategy=False))
+    assert model.shape.cancel_head is True
+    assert model.cancel is not None
+
+    batch_size = 4
+    empty = samples._empty(batch_size)
+    batch = {
+        "numeric": torch.zeros((batch_size, len(manifest["inputs"]["numeric"]))),
+        "categorical": torch.zeros((batch_size, 1), dtype=torch.int32),
+        "mask": torch.zeros(batch_size, dtype=torch.int64),
+        "sample_weight": torch.tensor([1.0, 1.0, 10.0, 1.0], dtype=torch.float32),
+        **{
+            k: torch.from_numpy(v.copy())
+            for k, v in empty.items()
+            if v is not None and k not in ("sample_weight", "cancel_label")
+        },
+        "cancel_label": torch.tensor([-1, -1, 0, 1], dtype=torch.int8),
+    }
+    batch["cancel_label"] = torch.tensor([-1, -1, 0, 1], dtype=torch.int8)
+    # Give valid orders to ALL 4 rows — rows 2 and 3 have cancel_label >= 0 and must be masked out.
+    batch["orders_what"][:, 0] = 0
+    batch["orders_stop"][:, 0] = 1
+    masks = torch.ones((1, 3), dtype=torch.bool)
+
+    found = training.losses(model, batch, masks)
+    assert "cancel" in found
+    assert int(found["what"][1].item()) == 2
+    assert int(found["stop"][1].item()) == 2
+    assert int(found["cancel"][1].item()) == 2
+
+    # Missing cancel_label.npy defaults to all -1 for backward compatibility.
+    part = tmp_path / "part-000"
+    part.mkdir()
+    np.save(part / "numeric.npy", np.zeros((3, 5), dtype=np.float16))
+    loaded = training.load_parts([part], ["numeric", "cancel_label"])
+    assert loaded["cancel_label"].dtype == np.int8
+    assert loaded["cancel_label"].tolist() == [-1, -1, -1]
+
+
+def test_weighted_validation_is_independent_of_batch_size(tmp_path):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+
+    definition = inputs()
+    definition.numeric.extend(QUEUE_CANCEL_NUMERIC)
+    manifest = {"inputs": definition.to_json()}
+    model = training.make_model(manifest, training.Config(use_entities=False, use_strategy=False))
+    with torch.no_grad():
+        model.cancel.weight.zero_()
+        model.cancel.bias.fill_(2.0)
+    arrays = synthetic_part(5, 1, np.random.default_rng(0))
+    arrays["numeric"] = np.zeros((5, len(definition.numeric)), dtype=np.float16)
+    arrays["cancel_label"][:] = [0, 1, -1, -1, 0]
+    arrays["sample_weight"][:] = [10, 1, 1, 0.5, 0]
+    names = training.array_names(False, False)
+    for name in [*names, "cancel_label", "sample_weight"]:
+        np.save(tmp_path / f"{name}.npy", arrays[name])
+
+    device = torch.device("cpu")
+    masks = training.mask_table(manifest, device)
+    together = training.evaluate_losses(model, [tmp_path], names, masks, device, batch=5)
+    separate = training.evaluate_losses(model, [tmp_path], names, masks, device, batch=1)
+    expected = (10 * np.logaddexp(0, 2) + np.logaddexp(0, -2)) / 11
+    assert together["cancel"] == pytest.approx(expected)
+    assert separate == pytest.approx(together)
+
+
+@pytest.mark.parametrize("selected_labels", ["none", "zero_weight", "usable"])
+def test_export_only_enables_cancellation_trained_on_selected_parts(
+    directory, tmp_path, monkeypatch, selected_labels
+):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+    from reason8.policy import export
+
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["inputs"]["numeric"].extend(QUEUE_CANCEL_NUMERIC)
+    manifest["policy_table"] = "test"
+    manifest_path.write_text(json.dumps(manifest))
+    config = training.Config(epochs=1, batch=40, training_games=1, use_strategy=False)
+    train_parts = training.parts_of(directory, "train")
+    selected = train_parts[np.random.default_rng(config.seed).permutation(len(train_parts))[0]]
+    for part in [*train_parts, *training.parts_of(directory, "validation")]:
+        numeric = np.load(part / "numeric.npy")
+        np.save(part / "numeric.npy", np.pad(numeric, ((0, 0), (0, len(QUEUE_CANCEL_NUMERIC)))))
+        # Validation and excluded training parts always have labeled rows.
+        if part != selected or selected_labels != "none":
+            labels = np.load(part / "cancel_label.npy")
+            labels[:2] = [0, 1]
+            np.save(part / "cancel_label.npy", labels)
+        if part == selected and selected_labels == "zero_weight":
+            weights = np.load(part / "sample_weight.npy")
+            weights[:2] = 0
+            np.save(part / "sample_weight.npy", weights)
+
+    path = training.train(directory, tmp_path / "models", config, log=lambda _: None)
+    model, document = training.load(path, torch.device("cpu"))
+    assert document["samples"]["train_parts"] == [selected.name]
+    trained = selected_labels == "usable"
+    assert model.shape.cancel_head is trained
+    if not trained:
+        # The same inputs must still work with --init-from on a later labeled slice.
+        fresh = training.make_model(manifest, config)
+        initial = fresh.cancel.weight.detach().clone()
+        training.load_initial_weights(path, fresh)
+        assert torch.equal(fresh.cancel.weight, initial)
+        assert torch.equal(fresh.what.weight, model.what.weight)
+    monkeypatch.setattr(export, "skill_quantiles", lambda _: {})
+    monkeypatch.setattr(export, "table_state_format", lambda _: 8)
+    bundle = tmp_path / "policy.r8onnx"
+    export.export(path, directory, bundle)
+    policy = export.OnnxPolicy.load(bundle)
+    sample = export.synthetic_batch(manifest["inputs"], 1)
+    assert ("cancel" in policy.encode(sample)) is trained

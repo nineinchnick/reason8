@@ -84,7 +84,7 @@ def predict(
     batch: int = 4096,
     strategies: Mapping[str, np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
-    """What `model` gives on every sample of `parts`, in their order; with `strategies`
+    """What `model` gives on every order sample of `parts`, in their order; with `strategies`
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
     samples' own."""
     names = training.array_names(model.shape.use_entities, model.shape.use_strategy)
@@ -103,6 +103,13 @@ def predict(
                 for name, array in strategies.items():
                     cpu[name] = torch.from_numpy(array[first : first + count])
             first += count
+            # Strategies are indexed by all rows, but a queue checkpoint has
+            # no order to predict. Never gather the sentinel answer (-1).
+            orders = cpu["what"] >= 0
+            if not orders.any():
+                continue
+            if not orders.all():
+                cpu = {name: values[orders] for name, values in cpu.items()}
             data = training.with_strategy_kept(
                 training.to_device(cpu, device), keep_strategy, keep_strategy
             )
@@ -173,7 +180,9 @@ def predict(
 
 
 def held_out_meta(parts: Sequence[Path]) -> dict[str, np.ndarray]:
-    return training.load_parts(parts, META)
+    arrays = training.load_parts(parts, META)
+    orders = arrays["what"] >= 0
+    return {name: values[orders] for name, values in arrays.items()}
 
 
 def drawn_strategies(
