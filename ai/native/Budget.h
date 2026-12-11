@@ -238,6 +238,13 @@ public:
 	{
 	}
 
+	/* A conditional order such as STOP must still apply when sent. Check
+	 * before Submit can replace or defer anything. */
+	bool CanSendNow(int frame, int unitId, Kind kind) const
+	{
+		return !Holds(unitId) && (!counter.Counts(unitId, frame, kind) || counter.Fits(frame));
+	}
+
 	/* A command given at `frame`; returns the engine's result when it was sent
 	 * at once, 0 when it is held. */
 	int Submit(int frame, int unitId, Kind kind, bool supersedes, bool collapsible, Payload payload,
@@ -255,7 +262,7 @@ public:
 				}
 			}
 		}
-		if (heldByUnit.count(unitId) == 0 && (!counter.Counts(unitId, frame, kind) || counter.Fits(frame))) {
+		if (CanSendNow(frame, unitId, kind)) {
 			Count([](Tally& tally) { ++tally.sentAtOnce; });
 			return Dispatch(unitId, frame, kind, payload);
 		}

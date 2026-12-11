@@ -710,40 +710,57 @@ void QueueCancelScalarsAndBatchAdvancementMatchPython()
 	head.built = "armmex";
 	head.commandId = -10;
 
-	reason8::OwnOrder second;
-	second.answer = "armmex";
-	second.command = reason8::Command::BUILD;
-	second.built = "armmex";
-	second.commandId = -10;
-
+	head.x = 32.f;
+	head.z = 64.f;
+	reason8::OwnOrder second = head;
+	second.x = 128.f;
 	reason8::OwnOrder third;
-	third.answer = "assist";
-	third.command = reason8::Command::GUARD;
-	third.commandId = 25;
+	third.answer = "repair";
+	third.command = reason8::Command::REPAIR;
+	third.commandId = 40;
+	third.targetId = 91;
 
-	std::vector<reason8::OwnOrder> batch = {second, third};
-	std::size_t cursor = 0;
-	reason8::OwnOrder finished;
-	reason8::OwnOrder next;
+	constexpr int maxUnits = 10000;
+	const std::vector<reason8::OwnOrder> batch = {second, third};
+	const reason8::QueueCommand firstBuild{-10, 11, 3, {32.f, 0.f, 64.f}};
+	const reason8::QueueCommand secondBuild{-10, 12, 3, {128.f, 0.f, 64.f}};
+	const reason8::QueueCommand repair{40, 13, 1, {91.f}};
+	const std::vector<reason8::QueueCommand> queue = {firstBuild, secondBuild, repair};
+	reason8::BatchProgress progress;
 
-	// Mismatched command does not advance.
-	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, 25, finished, next));
-	EXPECT(cursor == 0 && batch.size() == 2);
-
-	// Older command flag prevents premature advancement.
+	// First build never arrived. B finishing must not appear to leave [B,C].
+	EXPECT(!progress.Bind(head, batch, {secondBuild, repair}, maxUnits));
+	EXPECT(!progress.Finish(head, batch, reason8::ANY_BUILD, 100, {repair}, maxUnits));
+	EXPECT(!progress.Bind(head, batch, {secondBuild, firstBuild, repair}, maxUnits));
 	head.olderCommand = true;
-	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
+	EXPECT(!progress.Bind(head, batch, queue, maxUnits));
 	head.olderCommand = false;
+	EXPECT(progress.Bind(head, batch, queue, maxUnits));
+	auto unexpected = progress;
+	EXPECT(!unexpected.Finish(head, batch, 25, 100, queue, maxUnits));
+	EXPECT(unexpected.completed == 0);
+	EXPECT(!unexpected.Finish(head, batch, reason8::ANY_BUILD, 100, {secondBuild, repair}, maxUnits));
 
-	// First build finishes: advances cursor without mutating head or batch (remaining=2, same=1, open=0, job=0).
-	EXPECT(reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
-	EXPECT(finished.built == "armmex" && next.built == "armmex");
-	EXPECT(cursor == 1 && batch.size() == 2 && head.built == "armmex");
+	// A mismatched suffix after a build completion cannot trigger a check either.
+	auto dropped = progress;
+	EXPECT(!dropped.Finish(head, batch, reason8::ANY_BUILD, 100, {repair}, maxUnits));
+	EXPECT(dropped.pendingFrame == -1);
+	EXPECT(!dropped.Finish(head, batch, reason8::ANY_BUILD, 100, {repair}, maxUnits));
+
+	EXPECT(progress.Finish(head, batch, reason8::ANY_BUILD, 100, {secondBuild, repair}, maxUnits));
+	EXPECT(progress.completed == 1 && batch.size() == 2 && head.built == "armmex");
+	EXPECT(progress.Matches(batch, {secondBuild, repair}, maxUnits));
+	EXPECT(!progress.Matches(batch, {firstBuild, repair}, maxUnits));
+	EXPECT(!progress.Matches(batch, {secondBuild}, maxUnits));
+	EXPECT(!progress.Matches(batch, {}, maxUnits));
+	auto retargeted = repair;
+	retargeted.parameters[0] = 92.f;
+	EXPECT(!progress.Matches(batch, {secondBuild, retargeted}, maxUnits));
 	reason8::QueueCancelScalars firstCheck;
-	firstCheck.remainingQueueLen = static_cast<int>(batch.size() - cursor + 1);
-	firstCheck.nextIsSameAsFinished = reason8::SameOrderType(finished, next);
-	firstCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(next.command);
-	firstCheck.nextIsJob = reason8::IsJobOrder(next.command);
+	firstCheck.remainingQueueLen = static_cast<int>(progress.tags.size() - progress.completed);
+	firstCheck.nextIsSameAsFinished = reason8::SameOrderType(head, second);
+	firstCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(second.command);
+	firstCheck.nextIsJob = reason8::IsJobOrder(second.command);
 	reason8::Inputs check1Inputs;
 	firstCheck.Fill(check1Inputs);
 	EXPECT(NumberOf(check1Inputs, "remaining_queue_len") == 2.0);
@@ -751,31 +768,68 @@ void QueueCancelScalarsAndBatchAdvancementMatchPython()
 	EXPECT(NumberOf(check1Inputs, "next_is_open_ended") == 0.0);
 	EXPECT(NumberOf(check1Inputs, "next_is_job") == 0.0);
 
-	// Second build finishes: advances cursor to GUARD (remaining=1, same=0, open=1, job=1).
-	EXPECT(reason8::AdvanceBatchCursor(head, batch, cursor, reason8::ANY_BUILD, finished, next));
-	EXPECT(next.command == reason8::Command::GUARD);
-	EXPECT(cursor == 2 && batch.size() == 2);
+	// Two completions before evaluation leave just C. Cancelling it charges A and B.
+	EXPECT(progress.Finish(head, batch, reason8::ANY_BUILD, 100, {repair}, maxUnits));
+	EXPECT(progress.PendingAt(101, 2));
+	EXPECT(!progress.PendingAt(101, 1));  // first completion superseded
+	EXPECT(!progress.PendingAt(102, 2));  // stale frame
+	EXPECT(!progress.Matches(batch, {secondBuild, repair}, maxUnits));
+	EXPECT(progress.Matches(batch, {repair}, maxUnits));
+	EXPECT(reason8::UnitsStarted(head, batch, progress.completed) == 2);
+	reason8::QueuedAnswers history;
+	history.Set(17, 99, {"B", "C"});
+	history.KeepPrefix(17, progress.completed - 1);
+	EXPECT(history.Take(17, 99) == std::vector<std::string>{"B"});
+	history.KeepPrefix(17, 1);
+	EXPECT(history.Take(17, 99).empty());
+	EXPECT(reason8::UnitsStarted(head, batch) == 3);
 	reason8::QueueCancelScalars secondCheck;
-	secondCheck.remainingQueueLen = static_cast<int>(batch.size() - cursor + 1);
-	secondCheck.nextIsSameAsFinished = reason8::SameOrderType(finished, next);
-	secondCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(next.command);
-	secondCheck.nextIsJob = reason8::IsJobOrder(next.command);
+	secondCheck.remainingQueueLen = static_cast<int>(progress.tags.size() - progress.completed);
+	secondCheck.nextIsSameAsFinished = reason8::SameOrderType(second, third);
+	secondCheck.nextIsOpenEnded = reason8::IsOpenEndedOrder(third.command);
+	secondCheck.nextIsJob = reason8::IsJobOrder(third.command);
 	reason8::Inputs check2Inputs;
 	secondCheck.Fill(check2Inputs);
 	EXPECT(NumberOf(check2Inputs, "remaining_queue_len") == 1.0);
 	EXPECT(NumberOf(check2Inputs, "next_is_same_as_finished") == 0.0);
-	EXPECT(NumberOf(check2Inputs, "next_is_open_ended") == 1.0);
+	EXPECT(NumberOf(check2Inputs, "next_is_open_ended") == 0.0);
 	EXPECT(NumberOf(check2Inputs, "next_is_job") == 1.0);
 
-	// No remaining orders: does not advance.
-	EXPECT(!reason8::AdvanceBatchCursor(head, batch, cursor, 25, finished, next));
+	EXPECT(!progress.Finish(head, batch, 40, 100, {}, maxUnits));
+	EXPECT(progress.pendingFrame == -1 && progress.completed == 3);
+	EXPECT(!progress.Matches(batch, {repair}, maxUnits));
+
+	// Even identical builds in the same place have distinct tags. Neither
+	// the finished command nor a new batch may stand in for the survivor.
+	auto repeated = firstBuild;
+	repeated.tag = 14;
+	reason8::BatchProgress identical;
+	EXPECT(!identical.Bind(head, {head}, {firstBuild, firstBuild}, maxUnits));
+	EXPECT(identical.Bind(head, {head}, {firstBuild, repeated}, maxUnits));
+	EXPECT(identical.Finish(head, {head}, reason8::ANY_BUILD, 200, {repeated}, maxUnits));
+	EXPECT(!identical.Matches({head}, {firstBuild}, maxUnits));
+	auto replacement = repeated;
+	replacement.tag = 15;
+	EXPECT(!identical.Matches({head}, {replacement}, maxUnits));
+	EXPECT(!identical.Bind(head, {head}, {repeated, replacement}, maxUnits));
+	EXPECT(!identical.Finish(head, {head}, reason8::ANY_BUILD, 200, {}, maxUnits));
+	EXPECT(!identical.PendingAt(201, 1));
+	EXPECT(!identical.PendingAt(201, 2));
+
+	reason8::OwnOrder reclaim;
+	reclaim.command = reason8::Command::RECLAIM;
+	reclaim.commandId = 90;
+	reclaim.targetId = 42;
+	const reason8::QueueCommand feature{90, 16, 1, {10042.f}};
+	EXPECT(feature.Matches(reclaim, maxUnits));
+	EXPECT(!feature.Matches(reclaim, 20000));
 
 	// REPAIR/HELP_BUILD/GUARD share canonical type.
-	reason8::OwnOrder repairOrder;
-	repairOrder.command = reason8::Command::REPAIR;
-	EXPECT(reason8::SameOrderType(repairOrder, third));
-	EXPECT(!reason8::IsOpenEndedOrder(repairOrder.command));
-	EXPECT(reason8::IsJobOrder(repairOrder.command));
+	reason8::OwnOrder guard;
+	guard.command = reason8::Command::GUARD;
+	EXPECT(reason8::SameOrderType(guard, third));
+	EXPECT(reason8::IsOpenEndedOrder(guard.command));
+	EXPECT(reason8::IsJobOrder(guard.command));
 }
 
 }  // namespace

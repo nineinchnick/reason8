@@ -445,7 +445,7 @@ public:
 		return logit;
 	}
 
-	/* Calibrated probability of cancelling the remaining builder queue (0 when absent or on error). */
+	/* Model score for cancelling the remaining builder queue (0 when absent or on error). */
 	float CancelProbability(const PolicyInputs& inputs) const
 	{
 		if (!HasCancel()) {

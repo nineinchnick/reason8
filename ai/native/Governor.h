@@ -31,6 +31,10 @@ void GovernorUnitFinished(int skirmishAIId, int unitId);
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);
 
+/* Sends STOP through the governor only if it can go immediately. A deferred
+ * STOP could arrive after its queue had already finished or been replaced. */
+bool TryStopNow(int skirmishAIId, int unitId);
+
 /* Logs the last minute and the totals, and frees the governor's state. */
 void ReleaseGovernor(int skirmishAIId);
 

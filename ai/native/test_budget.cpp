@@ -50,6 +50,23 @@ constexpr reason8::Kind MOVE = 1;
 constexpr reason8::Kind QUEUED_MOVE = 2;
 constexpr reason8::Kind FIRE_STATE = 3;
 
+void ConditionalStopNeverWaitsOrReplacesHeldWork()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	constexpr reason8::Kind STOP = 4;
+	EXPECT(throttle.CanSendNow(frame, 1, STOP));
+	throttle.Submit(frame, 9, MOVE, false, false, 100);
+	EXPECT(!throttle.CanSendNow(frame, 1, STOP));  // no budget
+	throttle.Submit(frame, 1, QUEUED_MOVE, false, true, 101);
+	frame = 30;
+	EXPECT(!throttle.CanSendNow(frame, 1, STOP));  // budget, but a held order
+	EXPECT(throttle.CanSendNow(frame, 2, STOP));
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 101}));
+}
+
 void CountsLikeTheGadget()
 {
 	ActionCounter counter({});
@@ -413,6 +430,7 @@ void NormalPriorityDoesNotStarveUnderHighPriorityLoad()
 
 int main()
 {
+	ConditionalStopNeverWaitsOrReplacesHeldWork();
 	CountsLikeTheGadget();
 	CountsEachKindInAFrame();
 	AFinishedUnitsFirstCommandsAreFree();

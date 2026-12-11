@@ -670,17 +670,33 @@ Batches
   does not.
 
 Queue cancellation
-: When the loaded `.r8onnx` bundle exports an optional `cancel` head on its
-  `encode` subgraph, a mobile builder (`commander` or `construction`) that
-  finishes one order of a multi-order batch with at least one order remaining
-  evaluates the `cancel` probability on the next frame. The four queue-cancel
-  scalars (`remaining_queue_len`, `next_is_same_as_finished`,
-  `next_is_open_ended`, `next_is_job`) are populated from the finished and
-  next queued orders (all zero on normal idle decisions). When the calibrated
-  probability is at least `0.50`, the library stops the builder, clears the
-  remaining batch, logs `queue_cancelled`, and hands the unit back to the
-  normal idle-builder reaction and governor path. Bundles without a `cancel`
-  output skip this check.
+: A commander or mobile constructor can reconsider its remaining orders after
+  an order finishes. The library first matches the entire batch to the
+  engine's command tags, build sites and targets. At the next update it checks
+  that the same task still owns the same remaining commands. It skips partial,
+  changed or stale queues. A bundle with no trained `cancel` output skips this
+  path.
+: The model sees how many orders remain (`remaining_queue_len`), whether the
+  next repeats the finished one (`next_is_same_as_finished`), whether it is
+  open-ended (`next_is_open_ended`) and whether it is a job (`next_is_job`).
+  These four inputs are zero at ordinary idle decisions. At or above the
+  experimental cutoff of `0.50`, the bot checks the queue again and sends STOP
+  only if the action budget allows it immediately. A delayed STOP might clear
+  a different queue. The cutoff has not been calibrated for live play.
+: `queue_checked` records the score, whether STOP was submitted and the time
+  to gather inputs and run the network. With `log_inputs=on`, compare
+  `cancel_inputs` and `cancel_entities` at that frame to the replay state one
+  frame earlier. The bot keeps its task and claims until the engine goes idle.
+  Then `queue_cancelled` records the cleared queue and only the completed
+  orders count towards reaction delays. The next decision follows the usual
+  idle path. The timing summary includes checks that kept the queue as well as
+  those that stopped it.
+: Training reads the parsed replay's commands and selections as well as the
+  game events and queues. A matching building completion counts as keeping the
+  order even when the engine replaces it with a move. A cancellation needs a
+  matching player STOP or replacement. Ambiguous endings are left out. Builder
+  history includes the individual orders of a drag and every builder that
+  received a job.
 
 Following it
 : The order's task is of BARb's player-controlled type: BARb's managers leave

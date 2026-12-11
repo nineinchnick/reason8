@@ -63,6 +63,9 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(queued_left_out, "unit answer") \
 	KIND(carried_out, "unit unit_def builder_kind answer chosen_frame queued") \
 	KIND(order_ended, "unit unit_def builder_kind answer end lasted") \
+	KIND(queue_checked, "unit unit_def builder_kind finished next remaining p accepted gather_ms network_ms") \
+	KIND(cancel_inputs, "unit unit_def builder_kind inputs") \
+	KIND(cancel_entities, "unit unit_def builder_kind centre units features spots") \
 	KIND(queue_cancelled, "unit unit_def builder_kind finished next remaining p") \
 	KIND(placed_again, "unit unit_def builder_kind answer attempt attempts refused_x refused_z x z place") \
 	KIND(not_placed_again, "unit answer reason code") \
@@ -70,7 +73,8 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(stands_nowhere, "unit_def") \
 	KIND(inputs, "unit unit_def builder_kind inputs") \
 	KIND(entities, "unit unit_def builder_kind centre units features spots") \
-	KIND(decision_times, "final decisions median_ms p99_ms max_ms frames frame_median_ms frame_p99_ms frame_max_ms " \
+	KIND(decision_times, "final decisions cancel_checks cancellations median_ms p99_ms max_ms frames " \
+		"frame_median_ms frame_p99_ms frame_max_ms " \
 		"search_places search_ms empty_ring_places empty_ring_ms search_refused searches_skipped") \
 	KIND(policy_times, "gather_ms network_ms decisions") \
 	KIND(slow_decision, "unit unit_def builder_kind ms ended_ms decided_ms prepared_ms fell_back_ms batched_ms given_ms " \
