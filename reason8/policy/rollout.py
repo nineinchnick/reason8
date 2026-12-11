@@ -73,6 +73,9 @@ def load_steps(
     chunks = sorted((samples_dir / split).iterdir())[:parts]
     loaded = [{name: np.load(chunk / f"{name}.npy") for name in ARRAYS} for chunk in chunks]
     arrays = {name: np.concatenate([part[name] for part in loaded]) for name in ARRAYS}
+    orders = arrays["orders_what"][:, 0] >= 0
+    if not orders.all():
+        arrays = {name: values[orders] for name, values in arrays.items()}
     if limit is not None:
         arrays = {name: array[:limit] for name, array in arrays.items()}
     return arrays
