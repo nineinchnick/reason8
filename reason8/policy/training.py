@@ -29,6 +29,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -376,13 +377,25 @@ def target_groups(kind: torch.Tensor, units: int, total: int) -> torch.Tensor:
     )
 
 
+def _weighted_loss(
+    per_item: torch.Tensor, where: torch.Tensor, weights: torch.Tensor, totals: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
+    total = (per_item * effective).sum()
+    weight = effective.sum()
+    if totals:
+        return total, weight
+    return total / weight.clamp(min=1e-8), where.sum()
+
+
 def _cross_entropy(
     logits: torch.Tensor,
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    count = where.sum()
     masked_labels = torch.where(where, labels.long(), -100)
     if weights is None:
         total = functional.cross_entropy(
@@ -391,15 +404,15 @@ def _cross_entropy(
             ignore_index=-100,
             reduction="sum",
         )
-        return total / count.clamp(min=1), count
+        count = where.sum()
+        return (total if totals else total / count.clamp(min=1)), count
     per_item = functional.cross_entropy(
         logits.reshape(-1, logits.shape[-1]).float(),
         masked_labels.reshape(-1),
         ignore_index=-100,
         reduction="none",
     ).reshape(where.shape)
-    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+    return _weighted_loss(per_item, where, weights, totals)
 
 
 def _binary_cross_entropy(
@@ -407,17 +420,19 @@ def _binary_cross_entropy(
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    count = where.sum()
     safe_logits = torch.where(where, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
     safe_labels = torch.where(where, labels.float(), torch.zeros_like(labels, dtype=torch.float32))
     per_item = functional.binary_cross_entropy_with_logits(
         safe_logits, safe_labels, reduction="none"
     )
     if weights is None:
-        return (per_item * where.float()).sum() / count.clamp(min=1), count
-    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+        total = (per_item * where.float()).sum()
+        count = where.sum()
+        return (total if totals else total / count.clamp(min=1)), count
+    return _weighted_loss(per_item, where, weights, totals)
 
 
 def _kl_divergence(
@@ -425,6 +440,8 @@ def _kl_divergence(
     anchor_logits: torch.Tensor,
     allowed: torch.Tensor,
     where: torch.Tensor,
+    *,
+    totals: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward KL(p_anchor || p_current) on masked ``what`` logits, uniformly over valid orders."""
     count = where.sum()
@@ -435,7 +452,8 @@ def _kl_divergence(
     p_anchor = torch.where(allowed, log_p_anchor.exp(), torch.zeros_like(log_p_anchor))
     diff = torch.where(allowed, log_p_anchor - log_p_current, torch.zeros_like(log_p_anchor))
     per_order = (p_anchor * diff).sum(dim=-1)
-    return (per_order * where.float()).sum() / count.clamp(min=1), count
+    total = (per_order * where.float()).sum()
+    return (total if totals else total / count.clamp(min=1)), count
 
 
 def losses(
@@ -443,8 +461,14 @@ def losses(
     batch: Mapping[str, torch.Tensor],
     masks: torch.Tensor,
     anchor_model: network.Policy | None = None,
+    *,
+    totals: bool = False,
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
-    """The mean loss of each head over the orders it applies to, and their number."""
+    """Training uses each head's mean loss and raw count for frequency weighting.
+    With ``totals``, return the loss sum and effective weight to pool validation batches.
+    """
+    cross_entropy = partial(_cross_entropy, totals=totals)
+    binary_cross_entropy = partial(_binary_cross_entropy, totals=totals)
     out = model(batch)
     order_weights = batch.get("order_weights")
     sample_weight = batch.get("sample_weight")
@@ -459,35 +483,35 @@ def losses(
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
     found = {
-        "what": _cross_entropy(
+        "what": cross_entropy(
             out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid, order_weights
         )
     }
     stop = batch["orders_stop"].float()
-    found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
+    found["stop"] = binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
-    found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    found["facing"] = cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
     if is_cancel is not None and "cancel" in out:
-        found["cancel"] = _binary_cross_entropy(
+        found["cancel"] = binary_cross_entropy(
             out["cancel"], cancel_label.float(), is_cancel, sample_weight
         )
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
-        found["kl"] = _kl_divergence(out["what"], anchor_out["what"], allowed, valid)
+        found["kl"] = _kl_divergence(out["what"], anchor_out["what"], allowed, valid, totals=totals)
     if not model.shape.use_entities:
         return found
     target = batch["orders_target"].long()
     groups = target_groups(kind, samples.MAX_UNITS, out["target"].shape[-1])
     target_logits = out["target"].masked_fill(~groups, network.NEGATIVE)
-    found["target"] = _cross_entropy(target_logits, target, valid & (target >= 0), order_weights)
+    found["target"] = cross_entropy(target_logits, target, valid & (target >= 0), order_weights)
     spot = batch["orders_spot"].long()
-    found["spot"] = _cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
+    found["spot"] = cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
     anchor = batch["orders_anchor"].long()
     placed = valid & (anchor >= 0) & (batch["orders_cell"] >= 0)
-    found["anchor"] = _cross_entropy(out["anchor"], anchor, placed, order_weights)
+    found["anchor"] = cross_entropy(out["anchor"], anchor, placed, order_weights)
     cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
-    found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
+    found["cell"] = cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
     return found
 
 
@@ -575,7 +599,7 @@ def evaluate_losses(
     """The mean loss of each head on `parts`, with the whole strategy shown."""
     model.eval()
     sums: dict[str, torch.Tensor] = {}
-    counts: dict[str, torch.Tensor] = {}
+    weights: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
     source = (
         cached_batches
@@ -589,13 +613,13 @@ def evaluate_losses(
                 with_strategy_kept(to_device(cpu, device), 1.0, 1.0),
                 masks,
                 anchor_model=anchor_model,
+                totals=True,
             )
-            for head, (value, count) in found.items():
-                weighted = value.detach() * count
-                sums[head] = sums[head] + weighted if head in sums else weighted
-                counts[head] = counts[head] + count if head in counts else count.clone()
+            for head, (total, weight) in found.items():
+                sums[head] = sums.get(head, 0) + total.double()
+                weights[head] = weights.get(head, 0) + weight.double()
     model.train()
-    per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
+    per_head = {head: sums[head].item() / max(weights[head].item(), 1e-8) for head in sums}
     per_head["total"] = sum(value for head, value in per_head.items() if head != "kl")
     return per_head
 

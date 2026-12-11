@@ -454,3 +454,30 @@ def test_cancel_head_loss_masks_normal_heads_and_weights_samples(tmp_path):
     loaded = training.load_parts([part], ["numeric", "cancel_label"])
     assert loaded["cancel_label"].dtype == np.int8
     assert loaded["cancel_label"].tolist() == [-1, -1, -1]
+
+
+def test_weighted_validation_is_independent_of_batch_size(tmp_path):
+    from reason8.context.queue_cancel import QUEUE_CANCEL_NUMERIC
+
+    definition = inputs()
+    definition.numeric.extend(QUEUE_CANCEL_NUMERIC)
+    manifest = {"inputs": definition.to_json()}
+    model = training.make_model(manifest, training.Config(use_entities=False, use_strategy=False))
+    with torch.no_grad():
+        model.cancel.weight.zero_()
+        model.cancel.bias.fill_(2.0)
+    arrays = synthetic_part(5, 1, np.random.default_rng(0))
+    arrays["numeric"] = np.zeros((5, len(definition.numeric)), dtype=np.float16)
+    arrays["cancel_label"][:] = [0, 1, -1, -1, 0]
+    arrays["sample_weight"][:] = [10, 1, 1, 0.5, 0]
+    names = training.array_names(False, False)
+    for name in [*names, "cancel_label", "sample_weight"]:
+        np.save(tmp_path / f"{name}.npy", arrays[name])
+
+    device = torch.device("cpu")
+    masks = training.mask_table(manifest, device)
+    together = training.evaluate_losses(model, [tmp_path], names, masks, device, batch=5)
+    separate = training.evaluate_losses(model, [tmp_path], names, masks, device, batch=1)
+    expected = (10 * np.logaddexp(0, 2) + np.logaddexp(0, -2)) / 11
+    assert together["cancel"] == pytest.approx(expected)
+    assert separate == pytest.approx(together)
