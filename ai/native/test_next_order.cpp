@@ -641,6 +641,59 @@ void V5ScalarsAndHistoryNormalizationMatchPython()
 	EXPECT(reason8::IsJob("reclaim_unit"));
 }
 
+void GlobalAwarenessScalarsMatchPython()
+{
+	const std::vector<reason8::GlobalAwarenessUnit> units = {
+		// Seen enemies (in LOS)
+		{true, true, true, false, true, 499.9},    // light mobile
+		{true, true, true, false, true, 500.0},    // heavy mobile (lower bound)
+		{true, true, true, false, true, 2999.9},   // heavy mobile (upper bound)
+		{true, true, true, false, true, 3000.0},   // t3 mobile (lower bound)
+		{true, true, true, true, true, 600.0},     // air (excluded from mobile_*)
+		{true, true, false, false, true, 440.0},   // armed static defense
+		{true, true, false, false, false, 155.0},  // unarmed static (metal only)
+		// Radar-only enemies
+		{true, false, false, false, false, 0.0},
+		{true, false, true, false, true, 999.0},
+		// Allies
+		{false, true, true, false, true, 499.9},   // light mobile
+		{false, true, true, false, true, 500.0},   // heavy mobile
+		{false, true, true, false, true, 3000.0},  // t3 mobile
+		{false, true, true, true, true, 600.0},    // air
+		{false, true, false, false, true, 440.0},  // armed static -> combat metal
+		{false, true, false, false, false, 155.0}, // unarmed static -> excluded from combat metal
+		{false, true, true, false, true, -10.0},   // negative cost clamps to 0, counts as light
+	};
+	const reason8::GlobalAwarenessScalars scalars = reason8::ComputeGlobalAwarenessScalars(units);
+	EXPECT(scalars.enemySeenMobileLight == 1);
+	EXPECT(scalars.enemySeenMobileHeavy == 2);
+	EXPECT(scalars.enemySeenMobileT3 == 1);
+	EXPECT(scalars.enemySeenAir == 1);
+	EXPECT(scalars.enemySeenDefense == 1);
+	EXPECT(std::abs(scalars.enemySeenMetal - (499.9 + 500.0 + 2999.9 + 3000.0 + 600.0 + 440.0 + 155.0)) < 1e-6);
+	EXPECT(scalars.enemyRadarCount == 2);
+	EXPECT(scalars.allyMobileLight == 2);
+	EXPECT(scalars.allyMobileHeavy == 1);
+	EXPECT(scalars.allyMobileT3 == 1);
+	EXPECT(scalars.allyAir == 1);
+	EXPECT(std::abs(scalars.allyCombatMetal - (499.9 + 500.0 + 3000.0 + 600.0 + 440.0)) < 1e-6);
+
+	reason8::Inputs filled;
+	scalars.Fill(filled);
+	EXPECT(NumberOf(filled, "enemy_seen_mobile_light") == 1.0);
+	EXPECT(NumberOf(filled, "enemy_seen_mobile_heavy") == 2.0);
+	EXPECT(NumberOf(filled, "enemy_seen_mobile_t3") == 1.0);
+	EXPECT(NumberOf(filled, "enemy_seen_air") == 1.0);
+	EXPECT(NumberOf(filled, "enemy_seen_defense") == 1.0);
+	EXPECT(std::abs(NumberOf(filled, "enemy_seen_metal") - 8194.8) < 1e-6);
+	EXPECT(NumberOf(filled, "enemy_radar_count") == 2.0);
+	EXPECT(NumberOf(filled, "ally_mobile_light") == 2.0);
+	EXPECT(NumberOf(filled, "ally_mobile_heavy") == 1.0);
+	EXPECT(NumberOf(filled, "ally_mobile_t3") == 1.0);
+	EXPECT(NumberOf(filled, "ally_air") == 1.0);
+	EXPECT(std::abs(NumberOf(filled, "ally_combat_metal") - 5039.9) < 1e-6);
+}
+
 }  // namespace
 
 int main()
@@ -669,6 +722,7 @@ int main()
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
+	GlobalAwarenessScalarsMatchPython();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

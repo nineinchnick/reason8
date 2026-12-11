@@ -362,6 +362,8 @@ struct UnitFacts {
 	std::string name;
 	std::string kind;  // a builder kind of Model.h
 	bool moves = false;
+	bool canFly = false;
+	bool isArmed = false;
 	float buildPower = 0.f;
 	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
@@ -3496,6 +3498,8 @@ private:
 		const char* name = engine->UnitDef_getName(Id(), defId);
 		facts.name = name == nullptr ? "" : name;
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
+		facts.canFly = engine->UnitDef_isAbleToFly(Id(), defId);
+		facts.isArmed = engine->UnitDef_getWeaponMounts(Id(), defId) > 0;
 		facts.buildPower = engine->UnitDef_getBuildSpeed(Id(), defId);
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
@@ -3626,6 +3630,33 @@ private:
 		inputs.Set("unfinished_metal_seconds", unfinished.metalSeconds);
 		inputs.Set("busy_factories", busyFactories);
 		inputs.Set("idle_factories", idleFactories);
+
+		const int stateFrame = builder.frame - 1;
+		std::vector<LiveUnit> liveUnits;
+		std::vector<Extractor> liveExtractors;
+		ReadFriendly(liveUnits, liveExtractors, stateFrame, PolicyEachSecond());
+		ReadEnemies(liveUnits, liveExtractors, stateFrame, PolicyEachSecond(), true);
+		std::vector<GlobalAwarenessUnit> awarenessUnits;
+		awarenessUnits.reserve(liveUnits.size());
+		for (const LiveUnit& unit : liveUnits) {
+			if (unit.side == policy::OWN) {
+				continue;
+			}
+			if (unit.side == policy::ENEMY) {
+				if (unit.inSight && unit.defId >= 0) {
+					const UnitFacts& facts = FactsOf(unit.defId);
+					awarenessUnits.push_back({true, true, facts.moves, facts.canFly, facts.isArmed,
+						static_cast<double>(facts.metalCost)});
+				} else {
+					awarenessUnits.push_back({true, false, false, false, false, 0.0});
+				}
+			} else if (unit.side == policy::ALLY && unit.defId >= 0) {
+				const UnitFacts& facts = FactsOf(unit.defId);
+				awarenessUnits.push_back({false, true, facts.moves, facts.canFly, facts.isArmed,
+					static_cast<double>(facts.metalCost)});
+			}
+		}
+		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
 
 		if (hasSkill && !std::isnan(skill)) {
 			inputs.Set("skill", skill);

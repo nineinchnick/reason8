@@ -136,6 +136,98 @@ inline UnfinishedBuildScalars ComputeUnfinishedScalars(
 	return result;
 }
 
+/* Mobile unit metal-cost bucket thresholds for global awareness scalars
+ * (reason8.context.global_awareness). */
+constexpr double MOBILE_HEAVY_METAL_COST = 500.0;
+constexpr double MOBILE_T3_METAL_COST = 3000.0;
+
+struct GlobalAwarenessUnit {
+	bool isEnemy = false;  // true: ENEMY, false: ALLY (OWN units excluded)
+	bool inSight = false;
+	bool moves = false;
+	bool canFly = false;
+	bool isArmed = false;
+	double metalCost = 0.0;
+};
+
+struct GlobalAwarenessScalars {
+	int enemySeenMobileLight = 0;
+	int enemySeenMobileHeavy = 0;
+	int enemySeenMobileT3 = 0;
+	int enemySeenAir = 0;
+	int enemySeenDefense = 0;
+	double enemySeenMetal = 0.0;
+	int enemyRadarCount = 0;
+	int allyMobileLight = 0;
+	int allyMobileHeavy = 0;
+	int allyMobileT3 = 0;
+	int allyAir = 0;
+	double allyCombatMetal = 0.0;
+
+	void Fill(Inputs& inputs) const
+	{
+		inputs.Set("enemy_seen_mobile_light", enemySeenMobileLight);
+		inputs.Set("enemy_seen_mobile_heavy", enemySeenMobileHeavy);
+		inputs.Set("enemy_seen_mobile_t3", enemySeenMobileT3);
+		inputs.Set("enemy_seen_air", enemySeenAir);
+		inputs.Set("enemy_seen_defense", enemySeenDefense);
+		inputs.Set("enemy_seen_metal", enemySeenMetal);
+		inputs.Set("enemy_radar_count", enemyRadarCount);
+		inputs.Set("ally_mobile_light", allyMobileLight);
+		inputs.Set("ally_mobile_heavy", allyMobileHeavy);
+		inputs.Set("ally_mobile_t3", allyMobileT3);
+		inputs.Set("ally_air", allyAir);
+		inputs.Set("ally_combat_metal", allyCombatMetal);
+	}
+};
+
+/* Compute the 12 player-level global map awareness scalars identically to
+ * reason8.context.global_awareness.global_awareness_scalars. */
+inline GlobalAwarenessScalars ComputeGlobalAwarenessScalars(const std::vector<GlobalAwarenessUnit>& units)
+{
+	GlobalAwarenessScalars result;
+	for (const GlobalAwarenessUnit& unit : units) {
+		const double cost = std::max<double>(unit.metalCost, 0.0);
+		if (unit.isEnemy) {
+			if (!unit.inSight) {
+				++result.enemyRadarCount;
+				continue;
+			}
+			result.enemySeenMetal += cost;
+			if (unit.canFly) {
+				++result.enemySeenAir;
+			} else if (unit.moves) {
+				if (cost < MOBILE_HEAVY_METAL_COST) {
+					++result.enemySeenMobileLight;
+				} else if (cost < MOBILE_T3_METAL_COST) {
+					++result.enemySeenMobileHeavy;
+				} else {
+					++result.enemySeenMobileT3;
+				}
+			}
+			if (!unit.moves && unit.isArmed) {
+				++result.enemySeenDefense;
+			}
+		} else {
+			if (unit.canFly) {
+				++result.allyAir;
+			} else if (unit.moves) {
+				if (cost < MOBILE_HEAVY_METAL_COST) {
+					++result.allyMobileLight;
+				} else if (cost < MOBILE_T3_METAL_COST) {
+					++result.allyMobileHeavy;
+				} else {
+					++result.allyMobileT3;
+				}
+			}
+			if (unit.moves || unit.isArmed) {
+				result.allyCombatMetal += cost;
+			}
+		}
+	}
+	return result;
+}
+
 /* The team's earlier orders, the model's and BARb's, for the order history of
  * the next decision. Each order counts once (a decision of the bot is one
  * order; a player's drag counts each building); a run of orders of one answer
