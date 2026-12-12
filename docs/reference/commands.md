@@ -199,6 +199,18 @@ order and what each one talks to.
   every threat and the economy at 10:00 of one run, or compare two with
   `fights` ([workflow](workflows.md#paired-evaluation-games)).
 
+`eval production RUN [RUN ...]`
+: Read saved `eval games` runs for Reason8 against stock BARb. Compare the
+  metal cost of finished units standing at 10:00 and of fighters finished by
+  factories through 5:00, 10:00, 15:00 and 20:00. Production excludes
+  resurrected units and includes fighters lost after completion. The JSON
+  gives both metal sums and their ratio on matched map, seed, faction and
+  start position, overall and by map and faction. With multiple runs it
+  reports each run and the pooled matched starts. The command exits with an
+  error for incomplete matches, missing measurements or mixed builds. Use
+  `--data-dir` to point to the installed game data if it lives outside
+  `data/bar`.
+
 `eval scenario|scenario-compare|scenario-from-state`
 : Play short games from a fixed situation (a scenario file: a raid on the
   bot's extractors, a push on its front, its commander in danger; `all` plays
