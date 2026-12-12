@@ -211,3 +211,28 @@ def test_compare_global_awareness_scalars_verifies_all_twelve_with_parity():
         found["equal_share"][name] == 1.0 for name in global_awareness.GLOBAL_AWARENESS_NUMERIC
     )
     assert all(found["max_diff"][name] == 0.0 for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
+
+    # Sparse logs omit zero, even when the expected count is nonzero.
+    missing = inputs_line.replace("ally_air=1; ", "")
+    wrong = inputs_line.replace("ally_air=1;", "ally_air=2;")
+    found = policy_inputs.compare_global_awareness_scalars(
+        [missing, wrong], game, 0, type_moves, type_costs, type_can_fly, type_armed
+    )
+    assert found["checked"]["ally_air"] == 2
+    assert found["equal"]["ally_air"] == 0
+    assert found["first_mismatch"] == {
+        "ally_air": {"state_frame": 30, "unit": 1, "live": 0, "replay": 1}
+    }
+
+
+def test_map_input_support_is_decided_per_team_even_when_all_counts_are_zero():
+    from reason8.bot import events
+
+    zero = events.make("inputs", inputs={"time_s": 1.0})
+    legacy = events.make("model", role="policy")
+    current = events.make("model", role="policy", map_awareness=True)
+    assert not policy_inputs.uses_map_awareness([legacy, zero])
+    assert policy_inputs.uses_map_awareness([current, zero])
+    assert policy_inputs.uses_map_awareness(
+        [legacy, zero, events.make("inputs", inputs={"ally_air": 1})]
+    )

@@ -82,8 +82,8 @@ Budget in the replay (always): each team's commands in the replay, counted as
   gave it.
 
 Prints one JSON object. The exit code is non-zero when the model decided no
-order for a team, no team was played by the AI, or the log shows the AI did
-not load cleanly.
+order for a team, no team was played by the AI, the log shows the AI did
+not load cleanly, or --state found a mismatch in the policy's map inputs.
 """
 
 from __future__ import annotations
@@ -429,7 +429,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--state",
         type=Path,
-        help="state file of the replay (reason8 headless run --snapshots --out)",
+        help="state file of the replay (reason8 headless run --snapshots --out). Fail if the "
+        "policy’s logged map inputs disagree with the replay",
     )
     parser.add_argument("--parser", type=Path, help="sdfz-demo-parser binary")
     parser.add_argument(
@@ -521,8 +522,18 @@ def run(args: argparse.Namespace) -> int:
         log["notes"].append(f"teams {log['inputs_off_teams']}: {NO_INPUTS}")
     if args.state and not reason:
         log["policy_inputs_by_team"] = policy_inputs.compare_game(
-            by_team, args.state, Replay(document).meta.get("map"), policy_dir=args.policy_table
+            by_team,
+            args.state,
+            Replay(document).meta.get("map"),
+            policy_dir=args.policy_table,
+            policy_file=args.policy,
         )
+        for team, report in log["policy_inputs_by_team"].items():
+            differences = report.get("global_awareness_scalars", {}).get("first_mismatch", {})
+            if differences:
+                log["errors"].append(
+                    f"team {team} map inputs disagree with replay: {', '.join(differences)}"
+                )
     state_lines = log.pop("live_state_by_team")
     if isinstance(state_lines, str):
         log["live_state_by_team"] = state_lines
