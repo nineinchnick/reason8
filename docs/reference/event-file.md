@@ -349,9 +349,11 @@ gone only `unit`:
 `decision_times`
 : Every 512 decisions of a team and at the end (`final`): `decisions`,
   `median_ms`, `p99_ms`, `max_ms` of the whole decisions; `frames`,
-  `frame_median_ms`, `frame_p99_ms`, `frame_max_ms` of all decisions of a
-  frame; `search_places`, `search_ms`, `empty_ring_places`, `empty_ring_ms`,
-  `search_refused`, `searches_skipped` of the site searches.
+  `frame_median_ms`, `frame_p99_ms`, `frame_max_ms` count each frame with
+  decisions once, including the latest frame. They use the sum of decision
+  times in that frame up to the report. The site search fields are
+  `search_places`, `search_ms`, `empty_ring_places`, `empty_ring_ms`,
+  `search_refused` and `searches_skipped`.
 
 `policy_times`
 : `gather_ms`, `network_ms` (means), `decisions`.
