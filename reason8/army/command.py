@@ -2,6 +2,7 @@
 
 Usage::
 
+    uv run reason8 army orders --matches 11455093 --out data/scratch/orders
     uv run reason8 army prepare                  # -> data/cache/army_samples_v6/
     uv run reason8 army train                    # -> data/models/army_v6.pt
     uv run reason8 army train --without enemies --name army_v5_no_enemies
@@ -59,6 +60,13 @@ LEAVE_OUT = ("enemies", "remembered", "hurt")
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="action", required=True)
+    orders = commands.add_parser(
+        "orders", help="extract player army orders independently of threats"
+    )
+    orders.add_argument("--table", type=Path, default=army.dataset_dir())
+    orders.add_argument("--matches", type=int, nargs="+", required=True)
+    orders.add_argument("--out", type=Path, required=True)
+
     preparer = commands.add_parser("prepare", help="write the samples the army model learns from")
     preparer.add_argument("--table", type=Path, default=army.dataset_dir())
     preparer.add_argument("--decision-table", type=Path, default=decision_table_dir())
@@ -186,6 +194,11 @@ def _write(text: str, out: Path | None) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.action == "orders":
+        from reason8.army import orders
+
+        print(json.dumps(orders.prepare(args.table, args.matches, args.out), indent=2))
+        return 0
     if args.action in ("export", "vectors"):
         from reason8.army import export
 

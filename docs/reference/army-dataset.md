@@ -1,16 +1,16 @@
 # The army table (`army_v5`)
 
-What the experimental army model learns from. The model answers threats: it
-sends groups of army units to a front attack, a raid, a hurt commander or an
-enemy seen near the base, and pulls them back, while BARb's military manager
-keeps scouting, attacking and unit micro. The table has every army order of
-the policy table's games as a step, every threat with what the player did
-about it, the points per threat the rules of
-[`army-baselines.md`](../research/army-baselines.md) are scored at, and the
-moments a team decides at for all its open threats together, with what the
-player did. Same games, splits and entity timelines as the policy table
-([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). What
-it holds and the rules a model has to beat are in
+For the next model, start with [player orders](#player-orders). The existing
+experimental army model answers threats. It sends groups of army units to a
+front attack, a raid, a hurt commander or an enemy seen near the base, and
+pulls them back, while BARb's military manager keeps scouting, attacking and
+unit micro. The table has every army order of the policy table's games as a
+step, every threat with what the player did about it, the points per threat
+the rules of [`army-baselines.md`](../research/army-baselines.md) are scored
+at, and the moments a team decides at for all its open threats together, with
+what the player did. Same games, splits and entity timelines as the policy
+table ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)).
+What it holds and the rules a model has to beat are in
 [`army-baselines.md`](../research/army-baselines.md); the definitions of
 threats come from
 [`answering-the-enemy.md`](../research/answering-the-enemy.md). Code:
@@ -37,6 +37,57 @@ them, so a stopped build goes on where it stopped; then it appends them by
 split, one at a time. The full format 8 rebuild measured 25.1 million army
 steps, 1.04 million threats and 14.0 million moments
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md)).
+
+## Player orders
+
+To learn when the player acts, who receives each order and where each unit
+goes, build a separate table from the replay commands. Choose match IDs from
+`games.parquet`. This example builds one game for a quick check.
+
+```sh
+uv run reason8 army orders --matches 11455093 --out data/scratch/orders
+```
+
+The command reads the army table (`--table`), its matching policy table and
+the replay commands and selections in `data/tables`. It writes a new
+directory. Existing runs and the threat responder's samples stay intact.
+
+- `manifest.json` records the format, source tables and packet counts.
+  `games.parquet` gives the original split, replay and last observed frame for
+  each match. `teams.parquet` includes teams without any army orders. Use
+  these bounds to include stretches of play with no orders. The end of the
+  recording gives no evidence about the next order.
+- `<split>/<match_id>.parquet` holds one row for each command packet that the
+  player addressed to at least one of their own army units. It records
+  **issued** orders. Use queue and work records separately to test what
+  happened in the game.
+- Within one game and `player_slot` (team), read rows in `seq` order. `player`
+  identifies the sender. A click uses that player's preceding selection. A
+  formation uses the units listed in each packet from the player's interface
+  with the right-button flag. This flag is a proxy for player input. Other
+  widget orders and bot packets are excluded. `unit_ids` keeps the army
+  recipients alive and owned by the team just before the packet, even when the
+  selection also contains builders.
+- `gesture_seq` links the packets of a formation by the first sequence number
+  in that frame for the same sender, team, command and options. The replay
+  cannot always separate drags with identical fields in the same frame. Keep
+  the packets in order even when a unit appears twice. `command_id`, `params`,
+  `options`, `shift` and the insertion fields preserve the original order. For
+  a three-coordinate MOVE the first and third parameters are the map point. A
+  unit target stays an ID. Do not look up a hidden enemy's coordinates from
+  the full state.
+- `step_index` groups gestures into one decision for scoring. Repeats up to
+  six frames apart chain as in
+  [ADR 0016](../decisions/0016-evaluate-on-held-out-games.md) when sender,
+  command, options, origin and selected army units match. Shift gestures and
+  insertions stay separate. Each packet keeps its own `frame`.
+- `step_frame` is the frame of the first gesture. `delay_frames` counts from
+  the previous step's last gesture, or frame zero for the first. There are 30
+  frames per second. Predict this delay from earlier history alone. When
+  predicting what the player orders at a known time, join the team's view at
+  `state_frame`, the frame before the step, bounded below by zero. Exclude the
+  current step and other commands from the same frame from input history.
+  Score a step once, including all its targets.
 
 ## Steps
 

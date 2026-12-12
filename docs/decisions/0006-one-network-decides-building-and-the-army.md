@@ -55,7 +55,7 @@ Builder/factory macro and army control stay **two decoupled models** sharing a
 common live-state extraction layer until both independently beat stock BARb.
 Unifying them into one shared-backbone network is deferred until after both
 models work on their own: building (idle-unit triggered, minute-scale economy,
-imitation + offline outcome shaping) and army control (threat- triggered,
+imitation + offline outcome shaping) and army control (player orders,
 second-scale tactics, scenario/online reinforcement learning) have different
 coordinate frames, time horizons and training losses, and coupling them early
 slows both tracks without proven gain.
@@ -109,6 +109,20 @@ production. To replace the manager, the player must also be able to take the
 initiative and direct a group after contact. Measure the results in games
 before changing who controls the army
 ([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
+
+For the next army model, learn the player's command sequence across the team.
+An order can come before contact, return to a selection after a fight or send
+a different group somewhere else. Learn the time between orders, the selected
+units, the command and its targets, including a different destination for each
+unit in a formation. Preserve follow-ups and queued orders. The player can
+also leave the army alone.
+
+Use [the replay commands](../reference/army-dataset.md#player-orders) as
+training targets. An open threat can inform the player. Requiring one to
+create an example discards advances and follow-ups. A unit's eventual queue
+can also include automatic orders or miss commands that were replaced. Keep
+that evidence for checking execution. Check timing, selection and destinations
+separately on held-out games before testing play.
 
 The existing threat responder works as follows.
 
