@@ -21,8 +21,10 @@ game's rows a moment at a time.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import duckdb
 import numpy as np
@@ -43,6 +45,18 @@ def connect(
     if temp_directory is not None:
         connection.execute(f"set temp_directory = '{temp_directory}'")
     return connection
+
+
+@contextmanager
+def temporary_database(
+    *, threads: int = 1, memory_limit: str = "4GB"
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Bound a standalone query run and remove its spill directory after close."""
+    with (
+        TemporaryDirectory() as temporary,
+        connect(threads, memory_limit, Path(temporary)) as connection,
+    ):
+        yield connection
 
 
 def table_of(
