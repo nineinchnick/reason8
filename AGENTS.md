@@ -199,6 +199,14 @@ the four-tier fast-fail evaluation funnel.
 ## Code
 
 - Use descriptive variable names; avoid abbreviations.
+- Follow
+  [ADR 0022](docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)
+  for replay analysis and training samples, including offline experiments. Use
+  DuckDB SQL for ownership, history and observations across many frames. Reuse
+  existing views and keep queries in plain `.sql` files. Keep ordered
+  gestures, sample layout, model training and single-moment checks in Python.
+  When replacing an existing calculation, compare rows on saved games and
+  explain any differences.
 
 ## Dependencies
 
