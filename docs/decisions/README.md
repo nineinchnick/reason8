@@ -25,7 +25,7 @@ number and add it to the list below, under its heading.
 
 - [0005. Start from human replays, then learn to win by playing](0005-start-from-human-replays-then-learn-by-playing.md)
 - [0006. One network decides building and the army](0006-one-network-decides-building-and-the-army.md)
-- [0007. How the bot decides each idle builder's next order](0007-how-the-bot-decides-each-idle-builders-next-order.md)
+- [0007. Learn one player's sequence of construction commands](0007-how-the-bot-decides-each-idle-builders-next-order.md)
 - [0020. Fit the model first, then look for the cheapest cause of a failure](0020-look-for-the-cheapest-cause-before-changing-the-model.md)
 
 ## The bot

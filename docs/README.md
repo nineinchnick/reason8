@@ -173,8 +173,8 @@ The [index](decisions/README.md) lists every record under its subject.
   the builder and army models decoupled until both beat BARb independently,
   sharing live state extraction rather than forcing a single backbone early.
 - [0007](decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md):
-  when the bot decides a builder's next order and how the neural policy
-  chooses it.
+  learn when the player moves a group, where it goes and what to build or
+  queue next. The default bot still starts from idle units.
 - [0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md):
   how the bot is built on BARb's library, gives its own orders, and moves
   model execution to ONNX Runtime instead of hand-writing layers in C++.
@@ -281,6 +281,8 @@ The game and BARb:
 How people play, and the limits the bot keeps:
 
 - [`apm.md`](research/apm.md): how many actions a minute people take.
+- [Following construction commands](research/player-construction-commands.md)
+  shows when players queue ahead or switch groups.
 - [`reactions.md`](research/reactions.md): how long people take to give an
   idle unit new orders.
 - [`command-governor.md`](research/command-governor.md): whether holding the

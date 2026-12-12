@@ -163,10 +163,13 @@ flowchart TB
     orders --> events
 ```
 
-When it decides
-: The bot is one player. When a builder or a factory has nothing to do, it
-  decides that unit's next order
-  ([`in-game.md`](in-game.md#when-the-model-decides)).
+When the player acts
+: The [default bot](in-game.md#when-the-model-decides) assigns the next batch
+  when a builder or factory is idle. The approved
+  [construction design](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
+  learns the timing and recipients of commands across the team. The player can
+  move a group before choosing a site, add work to a running queue, switch
+  groups or give no new order. This design is being tested on replays.
 
 Live state and inputs
 : The library keeps what the team has seen and gathers from it the same inputs
@@ -311,6 +314,12 @@ Layer norm
 Sample
 : One example a model learns from: what a team knew at a moment, and what the
   player did then.
+
+Decision tree
+: A series of questions about the inputs, such as how long a queue has been
+  empty. Each answer leads to another question or a final prediction called a
+  leaf. Several trees can work together, each correcting part of the earlier
+  trees' error.
 
 Training, epoch
 : Training adjusts the weights so the model predicts the samples better. One
