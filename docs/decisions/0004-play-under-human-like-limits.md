@@ -86,6 +86,13 @@ orders take priority over BARb's high-rate military micro orders so economy
 never starves behind army spam. Dropping a command would leave BARb believing
 the order was given.
 
+When the player gives a constructor to a teammate, the engine sends a STOP
+before transferring it. Count that STOP once under the same rules as a direct
+STOP. If it would exceed a limit, the gift gets the next available action
+ahead of held orders. Otherwise a steady stream of orders can take every
+opening before the next sharing check
+([ADR 0021](0021-share-second-tier-builders-and-pay-for-them.md)).
+
 ## Consequences
 
 - Game state used for training is what the player's side could see: the team's

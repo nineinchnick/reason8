@@ -34,6 +34,12 @@ decision.
   again. A second-tier builder is a unit that builds a second-tier extractor.
 - **Order.** Teammates that paid first, then the back seats (air, the tech
   seats), then the nearest by start position. A teammate needs no request.
+- **Waiting for an action.** If the automatic STOP would exceed the player's
+  [action limits](0004-play-under-human-like-limits.md), one gift waits for
+  the next available action. Before sending, check that the player still owns
+  the constructor and choose the recipient again in the same order. A payment
+  or a new factory can change who should get it. Reserve the recipient and
+  start the refusal clock only when sending the gift.
 - **Paying.** A bot that has no second-tier builder and never had one pays,
   once, a teammate that has started a second-tier factory: the tech seat's if
   several have, else the nearest. It pays a factory it sees, not a seat: a
