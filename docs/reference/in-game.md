@@ -421,19 +421,18 @@ Events
 
 ### When the model decides
 
-For the whole game, from its first second, the bot decides the next order for
-every unit with build power that has nothing to do (the commander, factories,
-construction units and the others) by consulting one model of the team's
-state, as
+The default v4 bot consults one model of the team's state when the commander,
+a factory or another construction unit has nothing to do. The player can give
+several orders in one batch. The engine can carry those out across multiple
+completions without another model call. A finished construction turret gets
+one fight order near its position (Construction turrets, below).
+
 [ADR 0007](../decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)
-decides. Construction turrets are played as players play them: once finished,
-a turret is given one fight next to its own place and left alone; the model
-does not decide for it (Construction turrets, below). The bot is one player:
-it notices an idle builder and gives it something to do, as a person does; the
-builder is what the decision is about, not who makes it. There is no option
-for it: our library decides whenever the AI's folder has a model. With the
-engine's own library, or in `BARbLimited`, which has no model, BARb decides
-every order.
+records the next design under test. It learns when the player issues
+construction commands across the team, including additions to busy queues. The
+rest of this section describes the shipped behaviour. Our library uses the
+model in the AI folder. With the engine's own library or in `BARbLimited`,
+which has no model, BARb decides every order.
 
 The model
 

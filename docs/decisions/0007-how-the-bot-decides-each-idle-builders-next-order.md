@@ -1,74 +1,87 @@
-# 0007. How the bot decides each idle builder's next order
+# 0007. Learn one player's sequence of construction commands
 
 - **Status:** Accepted
 - **Date:** 2026-12-06
+- **Revised:** 2026-12-12
 
 ## Context
 
-The bot decides its builders' orders with a model trained on what players did
-([ADR 0006](0006-one-network-decides-building-and-the-army.md)). The decision
-table holds every order players gave their builders, with the builder it went
-to and the team's state just before
-([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
-Knowing which builder the order is for and the team's state makes the next
-order much easier to predict: on held-out games 56.0% of the steps from the
-order history alone, 60.5% with the builder and 63.8% with the state
-([`context.md`](../research/context.md)). Prior work found no case where a
-skill input changed how a model plays, and that a model fed its own earlier
-answers can learn to repeat them
-([`builder-model-prior-work.md`](../research/builder-model-prior-work.md)).
+A player orders a wind turbine, adds another with Shift while the commander is
+walking, then sends a group of constructors elsewhere. Both turbines can
+finish while the player is busy with other units. The first turbine finishing
+tells us something about the game, but very little about when the player next
+issues an order.
 
-The policy gives a probability for every answer; how the bot turns that into
-an order decides much of how it plays.
+The current model learns what to order given a particular unit. Knowing that
+unit and the state improved prediction in
+[earlier replay tests](../research/context.md). In live play the bot usually
+consults the model when a unit runs out of work. It can queue several orders
+at once. It misses opportunities to add a later click to a running queue or to
+return to a group after doing something else.
+[Following players across their teams](../research/player-construction-commands.md)
+shows how often this happens.
 
 ## Decision
 
-The bot, as one player, decides the next order for every unit with build power
-(commander, factories, construction units and the others) each time one has
-nothing to do, for the whole game. Construction turrets are not decided for:
-as players leave theirs on fight, 93% of them in the decision table's held-out
-games ([`context-dataset.md`](../reference/context-dataset.md#builders)), the
-bot gives each finished turret one fight, as BAR's own widget for immobile
-builders does, and the engine finds its work; the model's answers for turrets
-are not consulted in the game.
+Learn the player's command sequence across one team. Start with **move** and
+**place a structure** orders for the commander and mobile constructors. The
+player can continue with the same selection, switch groups, return to a
+previous selection or leave construction alone. Finishing a project updates
+the state without requesting a new decision about that unit.
 
-- **Answers:** a unit to build, or a job: assist, reclaim, repair or
-  resurrect.
-- **Inputs:** besides what the policy reads of single units, the decision
-  table's inputs: the order history, the map and start position, the game
-  time, the team's economy, its units finished and under construction, the
-  build power of the builder and of the team, the kind of builder the order is
-  for, and the player's skill
-  ([`context-dataset.md`](../reference/context-dataset.md#the-inputs-and-answers-the-models-share)).
-- **Possible answers only:** answers the builder can never carry out are
-  removed before the choice, in training and in the game; an answer that
-  cannot be given now (no target for a job, no free metal spot) is removed
-  when drawn, and the choice drawn again.
-- **Choosing:** the bot samples among the answers with a probability of at
-  least 5%, in proportion to their probabilities. When none is left, the
-  builder waits a few seconds and the model decides again; only a unit the
-  model has no answers for is left to BARb.
-- **Guarding a factory:** an assist guards a factory only while the factory is
-  the bottleneck: it is building and the team can spend faster than it does
-  ([`in-game.md`](../reference/in-game.md#when-the-model-decides)). This is a
-  stopgap on top of the model, which chooses to guard a factory more often
-  than that helps; it is removed when a retrained policy no longer does.
-- **Skill:** in the game it is a number we choose, the AI option `skill`;
-  empty, it is the 0.9 quantile of the training players' skill, high but
-  inside the range seen in training. Skill stays an input only if the bot
-  plays better with it in the game.
-
-How the bot consults the model is in
-[`in-game.md`](../reference/in-game.md#when-the-model-decides).
+- **When.** Learn the gaps between commands, including periods with no
+  construction. Keep other activity, including factory and army commands, in
+  the history. Preserve the separation of models in
+  [ADR 0006](0006-one-network-decides-building-and-the-army.md).
+- **Who.** Predict the recipients together. Busy and idle units can both be
+  selected. An order given to a group is one player decision. An unchanged
+  queue needs no new command.
+- **What.** A player can send a group to a point without choosing a building.
+  Learn the move and destination even if no build follows. A later
+  construction order has its own time, structure and site. For both kinds of
+  command, learn whether to add to the queue with Shift or replace work.
+  Walking automatically to carry out a build needs no separate order. Keep a
+  line of structures placed in one drag together.
+- **Corrections.** When the player rapidly redirects the same group without
+  Shift, learn one move to the final point at the first click's time. Use only
+  the state before that click. Follow the
+  [six-frame rule](0016-evaluate-on-held-out-games.md) between consecutive
+  updates. A different selection or another order ends the run. Keep every
+  Shift waypoint at its own time, even within the same frame.
+- **What the player knows.** Use only the team's visible state and history
+  before the command, as in
+  [ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md). The
+  selection receiving the new command is an answer to learn. Keep later
+  outcomes, including whether the engine accepted the order and whether it
+  finished, out of the inputs. Separate direct commands from widget actions.
+  The replay does not tell us where the player looked.
+- **Limits.** Keep the team's shared action budget, fog of war, reaction
+  delays and action counting in
+  [ADR 0004](0004-play-under-human-like-limits.md). Send each command through
+  the governor at its own time. A move followed by a build a few seconds later
+  normally counts as two actions. Keep the existing rules for bursts.
 
 ## Consequences
 
-- The bot plays its own model for the whole game; there is no other mode.
-- It is weaker than stock BARb past the opening; the numbers are in
-  [`neural-policy.md`](../research/neural-policy.md#orders-carried-out-as-a-players).
-- A new model is judged against the policy the bot plays, in the game and on
-  held-out games.
-- How far the bot's games drift from human ones has to be measured from its
-  games: how often it falls back to BARb, how likely the model finds the bot's
-  own choices, and the classifier of
-  [ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md).
+The [default bot](../reference/in-game.md#when-the-model-decides) stays on v4
+while we test this design. Its existing rules still apply. It filters
+impossible orders, draws among answers with at least 5% probability, retries
+when no current target is available and limits factory assistance to times
+when production can use the help. The default skill is the 90th percentile of
+the training players. Construction turrets still receive one fight order, as
+in [the replay evidence](../reference/context-dataset.md#builders). Factory
+production, other jobs and army control remain outside the first construction
+test.
+
+Check timing and recipients separately on unseen games, then together. At
+equal numbers of proposed commands, compare with simple timing rules and
+reusing the last selection. Inspect switches, repeats, group orders and pauses
+separately on each map. Check that the player can start a move before the
+human replay reveals its recipients or a later building site. A high score
+from repeating long runs of orders can hide an inability to start a new one.
+
+Before switching the default, check the same inputs in replays and live play.
+Measure how often queued work continues, whether expansion suffers, fallbacks,
+action rates and delays. Judge the resulting play against v4 and the
+[game goals](0003-set-the-goal-and-judge-it-in-the-game.md). A better replay
+prediction alone cannot establish that the bot plays better.
