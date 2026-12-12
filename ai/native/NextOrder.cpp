@@ -469,7 +469,20 @@ public:
 	{
 		const auto found = orders.find(unitId);
 		if (found != orders.end()) {
-			reason8::CommandFinished(found->second.order, found->second.batch, CommandIdOfTopic(topic));
+			Given& given = found->second;
+			reason8::CommandFinished(given.order, given.batch, CommandIdOfTopic(topic));
+			if (given.queue.remaining == 0 || given.queue.interrupted) {
+				return;
+			}
+			// Recoil has popped the command and can finish the next one
+			// before Update. Refresh the sites now so a natural Shift waypoint
+			// has no builds left to cancel, even if it expires immediately.
+			if (topic == COMMAND_UNIT_BUILD) {
+				FollowConstruction(given, Engine()->Game_getCurrentFrame(Id()), GovernorHolds(Id(), unitId));
+			} else if (topic == COMMAND_UNIT_MOVE && !GovernorHolds(Id(), unitId)
+				&& Engine()->Unit_getCurrentCommands(Id(), unitId) == 0) {
+				Interrupted(given, given.queue.ReplacedByMove(nullptr), Engine()->Game_getCurrentFrame(Id()));
+			}
 		}
 	}
 
@@ -567,9 +580,8 @@ public:
 		return chosen;
 	}
 
-	/* How many units the order whose task is `task` queued, for the reaction
-	 * delays' batches (reaction.as), which count units started per look: the
-	 * order's and its batch's (UnitsStarted); 1 for any other task. Asked while
+	/* How many units count towards the reaction delay (reaction.as): only
+	 * finished sites for interrupted construction, 1 for a BARb task. Asked while
 	 * the task ends, after the order is gone. */
 	int OrderUnits(IUnitTask* task) const
 	{
@@ -757,9 +769,12 @@ public:
 		}
 		const auto previous = orders.find(unit->GetId());
 		if (previous != orders.end()) {  // idle again without our task hearing of it
-			const std::optional<End> forAlly = EndForAnAlly(previous->second.order);
-			EndOrder(unit, forAlly ? *forAlly
-				: previous->second.order.startedUnit >= 0 ? End::UNFINISHED : End::NOTHING_STARTED);
+			const Construction progress = Progress(previous->second);
+			if (progress.planned > 0) {
+				EndOrder(unit, progress.Outcome(previous->second.queue.interrupted), progress.finished);
+			} else {
+				EndOrder(unit, previous->second.order.startedUnit >= 0 ? End::UNFINISHED : End::NOTHING_STARTED);
+			}
 		}
 		if (Kind(unit->GetCircuitDef()) == TOWER) {
 			// as players play them, left alone to find its own work; the model does not decide for it
@@ -1089,7 +1104,8 @@ public:
 	void OrderIdle(CCircuitUnit* unit, IUnitTask* task)
 	{
 		const auto found = orders.find(unit->GetId());
-		if (found != orders.end() && found->second.task == task && found->second.order.arrived) {
+		if (found != orders.end() && found->second.task == task && found->second.order.arrived
+			&& !found->second.queue.Pending(circuit->GetLastFrame(), GovernorHolds(Id(), unit->GetId()))) {
 			OrderOver(unit, task);
 		}
 	}
@@ -1104,16 +1120,20 @@ public:
 			return;
 		}
 		OwnOrder& order = found->second.order;
-		if (!order.IsBuild()) {
+		const Construction progress = Progress(found->second);
+		if (progress.planned > 0) {
+			const End end = progress.Outcome(found->second.queue.interrupted);
+			if (end != End::NOTHING_STARTED || !order.IsStructure()) {
+				EndOrder(unit, end, progress.finished);
+				return;
+			}
+		} else if (!order.IsBuild()) {
 			EndOrder(unit, End::DONE);
-			return;
-		}
-		if (const std::optional<End> forAlly = EndForAnAlly(order)) {
-			EndOrder(unit, *forAlly);
 			return;
 		}
 		if (order.startedUnit < 0) {
 			found->second.batch.clear();  // the builder has nothing queued: the batch is gone with it
+			found->second.queue = {};
 			queuedAnswers.Drop(unit->GetId());  // and does not enter the history unless it already has
 			if (order.attempts < PLACE_ATTEMPTS) {
 				const Placed placed = PlaceAgain(unit, order);
@@ -1267,6 +1287,7 @@ public:
 		}
 		const int frame = engine->Game_getCurrentFrame(Id());
 		dyingUnits.Destroyed(unitId, frame);
+		startedBy.erase(unitId);
 		seen.Forget(unitId);
 		idle.erase(unitId);
 	}
@@ -1361,9 +1382,66 @@ public:
 		if (builderId >= 0) {
 			lastStarted[builderId] = unitId;  // a factory's: what it builds (FactoryBuildee)
 		}
+		startedBy.erase(unitId);  // the engine can reuse an id
 		const auto found = orders.find(builderId);
-		if (found != orders.end() && found->second.order.IsBuild() && found->second.order.startedUnit < 0) {
-			found->second.order.startedUnit = unitId;
+		if (found == orders.end()) {
+			return;
+		}
+		Given& given = found->second;
+		if (given.order.IsBuild() && !given.order.IsStructure()) {
+			if (given.order.startedUnit < 0) {
+				given.order.startedUnit = unitId;  // a factory builds at its own position
+			}
+			return;
+		}
+		float position[3];
+		Engine()->Unit_getPos(Id(), unitId, position);
+		const SiteCommand created{-Engine()->Unit_getDef(Id(), unitId), position[0], position[2]};
+		float params[3];
+		const bool building = created.id < 0 && Engine()->Unit_getCurrentCommands(Id(), builderId) > 0
+			&& Engine()->Unit_CurrentCommand_getId(Id(), builderId, 0) == created.id
+			&& Engine()->Unit_CurrentCommand_getParams(Id(), builderId, 0, params, 3) == 3;
+		SiteCommand active = created;
+		if (building) {
+			active.x = params[0];
+			active.z = params[2];
+		}
+		if (OwnOrder* site = StartedSite(given.order, given.batch, created, building ? &active : nullptr)) {
+			site->startedUnit = unitId;
+			const std::size_t position = site == &given.order ? 0 : 1 + (site - given.batch.data());
+			startedBy[unitId] = {builderId, position};
+		}
+	}
+
+	void UnitFinished(int unitId)
+	{
+		const auto started = startedBy.find(unitId);
+		if (started == startedBy.end()) {
+			return;
+		}
+		const StartedConstruction site = started->second;
+		const auto found = orders.find(site.builderId);
+		startedBy.erase(started);
+		if (found != orders.end()) {
+			Given& given = found->second;
+			site.Finish(given.order, given.batch, unitId);
+		}
+	}
+
+	void RecoveryMove(int unitId, float x, float z)
+	{
+		const auto found = orders.find(unitId);
+		if (found != orders.end()) {
+			found->second.queue.recoveryX = x;
+			found->second.queue.recoveryZ = z;
+		}
+	}
+
+	void PlayerMove(int unitId)
+	{
+		const auto found = orders.find(unitId);
+		if (found != orders.end()) {
+			found->second.queue.playerMove = true;
 		}
 	}
 
@@ -1375,7 +1453,18 @@ private:
 		int endAt = -1;  // a frame at which it ends at once: its commands could not be sent
 		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
 		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
+		ConstructionQueue queue;
 	};
+
+	Construction Progress(const Given& given)
+	{
+		Construction result;
+		result.Count(given.order, EndForAnAlly(given.order));
+		for (const OwnOrder& order : given.batch) {
+			result.Count(order, EndForAnAlly(order));
+		}
+		return result;
+	}
 
 	/* What the orders of a batch decided so far took: no later order of the
 	 * batch takes it again. */
@@ -2376,7 +2465,7 @@ private:
 	{
 		auto* task = new OwnOrderTask(unit->GetManager(), this);  // its first reference is ours
 		Given& given = orders[order.unitId];
-		given = {order, task, -1, batch};
+		given = {order, task, -1, batch, 0, {}};
 		std::vector<std::string> answers;
 		for (const OwnOrder& queued : batch) {
 			answers.push_back(queued.answer);
@@ -2533,6 +2622,9 @@ private:
 					}
 					return true;
 				}
+				const auto site = circuit::CTerrainManager::Pos2BuildPos(built, at, order.facing);
+				order.siteX = site.x;
+				order.siteZ = site.z;
 				engineUnit->Build(built->GetDef(), at, order.facing, options, INT_MAX);
 				return true;
 			}
@@ -2883,7 +2975,7 @@ private:
 	 * order book (an order that ended at once was not carried out and is held
 	 * back). The unit goes back to its manager's idle units, whose next idle
 	 * hook decides again. */
-	void EndOrder(CCircuitUnit* unit, End end)
+	void EndOrder(CCircuitUnit* unit, End end, int finishedSites = 0)
 	{
 		const auto found = orders.find(unit->GetId());
 		if (found == orders.end()) {
@@ -2892,7 +2984,8 @@ private:
 		const OwnOrder order = found->second.order;
 		IUnitTask* task = found->second.task;
 		endedTask = task;
-		endedUnits = UnitsStarted(order, found->second.batch);
+		endedUnits = ReactionUnits(order, found->second.batch, end, finishedSites);
+		std::erase_if(startedBy, [&](const auto& entry) { return entry.second.builderId == order.unitId; });
 		orders.erase(found);
 		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
@@ -2908,13 +3001,15 @@ private:
 				&& (order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
 				claims.Refused(Pick::TARGET, order.targetId, frame);  // its commands could not be sent
 			}
-			if (!Gone(end) && end != End::RETREATED && order.command != Command::FIGHT
+			if (!Gone(end) && end != End::RETREATED && end != End::INTERRUPTED && order.command != Command::FIGHT
 				&& EndedAtOnce(order.answer, done, lasted)) {
 				Fail(order.unitId, order.answer,
 					std::string(AT_ONCE_REASON) + ", " + EndName(end), "decided again");
 			}
 		}
-		task->GetManager()->TaskRemoved(task, done);
+		// The script counts finished work towards the next reaction delay.
+		// A partial batch can have finished sites even though the task failed.
+		task->GetManager()->TaskRemoved(task, endedUnits > 0);
 		endedTask = nullptr;  // asked for only within TaskRemoved; the address may be reused
 		if (!Gone(end) && unit->GetTask() == task) {
 			task->RemoveAssignee(unit);  // to its manager's idle units: decided for again
@@ -2922,17 +3017,69 @@ private:
 		released.push_back(task);  // not from within its own event
 	}
 
-	/* The commands of the orders that have not reached their units yet: whether
-	 * the governor still holds them, and whether the unit has one now
-	 * (OwnOrders.h, FollowCommands). */
+	/* Continue following construction after arrival. A MOVE can replace the
+	 * rest of a Shift batch long after its first structure finished. */
 	void FollowCommands(int frame)
 	{
 		for (auto& [unitId, given] : orders) {
-			if (given.order.arrived || given.order.command == Command::WAIT) {
+			if (given.order.command == Command::WAIT || given.queue.interrupted) {
 				continue;
 			}
-			reason8::FollowCommands(given.order, given.batch, frame, GovernorHolds(Id(), unitId), QueuedCommands(unitId));
+			const bool builds = PriorityOrder(given.order, given.batch) >= 0;
+			if (given.order.arrived && !builds) {
+				continue;
+			}
+			const bool held = GovernorHolds(Id(), unitId);
+			if (!given.order.arrived) {
+				reason8::FollowCommands(given.order, given.batch, frame, held, QueuedCommands(unitId));
+			}
+			if (builds) {
+				FollowConstruction(given, frame, held);
+			}
 		}
+	}
+
+	void FollowConstruction(Given& given, int frame, bool held)
+	{
+		ConstructionQueue& queue = given.queue;
+		if (held) {
+			queue.deferredUntil = frame + LOST_FRAMES;
+		}
+		if (!given.order.arrived) {
+			return;
+		}
+		const int unitId = given.order.unitId;
+		const auto* engine = Engine();
+		const int size = engine->Unit_getCurrentCommands(Id(), unitId);
+		const int tag = size > 0 ? engine->Unit_CurrentCommand_getTag(Id(), unitId, 0) : -1;
+		if (size == queue.size && tag == queue.headTag) {
+			return;  // read positions only when the queue changes
+		}
+		queue.size = size;
+		queue.headTag = tag;
+		std::vector<SiteCommand> queued;
+		for (int index = 0; index < size; ++index) {
+			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			float position[3];
+			if ((command < 0 || command == MOVE_COMMAND_ID)
+				&& engine->Unit_CurrentCommand_getParams(Id(), unitId, index, position, 3) == 3) {
+				const bool shifted = command == MOVE_COMMAND_ID
+					&& (engine->Unit_CurrentCommand_getOptions(Id(), unitId, index) & SHIFT_OPTION) != 0;
+				queued.push_back({command, position[0], position[2], shifted});
+			}
+		}
+		if (const char* source = queue.Observe(given.order, given.batch, queued, held)) {
+			Interrupted(given, source, frame);
+		}
+	}
+
+	void Interrupted(const Given& given, const char* source, int frame)
+	{
+		const int unitId = given.order.unitId;
+		Event(events::Kind::notice, frame).Str("code", "construction_interrupted")
+			.Str("text", "unit " + std::to_string(unitId) + " move source " + source
+				+ " replaced queued sites " + std::to_string(given.queue.remaining));
+		FreeClaims(unitId);  // leave the move alone until idle, never replay the batch
 	}
 
 	/* The ids of the first commands `unitId` has. */
@@ -3017,11 +3164,14 @@ private:
 					continue;
 				}
 			}
-			if (IsLost(order, frame) && !circuit->GetCallback()->Unit_HasCommands(unitId) && !GovernorHolds(Id(), unitId)) {
+			if (given.queue.Pending(frame, GovernorHolds(Id(), unitId))) {
+				continue;
+			}
+			if (IsLost(order, frame) && !circuit->GetCallback()->Unit_HasCommands(unitId)) {
 				idle.push_back(unit);
 				continue;
 			}
-			if (!unit->GetCircuitDef()->IsMobile()) {
+			if (given.queue.interrupted || !unit->GetCircuitDef()->IsMobile()) {
 				continue;
 			}
 			const springai::AIFloat3& position = unit->GetPos(frame);
@@ -3042,10 +3192,11 @@ private:
 		for (auto& [unit, end] : ending) {
 			const auto ended = orders.find(unit->GetId());
 			const bool waits = ended != orders.end() && ended->second.order.command == Command::WAIT;
+			const int finished = end == End::STUCK && ended != orders.end() ? Progress(ended->second).finished : 0;
 			if (!waits && (end == End::STUCK || end == End::TIMED_OUT || end == End::NOT_NEEDED)) {
 				unit->GetUnit()->Stop(0, INT_MAX);  // a wait has no command to stop
 			}
-			EndOrder(unit, end);
+			EndOrder(unit, end, finished);
 		}
 	}
 	/* The choice from the last decision's answers, without what the builder can
@@ -4373,6 +4524,7 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	std::unordered_map<int, StartedConstruction> startedBy;  // unfinished structure id -> site
 	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
 	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
 	std::unordered_map<int, int> factoryRests;  // by factory: no guard until this frame (HELP_REST_FRAMES)
@@ -4485,6 +4637,30 @@ void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitCreated(unitId, builderId);
+	}
+}
+
+void NextOrderUnitFinished(int skirmishAIId, int unitId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitFinished(unitId);
+	}
+}
+
+void NextOrderRecoveryMove(int skirmishAIId, int unitId, float x, float z)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->RecoveryMove(unitId, x, z);
+	}
+}
+
+void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (topic == COMMAND_UNIT_MOVE && found != nextOrders.end()) {
+		found->second->PlayerMove(unitId);
 	}
 }
 
