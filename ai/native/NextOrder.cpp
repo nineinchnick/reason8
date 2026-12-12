@@ -4185,17 +4185,16 @@ private:
 			if (contained == featureContents.end()) {
 				const float metal = resources[0] < 0 ? 0.f : engine->FeatureDef_getContainedResource(Id(), facts.defId, resources[0]);
 				const float energy = resources[1] < 0 ? 0.f : engine->FeatureDef_getContainedResource(Id(), facts.defId, resources[1]);
-				contained = featureContents.emplace(facts.defId, std::make_pair(metal, energy)).first;
+				const bool reclaimable = engine->FeatureDef_isReclaimable(Id(), facts.defId);
+				contained = featureContents.emplace(facts.defId, FeatureContents{metal, energy, reclaimable}).first;
 			}
 			const float left = std::clamp(engine->Feature_getReclaimLeft(Id(), id), 0.f, 1.f);
 			LiveFeature feature;
 			feature.id = id;
 			feature.x = facts.x;
 			feature.z = facts.z;
-			feature.metal = contained->second.first * left;
-			feature.energy = contained->second.second * left;
 			feature.wreck = facts.wreck;
-			cachedFeatures.push_back(feature);
+			contained->second.AppendIfEligible(cachedFeatures, feature, left);
 		}
 		cachedFeaturesFrame = currentFrame;
 		return cachedFeatures;
@@ -4521,7 +4520,7 @@ private:
 	EnemyExtractors enemyExtractors;  // spotted enemy extractors, remembered out of sight
 	std::unordered_set<int> worked;  // builders that have had work
 	std::unordered_map<int, FeatureFacts> featureFacts;
-	std::unordered_map<int, std::pair<float, float>> featureContents;  // metal and energy, by feature def
+	std::unordered_map<int, FeatureContents> featureContents;  // by feature definition
 	BatchTaken batchTaken;  // what the orders of the batch being decided took
 	bool entitiesLogged = false;  // the last decision's entities were logged
 	bool logInputs = false;  // the AI option log_inputs: inputs and entities lines
