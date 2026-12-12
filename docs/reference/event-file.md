@@ -214,8 +214,11 @@ The command governor
 `governor_minute`
 : A game minute: `minute` (from 1), `part` (the last one, cut short), the
   tally `seen`, `sent_at_once`, `sent_later`, `deferred`, `collapsed`,
-  `withdrawn`, `dropped`, `failed`, `actions`, `worst_delay` (frames), `held`,
-  and `action_frames`. Older files omit `withdrawn` and count it as zero.
+  `withdrawn`, `expired`, `dropped`, `failed`, `actions`, `worst_delay`
+  (frames), `held` and `action_frames`. The governor counts a direct army move
+  without Shift as `expired` in the minute it discards the move, even if the
+  AI gave the order in an earlier minute. It costs no action. The reader
+  treats missing `withdrawn` and `expired` fields in older files as zero.
 
 `governor_total`
 : At the end: the same tally, `by_topic` (commands by the engine's command

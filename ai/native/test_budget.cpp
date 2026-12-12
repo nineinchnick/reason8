@@ -269,6 +269,61 @@ void SupersedingOrderTakesTheHeldOnesPlace()
 	EXPECT(throttle.Total().worstDelay == 10);
 }
 
+void ExpiryKeepsInterveningOrdersAndTheNextAction()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	throttle.Submit(frame, 9, MOVE, false, false, 100);
+	frame = 1;
+	throttle.Submit(frame, 1, FIRE_STATE, false, false, 101, true);
+	throttle.Submit(frame, 1, MOVE, true, true, 102, false, 28);
+	throttle.Submit(frame, 1, QUEUED_MOVE, false, true, 103);
+	throttle.Submit(frame, 1, MOVE, true, true, 104, false, 0);  // stale on arrival
+	EXPECT(throttle.Held() == 3 && throttle.Total().collapsed == 0);
+	EXPECT(throttle.TakeMinute().expired == 1);
+
+	frame = 28;
+	throttle.Update(frame);
+	EXPECT(throttle.Held() == 3);
+	frame = 29;
+	throttle.Update(frame);  // 102 expires even behind the blocked setting
+	EXPECT(throttle.Held() == 2 && throttle.TakeMinute().expired == 1);
+	frame = 30;
+	throttle.Update(frame);  // expiry must not mark unit 1 as recently commanded
+	EXPECT((sent.ids == std::vector<int>{100, 101}));
+	EXPECT((throttle.Total().actionFrames == std::vector<int>{0, 30}));
+	frame = 31;
+	throttle.Update(frame);  // the setting now exempts the Shift order
+	EXPECT((sent.ids == std::vector<int>{100, 101, 103}));
+	EXPECT(!throttle.Holds(1) && throttle.TakeMinute().expired == 0);
+	const auto& total = throttle.Total();
+	EXPECT(total.seen == 5 && total.expired == 2 && total.deferred == 3);
+	EXPECT(total.sentAtOnce == 1 && total.sentLater == 2 && total.actions == 2);
+}
+
+void ReplacementAndLossDoNotAlsoExpire()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	throttle.Submit(frame, 9, FIRE_STATE, false, false, 100);
+	throttle.Submit(frame, 1, MOVE, true, true, 101, false, 10);
+	throttle.Submit(frame, 2, MOVE, true, true, 102, false, 10);
+	throttle.Submit(frame, 3, MOVE, true, true, 103, false, 29);
+	throttle.Submit(frame, 1, MOVE, true, true, 104, false, 30);
+	throttle.Withdraw(2);
+	frame = 11;
+	throttle.Update(frame);
+	EXPECT(throttle.Held() == 2 && throttle.Total().expired == 0);
+	frame = 30;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 104}));
+	EXPECT(!throttle.Held() && throttle.Total().expired == 1);
+	EXPECT(throttle.Total().collapsed == 1 && throttle.Total().withdrawn == 1);
+	EXPECT((throttle.Total().actionFrames == std::vector<int>{0, 30}));
+}
+
 void LargeFormationKeepsEveryUnit()
 {
 	int frame = 0;
@@ -482,6 +537,8 @@ int main()
 	FreeCommandsPassHeldOnes();
 	NewOrderCollapsesHeldOrders();
 	SupersedingOrderTakesTheHeldOnesPlace();
+	ExpiryKeepsInterveningOrdersAndTheNextAction();
+	ReplacementAndLossDoNotAlsoExpire();
 	LargeFormationKeepsEveryUnit();
 	StaysWithinTheBandUnderLoad();
 	HighPriorityBypassesMilitaryBacklog();

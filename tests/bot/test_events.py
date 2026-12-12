@@ -127,6 +127,7 @@ def test_the_event_file_and_the_engine_log_give_the_same_check():
     assert from_events["army_by_team"][1]["units_sent"] == 2
     assert from_events["governor_by_team"][1]["ok"]
     assert from_events["governor_by_team"][1]["total"]["withdrawn"] == 0
+    assert from_events["governor_by_team"][1]["total"]["expired"] == 0
     state = from_events["live_state_by_team"][1][0]
     assert state == from_log["live_state_by_team"][1][0]
     assert state["standing"] == {"armcom": 1, "armmex": 1}

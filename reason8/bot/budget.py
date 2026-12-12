@@ -91,6 +91,7 @@ TALLY = (
     "deferred",
     "collapsed",
     "withdrawn",
+    "expired",
     "dropped",
     "failed",
     "actions",
@@ -115,6 +116,7 @@ def new_team() -> dict:
 def read_tally(event: Event) -> dict[str, int]:
     tally = {name: getattr(event, name) for name in TALLY if getattr(event, name) is not None}
     tally.setdefault("withdrawn", 0)  # Older governors kept orders even after losing a unit.
+    tally.setdefault("expired", 0)  # Older governors sent moves past their deadlines.
     return tally
 
 
@@ -146,7 +148,7 @@ def check_team(team: dict) -> dict:
     """Whether one team's governor kept the budget and lost nothing, from its log lines.
 
     Every command the AI gave is sent (at once or later), replaced by a newer order to the
-    same unit while held (``collapsed``), withdrawn on loss of its unit, dropped, or still held
+    same unit while held (``collapsed``), withdrawn on unit loss, expired, dropped, or still held
     when the game ended. Only a dropped command is lost. The actions it logged are checked
     against the band's windows here, independently of the governor's own count.
     """
@@ -168,7 +170,7 @@ def check_team(team: dict) -> dict:
         result.update({"problems": problems, "ok": not problems})
         return result
     result["total"] = total
-    outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "dropped")
+    outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "expired", "dropped")
     sums = {
         name: sum(minute.get(name, 0) for minute in team["minutes"])
         for name in ("seen", *outcomes, "actions")

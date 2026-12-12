@@ -238,7 +238,7 @@ std::string Describe(const Tally& tally, std::size_t held)
 	return "seen " + std::to_string(tally.seen) + ", sent at once " + std::to_string(tally.sentAtOnce)
 		+ ", sent later " + std::to_string(tally.sentLater) + ", deferred " + std::to_string(tally.deferred)
 		+ ", collapsed " + std::to_string(tally.collapsed) + ", withdrawn " + std::to_string(tally.withdrawn)
-		+ ", dropped " + std::to_string(tally.dropped)
+		+ ", expired " + std::to_string(tally.expired) + ", dropped " + std::to_string(tally.dropped)
 		+ ", failed " + std::to_string(tally.failed) + ", actions " + std::to_string(tally.actions)
 		+ ", worst delay " + std::to_string(tally.worstDelay) + " frames, held " + std::to_string(held);
 }
@@ -252,6 +252,7 @@ void Fields(events::Event& event, const Tally& tally, std::size_t held)
 		.Int("deferred", tally.deferred)
 		.Int("collapsed", tally.collapsed)
 		.Int("withdrawn", tally.withdrawn)
+		.Int("expired", tally.expired)
 		.Int("dropped", tally.dropped)
 		.Int("failed", tally.failed)
 		.Int("actions", tally.actions)
@@ -415,8 +416,13 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
 	const bool supersedes = collapsible && (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) == 0;
 	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, common->unitId);
+	// Recoil replaces the live route even when the new MOVE will time out
+	// immediately. Only direct army moves in defer mode get this deadline.
+	const bool directArmyMove = governor.mode == Mode::DEFER && topic == COMMAND_UNIT_MOVE
+		&& supersedes && !highPriority;
+	const int deadline = directArmyMove ? static_cast<const SMoveUnitCommand*>(data)->timeOut : NO_DEADLINE;
 	return governor.throttle->Submit(
-		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority);
+		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority, deadline);
 }
 
 Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
