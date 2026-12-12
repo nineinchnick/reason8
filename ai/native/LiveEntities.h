@@ -94,6 +94,19 @@ inline bool IsAliveEnemy(int unitId, int frame, float health, const DyingUnits& 
 	return !dying.IsDying(unitId, frame) && health != 0.f;
 }
 
+/* Recoil returns an owner for allies and units in sight. A crashing plane
+ * can have negative health before UnitDestroyed, so health does not tell
+ * a neutral radar contact from a visible aircraft. */
+enum class NeutralContact { SKIP, RADAR, VISIBLE };
+
+inline NeutralContact NeutralMapContact(int owner, int team, int gaia, bool destroyed)
+{
+	if (destroyed || owner == team || owner == gaia) {
+		return NeutralContact::SKIP;
+	}
+	return owner < 0 ? NeutralContact::RADAR : NeutralContact::VISIBLE;
+}
+
 /* A unit as the team has it at the decision's state frame. */
 struct LiveUnit {
 	int id = -1;

@@ -37,7 +37,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(start, "short_name engine built_for options") \
 	KIND(notice, "code text") \
 	KIND(model, "role name file sha256 bytes read_seconds megabytes weights answers inputs " \
-		"skill skill_source batch_cap metal_spots first_spot_metal reaction_band state_format") \
+		"skill skill_source batch_cap metal_spots first_spot_metal reaction_band state_format map_awareness") \
 	KIND(factory_counts, "file unit_types") \
 	KIND(start_position, "map x z position role usual_spots distance reach") \
 	KIND(governor_mode, "mode band") \

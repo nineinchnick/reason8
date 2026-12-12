@@ -641,6 +641,19 @@ void V5ScalarsAndHistoryNormalizationMatchPython()
 	EXPECT(reason8::IsJob("reclaim_unit"));
 }
 
+void NeutralMapContactsFollowOwnershipUntilDestruction()
+{
+	using reason8::NeutralContact;
+	using reason8::NeutralMapContact;
+	// Team 3 sees team 2's planes, including a plane still on its pad.
+	EXPECT(NeutralMapContact(2, 3, 16, false) == NeutralContact::VISIBLE);
+	EXPECT(NeutralMapContact(3, 3, 16, false) == NeutralContact::SKIP);
+	EXPECT(NeutralMapContact(16, 3, 16, false) == NeutralContact::SKIP);
+	EXPECT(NeutralMapContact(-1, 3, 16, false) == NeutralContact::RADAR);
+	EXPECT(NeutralMapContact(2, 3, 16, true) == NeutralContact::SKIP);
+	EXPECT(NeutralMapContact(-1, 3, 16, true) == NeutralContact::SKIP);
+}
+
 void GlobalAwarenessScalarsMatchPython()
 {
 	const std::vector<reason8::GlobalAwarenessUnit> units = {
@@ -722,6 +735,7 @@ int main()
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();
+	NeutralMapContactsFollowOwnershipUntilDestruction();
 	GlobalAwarenessScalarsMatchPython();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);

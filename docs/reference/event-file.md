@@ -186,7 +186,10 @@ The file and the AIs:
   `inputs`, `skill`, `skill_source`, `batch_cap`, `metal_spots`,
   `first_spot_metal`; the army model's `weights`, `reaction_band`; the
   policy's and the army model's `state_format`, the state format of the
-  entities the library gives it ([`in-game.md`](in-game.md#the-entities)).
+  entities the library gives it ([`in-game.md`](in-game.md#the-entities)). The
+  policy's `map_awareness` flag says whether it reads the twelve map inputs
+  even if every logged value is zero. For older event files the checker uses
+  logged field names or the supplied policy file.
 
 `factory_counts`
 : `file`, `unit_types`.
