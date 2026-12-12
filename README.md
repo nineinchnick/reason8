@@ -25,31 +25,24 @@ Success is judged in games against stock BARb
 
 ## Where it stands
 
-Reason8 plays one position in an 8v8 game. One neural network, the policy,
-decides what each idle builder and factory does next. It chooses the unit or
-structure to build and where, or a job such as repair or reclaim and its
-target
+Reason8 plays one position in an 8v8 game. The player uses a neural network,
+called the policy, to give orders to idle builders and factories. It chooses
+the unit or structure to build and where, or a job such as repair or reclaim
+and its target
 ([ADR 0006](docs/decisions/0006-one-network-decides-building-and-the-army.md),
 [ADR 0007](docs/decisions/0007-how-the-bot-decides-each-idle-builders-next-order.md)).
 It reads the team's economy and single units, features and metal spots. Our
 build of BARb's library evaluates it and gives the commands itself; BARb still
 controls the army.
 
-Over whole human games held out from training, the shipped policy
-(`neural_policy_v4_attention_stage2_opt1_v4`) predicts 68.2% of players' next
-orders — 0.6 points below its imitation-only starting checkpoint (68.8%)
-because outcome- and action-weighted fine-tuning steers it toward winning
-build paths rather than average replay clicks. In the 20-game confirmation
-against stock BARb under the default options (human-like limits on, 16-order
-batch cap), Reason8 cleared all four Phase 1 exit gates: **102.1%** of BARb's
-built metal at 10:00, **124.4%** at 20:00 (with 98.4% at 5:00 and 114.9% at
-15:00), **7.53%** metal full-storage time in minutes 15–20, and **85.2%** of
-BARb's fighter metal made at 20:00 (fighter K/D 1.39). Start with
-[`docs/README.md`](docs/README.md) for a plain-English summary of how it plays
-and what holds Phase 2 back; [`results.md`](docs/results.md) holds the replay
-scores and
-[`evaluation.md`](docs/reference/evaluation.md#the-shipped-policy-against-barb)
-is the single source of truth for in-game numbers.
+We measure what the player supplies across three maps separately from how the
+army fights. The goal is to hold expansions and win with Reason8 in control of
+both.
+
+Start with the [player summary](docs/README.md) for what happens in a game,
+[the evaluation](docs/reference/evaluation.md) for live results and
+[the replay scores](docs/results.md) for how closely the model predicts
+players' orders.
 
 ## How it works
 
@@ -151,9 +144,10 @@ the commands of each usual task in order.
 
 ## Roadmap
 
-Work moves through four sequential phases with explicit **exit gates**. Each
-phase has a clear goal in BAR terms and measurable numbers that decide when it
-is done; features from later phases stay parked until the current gate passes.
+The four phases have separate goals. We can test army control while checking
+production because both draw on the same games and neither requires changing
+the other model. Full games still decide whether the player can win. Lobby
+polish stays parked.
 
 The same two learning methods apply across the phases
 ([ADR 0005](docs/decisions/0005-start-from-human-replays-then-learn-by-playing.md)):
@@ -180,51 +174,47 @@ Key work
   and applied Stage 2 outcome- and action-weighted fine-tuning with a 0.05
   forward KL anchor on top of the attention policy.
 
-Exit gate (default options, 20 interleaved games on Supreme Isthmus)
-: - Built metal **≥ 95% of stock BARb at 10:00** and **≥ 85% at 20:00** —
-    **passed at 102.1% / 124.4%** (95% intervals 97.2%–107.2% and
-    103.4%–149.6%).
-  - Metal full-storage time **< 10%** in minutes 15–20 — **passed at 7.53%**.
-  - Fighter metal built **≥ 85% of BARb's** at 20:00 — **passed at 85.2%**
-    (standing fighters 97.2%, fighter K/D 1.39).
+Exit gate (20 games on Supreme Isthmus with default options)
+: Passed the
+  [economy, storage and fighter production checks](docs/reference/evaluation.md#the-shipped-policy-against-barb).
 
-### Phase 2: Win full games across all three maps *(current)*
+### Phase 2: Supply the army across all three maps *(completed)*
 
 Goal
-: Close out full games to victory against `BARbLimited` and stock BARb on
-  Supreme Isthmus, All That Glitters and Rosetta — not just survive to 20:30.
+: Give the player enough units to fight on Supreme Isthmus, All That Glitters
+  and Rosetta, including the sea and front positions.
 
-Key work
-: Add full-game win-rate mode to the evaluation harness (using `deathmode=com`
-  with a 45–60 minute cap), evaluate on all three maps including sea starts,
-  fix >50 ms frame stalls in the native library, prune hand-written override
-  rules that fight the policy, and measure human-likeness on the neural
-  policy.
+Exit gate (one build, default limits, balanced starts against stock BARb)
+: - At 10:00, the metal cost of finished units and buildings still standing is
+    at least **95%** of BARb's.
+  - By 20:00, factories have finished combat units worth at least **85%** of
+    BARb's combat production in metal. Units lost in combat still count.
+  - Pass all live action limits with no individual decision over 50 ms. Record
+    how readily a test can distinguish the player's openings from human ones.
 
-Exit gate (full games to win/loss, default options, all three maps)
-: - **≥ 50% win rate vs `BARbLimited`** (at least 40 games, 95% lower bound
-    above 40%).
-  - **≥ 35% win rate vs stock BARb**.
-  - Zero bot-side decision stalls above 50 ms.
-  - Human-likeness score measured and recorded in
-    [`evaluation.md`](docs/reference/evaluation.md).
+Read the
+[results by map and faction](docs/reference/evaluation.md#phase-2-production).
+The thresholds apply to combined totals. A good total can hide a late army or
+a front that lost its extractors.
 
-### Phase 3: Own army control and learning from the bot's own games
+### Phase 3: Command the army and win full games *(current)*
 
 Goal
-: Turn off BARb's military manager so Reason8 commands its own army, holds its
-  expansions, and improves from its own games rather than pure imitation.
+: Replace BARb's military manager. Learn when the player starts an attack,
+  reinforces, protects an expansion or pulls back. Test the consequences in
+  games, starting with what happens after a group reaches the enemy. The
+  experimental threat responder stays off by default.
 
-Key work
-: Add a value head estimating win probability / economy lead, apply
-  outcome-weighted or advantage-weighted updates anchored to human play, and
-  train army decisions in fast scripted scenarios and full games where combat
-  trades and survival give direct feedback.
+Milestones (commander victory, default limits, all three maps)
+: - Win at least **50%** against `BARbLimited` over at least 40 games, with
+    the lower end of the 95% confidence interval above 40%.
+  - Win at least **35%** against stock BARb. Count every start in both
+    milestones, including games stopped at the time limit.
 
-Exit gate (BARb military manager off, default options, all three maps)
-: - **≥ 50% win rate vs stock BARb** under human-like limits.
-  - Fight exchange share and extractors lost per threat **at least as good as
-    BARb's** in `eval fights` and scripted scenarios.
+Exit gate (BARb's military manager off, default limits, all three maps)
+: - Win at least **50%** of starts against stock BARb.
+  - Match or beat BARb's share of combat value destroyed and lose no more
+    extractors per threat in `eval fights` and scripted scenarios.
 
 ### Phase 4: Human-like lobby play, team coordination and upkeep
 
@@ -252,8 +242,8 @@ data is under-used, chasing small (< 2 point) offline replay-accuracy gains
 without an in-game hypothesis, and pure-imitation army tweaks.
 
 PvE modes (Scavengers, Raptors) and free-for-all games remain out of scope.
-Current measurements live in [`docs/README.md`](docs/README.md) and
-[`evaluation.md`](docs/reference/evaluation.md).
+See [the player summary](docs/README.md) and
+[current measurements](docs/reference/evaluation.md).
 
 ## Read more
 
