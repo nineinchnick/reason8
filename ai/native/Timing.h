@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 namespace reason8 {
 
@@ -64,6 +65,37 @@ private:
 	std::array<std::uint64_t, BUCKETS> counts{};
 	std::uint64_t total = 0;
 	double largest = 0.0;
+};
+
+/* A report can fall between two decisions in one frame. Include the
+ * running sum in the report, but keep accumulating until the frame changes. */
+class DecisionFrameTimes {
+public:
+	void Add(int frame, double milliseconds)
+	{
+		if (current != frame) {
+			if (current) {
+				completed.Add(elapsed);
+			}
+			current = frame;
+			elapsed = 0.0;
+		}
+		elapsed += milliseconds;
+	}
+
+	TimeHistogram Snapshot() const
+	{
+		TimeHistogram result = completed;
+		if (current) {
+			result.Add(elapsed);
+		}
+		return result;
+	}
+
+private:
+	TimeHistogram completed;
+	std::optional<int> current;
+	double elapsed = 0.0;
 };
 
 }  // namespace reason8

@@ -813,6 +813,24 @@ void AWidenedPolicySiteSearchSkipsTheInnerRing()
 	}
 }
 
+void ReportsIncludeTheLastDecisionFrameOnce()
+{
+	reason8::DecisionFrameTimes times;
+	EXPECT(times.Snapshot().Count() == 0);
+	times.Add(0, 4.0);
+	EXPECT(times.Snapshot().Count() == 1 && times.Snapshot().Largest() == 4.0);
+	times.Add(0, 2.0);
+	times.Add(45, 28.0);
+	const auto partial = times.Snapshot();
+	EXPECT(partial.Count() == 2 && partial.Largest() == 28.0);
+	times.Add(45, 27.0);
+	const auto final = times.Snapshot();
+	EXPECT(final.Count() == 2 && final.Largest() == 55.0);
+	EXPECT(final.Quantile(0.5) >= 6.0 && final.Quantile(0.5) <= 6.3);
+	EXPECT(final.Quantile(0.99) == 55.0);
+	EXPECT(times.Snapshot().Count() == 2 && partial.Largest() == 28.0);
+}
+
 void TimesAreKeptInFixedMemory()
 {
 	reason8::TimeHistogram times;
@@ -1089,6 +1107,7 @@ int main()
 	SiteSearchIsBudgetedInPlacesExamined();
 	ASiteSearchRunsInBudgetedRings();
 	AWidenedPolicySiteSearchSkipsTheInnerRing();
+	ReportsIncludeTheLastDecisionFrameOnce();
 	TimesAreKeptInFixedMemory();
 	ADamagedTableMakesNoHugeOrder();
 	UnitsAreQueuedAsAPlayerClicksThem();

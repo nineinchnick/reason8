@@ -900,14 +900,7 @@ public:
 	{
 		const int frame = circuit->GetLastFrame();
 		decisionTimes.Add(milliseconds);
-		if (frame != timedFrame) {
-			if (timedFrame >= 0) {
-				frameTimes.Add(frameTime);
-			}
-			timedFrame = frame;
-			frameTime = 0.0;
-		}
-		frameTime += milliseconds;
+		decisionFrameTimes.Add(frame, milliseconds);
 		if (decisionTimes.Count() % TIMES_LOGGED_EVERY != 0) {
 			return;
 		}
@@ -918,6 +911,7 @@ public:
 	 * decisions, and at the end of the game (`final`), in the events only. */
 	void LogTimes(bool final)
 	{
+		const TimeHistogram frameTimes = decisionFrameTimes.Snapshot();
 		Event(events::Kind::decision_times)
 			.Bool("final", final)
 			.Int("decisions", decisionTimes.Count())
@@ -4599,9 +4593,7 @@ private:
 	long ordersCarried = 0;
 	long waitsGiven = 0;
 	TimeHistogram decisionTimes;  // milliseconds of every decision
-	TimeHistogram frameTimes;  // milliseconds of every frame's decisions, but the current frame's
-	int timedFrame = -1;
-	double frameTime = 0.0;
+	DecisionFrameTimes decisionFrameTimes;
 };
 
 std::unordered_map<int, std::unique_ptr<NextOrders>> nextOrders;
