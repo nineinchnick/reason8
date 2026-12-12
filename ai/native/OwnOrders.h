@@ -20,6 +20,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <string>
 #include <utility>
@@ -84,7 +85,8 @@ inline const char* CommandName(Command command)
 /* How an order ended. */
 enum class End {
 	DONE,             // built, or the job's target is repaired, reclaimed, resurrected or gone
-	UNFINISHED,       // the builder is idle and what it started is still under construction
+	UNFINISHED,       // the builder is idle with one or more structures unfinished
+	INTERRUPTED,      // a replacement command removed queued sites
 	NOTHING_STARTED,  // a build that started nothing: the engine refused the site
 	STUCK,            // no progress for STUCK_FRAMES: stopped
 	TIMED_OUT,        // a guard that lasted GUARD_FRAMES, a wait that was waited out
@@ -105,6 +107,7 @@ inline const char* EndName(End end)
 	switch (end) {
 		case End::DONE: return "done";
 		case End::UNFINISHED: return "unfinished";
+		case End::INTERRUPTED: return "interrupted";
 		case End::NOTHING_STARTED: return "nothing started";
 		case End::STUCK: return "stuck";
 		case End::TIMED_OUT: return "timed out";
@@ -280,6 +283,9 @@ struct OwnOrder {
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused
 	int startedUnit = -1;  // BUILD: what it started, once the engine created it
+	float siteX = 0.f;     // structure centre after the engine snaps it to the build grid
+	float siteZ = 0.f;
+	bool finished = false;  // the engine finished this particular structure
 	std::vector<RankedPlace> ranked;  // the policy's places or spots, most likely first
 	std::vector<std::pair<float, float>> refused;  // places the engine refused for it
 
@@ -290,6 +296,148 @@ struct OwnOrder {
 
 	bool IsBuild() const { return command == Command::BUILD; }
 	bool IsStructure() const { return command == Command::BUILD && pick != Pick::TARGET; }
+};
+
+/* The queue can contain the original build coordinates or the snapped
+ * centre. Units of the same type at different sites are distinct orders. */
+struct SiteCommand {
+	int id;
+	float x;
+	float z;
+	bool shifted = false;
+
+	bool Matches(const OwnOrder& order) const
+	{
+		return id < 0 && order.IsStructure() && id == order.commandId
+			&& ((x == order.x && z == order.z) || (x == order.siteX && z == order.siteZ));
+	}
+};
+
+inline OwnOrder* StartedSite(OwnOrder& first, std::vector<OwnOrder>& batch, SiteCommand created,
+	const SiteCommand* active = nullptr)
+{
+	// Unit_getPos reports the model centre. For a gantry it can be a
+	// whole build square away. Prefer the actual builder's command.
+	if (active && active->id == created.id) {
+		created = *active;
+	} else {
+		created.x = OnBuildGrid(created.x);
+		created.z = OnBuildGrid(created.z);
+	}
+	const auto matches = [&](const OwnOrder& order) {
+		return order.startedUnit < 0 && created.Matches(order);
+	};
+	if (matches(first)) {
+		return &first;
+	}
+	const auto found = std::find_if(batch.begin(), batch.end(), matches);
+	return found == batch.end() ? nullptr : &*found;
+}
+
+/* A destroyed unit's id can be reused for a different site in this batch.
+ * Only finish the site recorded for the latest creation of that id. */
+struct StartedConstruction {
+	int builderId;
+	std::size_t position;  // 0 is the first order
+
+	void Finish(OwnOrder& first, std::vector<OwnOrder>& batch, int unitId) const
+	{
+		if (position <= batch.size()) {
+			OwnOrder& site = position == 0 ? first : batch[position - 1];
+			if (site.startedUnit == unitId) {
+				site.finished = true;
+			}
+		}
+	}
+};
+
+struct Construction {
+	int planned = 0;
+	int started = 0;
+	int finished = 0;
+
+	void Count(const OwnOrder& order, std::optional<End> ally = std::nullopt)
+	{
+		if (order.IsStructure()) {
+			++planned;
+			started += order.startedUnit >= 0 || ally.has_value();
+			finished += order.finished || ally == End::DONE;
+		}
+	}
+
+	End Outcome(bool interrupted) const
+	{
+		if (finished == planned) {
+			return End::DONE;
+		}
+		if (interrupted) {
+			return End::INTERRUPTED;
+		}
+		return started > 0 ? End::UNFINISHED : End::NOTHING_STARTED;
+	}
+};
+
+constexpr int MOVE_COMMAND_ID = 10;
+
+/* A move in front of the builds can be temporary. Only a lone move
+ * replacing sites we actually saw in this builder's queue interrupts them.
+ * Track the ordered subsequence because the game can reject one site. */
+struct ConstructionQueue {
+	int size = -1;
+	int headTag = -1;
+	int remaining = 0;
+	int deferredUntil = -1;
+	bool interrupted = false;
+	bool playerMove = false;
+	float recoveryX = -1.f;
+	float recoveryZ = -1.f;
+
+	/* Idle can arrive between deferred commands, even after the last was
+	 * released but before it reached the engine. Use the existing lost-command
+	 * grace period until we see that last site. */
+	bool Pending(int frame, bool held) const { return held || frame < deferredUntil; }
+
+	/* A move that expires on delivery is already gone when the engine
+	 * reports its finish. Its topic survives, but its position does not. */
+	const char* ReplacedByMove(const SiteCommand* move)
+	{
+		interrupted = true;
+		if (playerMove) {
+			return "player";
+		}
+		const bool recovery = recoveryX >= 0.f && (!move || (move->x == recoveryX && move->z == recoveryZ));
+		return recovery ? "barb_recovery" : "unknown";
+	}
+
+	const char* Observe(const OwnOrder& first, const std::vector<OwnOrder>& batch,
+		const std::vector<SiteCommand>& queued, bool held)
+	{
+		// A Shift move can become the sole command after the last build
+		// finishes or is refused. It never replaced that build.
+		if (remaining > 0 && !held && queued.size() == 1
+			&& queued.front().id == MOVE_COMMAND_ID && !queued.front().shifted) {
+			return ReplacedByMove(&queued.front());
+		}
+		playerMove = false;
+		remaining = 0;
+		std::size_t next = 0;
+		for (const SiteCommand& command : queued) {
+			if (command.id >= 0) {
+				continue;
+			}
+			for (std::size_t index = next; index <= batch.size(); ++index) {
+				if (command.Matches(index == 0 ? first : batch[index - 1])) {
+					++remaining;
+					next = index + 1;
+					if (index == batch.size()) {
+						deferredUntil = -1;  // the last Shift order arrived
+					}
+					break;
+				}
+			}
+		}
+		return nullptr;
+	}
 };
 
 /* Whether no order of a batch may come after `order`: a guard never finishes
@@ -343,6 +491,19 @@ inline int UnitsStarted(const OwnOrder& first, const std::vector<OwnOrder>& batc
 		started += units(queued);
 	}
 	return started;
+}
+
+/* Only finished sites of a partial batch count towards the next reaction
+ * delay. A retreat or a lost builder never schedules a wait. */
+inline int ReactionUnits(const OwnOrder& first, const std::vector<OwnOrder>& batch, End end, int finishedSites)
+{
+	if (end == End::INTERRUPTED || end == End::UNFINISHED || end == End::STUCK) {
+		return finishedSites;
+	}
+	if (end == End::DONE || ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && first.command == Command::GUARD)) {
+		return UnitsStarted(first, batch);
+	}
+	return 0;
 }
 
 /* Which order of a batch sets its builder's build priority, a state of the

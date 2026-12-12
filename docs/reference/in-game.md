@@ -344,8 +344,10 @@ Our changes to BARb's own files
   live state; pass every update and each idle event to the next order, for the
   model's inputs, each unit-created event, for what the bot's own build orders
   started, and each command-finished event, for the commands that reached
-  their units) and four in `InitScript.cpp` (register the live state and the
-  next order), as patches in `ai/native`; the rest is new files.
+  their units). `InitScript.cpp` registers the live state and the next order.
+  `OrderEvents.patch` passes structure finishes and player commands from
+  `CircuitAI.cpp` and records the recovery move requested in `UnitTask.cpp`.
+  These patches live in `ai/native`.
 
 [Governor measurements](../research/command-governor.md).
 
@@ -398,8 +400,9 @@ Reaction delays
   and gives the unit a wait task; past the last phase, 10 minutes, it keeps
   the last one. A batch is how many tasks one look gives a unit, drawn around
   what players start between two idle events: about six units for a factory,
-  one or two structures for a builder. Only a finished task uses up the batch,
-  so a unit taking back a task it dropped adds no delay. The AI option
+  one or two structures for a builder. If a builder finishes only part of a
+  construction queue, only the finished sites count towards its next delay. A
+  retreat or the loss of the builder schedules no wait. The AI option
   `reaction_delays=off` gives idle units their next task at once.
   `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
   same limits: it has no model in its folder, so BARb decides every order.
@@ -696,7 +699,18 @@ Following it
   before that the event is from before the command. A command the game denies
   never shows (the game's Lua denies an extractor on a spot where another
   stands elsewhere): a builder with no command 3 s after the governor let its
-  commands go is idle all the same.
+  commands go is idle all the same. An idle event between deferred commands
+  does not end a batch.
+
+Interrupted construction
+: The library matches build commands and new structures by type and site,
+  allowing for the engine snapping the site to the build grid. It follows each
+  new unit to its finish. If a lone move replaces queued sites, the library
+  frees the builder's claims immediately and lets the move run. It records the
+  source when it can identify a player command or BARb's recovery move. The
+  builder goes idle with the batch interrupted, without retrying the cancelled
+  sites. A temporary move ahead of the same builds leaves the queue intact.
+  The order history still records the orders sent.
 
 Carried out
 : An order is carried out once it has lasted a second, or once the builder is

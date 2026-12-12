@@ -278,6 +278,171 @@ void ACommandOfTheBatchIsTheOrdersToo()
 	EXPECT(reason8::EngineCommandId(reason8::Command::HELP_BUILD, 0) == reason8::EngineCommandId(reason8::Command::REPAIR, 0));
 }
 
+void ConstructionNeedsEverySiteToFinish()
+{
+	using reason8::Construction;
+	using reason8::ConstructionQueue;
+	using reason8::End;
+	using reason8::ReactionUnits;
+	using reason8::SiteCommand;
+
+	OwnOrder first;
+	first.command = reason8::Command::BUILD;
+	first.pick = Pick::SITE;
+	first.commandId = -249;
+	first.x = 4336;
+	first.z = 7344;
+	first.siteX = 4344;
+	first.siteZ = 7352;
+	std::vector<OwnOrder> batch{first, first};
+	batch[0].x = 4416;
+	batch[0].siteX = 4424;
+	batch[1].z = 6992;
+	batch[1].siteZ = 7000;
+	const SiteCommand one{-249, 4336, 7344};
+	const SiteCommand two{-249, 4416, 7344};
+	const SiteCommand three{-249, 4336, 6992};
+	const SiteCommand move{reason8::MOVE_COMMAND_ID, 4500, 7500};
+	ConstructionQueue queue;
+	EXPECT(!queue.Observe(first, batch, {one, two, three}, false));
+	EXPECT(queue.remaining == 3);
+	EXPECT(reason8::StartedSite(first, batch, {-250, 4336, 7344}) == nullptr);
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4336, 7500}) == nullptr);
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4424, 7352}) == &batch[0]);
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4424, 7350}) == &batch[0]);  // model centre offset
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4424, 7336}) == nullptr);  // adjacent build site
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4344, 7352}) == &first);
+	// The active command identifies the exact site even for an offset model.
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4344, 7336}, &one) == &first);
+	EXPECT(reason8::StartedSite(first, batch, {-249, 4419, 7352}, &two) == &batch[0]);
+	EXPECT(reason8::StartedSite(first, batch, {-250, 4344, 7336}, &one) == nullptr);
+	OwnOrder lost = first;
+	lost.startedUnit = 71;
+	std::vector<OwnOrder> reused{lost};
+	reason8::StartedConstruction{42, 1}.Finish(lost, reused, 71);
+	EXPECT(!lost.finished && reused[0].finished);
+	first.startedUnit = 18930;
+	reason8::StartedConstruction{42, 0}.Finish(first, batch, 18930);
+	EXPECT(reason8::StartedSite(first, batch, one) == nullptr);
+	EXPECT(!queue.Observe(first, batch, {two, three}, false));
+	EXPECT(queue.remaining == 2);
+	batch[0].startedUnit = 71;
+	reason8::StartedConstruction{42, 1}.Finish(first, batch, 71);
+	EXPECT(!queue.Observe(first, batch, {move, three}, false));  // a temporary move
+	EXPECT(queue.remaining == 1 && !queue.interrupted);
+
+	Construction progress;
+	progress.Count(first);
+	progress.Count(batch[0]);
+	progress.Count(batch[1]);
+	EXPECT(progress.Outcome(false) == End::UNFINISHED);
+	ConstructionQueue redirect = queue;
+	redirect.playerMove = true;
+	const char* player = redirect.Observe(first, batch, {move}, false);
+	EXPECT(player && std::string(player) == "player");
+	queue.recoveryX = move.x;
+	queue.recoveryZ = move.z;
+	ConstructionQueue expired = queue;
+	EXPECT(std::string(expired.ReplacedByMove(nullptr)) == "barb_recovery");
+	EXPECT(progress.Outcome(expired.interrupted) == End::INTERRUPTED);
+	const char* recovery = queue.Observe(first, batch, {move}, false);
+	EXPECT(recovery && std::string(recovery) == "barb_recovery");
+	EXPECT(progress.Outcome(queue.interrupted) == End::INTERRUPTED);
+	EXPECT(ReactionUnits(first, batch, End::INTERRUPTED, progress.finished) == 2);
+	EXPECT(ReactionUnits(first, batch, End::STUCK, progress.finished) == 2);
+	EXPECT(ReactionUnits(first, batch, End::RETREATED, progress.finished) == 0);
+	EXPECT(ReactionUnits(first, batch, End::DESTROYED, progress.finished) == 0);
+	EXPECT(ReactionUnits(first, batch, End::GIVEN, progress.finished) == 0);
+
+	// Same commands without the move. A start alone is still unfinished.
+	batch[1].startedUnit = 76;
+	Construction partial;
+	partial.Count(first);
+	partial.Count(batch[0]);
+	partial.Count(batch[1]);
+	EXPECT(partial.started == 3 && partial.finished == 2);
+	EXPECT(partial.Outcome(false) == End::UNFINISHED);
+	EXPECT(ReactionUnits(first, batch, End::UNFINISHED, partial.finished) == 2);
+	reason8::StartedConstruction{42, 2}.Finish(first, batch, 76);
+	Construction complete;
+	complete.Count(first);
+	complete.Count(batch[0]);
+	complete.Count(batch[1]);
+	EXPECT(complete.Outcome(false) == End::DONE);
+	EXPECT(ReactionUnits(first, batch, End::DONE, complete.finished) == 3);
+}
+
+void DeferredConstructionAndRedirects()
+{
+	using reason8::End;
+	OwnOrder build;
+	build.command = reason8::Command::BUILD;
+	build.pick = Pick::SPOT;
+	build.commandId = -12;
+	build.x = 128;
+	build.z = 256;
+	OwnOrder job;
+	job.command = reason8::Command::REPAIR;
+	reason8::ConstructionQueue queue;
+	const reason8::SiteCommand move{reason8::MOVE_COMMAND_ID, 64, 128};
+	const reason8::SiteCommand site{-12, 128, 256};
+	EXPECT(!queue.Observe(job, {build}, {{-12, 128, 288}}, false));  // same type elsewhere
+	EXPECT(!queue.Observe(job, {build}, {move}, false));
+	EXPECT(!queue.interrupted);
+	queue.deferredUntil = 100 + reason8::LOST_FRAMES;
+	EXPECT(queue.Pending(100, true));
+	EXPECT(queue.Pending(101, false));  // released, still in transit
+	EXPECT(!queue.Pending(100 + reason8::LOST_FRAMES, false));
+	EXPECT(!queue.Observe(job, {build}, {site}, false));
+	EXPECT(!queue.Pending(110, false));  // the Shift order arrived
+	reason8::ConstructionQueue appended = queue;
+	const reason8::SiteCommand waypoint{reason8::MOVE_COMMAND_ID, 64, 128, true};
+	EXPECT(!appended.Observe(job, {build}, {site, waypoint}, false));
+	// A replacement can expire before another queue snapshot. Until the
+	// build finishes, its queued waypoint does not protect it from a redirect.
+	auto expired = appended;
+	EXPECT(expired.remaining == 1);
+	EXPECT(expired.ReplacedByMove(nullptr) && expired.interrupted);
+	// At build completion, refresh the queue before the waypoint can finish.
+	EXPECT(!appended.Observe(job, {build}, {waypoint}, false));
+	EXPECT(!appended.interrupted && appended.remaining == 0);
+	const char* source = queue.Observe(job, {build}, {move}, false);
+	EXPECT(source && std::string(source) == "unknown");
+	reason8::Construction nothing;
+	nothing.Count(job);
+	nothing.Count(build);
+	EXPECT(nothing.Outcome(false) == End::NOTHING_STARTED);
+	EXPECT(nothing.Outcome(queue.interrupted) == End::INTERRUPTED);  // no placement retry
+	EXPECT(reason8::ReactionUnits(job, {build}, End::INTERRUPTED, nothing.finished) == 0);
+	reason8::Construction ally;
+	ally.Count(build, End::DONE);
+	EXPECT(ally.Outcome(false) == End::DONE);
+}
+
+void ALongDragTracksTheEntireRemainingQueue()
+{
+	OwnOrder first;
+	first.command = reason8::Command::BUILD;
+	first.pick = Pick::SITE;
+	first.commandId = -12;
+	first.x = 128;
+	first.z = 256;
+	std::vector<OwnOrder> batch;
+	std::vector<reason8::SiteCommand> remaining;
+	for (int index = 1; index < 16; ++index) {
+		OwnOrder site = first;
+		site.x += 64 * index;
+		batch.push_back(site);
+		remaining.push_back({site.commandId, site.x, site.z});
+	}
+	reason8::ConstructionQueue queue;
+	EXPECT(!queue.Observe(first, batch, remaining, false));
+	EXPECT(queue.remaining == 15);
+	const reason8::SiteCommand move{reason8::MOVE_COMMAND_ID, 64, 128};
+	EXPECT(queue.Observe(first, batch, {move}, false) != nullptr);
+	EXPECT(queue.interrupted && queue.remaining == 15);
+}
+
 void ASpotOrFeatureGoesToOneOrder()
 {
 	Claims claims;
@@ -892,6 +1057,9 @@ int main()
 	ACommandFromBeforeIsNotTheOrders();
 	AFinishedCommandWasWithTheUnit();
 	ACommandOfTheBatchIsTheOrdersToo();
+	ConstructionNeedsEverySiteToFinish();
+	DeferredConstructionAndRedirects();
+	ALongDragTracksTheEntireRemainingQueue();
 	ASpotOrFeatureGoesToOneOrder();
 	PlannedSitesDoNotOverlap();
 	ARefusedPlaceIsLeftOutForAWhile();

@@ -174,10 +174,12 @@ The file and the AIs:
   `event_file`).
 
 `notice`
-: A refusal or a missing file: `code` (`no_model`, `policy_unreadable`,
-  `no_factory_counts`, `army_off`, `army_missing`, `army_unreadable`,
-  `no_reaction_delays`, `engine_mismatch`, `inputs_on`, `inputs_off` (the AI
-  option `log_inputs`)) and `text`.
+: A message with `code` and `text`. The codes include `no_model`,
+  `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
+  `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
+  `inputs_off` (the AI option `log_inputs`). For `construction_interrupted`,
+  the text gives the builder, the source of the move (`barb_recovery`,
+  `player` or `unknown`) and how many queued sites it replaced.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -305,13 +307,17 @@ gone only `unit`:
 
 `carried_out`
 : `answer`, `chosen_frame`, `queued` (an order queued after the batch's
-  first).
+  first). This records an order in the player's history. Construction at that
+  site can still be interrupted.
 
 `order_ended`
-: `answer`, `end` (`done`, `unfinished`, `nothing_started`, `stuck`,
-  `timed_out`, `not_needed`, `destroyed`, `given`), `lasted` (frames).
-  `given`: the builder went to another team, given away (the tech seat's
-  second-tier builders) or captured.
+: `answer`, `end` (`done`, `unfinished`, `interrupted`, `nothing_started`,
+  `stuck`, `timed_out`, `not_needed`, `retreated`, `destroyed`, `given`),
+  `lasted` (frames). For a builder's construction batch, `done` requires all
+  its sites to finish. A move that replaced remaining sites ends the batch as
+  `interrupted` when the builder goes idle. A builder handed to BARb to
+  retreat ends as `retreated`. A builder given away or captured ends as
+  `given`.
 
 `placed_again`
 : A build that started nothing, at another place: `answer`, `attempt`,

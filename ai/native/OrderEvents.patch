@@ -1,0 +1,28 @@
+diff --git a/src/circuit/CircuitAI.cpp b/src/circuit/CircuitAI.cpp
+index 4051744..a62a0b1 100644
+--- a/src/circuit/CircuitAI.cpp
++++ b/src/circuit/CircuitAI.cpp
+@@ -8,2 +8,3 @@
+ #include "CircuitAI.h"
++#include "../NextOrder.h"  // Reason8
+ #include "scheduler/Scheduler.h"
+@@ -274,1 +275,2 @@ int CCircuitAI::HandleGameEvent(int topic, const void* data)
+-				ret = (unit != nullptr) ? this->UnitFinished(unit) : ERROR_UNIT_FINISHED;
++				reason8::NextOrderUnitFinished(skirmishAIId, evt->unit);  // Reason8
++				ret = (unit != nullptr) ? this->UnitFinished(unit) : ERROR_UNIT_FINISHED;
+@@ -402,1 +404,2 @@ int CCircuitAI::HandleGameEvent(int topic, const void* data)
+-				units.push_back(GetTeamUnit(evt->unitIds[i]));
++				units.push_back(GetTeamUnit(evt->unitIds[i]));
++				reason8::NextOrderPlayerCommand(skirmishAIId, evt->unitIds[i], evt->commandTopicId);  // Reason8
+diff --git a/src/circuit/task/UnitTask.cpp b/src/circuit/task/UnitTask.cpp
+index 204c113..35c55a7 100644
+--- a/src/circuit/task/UnitTask.cpp
++++ b/src/circuit/task/UnitTask.cpp
+@@ -8,2 +8,3 @@
+ #include "task/UnitTask.h"
++#include "../../NextOrder.h"  // Reason8
+ #include "task/IdleTask.h"
+@@ -124,1 +125,2 @@ void IUnitTask::OnUnitMoveFailed(CCircuitUnit* unit)
+-		unit->CmdMoveTo(pos, UNIT_CMD_OPTION, frame + FRAMES_PER_SEC);
++		unit->CmdMoveTo(pos, UNIT_CMD_OPTION, frame + FRAMES_PER_SEC);
++		reason8::NextOrderRecoveryMove(circuit->GetSkirmishAIId(), unit->GetId(), pos.x, pos.z);  // Reason8
