@@ -13,10 +13,12 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from itertools import groupby
+from pathlib import Path
 from typing import Literal
 
 import polars as pl
 
+from reason8.context import views_sql
 from reason8.context.builders import command_units
 from reason8.context.table import state_dir, state_stem
 from reason8.headless import tables as state_tables
@@ -110,6 +112,29 @@ def replay_frames(replay: str, *, end_frame: int) -> Iterator[CommandFrame]:
     )
 
 
+def _available(
+    packets: pl.DataFrame, changes: pl.DataFrame
+) -> dict[tuple[int, int], dict[int, Constructor]]:
+    """Each team's constructors before each command frame, in order of joining it."""
+    changes = changes.with_row_index("event_order")
+    finishes = changes.filter(pl.col("kind") == "finished").select(
+        "event_order", "unit_id", "frame", "unit_def"
+    )
+    constructors = {
+        index: Constructor(unit_id, frame, name)
+        for index, unit_id, frame, name in finishes.iter_rows()
+    }
+    available = defaultdict(dict)
+    with views_sql.temporary_database() as connection:
+        views_sql.table_of(connection, "moments", packets.select("frame", "team").unique())
+        views_sql.table_of(connection, "changes", changes.drop("unit_def"))
+        query = Path(__file__).parent / "sql" / "construction" / "available.sql"
+        for frame, team, finish in connection.execute(query.read_text()).fetchall():
+            unit = constructors[finish]
+            available[frame, team][unit.unit_id] = unit
+    return available
+
+
 def command_frames(
     commands: pl.LazyFrame,
     selections: pl.LazyFrame,
@@ -168,23 +193,10 @@ def command_frames(
         .select("frame", "kind", "team", "from_team", "unit_id", "unit_def")
         .sort("frame", maintain_order=True)
         .collect()
-        .iter_rows()
     )
-    change = next(changes, None)
-    owned: dict[int, dict[int, Constructor]] = defaultdict(dict)
+    by_moment = _available(packets, changes)
     for (frame, team, player), group in groupby(packets.iter_rows(), key=lambda row: row[:3]):
-        while change is not None and change[0] < frame:
-            at, kind, owner, previous, unit_id, name = change
-            if kind == "finished":
-                owned[owner][unit_id] = Constructor(unit_id, at, name)
-            elif kind == "given":
-                transferred = owned[previous].pop(unit_id, None)
-                if transferred is not None:
-                    owned[owner][unit_id] = transferred
-            else:
-                owned[owner].pop(unit_id, None)
-            change = next(changes, None)
-        available = owned[team]
+        available = by_moment[frame, team]
         orders = []
         for _, _, _, seq, command, code, targets, params, options, inserted in group:
             selection = tuple(sorted(set(targets)))

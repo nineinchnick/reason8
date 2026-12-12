@@ -3,7 +3,7 @@
 import polars as pl
 import pytest
 
-from reason8.context.construction import command_frames, decision_frames
+from reason8.context.construction import Constructor, command_frames, decision_frames
 from reason8.replays.tables import INTERNAL, SHIFT
 
 GAME = pl.DataFrame(
@@ -131,6 +131,70 @@ def test_use_previous_frame_for_completion_transfer_loss_and_reused_id():
     assert frames[1].orders[0].constructors == frames[2].orders[0].constructors
     assert frames[-1].orders[0].constructors != frames[1].orders[0].constructors
     assert frames[0].available == frames[4].available
+
+
+def test_same_frame_transfers_keep_event_order_and_original_completion():
+    before, during, after, other = read(
+        order(0, 2, [1]),
+        order(8, 4, [1, 2]),
+        order(9, 6, [1, 2]),
+        order(9, 8, [1], team=1, player=1),
+        extra=[
+            (8, "given", 1, 0, 1, "commander"),
+            (8, "finished", 0, None, 7, "constructor"),
+            (8, "given", 0, 1, 1, "commander"),
+            (8, "given", 1, 0, 7, "constructor"),
+            (8, "destroyed", 1, None, 7, "constructor"),
+        ],
+    )
+    assert before.available == other.available == ()
+    commander = Constructor(1, 0, "commander")
+    builder = Constructor(2, 5, "constructor")
+    assert during.available == (commander, builder)
+    assert after.available == (builder, commander)
+    assert after.orders[0].constructors == (commander, builder)
+
+
+def test_giving_an_unfinished_unit_cannot_revive_a_previous_life():
+    before, waiting, complete = read(
+        order(8, 2, [2]),
+        order(9, 4, [2], team=1, player=1),
+        order(10, 6, [2], team=1, player=1),
+        extra=[
+            (8, "destroyed", 0, None, 2, "constructor"),
+            (8, "created", 0, None, 2, "commander"),
+            (8, "given", 1, 0, 2, "commander"),
+            (9, "finished", 1, None, 2, "commander"),
+        ],
+    )
+    assert before.orders[0].constructors == (Constructor(2, 5, "constructor"),)
+    assert waiting.available == ()
+    assert complete.available == (Constructor(2, 9, "commander"),)
+
+
+def test_duplicate_transfer_cannot_change_when_a_constructor_joined_the_team():
+    (frame,) = read(
+        order(10, 2, [1, 2], team=1, player=1),
+        extra=[
+            (8, "given", 1, 0, 2, "constructor"),
+            (8, "given", 1, 0, 1, "commander"),
+            (8, "given", 1, 0, 2, "constructor"),
+        ],
+    )
+    assert frame.available == (Constructor(2, 5, "constructor"), Constructor(1, 0, "commander"))
+
+
+def test_repeated_finish_updates_the_identity_in_place_even_across_a_transfer():
+    before, after = read(
+        order(8, 2, [1]),
+        order(9, 4, [1], team=1, player=1),
+        extra=[
+            (7, "finished", 0, None, 1, "commander"),
+            (8, "given", 1, 0, 1, "commander"),
+        ],
+    )
+    assert before.available == (Constructor(1, 7, "commander"), Constructor(2, 5, "constructor"))
+    assert after.available == before.orders[0].constructors == (Constructor(1, 7, "commander"),)
 
 
 @pytest.mark.parametrize(
