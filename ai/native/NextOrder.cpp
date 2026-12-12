@@ -3191,7 +3191,7 @@ private:
 			+ "; batches of at most " + std::to_string(batchCap));
 		events::Event event = Event(events::Kind::model);
 		ModelFields(event, "policy", found->Name(), POLICY_FILE, policyPath, loaded, seconds, found->Bytes());
-		event.Int("state_format", found->StateFormat());
+		event.Int("state_format", found->StateFormat()).Bool("map_awareness", hasMapAwareness);
 		event.Int("weights", found->Weights())
 			.Int("answers", found->Answers().size())
 			.Int("inputs", found->NumericNames().size() + found->Categorical().size());
@@ -3229,6 +3229,7 @@ private:
 				types.insert(name.substr(prefix.size()));
 			}
 			hasSkill = hasSkill || name == "skill";
+			hasMapAwareness = hasMapAwareness || name == "ally_air";
 			inputNames.emplace_back(name, false);
 		}
 		for (const auto& [name, values] : loaded->Categorical()) {
@@ -3511,6 +3512,39 @@ private:
 		return unitFacts.emplace(defId, facts).first->second;
 	}
 
+	/* BAR marks units neutral during early construction, aircraft on the pad
+	 * and aircraft crashing. Recoil excludes them from both the friendly and
+	 * enemy lists. Replay map counts follow ownership until destruction.
+	 * Include the separate sensor list only here, never as order targets. */
+	void AppendNeutralMapUnits(std::vector<GlobalAwarenessUnit>& units, int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		int* ids = UnitIdsBuffer();
+		const int count = std::min(engine->getNeutralUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+		const int team = circuit->GetTeamId();
+		const int allyTeam = engine->Game_getMyAllyTeam(Id());
+		const int gaia = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
+		for (int index = 0; index < count; ++index) {
+			const int id = ids[index];
+			const NeutralContact contact = NeutralMapContact(engine->Unit_getTeam(Id(), id), team, gaia,
+				dyingUnits.IsDying(id, stateFrame));
+			if (contact == NeutralContact::SKIP) {
+				continue;
+			}
+			if (contact == NeutralContact::RADAR) {
+				units.push_back({true, false});
+				continue;
+			}
+			const int defId = engine->Unit_getDef(Id(), id);
+			if (defId < 0) {
+				continue;
+			}
+			const UnitFacts& facts = FactsOf(defId);
+			const bool enemy = engine->Unit_getAllyTeam(Id(), id) != allyTeam;
+			units.push_back({enemy, true, facts.moves, facts.canFly, facts.isArmed, static_cast<double>(facts.metalCost)});
+		}
+	}
+
 	/* Every input of the model for the builder the order is for, as the decision
 	 * table defines it (docs/reference/context-dataset.md, "The inputs"). */
 	Inputs GatherInputs(const IdleBuilder& builder)
@@ -3655,6 +3689,9 @@ private:
 				awarenessUnits.push_back({false, true, facts.moves, facts.canFly, facts.isArmed,
 					static_cast<double>(facts.metalCost)});
 			}
+		}
+		if (hasMapAwareness) {
+			AppendNeutralMapUnits(awarenessUnits, stateFrame);
 		}
 		ComputeGlobalAwarenessScalars(awarenessUnits).Fill(inputs);
 
@@ -4071,6 +4108,13 @@ private:
 		enemyExtractors.PresentInSight(enemiesInSight, frame);
 		if (whole) {
 			seen.Retain(present);  // a position line forgets none: the next snapshot does
+			if (hasMapAwareness && dyingUnits.Size() > 0) {
+				// Keep destruction markers while a neutral death script is still listed.
+				const int count = std::min(engine->getNeutralUnits(Id(), ids, MAX_TEAM_UNITS), MAX_TEAM_UNITS);
+				if (count > 0) {
+					listed.insert(ids, ids + count);
+				}
+			}
 			dyingUnits.Prune(listed, frame);
 			// BARb refreshes its sight map every 10 frames at best, so an extractor
 			// that left sight is checked for absence only a snapshot later
@@ -4290,6 +4334,7 @@ private:
 
 	std::set<std::string> types;  // the unit types of own_done_<type>
 	bool hasSkill = false;
+	bool hasMapAwareness = false;
 	double skill = std::numeric_limits<double>::quiet_NaN();
 	std::string skillSource;
 	int decisions = 0;

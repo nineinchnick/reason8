@@ -62,6 +62,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "first_spot_metal",
         "reaction_band",
         "state_format",
+        "map_awareness",
     ),
     "factory_counts": ("file", "unit_types"),
     "start_position": ("map", "x", "z", "position", "role", "usual_spots", "distance", "reach"),
