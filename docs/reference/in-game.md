@@ -1287,9 +1287,10 @@ What counts
 : A second-tier builder is a unit that moves, is no commander and builds a
   metal extractor of the game's `techlevel` 2 or more; a second-tier factory
   is a structure that builds one. The bot reads its teammates' units from the
-  engine once a second when it has a builder to give or metal to pay with: a
-  teammate holds a builder when it has a finished one, and techs when it has a
-  second-tier factory, built or being built.
+  engine once a second when it has a builder to give or metal to pay with, and
+  again when a waiting gift can go through. A teammate holds a builder when it
+  has a finished one, and techs when it has a second-tier factory, built or
+  being built.
 
 Seats
 : The script passes every start position of the map with its role
@@ -1303,12 +1304,24 @@ Giving
   then the back seats (air, tech, front/tech), then the nearest start. The bot
   gives the first four it makes and keeps the fifth; while it holds one it
   gives every following one that a teammate waits for. It sends one gift at a
-  time with the engine's send-units command and checks a second later that the
-  unit is the receiver's; a gift not carried out in 5 s goes to the next
-  teammate, and the refused one is tried again after a minute. After three
-  gifts in a row that the game did not carry out the bot gives no more in that
-  game: the game does not allow it, and each try stops the builder. Two bots
-  of a process do not give to the same teammate within 5 s.
+  time with the engine's send-units command and checks ownership on the next
+  whole second. A gift not carried out in 5 s goes to the next teammate, and
+  the refused one is tried again after a minute. After three gifts in a row
+  that the game did not carry out the bot gives no more in that game: the game
+  does not allow it, and each try stops the builder. Two bots of a process do
+  not give to the same teammate within 5 s.
+
+Counting the gift
+: The engine sends a STOP when it accepts a unit for transfer. If that STOP
+  would cost an action the player cannot yet spend, the gift waits outside the
+  ordinary queue. Each frame the governor checks the gift first. Once it fits,
+  the player checks ownership, payments and recipient priority again. The
+  engine log records `transfer STOP` with the unit, recipient, dispatch frame
+  and whether it counted. The governor records this STOP as sent at once
+  because it comes into existence at dispatch. A request rejected before the
+  STOP costs nothing. A later refusal leaves the charge in place. The
+  `unit_given` event records confirmation, which can come several frames after
+  dispatch.
 
 Paying
 : A bot without a second-tier builder or factory, that never had a builder,

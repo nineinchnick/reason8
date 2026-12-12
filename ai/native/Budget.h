@@ -245,18 +245,10 @@ public:
 		bool highPriority = false)
 	{
 		Count([](Tally& tally) { ++tally.seen; });
-		if (supersedes && heldByUnit.count(unitId) != 0) {
-			for (auto it = held.begin(); it != held.end();) {
-				if (it->unitId == unitId && it->collapsible) {
-					Count([](Tally& tally) { ++tally.collapsed; });
-					Forget(unitId);
-					it = held.erase(it);
-				} else {
-					++it;
-				}
-			}
+		if (supersedes) {
+			Collapse(unitId);
 		}
-		if (heldByUnit.count(unitId) == 0 && (!counter.Counts(unitId, frame, kind) || counter.Fits(frame))) {
+		if (heldByUnit.count(unitId) == 0 && Fits(unitId, frame, kind)) {
 			Count([](Tally& tally) { ++tally.sentAtOnce; });
 			return Dispatch(unitId, frame, kind, payload);
 		}
@@ -281,6 +273,23 @@ public:
 		++heldByUnit[unitId];
 		held.push_back({unitId, frame, kind, collapsible, highPriority, std::move(payload)});
 		return 0;
+	}
+
+	/* A transfer sends its own STOP inside the engine. Check the budget
+	 * before the call, then account for it only if the engine sent it. */
+	bool Fits(int unitId, int frame, Kind kind) const
+	{
+		return !counter.Counts(unitId, frame, kind) || counter.Fits(frame);
+	}
+
+	bool RecordTransferStop(int unitId, int frame, Kind kind)
+	{
+		Collapse(unitId);  // the STOP replaces held mobile orders too
+		Count([](Tally& tally) {
+			++tally.seen;
+			++tally.sentAtOnce;
+		});
+		return Record(unitId, frame, kind);
 	}
 
 	/* Sends what fits at `frame`, draining high-priority commands (builders,
@@ -373,7 +382,7 @@ private:
 				blocked.insert(it->unitId);
 				continue;
 			}
-			if (counter.Counts(it->unitId, frame, it->kind) && !counter.Fits(frame)) {
+			if (!Fits(it->unitId, frame, it->kind)) {
 				blocked.insert(it->unitId);
 				continue;
 			}
@@ -402,7 +411,22 @@ private:
 		change(minute);
 	}
 
-	int Dispatch(int unitId, int frame, Kind kind, Payload& payload, bool* countedOut = nullptr)
+	void Collapse(int unitId)
+	{
+		if (heldByUnit.count(unitId) != 0) {
+			for (auto it = held.begin(); it != held.end();) {
+				if (it->unitId == unitId && it->collapsible) {
+					Count([](Tally& tally) { ++tally.collapsed; });
+					Forget(unitId);
+					it = held.erase(it);
+				} else {
+					++it;
+				}
+			}
+		}
+	}
+
+	bool Record(int unitId, int frame, Kind kind)
 	{
 		const bool counted = counter.Record(unitId, frame, kind);
 		if (counted) {
@@ -411,6 +435,12 @@ private:
 				tally.actionFrames.push_back(frame);
 			});
 		}
+		return counted;
+	}
+
+	int Dispatch(int unitId, int frame, Kind kind, Payload& payload, bool* countedOut = nullptr)
+	{
+		const bool counted = Record(unitId, frame, kind);
 		if (countedOut != nullptr) {
 			*countedOut = counted;
 		}

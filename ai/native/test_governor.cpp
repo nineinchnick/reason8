@@ -41,6 +41,13 @@ SSkirmishAICallback Engine()
 	engine.UnitDef_isBuilder = [](int, int) { return true; };
 	engine.UnitDef_getSpeed = [](int, int) { return 1.f; };
 	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+		if (topic == COMMAND_SEND_UNITS) {
+			auto& transfer = *static_cast<SSendUnitsCommand*>(data);
+			assert(transfer.unitIds_size == 1);
+			sent.emplace_back(frame, transfer.unitIds[0], topic);
+			transfer.ret_sentUnits = transfer.receivingTeamId == TEAM ? 0 : 1;
+			return 0;
+		}
 		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
 		sent.emplace_back(frame, unit, topic);
 		return unit == LOST ? rejection : 0;
@@ -154,10 +161,129 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	ReleaseGovernor(AI);
 }
 
+void CheckTransferPriority()
+{
+	frame = 0;
+	sent.clear();
+	observed.clear();
+	auto engine = Engine();
+	engine.Unit_getTeam = [](int, int) { return TEAM; };
+	const auto* callback = InstallGovernor(AI, &engine);
+	auto& governor = *governors.at(AI);
+	const auto& total = governor.throttle->Total();
+	SetCommandObserver(AI, [](int when, int kind, const void* data) {
+		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+	});
+	auto build = [&](int unit) {
+		SBuildUnitCommand command{};
+		command.unitId = unit;
+		command.groupId = -1;
+		command.toBuildUnitDefId = unit;
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_BUILD, &command);
+	};
+	for (int unit = 1; unit <= 5; ++unit) {
+		build(unit);
+	}
+	AdvanceTo(6);
+	assert(total.actions == 5 && !TransferFits(AI, LIVE, frame));
+	build(LIVE);
+	for (int index = 1; index < int(CAPACITY); ++index) {
+		build(100 + index);
+	}
+	assert(governor.throttle->Held() == CAPACITY);
+	assert(!SendTransfer(AI, LIVE, 2) && sent.size() == 5);
+	bool pending = true;
+	SetTransferRetry(AI, [&](int when) {
+		if (pending && TransferFits(AI, LIVE, when)) {
+			assert(SendTransfer(AI, LIVE, 2));
+			pending = false;
+		}
+	});
+	AdvanceTo(51);
+	assert(pending && sent.size() == 5);
+	AdvanceTo(52);
+	assert(!pending && sent.size() == 6 && sent.back() == Delivery(52, LIVE, COMMAND_SEND_UNITS));
+	assert(observed.size() == 6 && observed.back() == Delivery(52, LIVE, COMMAND_UNIT_STOP));
+	assert(total.actions == 6 && total.actionFrames.back() == 52 && governor.topics.at(COMMAND_UNIT_STOP) == 1);
+	assert(total.collapsed == 1 && !GovernorHolds(AI, LIVE) && total.dropped == 0);
+	assert(governor.throttle->Held() == CAPACITY - 1);
+	AdvanceTo(103);
+	assert(sent.size() == 7 && sent.back() == Delivery(103, 101, COMMAND_UNIT_BUILD));
+	ReleaseGovernor(AI);
+}
+
+void CheckTransferExemptions()
+{
+	for (const int age : {0, 1, 6, 7}) {
+		for (const bool setting : {false, true}) {
+			frame = 0;
+			sent.clear();
+			auto engine = Engine();
+			engine.Unit_getTeam = [](int, int) { return TEAM; };
+			const auto* callback = InstallGovernor(AI, &engine);
+			const SUnitFinishedEvent finish{LIVE};
+			GovernorUnitEvent(AI, EVENT_UNIT_FINISHED, &finish);
+			if (setting) {
+				SSetOnOffUnitCommand command{};
+				command.unitId = LIVE;
+				command.groupId = -1;
+				callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_SET_ON_OFF, &command);
+			}
+			AdvanceTo(age);
+			assert(SendTransfer(AI, LIVE, 2));
+			const auto& total = governors.at(AI)->throttle->Total();
+			const int expected = age != 0 && (!setting || age >= SPAM_FRAMES);
+			assert(total.actions == expected && total.seen == 1 + setting);
+			assert(sent.size() == std::size_t(1 + setting) && sent.back() == Delivery(age, LIVE, COMMAND_SEND_UNITS));
+			// A refused gift still sent its STOP. Even a free STOP marks
+			// the unit for the normal exemption on a later command.
+			AdvanceTo(age + 1);
+			SStopUnitCommand stop{};
+			stop.unitId = LIVE;
+			stop.groupId = -1;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+			assert(total.actions == expected);
+			ReleaseGovernor(AI);
+		}
+	}
+}
+
+void CheckTransferModes()
+{
+	for (const char* mode : {"off", "count", "defer"}) {
+		frame = 0;
+		sent.clear();
+		observed.clear();
+		auto engine = Engine();
+		static const char* selected;
+		selected = mode;
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
+		};
+		engine.Unit_getTeam = [](int, int unit) { return unit == LOST ? 2 : TEAM; };
+		InstallGovernor(AI, &engine);
+		SetCommandObserver(AI, [](int when, int kind, const void* data) {
+			observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+		});
+		assert(!SendTransfer(AI, LOST, 2) && sent.empty());
+		assert(!SendTransfer(AI, LIVE, TEAM) && observed.empty());
+		assert(SendTransfer(AI, LIVE, 2));
+		assert(SendTransfer(AI, LIVE + 1, 3));
+		assert(sent.size() == 3 && observed.size() == 2);
+		if (auto& throttle = governors.at(AI)->throttle) {
+			assert(throttle->Total().seen == 2 && throttle->Total().actions == 1);
+		}
+		ReleaseGovernor(AI);
+	}
+}
+
 }  // namespace
 
 int main()
 {
+	CheckTransferPriority();
+	CheckTransferExemptions();
+	CheckTransferModes();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};

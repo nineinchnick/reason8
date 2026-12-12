@@ -61,6 +61,13 @@ public:
 		if (on) {  // a bot that does not share takes no role either
 			const std::lock_guard<std::mutex> lock(boardsMutex);
 			boards[allyTeam].Join(team);
+			SetTransferRetry(Id(), [this](int frame) {
+				if (waitingForBudget && TransferFits(Id(), finished.front(), frame)) {
+					WatchPayments(frame);  // the normal update follows the governor
+					waitingForBudget = false;
+					GiveBuilders(frame);  // recheck the owner, the team to serve and the keep rule
+				}
+			});
 		}
 	}
 
@@ -69,6 +76,7 @@ public:
 		if (!on) {
 			return;
 		}
+		SetTransferRetry(Id(), {});
 		const std::lock_guard<std::mutex> lock(boardsMutex);
 		const auto board = boards.find(allyTeam);
 		if (board != boards.end()) {
@@ -111,7 +119,10 @@ public:
 			return;
 		}
 		ConfirmGift(frame);
-		GiveBuilders(frame);
+		CollectBuilders();
+		if (!waitingForBudget) {
+			GiveBuilders(frame);
+		}
 		ConfirmPayment(frame);
 		Pay(frame);
 	}
@@ -120,13 +131,25 @@ public:
 	{
 		// before BARb knows the unit: the engine says what it is
 		const SSkirmishAICallback* engine = Engine();
-		making.erase(unitId);  // the id of a builder that died in its factory, used again
+		UnitLost(unitId);  // a reused id must not inherit a pending gift
+		if (sentUnit == unitId) {
+			sentUnit = -1;
+		}
 		if (!on || builderId < 0 || !Kind(engine->Unit_getDef(Id(), unitId)).builder) {
 			return;
 		}
 		if (engine->Unit_getTeam(Id(), builderId) == team && Kind(engine->Unit_getDef(Id(), builderId)).factory) {
 			making.insert(unitId);  // of the team's own factory: one to give or to keep
 		}
+	}
+
+	void UnitLost(int unitId) override
+	{
+		making.erase(unitId);
+		if (waitingForBudget && finished.front() == unitId) {
+			waitingForBudget = false;
+		}
+		std::erase(finished, unitId);
 	}
 
 private:
@@ -412,23 +435,36 @@ private:
 	void WatchPayments(int frame)
 	{
 		const SSkirmishAICallback* engine = Engine();
+		// During a retry the side board can already have a new payment.
+		// Read engine counters only at the usual sample, once per frame.
+		if (lastPaymentCheck == frame) {
+			return;
+		}
+		lastPaymentCheck = frame;
 		std::vector<int> bots;
-		std::map<int, float> sent;
 		{
 			const std::lock_guard<std::mutex> lock(boardsMutex);
 			const sharing::SideBoard& board = boards[allyTeam];
 			bots = board.PaidTo(team);
-			const int teams = engine->Game_getTeams(Id());
-			for (int other = 0; other < teams; ++other) {
-				if (other != team && !board.IsBot(other) && engine->Game_getTeamAllyTeam(Id(), other) == allyTeam) {
-					sent[other] = engine->Game_getTeamResourceSent(Id(), other, metal);
-				}
-			}
 		}
 		for (int payer : bots) {
 			if (paid.insert(payer).second) {
 				Log("team " + std::to_string(payer) + " paid");
 				Event(events::Kind::payment_seen, frame).Str("unit_kind", SECOND_TIER_BUILDER).Int("payer", payer).Str("by", "bot");
+			}
+		}
+		if (frame % sharing::SECOND != sharing::SECOND / 2) {
+			return;
+		}
+		std::map<int, float> sent;
+		{
+			const std::lock_guard<std::mutex> lock(boardsMutex);
+			const sharing::SideBoard& board = boards[allyTeam];
+			const int teams = engine->Game_getTeams(Id());
+			for (int other = 0; other < teams; ++other) {
+				if (other != team && !board.IsBot(other) && engine->Game_getTeamAllyTeam(Id(), other) == allyTeam) {
+					sent[other] = engine->Game_getTeamResourceSent(Id(), other, metal);
+				}
 			}
 		}
 		const float received = engine->Game_getTeamResourceReceived(Id(), team, metal);
@@ -495,10 +531,7 @@ private:
 		sentUnit = -1;
 	}
 
-	/* The builders the team's factories finished: each goes to the next
-	 * teammate that waits, or stays. One gift at a time, so that the next one
-	 * sees what the last one changed. */
-	void GiveBuilders(int frame)
+	void CollectBuilders()
 	{
 		const SSkirmishAICallback* engine = Engine();
 		for (auto unitId = making.begin(); unitId != making.end();) {
@@ -513,6 +546,14 @@ private:
 				++unitId;
 			}
 		}
+	}
+
+	/* The builders the team's factories finished: each goes to the next
+	 * teammate that waits, or stays. One gift at a time, so that the next one
+	 * sees what the last one changed. */
+	void GiveBuilders(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
 		if (refusedInARow >= sharing::GIVE_UP_AFTER) {
 			finished.clear();  // the game does not let the bot give: its builders stay
 			return;
@@ -521,7 +562,8 @@ private:
 			const int unitId = finished.front();
 			finished.erase(finished.begin());
 			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
-			if (unit == nullptr || !Kind(unit->GetCircuitDef()->GetId()).builder) {
+			if (unit == nullptr || engine->Unit_getTeam(Id(), unitId) != team
+				|| engine->Unit_isBeingBuilt(Id(), unitId) || !Kind(unit->GetCircuitDef()->GetId()).builder) {
 				continue;
 			}
 			bool holdsFactory = false;
@@ -551,6 +593,11 @@ private:
 			if (!sharing::Gives(made, held, next >= 0)) {
 				continue;  // the team's own
 			}
+			if (!TransferFits(Id(), unitId, frame)) {
+				finished.insert(finished.begin(), unitId);
+				waitingForBudget = true;  // no recipient reservation or refusal timer yet
+				return;
+			}
 			{
 				const std::lock_guard<std::mutex> lock(boardsMutex);
 				if (!boards[allyTeam].ReserveGift(frame, next)) {
@@ -559,14 +606,7 @@ private:
 					break;
 				}
 			}
-			int unitIds[1] = {unitId};
-			SSendUnitsCommand command;
-			command.unitIds = unitIds;
-			command.unitIds_size = 1;
-			command.receivingTeamId = next;
-			command.ret_sentUnits = 0;
-			engine->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_SEND_UNITS, &command);
-			if (command.ret_sentUnits < 1) {
+			if (!SendTransfer(Id(), unitId, next)) {
 				// a team that is gone: not tried again for a while, and the builder for the next
 				refusedUntil[next] = frame + sharing::RETRY_AFTER;
 				finished.insert(finished.begin(), unitId);
@@ -710,6 +750,7 @@ private:
 	std::vector<int> finished;  // made and not decided yet, in the order made
 	int made = 0;
 	int given = 0;
+	bool waitingForBudget = false;  // finished.front() has priority on the next action
 	int sentUnit = -1;  // the gift under way
 	int sentTo = -1;
 	int sentFrame = 0;
@@ -717,6 +758,7 @@ private:
 	std::string sentRole;
 	std::set<int> served;
 	std::set<int> paid;
+	int lastPaymentCheck = -1;
 	std::map<int, int> refusedUntil;
 
 	int refusedInARow = 0;  // gifts the game did not carry out

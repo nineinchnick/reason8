@@ -23,6 +23,15 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
  * before the AI handles it. */
 void UpdateGovernor(int skirmishAIId, int frame);
 
+/* The player can have one constructor waiting to be given away. Give
+ * sharing first use of the next action before sending held orders. */
+void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry);
+
+/* Recoil sends a STOP inside a one-unit transfer. Check before reserving
+ * the recipient. SendTransfer returns true only for an accepted request. */
+bool TransferFits(int skirmishAIId, int unitId, int frame);
+bool SendTransfer(int skirmishAIId, int unitId, int recipient);
+
 /* Before the AI handles a unit event, withdraw unsent commands on loss or
  * id reuse and mark a newly finished unit's settings free for this frame. */
 void GovernorUnitEvent(int skirmishAIId, int topic, const void* data);

@@ -412,6 +412,30 @@ void PerUnitOrderHoldsAcrossPriorities()
 	EXPECT((sent.ids == std::vector<int>{100, 101, 102}));
 }
 
+void TransferStopUsesTheNextActionWithoutTakingAQueueSlot()
+{
+	constexpr reason8::Kind stop = 4;
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, 2, sent, frame);
+	throttle.Submit(frame, 1, MOVE, false, true, 10);
+	throttle.Submit(frame, 2, QUEUED_MOVE, false, true, 20, true);
+	throttle.Submit(frame, 3, FIRE_STATE, false, false, 30, true);
+	EXPECT(throttle.Held() == 2 && !throttle.Fits(2, 29, stop));
+	frame = 30;
+	EXPECT(throttle.Fits(2, frame, stop));
+	EXPECT(throttle.RecordTransferStop(2, frame, stop));
+	throttle.Update(frame);
+	EXPECT(!throttle.Holds(2) && throttle.Holds(3));
+	EXPECT(throttle.Total().collapsed == 1 && throttle.Total().dropped == 0);
+	EXPECT((sent.ids == std::vector<int>{10}));  // only the engine sends STOP
+	frame = 60;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{10, 30}));
+	EXPECT((throttle.Total().actionFrames == std::vector<int>{0, 30, 60}));
+	EXPECT(throttle.Total().seen == 4 && throttle.Total().sentAtOnce == 2);
+}
+
 void NormalPriorityDoesNotStarveUnderHighPriorityLoad()
 {
 	int frame = 0;
@@ -455,6 +479,7 @@ int main()
 	HighPriorityBypassesMilitaryBacklog();
 	OverflowEvictsLowPriorityBeforeHighPriority();
 	PerUnitOrderHoldsAcrossPriorities();
+	TransferStopUsesTheNextActionWithoutTakingAQueueSlot();
 	NormalPriorityDoesNotStarveUnderHighPriorityLoad();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);

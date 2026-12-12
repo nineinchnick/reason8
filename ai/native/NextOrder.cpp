@@ -1268,6 +1268,9 @@ public:
 	 * the event, which follows at once, ends the unit's task as destroyed. */
 	void UnitLeaving(int unitId)
 	{
+		if (sharer != nullptr) {
+			sharer->UnitLost(unitId);
+		}
 		leaving = unitId;
 		friendlyCache.frame = NO_CACHED_FRAME;
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
@@ -1277,6 +1280,9 @@ public:
 	 * getTeamUnits and getFriendlyUnits until its death script finishes. */
 	void UnitDestroyed(int unitId)
 	{
+		if (sharer != nullptr) {
+			sharer->UnitLost(unitId);
+		}
 		if (!on) {
 			return;
 		}
@@ -4666,8 +4672,9 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
 
 void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 {
-	std::unique_ptr<NextOrders>& orders = nextOrders[circuit->GetSkirmishAIId()];
-	orders = std::make_unique<NextOrders>(circuit);
+	// On failed registration, release sharing's callback while the circuit
+	// still exists. Only a started army calls Released at teardown.
+	auto orders = std::make_unique<NextOrders>(circuit);
 	NextOrders* object = orders.get();
 	int result = engine->RegisterGlobalFunction("bool Reason8ModelOrders()", asMETHOD(NextOrders, IsOn), asCALL_THISCALL_ASGLOBAL, object);
 	if (result >= 0) {
@@ -4698,6 +4705,7 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		throw std::runtime_error("Reason8: cannot register the next order for the scripts");
 	}
 	StartArmy(circuit, object);
+	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
 }
 
 }  // namespace reason8

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -214,6 +215,7 @@ struct Governor {
 	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
+	std::function<void(int)> retryTransfer;
 	CommandObserver observer;                  // told of every unit command sent to the engine
 	bool checkEmptyWait = false;
 	std::unordered_set<int> possibleWait;
@@ -526,7 +528,56 @@ void UpdateGovernor(int skirmishAIId, int frame)
 		return;
 	}
 	CloseMinutes(*found->second, frame);
+	if (found->second->retryTransfer) {
+		found->second->retryTransfer(frame);
+	}
 	found->second->throttle->Update(frame);
+}
+
+void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		found->second->retryTransfer = std::move(retry);
+	}
+}
+
+bool TransferFits(int skirmishAIId, int unitId, int frame)
+{
+	const Governor& governor = *governors.at(skirmishAIId);
+	const SStopUnitCommand stop{unitId, -1, 0, std::numeric_limits<int>::max()};
+	return !governor.throttle || governor.throttle->Fits(unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop));
+}
+
+bool SendTransfer(int skirmishAIId, int unitId, int recipient)
+{
+	Governor& governor = *governors.at(skirmishAIId);
+	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
+	if (!TransferFits(skirmishAIId, unitId, frame) || governor.lostUnits.count(unitId)
+		|| governor.inner->Unit_getTeam(skirmishAIId, unitId) != governor.teamId) {
+		return false;
+	}
+	// The engine reads the id synchronously and sends STOP before sharing.
+	// Never queue the pointer or send a second STOP through the wrapper.
+	SSendUnitsCommand command{};
+	command.unitIds = &unitId;
+	command.unitIds_size = 1;
+	command.receivingTeamId = recipient;
+	governor.inner->Engine_handleCommand(skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_SEND_UNITS, &command);
+	if (command.ret_sentUnits < 1) {
+		return false;
+	}
+	const SStopUnitCommand stop{unitId, -1, 0, std::numeric_limits<int>::max()};
+	bool counted = false;
+	if (governor.throttle) {
+		CloseMinutes(governor, frame);
+		++governor.topics[COMMAND_UNIT_STOP];
+		counted = governor.throttle->RecordTransferStop(unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop));
+	}
+	Observe(governor, COMMAND_UNIT_STOP, &stop);
+	Log(governor, "transfer STOP for unit " + std::to_string(unitId) + " to team " + std::to_string(recipient)
+		+ " at frame " + std::to_string(frame) + (counted ? " counted" : " uncharged"));
+	return true;
 }
 
 void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)

@@ -30,6 +30,8 @@ public:
 	virtual void Update(int frame) = 0;
 	/* A unit of the AI's was created by `builderId` (-1 for none: a gift). */
 	virtual void UnitCreated(int unitId, int builderId) = 0;
+	/* Forget an unsent gift when the player loses the unit. */
+	virtual void UnitLost(int unitId) = 0;
 };
 
 /* The sharing of an AI. `takeRole` is called when the AI takes the tech role
