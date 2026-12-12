@@ -16,11 +16,12 @@ import polars as pl
 
 from reason8 import paths
 from reason8.analysis import unit_classes
-from reason8.context import army, builders
+from reason8.context import army, builders, views_sql
 from reason8.openings.dataset import split_of
 from reason8.replays import tables
 
 FORMAT = "reason8.army-orders/1"
+SQL = Path(__file__).parent / "sql"
 PACKET = (
     "seq",
     "frame",
@@ -38,6 +39,12 @@ PACKET = (
 )
 
 
+def resolve_recipients(connection, requests: pl.DataFrame) -> None:
+    """Match one game's requests to its units and eligible types before each order."""
+    views_sql.table_of(connection, "requests", requests)
+    connection.execute((SQL / "recipients.sql").read_text())
+
+
 def player_orders(
     commands: pl.DataFrame, lives: pl.DataFrame, army_types: list[str]
 ) -> pl.DataFrame:
@@ -52,35 +59,18 @@ def player_orders(
         .otherwise(pl.lit(army.FORMATION))
         .alias("origin"),
         ((options & tables.OPTION["shift"]) != 0).alias("shift"),
-        (pl.col("frame") - 1).clip(lower_bound=0).alias("recipient_frame"),
     )
-    # Match the most recent life first. Filtering by owner or type before the
-    # lookup could resurrect a previous owner's army unit with the same ID.
-    recipients = (
-        manual.select("seq", "team", "recipient_frame", pl.col("targets").alias("unit_id"))
-        .explode("unit_id", empty_as_null=False)
-        .drop_nulls("unit_id")
-        .sort("recipient_frame")
-        .join_asof(
-            lives.select(
-                "unit_id", "from_frame", "until_frame", "unit_def", pl.col("team").alias("owner")
-            ).sort("from_frame"),
-            left_on="recipient_frame",
-            right_on="from_frame",
-            by="unit_id",
-            check_sortedness=False,
+    with views_sql.temporary_database(threads=4) as connection:
+        views_sql.table_of(connection, "units", lives)
+        views_sql.table_of(
+            connection,
+            "types",
+            pl.DataFrame({"unit_def": army_types}, schema={"unit_def": pl.String}),
         )
-        .filter(
-            (pl.col("team") == pl.col("owner"))
-            & pl.col("unit_def").is_in(army_types)
-            & (
-                pl.col("until_frame").is_null()
-                | (pl.col("recipient_frame") < pl.col("until_frame"))
-            )
+        resolve_recipients(connection, manual.select("seq", "team", "frame", "targets"))
+        recipients = pl.from_arrow(
+            connection.sql((SQL / "packet_units.sql").read_text()).to_arrow_table()
         )
-        .group_by("seq")
-        .agg(pl.col("unit_id").unique().sort().alias("unit_ids"))
-    )
     packets = manual.join(recipients, on="seq").sort("seq")
     # Keep separate clicks. A formation widget sends a packet per unit.
     gesture = ["team", "player", "frame", "command_id", "options", "origin", "inserted", "shift"]
