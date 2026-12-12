@@ -1413,6 +1413,11 @@ public:
 			active.z = params[2];
 		}
 		if (OwnOrder* site = StartedSite(given.order, given.batch, created, building ? &active : nullptr)) {
+			// BuilderManager marks the real structure next. Its footprint shares
+			// a single entry with the plan, so removing the plan later erases it.
+			if (auto plan = plannedSites.Start(builderId, circuit->GetCircuitDef(-created.id), site->siteX, site->siteZ)) {
+				UnmarkPlan(*plan);
+			}
 			given.recovery.tag = 0;  // the builder reached the site
 			site->startedUnit = unitId;
 			const std::size_t position = site == &given.order ? 0 : 1 + (site - given.batch.data());
@@ -2599,13 +2604,16 @@ private:
 		circuit->GetTerrainManager()->AddBlocker(built, place, order.facing);
 	}
 
-	/* Everything the order of `unitId` took is free again, its planned sites'
-	 * blockers gone (a structure it started has its own, BuilderManager). */
+	void UnmarkPlan(const PlannedSites<CCircuitDef*>::Site& site)
+	{
+		circuit->GetTerrainManager()->DelBlocker(site.built, springai::AIFloat3(site.x, 0.f, site.z), site.facing);
+	}
+
 	void FreeClaims(int unitId)
 	{
 		claims.Free(unitId);
 		for (const auto& site : plannedSites.Free(unitId)) {
-			circuit->GetTerrainManager()->DelBlocker(site.built, springai::AIFloat3(site.x, 0.f, site.z), site.facing);
+			UnmarkPlan(site);
 		}
 	}
 

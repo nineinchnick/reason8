@@ -628,7 +628,10 @@ Carrying it out
   gap around it before it exists: around a metal maker 4 squares of 16 on each
   side, a wind turbine or a light defence a circle of 4 or 5 squares against
   those of its kind, and none between walls, so dragged lines of dragon's
-  teeth stay closed.
+  teeth stay closed. When construction starts, the player removes that site's
+  planned marker just before BARb marks the real building. Ending or
+  interrupting a batch clears only the remaining plans. Completed buildings
+  still count when the player looks for space for a factory exit.
 
   While the team stalls (metal or energy nearly gone), a structure that is not
   an extractor, a geothermal or another energy building is built at BAR's low
