@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <unordered_map>
 #include <unordered_set>
@@ -213,7 +214,7 @@ struct Tally {
 	long deferred = 0;    // held at least one frame
 	long collapsed = 0;   // held, then replaced by a newer order to the same unit
 	long withdrawn = 0;   // unsent on unit loss or id reuse, including cleanup after loss
-	long dropped = 0;     // held, then thrown away because the queue was full
+	long dropped = 0;     // kept for older logs that reported queue evictions
 	long failed = 0;      // held, then refused by the engine (the unit was gone)
 	long actions = 0;     // commands sent that counted as actions
 	int worstDelay = 0;   // most frames a command was held
@@ -226,18 +227,21 @@ struct Tally {
  * with a held command has every later command held behind it. A new order that
  * replaces a unit's queue (`supersedes`) takes the place of the held orders to
  * that unit that it would replace (`collapsible`), since they would be gone as
- * soon as it arrived. When `capacity` commands are held, the oldest
- * normal-priority command is dropped first so economy orders are not evicted
- * by military spam. */
+ * soon as it arrived. A single formation can exceed a thousand units. Keep
+ * all live orders until dispatch, replacement or loss of the unit. */
 template <typename Payload>
 class Throttle {
 public:
 	using Send = std::function<int(Payload&)>;  // returns the engine's result, 0 = accepted
 
-	Throttle(ActionCounter counter, std::size_t capacity, Send send)
-		: counter(std::move(counter)), capacity(capacity), send(std::move(send))
+	Throttle(ActionCounter counter, Send send)
+		: counter(std::move(counter)), send(std::move(send))
 	{
 	}
+
+	// The per-unit index points into this throttle's own lists.
+	Throttle(const Throttle&) = delete;
+	Throttle& operator=(const Throttle&) = delete;
 
 	/* A command given at `frame`; returns the engine's result when it was sent
 	 * at once, 0 when it is held. */
@@ -252,26 +256,10 @@ public:
 			Count([](Tally& tally) { ++tally.sentAtOnce; });
 			return Dispatch(unitId, frame, kind, payload);
 		}
-		if (capacity == 0) {
-			Count([](Tally& tally) { ++tally.dropped; });
-			return 0;
-		}
-		if (held.size() >= capacity) {
-			auto victim = std::find_if(held.begin(), held.end(), [](const Entry& entry) { return !entry.highPriority; });
-			if (victim == held.end()) {
-				if (!highPriority) {
-					Count([](Tally& tally) { ++tally.dropped; });
-					return 0;
-				}
-				victim = held.begin();
-			}
-			Count([](Tally& tally) { ++tally.dropped; });
-			Forget(victim->unitId);
-			held.erase(victim);
-		}
 		Count([](Tally& tally) { ++tally.deferred; });
-		++heldByUnit[unitId];
-		held.push_back({unitId, frame, kind, collapsible, highPriority, std::move(payload)});
+		auto& queue = held[highPriority];
+		queue.push_back({unitId, frame, kind, collapsible, highPriority, std::move(payload)});
+		heldByUnit[unitId].push_back(std::prev(queue.end()));
 		return 0;
 	}
 
@@ -298,7 +286,7 @@ public:
 	 * Call once a frame, before the AI gives that frame's commands. */
 	void Update(int frame)
 	{
-		while (!held.empty()) {
+		while (Held() != 0) {
 			const bool preferHigh = highPriorityStreak < HIGH_PRIORITY_BURST;
 			const DrainResult first = DrainOne(frame, preferHigh);
 			if (first.sent) {
@@ -335,14 +323,18 @@ public:
 	 * units even if they refer to this one, and keep every action charged. */
 	void Withdraw(int unitId)
 	{
-		if (heldByUnit.erase(unitId) == 0) {
+		const auto found = heldByUnit.find(unitId);
+		if (found == heldByUnit.end()) {
 			return;
 		}
-		const auto removed = held.remove_if([unitId](const Entry& entry) { return entry.unitId == unitId; });
-		Count([removed](Tally& tally) { tally.withdrawn += removed; });
+		for (auto order : found->second) {
+			held[order->highPriority].erase(order);
+			Count([](Tally& tally) { ++tally.withdrawn; });
+		}
+		heldByUnit.erase(found);
 	}
 
-	std::size_t Held() const { return held.size(); }
+	std::size_t Held() const { return held[0].size() + held[1].size(); }
 
 	/* Whether a command to `unitId` is held. */
 	bool Holds(int unitId) const { return heldByUnit.count(unitId) != 0; }
@@ -373,17 +365,13 @@ private:
 
 	DrainResult DrainOne(int frame, bool wantHighPriority)
 	{
-		std::unordered_set<int> blocked;
-		for (auto it = held.begin(); it != held.end(); ++it) {
-			if (blocked.count(it->unitId) != 0) {
-				continue;
-			}
-			if (it->highPriority != wantHighPriority) {
-				blocked.insert(it->unitId);
-				continue;
-			}
-			if (!Fits(it->unitId, frame, it->kind)) {
-				blocked.insert(it->unitId);
+		auto& queue = held[wantHighPriority];
+		for (auto it = queue.begin(); it != queue.end(); ++it) {
+			// A later command must also wait for this unit's earlier
+			// commands in the other priority list.
+			auto found = heldByUnit.find(it->unitId);
+			auto& orders = found->second;
+			if (&*orders.front() != &*it || !Fits(it->unitId, frame, it->kind)) {
 				continue;
 			}
 			const int delay = frame - it->frame;
@@ -393,8 +381,11 @@ private:
 			});
 			// A loss callback during dispatch may withdraw the rest of this unit's queue.
 			Entry outgoing = std::move(*it);
-			Forget(outgoing.unitId);
-			held.erase(it);
+			orders.pop_front();
+			if (orders.empty()) {
+				heldByUnit.erase(found);
+			}
+			queue.erase(it);
 			bool counted = false;
 			if (Dispatch(outgoing.unitId, frame, outgoing.kind, outgoing.payload, &counted) != 0) {
 				Count([](Tally& tally) { ++tally.failed; });
@@ -413,16 +404,23 @@ private:
 
 	void Collapse(int unitId)
 	{
-		if (heldByUnit.count(unitId) != 0) {
-			for (auto it = held.begin(); it != held.end();) {
-				if (it->unitId == unitId && it->collapsible) {
-					Count([](Tally& tally) { ++tally.collapsed; });
-					Forget(unitId);
-					it = held.erase(it);
-				} else {
-					++it;
-				}
+		const auto found = heldByUnit.find(unitId);
+		if (found == heldByUnit.end()) {
+			return;
+		}
+		auto& orders = found->second;
+		for (auto it = orders.begin(); it != orders.end();) {
+			auto order = *it;
+			if (!order->collapsible) {
+				++it;
+				continue;
 			}
+			it = orders.erase(it);
+			held[order->highPriority].erase(order);
+			Count([](Tally& tally) { ++tally.collapsed; });
+		}
+		if (orders.empty()) {
+			heldByUnit.erase(found);
 		}
 	}
 
@@ -447,21 +445,14 @@ private:
 		return send(payload);
 	}
 
-	void Forget(int unitId)
-	{
-		const auto found = heldByUnit.find(unitId);
-		if (found != heldByUnit.end() && --found->second == 0) {
-			heldByUnit.erase(found);
-		}
-	}
-
 	static constexpr int HIGH_PRIORITY_BURST = 3;
 
 	ActionCounter counter;
-	std::size_t capacity;
 	Send send;
-	std::list<Entry> held;
-	std::unordered_map<int, int> heldByUnit;
+	// Separate lists avoid rescanning an entire formation for a builder.
+	using Queue = std::list<Entry>;
+	Queue held[2];  // normal and high priority
+	std::unordered_map<int, std::list<typename Queue::iterator>> heldByUnit;
 	int highPriorityStreak = 0;
 	Tally total;
 	Tally minute;

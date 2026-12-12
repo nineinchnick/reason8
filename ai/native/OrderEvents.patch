@@ -22,7 +22,8 @@ index 204c113..35c55a7 100644
  #include "task/UnitTask.h"
 +#include "../../NextOrder.h"  // Reason8
  #include "task/IdleTask.h"
-@@ -124,1 +125,2 @@ void IUnitTask::OnUnitMoveFailed(CCircuitUnit* unit)
+@@ -124,1 +125,3 @@ void IUnitTask::OnUnitMoveFailed(CCircuitUnit* unit)
 -		unit->CmdMoveTo(pos, UNIT_CMD_OPTION, frame + FRAMES_PER_SEC);
-+		unit->CmdMoveTo(pos, UNIT_CMD_OPTION, frame + FRAMES_PER_SEC);
-+		reason8::NextOrderRecoveryMove(circuit->GetSkirmishAIId(), unit->GetId(), pos.x, pos.z);  // Reason8
++		if (!reason8::NextOrderRecoverBuild(circuit->GetSkirmishAIId(), unit->GetId(), pos.x, pos.y, pos.z, frame + FRAMES_PER_SEC)) {
++			unit->CmdMoveTo(pos, UNIT_CMD_OPTION, frame + FRAMES_PER_SEC);
++		}

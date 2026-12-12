@@ -161,6 +161,91 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	ReleaseGovernor(AI);
 }
 
+void CheckBuildRecovery()
+{
+	frame = 0;
+	sent.clear();
+	observed.clear();
+	auto engine = Engine();
+	static int head;
+	head = 17;
+	engine.Unit_getPos = [](int, int, float* position) {
+		position[0] = 10;
+		position[1] = 20;
+		position[2] = 20;
+	};
+	engine.Unit_getTeam = [](int, int) { return TEAM; };
+	engine.Unit_getCurrentCommands = [](int, int) { return 1; };
+	engine.Unit_CurrentCommand_getTag = [](int, int, int) { return head; };
+	engine.Unit_CurrentCommand_getId = [](int, int, int) { return -101; };
+	const auto* callback = InstallGovernor(AI, &engine);
+	auto& governor = *governors.at(AI);
+	const auto& total = governor.throttle->Total();
+	SetCommandObserver(AI, [](int when, int topic, const void* data) {
+		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
+		observed.emplace_back(when, unit, topic);
+		if (topic == COMMAND_UNIT_CUSTOM) {
+			const auto& insert = *static_cast<const SCustomUnitCommand*>(data);
+			assert(insert.cmdId == CMD_INSERT && insert.options == UNIT_COMMAND_OPTION_SHIFT_KEY && insert.timeOut >= when);
+			assert(insert.params_size == 6 && insert.params[0] == head && insert.params[1] == CMD_MOVE);
+			assert(insert.params[2] == 0 && insert.params[3] == 10 && insert.params[4] == 20 && insert.params[5] == 21);
+		}
+	});
+	auto build = [&](int unit, int def, short options) {
+		SBuildUnitCommand command{};
+		command.unitId = unit;
+		command.groupId = -1;
+		command.options = options;
+		command.toBuildUnitDefId = def;
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_BUILD, &command);
+	};
+	for (int unit = 1; unit <= 5; ++unit) {
+		build(unit, unit, 0);
+	}
+	AdvanceTo(6);
+	build(LIVE, 101, UNIT_COMMAND_OPTION_SHIFT_KEY);
+	build(LIVE, 101, UNIT_COMMAND_OPTION_SHIFT_KEY);
+	BuildRecovery expired{head, 36, 10, 20, 30, -101};
+	BuildRecovery waiting{head, 36, 10, 20, 30, -101};
+	for (int when = 6; when <= 37; ++when) {
+		AdvanceTo(when);
+		expired.TrySend(AI, LIVE);
+		waiting.TrySend(AI, 99);  // no held builds, but no available action
+	}
+	assert(!expired.tag && !waiting.tag && governor.throttle->Held() == 2);
+	assert(total.actions == 5 && total.collapsed == 0 && total.seen == 7);
+	AdvanceTo(52);
+	assert(total.actions == 6 && sent.size() == 7 && !GovernorHolds(AI, LIVE));
+	assert(sent[5] == Delivery(52, LIVE, COMMAND_UNIT_BUILD) && sent[6] == sent[5]);
+
+	assert(!expired.Covers(head));  // a fresh failure of this same build can retry
+	AdvanceTo(80);
+	BuildRecovery current{head, 110, 10, 20, 30, -101};
+	current.TrySend(AI, LIVE);
+	assert(current.Covers(head) && current.tag == head);
+	AdvanceTo(103);
+	current.TrySend(AI, LIVE);
+	assert(current.Covers(head) && !current.tag && sent.size() == 8);
+	assert(sent.back() == Delivery(103, LIVE, COMMAND_UNIT_CUSTOM));
+	assert(sent == observed && total.actions == 7 && total.actionFrames.back() == 103);
+	assert(!governor.possibleWait.count(LIVE));
+
+	AdvanceTo(130);
+	BuildRecovery replaced{head, 160, 10, 20, 30, -101};
+	replaced.TrySend(AI, LIVE);
+	assert(replaced.tag == head && !GovernorHolds(AI, LIVE));
+	++head;
+	AdvanceTo(155);
+	replaced.TrySend(AI, LIVE);
+	assert(!replaced.tag && sent.size() == 8);
+	const SUnitDestroyedEvent death{LIVE, -1, -1};
+	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
+	BuildRecovery lost{head, 160, 10, 20, 30, -101};
+	lost.TrySend(AI, LIVE);
+	assert(!lost.tag && sent.size() == 8 && total.actions == 7);
+	ReleaseGovernor(AI);
+}
+
 void CheckTransferPriority()
 {
 	frame = 0;
@@ -187,10 +272,11 @@ void CheckTransferPriority()
 	AdvanceTo(6);
 	assert(total.actions == 5 && !TransferFits(AI, LIVE, frame));
 	build(LIVE);
-	for (int index = 1; index < int(CAPACITY); ++index) {
+	constexpr int backlog = 2048;  // twice the former eviction threshold
+	for (int index = 1; index < backlog; ++index) {
 		build(100 + index);
 	}
-	assert(governor.throttle->Held() == CAPACITY);
+	assert(governor.throttle->Held() == backlog);
 	assert(!SendTransfer(AI, LIVE, 2) && sent.size() == 5);
 	bool pending = true;
 	SetTransferRetry(AI, [&](int when) {
@@ -206,7 +292,7 @@ void CheckTransferPriority()
 	assert(observed.size() == 6 && observed.back() == Delivery(52, LIVE, COMMAND_UNIT_STOP));
 	assert(total.actions == 6 && total.actionFrames.back() == 52 && governor.topics.at(COMMAND_UNIT_STOP) == 1);
 	assert(total.collapsed == 1 && !GovernorHolds(AI, LIVE) && total.dropped == 0);
-	assert(governor.throttle->Held() == CAPACITY - 1);
+	assert(governor.throttle->Held() == backlog - 1);
 	AdvanceTo(103);
 	assert(sent.size() == 7 && sent.back() == Delivery(103, 101, COMMAND_UNIT_BUILD));
 	ReleaseGovernor(AI);
@@ -281,6 +367,7 @@ void CheckTransferModes()
 
 int main()
 {
+	CheckBuildRecovery();
 	CheckTransferPriority();
 	CheckTransferExemptions();
 	CheckTransferModes();

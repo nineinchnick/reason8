@@ -12,6 +12,7 @@
 #include "Sim/Misc/GlobalConstants.h"
 #include "Sim/Units/CommandAI/CommandQueue.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,11 +29,6 @@
 namespace reason8 {
 
 namespace {
-
-/* Most commands held at once; past it the oldest is dropped. BARb gives a team
- * a few hundred commands a minute, and the queue empties whenever one action
- * fits the budget. */
-constexpr std::size_t CAPACITY = 1024;
 
 enum class Mode { OFF, COUNT, DEFER };
 
@@ -345,10 +341,15 @@ bool SoleController(const Governor& governor)
 
 /* Remember waits at submission, before the throttle can hold them. Even
  * after dispatch an empty queue cannot rule out a wait in transit. Keep
- * the mark across frames and id reuse, and treat any INSERT as uncertain. */
+ * the mark across frames and id reuse, and treat unfamiliar INSERTs as uncertain. */
 bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, const void* data)
 {
 	const auto* custom = topic == COMMAND_UNIT_CUSTOM ? static_cast<const SCustomUnitCommand*>(data) : nullptr;
+	// An inserted movement waypoint cannot introduce a WAIT.
+	if (custom && custom->cmdId == CMD_INSERT && custom->params_size == 6
+		&& custom->params && custom->params[1] == CMD_MOVE) {
+		return false;
+	}
 	if ((topic >= COMMAND_UNIT_WAIT && topic <= COMMAND_UNIT_WAIT_GATHER)
 			|| (custom && (custom->cmdId == CMD_INSERT || (custom->cmdId >= CMD_WAIT && custom->cmdId <= CMD_GATHERWAIT)))) {
 		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
@@ -510,7 +511,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 		windows = Band30To40();
 	}
 	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
-		ActionCounter(windows), CAPACITY, [governor](HeldCommand& held) {
+		ActionCounter(windows), [governor](HeldCommand& held) {
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
@@ -532,6 +533,56 @@ void UpdateGovernor(int skirmishAIId, int frame)
 		found->second->retryTransfer(frame);
 	}
 	found->second->throttle->Update(frame);
+}
+
+void BuildRecovery::TrySend(int skirmishAIId, int unitId)
+{
+	Governor& governor = *governors.at(skirmishAIId);
+	const auto* engine = governor.inner;
+	const int frame = engine->Game_getCurrentFrame(skirmishAIId);
+	if (tag <= 0 || frame > deadline || governor.lostUnits.count(unitId)
+		|| engine->Unit_getTeam(skirmishAIId, unitId) != governor.teamId
+		|| engine->Unit_getCurrentCommands(skirmishAIId, unitId) <= 0
+		|| engine->Unit_CurrentCommand_getTag(skirmishAIId, unitId, 0) != tag
+		|| engine->Unit_CurrentCommand_getId(skirmishAIId, unitId, 0) != expectedCommand) {
+		tag = 0;
+		return;
+	}
+
+	// Without ALT, Recoil inserts before this exact tag, or ignores the
+	// request if the build disappeared in transit. Its 24-bit tags fit a
+	// float exactly. Never let a recovery enter the ordinary deferred list.
+	float params[] = {static_cast<float>(tag), CMD_MOVE, 0, x, y, z};
+	// SHIFT also prevents BuilderCAI from stopping a new project before
+	// it checks whether the tagged order still exists.
+	SCustomUnitCommand command{unitId, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, deadline, CMD_INSERT, params, 6};
+	if (governor.throttle && (governor.throttle->Holds(unitId)
+		|| !governor.throttle->Fits(unitId, frame, KindOf(COMMAND_UNIT_CUSTOM, &command)))) {
+		return;
+	}
+	// Recoil doesn't copy the INSERT deadline to the waypoint. Limit
+	// its distance to what this unit could travel in the original second.
+	const int def = engine->Unit_getDef(skirmishAIId, unitId);
+	const float reach = def > 0 ? engine->UnitDef_getSpeed(skirmishAIId, def) : 0.f;
+	const int buildTag = tag;
+	tag = 0;
+	if (reach <= 0.f) {
+		return;
+	}
+	float position[3];
+	engine->Unit_getPos(skirmishAIId, unitId, position);
+	const float distance = std::hypot(x - position[0], z - position[2]);
+	if (distance <= 0.f) {
+		return;
+	}
+	if (distance > reach) {
+		for (int axis = 0; axis < 3; ++axis) {
+			params[axis + 3] = position[axis] + (params[axis + 3] - position[axis]) * (reach / distance);
+		}
+	}
+	if (GovernedHandleCommand(skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_CUSTOM, &command) == 0) {
+		sentTag = buildTag;
+	}
 }
 
 void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry)

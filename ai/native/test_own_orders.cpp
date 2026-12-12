@@ -49,7 +49,7 @@ void OnlyTargetedResurrectionAddsTheUnitLimit()
 	using reason8::FeatureCommandTarget;
 	for (int limit : {4000, 32000}) {
 		std::vector<int> sent;
-		reason8::Throttle<int> throttle(reason8::ActionCounter({{30, 1, 0}}), 10, [&sent](int& target) {
+		reason8::Throttle<int> throttle(reason8::ActionCounter({{30, 1, 0}}), [&sent](int& target) {
 			sent.push_back(target);
 			return 0;
 		});
@@ -340,13 +340,11 @@ void ConstructionNeedsEverySiteToFinish()
 	redirect.playerMove = true;
 	const char* player = redirect.Observe(first, batch, {move}, false);
 	EXPECT(player && std::string(player) == "player");
-	queue.recoveryX = move.x;
-	queue.recoveryZ = move.z;
 	ConstructionQueue expired = queue;
-	EXPECT(std::string(expired.ReplacedByMove(nullptr)) == "barb_recovery");
+	EXPECT(std::string(expired.ReplacedByMove()) == "unknown");
 	EXPECT(progress.Outcome(expired.interrupted) == End::INTERRUPTED);
-	const char* recovery = queue.Observe(first, batch, {move}, false);
-	EXPECT(recovery && std::string(recovery) == "barb_recovery");
+	const char* unknown = queue.Observe(first, batch, {move}, false);
+	EXPECT(unknown && std::string(unknown) == "unknown");
 	EXPECT(progress.Outcome(queue.interrupted) == End::INTERRUPTED);
 	EXPECT(ReactionUnits(first, batch, End::INTERRUPTED, progress.finished) == 2);
 	EXPECT(ReactionUnits(first, batch, End::STUCK, progress.finished) == 2);
@@ -383,6 +381,23 @@ void DeferredConstructionAndRedirects()
 	build.z = 256;
 	OwnOrder job;
 	job.command = reason8::Command::REPAIR;
+	job.commandId = 40;
+	job.targetId = 42;
+	const float target[] = {42};
+	const float feature[] = {32042};
+	const float position[] = {128, 0, 256};
+	EXPECT(reason8::RecoveryMatches(job, 40, target, 1, 32000));
+	EXPECT(!reason8::RecoveryMatches(job, 40, feature, 1, 32000));
+	OwnOrder reclaim = job;
+	reclaim.command = reason8::Command::RECLAIM;
+	reclaim.commandId = 90;
+	EXPECT(reason8::RecoveryMatches(reclaim, 90, feature, 1, 32000));
+	EXPECT(!reason8::RecoveryMatches(reclaim, 90, target, 1, 32000));
+	EXPECT(reason8::RecoveryMatches(build, -12, position, 3, 32000));
+	EXPECT(!reason8::RecoveryMatches(build, -12, position, 2, 32000));
+	OwnOrder started = build;
+	started.startedUnit = 77;
+	EXPECT(!reason8::RecoveryMatches(started, -12, position, 3, 32000));
 	reason8::ConstructionQueue queue;
 	const reason8::SiteCommand move{reason8::MOVE_COMMAND_ID, 64, 128};
 	const reason8::SiteCommand site{-12, 128, 256};
@@ -402,7 +417,7 @@ void DeferredConstructionAndRedirects()
 	// build finishes, its queued waypoint does not protect it from a redirect.
 	auto expired = appended;
 	EXPECT(expired.remaining == 1);
-	EXPECT(expired.ReplacedByMove(nullptr) && expired.interrupted);
+	EXPECT(expired.ReplacedByMove() && expired.interrupted);
 	// At build completion, refresh the queue before the waypoint can finish.
 	EXPECT(!appended.Observe(job, {build}, {waypoint}, false));
 	EXPECT(!appended.interrupted && appended.remaining == 0);

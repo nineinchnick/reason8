@@ -313,6 +313,29 @@ struct SiteCommand {
 	}
 };
 
+/* A construction batch can begin with a job. Match that job's target or
+ * the actual unstarted site before attempting to move around a blockage. */
+inline bool RecoveryMatches(const OwnOrder& order, int command, const float* params, int count, int unitLimit)
+{
+	if (command != order.commandId || order.finished || order.startedUnit >= 0) {
+		return false;
+	}
+	if (command < 0) {
+		return count == 3 && SiteCommand{command, params[0], params[2]}.Matches(order);
+	}
+	if (count != 1 || order.targetId < 0) {
+		return false;
+	}
+	switch (order.command) {
+		case Command::HELP_BUILD:
+		case Command::REPAIR:
+		case Command::RECLAIM_UNIT: return params[0] == order.targetId;
+		case Command::RECLAIM:
+		case Command::RESURRECT: return params[0] == unitLimit + order.targetId;
+		default: return false;
+	}
+}
+
 inline OwnOrder* StartedSite(OwnOrder& first, std::vector<OwnOrder>& batch, SiteCommand created,
 	const SiteCommand* active = nullptr)
 {
@@ -389,8 +412,6 @@ struct ConstructionQueue {
 	int deferredUntil = -1;
 	bool interrupted = false;
 	bool playerMove = false;
-	float recoveryX = -1.f;
-	float recoveryZ = -1.f;
 
 	/* Idle can arrive between deferred commands, even after the last was
 	 * released but before it reached the engine. Use the existing lost-command
@@ -399,14 +420,10 @@ struct ConstructionQueue {
 
 	/* A move that expires on delivery is already gone when the engine
 	 * reports its finish. Its topic survives, but its position does not. */
-	const char* ReplacedByMove(const SiteCommand* move)
+	const char* ReplacedByMove()
 	{
 		interrupted = true;
-		if (playerMove) {
-			return "player";
-		}
-		const bool recovery = recoveryX >= 0.f && (!move || (move->x == recoveryX && move->z == recoveryZ));
-		return recovery ? "barb_recovery" : "unknown";
+		return playerMove ? "player" : "unknown";
 	}
 
 	const char* Observe(const OwnOrder& first, const std::vector<OwnOrder>& batch,
@@ -416,7 +433,7 @@ struct ConstructionQueue {
 		// finishes or is refused. It never replaced that build.
 		if (remaining > 0 && !held && queued.size() == 1
 			&& queued.front().id == MOVE_COMMAND_ID && !queued.front().shifted) {
-			return ReplacedByMove(&queued.front());
+			return ReplacedByMove();
 		}
 		playerMove = false;
 		remaining = 0;

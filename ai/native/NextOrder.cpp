@@ -481,7 +481,7 @@ public:
 				FollowConstruction(given, Engine()->Game_getCurrentFrame(Id()), GovernorHolds(Id(), unitId));
 			} else if (topic == COMMAND_UNIT_MOVE && !GovernorHolds(Id(), unitId)
 				&& Engine()->Unit_getCurrentCommands(Id(), unitId) == 0) {
-				Interrupted(given, given.queue.ReplacedByMove(nullptr), Engine()->Game_getCurrentFrame(Id()));
+				Interrupted(given, given.queue.ReplacedByMove(), Engine()->Game_getCurrentFrame(Id()));
 			}
 		}
 	}
@@ -1413,6 +1413,7 @@ public:
 			active.z = params[2];
 		}
 		if (OwnOrder* site = StartedSite(given.order, given.batch, created, building ? &active : nullptr)) {
+			given.recovery.tag = 0;  // the builder reached the site
 			site->startedUnit = unitId;
 			const std::size_t position = site == &given.order ? 0 : 1 + (site - given.batch.data());
 			startedBy[unitId] = {builderId, position};
@@ -1434,13 +1435,37 @@ public:
 		}
 	}
 
-	void RecoveryMove(int unitId, float x, float z)
+	bool RecoverBuild(int unitId, float x, float y, float z, int deadline)
 	{
 		const auto found = orders.find(unitId);
-		if (found != orders.end()) {
-			found->second.queue.recoveryX = x;
-			found->second.queue.recoveryZ = z;
+		if (found == orders.end() || PriorityOrder(found->second.order, found->second.batch) < 0) {
+			return false;
 		}
+		// A temporary move, an order in transit or a different task must
+		// never fall through to BARb's unshifted MOVE and erase the batch.
+		Given& given = found->second;
+		CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+		const auto* engine = Engine();
+		if (!unit || unit->GetTask() != given.task || given.queue.interrupted || given.queue.playerMove
+			|| engine->Unit_getCurrentCommands(Id(), unitId) <= 0) {
+			return true;
+		}
+		const int tag = engine->Unit_CurrentCommand_getTag(Id(), unitId, 0);
+		const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
+		if (tag <= 0 || given.recovery.Covers(tag)) {
+			return true;
+		}
+		float params[3];
+		const int count = engine->Unit_CurrentCommand_getParams(Id(), unitId, 0, params, 3);
+		const int unitLimit = engine->Unit_getMax(Id());
+		const auto blocked = [&](const OwnOrder& order) {
+			return RecoveryMatches(order, command, params, count, unitLimit);
+		};
+		if (blocked(given.order) || std::any_of(given.batch.begin(), given.batch.end(), blocked)) {
+			given.recovery = {tag, deadline, x, y, z, command};
+			given.recovery.TrySend(Id(), unitId);
+		}
+		return true;
 	}
 
 	void PlayerMove(int unitId)
@@ -1460,6 +1485,7 @@ private:
 		std::vector<OwnOrder> batch;  // the orders queued after it, in their order
 		int notNeeded = 0;  // a guard's checks in a row that found its factory no bottleneck
 		ConstructionQueue queue;
+		BuildRecovery recovery;
 	};
 
 	Construction Progress(const Given& given)
@@ -3040,6 +3066,14 @@ private:
 				reason8::FollowCommands(given.order, given.batch, frame, held, QueuedCommands(unitId));
 			}
 			if (builds) {
+				if (given.recovery.tag != 0) {
+					CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+					if (unit && unit->GetTask() == given.task && !given.queue.playerMove) {
+						given.recovery.TrySend(Id(), unitId);
+					} else {
+						given.recovery.tag = 0;
+					}
+				}
 				FollowConstruction(given, frame, held);
 			}
 		}
@@ -4654,12 +4688,10 @@ void NextOrderUnitFinished(int skirmishAIId, int unitId)
 	}
 }
 
-void NextOrderRecoveryMove(int skirmishAIId, int unitId, float x, float z)
+bool NextOrderRecoverBuild(int skirmishAIId, int unitId, float x, float y, float z, int deadline)
 {
 	const auto found = nextOrders.find(skirmishAIId);
-	if (found != nextOrders.end()) {
-		found->second->RecoveryMove(unitId, x, z);
-	}
+	return found != nextOrders.end() && found->second->RecoverBuild(unitId, x, y, z, deadline);
 }
 
 void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic)
