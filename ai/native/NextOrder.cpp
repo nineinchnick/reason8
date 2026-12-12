@@ -2560,7 +2560,13 @@ private:
 			}
 			case Command::RECLAIM:
 			case Command::RESURRECT: {
-				std::unique_ptr<springai::Feature> feature(springai::WrappFeature::GetInstance(Id(), order.targetId));
+				const int unitLimit = order.command == Command::RESURRECT ? Engine()->Unit_getMax(Id()) : 0;
+				const int target = FeatureCommandTarget(order.command, order.targetId, unitLimit);
+				if (target < 0) {
+					return false;
+				}
+				// The wrapper forwards just this ID. Never query a feature using the encoded target.
+				std::unique_ptr<springai::Feature> feature(springai::WrappFeature::GetInstance(Id(), target));
 				if (!feature) {
 					return false;
 				}

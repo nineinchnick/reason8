@@ -48,6 +48,23 @@ enum class Command {
 	WAIT,          // no command: the model chose nothing or stay_idle, decide again later
 };
 
+/* Recoil's AI bridge adds the unit limit for reclaim, but passes a targeted
+ * resurrection straight through. Only the outgoing command uses this ID. */
+inline int FeatureCommandTarget(Command command, int featureId, int unitLimit)
+{
+	if (featureId < 0) {
+		return -1;
+	}
+	if (command == Command::RECLAIM) {
+		return featureId;
+	}
+	if (command != Command::RESURRECT || unitLimit <= 0 ||
+			featureId > std::numeric_limits<int>::max() - unitLimit) {
+		return -1;
+	}
+	return unitLimit + featureId;
+}
+
 inline const char* CommandName(Command command)
 {
 	switch (command) {
