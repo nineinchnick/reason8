@@ -15,103 +15,48 @@ In the default build:
 | ------------------------------------ | ----------------------------------------------------- |
 | builders and commander build orders  | Reason8's neural network (trained from human replays) |
 | factories (which unit to build next) | Reason8's neural network + unit-count table           |
-| army (raids, defence, fights, micro) | stock BARb's military manager                         |
+| army (raids, defence, fights, micro) | BARb's military manager                               |
 | sharing T2 builders & fight pings    | small hand-written rules                              |
 | action speed and reaction delays     | command governor (limits off or on, see below)        |
 
-The neural network — called the *policy* (a model that picks the next action
-from the current game state) — wakes up whenever a builder or factory goes
-idle. It reads the team's resources, recent orders, nearby units, wrecks and
-metal spots, then chooses what to build (or repair/reclaim/assist) and where.
-
-An experimental army model exists in the codebase, trained by copying human
-army orders from replays, but it is turned off by default because it loses
-more fights than BARb's built-in military manager.
+Reason8 learns from human replays and can queue several orders at once. When a
+constructor or factory runs out of orders, the model uses the team's
+resources, recent orders, nearby units, wrecks and metal spots to pick more
+work. The player can give orders elsewhere while a queue runs.
 
 ## How it compares to BARb right now
 
-The single source of truth for game scores is
-[`evaluation.md`](reference/evaluation.md#the-shipped-policy-against-barb).
-The main yardstick is **built metal**: the total metal cost of finished units
-and structures still standing at a given minute, shown as a percentage of
-stock BARb's built metal in the same 8v8 Supreme Isthmus games (100% means
-even).
+Reason8 passed the
+[three-map production check](reference/evaluation.md#phase-2-production). Ten
+minutes in, the player owned about as much as stock BARb but had made a
+smaller army on every map. By twenty minutes the factories had nearly caught
+up. Much of the early army had already been lost, and the player had far fewer
+extractors left.
 
-| setup                                                         | 5:00  | 10:00  | 15:00  | 20:00  | what it measures                 |
-| ------------------------------------------------------------- | ----- | ------ | ------ | ------ | -------------------------------- |
-| **Default lobby setup** (human limits on, 16-order batch cap) | 98.4% | 102.1% | 114.9% | 124.4% | playable lobby bot vs stock BARb |
-| **Previous imitation-only policy** (same limits, pre-Phase 1) | 98%   | 95%    | 82%    | 50%    | before Phase 1 fixes & Stage 2   |
+Imagine two players who each finish ten identical tanks. One loses all ten
+defending an expansion. Their factories delivered the same amount, but only
+one player still has tanks. That is why we check production, losses and the
+extractors left on the map together.
 
-In the 20-game confirmation on Supreme Isthmus (`seeds 11–20`, 20.5 minutes,
-default options), the shipped policy
-(`neural_policy_v4_attention_stage2_opt1_v4`) cleared all four Phase 1 exit
-gates: **102.1%** built metal at 10:00, **124.4%** at 20:00 (with **149.2%**
-metal income, **225.7%** energy income, **168.5%** unit count, and **2.28×**
-BARb's extractor value made), **7.53%** metal full-storage time in minutes
-15–20 (Armada 10.22%, Cortex 4.83%), and **85.2%** of BARb's fighter metal
-made at 20:00 (standing fighters **97.2%**, fighter K/D **1.39**).
+## Who orders an attack?
 
-What those numbers hide:
+BARb still directs raids, defence and individual fights in the default game.
+Reason8's experimental army model can respond to a threat, send a group or
+pull it back. It cannot start a push on a quiet front. Turning it on cost more
+fighters in a [defensive test](reference/evaluation.md#phase-3-army-control)
+without a clear increase in enemy losses.
 
-- **Strong backline/eco/air positions carry the average.** Backline, eco and
-  air positions strongly beat BARb at 20:00 (105%–247% of BARb's built metal),
-  while front-line positions still suffer heavy combat losses (`P5` 38.6%,
-  `P13` 26.4%, `P14` 46.3%) because BARb's military manager still controls the
-  army.
-- **Pure-sea openings are still late.** On sea positions (`P8` and `P16`), the
-  first shipyard starts late (119–134 s) and mid-game sea metal float remains.
-- **Lower replay accuracy produced a much stronger bot.** The shipped policy
-  starts from the imitation-only checkpoint
-  (`neural_policy_v4_attention_seed1`) and applies Stage 2 *fine-tuning*
-  (continued training with a different objective) weighted by match outcome
-  and high-leverage actions, held close to human play by a 0.05 *forward KL
-  anchor* (a small penalty keeping the updated probabilities near the starting
-  imitation policy). That trades −0.6 percentage points of replay accuracy
-  (68.2% vs 68.8%) for +74 percentage points of 20:00 built metal in live
-  games.
-- **Full-game win rate across all three maps is not confirmed yet.** Phase 1
-  was judged to 20:30 on Supreme Isthmus; playing games to elimination on
-  Supreme Isthmus, All That Glitters and Rosetta against `BARbLimited` and
-  stock BARb is the focus of Phase 2.
+In ordinary games most of Reason8's early combat units do fight. A smaller
+share damages enemy buildings, and a larger share dies. The
+[opening test](reference/evaluation.md#human-likeness) also shows that the
+player's early builds are harder to distinguish from human builds than BARb's.
+It cannot tell us how a human would use that army.
 
-## What Phase 1 fixed, and what holds Phase 2 back
-
-Phase 1 cleared the mid-game collapse (50% → 124.4% built metal at 20:00) by
-fixing five concrete bottlenecks:
-
-1. **Command governor starvation and refill math.** Priority queueing stopped
-   BARb's army micro spam from drowning builder and factory orders, and fixing
-   the token-bucket refill restored the full human-like action budget.
-2. **Factory idle delays.** Factories no longer sit through long human-like
-   idle pauses between batches, keeping fighter production near BARb parity
-   (85.2% made, 97.2% standing).
-3. **Builder and commander retreat under fire.** Commanders and constructors
-   now pull back when attacked instead of walking into raids on the way to
-   expansions.
-4. **Train/play input parity.** Radar blips, dying units and remembered enemy
-   extractors now match what the policy saw during training.
-5. **Outcome- and action-weighted fine-tuning.** Re-weighting training steps
-   toward winning games and high-leverage orders (fighters, defences,
-   extractors, factories) steered the policy away from passive average play
-   without forgetting human openings.
-
-With the Phase 1 economy gate passed, four things hold Phase 2 back:
-
-1. **Full-game win rate across all three maps.** The harness now supports
-   `--maps all` and `--full-game` elimination matches; Reason8 needs to close
-   out full games against `BARbLimited` (≥ 50% win rate) and stock BARb (≥
-   35%) on Supreme Isthmus, All That Glitters and Rosetta.
-2. **Front-line survival.** Front positions (`P5`, `P13`, `P14`) still lose
-   heavy metal in mid-game pushes while stock BARb's military manager commands
-   the army.
-3. **Pure-sea openings.** Late first shipyards (119–134 s at `P8`/`P16`) and
-   mid-game sea metal float hurt water positions.
-4. **Remaining hand-written rules and frame-time checks.** Pruning override
-   rules that fight the policy, verifying zero bot-side decision stalls above
-   50 ms, and measuring human-likeness on the shipped policy finish Phase 2.
-
-See the [four-phase roadmap](../README.md#roadmap) for how work is ordered and
-what exit gate ends each phase.
+Human players sometimes send a group forward before a nearby fight and then
+give it more orders as the situation changes. We are testing how to keep track
+of that group, verify which orders reach it and measure what it saves or
+destroys. The [roadmap](../README.md#roadmap) keeps full-game wins as a
+requirement for replacing BARb's army control.
 
 ## How the docs are organized
 

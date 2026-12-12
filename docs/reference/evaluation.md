@@ -6,6 +6,142 @@ shorter checks of particular situations. Code: `reason8/evaluation/`.
 [Evaluation decision](../decisions/0003-set-the-goal-and-judge-it-in-the-game.md)
 and [machine-learning terms](architecture.md#the-terms).
 
+## Phase 2 production
+
+The question is whether the player can supply the army on three maps while
+BARb still directs it. The [roadmap](../../README.md#roadmap) sets the
+thresholds. Compare one build against stock BARb under the usual player
+limits. Play both map halves with Armada and Cortex in both assignments on
+Supreme Isthmus, All That Glitters and Rosetta.
+
+- **Standing at 10:00** counts the metal cost of every finished unit and
+  structure still owned at that moment. Include buildings even when they no
+  longer appear in the mobile unit snapshots. Follow completions, transfers
+  and destruction to reconstruct ownership.
+- **Produced through 20:00** counts a combat unit's metal cost once, on
+  completion, if a factory created it. A later loss leaves the credit intact.
+  Exclude revivals. Use the same fighter category as `eval breakdown` across
+  land, sea and air. It covers armed mobile units other than commanders and
+  builders worth at least 45 in metal plus energy divided by 60. Energy helps
+  classify scouts and contributes nothing to the production total.
+
+Divide the sum for Reason8 by the sum for BARb over the same starts. Use
+complete games through 20:00 and check the same build and settings throughout.
+Do not average percentages or pool different builds. Report splits to show
+what the totals hide. Each game has eight teammates per side, so eight matched
+positions don't give eight independent games.
+
+### Verification on the shipped v4 economy
+
+**Phase 2 passed.** Standing metal cleared the 95% target and combat
+production cleared 85%. Both seed sets also cleared both thresholds
+separately. The 20-minute result hides an early shortage on every map.
+
+One build played 24 games to 20:30, eight per map, with BARb directing the
+army. This is the smallest balanced set with at least 20 games when each seed
+covers three maps, two sides and two faction assignments. Seeds 3 and 4 each
+covered both sides and both faction assignments. That gives 192 matched
+positions. Compare each start with stock playing the same position and faction
+in the opposite game. Commander victory was enabled. Input logging was on.
+These were fixed-time checks, so they cannot establish a win rate.
+
+| Minute | Standing vs stock | Combat production vs stock | Extractors standing, Reason8 / stock |
+| ------ | ----------------: | -------------------------: | -----------------------------------: |
+| 5:00   |            100.6% |                      82.9% |                        1,054 / 1,032 |
+| 10:00  |             99.1% |                      73.8% |                        1,276 / 1,292 |
+| 15:00  |             96.0% |                      83.7% |                        1,085 / 1,483 |
+| 20:00  |             91.7% |                      98.8% |                          947 / 1,610 |
+
+| Starts            | Standing at 10:00 | Combat production by 20:00 |
+| ----------------- | ----------------: | -------------------------: |
+| Supreme Isthmus   |             98.0% |                      89.8% |
+| All That Glitters |            100.6% |                      96.5% |
+| Rosetta           |             98.7% |                     109.0% |
+| Armada            |             96.1% |                      90.2% |
+| Cortex            |            102.2% |                     107.9% |
+| Combined          |             99.1% |                      98.8% |
+
+All 192 live action logs passed. The slowest individual decision took 16.33
+ms. The separate
+[replay check](../research/command-governor.md#the-replay-as-a-check) flagged
+191 teams. It uses packet arrival times and lacks the same information about
+actions at unit completion, so it cannot independently confirm the live count.
+
+The [opening comparison](#human-likeness) covers the same games. These checks
+measure readiness to supply the army. They do not measure an improvement over
+the previous build. For example, standing metal at 20:00 ranged from 80.7% to
+103.8% between the two balanced sets of 12 games.
+
+### What happened to the early army?
+
+Take only combat units that factories finished by 10:00. That gives every unit
+at least ten minutes to act. By 20:00, units worth 93.5% of that metal had
+damaged an enemy, against 87.4% for stock. Only 30.1% had damaged a building,
+against 53.2% for stock. The share lost to the enemy was 67.3% against 49.1%.
+These shares count a unit's full metal cost once per category even if it dealt
+very little damage.
+
+The gap in damaging buildings appeared on all three maps. Enemy fire destroyed
+849 finished Reason8 extractors and 516 stock extractors by 20:00. Production
+timing, unit mix and losses can all affect these figures. Both sides used
+BARb's army controller, with different economies and action limits.
+
+## Phase 3 army control
+
+BARb directs the army in default games. With `army_model=on`, Reason8's
+experimental `army_v6` responds to threats and BARb retains other army
+control. Neither setup demonstrates independent attacks. Full games use
+commander victory. Report wins over all starts alongside wins among decisive
+games. A cap without a winner counts in the first denominator only.
+
+### Front push with the usual player limits
+
+The experimental model committed more of the starting force and lost more
+fighters. Keep it off. Ten five-minute `push_on_front` games per setting used
+the same initial forces, v4 economy, default action and reaction limits and
+native library as the production check. Only the scenario engine copy had the
+experimental army file installed. Both settings passed all live windows. The
+highest logged individual decision time was 9.46 ms.
+
+| Mean per game                  | BARb control | Threat responder |
+| ------------------------------ | -----------: | ---------------: |
+| Fighters lost including scouts |          9.0 |             19.5 |
+| Enemy units destroyed          |          8.3 |              8.4 |
+| Extractors lost                |          2.4 |              1.6 |
+| Extractors at end              |         16.3 |             15.6 |
+| Commanders lost                |            0 |                0 |
+
+The 95% confidence interval for additional fighter losses was 5.77 to 15.2 per
+game. Neither the difference in extractors lost nor in enemy kills was
+conclusive. Of the 180 starting combat units per setting, excluding Fleas and
+later reinforcements, 125 dealt damage and 94 died with the responder on.
+Under BARb, 57 dealt damage and 32 died. Check both participation and losses.
+The same unit can appear in both counts.
+
+An army answer in the bot log records a submitted order. Two different moves
+for a unit can reach the engine in one frame, leaving only the second
+destination in the queue. Check the replay, queue and group positions before
+attributing a fight to a choice. A send alone proves neither arrival nor
+contact. See the [earlier army tests](../research/army-targets.md) for what
+changing order selection alone achieved.
+
+### What to test next
+
+Players sometimes advance before a nearby threat. In 24 human training
+replays, eight per map, 576 of 2,350 forward group starts had no recorded
+nearby damage exchange, sighting near the base or enemy massing event in the
+previous 30 seconds. Of those, 44% saw local contact within 30 seconds and 79%
+received another order toward the same area. The orders can include staging
+moves and can miss teammate cues. A nearby battle can involve a different
+group.
+
+First trace a group through departure, arrival, contact and the next order.
+Compare sending it toward a reachable expansion with waiting for a threat.
+Keep the starting forces, limits and orders on contact the same. Judge
+extractors retained, enemy losses and the cost in fighters. The
+[study of fight outcomes](../research/army-outcomes.md) explains why giving
+the last order credit for a good position can teach the wrong lesson.
+
 ## The shipped policy against BARb
 
 In the 20-game confirmation against stock BARb (`Supreme Isthmus v2.1`,
@@ -38,8 +174,7 @@ built metal at 5:00, 10:00, 15:00 and 20:00 under the default options (106%,
 What these numbers hide: backline, eco and air positions strongly beat BARb at
 20:00 (105%–247%), while front-line combat losses (`P5` 38.6%, `P13` 26.4%,
 `P14` 46.3%) and late pure-sea openings (`P8`/`P16` first shipyard 119–134 s,
-mid-game sea metal float) remain; full-game win rate to victory or defeat
-across all three maps is the Phase 2 focus.
+mid-game sea metal float) remain. This was the original single-map test.
 
 A follow-up training on the expanded 4,498-game leak-free sample cache
 (`neural_policy_v5_uniform_attention_stage2_seed1`, trained with Stage 1
@@ -82,7 +217,7 @@ uv run reason8 eval games --data-dir data/bar \
     --engine-dir data/bar/engine-variants/reason8 \
     --seeds 6 --minutes 5 --jobs 6 --out data/eval/reason8-opening-screen
 
-# Phase 2 full-game win-rate check across all three maps against BARbLimited
+# Phase 3 full-game win-rate check across all three maps against BARbLimited
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \
@@ -260,6 +395,27 @@ tests each).
 
 ## Human-likeness
 
+### Three-map opening check
+
+How often can a program tell a bot opening from a human one? Each row uses 64
+openings per bot from eight games and the same 64 human openings matched by
+faction and position. The percentages are correct guesses on games kept out of
+training. A lower score near 50% means more overlap with human openings. The
+intervals for Reason8 come from resampling whole games.
+
+| Map               | Reason8 vs human (95% interval) | Stock vs human |
+| ----------------- | ------------------------------: | -------------: |
+| Supreme Isthmus   |              59.4% (50.9–68.3%) |          92.2% |
+| All That Glitters |              62.5% (53.9–71.0%) |          92.2% |
+| Rosetta           |              58.6% (49.6–68.3%) |          91.4% |
+
+Use these as small-sample checks. They say nothing about whether the player
+commands the army like a human. The earlier single-map test below had more
+training games for the program that distinguishes openings. Differences
+between the two tests cannot establish a change in human-likeness.
+
+### Method and original single-map comparison
+
 `reason8 eval openings` compares the units finished by the bot and by human
 players at the same start position and faction, using build sequences up to
 first contact or eight minutes (with consecutive runs of the same unit
@@ -305,10 +461,8 @@ combined and 84.1% (79.9%–88.3%) separate.
   positions, Reason8 under-builds energy storage, metal converters, solar
   collectors and radar, and over-builds wind-to-shipyard and distinctive
   sea-opening transitions.
-- **What the headline hides.** This baseline covers Supreme Isthmus only; All
-  That Glitters and Rosetta still need to be measured once multi-map 20-game
-  runs exist. At 81.2%, the shipped policy is also still well above the Phase
-  4 target (at most 60% distinguishability).
+- This original comparison covers only Supreme Isthmus. Its 81.2% accuracy is
+  above the Phase 4 target of at most 60%.
 
 ## Comparing under the same limits
 
@@ -556,9 +710,7 @@ workload to the cloud when it would take this machine more than a night.
 
 ## Not covered
 
-- The Phase 1 confirmation above used Supreme Isthmus, with Armada on the
-  first side and Cortex on the second. Multi-map (`--maps all`) and full-game
-  (`--full-game`, `deathmode=com`) runs are now supported in
-  `reason8 eval games` and will produce the Phase 2 baseline across Supreme
-  Isthmus, All That Glitters and Rosetta. Legion is outside these comparisons.
+- The original Phase 1 confirmation used Supreme Isthmus, with Armada on the
+  first side and Cortex on the second. The three-map production check includes
+  both faction assignments. Legion is outside these comparisons.
 - The game timings above come from local runs.

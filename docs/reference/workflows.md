@@ -685,7 +685,7 @@ uv run reason8 eval games --data-dir data/bar \
     --engine-dir data/bar/engine-variants/reason8 \
     --seeds 6 --minutes 5 --jobs 6 \
     --out data/eval/reason8-opening-screen
-# Phase 2 multi-map full-game confirmation (--maps all --full-game --minutes 45)
+# Phase 3 multi-map full-game confirmation (--maps all --full-game --minutes 45)
 uv run reason8 eval games --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" \
     --engine-dir data/bar/engine-variants/reason8 \

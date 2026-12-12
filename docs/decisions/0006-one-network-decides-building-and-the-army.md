@@ -102,10 +102,15 @@ to summarise a strategy so that it does is not settled
 
 ### The army head
 
-It answers threats, and BARb's military manager keeps everything else. It is
-off by default, behind the AI option `army_model`: trained by imitation it
-does not command the army as well as BARb's manager does. It is to learn from
-the bot's own games, by what its answers win and lose.
+The current army model answers threats and BARb's military manager keeps
+everything else. It is off by default behind `army_model` because it loses
+more fighters in the front push. Test independent control in parallel with
+production. To replace the manager, the player must also be able to take the
+initiative and direct a group after contact. Measure the results in games
+before changing who controls the army
+([ADR 0003](0003-set-the-goal-and-judge-it-in-the-game.md)).
+
+The existing threat responder works as follows.
 
 - **What it decides:** for all the threats open to the player together (an
   attack on the front, a raid on the economy, a hurt commander, an enemy seen

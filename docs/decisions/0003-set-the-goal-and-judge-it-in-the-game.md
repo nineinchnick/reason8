@@ -40,11 +40,26 @@ with a learned start. Team games come first; PvE modes and free-for-all games
 are out of scope for now
 ([ADR 0006](0006-one-network-decides-building-and-the-army.md)).
 
-Whether it succeeds is judged in the game, against stock BARb, in headless
-games: every seed played twice with the sides swapped, so that each AI plays
-every start position with each faction. The games are not pairs: neither BARb
-nor the bot plays a seed the same way twice, so every game is an independent
-draw and two runs are compared by their games' means.
+Judge the player in headless games against stock BARb. Swap the AIs between
+map halves. To separate faction from starting side, repeat with the factions
+reversed. Seeds identify starts. Neither AI repeats the same game reliably, so
+compare independent games. Positions in the same game share an outcome.
+
+**Phase 2 measures the player's ability to supply the army.** The default
+player still relies on BARb to direct fights. Requiring wins before working on
+army control would leave a major cause of losses outside the work we could
+test. Measure the opening before many late fights have accumulated and count
+subsequent production even if the player loses those units. Combat can still
+reduce production by cutting income or destroying a factory.
+
+Use the [roadmap thresholds](../../README.md#roadmap) on one build with the
+usual limits, pooling metal across balanced starts on Supreme Isthmus, All
+That Glitters and Rosetta. Divide Reason8's total by BARb's total so a game in
+which BARb builds very little cannot dominate the result. Inspect individual
+maps, both factions, earlier minutes, casualties and extractors. Verify the
+live action limits and individual decision times. Record the human-likeness
+measurement and its scope. These are readiness checks. Use the following
+comparisons to judge changes to the player.
 
 - **Economy at fixed minutes** decides between versions of the bot: the metal
   value of what the bot's teams have built against BARb's in the same game at
@@ -73,11 +88,18 @@ draw and two runs are compared by their games' means.
   shipped is the one that played best, confirmed against the bot before it on
   game seeds it was not chosen on: the best of several runs on one batch owes
   part of its lead to chance.
-- **Win rate** is the goal measure. It needs whole games and many more of
-  them, so it is reported when the bot plays games to the end, and it is what
-  learning by playing optimises
-  ([ADR 0005](0005-start-from-human-replays-then-learn-by-playing.md)).
-- **Human-likeness**: a classifier trained on what the bot builds and on what
+- **Phase 3 measures army control and wins.** Start army experiments while
+  checking production. Compare responding to a threat with taking the
+  initiative and look at the orders that follow contact. Play to commander
+  victory under default limits across all three maps. Count wins over all
+  starts, including games that reach the cap. Report wins, losses, draws,
+  caps, the Wilson 95% interval for wins per start and the win rate among
+  decisive games separately. Use the lower end of the all-start interval for
+  the Limited milestone. The final test requires BARb's military manager off,
+  combat trades and extractor protection as well as wins
+  ([roadmap](../../README.md#roadmap)). Win rate remains the goal when
+  [learning by playing](0005-start-from-human-replays-then-learn-by-playing.md).
+- **Human-likeness.** A classifier trained on what the bot builds and on what
   players at the same position build should do no better than chance on games
   it has not seen. It compares what gets built, not the orders given, because
   people queue orders ahead to save attention.
@@ -105,12 +127,9 @@ and picks those worth playing, but it is not the goal.
 - Each game is checked from its engine log and replay before its result is
   used, because a broken AI leaves its team standing still while the game runs
   on.
-- Today the bot does not meet the measures; its current numbers are in
-  [`evaluation.md`](../reference/evaluation.md), and the classifier has not
-  been run on the games of the model's bot.
-- Comparisons are played on Supreme Isthmus; All That Glitters and Rosetta
-  were played once, to see how far the bot carries
-  ([`policy-on-whole-games.md`](../research/policy-on-whole-games.md)).
+- [Current results](../reference/evaluation.md) separate the original Supreme
+  Isthmus comparison, the three-map production check and full games. Report
+  which controller played and which maps the human comparison covers.
 - Two runs of 10 games of the same build ended 18 points apart in built metal
   at 20:00, as far apart as any army change measured; `reason8 eval fights`
   compares two runs, and a run against its repeat is the null test
