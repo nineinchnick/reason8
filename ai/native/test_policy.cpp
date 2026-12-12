@@ -59,6 +59,27 @@ void Expect(bool condition, const std::string& what, int line)
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
 
+void TestFeatureEligibility()
+{
+	std::vector<LiveFeature> features;
+	LiveFeature object;
+	object.id = 7;
+	reason8::FeatureContents{0.f, 0.f, true}.AppendIfEligible(features, object, 1.f);
+	reason8::FeatureContents{10.f, 0.f, false}.AppendIfEligible(features, object, 1.f);
+	EXPECT(features.empty());
+
+	reason8::FeatureContents{0.f, 20.f, true}.AppendIfEligible(features, object, 0.25f);
+	object.id = 8;
+	object.wreck = 3;
+	reason8::FeatureContents{10.f, 0.f, true}.AppendIfEligible(features, object, 0.f);
+	object.id = 9;
+	reason8::FeatureContents{0.5f, 0.f, true}.AppendIfEligible(features, object, 0.25f);
+	EXPECT(features.size() == 3);
+	EXPECT(features.at(0).id == 7 && features.at(0).energy == 5.f);
+	EXPECT(features.at(1).id == 8 && features.at(1).metal == 0.f && features.at(1).wreck == 3);
+	EXPECT(features.at(2).id == 9 && features.at(2).metal == 0.125f);
+}
+
 /* The encoding of the live entities, against values worked out by hand from
  * reason8.policy.samples and reason8.context.entities. */
 void TestLiveEntities()
@@ -412,6 +433,7 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "usage: test_policy <vectors.json> ...\n");
 		return 2;
 	}
+	TestFeatureEligibility();
 	TestLiveEntities();
 	for (int index = 1; index < argc; ++index) {
 		if (!CheckVectors(argv[index])) {

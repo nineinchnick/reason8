@@ -133,6 +133,26 @@ struct LiveFeature {
 	int wreck = -1;      // the unit type it can be resurrected as, -1 for none
 };
 
+/* The replay exporter checks reclaimability and resources when an object
+ * appears. Recoil exposes the definition's amounts and the fraction left,
+ * so test the definition before scaling. A depleted wreck can still belong
+ * in the inputs. */
+struct FeatureContents {
+	float metal;
+	float energy;
+	bool reclaimable;
+
+	void AppendIfEligible(std::vector<LiveFeature>& features, LiveFeature feature, float left) const
+	{
+		if (!reclaimable || (metal <= 0.f && energy <= 0.f)) {
+			return;
+		}
+		feature.metal = metal * left;
+		feature.energy = energy * left;
+		features.push_back(feature);
+	}
+};
+
 struct LiveSpot {
 	int index = -1;  // the metal spot's index in BARb's list
 	float x = 0.f;

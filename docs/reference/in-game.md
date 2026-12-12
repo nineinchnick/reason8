@@ -1066,8 +1066,13 @@ By the model's state format
   the snapshot-based view (format 7).
 
 Features
-: The 256 nearest of those the team sees (`getFeatures`), with the metal and
-  energy left in them and the unit a wreck can be resurrected as.
+: The player sees up to 256 nearby objects from `getFeatures`. Before
+  selecting the nearest, the library keeps objects whose definition allows
+  reclaim and lists metal or energy. A depleted wreck can still appear. Inputs
+  include the remaining resources and the unit a wreck can be resurrected as.
+  The replay exporter checks the actual resources on creation. The native
+  interface provides the definition amounts and the fraction left, so a script
+  overriding one object's resources can cause a difference.
 
 Metal spots
 : Every spot of BARb's metal manager, with its worth divided by 255 (the
