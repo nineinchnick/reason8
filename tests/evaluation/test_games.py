@@ -1,8 +1,10 @@
 """Tests for `reason8 eval games` and `reason8 eval report` (no engine needed)."""
 
 import argparse
+import hashlib
 import json
 import math
+import shutil
 import threading
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import polars as pl
 import pytest
 
 from reason8.data.matches import DEFAULT_MAPS
+from reason8.evaluation import breakdown, openings
 from reason8.evaluation import fights as evaluation_fights
 from reason8.evaluation import games as evaluation_games
 from reason8.evaluation.games import (
@@ -35,6 +38,7 @@ from reason8.evaluation.games import (
     team_measures,
 )
 from reason8.evaluation.report import (
+    load_outcomes,
     pairs,
     report,
     seeds_for,
@@ -42,6 +46,8 @@ from reason8.evaluation.report import (
     wilson_interval,
     win_rate_lines,
 )
+from reason8.game.maps import Layout, SpawnPoint
+from reason8.game.metal_spots import archive_name
 from reason8.game.unitdefs import UnitDef
 from tests.openings.test_contact import hit, state_lines, write_state
 
@@ -217,16 +223,53 @@ def install_fake_ai(
     return ai_info
 
 
-def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(tmp_path, monkeypatch):
+@pytest.fixture
+def installed_engine(tmp_path, monkeypatch):
+    engine = tmp_path / "engine" / "recoil_test"
+    for name in ("Reason8", "BARb", "BARbLimited"):
+        folder = install_fake_ai(engine, name, "stable" if name == "BARb" else "0.1").parent
+        for relative in ("libSkirmishAI.so", "script/main.as", "config/hard.json", "AIOptions.lua"):
+            path = folder / relative
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(name)
+    bot = engine / "AI/Skirmish/Reason8/0.1"
+    (bot / "reason8").mkdir()
+    (bot / "reason8/policy.r8onnx").write_bytes(b"weights")
+    (bot / "reason8_build.json").write_text('{"library_sha256": "stale"}')
+    (engine / "spring-headless").write_bytes(b"engine")
+    (tmp_path / "maps").mkdir()
+    for name in DEFAULT_MAPS:
+        (tmp_path / "maps" / archive_name(name)).write_text(name)
+    package = tmp_path / "game.sdp"
+    package.write_bytes(b"game")
+    monkeypatch.setattr(evaluation_games, "find_game_package", lambda data_dir, game: package)
+    monkeypatch.setattr(evaluation_games, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
+    layout = Layout(2, 1, ((SpawnPoint("P1", 1, 2, None),), (SpawnPoint("P2", 3, 4, None),)))
+    monkeypatch.setattr(evaluation_games, "team_game_layout", lambda name: layout)
+    return engine
+
+
+@pytest.fixture
+def launches(installed_engine, monkeypatch):
+    played = []
+
+    def launch(args):
+        played.append(Path(args.target))
+        lines = state_lines([])
+        lines[1] = snapshot(150, [resources(0, 3, 30), resources(1, 4, 40)], [])
+        Path(args.out).write_text("".join(json.dumps(line) + "\n" for line in lines))
+        return {"exit_code": 0, "timed_out": False, "desyncs": 0}
+
+    monkeypatch.setattr(evaluation_games.headless_run, "play", launch)
+    monkeypatch.setattr(evaluation_games.tables, "convert", lambda state: None)
+    return played
+
+
+def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(
+    tmp_path, monkeypatch, installed_engine
+):
     out_a = tmp_path / "baseline"
     out_b = tmp_path / "candidate"
-    default_engine = tmp_path / "engine" / "recoil_test"
-    default_engine.mkdir(parents=True)
-    (default_engine / "spring-headless").write_text("", encoding="utf-8")
-    install_fake_ai(default_engine, "Reason8")
-    install_fake_ai(default_engine, "BARb", version="stable")
-    monkeypatch.setattr(evaluation_games, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
-
     memory_checks: list[float] = []
     monkeypatch.setattr(evaluation_games, "wait_for_memory", lambda gb: memory_checks.append(gb))
 
@@ -550,6 +593,8 @@ def test_collect_and_measure_again_discover_flat_and_nested_layouts(tmp_path):
             json.dumps(nested_result), encoding="utf-8"
         )
 
+        (game_dir / "state.events.parquet").touch()
+    assert len(breakdown.eval_games(nested_dir)) == 2
     nested_df = collect(nested_dir)
     assert nested_df.height == 4
     assert set(nested_df["map"].to_list()) == {"Supreme Isthmus v2.1", "Rosetta 1.4.4"}
@@ -796,3 +841,189 @@ def test_installed_ais_ignores_nested_skirmish_directory(tmp_path):
     assert installed_ais(engine_dir) == {"Reason8"}
     with pytest.raises(FileNotFoundError, match="BARbLimited"):
         require_installed_ais(engine_dir, ("Reason8", "BARbLimited"))
+
+
+def suite_args(root, *, compare=False, nested=False):
+    parser = argparse.ArgumentParser()
+    if compare:
+        evaluation_games.add_compare_arguments(parser)
+        output = ["--out-a", str(root / "a"), "--out-b", str(root / "b")]
+    else:
+        add_arguments(parser)
+        output = ["--out", str(root / "a")]
+    maps = ["--maps", ",".join(DEFAULT_MAPS[:2])] if nested else []
+    return parser.parse_args(
+        ["--data-dir", str(root), "--game", "BAR", "--jobs", "1", "--seeds", "1", *maps, *output]
+    )
+
+
+def test_play_game_records_real_files_and_canonical_script(tmp_path, installed_engine, launches):
+    spec = game_specs([1], "Reason8", "BARb", ("Armada", "Cortex"))[1]
+    kwargs = dict(
+        out_dir=tmp_path / "out",
+        map_name=DEFAULT_MAPS[0],
+        game="BAR",
+        data_dir=tmp_path,
+        engine_dir=None,
+        minutes=1,
+        timeout=60,
+        unit_defs=UNIT_DEFS,
+        full_game=True,
+    )
+    options = {"reaction_delays": "off", "batch_cap": "1"}
+    first = evaluation_games.play_game(spec, **kwargs, options=options)
+    assert first["ok"]
+    identity = first["identity"]
+    assert identity["options"] == [{}, options]
+    assert identity["deathmode"] == "com"
+    assert identity["frames"] == 1800
+    files = identity["bots"]["Reason8"]["files_sha256"]
+    assert files["libSkirmishAI.so"] == hashlib.sha256(b"Reason8").hexdigest()
+    assert files["reason8/policy.r8onnx"] == hashlib.sha256(b"weights").hexdigest()
+    script = evaluation_games.headless_run.with_speed(launches[0].read_text(), 100)
+    assert identity["script_sha256"] == hashlib.sha256(script.encode()).hexdigest()
+    again = evaluation_games.play_game(
+        spec, **kwargs, options=dict(reversed(options.items())), deathmode="com"
+    )
+    assert again == first
+    with pytest.raises(SystemExit, match="options"):
+        evaluation_games.play_game(spec, **kwargs, options={})
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"map": [DEFAULT_MAPS[2]]},
+        {"game": "other"},
+        {"ai_option": ["log_inputs=off"]},
+        {"minutes": 10},
+        {"opponent": "BARbLimited"},
+        {"sides": ["Legion", "Cortex"]},
+        {"deathmode": "builders"},
+        {"full_game": True},
+        {"timeout": 1},
+    ],
+)
+def test_run_rejects_changed_request_without_touching_results(tmp_path, launches, change):
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    before = {path: path.read_bytes() for path in args.out.rglob("*") if path.is_file()}
+    with pytest.raises(SystemExit, match="fresh output"):
+        evaluation_games.run(argparse.Namespace(**(vars(args) | change)))
+    assert len(launches) == 2
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "AI/Skirmish/Reason8/0.1/libSkirmishAI.so",
+        "AI/Skirmish/Reason8/0.1/reason8/policy.r8onnx",
+        "AI/Skirmish/Reason8/0.1/script/main.as",
+        "AI/Skirmish/BARb/stable/config/hard.json",
+        "AI/Skirmish/BARb/stable/AIOptions.lua",
+        "AI/Skirmish/BARb/stable/libSkirmishAI.so",
+        "spring-headless",
+        "../../game.sdp",
+        "../../maps/supreme_isthmus_v2.1.sd7",
+    ],
+)
+def test_installed_files_rechecked_even_with_unchanged_manifest(
+    tmp_path, installed_engine, launches, relative
+):
+    args = suite_args(tmp_path)
+    assert evaluation_games.run(args) == 0
+    path = installed_engine / relative
+    path.write_bytes(b"replacement")
+    with pytest.raises(SystemExit, match="Changed inputs"):
+        evaluation_games.run(args)
+    assert len(launches) == 2
+
+
+@pytest.mark.parametrize("compare", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_resume_selects_only_requested_games_for_reports(tmp_path, launches, compare, nested):
+    args = suite_args(tmp_path, compare=compare, nested=nested)
+    run = evaluation_games.run_compare if compare else evaluation_games.run
+    args.seeds = "2"
+    assert run(args) == 0
+    args.seeds = "1"
+    outputs = [args.out_a, args.out_b] if compare else [args.out]
+    for folder in outputs:
+        for path in evaluation_games.result_paths(folder):
+            (path.parent / "state.events.parquet").touch()
+    launches.clear()
+    assert run(args) == 0
+    assert not launches
+    count = 4 if nested else 2
+    for folder in outputs:
+        assert len(list(folder.rglob("result.json"))) == 2 * count
+        assert len(evaluation_games.result_paths(folder)) == count
+        assert pl.read_parquet(folder / "teams.parquet")["seed"].to_list() == [1] * (count * 2)
+        assert collect(folder).height == count * 2
+        assert measure_again_many(folder, UNIT_DEFS, [150])[150].height == count * 2
+        assert len(load_outcomes(folder)) == count
+        assert len(breakdown.eval_games(folder)) == count
+        assert openings.bot_builds(folder, DEFAULT_MAPS[0]).height == 2
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_comparison_checks_both_arms_before_launch(tmp_path, launches, nested):
+    args = suite_args(tmp_path, compare=True, nested=nested)
+    assert evaluation_games.run_compare(args) == 0
+    args.out_a = tmp_path / "new"
+    args.ai_option_b = ["log_inputs=off"]
+    launches.clear()
+    with pytest.raises(SystemExit, match="options"):
+        evaluation_games.run_compare(args)
+    assert not launches and not args.out_a.exists()
+
+
+def test_compare_rejects_equivalent_or_nested_folders(tmp_path, launches):
+    args = suite_args(tmp_path, compare=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(args.out_a, target_is_directory=True)
+    for path in (args.out_a, alias, args.out_a / "sub", tmp_path, tmp_path / "b/../a"):
+        args.out_b = path
+        with pytest.raises(SystemExit, match="overlap"):
+            evaluation_games.run_compare(args)
+    assert not launches and not args.out_a.exists()
+
+
+@pytest.mark.parametrize("contents", [None, "{", '{"ok": true, "teams": []}'])
+def test_unverified_game_preserved_before_any_launch(tmp_path, launches, contents):
+    args = suite_args(tmp_path)
+    game = args.out / "001-b"
+    game.mkdir(parents=True)
+    (game / "script.txt").write_text("keep")
+    if contents:
+        (game / "result.json").write_text(contents)
+    with pytest.raises(SystemExit, match="fresh output"):
+        evaluation_games.run(args)
+    assert not launches
+    assert (game / "script.txt").read_text() == "keep"
+    assert not (args.out / "001-a").exists()
+
+
+def test_comparison_checks_replaced_candidate_before_starting_a_new_baseline(
+    tmp_path, installed_engine, launches
+):
+    args = suite_args(tmp_path, compare=True)
+    candidate = tmp_path / "candidate"
+    shutil.copytree(installed_engine, candidate)
+    args.engine_dir_b = str(candidate)
+    assert evaluation_games.run_compare(args) == 0
+    args.out_a = tmp_path / "new"
+    (candidate / "AI/Skirmish/Reason8/0.1/libSkirmishAI.so").write_bytes(b"other")
+    launches.clear()
+    with pytest.raises(SystemExit, match="bots"):
+        evaluation_games.run_compare(args)
+    assert not launches and not args.out_a.exists()
+
+
+def test_refuse_ambiguous_installed_player(tmp_path, installed_engine, launches):
+    install_fake_ai(installed_engine, "Reason8", version="other")
+    with pytest.raises(SystemExit, match="unique Reason8"):
+        evaluation_games.run(suite_args(tmp_path))
+    assert not launches

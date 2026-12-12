@@ -61,6 +61,7 @@ from pathlib import Path
 import polars as pl
 
 from reason8.analysis.player_objectives import ENERGY_PER_METAL, _deaths, _lives
+from reason8.evaluation.games import result_paths
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
 from reason8.headless import tables as state_tables
 from reason8.paths import data_dir
@@ -663,8 +664,10 @@ def _idle_build_power(
 def eval_games(run_dir: Path) -> list[tuple[Path, dict]]:
     """The games of an evaluation run: each one's state stem and teams (from its result)."""
     found = []
-    for result_path in sorted(run_dir.glob("*/result.json")):
+    for result_path in result_paths(run_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
+        if result.get("ok") is False:
+            continue
         stem = result_path.parent / "state"
         if not state_tables.table_path(stem, "events").is_file():
             continue

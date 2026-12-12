@@ -78,7 +78,7 @@ from reason8.bot import army_answers, events
 from reason8.context import army as context_army
 from reason8.context import entities
 from reason8.evaluation import breakdown
-from reason8.evaluation.games import RESULT_NAME
+from reason8.evaluation.games import RESULT_NAME, result_paths
 from reason8.game.unitdefs import game_unit_defs
 from reason8.headless import tables
 from reason8.markdown import table
@@ -253,6 +253,8 @@ def built_metal(events: pl.DataFrame, metal: Mapping[str, float], minutes) -> pl
 def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
     """The threats of one evaluation game and its teams' economy measures."""
     result = json.loads((game_dir / RESULT_NAME).read_text(encoding="utf-8"))
+    if result.get("ok") is False:
+        raise ValueError("unsuccessful evaluation game")
     stem = game_dir / "state"
     game, found = load_game(stem, settings)
     last_frame = int(found["game"]["last_frame"][0])
@@ -321,6 +323,7 @@ def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
         .with_columns(pl.col(f"lost_at_home_{EARLY_MINUTE}").fill_null(0.0))
     )
     key = [
+        pl.lit(result.get("map") or "").alias("map"),
         pl.lit(result["seed"]).cast(pl.Int32).alias("seed"),
         pl.lit(side).alias("side"),
     ]
@@ -335,7 +338,7 @@ def game_tables(game_dir: Path, settings: Settings) -> dict[str, pl.DataFrame]:
 def run_tables(run_dir: Path, settings: Settings, log=print) -> dict[str, pl.DataFrame]:
     """`game_tables` of every game of a run, with the run's name."""
     parts: dict[str, list[pl.DataFrame]] = {"threats": [], "teams": []}
-    for result_path in sorted(run_dir.glob(f"*/{RESULT_NAME}")):
+    for result_path in result_paths(run_dir):
         game_dir = result_path.parent
         if not tables.table_path(game_dir / "state", "events").is_file():
             continue
@@ -353,9 +356,11 @@ def run_tables(run_dir: Path, settings: Settings, log=print) -> dict[str, pl.Dat
 
 
 def game_measures(threats: pl.DataFrame, teams: pl.DataFrame) -> pl.DataFrame:
-    """One row per game (run, seed, side): every measure of `MEASURES` for the evaluated
+    """One row per game (run, map, seed, side): every measure of `MEASURES` for the evaluated
     AI's teams."""
     key = ["run", "seed", "side"]
+    if "map" in teams.columns:
+        key.append("map")
     ours = threats.filter("evaluated")
     gone = pl.col("enemy_died_value") + pl.col("enemy_left_value")
     fights = ours.group_by(key).agg(
