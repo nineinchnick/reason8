@@ -200,6 +200,42 @@ part of its step. A job between two orders of one unit breaks their run, and a
 widget's reclaim of an area, sent as one reclaim per feature in one frame, is
 one step. The scored steps are those numbered below 30.
 
+## Player command sequences
+
+The separate replay reader in `reason8.context.construction` keeps a player's
+direct commands together across the team. The v4 training table above stays
+unchanged. Given a cached replay name, the following example prints the
+selected units and the destination of each explicit move in the opening. Use
+the trusted cutoff for the game if it ends earlier.
+
+```python
+from reason8.context.construction import replay_frames
+
+for moment in replay_frames(replay, end_frame=18_000):
+    for order in moment.orders:
+        if order.action == "move":
+            print(moment.frame, moment.team, order.selection, order.target)
+```
+
+A frame contains the orders of one player on one team, in replay order. The
+player can move the commander or mobile constructors without ever placing a
+building. A direct placement has no extra move, even when the engine walks the
+units to the site. Each order keeps its own Shift flag. A single drag can
+produce several placements in one frame.
+
+Use `available` for the completed mobile construction units owned by the team
+before this frame. Keep the current frame's `orders` out of the model inputs
+when predicting that frame. These are issued commands. The engine can still
+refuse one. A player's selection, command and destination are known only after
+that player acts.
+
+The reader leaves out widget packets and teams with multiple direct senders in
+the observed interval. Only direct move and structure orders to a selection
+made entirely of the team's available constructors become `move` or `place`.
+Other activity, including mixed selections and queue insertions, remains in
+order as `other`. The caller supplies one past-the-end frame so the reader
+cannot see later commands or events.
+
 ## When the state is taken
 
 An order in frame F gets the state written at the end of frame F − 1 (the
@@ -906,3 +942,52 @@ which count as resolved, the counts (rows and decisions by split, structures
 with a place and extractors on a spot, builders with a place, jobs by command,
 target and status), the size of every file and the build time. `games.parquet`
 and `builder_types.parquet` are those of the decision table's games.
+
+## Forecasting a change of construction group
+
+The offline check starts just after the player gives a command. It asks
+whether the next decision within ten seconds includes a move to a different
+group of mobile constructors. The reference group is the one that most
+recently received an order, including a job. Another team's orders do not
+interrupt the sequence.
+
+The raw replay reader keeps every command. For training and scoring,
+`construction.decision_frames` groups consecutive unshifted moves by the same
+player to the same selection. Each update must come within six frames of the
+previous one, following the
+[decision scoring rule](../decisions/0016-evaluate-on-held-out-games.md). A
+different order or group ends the run. Keep every Shift waypoint at its
+original time, including multiple waypoints in one frame.
+
+Use the final point as the answer at the first click. Keep the units and state
+available before that first click. The forecast never sees the final point or
+how long the corrections lasted. The separate seven-frame action counter stays
+unchanged.
+
+```sh
+uv run python -m tools.forecast_moves --pilot
+uv run python -m tools.forecast_moves
+```
+
+The pilot reads six games per split. The full check uses up to 480 training
+games and 298 validation games from the policy table with at least ten minutes
+of trusted state. It uses the same shuffled opening sample as the construction
+studies. The last twenty seconds are reserved to observe the move and a
+possible placement on the following decision. The placement must go to the
+same group within another ten seconds. Both future actions are hidden while
+making the prediction.
+
+The simple prediction uses rates from the training games by minute, most
+recent action category and whether that action involved a constructor. The
+learned prediction also uses the last five decisions, their timing, group
+sizes, Shift and the time since a move or placement. The check uses small
+decision trees trained on all switches and a quarter of the other decisions,
+counting each sampled other decision four times. It reports log loss on every
+fifth training decision and all validation decisions after 40 and 80 rounds.
+Lower means fewer confident mistakes.
+
+For each map and for the full sample, both methods get one guess per observed
+switch and rank all opportunities. Ties use the same seeded order. A subset of
+the hits also led to a placement. The player model would still need to select
+the group and destination, decide when to act without knowing the number of
+switches and play from its own history.
