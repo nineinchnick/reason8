@@ -72,7 +72,7 @@ Log: whether the AI loaded, which version and scripts, and script
   its team stands still. With our BARb library (`reason8 bot build`), also the command
   governor of each team (`reason8.bot.budget`): that the library was built for
   the engine it ran in, that every command the AI gave was sent, replaced by a
-  newer order to the same unit, withdrawn on loss of its unit, or still held
+  newer order to the same unit, withdrawn on unit loss, expired, or still held
   at the end (none dropped), and that the actions it sent kept every window
   of the budget of ADR 0004.
 

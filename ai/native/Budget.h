@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,6 +23,7 @@
 
 namespace reason8 {
 
+constexpr int NO_DEADLINE = std::numeric_limits<int>::max();
 constexpr int FRAMES_PER_SECOND = 30;
 constexpr int FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND;
 /* A command counts only if one of its units got no command in this many
@@ -214,6 +216,7 @@ struct Tally {
 	long deferred = 0;    // held at least one frame
 	long collapsed = 0;   // held, then replaced by a newer order to the same unit
 	long withdrawn = 0;   // unsent on unit loss or id reuse, including cleanup after loss
+	long expired = 0;     // direct army moves past their deadline before dispatch
 	long dropped = 0;     // kept for older logs that reported queue evictions
 	long failed = 0;      // held, then refused by the engine (the unit was gone)
 	long actions = 0;     // commands sent that counted as actions
@@ -228,7 +231,7 @@ struct Tally {
  * replaces a unit's queue (`supersedes`) takes the place of the held orders to
  * that unit that it would replace (`collapsible`), since they would be gone as
  * soon as it arrived. A single formation can exceed a thousand units. Keep
- * all live orders until dispatch, replacement or loss of the unit. */
+ * all live orders until dispatch, replacement, expiry or loss of the unit. */
 template <typename Payload>
 class Throttle {
 public:
@@ -244,11 +247,16 @@ public:
 	Throttle& operator=(const Throttle&) = delete;
 
 	/* A command given at `frame`; returns the engine's result when it was sent
-	 * at once, 0 when it is held. */
+	 * at once, 0 when held or expired. A deadline includes its own frame. */
 	int Submit(int frame, int unitId, Kind kind, bool supersedes, bool collapsible, Payload payload,
-		bool highPriority = false)
+		bool highPriority = false, int deadline = NO_DEADLINE)
 	{
 		Count([](Tally& tally) { ++tally.seen; });
+		// An already expired order must not replace a pending route either.
+		if (deadline < frame) {
+			Count([](Tally& tally) { ++tally.expired; });
+			return 0;
+		}
 		if (supersedes) {
 			Collapse(unitId);
 		}
@@ -258,7 +266,8 @@ public:
 		}
 		Count([](Tally& tally) { ++tally.deferred; });
 		auto& queue = held[highPriority];
-		queue.push_back({unitId, frame, kind, collapsible, highPriority, std::move(payload)});
+		queue.push_back({unitId, frame, kind, collapsible, highPriority, deadline, std::move(payload)});
+		earliestDeadline = std::min(earliestDeadline, deadline);
 		heldByUnit[unitId].push_back(std::prev(queue.end()));
 		return 0;
 	}
@@ -286,6 +295,9 @@ public:
 	 * Call once a frame, before the AI gives that frame's commands. */
 	void Update(int frame)
 	{
+		if (earliestDeadline < frame) {
+			Expire(frame);
+		}
 		while (Held() != 0) {
 			const bool preferHigh = highPriorityStreak < HIGH_PRIORITY_BURST;
 			const DrainResult first = DrainOne(frame, preferHigh);
@@ -355,6 +367,7 @@ private:
 		Kind kind;
 		bool collapsible;
 		bool highPriority;
+		int deadline;
 		Payload payload;
 	};
 
@@ -400,6 +413,31 @@ private:
 	{
 		change(total);
 		change(minute);
+	}
+
+	// Expire even behind a blocked setting, before checking the budget.
+	// An earlier dispatch, replacement or loss can leave a stale minimum,
+	// which only causes one extra scan.
+	void Expire(int frame)
+	{
+		earliestDeadline = NO_DEADLINE;
+		for (auto unit = heldByUnit.begin(); unit != heldByUnit.end();) {
+			auto& orders = unit->second;
+			orders.remove_if([&](auto order) {
+				if (order->deadline >= frame) {
+					earliestDeadline = std::min(earliestDeadline, order->deadline);
+					return false;
+				}
+				held[order->highPriority].erase(order);
+				Count([](Tally& tally) { ++tally.expired; });
+				return true;
+			});
+			if (orders.empty()) {
+				unit = heldByUnit.erase(unit);
+			} else {
+				++unit;
+			}
+		}
 	}
 
 	void Collapse(int unitId)
@@ -453,6 +491,7 @@ private:
 	using Queue = std::list<Entry>;
 	Queue held[2];  // normal and high priority
 	std::unordered_map<int, std::list<typename Queue::iterator>> heldByUnit;
+	int earliestDeadline = NO_DEADLINE;
 	int highPriorityStreak = 0;
 	Tally total;
 	Tally minute;

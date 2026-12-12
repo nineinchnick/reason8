@@ -182,6 +182,7 @@ TALLY_FIELDS = (
     "deferred",
     "collapsed",
     "withdrawn",
+    "expired",
     "dropped",
     "failed",
     "actions",

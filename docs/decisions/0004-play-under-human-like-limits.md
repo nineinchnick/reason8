@@ -78,13 +78,19 @@ but inner-loop model development evaluates with `reaction_delays=off`,
 `command_budget=off` and `batch_cap=1` against stock BARb so decision quality
 is not confounded with speed handicaps or governor bugs.
 
-**Enforcing it.** A command over the budget is held, not dropped, and sent
-later by a command governor in our build of BARb's library
+**Enforcing it.** The command governor in our build of BARb's library holds
+commands over budget until an action fits
 ([ADR 0008](0008-build-on-barbs-library-and-give-our-own-orders.md),
 [`command-governor.md`](../research/command-governor.md)). Builder and factory
-orders take priority over BARb's high-rate military micro orders so economy
-never starves behind army spam. Dropping a command would leave BARb believing
-the order was given.
+orders take priority over BARb's frequent army orders so the economy can keep
+working. Discarding an order usually leaves BARb believing it was given.
+
+In `defer` mode, discard a direct move without Shift to a mobile army unit
+once its deadline is past. Recoil would replace the unit's current route and
+immediately finish the move. Keep the route, count the move as `expired` and
+spend no action. The deadline frame itself is valid. A move can still expire
+in transit after dispatch. Shift queues, builders, factories and other
+commands keep their usual rules.
 
 When the player gives a constructor to a teammate, the engine sends a STOP
 before transferring it. Count that STOP once under the same rules as a direct
@@ -99,9 +105,9 @@ opening before the next sharing check
   own and its allies' units and resources, and enemy units only while in an
   ally team's sight or radar
   ([ADR 0015](0015-learn-from-orders-joined-with-the-state-before-them.md)).
-- Every game of the bot is checked for the limits: no command lost and every
-  window kept, from the governor's log; the replay, counted as a player's
-  would be, is a cross-check.
+- In every game, check the governor's log to account for every command and
+  verify each budget window. Cross-check the replay by counting the bot's
+  actions the same way as a player's.
 - A model predicts one step, a drag or a click; how many orders it holds is
   learned with the budget.
 - Commands BARb sends that a person leaves to widgets (formation moves, queue

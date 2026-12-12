@@ -161,6 +161,102 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	ReleaseGovernor(AI);
 }
 
+void CheckArmyMoveExpiry()
+{
+	frame = 0;
+	sent.clear();
+	observed.clear();
+	auto engine = Engine();
+	engine.UnitDef_isBuilder = [](int, int) { return false; };
+	engine.UnitDef_getBuildSpeed = [](int, int) { return 0.f; };
+	static float route;
+	route = 0;
+	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		sent.emplace_back(frame, unit, topic);
+		if (topic == COMMAND_UNIT_MOVE && unit == LIVE) {
+			route = static_cast<SMoveUnitCommand*>(data)->toPos_posF3[0];
+		}
+		return 0;
+	};
+	const auto* callback = InstallGovernor(AI, &engine);
+	SetCommandObserver(AI, [](int when, int topic, const void* data) {
+		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, topic);
+	});
+	const auto& total = governors.at(AI)->throttle->Total();
+	auto move = [&](int unit, int deadline, float x) {
+		float target[] = {x, 0, 0};
+		SMoveUnitCommand command{unit, -1, 0, deadline, target};
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &command);
+	};
+	move(LIVE, INT_MAX, 100);
+	// Spend the rest of the opening burst. The next action fits at frame 52.
+	for (int unit = 1; unit <= 4; ++unit) {
+		SBuildUnitCommand build{};
+		build.unitId = unit;
+		build.groupId = -1;
+		build.toBuildUnitDefId = unit;
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_BUILD, &build);
+	}
+	AdvanceTo(7);
+	move(LIVE, 37, 200);
+	move(LOST, 37, 300);
+	move(8, 52, 400);
+	const SUnitDestroyedEvent death{LOST, -1, -1};
+	GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &death);
+	AdvanceTo(37);
+	assert(GovernorHolds(AI, LIVE) && total.expired == 0 && total.withdrawn == 1);
+	AdvanceTo(38);
+	assert(!GovernorHolds(AI, LIVE) && total.expired == 1 && total.actions == 5);
+	AdvanceTo(52);
+	assert(sent.size() == 6 && sent.back() == Delivery(52, 8, COMMAND_UNIT_MOVE));
+	assert(route == 100 && sent == observed && total.seen == 8);
+	assert(total.expired == 1 && total.withdrawn == 1 && total.collapsed == 0);
+	assert(total.sentAtOnce + total.sentLater == 6 && total.failed == 0 && total.dropped == 0);
+	assert((total.actionFrames == std::vector<int>{0, 0, 0, 2, 5, 52}));
+	ReleaseGovernor(AI);
+}
+
+void CheckMoveScope()
+{
+	for (const char* mode : {"off", "count", "defer"}) {
+		frame = 10;
+		sent.clear();
+		auto engine = Engine();
+		static const char* selected;
+		selected = mode;
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
+		};
+		engine.Unit_getDef = [](int, int unit) { return unit; };
+		engine.UnitDef_isBuilder = [](int, int def) { return def == 1; };
+		engine.UnitDef_getBuildSpeed = [](int, int def) { return def == 2 ? 1.f : 0.f; };
+		engine.UnitDef_getSpeed = [](int, int def) { return def == 3 ? 0.f : 1.f; };
+		const auto* callback = InstallGovernor(AI, &engine);
+		float target[] = {10, 0, 10};
+		SMoveUnitCommand move{LIVE, -1, 0, frame - 1, target};
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &move);
+		const bool defer = std::strcmp(mode, "defer") == 0;
+		assert(sent.empty() == defer);
+		if (defer) {
+			assert(governors.at(AI)->throttle->Total().actions == 0);
+		}
+		for (int unit : {1, 2, 3, LIVE}) {
+			move.unitId = unit;
+			move.options = unit == LIVE ? UNIT_COMMAND_OPTION_SHIFT_KEY : 0;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &move);
+			assert(sent.back() == Delivery(frame, unit, COMMAND_UNIT_MOVE));
+		}
+		SFightUnitCommand fight{LIVE, -1, 0, frame - 1, target};
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_FIGHT, &fight);
+		assert(sent.back() == Delivery(frame, LIVE, COMMAND_UNIT_FIGHT));
+		if (auto& throttle = governors.at(AI)->throttle) {
+			assert(throttle->Total().expired == defer && throttle->Total().actions == 3);
+		}
+		ReleaseGovernor(AI);
+	}
+}
+
 void CheckBuildRecovery()
 {
 	frame = 0;
@@ -367,6 +463,8 @@ void CheckTransferModes()
 
 int main()
 {
+	CheckArmyMoveExpiry();
+	CheckMoveScope();
 	CheckBuildRecovery();
 	CheckTransferPriority();
 	CheckTransferExemptions();
