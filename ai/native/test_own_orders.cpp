@@ -549,6 +549,28 @@ void APlannedSiteIsMarkedOnceAndFreedWithItsOrder()
 	EXPECT(sites.Free(6).size() == 1);
 }
 
+void StartingConstructionHandsOffOnlyThatFootprint()
+{
+	reason8::PlannedSites<int> sites;
+	EXPECT(sites.Take(5, {42, 100.f, 200.f, 1}));
+	EXPECT(sites.Take(5, {42, 148.f, 200.f, 3}));
+	EXPECT(!sites.Start(6, 42, 148.f, 200.f));
+	EXPECT(!sites.Start(5, 43, 148.f, 200.f));
+	EXPECT(!sites.Start(5, 42, 148.f, 208.f));
+
+	// The second site starts first. Its facing matters when removing the plan.
+	const auto started = sites.Start(5, 42, 148.f, 200.f);
+	EXPECT(started && started->facing == 3 && started->x == 148.f);
+	EXPECT(!sites.Start(5, 42, 148.f, 200.f));
+	const auto cancelled = sites.Free(5);
+	EXPECT(cancelled.size() == 1 && cancelled.front().x == 100.f);
+	EXPECT(sites.Free(5).empty());
+
+	EXPECT(sites.Take(5, {42, 100.f, 200.f, 1}));
+	EXPECT(sites.Start(5, 42, 100.f, 200.f).has_value());
+	EXPECT(sites.Free(5).empty());  // the real structure keeps its marker
+}
+
 void PlacingAgainByTheNearestEndsWithIt()
 {
 	bool placingAgain = false;
@@ -1082,6 +1104,7 @@ int main()
 	TheFirstStructureOfABatchSetsThePriority();
 	OnlyQueuedOrdersThatWereSentEnterTheHistory();
 	APlannedSiteIsMarkedOnceAndFreedWithItsOrder();
+	StartingConstructionHandsOffOnlyThatFootprint();
 	PlacingAgainByTheNearestEndsWithIt();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();

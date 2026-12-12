@@ -593,7 +593,8 @@ private:
 
 /* The sites the orders of each builder plan for structures, marked on BARb's
  * blocking map while planned: each marked once, however many orders of a
- * batch take it, and every one unmarked when the builder's order ends.
+ * batch take it. Hand a site over when the structure appears. Release only
+ * the remaining plans when the order ends.
  * `Def` is the structure's type. */
 template <typename Def>
 class PlannedSites {
@@ -619,7 +620,29 @@ public:
 		return true;
 	}
 
-	/* The builder's order ended: its sites, to unmark. */
+	/* Use the planned facing to unmark exactly the cells that Take reserved. */
+	std::optional<Site> Start(int unitId, Def built, float x, float z)
+	{
+		const auto found = sites.find(unitId);
+		if (found == sites.end()) {
+			return std::nullopt;
+		}
+		auto& planned = found->second;
+		const auto match = std::find_if(planned.begin(), planned.end(), [&](const Site& site) {
+			return site.built == built && site.x == x && site.z == z;
+		});
+		if (match == planned.end()) {
+			return std::nullopt;
+		}
+		const Site started = *match;
+		planned.erase(match);
+		if (planned.empty()) {
+			sites.erase(found);
+		}
+		return started;
+	}
+
+	/* The builder's order ended: its unstarted sites, to unmark. */
 	std::vector<Site> Free(int unitId)
 	{
 		const auto found = sites.find(unitId);
