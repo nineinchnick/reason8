@@ -65,6 +65,7 @@ def global_awareness_scalars(
     type_metal_costs: np.ndarray,
     type_can_fly: np.ndarray,
     type_armed: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
 ) -> tuple[float, ...]:
     """Compute the 12 `GLOBAL_AWARENESS_NUMERIC` scalars from a team's full entity view."""
     unit_types = units["type"]
@@ -93,6 +94,8 @@ def global_awareness_scalars(
     enemy_seen = is_enemy & in_sight & valid_type
     if enemy_seen.any():
         enemy_types = unit_types[enemy_seen]
+        if enemy_types_by_id is not None:
+            enemy_types = enemy_types_by_id[enemy_types]
         enemy_moves = type_moves[enemy_types].astype(bool, copy=False)
         enemy_fly = type_can_fly[enemy_types].astype(bool, copy=False)
         enemy_armed = type_armed[enemy_types].astype(bool, copy=False)
@@ -163,19 +166,38 @@ def unit_awareness_traits(
     content_dir: Path, game_version: str, unit_types: Sequence[str]
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-unit-type ``(can_fly, is_armed)`` boolean arrays aligned to `unit_types`."""
-    can_fly_lookup, armed_lookup = _cached_awareness_traits(str(content_dir), game_version)
+    can_fly_lookup, armed_lookup, _ = _cached_awareness_traits(str(content_dir), game_version)
     can_fly = np.array([can_fly_lookup.get(name, False) for name in unit_types], dtype=bool)
     armed = np.array([armed_lookup.get(name, False) for name in unit_types], dtype=bool)
     return can_fly, armed
 
 
+def visible_enemy_types(
+    content_dir: Path, game_version: str, unit_types: Sequence[str]
+) -> np.ndarray:
+    """Recoil reports the disguise to opponents, even in sight. Allies see the real unit."""
+    _, _, disguises = _cached_awareness_traits(str(content_dir), game_version)
+    indices = {name: index for index, name in enumerate(unit_types)}
+    apparent = np.arange(len(unit_types), dtype=np.int32)
+    for name, disguise in disguises.items():
+        if name not in indices:
+            continue
+        if disguise not in indices:
+            raise ValueError(
+                f"{game_version}: missing disguise {disguise} for {name} in unit types"
+            )
+        apparent[indices[name]] = indices[disguise]
+    return apparent
+
+
 @lru_cache(maxsize=256)
 def _cached_awareness_traits(
     content_dir: str, game_version: str
-) -> tuple[dict[str, bool], dict[str, bool]]:
+) -> tuple[dict[str, bool], dict[str, bool], dict[str, str]]:
     unit_defs = game_unit_defs(Path(content_dir), game_version)
     can_fly: dict[str, bool] = {}
     armed: dict[str, bool] = {}
+    disguises: dict[str, str] = {}
     for name, unit in unit_defs.items():
         flies = bool(unit.fields.get("canfly"))
         has_weapons = bool(unit.fields.get("weapons"))
@@ -184,4 +206,7 @@ def _cached_awareness_traits(
         can_fly[current] = flies
         armed[name] = has_weapons
         armed[current] = has_weapons
-    return can_fly, armed
+        if disguise := unit.fields.get("decoyfor"):
+            disguises[name] = disguise
+            disguises[current] = current_unit_name(disguise)
+    return can_fly, armed, disguises

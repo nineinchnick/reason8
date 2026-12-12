@@ -75,6 +75,7 @@ from reason8.context.global_awareness import (
     GLOBAL_AWARENESS_NUMERIC,
     global_awareness_scalars,
     unit_awareness_traits,
+    visible_enemy_types,
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
@@ -539,6 +540,7 @@ def game_samples(
     type_metal_costs: np.ndarray | None = None,
     type_can_fly: np.ndarray | None = None,
     type_armed: np.ndarray | None = None,
+    enemy_types_by_id: np.ndarray | None = None,
     factory_timeline: FactoryTimeline | None = None,
     v5_scalars: np.ndarray | None = None,
     awareness_scalars: np.ndarray | None = None,
@@ -600,7 +602,7 @@ def game_samples(
             and type_armed is not None
         ):
             awareness_scalars[sample] = global_awareness_scalars(
-                units, type_moves, type_metal_costs, type_can_fly, type_armed
+                units, type_moves, type_metal_costs, type_can_fly, type_armed, enemy_types_by_id
             )
         if first["builder_x"] is not None:
             centre = (float(first["builder_x"]), float(first["builder_z"]))
@@ -748,6 +750,7 @@ def idle_checkpoint_samples(
     *,
     type_can_fly: np.ndarray | None = None,
     type_armed: np.ndarray | None = None,
+    enemy_types_by_id: np.ndarray | None = None,
 ) -> None:
     """Fill entity, order, vector, and metadata arrays for one game's idle-factory
     checkpoints (`STAY_IDLE`)."""
@@ -974,7 +977,7 @@ def idle_checkpoint_samples(
                 num_row[col_idx] = val
         if type_can_fly is not None and type_armed is not None:
             awareness_vals = global_awareness_scalars(
-                units, type_moves, type_metal_costs, type_can_fly, type_armed
+                units, type_moves, type_metal_costs, type_can_fly, type_armed, enemy_types_by_id
             )
             for col_idx, val in zip(awareness_col_indices, awareness_vals, strict=True):
                 if col_idx >= 0:
@@ -1325,6 +1328,7 @@ def part_samples(
         game_ver = str(game_meta[mid]["game"])
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
+        enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
         timeline = timelines[mid]
         game_samples(
             game_steps,
@@ -1337,6 +1341,7 @@ def part_samples(
             type_metal_costs=costs,
             type_can_fly=can_fly,
             type_armed=armed,
+            enemy_types_by_id=enemy_types_by_id,
             factory_timeline=timeline,
             v5_scalars=v5_scalars,
             awareness_scalars=awareness_scalars,
@@ -1365,6 +1370,7 @@ def part_samples(
                 idle_offset,
                 type_can_fly=can_fly,
                 type_armed=armed,
+                enemy_types_by_id=enemy_types_by_id,
             )
             idle_offset += len(checkpoints)
         del game
@@ -1401,7 +1407,7 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays)
+    write_part(out, arrays, {ENEMY_DISGUISES: "1\n"})
     return {
         "part": out.name,
         "samples": total_count,
@@ -1453,6 +1459,21 @@ def complete(directory: Path) -> bool:
     return not directory.name.endswith(WRITING) and (directory / f"{LAST_ARRAY}.npy").is_file()
 
 
+# Stored with each chunk, including interrupted builds without a manifest.
+ENEMY_DISGUISES = "enemy_disguises"
+
+
+def check_map_inputs(out: Path) -> None:
+    """Never mix older omniscient enemy counts into a resumed build."""
+    for split in ("train", "validation", "test"):
+        for directory in (out / split).glob("*"):
+            if complete(directory) and not (directory / ENEMY_DISGUISES).is_file():
+                raise ValueError(
+                    f"{directory} predates enemy disguises in map inputs. "
+                    "Prepare samples in a fresh output directory."
+                )
+
+
 def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
     """Write the builders' masks of the samples of `part` again, numbered as `inputs`, for
     the steps `part_samples` kept with `late_share`."""
@@ -1500,6 +1521,7 @@ def prepare(
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`: the steps files there are taken as they are, and the chunks whose
     samples are complete are kept, with their masks numbered again."""
+    check_map_inputs(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
     inputs = make_inputs(definition, policy_dir)
@@ -1577,6 +1599,7 @@ def prepare(
             "late_share": late_share,
             "friendly_build_progress": True,
             "v5_numeric": list(V5_NUMERIC),
+            "enemy_disguises": True,
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
