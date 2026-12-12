@@ -547,9 +547,12 @@ Carrying it out
     fallback, redraws, batches, or low-probability draws), an own reclaimable
     structure (never a mobile unit, commander, or ally/enemy unit) that the
     policy sees; to resurrect, a wreck. A feature is reclaimed or resurrected
-    by one order at a time. A T1 factory (`cost < 1500` metal) may also choose
-    `stay_idle` under the neural policy, waiting 30 s before deciding again
-    without recording an order in history.
+    by one order at a time. When the player orders a specific wreck revived,
+    the bot adds the game's unit limit to the wreck ID as it sends the order.
+    Recoil adds that offset itself for reclaim. Target selection, reservations
+    and logs all use the original wreck ID. A T1 factory (`cost < 1500` metal)
+    may also choose `stay_idle` under the neural policy, waiting 30 s before
+    deciding again without recording an order in history.
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It

@@ -5,6 +5,7 @@
  *
  * GPL-2.0-or-later. */
 
+#include "Budget.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
 #include "OwnOrders.h"
@@ -41,6 +42,30 @@ void Expect(bool condition, const std::string& what, int line)
 }
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+void OnlyTargetedResurrectionAddsTheUnitLimit()
+{
+	using reason8::Command;
+	using reason8::FeatureCommandTarget;
+	for (int limit : {4000, 32000}) {
+		std::vector<int> sent;
+		reason8::Throttle<int> throttle(reason8::ActionCounter({{30, 1, 0}}), 10, [&sent](int& target) {
+			sent.push_back(target);
+			return 0;
+		});
+		throttle.Submit(0, 1, 125, false, false, FeatureCommandTarget(Command::RESURRECT, 0, limit));
+		throttle.Submit(10, 2, 125, false, false, FeatureCommandTarget(Command::RESURRECT, 31999, limit));
+		EXPECT((sent == std::vector<int>{limit}));
+		EXPECT(throttle.Held() == 1);
+		throttle.Update(30);
+		EXPECT((sent == std::vector<int>{limit, limit + 31999}));
+		EXPECT(FeatureCommandTarget(Command::RECLAIM, 31999, limit) == 31999);
+		EXPECT(FeatureCommandTarget(Command::RESURRECT, -1, limit) == -1);
+		EXPECT(FeatureCommandTarget(Command::RECLAIM, -1, limit) == -1);
+		EXPECT(FeatureCommandTarget(Command::RESURRECT, std::numeric_limits<int>::max(), limit) == -1);
+	}
+	EXPECT(FeatureCommandTarget(Command::RESURRECT, 1, 0) == -1);
+}
 
 Candidate CandidateAt(int id, float x, float z)
 {
@@ -858,6 +883,7 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 
 int main()
 {
+	OnlyTargetedResurrectionAddsTheUnitLimit();
 	TheNearestCandidateIsChosen();
 	AUsualSpotComesBeforeANearerOne();
 	AnExtractorIsOrderedExactlyOnTheOwnLesserOne();
