@@ -157,7 +157,7 @@ def test_run_uses_reason8_data_dir_for_default_bar_dir(tmp_path, monkeypatch):
     human = pl.DataFrame(openings("human", ["armmex", "armsolar"], 6))
     seen_bar_dirs: list = []
 
-    monkeypatch.setattr(openings_module, "bot_builds", lambda _games: bot)
+    monkeypatch.setattr(openings_module, "bot_builds", lambda _games, _map: bot)
     monkeypatch.setattr(
         openings_module, "human_builds", lambda _state, _dataset, _map, _wanted: human
     )

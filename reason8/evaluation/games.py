@@ -34,7 +34,7 @@ before that, the team's measures are:
     how many finished units it has.
 
 One row per team goes to ``<out>/teams.parquet`` (`reason8 eval report` compares them). A
-game whose ``result.json`` exists is not played again, so an interrupted run can be repeated.
+game is reused only when its saved inputs match the request and the installed files.
 Each game's folder keeps its start script, engine log, replay and state file, and the
 state's Parquet tables (`reason8.headless.tables`).
 """
@@ -43,20 +43,23 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
 import shutil
 import threading
 import time
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import cache
 from itertools import zip_longest
 from pathlib import Path
 
 import polars as pl
 
+from reason8.bot import library
 from reason8.bot.game import (
     DEATHMODES,
     FRAMES_PER_MINUTE,
@@ -66,6 +69,9 @@ from reason8.bot.game import (
     team_positions,
 )
 from reason8.data.matches import DEFAULT_MAPS
+from reason8.game.maps import Layout
+from reason8.game.metal_spots import archive_name
+from reason8.game.package import find_game_package
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
 from reason8.headless import tables
@@ -85,6 +91,10 @@ GAMES = ("a", "b")
 STATE_NAME = "state.jsonl.gz"
 RESULT_NAME = "result.json"
 TEAMS_NAME = "teams.parquet"
+SELECTION_NAME = "games.json"
+SPEED = 100
+SNAPSHOT_SECONDS = 5
+WORKER_THREADS = 1
 WINDOW_FRAMES = OPENING_SECONDS * 30
 TEAM_SCHEMA = {
     "map": pl.String,
@@ -107,28 +117,26 @@ TEAM_SCHEMA = {
 
 SKIRMISH_AI_DIR = Path("AI") / "Skirmish"
 AI_INFO_NAME = "AIInfo.lua"
-_SHORT_NAME_PATTERN = re.compile(
-    r"key\s*=\s*['\"]shortName['\"]\s*,\s*value\s*=\s*['\"]([^'\"]+)['\"]"
+_AI_FIELD = re.compile(
+    r"""key\s*=\s*['"](shortName|version)['"]\s*,\s*value\s*=\s*['"]([^'"]+)['"]"""
 )
 
 
-def installed_ais(engine_dir: Path) -> set[str]:
-    """Skirmish AI short names installed under ``<engine_dir>/AI/Skirmish/<ShortName>/<version>/``.
-
-    Recoil only discovers Skirmish AIs at that exact two-level depth (an ``AIInfo.lua`` inside
-    ``<ShortName>/<version>/``), so deeper nested copies are intentionally ignored.
-    """
-    skirmish_dir = engine_dir / SKIRMISH_AI_DIR
-    if not skirmish_dir.is_dir():
-        return set()
-    found: set[str] = set()
-    for info_path in skirmish_dir.glob(f"*/*/{AI_INFO_NAME}"):
-        if not info_path.is_file():
-            continue
-        content = info_path.read_text(encoding="utf-8", errors="replace")
-        match = _SHORT_NAME_PATTERN.search(content)
-        found.add(match.group(1) if match else info_path.parent.parent.name)
+def _ai_folders(engine_dir: Path) -> dict[str, list[tuple[str, Path]]]:
+    """Recoil discovers AIInfo.lua only at <short name>/<version>/ below Skirmish."""
+    found: dict[str, list[tuple[str, Path]]] = {}
+    for info_path in (engine_dir / SKIRMISH_AI_DIR).glob(f"*/*/{AI_INFO_NAME}"):
+        if info_path.is_file():
+            content = info_path.read_text(encoding="utf-8", errors="replace")
+            info = dict(_AI_FIELD.findall(content))
+            if "shortName" in info and "version" in info:
+                found.setdefault(info["shortName"], []).append((info["version"], info_path.parent))
     return found
+
+
+def installed_ais(engine_dir: Path) -> set[str]:
+    """Skirmish AI short names installed under this engine."""
+    return set(_ai_folders(engine_dir))
 
 
 def require_installed_ais(engine_dir: Path, names: Iterable[str]) -> None:
@@ -309,7 +317,11 @@ def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | N
 
 
 def result_paths(out_dir: Path) -> list[Path]:
-    """Discover ``result.json`` files in both flat (``*/``) and nested (``*/*/``) layouts."""
+    """The last requested games, or both layouts of a historical run without a selection."""
+    selection = out_dir / SELECTION_NAME
+    if selection.is_file():
+        names = json.loads(selection.read_text(encoding="utf-8"))
+        return [out_dir / name / RESULT_NAME for name in names]
     found = list(out_dir.glob(f"*/{RESULT_NAME}")) + list(out_dir.glob(f"*/*/{RESULT_NAME}"))
     return sorted(found)
 
@@ -428,6 +440,148 @@ def team_measures_at(
     }
 
 
+def _sha256(path: Path) -> str:
+    try:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as error:
+        raise SystemExit(f"Cannot verify {path}. Check the installed files. {error}") from error
+
+
+def _ai_files(folder: Path, digest: Callable[[Path], str]) -> dict[str, str]:
+    """Hash the files the AI can load, including linked scripts and models."""
+    files = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_dir():
+            for name, value in _ai_files(path, digest).items():
+                files[f"{path.name}/{name}"] = value
+        elif path.name != "reason8_build.json":
+            files[path.name] = digest(path)
+    return files
+
+
+def _installed_content(
+    engine_dir: Path,
+    data_dir: Path,
+    game: str,
+    map_name: str,
+    ais: tuple[str, str],
+    digest: Callable[[Path], str] = _sha256,
+) -> dict:
+    executable = headless_run.headless_executable(engine_dir)
+    if executable is None:
+        raise SystemExit(f"No headless engine in {engine_dir}. Check --engine-dir.")
+    platform = library.WINDOWS if executable.suffix == ".exe" else library.LINUX
+    folders = _ai_folders(engine_dir)
+    bots = {}
+    for name in dict.fromkeys(ais):
+        matches = folders.get(name, [])
+        # The start script pins stock BARb to stable. Other names must be unambiguous.
+        if name == "BARb":
+            matches = [entry for entry in matches if entry[0] == "stable"]
+        if len(matches) != 1:
+            raise SystemExit(
+                f"Cannot identify a unique {name} installation in {engine_dir}. "
+                "Check --engine-dir and AIInfo.lua."
+            )
+        version, folder = matches[0]
+        files = _ai_files(folder, digest)
+        if library.LIBRARY_NAMES[platform] not in files:
+            raise SystemExit(f"Missing native library for {name} in {folder}. Check --engine-dir.")
+        bots[name] = {"version": version, "files_sha256": files}
+    return {
+        "engine_sha256": digest(executable),
+        "game_package_sha256": digest(find_game_package(data_dir, game)),
+        "map_sha256": digest(data_dir / "maps" / archive_name(map_name)),
+        "widget_sha256": digest(headless_run.STATE_WIDGET),
+        "bots": bots,
+    }
+
+
+def _game_inputs(
+    spec: GameSpec,
+    *,
+    map_name: str,
+    game: str,
+    minutes: float,
+    timeout: float,
+    options: Mapping[str, str] | None,
+    full_game: bool,
+    deathmode: str | None,
+    content: dict,
+) -> tuple[Layout, str, dict]:
+    layout = team_game_layout(map_name)
+    frames = round(minutes * FRAMES_PER_MINUTE)
+    mode = deathmode or ("com" if full_game else "neverend")
+    evaluated = 0 if spec.game == GAMES[0] else 1
+    ordered_options = dict(sorted((options or {}).items()))
+    script = team_game_script(
+        map_name=map_name,
+        game=game,
+        layout=layout,
+        ais=spec.ais,
+        sides=spec.sides,
+        seed=spec.seed,
+        frames=frames,
+        options=ordered_options,
+        options_ally_team=evaluated,
+        full_game=full_game,
+        deathmode=mode,
+    )
+    launch = headless_run.with_speed(script, SPEED)
+    identity = {
+        "game": game,
+        "map": map_name,
+        "seed": spec.seed,
+        "side": spec.game,
+        "ais": list(spec.ais),
+        "sides": list(spec.sides),
+        "options": [ordered_options if index == evaluated else {} for index in range(2)],
+        "frames": frames,
+        "full_game": full_game,
+        "deathmode": mode,
+        "timeout": timeout,
+        "script_sha256": hashlib.sha256(launch.encode()).hexdigest(),
+        "settings": {
+            **headless_run.BASE_SETTINGS,
+            "WorkerThreadCount": WORKER_THREADS,
+            "Reason8SnapshotFrames": SNAPSHOT_SECONDS * 30,
+            "Reason8Events": 1,
+        },
+        **content,
+    }
+    return layout, script, identity
+
+
+def _resume(game_dir: Path, identity: dict) -> dict | None:
+    result_path = game_dir / RESULT_NAME
+    if not game_dir.exists() or (game_dir.is_dir() and not any(game_dir.iterdir())):
+        return None
+    advice = "Use a fresh output directory or move the old game aside."
+    try:
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot verify {result_path} ({error}). {advice}") from error
+    saved = result.get("identity") if isinstance(result, dict) else None
+    if not isinstance(saved, dict):
+        raise SystemExit(f"No verified identity in {result_path}. {advice}")
+    if saved != identity:
+        changed = sorted(
+            key for key in saved.keys() | identity.keys() if saved.get(key) != identity.get(key)
+        )
+        raise SystemExit(
+            f"Cannot resume {game_dir}. Changed inputs: {', '.join(changed)}. {advice}"
+        )
+    if (
+        any(result.get(key) != identity[key] for key in ("map", "seed", "ais"))
+        or not isinstance(result.get("run"), dict)
+        or not isinstance(result.get("ok"), bool)
+        or (result["ok"] and not result.get("teams"))
+    ):
+        raise SystemExit(f"Inconsistent result in {result_path}. {advice}")
+    return result
+
+
 def play_game(
     spec: GameSpec,
     *,
@@ -442,54 +596,56 @@ def play_game(
     options: Mapping[str, str] | None = None,
     full_game: bool = False,
     deathmode: str | None = None,
+    expected_content: dict | None = None,
 ) -> dict:
     """Play one game (unless it was played) and measure its teams. `options` are AI options
     of the evaluated AI, whichever ally team it plays in this game."""
+    engine_dir = engine_dir or headless_run.find_engine(data_dir, None)
+    content = _installed_content(engine_dir, data_dir, game, map_name, spec.ais)
+    if expected_content is not None and content != expected_content:
+        raise SystemExit(f"Installed files changed before playing {spec.name}. Use a fresh output.")
+    layout, script_text, identity = _game_inputs(
+        spec,
+        map_name=map_name,
+        game=game,
+        minutes=minutes,
+        timeout=timeout,
+        options=options,
+        full_game=full_game,
+        deathmode=deathmode,
+        content=content,
+    )
     game_dir = out_dir / spec.name
     result_path = game_dir / RESULT_NAME
-    if result_path.is_file():
-        return json.loads(result_path.read_text(encoding="utf-8"))
-    if game_dir.exists():
-        shutil.rmtree(game_dir)
-    game_dir.mkdir(parents=True)
-    layout = team_game_layout(map_name)
+    existing = _resume(game_dir, identity)
+    if existing is not None:
+        return existing
+    game_dir.mkdir(parents=True, exist_ok=True)
     script = game_dir / "script.txt"
-    script.write_text(
-        team_game_script(
-            map_name=map_name,
-            game=game,
-            layout=layout,
-            ais=spec.ais,
-            sides=spec.sides,
-            seed=spec.seed,
-            frames=round(minutes * FRAMES_PER_MINUTE),
-            options=options,
-            options_ally_team=0 if spec.game == GAMES[0] else 1,
-            full_game=full_game,
-            deathmode=deathmode,
-        ),
-        encoding="utf-8",
-    )
+    script.write_text(script_text, encoding="utf-8")
     state = game_dir / "state.jsonl"
     run_args = argparse.Namespace(
         data_dir=str(data_dir),
-        engine_dir=str(engine_dir) if engine_dir else None,
+        engine_dir=str(engine_dir),
         run_dir=str(game_dir / "run"),
         keep=True,
-        speed=100,
-        threads=1,
+        speed=SPEED,
+        threads=WORKER_THREADS,
         timeout=timeout,
         widget=[],
         set=[],
         var=[],
         snapshots=True,
-        snapshot_seconds=5,
+        snapshot_seconds=SNAPSHOT_SECONDS,
         max_frame=0,
         out=str(state),
         target=str(script),
     )
     played = headless_run.play(run_args)
+    if content != _installed_content(engine_dir, data_dir, game, map_name, spec.ais):
+        raise SystemExit(f"Installed files changed while playing {game_dir}. Use a fresh output.")
     result: dict = {
+        "identity": identity,
         "game": spec.name,
         "map": map_name,
         "seed": spec.seed,
@@ -534,7 +690,7 @@ def play_game(
 def measure_again_many(
     out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frames: Sequence[int]
 ) -> dict[int, pl.DataFrame]:
-    """The team rows of every game played into `out_dir`, measured at every frame in `at_frames`
+    """The team rows of the selected games, measured at every frame in `at_frames`
     with a single read of each game's state (preferring Parquet tables when present)."""
     unique_frames = list(dict.fromkeys(at_frames))
     rows_by_frame: dict[int, list[dict]] = {frame: [] for frame in unique_frames}
@@ -560,13 +716,13 @@ def measure_again_many(
 
 
 def measure_again(out_dir: Path, unit_defs: Mapping[str, UnitDef], at_frame: int) -> pl.DataFrame:
-    """The team rows of every game played into `out_dir`, measured again from the kept state
+    """The team rows of the selected games, measured again from the kept state
     files at the same frame for every team."""
     return measure_again_many(out_dir, unit_defs, [at_frame])[at_frame]
 
 
 def collect(out_dir: Path) -> pl.DataFrame:
-    """The team rows of every game played into `out_dir`."""
+    """The team rows of the selected games in `out_dir`."""
     rows = []
     for result_path in result_paths(out_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
@@ -617,9 +773,9 @@ def wait_for_memory(gigabytes: float, log=print, sleep=time.sleep, available=Non
 
 @dataclass(frozen=True)
 class CompareTask:
-    """One game in an interleaved A/B evaluation run."""
+    """One scheduled game, labelled by arm for an interleaved comparison."""
 
-    label: str  # "A" or "B"
+    label: str  # "A", "B" or "" for a single run
     spec: GameSpec
     out_dir: Path
     engine_dir: Path | None
@@ -750,61 +906,21 @@ def run(args: argparse.Namespace) -> int:
         else headless_run.find_engine(data_dir, None)
     )
     require_installed_ais(engine_dir, (args.ai, args.opponent))
-    unit_defs = game_unit_defs(data_dir, args.game)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
-    full_game = getattr(args, "full_game", False)
-    deathmode = getattr(args, "deathmode", None)
-    minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     specs = game_specs(
         parse_seeds(args.seeds), args.ai, args.opponent, tuple(args.sides), maps=maps
     )
-    args.out.mkdir(parents=True, exist_ok=True)
     options = parse_options(args.ai_option)
-    free_memory = getattr(args, "free_memory", 8)
-    memory_lock = threading.Lock()
-    print_lock = threading.Lock()
-
-    def one(spec: GameSpec) -> dict:
-        if not (args.out / spec.name / RESULT_NAME).is_file():
-            with memory_lock:
-                wait_for_memory(free_memory)
-        result = play_game(
-            spec,
-            out_dir=args.out,
-            map_name=spec.map_name or maps[0],
-            game=args.game,
-            data_dir=data_dir,
-            engine_dir=engine_dir,
-            minutes=minutes,
-            timeout=timeout,
-            unit_defs=unit_defs,
-            options=options,
-            full_game=full_game,
-            deathmode=deathmode,
-        )
-        run_facts = result["run"]
-        with print_lock:
-            print(
-                f"{spec.name} {'ok' if result['ok'] else 'FAILED'}: "
-                f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
-                flush=True,
-            )
-        return result
-
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        results = list(pool.map(one, specs))
-    teams = collect(args.out)
-    teams.write_parquet(args.out / TEAMS_NAME)
-    failed = [result["game"] for result in results if not result["ok"]]
-    print(f"{len(results) - len(failed)} of {len(results)} games ok; {teams.height} team rows")
-    if failed:
-        print("failed: " + " ".join(failed))
-    return 1 if failed else 0
+    tasks = [CompareTask("", spec, args.out, engine_dir, options) for spec in specs]
+    return _run_tasks(args, data_dir, tasks)
 
 
 def run_compare(args: argparse.Namespace) -> int:
     """Play baseline (A) and candidate (B) games interleaved in one pool to eliminate load drift."""
     data_dir = Path(args.data_dir).resolve()
+    first, second = args.out_a.resolve(), args.out_b.resolve()
+    if first.is_relative_to(second) or second.is_relative_to(first):
+        raise SystemExit("--out-a and --out-b overlap. Choose separate output directories.")
     shared_engine = Path(args.engine_dir).resolve() if args.engine_dir else None
     engine_a = Path(args.engine_dir_a).resolve() if args.engine_dir_a else shared_engine
     engine_b = Path(args.engine_dir_b).resolve() if args.engine_dir_b else shared_engine
@@ -814,17 +930,11 @@ def run_compare(args: argparse.Namespace) -> int:
         engine_b = engine_b or default_engine
     require_installed_ais(engine_a, (args.ai_a, args.opponent))
     require_installed_ais(engine_b, (args.ai_b, args.opponent))
-    unit_defs = game_unit_defs(data_dir, args.game)
     seeds = parse_seeds(args.seeds)
     sides = tuple(args.sides)
     maps = resolve_maps(getattr(args, "map", None), getattr(args, "maps", None))
-    full_game = getattr(args, "full_game", False)
-    deathmode = getattr(args, "deathmode", None)
-    minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
     options_a = parse_options(args.ai_option_a)
     options_b = parse_options(args.ai_option_b)
-    args.out_a.mkdir(parents=True, exist_ok=True)
-    args.out_b.mkdir(parents=True, exist_ok=True)
 
     tasks_a = [
         CompareTask("A", spec, args.out_a, engine_a, options_a)
@@ -834,33 +944,70 @@ def run_compare(args: argparse.Namespace) -> int:
         CompareTask("B", spec, args.out_b, engine_b, options_b)
         for spec in game_specs(seeds, args.ai_b, args.opponent, sides, maps=maps)
     ]
-    scheduled = interleave_tasks(tasks_a, tasks_b)
-    free_memory = getattr(args, "free_memory", 8)
+    return _run_tasks(args, data_dir, interleave_tasks(tasks_a, tasks_b))
+
+
+def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[CompareTask]) -> int:
+    """Check all requested games in every output before launching any of them."""
+    if not scheduled:
+        raise SystemExit("Select at least one seed.")
+    full_game = getattr(args, "full_game", False)
+    deathmode = getattr(args, "deathmode", None)
+    minutes, timeout = resolve_timing(args.minutes, args.timeout, full_game=full_game)
+    timing = dict(minutes=minutes, timeout=timeout, full_game=full_game, deathmode=deathmode)
+    # Share file reads during preflight only. A worker checks the install again around play.
+    digest = cache(_sha256)
+    content_by_game = {}
+    resumed = {}
+    for task in scheduled:
+        spec = task.spec
+        game_dir = (task.out_dir / spec.name).resolve()
+        if game_dir in content_by_game:
+            raise SystemExit(f"Multiple games target {game_dir}. Check --seeds and --map.")
+        content = _installed_content(
+            task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
+        )
+        content_by_game[game_dir] = content
+        _, _, identity = _game_inputs(
+            spec,
+            map_name=spec.map_name,
+            game=args.game,
+            options=task.options,
+            content=content,
+            **timing,
+        )
+        existing = _resume(game_dir, identity)
+        if existing is not None:
+            resumed[game_dir] = existing
+
+    unit_defs = game_unit_defs(data_dir, args.game)
     memory_lock = threading.Lock()
     print_lock = threading.Lock()
 
     def one(task: CompareTask) -> tuple[CompareTask, dict]:
-        if not (task.out_dir / task.spec.name / RESULT_NAME).is_file():
+        game_dir = (task.out_dir / task.spec.name).resolve()
+        if game_dir in resumed:
+            result = resumed[game_dir]
+        else:
             with memory_lock:
-                wait_for_memory(free_memory)
-        result = play_game(
-            task.spec,
-            out_dir=task.out_dir,
-            map_name=task.spec.map_name or maps[0],
-            game=args.game,
-            data_dir=data_dir,
-            engine_dir=task.engine_dir,
-            minutes=minutes,
-            timeout=timeout,
-            unit_defs=unit_defs,
-            options=task.options,
-            full_game=full_game,
-            deathmode=deathmode,
-        )
+                wait_for_memory(getattr(args, "free_memory", 8))
+            result = play_game(
+                task.spec,
+                out_dir=task.out_dir,
+                map_name=task.spec.map_name,
+                game=args.game,
+                data_dir=data_dir,
+                engine_dir=task.engine_dir,
+                unit_defs=unit_defs,
+                options=task.options,
+                expected_content=content_by_game[game_dir],
+                **timing,
+            )
         run_facts = result["run"]
+        prefix = f"[{task.label}] " if task.label else ""
         with print_lock:
             print(
-                f"[{task.label}] {task.spec.name} {'ok' if result['ok'] else 'FAILED'}: "
+                f"{prefix}{task.spec.name} {'ok' if result['ok'] else 'FAILED'}: "
                 f"{run_facts.get('wall_seconds')} s, {run_facts.get('peak_rss_mb')} MB",
                 flush=True,
             )
@@ -870,14 +1017,17 @@ def run_compare(args: argparse.Namespace) -> int:
         outcomes = list(pool.map(one, scheduled))
 
     failed: list[str] = []
-    for label, out_dir in (("A", args.out_a), ("B", args.out_b)):
+    for label, out_dir in {task.label: task.out_dir for task in scheduled}.items():
+        results = [result for task, result in outcomes if task.label == label]
+        names = [task.spec.name for task in scheduled if task.label == label]
+        (out_dir / SELECTION_NAME).write_text(json.dumps(names, indent=1) + "\n", encoding="utf-8")
         teams = collect(out_dir)
         teams.write_parquet(out_dir / TEAMS_NAME)
-        arm_outcomes = [result for task, result in outcomes if task.label == label]
-        arm_failed = [f"{label}:{result['game']}" for result in arm_outcomes if not result["ok"]]
-        failed += arm_failed
+        arm_failed = [result["game"] for result in results if not result["ok"]]
+        failed.extend(f"{label}:{name}" if label else name for name in arm_failed)
+        prefix = f"[{label}] " if label else ""
         print(
-            f"[{label}] {len(arm_outcomes) - len(arm_failed)} of {len(arm_outcomes)} games ok; "
+            f"{prefix}{len(results) - len(arm_failed)} of {len(results)} games ok; "
             f"{teams.height} team rows ({out_dir})"
         )
     if failed:

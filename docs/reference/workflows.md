@@ -655,7 +655,7 @@ sequenceDiagram
         Games->>Engines: 8v8, Reason8 against BARb, host with the widget
         Engines-->>Out: replay, log, state file, result.json
     end
-    Games->>Out: teams.parquet
+    Games->>Out: games.json and teams.parquet
     Person->>Report: DIR
     Report-->>Person: Reason8's share of BARb's economy, with intervals
     Person->>Breakdown: DIR --out DIR/breakdown
@@ -698,11 +698,11 @@ uv run reason8 eval games ... --ai BARb --out data/eval/barb-vs-barb
 uv run reason8 eval fights data/eval/without-change data/eval/with-change
 ```
 
-A game with a `result.json` is not played again, so an interrupted run goes on
-with the same command. A game needs about 6 GB of memory, which decides
-`--jobs`; what the games cost in time is in
-[`evaluation.md`](evaluation.md#what-the-games-cost), and the fast-fail
-evaluation funnel and two-host job routing live in
+Repeat the command to [resume verified games](evaluation.md#resuming-a-run).
+Use a fresh output directory when changing the build or game settings. A game
+needs about 6 GB of memory, which decides `--jobs`; what the games cost in
+time is in [`evaluation.md`](evaluation.md#what-the-games-cost), and the
+fast-fail evaluation funnel and two-host job routing live in
 [`machines.md`](machines.md).
 
 ## Scripted scenarios

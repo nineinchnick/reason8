@@ -102,9 +102,29 @@ army model and run the fixed situations.
 that `reason8 bot check --state` can compare the logged inputs with the state
 export; `--ai-option log_inputs=off` plays as a lobby game logs.
 
-A game that has a `result.json` is not played again, so an interrupted run can
-be repeated with the same command. Each game keeps its start script, engine
-log, replay (`run/demos/`) and state file.
+### Resuming a run
+
+Repeat the command to reuse completed games. Before starting any game,
+`eval games` and `eval compare` check every requested folder. The two
+comparison outputs must be separate, with neither inside the other.
+
+Each game's `result.json` records its map, game version, seed, sides, AI
+options, time limits and victory rule. It also records SHA-256 hashes of the
+launch script, headless engine, state widget, map archive, game package index
+and each AI's installed files, including its library, scripts, configuration
+and models. The runner reads those files directly because a build manifest can
+be out of date. Each game keeps its start script, engine log, replay
+(`run/demos/`) and state file.
+
+If inputs differ or a nonempty game folder lacks a verifiable result, the
+command stops and leaves the folder intact. Choose a fresh output directory
+for a changed run. Move an unfinished game aside to replay just that game.
+
+After a run, `games.json` lists the requested games. The team table and
+reports cover this selection even if other seeds or maps remain on disk.
+Reports can still read older archives without this list by looking for results
+in both flat and map-specific folders. Games without a recorded identity are
+for historical analysis only.
 
 ## How a comparison works
 

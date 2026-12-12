@@ -54,7 +54,7 @@ from sklearn.feature_extraction import DictVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
 
-from reason8.evaluation.games import RESULT_NAME, STATE_NAME, TEAMS_NAME
+from reason8.evaluation.games import STATE_NAME, result_paths
 from reason8.game.positions import position_order
 from reason8.game.unitdefs import game_unit_defs
 from reason8.headless.state import read_records
@@ -117,15 +117,14 @@ def features(
     return {**dict(counted), f"p:{position}": 1.0}
 
 
-def bot_openings(games_dir: Path, parser: Path) -> pl.DataFrame:
+def bot_openings(games_dir: Path, parser: Path, map_name: str | None = None) -> pl.DataFrame:
     """One row per team of the evaluated AI: game, position, faction and units ordered up to
     its first contact or the opening window."""
-    teams = pl.read_parquet(games_dir / TEAMS_NAME)
-    evaluated = (pl.col("game") == "a") == (pl.col("ally_team") == 0)
-    ours = teams.filter(evaluated)
     rows = []
-    for result_path in sorted(games_dir.glob(f"*/{RESULT_NAME}")):
+    for result_path in result_paths(games_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
+        if map_name and result.get("map") and result["map"] != map_name:
+            continue
         if not result.get("ok"):
             continue
         replays = sorted((result_path.parent / "run" / "demos").glob("*.sdfz"))
@@ -133,10 +132,9 @@ def bot_openings(games_dir: Path, parser: Path) -> pl.DataFrame:
             continue
         document, _ = parse_replay(parser, replays[0])
         replay = Replay(document)
-        seed, game = result["seed"], result["game"][-1]
-        for team in ours.filter(pl.col("seed") == seed, pl.col("game") == game).iter_rows(
-            named=True
-        ):
+        for team in result["teams"]:
+            if (team["game"] == "a") != (team["ally_team"] == 0):
+                continue
             contact = team["contact_frame"]
             end = min(contact, OPENING_SECONDS * 30) if contact else OPENING_SECONDS * 30
             units = [
@@ -146,7 +144,7 @@ def bot_openings(games_dir: Path, parser: Path) -> pl.DataFrame:
             ]
             rows.append(
                 {
-                    "group": f"bot-{seed}-{game}",
+                    "group": f"bot-{result['game']}",
                     "source": "bot",
                     "position": team["position"],
                     "faction": team["faction"],
@@ -234,25 +232,23 @@ def built_units(
     return built
 
 
-def bot_builds(games_dir: Path) -> pl.DataFrame:
+def bot_builds(games_dir: Path, map_name: str | None = None) -> pl.DataFrame:
     """One row per team of the evaluated AI with the units it built (`built_units`)."""
-    teams = pl.read_parquet(games_dir / TEAMS_NAME)
-    evaluated = (pl.col("game") == "a") == (pl.col("ally_team") == 0)
-    ours = teams.filter(evaluated)
     rows = []
-    for result_path in sorted(games_dir.glob(f"*/{RESULT_NAME}")):
+    for result_path in result_paths(games_dir):
         result = json.loads(result_path.read_text(encoding="utf-8"))
+        if map_name and result.get("map") and result["map"] != map_name:
+            continue
         state = result_path.parent / STATE_NAME
         if not result.get("ok") or not state.is_file():
             continue
         built = built_units(state)
-        seed, game = result["seed"], result["game"][-1]
-        for team in ours.filter(pl.col("seed") == seed, pl.col("game") == game).iter_rows(
-            named=True
-        ):
+        for team in result["teams"]:
+            if (team["game"] == "a") != (team["ally_team"] == 0):
+                continue
             rows.append(
                 {
-                    "group": f"bot-{seed}-{game}",
+                    "group": f"bot-{result['game']}",
                     "source": "bot",
                     "position": team["position"],
                     "faction": team["faction"],
@@ -424,12 +420,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     dataset = args.dataset or dataset_dir()
     if args.compare == BUILDS:
-        bot = bot_builds(args.games)
+        bot = bot_builds(args.games, args.map)
         # the 10-minute games of state format 5: twice as many of the test split as state-v8
         state_dir = args.state_dir or data_dir() / "state"
         human = human_builds(state_dir, dataset, args.map, bot.select("position", "faction"))
     else:
-        bot = bot_openings(args.games, args.parser or default_parser())
+        bot = bot_openings(args.games, args.parser or default_parser(), args.map)
         human = human_openings(dataset, args.map, bot.select("position", "faction"))
     openings = balanced(bot, human)
     if openings.is_empty():

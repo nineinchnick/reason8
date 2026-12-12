@@ -206,3 +206,12 @@ def test_compare_says_whether_runs_differ():
     )
     lines = fights.compare(first, first, ("one", "again"))
     assert lines[-2] == "The runs do not differ in any measure."
+
+
+def test_game_measures_keep_the_same_seed_on_different_maps_separate():
+    threats = _threats("r", {(1, "a"): [10.0], (1, "b"): [4.0]})
+    teams = _teams("r", [1])
+    maps = pl.DataFrame({"map": ["Glitters", "Rosetta"]})
+    games = fights.game_measures(threats.join(maps, how="cross"), teams.join(maps, how="cross"))
+    assert games.height == 4
+    assert games["map"].n_unique() == 2
