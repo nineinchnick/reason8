@@ -9,6 +9,8 @@
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/AISEvents.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
+#include "Sim/Misc/GlobalConstants.h"
+#include "Sim/Units/CommandAI/CommandQueue.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -187,7 +190,6 @@ Kind KindOf(int topic, const void* data)
 	} else if (topic == COMMAND_UNIT_CUSTOM) {
 		const auto* custom = static_cast<const SCustomUnitCommand*>(data);
 		parts[2] = custom->cmdId;
-		constexpr int CMD_INSERT = 1;
 		if (custom->cmdId == CMD_INSERT && custom->params != nullptr && custom->params_size >= 3) {
 			parts[3] = (static_cast<std::int64_t>(custom->params[1]) << 16) ^ static_cast<std::int64_t>(custom->params[2]);
 		}
@@ -213,6 +215,8 @@ struct Governor {
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	CommandObserver observer;                  // told of every unit command sent to the engine
+	bool checkEmptyWait = false;
+	std::unordered_set<int> possibleWait;
 };
 
 /* Tells the observer of a unit command that goes to the engine now. */
@@ -304,6 +308,78 @@ bool IsEconomyUnit(Governor& governor, int unitId)
 	return economy;
 }
 
+/* A second controller could have a WAIT in flight outside this governor.
+ * Recoil returns -1 for spectators and unused player slots. Its AI count
+ * includes remote AIs, but Team_hasAIController sees only local ones. */
+bool SoleController(const Governor& governor)
+{
+	const auto* engine = governor.inner;
+	const int id = governor.skirmishAIId;
+	if (!engine->Game_getPlayerTeam || !engine->Game_getTeams || !engine->Team_hasAIController
+			|| !engine->getNumSkirmishAIs || governor.teamId < 0) {
+		return false;
+	}
+	for (int player = 0; player < MAX_PLAYERS; ++player) {
+		if (engine->Game_getPlayerTeam(id, player) == governor.teamId) {
+			return false;
+		}
+	}
+	// In this Recoil build unused AI slots look like team zero, except
+	// slot zero which starts at -1. It can confirm team zero even when
+	// the first AI is stock BARb. A local governor also confirms it.
+	int teamsWithAI = engine->SkirmishAI_getTeamId(0) == 0 ? 1 : 0;
+	for (const auto& entry : governors) {
+		if (entry.second->teamId == 0) {
+			teamsWithAI = 1;
+		}
+	}
+	const int teams = engine->Game_getTeams(id);
+	for (int team = 1; team < teams; ++team) {
+		teamsWithAI += engine->Team_hasAIController(id, team);
+	}
+	return governor.teamId < teams && engine->Team_hasAIController(id, governor.teamId)
+		&& teamsWithAI == engine->getNumSkirmishAIs(id);
+}
+
+/* Remember waits at submission, before the throttle can hold them. Even
+ * after dispatch an empty queue cannot rule out a wait in transit. Keep
+ * the mark across frames and id reuse, and treat any INSERT as uncertain. */
+bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, const void* data)
+{
+	const auto* custom = topic == COMMAND_UNIT_CUSTOM ? static_cast<const SCustomUnitCommand*>(data) : nullptr;
+	if ((topic >= COMMAND_UNIT_WAIT && topic <= COMMAND_UNIT_WAIT_GATHER)
+			|| (custom && (custom->cmdId == CMD_INSERT || (custom->cmdId >= CMD_WAIT && custom->cmdId <= CMD_GATHERWAIT)))) {
+		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
+		if (unit < 0) {
+			governor.checkEmptyWait = false;  // a group wait has no single owner
+		} else {
+			governor.possibleWait.insert(unit);
+		}
+		return false;
+	}
+	// CCircuitUnit::RemoveWait on task assignment. WaitTask's bulk removal
+	// reads its parameters from a nonempty queue. RecruitTask removes builds.
+	if (!custom || custom->cmdId != CMD_REMOVE || toId != COMMAND_TO_ID_ENGINE || commandId != -1
+			|| custom->unitId < 0 || custom->groupId != -1 || custom->timeOut != INT_MAX
+			|| custom->options != (UNIT_COMMAND_OPTION_ALT_KEY | UNIT_COMMAND_OPTION_CONTROL_KEY)
+			|| custom->params_size != 1 || !custom->params || custom->params[0] != CMD_WAIT) {
+		return false;
+	}
+	const int unit = custom->unitId;
+	const auto* engine = governor.inner;
+	const int id = governor.skirmishAIId;
+	// Recoil reports zero commands even for a missing queue (type -1).
+	if (governor.possibleWait.count(unit) || governor.throttle->Holds(unit)
+			|| !engine->Unit_getTeam || engine->Unit_getTeam(id, unit) != governor.teamId
+			|| !engine->Unit_CurrentCommand_getType || engine->Unit_CurrentCommand_getType(id, unit) != CCommandQueue::CommandQueueType
+			|| !engine->Unit_getCurrentCommands || engine->Unit_getCurrentCommands(id, unit) != 0) {
+		return false;
+	}
+	const int def = engine->Unit_getDef(id, unit);
+	return def > 0 && engine->UnitDef_isAbleToMove && engine->UnitDef_isAbleToMove(id, def)
+		&& engine->UnitDef_getSpeed && engine->UnitDef_getSpeed(id, def) > 0.f && SoleController(governor);
+}
+
 int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId, int topic, void* data)
 {
 	Governor& governor = *governors.at(skirmishAIId);
@@ -314,6 +390,9 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 			Observe(governor, topic, data);  // sent at once; the observer keeps the unit commands
 		}
 		return result;
+	}
+	if (governor.checkEmptyWait && EmptyWaitCleanup(governor, toId, commandId, topic, data)) {
+		return 0;
 	}
 	// Every unit command struct starts with `int unitId; int groupId; short options;`.
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
@@ -398,6 +477,9 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	const char* engine = inner->Engine_Version_getNormal(skirmishAIId);
 	const std::string running = engine == nullptr ? "" : engine;
 	const std::string builtFor = REASON8_ENGINE_TAG;
+	// Recheck the controller table and queue callbacks before enabling on another engine.
+	constexpr bool knownEngine = std::string_view(REASON8_ENGINE_TAG) == "2026.09.03";
+	governor->checkEmptyWait = knownEngine && governor->mode == Mode::DEFER && running == builtFor;
 	const std::string library = "Reason8 library: team " + std::to_string(governor->teamId) + ": built for engine "
 		+ builtFor + ", running in engine " + running;
 	inner->Log_log(skirmishAIId, library.c_str());
