@@ -68,12 +68,10 @@ from reason8.context.factory_state import (
     FactoryTimeline,
     IdleCheckpoint,
     play_back_factories,
-    unfinished_structure_scalars,
     unit_metal_costs,
 )
 from reason8.context.global_awareness import (
     GLOBAL_AWARENESS_NUMERIC,
-    global_awareness_scalars,
     unit_awareness_traits,
     visible_enemy_types,
 )
@@ -85,6 +83,7 @@ from reason8.models.ngram import START, UNKNOWN
 from reason8.openings.dataset import _code_version
 from reason8.openings.extract import unit_role
 from reason8.paths import data_dir
+from reason8.policy import sample_scalars_sql
 from reason8.replays.replay import GAME_SPEED
 
 #: The folder `prepare` writes the samples to under the data directory's cache. Its
@@ -536,34 +535,15 @@ def game_samples(
     type_moves: np.ndarray,
     arrays: dict[str, np.ndarray],
     offset: int,
-    *,
-    type_metal_costs: np.ndarray | None = None,
-    type_can_fly: np.ndarray | None = None,
-    type_armed: np.ndarray | None = None,
-    enemy_types_by_id: np.ndarray | None = None,
-    factory_timeline: FactoryTimeline | None = None,
-    v5_scalars: np.ndarray | None = None,
-    awareness_scalars: np.ndarray | None = None,
 ) -> None:
     """Fill the rows `offset` onwards of `arrays` with the samples of one game's `steps`
-    (sorted as stored), from its policy-table `orders` (order view) and its entities.
-
-    When `v5_scalars` is provided (shape ``(total_samples, 5)``), also fills the five
-    raw v5 numeric scalars (`V5_NUMERIC`) for each step from the full team view and
-    `factory_timeline`. When `awareness_scalars` is provided (shape ``(total_samples, 12)``),
-    also fills the 12 raw global awareness numeric scalars (`GLOBAL_AWARENESS_NUMERIC`).
-    """
+    (sorted as stored), from its policy-table `orders` (order view) and its entities."""
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
     unknown = answer_index[UNKNOWN]
     extractors = set(inputs.extractors)
     orders = orders.sort("player_slot", "decision_index")
     rows = orders.to_dicts()
     position = {(row["player_slot"], row["decision_index"]): k for k, row in enumerate(rows)}
-    metal_incomes = (
-        steps["metal_income"].cast(pl.Float32).fill_null(0.0).to_numpy()
-        if "metal_income" in steps.columns
-        else np.zeros(steps.height, dtype=np.float32)
-    )
     builder_kinds = steps["builder_kind"].to_list() if "builder_kind" in steps.columns else None
     views: dict[tuple[int, int], Any] = {}
     for row_index, (slot, decision) in enumerate(
@@ -581,29 +561,6 @@ def game_samples(
         view = views[key]
         units, features, spots = view.units, view.features, view.spots
         builder_id = first["builder_id"]
-        if v5_scalars is not None and type_metal_costs is not None:
-            rem, heavy, seconds = unfinished_structure_scalars(
-                units, type_moves, type_metal_costs, float(metal_incomes[row_index])
-            )
-            busy, idle = (
-                factory_timeline.counts_at(
-                    int(slot),
-                    int(state_frame),
-                    exclude_unit_id=int(builder_id) if builder_id is not None else None,
-                )
-                if factory_timeline is not None
-                else (0, 0)
-            )
-            v5_scalars[sample] = (rem, heavy, seconds, float(busy), float(idle))
-        if (
-            awareness_scalars is not None
-            and type_metal_costs is not None
-            and type_can_fly is not None
-            and type_armed is not None
-        ):
-            awareness_scalars[sample] = global_awareness_scalars(
-                units, type_moves, type_metal_costs, type_can_fly, type_armed, enemy_types_by_id
-            )
         if first["builder_x"] is not None:
             centre = (float(first["builder_x"]), float(first["builder_z"]))
         else:
@@ -734,23 +691,17 @@ def idle_checkpoint_samples(
     game_version: str,
     game_steps: pl.DataFrame,
     factory_orders: pl.DataFrame,
-    resources: pl.DataFrame,
+    scalars: pl.DataFrame,
     builder_info: Mapping[str, tuple[str, float]],
     game,
     inputs: Inputs,
     type_moves: np.ndarray,
-    type_metal_costs: np.ndarray,
-    factory_timeline: FactoryTimeline,
     arrays: dict[str, np.ndarray],
     offset: int,
     idle_numeric: np.ndarray,
     idle_categorical: np.ndarray,
     idle_meta: dict[str, np.ndarray],
     idle_offset: int,
-    *,
-    type_can_fly: np.ndarray | None = None,
-    type_armed: np.ndarray | None = None,
-    enemy_types_by_id: np.ndarray | None = None,
 ) -> None:
     """Fill entity, order, vector, and metadata arrays for one game's idle-factory
     checkpoints (`STAY_IDLE`)."""
@@ -837,27 +788,9 @@ def idle_checkpoint_samples(
             factory_prev_frames.setdefault(int(fid), []).append(int(frame))
             factory_prev_answers.setdefault(int(fid), []).append(str(unit))
 
-    # Index resources per team for fast asof lookup.
-    res_frames: dict[int, list[int]] = {}
-    res_values: dict[int, np.ndarray] = {}
-    if resources.height > 0:
-        present_res = [name for name in RESOURCES if name in resources.columns]
-        for (team,), group in resources.sort("frame").group_by("team", maintain_order=True):
-            team_int = int(team)
-            res_frames[team_int] = group["frame"].to_list()
-            res_values[team_int] = np.column_stack(
-                [group[name].cast(pl.Float32).fill_null(0.0).to_numpy() for name in present_res]
-            )
-        res_col_indices = [numeric_index.get(name, -1) for name in present_res]
-        metal_income_res_pos = (
-            present_res.index("metal_income") if "metal_income" in present_res else -1
-        )
-    else:
-        res_col_indices = []
-        metal_income_res_pos = -1
-
-    v5_col_indices = [numeric_index.get(name, -1) for name in V5_NUMERIC]
-    awareness_col_indices = [numeric_index.get(name, -1) for name in GLOBAL_AWARENESS_NUMERIC]
+    scalar_names = [name for name in scalars.columns if name in numeric_index]
+    scalar_columns = [numeric_index[name] for name in scalar_names]
+    scalar_values = scalars.select(scalar_names).to_numpy()
     step_idx_col = numeric_index.get("step_idx", -1)
     time_s_col = numeric_index.get("time_s", -1)
     builder_moves_col = numeric_index.get("builder_moves", -1)
@@ -928,17 +861,7 @@ def idle_checkpoint_samples(
         if skill_col >= 0:
             num_row[skill_col] = float(static.get("skill", 0.0))
 
-        metal_income = 0.0
-        t_res_frames = res_frames.get(slot)
-        if t_res_frames:
-            r_pos = bisect.bisect_right(t_res_frames, state_frame) - 1
-            if r_pos >= 0:
-                r_row = res_values[slot][r_pos]
-                for col_idx, val in zip(res_col_indices, r_row, strict=True):
-                    if col_idx >= 0:
-                        num_row[col_idx] = val
-                if metal_income_res_pos >= 0:
-                    metal_income = float(r_row[metal_income_res_pos])
+        num_row[scalar_columns] = scalar_values[idx]
 
         # Own unit counts and build power from view.units (exact parity with table.py / C++).
         own_mask = units["side"] == OWN
@@ -963,25 +886,6 @@ def idle_checkpoint_samples(
                         num_row[col] += 1.0
             if team_bp_col >= 0:
                 num_row[team_bp_col] = total_bp
-
-        rem, heavy, seconds = unfinished_structure_scalars(
-            units, type_moves, type_metal_costs, metal_income
-        )
-        busy, idle = factory_timeline.counts_at(
-            slot, state_frame, exclude_unit_id=checkpoint.unit_id
-        )
-        for col_idx, val in zip(
-            v5_col_indices, (rem, heavy, seconds, float(busy), float(idle)), strict=True
-        ):
-            if col_idx >= 0:
-                num_row[col_idx] = val
-        if type_can_fly is not None and type_armed is not None:
-            awareness_vals = global_awareness_scalars(
-                units, type_moves, type_metal_costs, type_can_fly, type_armed, enemy_types_by_id
-            )
-            for col_idx, val in zip(awareness_col_indices, awareness_vals, strict=True):
-                if col_idx >= 0:
-                    num_row[col_idx] = val
 
         idle_numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
 
@@ -1210,7 +1114,7 @@ def part_samples(
         int(match_id): set(group["player_slot"].unique().to_list())
         for (match_id,), group in steps.group_by("match_id")
     }
-    idle_moment_rows: list[tuple[int, int, int]] = []
+    idle_moment_rows: list[tuple[int, int, int, int]] = []
     for match_id in games:
         meta = game_meta[match_id]
         replay = str(meta["replay"])
@@ -1251,31 +1155,43 @@ def part_samples(
         idle_by_game[match_id] = checkpoints
         if checkpoints:
             resources_by_game[match_id] = pl.read_parquet(
-                state_tables.table_path(stem, "resources")
+                state_tables.table_path(stem, "resources"), columns=["team", "frame", *RESOURCES]
             )
             for cp in checkpoints:
-                idle_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team))
+                idle_moment_rows.append((match_id, max(cp.frame - 1, 0), cp.team, cp.unit_id))
 
-    # the frames each team's entities are looked at: normal steps + idle-factory checkpoints
-    keys = ["match_id", "player_slot", "decision_index"]
-    step_moments = (
-        steps.select(keys)
-        .join(orders.select(*keys, "state_frame"), on=keys)
+    # Keep one row per sample for builder-specific counts, but request each view only once.
+    keys = [*PLAYER, "decision_index"]
+    income = pl.col("metal_income") if "metal_income" in steps.columns else pl.lit(0)
+    step_rows = (
+        steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
+        .join(
+            orders.select(*keys, "state_frame", "builder_id"),
+            on=keys,
+            how="left",
+            maintain_order="left",
+            validate="m:1",
+        )
         .select(
             pl.col("match_id").cast(pl.Int64),
             pl.col("state_frame").cast(pl.Int32),
             pl.col("player_slot").cast(pl.Int16).alias("team"),
+            pl.col("builder_id").cast(pl.Int32),
+            "step_income",
         )
     )
-    if idle_moment_rows:
-        idle_moments = pl.DataFrame(
-            idle_moment_rows,
-            schema={"match_id": pl.Int64, "state_frame": pl.Int32, "team": pl.Int16},
-            orient="row",
-        )
-        moments = pl.concat([step_moments, idle_moments]).unique()
-    else:
-        moments = step_moments.unique()
+    idle_rows = pl.DataFrame(
+        idle_moment_rows,
+        schema={
+            "match_id": pl.Int64,
+            "state_frame": pl.Int32,
+            "team": pl.Int16,
+            "builder_id": pl.Int32,
+        },
+        orient="row",
+    )
+    sample_rows = pl.concat([step_rows, idle_rows], how="diagonal")
+    moments = sample_rows.select("match_id", "state_frame", "team").drop_nulls().unique()
 
     normal_count = steps.height
     idle_count = sum(len(cps) for cps in idle_by_game.values())
@@ -1285,8 +1201,7 @@ def part_samples(
     temporary.mkdir(parents=True, exist_ok=True)
     connection = views_sql.connect(sql_threads, sql_memory, temporary)
     arrays = _empty(total_count)
-    v5_scalars = np.zeros((normal_count, len(V5_NUMERIC)), dtype=np.float32)
-    awareness_scalars = np.zeros((normal_count, len(GLOBAL_AWARENESS_NUMERIC)), dtype=np.float32)
+    step_scalars: list[pl.DataFrame] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
     idle_meta = {
@@ -1329,7 +1244,17 @@ def part_samples(
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
         enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
-        timeline = timelines[mid]
+        scalars = sample_scalars_sql.game_scalars(
+            connection,
+            mid,
+            sample_rows.filter(pl.col("match_id") == mid),
+            sample_scalars_sql.unit_traits(type_moves, costs, can_fly, armed, enemy_types_by_id),
+            timelines[mid],
+            resources_by_game.get(mid),
+        )
+        step_scalars.append(
+            scalars.head(game_steps.height).select(*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC)
+        )
         game_samples(
             game_steps,
             orders.filter(pl.col("match_id") == mid),
@@ -1338,13 +1263,6 @@ def part_samples(
             type_moves,
             arrays,
             offset,
-            type_metal_costs=costs,
-            type_can_fly=can_fly,
-            type_armed=armed,
-            enemy_types_by_id=enemy_types_by_id,
-            factory_timeline=timeline,
-            v5_scalars=v5_scalars,
-            awareness_scalars=awareness_scalars,
         )
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
@@ -1355,38 +1273,25 @@ def part_samples(
                 game_ver,
                 raw_by_game.get(mid, game_steps),
                 factory_orders.filter(pl.col("match_id") == mid),
-                resources_by_game[mid],
+                scalars.slice(game_steps.height),
                 builder_info_by_game.get(game_ver, {}),
                 game,
                 inputs,
                 type_moves,
-                costs,
-                timeline,
                 arrays,
                 normal_count + idle_offset,
                 idle_numeric,
                 idle_categorical,
                 idle_meta,
                 idle_offset,
-                type_can_fly=can_fly,
-                type_armed=armed,
-                enemy_types_by_id=enemy_types_by_id,
             )
             idle_offset += len(checkpoints)
         del game
     connection.close()
     shutil.rmtree(temporary, ignore_errors=True)
 
+    steps = steps.with_columns(pl.concat(step_scalars).get_columns())
     base_vector = vector_arrays(steps, inputs)
-    numeric_index = {name: pos for pos, name in enumerate(inputs.numeric)}
-    encoded_v5 = signed_log(np.nan_to_num(v5_scalars)).astype(np.float16)
-    for col_offset, name in enumerate(V5_NUMERIC):
-        if name in numeric_index:
-            base_vector["numeric"][:, numeric_index[name]] = encoded_v5[:, col_offset]
-    encoded_awareness = signed_log(np.nan_to_num(awareness_scalars)).astype(np.float16)
-    for col_offset, name in enumerate(GLOBAL_AWARENESS_NUMERIC):
-        if name in numeric_index:
-            base_vector["numeric"][:, numeric_index[name]] = encoded_awareness[:, col_offset]
     base_meta = meta_arrays(steps, inputs)
     first_reclaim_unit = arrays["orders_kind"][:normal_count, 0] == RECLAIM_UNIT
     if first_reclaim_unit.any():

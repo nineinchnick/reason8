@@ -4,10 +4,11 @@ import numpy as np
 import polars as pl
 import pytest
 
+from reason8.context import factory_state, global_awareness, team_views_sql, views_sql
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
-from reason8.policy import samples
+from reason8.policy import sample_scalars_sql, samples
 
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
@@ -239,7 +240,7 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
 def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
     from types import SimpleNamespace
 
-    from reason8.context import entities, factory_state
+    from reason8.context import entities
 
     built_inputs = samples.Inputs(
         answers=["armpw", "armmex", samples.STAY_IDLE, "<unknown>"],
@@ -357,27 +358,46 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         )
     }
 
+    with views_sql.connect() as connection:
+        views_sql.table_of(
+            connection,
+            "view_units",
+            pl.DataFrame(view.units).with_columns(match_id=1, team=0, frame=checkpoint.frame - 1),
+        )
+        scalars = sample_scalars_sql.game_scalars(
+            connection,
+            1,
+            pl.DataFrame(
+                {
+                    "team": [0],
+                    "state_frame": [checkpoint.frame - 1],
+                    "builder_id": [10],
+                    "step_income": [None],
+                }
+            ),
+            sample_scalars_sql.unit_traits(
+                type_moves, type_costs, type_moves, type_moves, np.arange(2)
+            ),
+            timeline,
+            resources,
+        )
     samples.idle_checkpoint_samples(
         [checkpoint],
         match_id=1,
         game_version="g1",
         game_steps=game_steps,
         factory_orders=factory_orders,
-        resources=resources,
+        scalars=scalars,
         builder_info={"armlab": ("factory", 100.0)},
         game=fake_game,
         inputs=built_inputs,
         type_moves=type_moves,
-        type_metal_costs=type_costs,
-        factory_timeline=timeline,
         arrays=arrays,
         offset=0,
         idle_numeric=idle_numeric,
         idle_categorical=idle_categorical,
         idle_meta=idle_meta,
         idle_offset=0,
-        type_can_fly=np.array([False, False], dtype=bool),
-        type_armed=np.array([False, False], dtype=bool),
     )
 
     stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
@@ -401,6 +421,8 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
     assert float(idle_numeric[0, num_idx["idle_factories"]]) == float(
         samples.signed_log(np.array(1.0, dtype=np.float32)).astype(np.float16)
     )
+    assert idle_numeric[0, num_idx["metal_income"]] == np.float16(np.log1p(25))
+    assert idle_numeric[0, num_idx["unfinished_metal_seconds"]] == np.float16(np.log1p(3950 / 25))
     assert idle_categorical[0, list(built_inputs.categorical).index("previous_1")] == 1  # "armmex"
     assert (
         idle_categorical[0, list(built_inputs.categorical).index("builder_previous")] == 1
@@ -557,142 +579,101 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
         assert arrays["orders_target"][sample_idx, 0] == -1
 
 
-def test_game_samples_fills_global_awareness_scalars():
-    from types import SimpleNamespace
+def test_sample_scalars_match_the_single_moment_loaders():
+    from tests.context import test_team_views_sql as tiny
 
-    from reason8.context import entities
-
-    built_inputs = samples.Inputs(
-        answers=["armmex", "<unknown>"],
-        numeric=["metal_income", *samples.V5_NUMERIC, *samples.GLOBAL_AWARENESS_NUMERIC],
-        categorical={},
-        roles=[],
-        unit_types=["armcom", "armpw", "armfig", "armllt"],
-        masks=[[0, 1]],
-        mask_index={},
-        extractors=["armmex"],
-        maps=["MapA"],
+    tables = tiny.timelines()
+    game = tiny.GameEntities(tables, tiny.TEAMS, tiny.SPOTS, tiny.VOCABULARY, tiny.EXTRACTORS)
+    # Opponents see the third type as the first. Its allies still see the real cost.
+    moves = np.array([True, False, True, False, False, False, False])
+    costs = np.array([48, 1000, 3000, 85, 0, 500, 60], np.float32)
+    can_fly = np.array([True, False, False, False, False, False, False])
+    armed = np.array([True, False, True, True, False, False, False])
+    enemy_types = np.array([0, 1, 0, 3, 4, 5, 6])
+    traits = sample_scalars_sql.unit_traits(moves, costs, can_fly, armed, enemy_types)
+    moments = tiny.team_moments()
+    rows = pl.DataFrame(moments, schema=["state_frame", "team"], orient="row").with_columns(
+        builder_id=1, step_income=2.5
     )
-    steps = pl.DataFrame(
+    with tiny.loaded(tables) as connection:
+        tiny.loaded(tiny.other_timelines(), match_id=2, connection=connection)
+        team_views_sql.run_queries(connection)
+        result = sample_scalars_sql.game_scalars(
+            connection, 1, rows, traits, factory_state.FactoryTimeline({}, {}, []), None
+        )
+    expected = []
+    for frame, team in moments:
+        units = game.at(frame, team).units
+        expected.append(
+            (
+                *factory_state.unfinished_structure_scalars(units, moves, costs, 2.5),
+                0,
+                0,
+                *global_awareness.global_awareness_scalars(
+                    units, moves, costs, can_fly, armed, enemy_types
+                ),
+            )
+        )
+    actual = result.select(*samples.V5_NUMERIC, *samples.GLOBAL_AWARENESS_NUMERIC)
+    np.testing.assert_array_equal(actual.to_numpy(), expected)
+
+
+def test_same_view_different_builders_and_income_sources():
+    from reason8.context.entities import ALLY, ENEMY, OWN
+
+    timeline = factory_state.FactoryTimeline(
+        team_frames={0: [10, 20]},
+        team_counts={0: [(2, 1), (1, 1)]},
+        idle_intervals=[],
+        factory_frames={1: [10, 20], 2: [10]},
+        factory_states={1: [(0, 1), (1, 1)], 2: [(0, 2)]},
+    )
+    rows = pl.DataFrame(
         {
-            "player_slot": [0],
-            "decision_index": [0],
-            "metal_income": [10.0],
-            "builder_kind": ["commander"],
+            "team": [0, 0, 0, 0, 0],
+            "state_frame": [10, 20, 10, 9, 10],
+            "builder_id": [1, 1, None, 2, 2],
+            "step_income": [5.0, None, float("inf"), None, None],
         }
     )
-    orders = pl.DataFrame(
-        [
-            (
-                0,
-                0,
-                "structure",
-                "armmex",
-                None,
-                None,
-                None,
-                None,
-                None,
-                False,
-                None,
-                None,
-                100.0,
-                100.0,
-                0,
-                None,
-                1,
-                100.0,
-                100.0,
-                30,
-                0,
-                1,
-                0,
-            )
-        ],
-        schema=[
-            "player_slot",
-            "decision_index",
-            "kind",
-            "answer",
-            "job",
-            "job_command",
-            "job_target",
-            "target_unit",
-            "target_feature",
-            "target_resolved",
-            "target_x",
-            "target_z",
-            "place_x",
-            "place_z",
-            "facing",
-            "spot",
-            "builder_id",
-            "builder_x",
-            "builder_z",
-            "state_frame",
-            "batch_index",
-            "batch_size",
-            "in_batch",
-        ],
-        orient="row",
+    readings = pl.DataFrame(
+        {"team": [0, 1, 0], "frame": [10, 10, 21], "metal_income": [25.0, 15.0, 35.0]}
     )
-    view = SimpleNamespace(
-        units={
-            "unit_id": np.array([1, 2, 3, 4, 5], dtype=np.int32),
-            "type": np.array([0, 1, 2, 3, 4], dtype=np.int16),
-            "side": np.array(
-                [entities.OWN, entities.ALLY, entities.ENEMY, entities.ENEMY, entities.ENEMY],
-                dtype=np.int8,
-            ),
-            "task": np.full(5, -1, dtype=np.int8),
-            "x": np.array([100.0, 200.0, 300.0, 400.0, 500.0], dtype=np.float32),
-            "z": np.array([100.0, 100.0, 100.0, 100.0, 100.0], dtype=np.float32),
-            "health": np.array([1.0, 1.0, 1.0, 1.0, np.nan], dtype=np.float32),
-            "build": np.ones(5, dtype=np.float32),
-            "place_age": np.zeros(5, dtype=np.int32),
-            "finished": np.ones(5, dtype=bool),
-            "in_sight": np.array([True, True, True, True, False], dtype=bool),
-        },
-        features={
-            "feature_id": np.zeros(0, dtype=np.int32),
-            "x": np.zeros(0, dtype=np.float32),
-            "z": np.zeros(0, dtype=np.float32),
-            "metal": np.zeros(0, dtype=np.float32),
-            "energy": np.zeros(0, dtype=np.float32),
-            "wreck_of": np.zeros(0, dtype=np.int16),
-        },
-        spots={
-            "spot": np.zeros(0, dtype=np.int32),
-            "x": np.zeros(0, dtype=np.float32),
-            "z": np.zeros(0, dtype=np.float32),
-            "metal": np.zeros(0, dtype=np.float32),
-            "state": np.zeros(0, dtype=np.int8),
-        },
+    units = pl.DataFrame(
+        {
+            "type": [0, 0, 1, 2, 3, -1, 4],
+            "side": [OWN, OWN, ALLY, ENEMY, ENEMY, ENEMY, ENEMY],
+            "finished": [False, False, True, True, True, True, True],
+            "in_sight": [True, True, True, True, True, True, False],
+            "build": [0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        }
+    ).with_columns(match_id=1, frame=10, team=0)
+    traits = sample_scalars_sql.unit_traits(
+        np.array([False, True, True, False]),
+        np.array([1000.0, 48.0, 75.0, 85.0]),
+        np.array([False, False, True, False]),
+        np.array([True, True, True, True]),
+        np.arange(4),
     )
-    fake_game = SimpleNamespace(at=lambda _frame, _team: view)
-    arrays = samples._empty(1)
-    awareness = np.zeros((1, len(samples.GLOBAL_AWARENESS_NUMERIC)), dtype=np.float32)
-    samples.game_samples(
-        steps,
-        orders,
-        fake_game,
-        built_inputs,
-        np.array([True, True, True, False], dtype=bool),
-        arrays,
-        0,
-        type_metal_costs=np.array([1200.0, 48.0, 75.0, 85.0], dtype=np.float32),
-        type_can_fly=np.array([False, False, True, False], dtype=bool),
-        type_armed=np.array([True, True, True, True], dtype=bool),
-        awareness_scalars=awareness,
-    )
-    got = dict(zip(samples.GLOBAL_AWARENESS_NUMERIC, awareness[0].tolist(), strict=True))
-    assert got["enemy_seen_mobile_light"] == 0.0
-    assert got["enemy_seen_air"] == 1.0
-    assert got["enemy_seen_defense"] == 1.0
-    assert got["enemy_seen_metal"] == 160.0
-    assert got["enemy_radar_count"] == 1.0
-    assert got["ally_mobile_light"] == 1.0
-    assert got["ally_combat_metal"] == 48.0
+    with views_sql.connect() as connection:
+        views_sql.table_of(connection, "view_units", units)
+        result = sample_scalars_sql.game_scalars(connection, 1, rows, traits, timeline, readings)
+
+    assert result.select("busy_factories", "idle_factories").rows() == [
+        timeline.counts_at(team, frame, exclude_unit_id=builder)
+        for team, frame, builder, _ in rows.iter_rows()
+    ]
+    assert result["unfinished_metal_seconds"].to_list() == [100, 0, 500, 0, 20]
+    assert result["unfinished_heavy_count"].to_list() == [1, 0, 1, 0, 1]
+    assert result["metal_income"].to_list() == [5, 25, float("inf"), 0, 25]
+    got = result.row(0, named=True)
+    assert got["enemy_seen_mobile_light"] == 0
+    assert got["enemy_seen_air"] == 1
+    assert got["enemy_seen_defense"] == 1
+    assert got["enemy_seen_metal"] == 160
+    assert got["enemy_radar_count"] == 1
+    assert got["ally_mobile_light"] == 1
+    assert got["ally_combat_metal"] == 48
 
 
 def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
