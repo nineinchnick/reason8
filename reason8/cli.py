@@ -278,6 +278,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "break each team's game down by minute",
             ),
             (
+                "production",
+                CommandTarget("reason8.evaluation.production"),
+                "compare fighter production and standing metal on matched starts",
+            ),
+            (
                 "fights",
                 CommandTarget("reason8.evaluation.fights"),
                 "measure every threat's fight and compare two runs",
