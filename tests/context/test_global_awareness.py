@@ -1,6 +1,7 @@
 """Tests for player-level global map awareness scalars."""
 
 import numpy as np
+import pytest
 
 from reason8.context.entities import ALLY, ENEMY, OWN
 from reason8.context.global_awareness import GLOBAL_AWARENESS_NUMERIC, global_awareness_scalars
@@ -103,3 +104,32 @@ def test_global_awareness_scalars_buckets_and_boundaries():
         np.array([499.9, 500.0, 3000.0, 600.0, 440.0], dtype=np.float32).astype(np.float64).sum()
     )
     assert abs(result["ally_combat_metal"] - expected_ally_combat) < 1e-4
+
+
+def test_disguises_only_change_the_opponents_view(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from reason8.context import global_awareness
+
+    monkeypatch.setattr(
+        global_awareness,
+        "game_unit_defs",
+        lambda directory, version: {
+            "cormaw": SimpleNamespace(fields={"decoyfor": "cordrag", "weapons": [1]}),
+            "cordrag": SimpleNamespace(fields={}),
+        },
+    )
+    names = ["cormaw", "cordrag"]
+    apparent = global_awareness.visible_enemy_types(tmp_path, "test", names)
+    flying, armed = global_awareness.unit_awareness_traits(tmp_path, "test", names)
+    view = _unit_view([(0, ENEMY, True), (0, ALLY, True), (0, ENEMY, False)])
+    values = global_awareness_scalars(
+        view, np.array([False, False]), np.array([290, 8]), flying, armed, apparent
+    )
+    result = dict(zip(GLOBAL_AWARENESS_NUMERIC, values, strict=True))
+    assert result["enemy_seen_defense"] == 0
+    assert result["enemy_seen_metal"] == 8
+    assert result["enemy_radar_count"] == 1
+    assert result["ally_combat_metal"] == 290
+    with pytest.raises(ValueError, match="missing disguise cordrag for cormaw"):
+        global_awareness.visible_enemy_types(tmp_path, "test", ["cormaw"])

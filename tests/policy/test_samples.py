@@ -2,6 +2,7 @@
 
 import numpy as np
 import polars as pl
+import pytest
 
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
@@ -692,3 +693,13 @@ def test_game_samples_fills_global_awareness_scalars():
     assert got["enemy_radar_count"] == 1.0
     assert got["ally_mobile_light"] == 1.0
     assert got["ally_combat_metal"] == 48.0
+
+
+def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
+    part = tmp_path / "train" / "part-train-000000"
+    arrays = {samples.LAST_ARRAY: np.arange(2)}
+    samples.write_part(part, arrays)
+    with pytest.raises(ValueError, match="fresh output directory"):
+        samples.check_map_inputs(tmp_path)
+    samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
+    samples.check_map_inputs(tmp_path)
