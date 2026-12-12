@@ -247,13 +247,15 @@ The command governor
   task. It accepts orders again when the team receives the unit or creates a
   new one with that id. A newly created unit cannot inherit held commands from
   a previous unit with the same id. Orders to other units stay queued, even
-  when they target the lost unit. Past 1,024 held commands the oldest is
-  dropped and counted. Spending is paced: each window also has a bucket of a
-  quarter of its cap that refills at the rate that spends the rest evenly, so
-  a busy AI acts every second or two instead of spending a window's cap at
-  once and then waiting. The logic is in `Budget.h`, which knows nothing of
-  the engine; `test_budget.cpp` tests it and `build.sh` runs the test with the
-  same compiler before every build.
+  when they target the lost unit. A large formation can exceed 1,024 units
+  even though it takes just one action. The governor keeps all pending orders,
+  with a list per priority and an index for each unit. A new move replaces
+  only that unit's pending orders that it supersedes. Spending is paced: each
+  window also has a bucket of a quarter of its cap that refills at the rate
+  that spends the rest evenly, so a busy AI acts every second or two instead
+  of spending a window's cap at once and then waiting. The logic is in
+  `Budget.h`, which knows nothing of the engine; `test_budget.cpp` tests it
+  and `build.sh` runs the test with the same compiler before every build.
 
 What it reports
 
@@ -268,8 +270,9 @@ What it reports
 
   `collapsed` commands were replaced by a newer order while held. `withdrawn`
   counts unsent commands removed on unit loss or id reuse. These cost no
-  action. `failed` counts held commands the engine refused at dispatch. Any
-  action charged for the attempt still counts. `held` is what was still
+  action. `dropped` records evictions in older logs and stays zero with the
+  growing queue. `failed` counts held commands the engine refused at dispatch.
+  Any action charged for the attempt still counts. `held` is what was still
   waiting when the game ended. The AI option `command_budget` (in the start
   script's `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`;
   `defer` is the default.
@@ -346,8 +349,8 @@ Our changes to BARb's own files
   started, and each command-finished event, for the commands that reached
   their units). `InitScript.cpp` registers the live state and the next order.
   `OrderEvents.patch` passes structure finishes and player commands from
-  `CircuitAI.cpp` and records the recovery move requested in `UnitTask.cpp`.
-  These patches live in `ai/native`.
+  `CircuitAI.cpp` and intercepts movement recovery in `UnitTask.cpp`. These
+  patches live in `ai/native`.
 
 [Governor measurements](../research/command-governor.md).
 
@@ -663,6 +666,7 @@ The policy chooses among these candidates:
   order on an unfinished structure's place helps build it.
 
 Batches
+
 : With the policy, an order can be the first of a batch, as a player's drag or
   queue. The policy draws whether the order is the last of its batch with the
   probability its stop answer gives; while it is not, the next order is
@@ -683,6 +687,7 @@ Batches
   does not.
 
 Following it
+
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again
   (built, the target repaired, reclaimed, resurrected or gone), when a guard
@@ -702,17 +707,35 @@ Following it
   commands go is idle all the same. An idle event between deferred commands
   does not end a batch.
 
+Movement recovery during construction
+
+: If a route fails, the player can take a short detour while keeping the
+  construction queue. The library matches the active build site or job target
+  to the current batch. It can insert a waypoint before that command by its
+  engine tag. If the command is gone by delivery, the insert has no target.
+  Shift on the insert keeps an unrelated build running.
+
+  The request waits with the task for up to the original second. It needs the
+  same command at the front, no earlier orders waiting for that unit and room
+  under the usual action limits. A late request costs nothing. The engine
+  gives the waypoint itself no timeout, so the distance is limited to one
+  second of travel at the unit's maximum speed. The actual trip can take
+  longer. Each tagged command gets at most one such detour, since finishing a
+  move resets the engine's count of failed build attempts.
+
 Interrupted construction
+
 : The library matches build commands and new structures by type and site,
   allowing for the engine snapping the site to the build grid. It follows each
   new unit to its finish. If a lone move replaces queued sites, the library
   frees the builder's claims immediately and lets the move run. It records the
-  source when it can identify a player command or BARb's recovery move. The
-  builder goes idle with the batch interrupted, without retrying the cancelled
-  sites. A temporary move ahead of the same builds leaves the queue intact.
-  The order history still records the orders sent.
+  source when it can identify a player command. The builder goes idle with the
+  batch interrupted, without retrying the cancelled sites. A temporary move
+  ahead of the same builds leaves the queue intact. The order history still
+  records the orders sent.
 
 Carried out
+
 : An order is carried out once it has lasted a second, or once the builder is
   idle again after a build it finished sooner; only then does it enter the
   model's order history. One that ended within a second (nothing started, or a
@@ -721,6 +744,7 @@ Carried out
   changed, and the model decides again for the builder.
 
 Drawn again
+
 : An order that cannot be given (no target for the job, no free metal spot or
   site) sent no command; it is held back for the builder until its next
   decision, 5 s on, when a target may have come, and the choice is drawn again
@@ -729,6 +753,7 @@ Drawn again
   can be given or no answer of 5% is left, at most 10 times.
 
 Waiting, and BARb
+
 : When no possible answer reaches 5%, or none is left after those that cannot
   be given, the most likely answers the mask leaves, below 5% too, are tried
   in their order, at most five: the first that can be given is the order, as a

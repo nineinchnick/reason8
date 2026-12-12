@@ -204,7 +204,7 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 	git -C "$barb" checkout -q src/circuit/script/InitScript.cpp
 	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
 fi
-if ! grep -q 'reason8::NextOrderRecoveryMove' "$barb/src/circuit/task/UnitTask.cpp" ||
+if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.cpp" ||
 	! grep -q 'reason8::NextOrderPlayerCommand' "$barb/src/circuit/CircuitAI.cpp"; then
 	git -C "$barb" checkout -q src/circuit/task/UnitTask.cpp src/circuit/CircuitAI.cpp
 	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"

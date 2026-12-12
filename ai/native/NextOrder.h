@@ -73,7 +73,9 @@ void NextOrderUnitCreated(int skirmishAIId, int unitId, int builderId);
 /* Finish the exact structure started at a planned site. A move requested by
  * BARb or a player only interrupts construction if it replaces the queue. */
 void NextOrderUnitFinished(int skirmishAIId, int unitId);
-void NextOrderRecoveryMove(int skirmishAIId, int unitId, float x, float z);
+/* True for a construction batch, including when a stale failure must be
+ * ignored. Only unrelated tasks may use BARb's queue-replacing move. */
+bool NextOrderRecoverBuild(int skirmishAIId, int unitId, float x, float y, float z, int deadline);
 void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic);
 
 /* Called with every unit-captured event of an AI, before the AI handles it:

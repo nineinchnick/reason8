@@ -23,6 +23,24 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
  * before the AI handles it. */
 void UpdateGovernor(int skirmishAIId, int frame);
 
+/* A one-second movement recovery belongs to the blocked build. Keep it
+ * with the task, outside the queue of orders the player has already given.
+ * Try again only until the original deadline or a change of command. */
+struct BuildRecovery {
+	int tag = 0;
+	int deadline = -1;
+	float x = 0.f;
+	float y = 0.f;
+	float z = 0.f;
+	int expectedCommand = 0;
+	// Finishing a waypoint resets Recoil's build retry count. Repeated
+	// detours could otherwise keep the same blocked build alive forever.
+	int sentTag = 0;
+
+	bool Covers(int buildTag) const { return tag == buildTag || sentTag == buildTag; }
+	void TrySend(int skirmishAIId, int unitId);
+};
+
 /* The player can have one constructor waiting to be given away. Give
  * sharing first use of the next action before sending held orders. */
 void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry);

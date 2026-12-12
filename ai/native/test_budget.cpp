@@ -36,9 +36,9 @@ struct Sent {
 	std::vector<int> frames;
 };
 
-Throttle<int> MakeThrottle(std::vector<Window> windows, std::size_t capacity, Sent& sent, const int& frame)
+Throttle<int> MakeThrottle(std::vector<Window> windows, Sent& sent, const int& frame)
 {
-	return Throttle<int>(ActionCounter(std::move(windows)), capacity, [&sent, &frame](int& id) {
+	return Throttle<int>(ActionCounter(std::move(windows)), [&sent, &frame](int& id) {
 		sent.ids.push_back(id);
 		sent.frames.push_back(frame);
 		return 0;
@@ -166,7 +166,7 @@ void HoldsAndSendsInOrder()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	EXPECT(throttle.Submit(frame, 1, MOVE, false, false, 101) == 0);  // the action of this second
 	EXPECT(sent.ids.size() == 1);
 	frame = 10;
@@ -199,7 +199,7 @@ void HoldsAndSendsInOrder()
 void LossDuringDispatchWithdrawsOnlyUnsentOrders()
 {
 	std::vector<int> sent;
-	Throttle<int> throttle(ActionCounter({{30, 1, 0}}), 3, [&](int& id) {
+	Throttle<int> throttle(ActionCounter({{30, 1, 0}}), [&](int& id) {
 		sent.push_back(id);
 		if (id == 101) {
 			throttle.Withdraw(1);  // the engine reports loss while handling this command
@@ -225,7 +225,7 @@ void FreeCommandsPassHeldOnes()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 1, MOVE, false, false, 101);
 	frame = 3;
 	throttle.Submit(frame, 2, MOVE, false, false, 102);  // an action over budget: held
@@ -238,7 +238,7 @@ void NewOrderCollapsesHeldOrders()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 9, MOVE, false, false, 100);
 	frame = 10;
 	throttle.Submit(frame, 1, MOVE, false, true, 101);   // an order: held
@@ -256,7 +256,7 @@ void SupersedingOrderTakesTheHeldOnesPlace()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 9, MOVE, false, false, 100);
 	frame = 10;
 	throttle.Submit(frame, 1, MOVE, true, true, 101);  // held
@@ -269,28 +269,40 @@ void SupersedingOrderTakesTheHeldOnesPlace()
 	EXPECT(throttle.Total().worstDelay == 10);
 }
 
-void OverflowDropsTheOldest()
+void LargeFormationKeepsEveryUnit()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{300, 1, 0}}, 2, sent, frame);
-	throttle.Submit(frame, 9, MOVE, false, false, 100);
-	frame = 10;
-	throttle.Submit(frame, 1, MOVE, false, false, 101);
-	throttle.Submit(frame, 2, MOVE, false, false, 102);
-	throttle.Submit(frame, 3, MOVE, false, false, 103);
-	EXPECT(throttle.Held() == 2);
-	EXPECT(throttle.Total().dropped == 1);
-	frame = 300;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	constexpr int units = 2048;  // twice the former eviction threshold
+	throttle.Submit(frame, 0, FIRE_STATE, false, false, 0);
+	for (int id = 1; id <= units; ++id) {
+		throttle.Submit(frame, id, MOVE, true, true, -id);
+	}
+	for (int id = 1; id <= units; ++id) {
+		throttle.Submit(frame, id, MOVE, true, true, id);
+	}
+	EXPECT(throttle.Held() == units && throttle.Total().collapsed == units);
+	throttle.Withdraw(units);
+	throttle.Submit(frame, units + 1, QUEUED_MOVE, false, false, units + 1, true);
+	frame = 30;
 	throttle.Update(frame);
-	EXPECT((sent.ids == std::vector<int>{100, 102, 103}));
+	EXPECT((sent.ids == std::vector<int>{0, units + 1}));
+	frame = 60;
+	throttle.Update(frame);
+	EXPECT(throttle.Held() == 0 && throttle.Total().dropped == 0);
+	EXPECT(throttle.Total().withdrawn == 1 && throttle.Total().actions == 3);
+	EXPECT(sent.ids.size() == units + 1);
+	for (int id = 1; id < units && id + 1 < int(sent.ids.size()); ++id) {
+		EXPECT(sent.ids[id + 1] == id);
+	}
 }
 
 void HoldsAKindThatDoesNotFit()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	EXPECT(throttle.Submit(frame, 1, MOVE, false, false, 101) == 0);
 	throttle.Submit(frame, 2, MOVE, false, false, 102);        // the same action: sent
 	throttle.Submit(frame, 3, FIRE_STATE, false, false, 103);  // a second action: held
@@ -306,7 +318,7 @@ void StaysWithinTheBandUnderLoad()
 	// BARb-like load: a command to one of 40 units every other frame for 10 minutes
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle(reason8::Band30To40(), 1024, sent, frame);
+	auto throttle = MakeThrottle(reason8::Band30To40(), sent, frame);
 	ActionCounter check({});
 	std::vector<int> actions;
 	for (frame = 0; frame < 10 * reason8::FRAMES_PER_MINUTE; ++frame) {
@@ -344,7 +356,7 @@ void HighPriorityBypassesMilitaryBacklog()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 1024, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 1, MOVE, false, false, 100);  // spends the 1 action for this second
 	frame = 1;
 	for (int military = 1; military <= 550; ++military) {
@@ -370,36 +382,32 @@ void HighPriorityBypassesMilitaryBacklog()
 	EXPECT(throttle.Held() == 0);
 }
 
-void OverflowEvictsLowPriorityBeforeHighPriority()
+void CollapseKeepsSettingsAcrossPriorities()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{300, 1, 0}}, 3, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 9, MOVE, false, false, 100);
-	frame = 10;
-	throttle.Submit(frame, 1, MOVE, false, false, 101, true);   // high1
-	throttle.Submit(frame, 2, MOVE, false, false, 102, false);  // low1
-	throttle.Submit(frame, 3, MOVE, false, false, 103, false);  // low2
-	throttle.Submit(frame, 4, MOVE, false, false, 104, true);   // evicts low1
-	throttle.Submit(frame, 5, MOVE, false, false, 105, true);   // evicts low2
-	throttle.Submit(frame, 6, MOVE, false, false, 106, false);  // dropped: queue full of high-priority
-	EXPECT(throttle.Held() == 3);
-	EXPECT(throttle.Total().dropped == 3);
-	EXPECT(throttle.Holds(1) && throttle.Holds(4) && throttle.Holds(5) && !throttle.Holds(6));
-	throttle.Submit(frame, 7, MOVE, false, false, 107, true);   // evicts oldest high-priority (high1)
-	EXPECT(throttle.Held() == 3);
-	EXPECT(throttle.Total().dropped == 4);
-	EXPECT(!throttle.Holds(1) && throttle.Holds(7));
-	frame = 300;
+	frame = 1;
+	throttle.Submit(frame, 1, MOVE, true, true, 101);
+	throttle.Submit(frame, 1, FIRE_STATE, false, false, 102, true);
+	throttle.Submit(frame, 1, QUEUED_MOVE, false, true, 103, true);
+	throttle.Submit(frame, 1, MOVE, true, true, 104);
+	EXPECT(throttle.Held() == 2 && throttle.Total().collapsed == 2);
+	frame = 30;
 	throttle.Update(frame);
-	EXPECT((sent.ids == std::vector<int>{100, 104, 105, 107}));
+	EXPECT((sent.ids == std::vector<int>{100, 102}));
+	frame = 31;  // the previous frame now exempts this unit
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 102, 104}));
+	EXPECT(!throttle.Holds(1));
 }
 
 void PerUnitOrderHoldsAcrossPriorities()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 9, MOVE, false, false, 100);
 	frame = 10;
 	throttle.Submit(frame, 1, MOVE, false, false, 101, false);
@@ -417,7 +425,7 @@ void TransferStopUsesTheNextActionWithoutTakingAQueueSlot()
 	constexpr reason8::Kind stop = 4;
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 2, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 1, MOVE, false, true, 10);
 	throttle.Submit(frame, 2, QUEUED_MOVE, false, true, 20, true);
 	throttle.Submit(frame, 3, FIRE_STATE, false, false, 30, true);
@@ -440,7 +448,7 @@ void NormalPriorityDoesNotStarveUnderHighPriorityLoad()
 {
 	int frame = 0;
 	Sent sent;
-	auto throttle = MakeThrottle({{30, 1, 0}}, 100, sent, frame);
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
 	throttle.Submit(frame, 99, MOVE, false, false, 100);  // spends the 1 action for frame 0
 	frame = 1;
 	throttle.Submit(frame, 1, 200UL, false, false, 2001, false);  // normal priority
@@ -474,10 +482,10 @@ int main()
 	FreeCommandsPassHeldOnes();
 	NewOrderCollapsesHeldOrders();
 	SupersedingOrderTakesTheHeldOnesPlace();
-	OverflowDropsTheOldest();
+	LargeFormationKeepsEveryUnit();
 	StaysWithinTheBandUnderLoad();
 	HighPriorityBypassesMilitaryBacklog();
-	OverflowEvictsLowPriorityBeforeHighPriority();
+	CollapseKeepsSettingsAcrossPriorities();
 	PerUnitOrderHoldsAcrossPriorities();
 	TransferStopUsesTheNextActionWithoutTakingAQueueSlot();
 	NormalPriorityDoesNotStarveUnderHighPriorityLoad();

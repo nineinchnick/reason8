@@ -178,8 +178,9 @@ The file and the AIs:
   `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
   `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
   `inputs_off` (the AI option `log_inputs`). For `construction_interrupted`,
-  the text gives the builder, the source of the move (`barb_recovery`,
-  `player` or `unknown`) and how many queued sites it replaced.
+  the text gives the builder, the source of the move (`player` or `unknown`)
+  and how many queued sites it replaced. Older runs can also report
+  `barb_recovery` when a movement failure cleared a construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
