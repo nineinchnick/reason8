@@ -31,10 +31,11 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,49 @@
+@@ -77,6 +84,48 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
++		reason8::GovernorUnitEvent(skirmishAIId, topic, data);  // Reason8: before new orders
 +		if (topic == EVENT_UPDATE) {  // Reason8: send held commands first; the model's economy
 +			reason8::UpdateGovernor(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
 +			reason8::NextOrderUpdate(skirmishAIId, static_cast<const SUpdateEvent*>(data)->frame);
@@ -76,8 +77,6 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::NextOrderEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +			reason8::ArmyEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +		}
-+		if (topic == EVENT_UNIT_FINISHED)  // Reason8: its settings take no action
-+			reason8::GovernorUnitFinished(skirmishAIId, static_cast<const SUnitFinishedEvent*>(data)->unit);
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);
  	} CATCH_CPP_AI_EXCEPTION(ret);
  

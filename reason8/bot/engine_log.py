@@ -181,6 +181,7 @@ TALLY_FIELDS = (
     "sent later",
     "deferred",
     "collapsed",
+    "withdrawn",
     "dropped",
     "failed",
     "actions",

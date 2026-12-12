@@ -7,6 +7,7 @@
 #include "Reason8Build.h"  // REASON8_ENGINE_TAG, written by ai/native/build.sh
 
 #include "ExternalAI/Interface/AISCommands.h"
+#include "ExternalAI/Interface/AISEvents.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 
 #include <cstddef>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace reason8 {
@@ -205,6 +207,7 @@ struct Governor {
 	int teamId = -1;
 	int minute = 0;
 	std::unique_ptr<Throttle<HeldCommand>> throttle;
+	std::unordered_set<int> lostUnits;        // until this team acquires the id again
 	std::unordered_map<int, bool> mobileDefs;   // unit def -> can move
 	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
 	std::map<int, long> topics;                // command topic -> commands, for the totals
@@ -232,7 +235,8 @@ std::string Describe(const Tally& tally, std::size_t held)
 {
 	return "seen " + std::to_string(tally.seen) + ", sent at once " + std::to_string(tally.sentAtOnce)
 		+ ", sent later " + std::to_string(tally.sentLater) + ", deferred " + std::to_string(tally.deferred)
-		+ ", collapsed " + std::to_string(tally.collapsed) + ", dropped " + std::to_string(tally.dropped)
+		+ ", collapsed " + std::to_string(tally.collapsed) + ", withdrawn " + std::to_string(tally.withdrawn)
+		+ ", dropped " + std::to_string(tally.dropped)
 		+ ", failed " + std::to_string(tally.failed) + ", actions " + std::to_string(tally.actions)
 		+ ", worst delay " + std::to_string(tally.worstDelay) + " frames, held " + std::to_string(held);
 }
@@ -245,6 +249,7 @@ void Fields(events::Event& event, const Tally& tally, std::size_t held)
 		.Int("sent_later", tally.sentLater)
 		.Int("deferred", tally.deferred)
 		.Int("collapsed", tally.collapsed)
+		.Int("withdrawn", tally.withdrawn)
 		.Int("dropped", tally.dropped)
 		.Int("failed", tally.failed)
 		.Int("actions", tally.actions)
@@ -319,6 +324,10 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
 	CloseMinutes(governor, frame);
 	++governor.topics[topic];
+	if (governor.lostUnits.count(common->unitId) != 0) {
+		governor.throttle->WithdrawSubmission();
+		return 0;
+	}
 	// Orders to a factory add to its queue even without shift, so only a mobile
 	// unit's orders replace each other.
 	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
@@ -438,14 +447,61 @@ void UpdateGovernor(int skirmishAIId, int frame)
 	found->second->throttle->Update(frame);
 }
 
-void GovernorUnitFinished(int skirmishAIId, int unitId)
+void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 {
 	const auto found = governors.find(skirmishAIId);
 	if (found == governors.end() || !found->second->throttle) {
 		return;
 	}
 	Governor& governor = *found->second;
-	governor.throttle->Finished(unitId, governor.inner->Game_getCurrentFrame(skirmishAIId));
+	if (topic == EVENT_UNIT_FINISHED) {
+		governor.throttle->Finished(static_cast<const SUnitFinishedEvent*>(data)->unit,
+			governor.inner->Game_getCurrentFrame(skirmishAIId));
+		return;
+	}
+	if (governor.mode != Mode::DEFER) {
+		return;
+	}
+	// Both transfer events can also be about an ally's unit. An incoming
+	// transfer restores control without cancelling the new owner's orders.
+	auto transferOut = [&](const auto& event) {
+		if (event.newTeamId == governor.teamId) {
+			governor.lostUnits.erase(event.unitId);
+			return -1;
+		}
+		return event.oldTeamId == governor.teamId ? event.unitId : -1;
+	};
+	int unitId;
+	switch (topic) {
+		case EVENT_UNIT_DESTROYED:
+			unitId = static_cast<const SUnitDestroyedEvent*>(data)->unit;
+			break;
+		case EVENT_UNIT_CREATED:
+			// A reused id must not inherit orders from its previous occupant.
+			unitId = static_cast<const SUnitCreatedEvent*>(data)->unit;
+			break;
+		case EVENT_UNIT_CAPTURED:
+			unitId = transferOut(*static_cast<const SUnitCapturedEvent*>(data));
+			break;
+		case EVENT_UNIT_GIVEN:
+			unitId = transferOut(*static_cast<const SUnitGivenEvent*>(data));
+			break;
+		default:
+			return;
+	}
+	if (unitId < 0) {
+		return;
+	}
+	if (topic == EVENT_UNIT_CREATED) {
+		governor.lostUnits.erase(unitId);
+	} else {
+		// BARb's loss handler can still issue commands while removing the old task.
+		governor.lostUnits.insert(unitId);
+	}
+	if (governor.throttle->Holds(unitId)) {
+		CloseMinutes(governor, governor.inner->Game_getCurrentFrame(skirmishAIId));
+		governor.throttle->Withdraw(unitId);
+	}
 }
 
 bool GovernorHolds(int skirmishAIId, int unitId)

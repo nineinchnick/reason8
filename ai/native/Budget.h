@@ -212,6 +212,7 @@ struct Tally {
 	long sentLater = 0;   // held, then sent
 	long deferred = 0;    // held at least one frame
 	long collapsed = 0;   // held, then replaced by a newer order to the same unit
+	long withdrawn = 0;   // unsent on unit loss or id reuse, including cleanup after loss
 	long dropped = 0;     // held, then thrown away because the queue was full
 	long failed = 0;      // held, then refused by the engine (the unit was gone)
 	long actions = 0;     // commands sent that counted as actions
@@ -311,6 +312,27 @@ public:
 	/* `unitId` was finished at `frame` (ActionCounter::Finished). */
 	void Finished(int unitId, int frame) { counter.Finished(unitId, frame); }
 
+	/* A task can submit one last setting while being removed from a lost
+	 * unit. Account for it without spending an action or a queue slot. */
+	void WithdrawSubmission()
+	{
+		Count([](Tally& tally) {
+			++tally.seen;
+			++tally.withdrawn;
+		});
+	}
+
+	/* Only the unit receiving the command matters. Keep orders to other
+	 * units even if they refer to this one, and keep every action charged. */
+	void Withdraw(int unitId)
+	{
+		if (heldByUnit.erase(unitId) == 0) {
+			return;
+		}
+		const auto removed = held.remove_if([unitId](const Entry& entry) { return entry.unitId == unitId; });
+		Count([removed](Tally& tally) { tally.withdrawn += removed; });
+	}
+
 	std::size_t Held() const { return held.size(); }
 
 	/* Whether a command to `unitId` is held. */
@@ -360,12 +382,14 @@ private:
 				++tally.sentLater;
 				tally.worstDelay = std::max(tally.worstDelay, delay);
 			});
+			// A loss callback during dispatch may withdraw the rest of this unit's queue.
+			Entry outgoing = std::move(*it);
+			Forget(outgoing.unitId);
+			held.erase(it);
 			bool counted = false;
-			if (Dispatch(it->unitId, frame, it->kind, it->payload, &counted) != 0) {
+			if (Dispatch(outgoing.unitId, frame, outgoing.kind, outgoing.payload, &counted) != 0) {
 				Count([](Tally& tally) { ++tally.failed; });
 			}
-			Forget(it->unitId);
-			held.erase(it);
 			return {true, counted};
 		}
 		return {};

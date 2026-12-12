@@ -115,7 +115,26 @@ def test_governor_log_of_a_good_game():
     assert checked["ok"], checked["problems"]
     assert checked["mode"] == "defer" and checked["engine_running"] == "2026.09.03"
     assert checked["total"]["held"] == 1
+    assert checked["total"]["withdrawn"] == 0  # old log
     assert checked["windows"]["5 min"]["most"] == 4
+
+
+def test_withdrawn_orders_are_accounted_for_in_the_minute_of_loss():
+    lines = log(
+        tally(3, 1, 0, 0, 0, 1, 2),
+        "1799",
+        tally(0, 0, 0, 0, 0, 0, 0) + ", withdrawn 2",
+        "",
+        tally(3, 1, 0, 0, 0, 1, 0) + ", withdrawn 2",
+    )
+    checked = budget.governor_log(lines)[3]
+    assert checked["ok"], checked["problems"]
+    assert checked["total"]["withdrawn"] == 2
+    assert checked["total"]["actions"] == 1
+    assert checked["total"]["collapsed"] == checked["total"]["dropped"] == 0
+
+    lines[4] = lines[4].replace("withdrawn 2", "withdrawn 1")
+    assert any("add up" in error for error in budget.governor_log(lines)[3]["problems"])
 
 
 @pytest.mark.parametrize(

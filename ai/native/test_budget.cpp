@@ -196,6 +196,31 @@ void HoldsAndSendsInOrder()
 	EXPECT(total.dropped == 0);
 }
 
+void LossDuringDispatchWithdrawsOnlyUnsentOrders()
+{
+	std::vector<int> sent;
+	Throttle<int> throttle(ActionCounter({{30, 1, 0}}), 3, [&](int& id) {
+		sent.push_back(id);
+		if (id == 101) {
+			throttle.Withdraw(1);  // the engine reports loss while handling this command
+			return -3;
+		}
+		return 0;
+	});
+	throttle.Submit(0, 9, MOVE, false, false, 100);
+	throttle.Submit(1, 1, MOVE, false, true, 101);
+	throttle.Submit(1, 2, MOVE, false, true, 102);
+	throttle.Submit(1, 1, FIRE_STATE, false, false, 103, true);
+	EXPECT(throttle.TakeMinute().withdrawn == 0);
+	throttle.Update(30);
+	EXPECT((sent == std::vector<int>{100, 101, 102}));
+	EXPECT(throttle.Held() == 0 && !throttle.Holds(1) && !throttle.Holds(2));
+	const auto& total = throttle.Total();
+	EXPECT(total.actions == 2 && total.sentLater == 2 && total.failed == 1);
+	EXPECT(total.withdrawn == 1 && total.collapsed == 0 && total.dropped == 0);
+	EXPECT(throttle.TakeMinute().withdrawn == 1);
+}
+
 void FreeCommandsPassHeldOnes()
 {
 	int frame = 0;
@@ -421,6 +446,7 @@ int main()
 	SustainedRateMatchesWindowCap();
 	WindowEndsAtItsFrame();
 	HoldsAndSendsInOrder();
+	LossDuringDispatchWithdrawsOnlyUnsentOrders();
 	FreeCommandsPassHeldOnes();
 	NewOrderCollapsesHeldOrders();
 	SupersedingOrderTakesTheHeldOnesPlace();
