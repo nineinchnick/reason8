@@ -618,6 +618,8 @@ With `--state`, `reason8 bot check` also computes the inputs of each decision
 the library logged again from the state file and says which differ
 ([`in-game.md`](in-game.md#the-models-inputs)). `--max-decision-ms 50` fails
 the check if any `slow_decision` event exceeds 50 ms (the Tier 0 stall gate).
+A difference in any of the twelve map inputs used by the policy also fails the
+state check. The report names the first mismatch per team and input.
 `reason8 bot check` exits non-zero unless the AI loaded without errors, its
 command governor kept the budget and the model decided orders for every team.
 With `--state` the entities the library gave the policy and the army model are

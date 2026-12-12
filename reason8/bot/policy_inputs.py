@@ -349,6 +349,7 @@ def compare_global_awareness_scalars(
     type_metal_costs: np.ndarray,
     type_can_fly: np.ndarray,
     type_armed: np.ndarray,
+    enemy_types_by_id: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compare the 12 global map awareness scalars logged in ``inputs`` lines against the
     state export at each decision's state frame (`frame - 1`), using the exact same
@@ -358,34 +359,37 @@ def compare_global_awareness_scalars(
     equal = dict.fromkeys(names, 0)
     max_diff = dict.fromkeys(names, 0.0)
     decisions = 0
+    first_mismatch = {}
     for event in engine_log.records(lines, engine_log.next_order):
         if event.kind != "inputs":
             continue
-        logged = events.numbers(event.inputs)
-        present = [name for name in names if name in logged]
-        if not present:
-            continue
         decisions += 1
         state_frame = max(event.frame - 1, 0)
-        view = game.at(state_frame, team)
         values = global_awareness.global_awareness_scalars(
-            view.units, type_moves, type_metal_costs, type_can_fly, type_armed
+            game.units_at(state_frame, team),
+            type_moves,
+            type_metal_costs,
+            type_can_fly,
+            type_armed,
+            enemy_types_by_id,
         )
-        expected = dict(zip(names, values, strict=True))
-        for name in present:
-            logged_val = logged.get(name)
-            actual = float(logged_val) if isinstance(logged_val, (int, float)) else 0.0
-            target = expected[name]
-            diff = abs(actual - target)
+        for name, target in zip(names, values, strict=True):
+            # LogInputs omits numeric zero. A missing model input is explicitly null.
+            actual = event.inputs.get(name, 0)
             checked[name] += 1
-            if diff > max_diff[name]:
-                max_diff[name] = diff
-            if math.isclose(
-                actual, target, rel_tol=V5_SCALAR_TOLERANCE, abs_tol=V5_SCALAR_TOLERANCE
-            ):
-                equal[name] += 1
+            if isinstance(actual, (int, float)):
+                diff = abs(actual - target)
+                max_diff[name] = max(max_diff[name], diff)
+                if diff <= V5_SCALAR_TOLERANCE:
+                    equal[name] += 1
+                    continue
+            if name not in first_mismatch:
+                first_mismatch[name] = dict(
+                    state_frame=state_frame, unit=event.unit, live=actual, replay=target
+                )
     return {
         "decisions": decisions,
+        "first_mismatch": first_mismatch,
         "checked": checked,
         "equal": equal,
         "equal_share": {name: _share(equal[name], checked[name]) for name in names},
@@ -413,14 +417,33 @@ def _logged_factory_orders(records: Sequence[Event], factory_units: set[str]) ->
     )
 
 
+def uses_map_awareness(records: Sequence[Event], policy_file: Path | None = None) -> bool:
+    """Check each team's model separately. Older logs have no capability flag."""
+    for event in records:
+        if event.kind == "model" and event.role == "policy" and event.map_awareness is not None:
+            return bool(event.map_awareness)
+    if any(
+        event.kind == "inputs"
+        and any(name in event.inputs for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
+        for event in records
+    ):
+        return True
+    if policy_file is None:
+        return False
+    from reason8.policy import export
+
+    return "ally_air" in export.read_header(policy_file)["inputs"]["numeric"]
+
+
 def compare_game(
     lines_by_team: Mapping[int, Sequence[Event | str]],
     state: Path,
     map_name: str | None,
     policy_dir: Path | None = None,
     content_dir: Path | None = None,
+    policy_file: Path | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """`compare` for every team with logged entities, with the policy table's unit types and
+    """`compare` for teams with logged entities or map inputs, using the policy table's types and
     metal spots (`policy_dir`, by default the current policy table,
     `reason8.context.policy.NAME`, which the policy the bot plays is trained on), against
     the entities of the state format each team's policy reads (``state_format`` in the
@@ -437,10 +460,15 @@ def compare_game(
         team: engine_log.records(lines, engine_log.next_order)
         for team, lines in sorted(lines_by_team.items())
     }
+    awareness_teams = {
+        team
+        for team, found in by_team.items()
+        if any(event.kind == "inputs" for event in found) and uses_map_awareness(found, policy_file)
+    }
     by_team = {
         team: found
         for team, found in by_team.items()
-        if any(event.kind == "entities" for event in found)
+        if team in awareness_teams or any(event.kind == "entities" for event in found)
     }
     formats = {team: events.state_format(lines_by_team[team], "policy") for team in by_team}
     raw_game = _read_state_tables(state) if by_team else None
@@ -463,25 +491,19 @@ def compare_game(
         )
         for found in by_team.values()
     )
-    has_awareness = any(
-        any(
-            event.kind == "inputs"
-            and any(name in event.inputs for name in global_awareness.GLOBAL_AWARENESS_NUMERIC)
-            for event in found
-        )
-        for found in by_team.values()
-    )
     costs: np.ndarray | None = None
     can_fly: np.ndarray | None = None
     armed: np.ndarray | None = None
+    enemy_types_by_id = None
     factory_defs: set[str] = set()
     ally_teams: dict[int, int] = {}
     until_frame = 0
-    if (has_v5 or has_awareness) and raw_game is not None:
+    if (has_v5 or awareness_teams) and raw_game is not None:
         game_ver = str(raw_game["game"]["game"][0])
         bar_dir = content_dir or (data_dir() / "bar")
         costs = factory_state.unit_metal_costs(bar_dir, game_ver, vocabulary)
-        if has_awareness:
+        if awareness_teams:
+            enemy_types_by_id = global_awareness.visible_enemy_types(bar_dir, game_ver, vocabulary)
             can_fly, armed = global_awareness.unit_awareness_traits(bar_dir, game_ver, vocabulary)
         if has_v5:
             bt = pl.read_parquet(directory / "builder_types.parquet")
@@ -524,7 +546,12 @@ def compare_game(
             )
             if v5_result["decisions"] > 0:
                 entry["v5_scalars"] = v5_result
-        if has_awareness and costs is not None and can_fly is not None and armed is not None:
+        if (
+            team in awareness_teams
+            and costs is not None
+            and can_fly is not None
+            and armed is not None
+        ):
             awareness_result = compare_global_awareness_scalars(
                 found,
                 games[formats[team]],
@@ -533,6 +560,7 @@ def compare_game(
                 costs,
                 can_fly,
                 armed,
+                enemy_types_by_id,
             )
             if awareness_result["decisions"] > 0:
                 entry["global_awareness_scalars"] = awareness_result

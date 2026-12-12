@@ -1035,6 +1035,22 @@ Checked against training
   the units and features logged are in the expected slots, how often each of
   their fields and each metal spot's state and worth agree.
 
+#### Checking map inputs
+
+For policies with map awareness the check also compares all twelve map inputs
+at every logged decision. An omitted number means zero. A mismatch fails the
+check. See `global_awareness_scalars.first_mismatch` for the state frame,
+deciding unit and both values.
+
+Map counts follow player ownership from creation to destruction. BAR
+temporarily marks some player units neutral, including aircraft under
+construction and crashing planes. The map counts include them from the
+separate list of neutral units the team can sense. They are never added to
+order targets by this count. Radar alone gives no unit type. An enemy decoy
+contributes the type and cost Recoil shows to an opponent. Allies see the
+actual unit. When preparing training samples, use a fresh output directory if
+the existing chunks predate this disguise rule.
+
 ### Answering threats
 
 With `bot build --army-model` and the AI option `army_model` on, the bot

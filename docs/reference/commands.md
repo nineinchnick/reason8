@@ -179,8 +179,9 @@ order and what each one talks to.
   (`--infolog`, required) that the model decided the AI's orders; with
   `--state`, compare the inputs the library logged with the state export of
   the same game, the policy's entities and the army's threats and inputs among
-  them; with `--max-decision-ms 50`, fail if any `slow_decision` event exceeds
-  50 ms; with an army model, what it answered and every unit handed back
+  them. A mismatch in a policy map input fails the check. With
+  `--max-decision-ms 50`, fail if any `slow_decision` event exceeds 50 ms;
+  with an army model, what it answered and every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|compare|report|openings|breakdown|fights`
