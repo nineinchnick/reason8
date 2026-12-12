@@ -90,6 +90,7 @@ TALLY = (
     "sent_later",
     "deferred",
     "collapsed",
+    "withdrawn",
     "dropped",
     "failed",
     "actions",
@@ -111,6 +112,12 @@ def new_team() -> dict:
     }
 
 
+def read_tally(event: Event) -> dict[str, int]:
+    tally = {name: getattr(event, name) for name in TALLY if getattr(event, name) is not None}
+    tally.setdefault("withdrawn", 0)  # Older governors kept orders even after losing a unit.
+    return tally
+
+
 def read_event(teams: dict[int, dict], event: Event) -> None:
     """Add one record of the governor or the library's start to its team."""
     if event.kind not in ("start", "governor_mode", "governor_minute", "governor_total"):
@@ -122,16 +129,11 @@ def read_event(teams: dict[int, dict], event: Event) -> None:
         team["mode"], team["band"] = event.mode, event.band
     elif event.kind == "governor_minute":
         if event.seen is not None:
-            tally = {
-                name: getattr(event, name) for name in TALLY if getattr(event, name) is not None
-            }
-            team["minutes"].append({"minute": event.minute, **tally})
+            team["minutes"].append({"minute": event.minute, **read_tally(event)})
         team["action_frames"] += list(event.action_frames or [])
     elif event.kind == "governor_total":
         team["total_frame"] = event.frame
-        team["total"] = {
-            name: getattr(event, name) for name in TALLY if getattr(event, name) is not None
-        }
+        team["total"] = read_tally(event)
 
 
 def read_line(teams: dict[int, dict], message: str) -> None:
@@ -144,9 +146,9 @@ def check_team(team: dict) -> dict:
     """Whether one team's governor kept the budget and lost nothing, from its log lines.
 
     Every command the AI gave is sent (at once or later), replaced by a newer order to the
-    same unit while held (``collapsed``), dropped, or still held when the game ended; only a
-    dropped command is lost. The actions it logged are checked against the band's windows
-    here, independently of the governor's own count.
+    same unit while held (``collapsed``), withdrawn on loss of its unit, dropped, or still held
+    when the game ended. Only a dropped command is lost. The actions it logged are checked
+    against the band's windows here, independently of the governor's own count.
     """
     result: dict = {
         "mode": team["mode"],
@@ -166,13 +168,12 @@ def check_team(team: dict) -> dict:
         result.update({"problems": problems, "ok": not problems})
         return result
     result["total"] = total
+    outcomes = ("sent_at_once", "sent_later", "collapsed", "withdrawn", "dropped")
     sums = {
         name: sum(minute.get(name, 0) for minute in team["minutes"])
-        for name in ("seen", "sent_at_once", "sent_later", "collapsed", "dropped", "actions")
+        for name in ("seen", *outcomes, "actions")
     }
-    accounted = (
-        total["sent_at_once"] + total["sent_later"] + total["collapsed"] + total["dropped"]
-    ) + total["held"]
+    accounted = sum(total[name] for name in outcomes) + total["held"]
     if accounted != total["seen"]:
         problems.append(f"{total['seen']} commands seen, {accounted} accounted for")
     if any(sums[name] != total[name] for name in sums):

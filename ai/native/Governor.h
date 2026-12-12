@@ -23,10 +23,9 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
  * before the AI handles it. */
 void UpdateGovernor(int skirmishAIId, int frame);
 
-/* A unit of the AI was finished: its commands in this frame take no action,
- * as in BAR's APM gadget. Called on the unit-finished event, before the AI
- * handles it. */
-void GovernorUnitFinished(int skirmishAIId, int unitId);
+/* Before the AI handles a unit event, withdraw unsent commands on loss or
+ * id reuse and mark a newly finished unit's settings free for this frame. */
+void GovernorUnitEvent(int skirmishAIId, int topic, const void* data);
 
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);

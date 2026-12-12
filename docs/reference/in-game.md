@@ -242,12 +242,18 @@ The command governor
   behind it. A new order to a mobile unit given without shift replaces the
   held orders to that unit, as it would replace them a moment after they
   arrived (a factory's orders add to its queue, so they never replace each
-  other). Past 1,024 held commands the oldest is dropped and counted. Spending
-  is paced: each window also has a bucket of a quarter of its cap that refills
-  at the rate that spends the rest evenly, so a busy AI acts every second or
-  two instead of spending a window's cap at once and then waiting. The logic
-  is in `Budget.h`, which knows nothing of the engine; `test_budget.cpp` tests
-  it and `build.sh` runs the test with the same compiler before every build.
+  other). When a unit dies or leaves the team, the governor withdraws its
+  unsent commands, including settings BARb submits while cleaning up the old
+  task. It accepts orders again when the team receives the unit or creates a
+  new one with that id. A newly created unit cannot inherit held commands from
+  a previous unit with the same id. Orders to other units stay queued, even
+  when they target the lost unit. Past 1,024 held commands the oldest is
+  dropped and counted. Spending is paced: each window also has a bucket of a
+  quarter of its cap that refills at the rate that spends the rest evenly, so
+  a busy AI acts every second or two instead of spending a window's cap at
+  once and then waiting. The logic is in `Budget.h`, which knows nothing of
+  the engine; `test_budget.cpp` tests it and `build.sh` runs the test with the
+  same compiler before every build.
 
 What it reports
 
@@ -257,14 +263,16 @@ What it reports
   The engine log gets the totals only:
 
   ```
-  Reason8 governor: team 0: total to frame 9000: seen 877, sent at once 241, sent later 533, deferred 636, collapsed 97, dropped 0, failed 10, actions 234, worst delay 59 frames, held 6
+  Reason8 governor: team 0: total to frame 9000: seen 877, sent at once 241, sent later 533, deferred 636, collapsed 97, withdrawn 0, dropped 0, failed 10, actions 234, worst delay 59 frames, held 6
   ```
 
-  `collapsed` commands were replaced by a newer order while held, `failed`
-  ones were held and then refused by the engine (the unit was gone), `held` is
-  what was still waiting when the game ended. The AI option `command_budget`
-  (in the start script's `[OPTIONS]` of the AI) switches it to `count` (log
-  only) or `off`; `defer` is the default.
+  `collapsed` commands were replaced by a newer order while held. `withdrawn`
+  counts unsent commands removed on unit loss or id reuse. These cost no
+  action. `failed` counts held commands the engine refused at dispatch. Any
+  action charged for the attempt still counts. `held` is what was still
+  waiting when the game ended. The AI option `command_budget` (in the start
+  script's `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`;
+  `defer` is the default.
 
 The live state
 
@@ -1440,14 +1448,15 @@ and their errors. Per team it reports what came of the model's decisions
 (`next_order_by_team`, see [When the model decides](#when-the-model-decides)).
 It also checks each team's command governor (`governor_by_team`): the library
 ran in the engine it was built for, every command the AI gave was sent,
-replaced by a newer order to the same unit or still held at the end (none
-dropped), the minutes add up, and the logged actions kept every window of the
-budget. With `--state` too it compares the live state the script logged with
-the export (`live_state_by_team`). `reaction_waits_by_team` tells how often
-each team's idle factories and builders waited out a reaction delay, for how
-long in all and at most: a bot whose units stand idle shows there. Each team
-also gets `replay_budget`: its commands in the replay counted as actions, and
-the most in each window, a cross-check that is not part of the verdict (see
+replaced by a newer order to the same unit, withdrawn on unit loss or id
+reuse, or still held at the end (none dropped), the minutes add up, and the
+logged actions kept every window of the budget. With `--state` too it compares
+the live state the script logged with the export (`live_state_by_team`).
+`reaction_waits_by_team` tells how often each team's idle factories and
+builders waited out a reaction delay, for how long in all and at most: a bot
+whose units stand idle shows there. Each team also gets `replay_budget`: its
+commands in the replay counted as actions, and the most in each window, a
+cross-check that is not part of the verdict (see
 [`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 
 When two AIs built by `reason8 bot build` play in one game, the engine logs

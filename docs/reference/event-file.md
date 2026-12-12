@@ -211,8 +211,8 @@ The command governor
 `governor_minute`
 : A game minute: `minute` (from 1), `part` (the last one, cut short), the
   tally `seen`, `sent_at_once`, `sent_later`, `deferred`, `collapsed`,
-  `dropped`, `failed`, `actions`, `worst_delay` (frames), `held`, and
-  `action_frames`.
+  `withdrawn`, `dropped`, `failed`, `actions`, `worst_delay` (frames), `held`,
+  and `action_frames`. Older files omit `withdrawn` and count it as zero.
 
 `governor_total`
 : At the end: the same tally, `by_topic` (commands by the engine's command

@@ -41,10 +41,10 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(factory_counts, "file unit_types") \
 	KIND(start_position, "map x z position role usual_spots distance reach") \
 	KIND(governor_mode, "mode band") \
-	KIND(governor_minute, "minute part seen sent_at_once sent_later deferred collapsed dropped failed actions " \
-		"worst_delay held action_frames") \
-	KIND(governor_total, "seen sent_at_once sent_later deferred collapsed dropped failed actions worst_delay held " \
-		"by_topic not_governed") \
+	KIND(governor_minute, "minute part seen sent_at_once sent_later deferred collapsed withdrawn dropped failed " \
+		"actions worst_delay held action_frames") \
+	KIND(governor_total, "seen sent_at_once sent_later deferred collapsed withdrawn dropped failed actions " \
+		"worst_delay held by_topic not_governed") \
 	KIND(state, "wind metal metal_storage metal_income metal_expense energy energy_storage energy_income " \
 		"energy_expense standing") \
 	KIND(reaction_wait, "unit frames") \
