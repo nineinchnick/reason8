@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 import polars as pl
 
 from reason8.bot.game import FRAMES_PER_MINUTE
+from reason8.context import views_sql
 from reason8.evaluation.breakdown import kinds_table
 from reason8.evaluation.fights import built_metal
 from reason8.evaluation.games import _sha256, result_paths
@@ -24,27 +25,24 @@ STANDING = "standing_10"
 METRICS = (STANDING, *(f"produced_{minute}" for minute in MINUTES))
 
 
-def fighter_completions(events: pl.DataFrame, kinds: dict[str, str]) -> list[tuple[int, int, str]]:
-    """Return each factory-built fighter's first finish, tracking IDs within each life."""
-    factories = set()
-    in_production = {}
-    finished = []
-    for frame, event, unit_id, name, team, builder, wreck in events.select(
-        "frame", "kind", "unit_id", "unit_def", "team", "builder", "resurrected_from"
-    ).iter_rows():
-        if event == "created":
-            factories.discard(unit_id)
-            in_production.pop(unit_id, None)
-            if kinds.get(name) == "factory":
-                factories.add(unit_id)
-            if kinds.get(name) == "fighter" and builder in factories and wreck is None:
-                in_production[unit_id] = name
-        elif event == "destroyed":
-            factories.discard(unit_id)
-            in_production.pop(unit_id, None)
-        elif event == "finished" and unit_id in in_production:
-            finished.append((frame, team, in_production.pop(unit_id)))
-    return finished
+def fighter_production(events: pl.DataFrame, kinds: pl.DataFrame) -> dict[tuple[int, int], float]:
+    """Cumulative metal by team and minute, from life events in frame and export order."""
+    checkpoints = pl.DataFrame(
+        {"minute": MINUTES, "frame": [minute * FRAMES_PER_MINUTE for minute in MINUTES]}
+    )
+    with views_sql.temporary_database(memory_limit="256MB") as connection:
+        views_sql.table_of(connection, "unit_types", kinds.select("unit_def", "kind", "metal"))
+        views_sql.table_of(connection, "checkpoints", checkpoints)
+        views_sql.table_of(
+            connection,
+            "events",
+            events.select(
+                "frame", "kind", "unit_id", "unit_def", "team", "builder", "resurrected_from"
+            ).with_row_index("event_order"),
+        )
+        query = Path(__file__).parent / "sql" / "production.sql"
+        totals = connection.execute(query.read_text(encoding="utf-8")).fetchall()
+        return {(team, minute): produced for team, minute, produced in totals}
 
 
 def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]:
@@ -104,7 +102,6 @@ def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]
             raise ValueError(f"missing team measurements at {frame // FRAMES_PER_MINUTE}:00")
 
     metal = dict(kinds.select("unit_def", "metal").iter_rows())
-    types = dict(kinds.select("unit_def", "kind").iter_rows())
     unknown = set(events.filter(pl.col("team").is_in(list(teams)))["unit_def"]) - metal.keys()
     if unknown:
         raise ValueError(f"missing unit definitions for {sorted(unknown, key=str)}")
@@ -131,17 +128,13 @@ def game_start_rows(path: Path, result: dict, kinds: pl.DataFrame) -> list[dict]
     )
     if not teams.keys() <= standing_metal.keys():
         raise ValueError("missing completed units in opening life events")
-    production = defaultdict(Counter)
-    for frame, team, name in fighter_completions(events, types):
-        for minute in MINUTES:
-            if frame <= minute * FRAMES_PER_MINUTE:
-                production[team][minute] += metal[name]
+    production = fighter_production(events, kinds)
     return [
         {
             **row,
             "coordinates": starts[team][0],
             STANDING: standing_metal[team],
-            **{f"produced_{minute}": production[team][minute] for minute in MINUTES},
+            **{f"produced_{minute}": production.get((team, minute), 0) for minute in MINUTES},
         }
         for team, row in teams.items()
     ]
