@@ -164,3 +164,24 @@ def test_mixed_splits_publish_nothing(tmp_path):
     with pytest.raises(ValueError, match="Wrong split"):
         orders.prepare(table, [1], tmp_path / "orders")
     assert not (tmp_path / "orders").exists()
+
+
+def test_frame_zero_and_reused_id_resolve_before_filtering_the_owner():
+    # An open-ended old life must not match once the ID belongs to another team.
+    units = lives().with_columns(
+        pl.when(pl.col("unit_id") == 7)
+        .then(None)
+        .otherwise(pl.col("until_frame"))
+        .alias("until_frame")
+    )
+    commands = packets(
+        [
+            dict(frame=0, targets=[7, 4, 7]),
+            dict(frame=11, targets=[7]),
+            dict(frame=12, targets=[7]),
+            dict(frame=12, targets=[7], player=2, team=2),
+        ]
+    )
+    result = orders.player_orders(commands, units, ["fighter"])
+    assert result["seq"].to_list() == [1, 2, 4]
+    assert result["unit_ids"].to_list() == [[4, 7], [7], [7]]
