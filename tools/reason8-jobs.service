@@ -1,0 +1,19 @@
+# The job queue's dispatcher on Fractal, as a systemd user service:
+#   systemctl --user link ~/src/reason8/tools/reason8-jobs.service
+#   systemctl --user enable --now reason8-jobs
+# KillMode=process: stopping or restarting the service stops the dispatcher only. Fractal's
+# jobs run in the service's cgroup, and the default would kill them with it; the next
+# dispatcher adopts them instead.
+[Unit]
+Description=Reason8 job queue dispatcher
+
+[Service]
+WorkingDirectory=%h/src/reason8
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/src/reason8/.venv/bin/python -m reason8.cli jobs dispatch
+KillMode=process
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

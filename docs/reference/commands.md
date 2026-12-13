@@ -51,6 +51,14 @@ order and what each one talks to.
   ([reference](cloud.md),
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
+`jobs add|status|pause|resume|cancel|retry|logs|dispatch`
+: The job queue on Fractal: add a job or a batch of them (`--each`,
+  `--each-line FILE`, `--count N`), with what it needs (`--threads`,
+  `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`); see
+  what runs where; pause the attended hosts (or named ones, `--all`) at once
+  and resume them; cancel or retry jobs; show a job's output; run the
+  dispatcher ([reference](machines.md#the-job-queue)).
+
 `contact`
 : Measure first contact in re-simulated replays, where the opening dataset
   ends each opening (`--report` prints the tables).

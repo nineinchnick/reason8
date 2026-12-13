@@ -1,0 +1,346 @@
+"""The job queue end to end on localhost: jobs run through the same helper and the same code
+path as over SSH, with a local shell (or a stand-in for ssh) in place of the connection."""
+
+import ast
+import os
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from reason8 import cli
+from reason8.jobs import add, cancel, placement, remote
+from reason8.jobs.dispatcher import HostWorker
+from reason8.jobs.hosts import Host, load_hosts
+from reason8.jobs.queue import Job, JobQueue, new_job_id
+
+# Stands in for ssh: drops the address and runs the script in a local shell, so a host with an
+# address goes through the remote code path.
+FAKE_SSH = ("sh", "-c", 'shift; exec sh -c "$1"', "ssh")
+# Fails the way ssh does when the host is asleep or away.
+UNREACHABLE_SSH = ("sh", "-c", "echo 'connect to host: timed out' >&2; exit 255", "ssh")
+
+
+@pytest.fixture
+def queue(tmp_path):
+    return JobQueue(tmp_path / "jobs")
+
+
+def local_host(tmp_path: Path, name: str = "here", **settings) -> Host:
+    defaults = {
+        "work_directory": str(tmp_path / f"work-{name}"),
+        "memory_floor_gb": 0.0,
+        "stop_grace_seconds": 1.0,
+    }
+    return Host(name=name, **{**defaults, **settings})
+
+
+def add_job(queue: JobQueue, command: str, name: str = "job", **settings) -> Job:
+    job = Job(
+        id=new_job_id(name, 0, time.time()),
+        name=name,
+        command=command,
+        memory_gb=0.01,
+        **settings,
+    )
+    queue.add([job])
+    return job
+
+
+def state_of(queue: JobQueue, job: Job) -> tuple[str, Job]:
+    found = queue.find(job.id)
+    assert found is not None
+    return found
+
+
+def wait_until(condition, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.1)
+
+
+def tick_until(worker: HostWorker, job: Job, wanted: str) -> None:
+    def reached() -> bool:
+        worker.tick()
+        return state_of(worker.queue, job)[0] == wanted
+
+    wait_until(reached)
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def test_a_job_runs_to_done_and_its_results_come_back(queue, tmp_path):
+    host = local_host(tmp_path)
+    job = add_job(
+        queue,
+        'mkdir -p "$REASON8_JOB_DIR/out" && echo "$REASON8_JOB_ID" > "$REASON8_JOB_DIR/out/id"',
+        results=["out"],
+    )
+    worker = HostWorker(queue, host)
+    worker.tick()
+    assert state_of(queue, job)[0] == "running"
+    tick_until(worker, job, "done")
+    copied = queue.root / "results" / job.id / "out" / "id"
+    assert copied.read_text().strip() == job.id
+
+
+def test_a_failing_job_is_retried_then_failed_with_its_output(queue, tmp_path):
+    host = local_host(tmp_path)
+    job = add_job(queue, "echo broken; exit 3", max_attempts=2)
+    worker = HostWorker(queue, host)
+    tick_until(worker, job, "failed")
+    state, failed = state_of(queue, job)
+    assert failed.attempt == 2 and failed.failures == 2
+    assert [entry["exit_code"] for entry in failed.history] == [3, 3]
+    assert "broken" in failed.history[-1]["log"]
+
+
+def test_pause_stops_the_job_at_once_and_resume_starts_it_again(queue, tmp_path):
+    host = local_host(tmp_path)
+    starts = tmp_path / "starts"
+    job = add_job(queue, f"echo $$ >> {starts}; sleep 600")
+    worker = HostWorker(queue, host)
+    worker.tick()
+    wait_until(lambda: starts.exists())
+    first_pid = int(starts.read_text().split()[0])
+    assert pid_alive(first_pid)
+
+    queue.set_paused([host.name], True)
+    started = time.monotonic()
+    HostWorker(queue, host).tick(force_probe=True, collect=False)
+    assert time.monotonic() - started < 5
+    assert not pid_alive(first_pid)
+    state, requeued = state_of(queue, job)
+    assert state == "queued" and requeued.failures == 0
+    worker.tick()
+    assert state_of(queue, job)[0] == "queued", "a paused host starts nothing"
+
+    queue.set_paused([host.name], False)
+    worker.tick()
+    wait_until(lambda: len(starts.read_text().split()) == 2)
+    state, restarted = state_of(queue, job)
+    assert state == "running" and restarted.attempt == 2
+    queue.set_paused([host.name], True)
+    worker.tick(force_probe=True)
+
+
+def test_a_new_dispatcher_adopts_running_jobs_without_starting_them_again(queue, tmp_path):
+    host = local_host(tmp_path)
+    starts = tmp_path / "starts"
+    job = add_job(queue, f"echo $$ >> {starts}; sleep 3")
+    HostWorker(queue, host).tick()
+    wait_until(lambda: starts.exists())
+
+    restarted = HostWorker(queue, host)
+    restarted.tick()
+    state, adopted = state_of(queue, job)
+    assert state == "running" and adopted.attempt == 1
+    tick_until(restarted, job, "done")
+    assert len(starts.read_text().split()) == 1
+
+
+def test_a_job_claimed_but_not_launched_goes_back_to_the_queue(queue, tmp_path):
+    host = local_host(tmp_path)
+    job = add_job(queue, "true")
+    claimed = queue.claim(job.id)
+    claimed.attempt, claimed.host = 1, host.name
+    queue.write("running", claimed)
+    queue.set_paused([host.name], True)
+    HostWorker(queue, host).tick(force_probe=True)
+    state, requeued = state_of(queue, job)
+    assert state == "queued" and requeued.failures == 0
+
+
+def test_a_job_whose_processes_vanish_counts_as_a_failure(queue, tmp_path):
+    host = local_host(tmp_path)
+    starts = tmp_path / "starts"
+    job = add_job(queue, f"echo $$ >> {starts}; sleep 600", max_attempts=1)
+    worker = HostWorker(queue, host)
+    worker.tick()
+    wait_until(lambda: starts.exists())
+    running = state_of(queue, job)[1]
+    os.killpg(running.pid, 9)
+    wait_until(lambda: not pid_alive(running.pid))
+    worker.tick()
+    state, failed = state_of(queue, job)
+    assert state == "failed"
+    assert failed.history[-1]["reason"] == "its processes are gone without an exit record"
+
+
+def test_stop_reaches_processes_in_sessions_of_their_own(queue, tmp_path):
+    """Headless engines start in a session of their own; a pause must stop them too."""
+    host = local_host(tmp_path)
+    engine_pid = tmp_path / "engine"
+    job = add_job(queue, f"setsid sh -c 'echo $$ > {engine_pid}; exec sleep 600' & wait")
+    worker = HostWorker(queue, host)
+    worker.tick()
+    wait_until(lambda: engine_pid.exists() and engine_pid.read_text().strip())
+    pid = int(engine_pid.read_text())
+    assert os.getsid(pid) != os.getsid(state_of(queue, job)[1].pid)
+    queue.set_paused([host.name], True)
+    worker.tick(force_probe=True)
+    assert not pid_alive(pid)
+    assert state_of(queue, job)[0] == "queued"
+
+
+def test_an_unreachable_host_keeps_its_job_and_a_pause_waits_for_it(queue, tmp_path):
+    reachable = local_host(tmp_path, "orb", address="vm", ssh=FAKE_SSH)
+    away = replace(reachable, ssh=UNREACHABLE_SSH)
+    other = local_host(tmp_path, "fractal")
+    starts = tmp_path / "starts"
+    job = add_job(queue, f"echo $$ >> {starts}; sleep 600", hosts=["orb", "fractal"])
+    HostWorker(queue, reachable).tick()
+    wait_until(lambda: starts.exists())
+    pid = state_of(queue, job)[1].pid
+
+    assert HostWorker(queue, away).tick(force_probe=True) is False
+    queue.set_paused(["orb"], True)
+    assert HostWorker(queue, away).tick(force_probe=True) is False
+    HostWorker(queue, other).tick()
+    state, kept = state_of(queue, job)
+    assert state == "running" and kept.host == "orb", "never requeued blindly"
+    assert queue.host_status("orb")["reachable"] is False
+    assert pid_alive(pid), "it may still run, as in a frozen laptop"
+
+    # back again: the pause asked for while it was away is carried out first
+    HostWorker(queue, reachable).tick()
+    assert not pid_alive(pid)
+    assert state_of(queue, job)[0] == "queued"
+    HostWorker(queue, other).tick()
+    wait_until(lambda: len(starts.read_text().split()) == 2)
+    assert state_of(queue, job)[1].host == "fractal"
+    queue.set_paused(["fractal"], True)
+    HostWorker(queue, other).tick(force_probe=True)
+
+
+def test_two_hosts_never_run_one_job_twice(queue, tmp_path):
+    first = local_host(tmp_path, "first")
+    second = local_host(tmp_path, "second", address="vm", ssh=FAKE_SSH)
+    starts = tmp_path / "starts"
+    jobs = [add_job(queue, f"echo $$ >> {starts}; sleep 1", name=f"job{n}") for n in range(4)]
+    workers = [HostWorker(queue, first), HostWorker(queue, second)]
+
+    def all_done():
+        for worker in workers:
+            worker.tick()
+        return all(state_of(queue, job)[0] == "done" for job in jobs)
+
+    wait_until(all_done, timeout=30)
+    assert len(starts.read_text().split()) == 4
+    events = (queue.root / "events.jsonl").read_text()
+    assert events.count('"event": "started"') == 4
+
+
+def test_cancel_stops_a_running_job_and_fails_it(queue, tmp_path):
+    host = local_host(tmp_path)
+    (queue.root / "hosts.toml").write_text(
+        f'[hosts.here]\nwork_directory = "{host.work_directory}"\nmemory_floor_gb = 0\n'
+    )
+    starts = tmp_path / "starts"
+    job = add_job(queue, f"echo $$ >> {starts}; sleep 600")
+    HostWorker(queue, load_hosts(queue.root / "hosts.toml")["here"]).tick()
+    wait_until(lambda: starts.exists())
+    pid = state_of(queue, job)[1].pid
+    waiting = add_job(queue, "true", name="waiting", hosts=["nowhere"])
+
+    class Arguments:
+        root = queue.root
+        jobs = [job.id, waiting.id]
+
+    cancel.run(Arguments())
+    assert not pid_alive(pid)
+    assert state_of(queue, job)[0] == "failed"
+    assert state_of(queue, waiting)[0] == "failed"
+
+
+def test_placement_keeps_the_memory_floor_and_engine_and_gpu_limits(tmp_path):
+    host = local_host(tmp_path, memory_floor_gb=8, max_engines=3, gpu=True, threads=16)
+    probe = {
+        "cpus": 16,
+        "memory_available_gb": 20.0,
+        "engines_outside": 1,
+        "attempts": {"other.1": {"memory_gb": 2.0}},
+        "gpu": {"used_mb": 1000, "total_mb": 16000, "applications": 0},
+    }
+    running = [Job(id="other", name="other", command="", memory_gb=6.5, engines=1, attempt=1)]
+    small = Job(id="small", name="small", command="", memory_gb=6.5, engines=1)
+    # 20 GB free, 4.5 GB held back for the job that has not grown yet: 9 GB would be left
+    assert placement.refusal(small, host, probe, running) is None
+    big = Job(id="big", name="big", command="", memory_gb=8.0)
+    assert "under the floor" in placement.refusal(big, host, probe, running)
+    engines = Job(id="engines", name="engines", command="", memory_gb=1, engines=2)
+    assert "engines over 3" in placement.refusal(engines, host, probe, running)
+    training = Job(id="training", name="training", command="", memory_gb=1, gpu=True)
+    assert placement.refusal(training, host, probe, running) is None
+    busy = {**probe, "gpu": {"used_mb": 9000, "total_mb": 16000, "applications": 0}}
+    assert "GPU memory in use" in placement.refusal(training, host, busy, running)
+    other_training = Job(id="t", name="t", command="", gpu=True, attempt=1)
+    assert "another job" in placement.refusal(training, host, probe, [other_training])
+    pinned = Job(id="pinned", name="pinned", command="", hosts=["ryzen"])
+    assert placement.refusal(pinned, host, probe, running) == "not one of the job's hosts"
+
+
+def test_attended_hosts_start_paused_and_the_pause_survives_a_new_queue(queue, tmp_path):
+    hosts = [local_host(tmp_path, "fractal"), local_host(tmp_path, "ryzen", attended=True)]
+    assert queue.paused_hosts(hosts) == {"ryzen"}
+    queue.set_paused(["fractal"], True)
+    queue.set_paused(["ryzen"], False)
+    assert JobQueue(queue.root).paused_hosts(hosts) == {"fractal"}
+
+
+def test_a_job_with_a_commit_runs_in_that_commits_tree(queue, tmp_path):
+    host = local_host(tmp_path)
+    commit = add.resolve_commit("HEAD")
+    job = add_job(
+        queue,
+        'test -f reason8/cli.py && echo "$PWD $PYTHONPATH" > "$REASON8_JOB_DIR/where"',
+        commit=commit,
+        results=["where"],
+    )
+    tick_until(HostWorker(queue, host), job, "done")
+    where = (queue.root / "results" / job.id / "where").read_text().split()
+    assert where == [f"{host.work_directory}/code/{commit}"] * 2
+
+
+def test_a_batch_is_one_job_per_line_with_the_item_and_index_filled_in(tmp_path):
+    lists = tmp_path / "lists.txt"
+    lists.write_text("# chunks\ns3.7.txt\ns3.8.txt\n")
+    arguments = cli.make_parser().parse_args(
+        ["jobs", "add", "--name", "resim", "--each-line", str(lists), "--engines", "4"]
+        + ["reason8 headless batch --list {item} # {index}"]
+    )
+    jobs = add.make_jobs(arguments, None, time.time())
+    assert [job.name for job in jobs] == ["resim-0", "resim-1"]
+    assert [job.command for job in jobs] == [
+        "reason8 headless batch --list s3.7.txt # 0",
+        "reason8 headless batch --list s3.8.txt # 1",
+    ]
+    assert {job.batch for job in jobs} == {"resim"} and jobs[0].engines == 4
+    assert sorted(job.id for job in jobs) == [job.id for job in jobs]
+
+
+def test_the_helper_parses_as_python_3_12_the_oldest_python_of_the_hosts():
+    source = Path(remote.__file__).read_text(encoding="utf-8")
+    ast.parse(source, feature_version=(3, 12))
+
+
+def test_a_local_job_gets_a_login_environment_not_the_callers(queue, tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/an/agents/worktree")
+    host = local_host(tmp_path, environment={"POLARS_MAX_THREADS": "4"})
+    job = add_job(
+        queue,
+        'echo "${PYTHONPATH:-none} $POLARS_MAX_THREADS" > "$REASON8_JOB_DIR/environment"',
+        results=["environment"],
+    )
+    tick_until(HostWorker(queue, host), job, "done")
+    environment = (queue.root / "results" / job.id / "environment").read_text().split()
+    assert environment == ["none", "4"]

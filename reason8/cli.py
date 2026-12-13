@@ -132,6 +132,36 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         ],
     ),
     (
+        "jobs",
+        "the job queue on Fractal and its hosts (docs/reference/machines.md)",
+        [
+            ("add", CommandTarget("reason8.jobs.add"), "add a job, or a batch of them"),
+            (
+                "status",
+                CommandTarget("reason8.jobs.status"),
+                "what runs where: hosts, running jobs, the queue",
+            ),
+            ("pause", CommandTarget("reason8.jobs.pause"), "stop the jobs of hosts and hold them"),
+            (
+                "resume",
+                CommandTarget("reason8.jobs.pause", run="run_resume", doc_attr="run_resume"),
+                "let paused hosts take work again",
+            ),
+            ("cancel", CommandTarget("reason8.jobs.cancel"), "cancel queued or running jobs"),
+            (
+                "retry",
+                CommandTarget("reason8.jobs.cancel", run="run_retry", doc_attr="run_retry"),
+                "put failed jobs back in the queue",
+            ),
+            ("logs", CommandTarget("reason8.jobs.logs"), "the end of a job's output"),
+            (
+                "dispatch",
+                CommandTarget("reason8.jobs.dispatcher"),
+                "run the queue: start, watch and stop jobs on the hosts",
+            ),
+        ],
+    ),
+    (
         "contact",
         CommandTarget("reason8.openings.contact"),
         "measure first contact in re-simulated replays",

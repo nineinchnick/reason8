@@ -1,0 +1,100 @@
+"""What runs where: one screen for the hosts, the running jobs and the queue.
+
+    uv run reason8 jobs status
+
+Per host: paused or resumed, whether it answered the dispatcher's last pass and when, its
+free memory, load, GPU memory and engines of others; then each running job with its host, age
+and attempt; then how many jobs are queued, done and failed, with the newest failures. The
+host lines come from the dispatcher's last pass of each host (``<data>/jobs/hosts/``), so
+they are as old as the age they show; when no dispatcher runs, the command says so.
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+from reason8.jobs.dispatcher import add_root_argument
+from reason8.jobs.hosts import load_hosts
+from reason8.jobs.queue import Job, JobQueue, default_root
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    add_root_argument(parser)
+    parser.add_argument("--failed", type=int, default=3, help="newest failures to list")
+
+
+def run(args: argparse.Namespace) -> int:
+    queue = JobQueue(args.root or default_root())
+    hosts = load_hosts(queue.root / "hosts.toml")
+    print("\n".join(status_lines(queue, hosts, args.failed, time.time())))
+    return 0
+
+
+def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) -> list[str]:
+    pid = queue.dispatcher_pid()
+    lines = [f"dispatcher: {'runs, pid ' + str(pid) if pid else 'NOT RUNNING'}", ""]
+    running = queue.jobs("running")
+    paused = queue.paused_hosts(hosts.values())
+    rows = [("host", "state", "answered", "free GB", "load", "GPU MiB", "other eng", "jobs")]
+    for name in hosts:
+        rows.append(host_row(name, name in paused, queue.host_status(name), running, now))
+    lines += table(rows)
+    lines.append("")
+    job_rows = [("running job", "host", "age", "attempt", "pid")]
+    for job in running:
+        age = duration(now - job.launched) if job.launched else "-"
+        state = "copying results" if job.exit_code == 0 else str(job.pid or "launching")
+        job_rows.append((job.name, job.host or "-", age, f"{job.attempt}", state))
+    lines += table(job_rows) if running else ["no job runs"]
+    queued = queue.jobs("queued")
+    failed = queue.jobs("failed")
+    lines.append("")
+    lines.append(
+        f"queued {len(queued)}, done {len(queue.jobs('done'))}, failed {len(failed)}"
+        + (f"; next: {', '.join(job.name for job in queued[:3])}" if queued else "")
+    )
+    newest_failures = sorted(failed, key=lambda job: job.finished or 0)[-failures_shown:]
+    for job in newest_failures:
+        lines.append(f"  failed {job.name} ({job.id}): {job.reason}")
+    return lines
+
+
+def host_row(name: str, paused: bool, status: dict | None, running: list[Job], now: float):
+    jobs = str(sum(1 for job in running if job.host == name))
+    state = "paused" if paused else "resumed"
+    if status is None:
+        return (name, state, "never", "-", "-", "-", "-", jobs)
+    if not status.get("reachable"):
+        since = status.get("unreachable_since") or status["checked"]
+        return (name, state, f"NO, for {duration(now - since)}", "-", "-", "-", "-", jobs)
+    answered = f"{duration(now - status['checked'])} ago"
+    probe = status.get("probe") or {}
+    gpu = probe.get("gpu") or {}
+    return (
+        name,
+        state,
+        answered,
+        f"{probe['memory_available_gb']:.1f}/{probe['memory_total_gb']:.0f}" if probe else "-",
+        f"{probe['load']:.1f}" if probe else "-",
+        f"{gpu['used_mb']}/{gpu['total_mb']}" if "used_mb" in gpu else "-",
+        str(probe.get("engines_outside", "-")),
+        jobs,
+    )
+
+
+def table(rows: list[tuple]) -> list[str]:
+    widths = [max(len(str(row[column])) for row in rows) for column in range(len(rows[0]))]
+    return [
+        "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        for row in rows
+    ]
+
+
+def duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
