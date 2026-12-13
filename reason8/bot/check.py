@@ -59,6 +59,13 @@ Player army: with army_control=player, per team the controller's decision times
   middle, which the AI reads, and its base, which the export writes, so their counts
   are reported, not errors.
 
+Army general: with army_control=general and --state, the moments the general decided at
+  and the inputs it logged are compared with the ones its training's queries build from
+  the state export (`reason8.bot.general_inputs`): per channel, the moments where a cell
+  differs and the share of the channel's values that differ. They are reported, not
+  errors: sightings, hurt units and threats are found by the library as the game goes and
+  by the queries from the export's samples, and radar blips stand off by different errors.
+
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
   the limits held back, and the fights that were over and big
@@ -536,6 +543,7 @@ def run(args: argparse.Namespace) -> int:
         requested = {
             "army_inputs_by_team": args.state,
             "control_inputs_by_team": args.state,
+            "general_inputs_by_team": args.state,
             "model_inputs_by_team": args.state,
             "policy_stops_by_team": args.policy,
             "policy_inputs_by_team": args.state,
@@ -568,6 +576,12 @@ def run(args: argparse.Namespace) -> int:
                     f"army control of team {team}: {report['unexplained_packets']} packets to "
                     "its army that the controller did not log"
                 )
+    if args.state and not reason and any(event.kind == "general_inputs" for event in game.events):
+        from reason8.bot import general_inputs
+
+        log["general_inputs_by_team"] = general_inputs.compare_game(
+            by_team, args.state, Replay(document).meta.get("map")
+        )
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
