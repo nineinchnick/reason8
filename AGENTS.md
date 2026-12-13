@@ -105,6 +105,13 @@ the four-tier fast-fail evaluation funnel.
   dataset/sample rebuild or > 5 headless games, state five lines in the issue
   or conversation: *hypothesis*, *change*, *baseline*, *pass/fail stop rule*,
   and *expected runtime / RAM / VRAM*.
+- **Name the decision first.** Before an experiment, write which failure in
+  the bot's play it targets and what will be done next under each outcome.
+  When every outcome leads to the same next step, do not run it.
+- **A stop rule ends the experiment, not the work.** When one fails, write
+  what it rules out and start the next option toward the phase's exit gate.
+  After two failed experiments on one bottleneck, check again that it is the
+  bottleneck and that the approach can reach the gate before running a third.
 - **Screen cheaply first.** Test new features and architectures on a fast dev
   slice (e.g. 600 games, 3 epochs) and a 1-game `bot check --state` before
   full-dataset or multi-seed trainings, and run Tier 1–2 screening (scenarios
