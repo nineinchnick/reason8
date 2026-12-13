@@ -185,3 +185,50 @@ def test_frame_zero_and_reused_id_resolve_before_filtering_the_owner():
     result = orders.player_orders(commands, units, ["fighter"])
     assert result["seq"].to_list() == [1, 2, 4]
     assert result["unit_ids"].to_list() == [[4, 7], [7], [7]]
+
+
+def test_six_parameter_move_requires_the_whole_selection_to_be_one_unit():
+    line = [20.0, 0.0, 30.0, 40.0, 0.0, 50.0]
+    found = extract(
+        [
+            dict(params=line),
+            dict(frame=20, params=line, targets=[4, 8]),  # 8 is now a factory
+            dict(frame=30, params=line, targets=[4, 5]),
+            dict(frame=40, params=line, inserted=True),
+            dict(frame=50, params=line, via="AICOMMAND", ai=255, options=16),
+            dict(frame=60, targets=[4, 5]),
+        ]
+    ).with_columns(pl.lit(1).alias("match_id"))
+    assert found["selection_size"].to_list() == [1, 2, 2, 1, None, 2]
+    assert found["unit_ids"][1].to_list() == [4]
+    result = orders.move_targets(found)
+    assert result.select("seq", "unit_id", "x", "z").rows() == [
+        (1, 4, 20, 30),
+        (6, 4, 120, 300),
+        (6, 5, 120, 300),
+    ]
+    assert orders.move_targets(found.drop("selection_size")).equals(result.slice(1))
+
+
+def test_move_targets_reject_the_whole_ambiguous_gesture_and_keep_update_identity():
+    formation = dict(via="AICOMMANDS", ai=255, options=16)
+    packets = extract(
+        [
+            dict(**formation, targets=[4]),
+            dict(**formation, targets=[4]),
+            dict(**formation, targets=[5]),
+            dict(**formation, frame=11, targets=[4]),
+            dict(**formation, frame=11, targets=[5]),
+            dict(**formation, frame=20, targets=[4], params=[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]),
+            dict(**formation, frame=20, targets=[5]),
+            dict(frame=30, command="FIGHT"),
+        ]
+    )
+    games = pl.concat([packets.with_columns(pl.lit(match).alias("match_id")) for match in (2, 1)])
+    result = orders.move_targets(games)
+    assert result.select("match_id", "seq", "first_in_step").rows() == [
+        (1, 4, False),
+        (1, 5, False),
+        (2, 4, False),
+        (2, 5, False),
+    ]

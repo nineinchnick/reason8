@@ -67,7 +67,8 @@ directory. Existing runs and the threat responder's samples stay intact.
   with the right-button flag. This flag is a proxy for player input. Other
   widget orders and bot packets are excluded. `unit_ids` keeps the army
   recipients alive and owned by the team just before the packet, even when the
-  selection also contains builders.
+  selection also contains builders. For clicks, `selection_size` counts the
+  original selection before filtering. It is null for formation packets.
 - `gesture_seq` links the packets of a formation by the first sequence number
   in that frame for the same sender, team, command and options. The replay
   cannot always separate drags with identical fields in the same frame. Keep
@@ -87,7 +88,21 @@ directory. Existing runs and the threat responder's samples stay intact.
   predicting what the player orders at a known time, join the team's view at
   `state_frame`, the frame before the step, bounded below by zero. Exclude the
   current step and other commands from the same frame from input history.
-  Score a step once, including all its targets.
+
+For MOVE destinations, pass complete per-match packet tables to
+`reason8.army.orders.move_targets`. The result has one row per recipient with
+its `x` and `z`. Use `first_in_step` for the first order and keep the other
+rows as updates to the player's history. These are issued points. A queue
+change or arrival needs separate evidence.
+
+For a direct click with six parameters and exactly one selected unit, the
+engine sends that unit to the first point. With several units, the two points
+can define a formation. One remaining army recipient does not prove that the
+player selected just that unit. The query skips six-parameter orders without
+evidence of a single-unit click, including inserted orders and older tables
+without `selection_size`. It also skips a whole gesture if any recipient has
+two assignments or lacks a clear point. A later update never substitutes for
+an unclear first gesture. Score a step once, including all its targets.
 
 ## Steps
 
