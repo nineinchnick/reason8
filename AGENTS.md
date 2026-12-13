@@ -103,9 +103,9 @@ the four-tier fast-fail evaluation funnel.
   evaluation noise floor (×1.10 at 10:00 or ×1.38 at 20:00 in 20 games) as a
   win, and do not chase small (< 2 point) offline replay-accuracy gains
   without a concrete in-game failure mechanism.
-- **Stay in the active roadmap phase.** Do not build Phase 3–4 polish (extra
-  team rules, lobby etiquette) or bulk re-simulate thousands more replays
-  while the current phase's exit gate is unmet
+- **Stay in the active roadmap phase.** Do not build a later phase's polish
+  (extra team rules, lobby etiquette) or bulk re-simulate thousands more
+  replays while the current phase's exit gate is unmet
   ([`README.md`](README.md#roadmap)).
 - **Use both hosts cleanly.** Check running jobs (`nvidia-smi`, `free -h`)
   first, leave at least 8 GB RAM free, run 2-seed trainings in parallel across
