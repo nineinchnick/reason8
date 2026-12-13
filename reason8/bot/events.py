@@ -83,6 +83,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "worst_delay",
         "held",
         "action_frames",
+        "by_recipient",
     ),
     "governor_total": (
         "seen",

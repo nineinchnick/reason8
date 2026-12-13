@@ -523,6 +523,30 @@ void NormalPriorityDoesNotStarveUnderHighPriorityLoad()
 
 }  // namespace
 
+void SplitsTheMinuteByRecipientAndPriority()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	constexpr int ARMY = 0, BUILDER = 2;
+	throttle.Submit(frame, 1, MOVE, true, true, 101, false, reason8::NO_DEADLINE, ARMY);
+	throttle.Submit(frame, 2, FIRE_STATE, false, false, 102, false, reason8::NO_DEADLINE, ARMY);
+	throttle.Submit(frame, 3, QUEUED_MOVE, false, true, 103, true, reason8::NO_DEADLINE, BUILDER);
+	throttle.WithdrawSubmission(ARMY, false);
+	frame = 30;
+	throttle.Update(frame);  // the builder's goes first, at high priority
+	const reason8::Tally minute = throttle.TakeMinute();
+	const reason8::Split army = minute.split.at({ARMY, false});
+	const reason8::Split builder = minute.split.at({BUILDER, true});
+	EXPECT(army.seen == 3 && army.sent == 1 && army.deferred == 1 && army.delayFrames == 0);
+	EXPECT(builder.seen == 1 && builder.sent == 1 && builder.deferred == 1 && builder.delayFrames == 30);
+	EXPECT(minute.split.size() == 2);
+	const auto held = throttle.HeldBySplit();
+	EXPECT(held.size() == 1 && held.at({ARMY, false}) == 1);
+	EXPECT(throttle.TakeMinute().split.empty());
+	EXPECT(throttle.Total().split.at({ARMY, false}).seen == 3);
+}
+
 int main()
 {
 	CountsLikeTheGadget();
@@ -546,6 +570,7 @@ int main()
 	PerUnitOrderHoldsAcrossPriorities();
 	TransferStopUsesTheNextActionWithoutTakingAQueueSlot();
 	NormalPriorityDoesNotStarveUnderHighPriorityLoad();
+	SplitsTheMinuteByRecipientAndPriority();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

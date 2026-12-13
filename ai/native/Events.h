@@ -42,7 +42,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(start_position, "map x z position role usual_spots distance reach") \
 	KIND(governor_mode, "mode band") \
 	KIND(governor_minute, "minute part seen sent_at_once sent_later deferred collapsed withdrawn expired dropped failed " \
-		"actions worst_delay held action_frames") \
+		"actions worst_delay held action_frames by_recipient") \
 	KIND(governor_total, "seen sent_at_once sent_later deferred collapsed withdrawn expired dropped failed actions " \
 		"worst_delay held by_topic not_governed") \
 	KIND(state, "wind metal metal_storage metal_income metal_expense energy energy_storage energy_income " \

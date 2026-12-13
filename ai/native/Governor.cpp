@@ -5,6 +5,7 @@
 #include "Budget.h"
 #include "Events.h"
 #include "Reason8Build.h"  // REASON8_ENGINE_TAG, written by ai/native/build.sh
+#include "UnitClasses.h"
 
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/AISEvents.h"
@@ -31,6 +32,33 @@ namespace reason8 {
 namespace {
 
 enum class Mode { OFF, COUNT, DEFER };
+
+/* The classes of the units commands go to in the minute records, from the
+ * engine's classes (UnitClasses.h): every fighting or supporting mobile class
+ * is army, scouts apart. */
+enum Recipient { ARMY, SCOUT, BUILDER, FACTORY, COMMANDER, OTHER, RECIPIENTS };
+const char* const RECIPIENT_NAMES[RECIPIENTS] = {"army", "scout", "builder", "factory", "commander", "other"};
+
+Recipient RecipientOf(const std::string& engineClass)
+{
+	if (engineClass == "commander") {
+		return COMMANDER;
+	}
+	if (engineClass == "builder") {
+		return BUILDER;
+	}
+	if (engineClass == "factory") {
+		return FACTORY;
+	}
+	if (engineClass == "scout") {
+		return SCOUT;
+	}
+	if (engineClass == "assault" || engineClass == "antiair" || engineClass == "support" || engineClass == "air"
+		|| engineClass == "naval") {
+		return ARMY;
+	}
+	return OTHER;
+}
 
 /* A copy of a command struct and of the arrays it points to, so that it can
  * be sent after the caller's memory is gone. */
@@ -209,6 +237,7 @@ struct Governor {
 	std::unordered_set<int> lostUnits;        // until this team acquires the id again
 	std::unordered_map<int, bool> mobileDefs;   // unit def -> can move
 	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
+	std::unordered_map<int, Recipient> recipientDefs;  // unit def -> its class in the minute records
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	std::function<void(int)> retryTransfer;
@@ -260,6 +289,40 @@ void Fields(events::Event& event, const Tally& tally, std::size_t held)
 		.Int("held", held);
 }
 
+/* The minute's commands by the class of their unit and by priority: only the
+ * classes and priorities that had any. */
+void RecipientFields(events::Event& event, const Tally& tally, const std::map<SplitKey, long>& held)
+{
+	event.Object("by_recipient");
+	for (int recipient = 0; recipient < RECIPIENTS; ++recipient) {
+		bool opened = false;
+		for (const bool highPriority : {false, true}) {
+			const SplitKey key{recipient, highPriority};
+			const auto found = tally.split.find(key);
+			const auto heldNow = held.find(key);
+			if (found == tally.split.end() && heldNow == held.end()) {
+				continue;
+			}
+			if (!opened) {
+				event.Object(RECIPIENT_NAMES[recipient]);
+				opened = true;
+			}
+			const Split split = found == tally.split.end() ? Split() : found->second;
+			event.Object(highPriority ? "high" : "normal")
+				.Int("seen", split.seen)
+				.Int("sent", split.sent)
+				.Int("deferred", split.deferred)
+				.Int("held", heldNow == held.end() ? 0L : heldNow->second)
+				.Int("delay_frames", split.delayFrames)
+				.End();
+		}
+		if (opened) {
+			event.End();
+		}
+	}
+	event.End();
+}
+
 void LogMinute(Governor& governor, int minute, bool part)
 {
 	const Tally tally = governor.throttle->TakeMinute();
@@ -269,6 +332,7 @@ void LogMinute(Governor& governor, int minute, bool part)
 		event.Int("minute", minute).Bool("part", part);
 		Fields(event, tally, governor.throttle->Held());
 		event.Items("action_frames", tally.actionFrames);
+		RecipientFields(event, tally, governor.throttle->HeldBySplit());
 	}
 }
 
@@ -291,6 +355,19 @@ bool IsMobile(Governor& governor, int unitId)
 	const bool mobile = defId >= 0 && governor.inner->UnitDef_getSpeed(governor.skirmishAIId, defId) > 0.f;
 	governor.mobileDefs[defId] = mobile;
 	return mobile;
+}
+
+Recipient RecipientOfUnit(Governor& governor, int unitId)
+{
+	const int defId = governor.inner->Unit_getDef(governor.skirmishAIId, unitId);
+	const auto found = governor.recipientDefs.find(defId);
+	if (found != governor.recipientDefs.end()) {
+		return found->second;
+	}
+	const Recipient recipient
+		= defId < 0 ? OTHER : RecipientOf(ENGINE_CLASS_NAMES.at(EngineUnitClass(governor.inner, governor.skirmishAIId, defId)));
+	governor.recipientDefs[defId] = recipient;
+	return recipient;
 }
 
 bool IsEconomyUnit(Governor& governor, int unitId)
@@ -407,22 +484,23 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
 	CloseMinutes(governor, frame);
 	++governor.topics[topic];
+	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, common->unitId);
+	const Recipient recipient = RecipientOfUnit(governor, common->unitId);
 	if (governor.lostUnits.count(common->unitId) != 0) {
-		governor.throttle->WithdrawSubmission();
+		governor.throttle->WithdrawSubmission(recipient, highPriority);
 		return 0;
 	}
 	// Orders to a factory add to its queue even without shift, so only a mobile
 	// unit's orders replace each other.
 	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
 	const bool supersedes = collapsible && (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) == 0;
-	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, common->unitId);
 	// Recoil replaces the live route even when the new MOVE will time out
 	// immediately. Only direct army moves in defer mode get this deadline.
 	const bool directArmyMove = governor.mode == Mode::DEFER && topic == COMMAND_UNIT_MOVE
 		&& supersedes && !highPriority;
 	const int deadline = directArmyMove ? static_cast<const SMoveUnitCommand*>(data)->timeOut : NO_DEADLINE;
 	return governor.throttle->Submit(
-		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority, deadline);
+		frame, common->unitId, KindOf(topic, data), supersedes, collapsible, std::move(held), highPriority, deadline, recipient);
 }
 
 Mode ModeFromOptions(int skirmishAIId, const SSkirmishAICallback* inner)
@@ -614,6 +692,9 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 		|| governor.inner->Unit_getTeam(skirmishAIId, unitId) != governor.teamId) {
 		return false;
 	}
+	// while the unit is still the team's
+	const Recipient unitClass = RecipientOfUnit(governor, unitId);
+	const bool highPriority = IsEconomyUnit(governor, unitId);
 	// The engine reads the id synchronously and sends STOP before sharing.
 	// Never queue the pointer or send a second STOP through the wrapper.
 	SSendUnitsCommand command{};
@@ -629,7 +710,8 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 	if (governor.throttle) {
 		CloseMinutes(governor, frame);
 		++governor.topics[COMMAND_UNIT_STOP];
-		counted = governor.throttle->RecordTransferStop(unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop));
+		counted = governor.throttle->RecordTransferStop(
+			unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop), unitClass, highPriority);
 	}
 	Observe(governor, COMMAND_UNIT_STOP, &stop);
 	Log(governor, "transfer STOP for unit " + std::to_string(unitId) + " to team " + std::to_string(recipient)
