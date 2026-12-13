@@ -547,6 +547,24 @@ void SplitsTheMinuteByRecipientAndPriority()
 	EXPECT(throttle.Total().split.at({ARMY, false}).seen == 3);
 }
 
+void WithdrawingOrdersKeepsSettings()
+{
+	int frame = 0;
+	Sent sent;
+	auto throttle = MakeThrottle({{30, 1, 0}}, sent, frame);
+	throttle.Submit(frame, 9, MOVE, true, true, 100);
+	throttle.Submit(frame, 1, FIRE_STATE, false, false, 101);
+	throttle.Submit(frame, 1, QUEUED_MOVE, false, true, 102);
+	throttle.Submit(frame, 1, QUEUED_MOVE, false, true, 103);
+	EXPECT(throttle.WithdrawOrders(1) == 2);
+	EXPECT(throttle.WithdrawOrders(2) == 0);
+	EXPECT(throttle.Holds(1) && throttle.Held() == 1);
+	frame = 30;
+	throttle.Update(frame);
+	EXPECT((sent.ids == std::vector<int>{100, 101}));
+	EXPECT(throttle.Total().withdrawn == 2 && throttle.Total().collapsed == 0);
+}
+
 int main()
 {
 	CountsLikeTheGadget();
@@ -571,6 +589,7 @@ int main()
 	TransferStopUsesTheNextActionWithoutTakingAQueueSlot();
 	NormalPriorityDoesNotStarveUnderHighPriorityLoad();
 	SplitsTheMinuteByRecipientAndPriority();
+	WithdrawingOrdersKeepsSettings();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

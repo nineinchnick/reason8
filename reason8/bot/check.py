@@ -336,7 +336,25 @@ RECORD_CHECKS = (
     "army",
     "pings_by_team",
     "pings",
+    "control_by_team",
 )
+
+#: The fields of the bot's own army control at the end of a game (``control_totals``).
+CONTROL_TOTALS = events.KINDS["control_totals"]
+
+
+def control_problems(team: int, totals: Mapping) -> list[str]:
+    """What makes a game with the bot's own army control invalid: a unit that left the control
+    task, or an order to one of its units that the controller did not give."""
+    problems = []
+    if totals["left"]:
+        problems.append(f"army control of team {team}: {totals['left']} units left the task")
+    if totals["foreign_orders"]:
+        problems.append(
+            f"army control of team {team}: {totals['foreign_orders']} orders to its units "
+            "from elsewhere"
+        )
+    return problems
 
 
 def check_events(game: events.GameEvents, max_decision_ms: float | None = None) -> dict:
@@ -349,6 +367,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     army_teams: dict[int, dict] = {}
     ping_teams: dict[int, dict] = {}
     waits: dict[int, dict] = {}
+    control: dict[int, dict] = {}
     for event in game.events:
         if event.team < 0:
             continue
@@ -365,10 +384,14 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             state_lines.setdefault(event.team, []).append(live_state.from_event(event))
         if event.kind == "reaction_wait":
             count_wait(waits, event)
+        if event.kind == "control_totals":
+            control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
     army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
     for team, found in army.items():
         if found["never_returned"]:
             errors.append(f"army of team {team}: {found['never_returned']} units never returned")
+    for team, totals in sorted(control.items()):
+        errors += control_problems(team, totals)
     pings = {team: team_pings.summary(counts) for team, counts in sorted(ping_teams.items())}
     for team, found in pings.items():
         errors += team_pings.problems(team, found)
@@ -400,6 +423,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
         "notes": [],
         "pings_by_team": pings,
         "pings": team_pings.total(pings) if pings else None,
+        "control_by_team": dict(sorted(control.items())),
         # teams whose AI said it logs no inputs (the AI option log_inputs off)
         "inputs_off_teams": sorted(
             {

@@ -89,6 +89,14 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(army_times, "mean_ms max_ms decisions") \
 	KIND(army_totals, "threats moments moments_by_event group_events gestures passed handed_over taken handed_back " \
 		"gone taken_by_barb held_at_end mean_ms max_ms steps") \
+	KIND(army_control, "mode") \
+	KIND(control_taken_late, "unit unit_def task_type withdrawn") \
+	KIND(control_left, "unit unit_def task_type") \
+	KIND(control_foreign, "unit topic order") \
+	KIND(control_gesture, "command queued orders given unreachable") \
+	KIND(control_minute, "minute part units taken left gone withdrawn foreign_orders foreign_settings move_failed") \
+	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
+		"orders_given") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

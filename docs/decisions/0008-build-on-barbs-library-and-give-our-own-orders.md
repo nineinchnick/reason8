@@ -124,11 +124,16 @@ answer to a threat the library takes the units it chose from BARb's military
 manager into a task of BARb's player-controlled type, as BARb's own
 `UnitControl` does, gives them their order itself, and hands them back to the
 manager's idle units when the threat closes; BARb's manager commands them
-otherwise. Units the bot's factories make reach BARb's military manager as
-BARb's own do: it takes them by their unit type, not by the order that made
-them. The bot never hands a layer back to BARb during a game: a builder for
-which nothing can be given waits and is decided for again; only a unit the
-model has no answers for at all is left to BARb.
+otherwise. With `army_control=player` the library takes every mobile unit of
+BARb's military manager into one task of the player-controlled type for the
+bot's own controller of the army, from the update after BARb gives it its idle
+task, and keeps the military manager as its manager, so that BARb's builders
+still count the army when they decide on defences. Units the bot's factories
+make reach BARb's military manager as BARb's own do: it takes them by their
+unit type, not by the order that made them. The bot never hands a layer back
+to BARb during a game: a builder for which nothing can be given waits and is
+decided for again; only a unit the model has no answers for at all is left to
+BARb.
 
 **Every game a result is taken from** is checked from its engine log and
 recorded replay with `reason8 bot check` first: that the AI loaded cleanly

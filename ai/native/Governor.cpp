@@ -64,6 +64,7 @@ Recipient RecipientOf(const std::string& engineClass)
  * be sent after the caller's memory is gone. */
 struct HeldCommand {
 	int topic = 0;
+	bool marked = false;               // given while the AI marked its commands (MarkCommands)
 	std::vector<unsigned char> bytes;  // the struct
 	std::vector<float> floats;         // what its float pointer points to
 	std::vector<int> ints;             // what its int pointer points to
@@ -243,15 +244,16 @@ struct Governor {
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	std::function<void(int)> retryTransfer;
 	CommandObserver observer;                  // told of every unit command sent to the engine
+	bool marking = false;                      // the commands given now are marked (MarkCommands)
 	bool checkEmptyWait = false;
 	std::unordered_set<int> possibleWait;
 };
 
 /* Tells the observer of a unit command that goes to the engine now. */
-void Observe(Governor& governor, int topic, const void* data)
+void Observe(Governor& governor, int topic, const void* data, bool marked)
 {
 	if (governor.observer && data != nullptr) {
-		governor.observer(governor.inner->Game_getCurrentFrame(governor.skirmishAIId), topic, data);
+		governor.observer(governor.inner->Game_getCurrentFrame(governor.skirmishAIId), topic, data, marked);
 	}
 }
 
@@ -469,13 +471,14 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	if (governor.mode == Mode::OFF || data == nullptr || !Copy(topic, data, held)) {
 		const int result = governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
 		if (governor.mode == Mode::OFF) {
-			Observe(governor, topic, data);  // sent at once; the observer keeps the unit commands
+			Observe(governor, topic, data, governor.marking);  // sent at once; the observer keeps the unit commands
 		}
 		return result;
 	}
 	if (governor.checkEmptyWait && EmptyWaitCleanup(governor, toId, commandId, topic, data)) {
 		return 0;
 	}
+	held.marked = governor.marking;
 	// Every unit command struct starts with `int unitId; int groupId; short options;`.
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
 	if (common->unitId < 0) {  // a group command: BARb gives none
@@ -600,7 +603,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
-			Observe(*governor, held.topic, data);
+			Observe(*governor, held.topic, data, held.marked);
 			return result;
 		});
 	return &governor->governed;
@@ -714,7 +717,7 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 		counted = governor.throttle->RecordTransferStop(
 			unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop), unitClass, highPriority);
 	}
-	Observe(governor, COMMAND_UNIT_STOP, &stop);
+	Observe(governor, COMMAND_UNIT_STOP, &stop, false);
 	Log(governor, "transfer STOP for unit " + std::to_string(unitId) + " to team " + std::to_string(recipient)
 		+ " at frame " + std::to_string(frame) + (counted ? " counted" : " uncharged"));
 	return true;
@@ -783,6 +786,16 @@ bool GovernorHolds(int skirmishAIId, int unitId)
 	return found != governors.end() && found->second->throttle && found->second->throttle->Holds(unitId);
 }
 
+int GovernorWithdrawOrders(int skirmishAIId, int unitId)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found == governors.end() || !found->second->throttle || !found->second->throttle->Holds(unitId)) {
+		return 0;
+	}
+	CloseMinutes(*found->second, found->second->inner->Game_getCurrentFrame(skirmishAIId));
+	return found->second->throttle->WithdrawOrders(unitId);
+}
+
 void ReleaseGovernor(int skirmishAIId)
 {
 	const auto found = governors.find(skirmishAIId);
@@ -807,6 +820,14 @@ void ReleaseGovernor(int skirmishAIId)
 	events::Close(skirmishAIId, governor->teamId, governor->inner->Game_getCurrentFrame(skirmishAIId));
 	governors.erase(found);
 	delete governor;
+}
+
+void MarkCommands(int skirmishAIId, bool on)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		found->second->marking = on;
+	}
 }
 
 void SetCommandObserver(int skirmishAIId, CommandObserver observer)

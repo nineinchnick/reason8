@@ -220,15 +220,17 @@ The command governor
   without Shift as `expired` in the minute it discards the move, even if the
   AI gave the order in an earlier minute. It costs no action. The reader
   treats missing `withdrawn` and `expired` fields in older files as zero.
-  `by_recipient` splits the minute by the class of the unit a command goes to
-  (`army`, `scout`, `builder`, `factory`, `commander`, `other`, told from the
-  unit def as `reason8.analysis.unit_classes` tells them, with every fighting
-  or supporting mobile class as `army`) and then by priority (`high` for
-  builds and for builders and factories, `normal` for the rest), each with
-  `seen`, `sent` (at once or later), `deferred`, `held` (at the end of the
-  minute) and `delay_frames` (the frames the commands sent later in the minute
-  were held, summed). A class or priority with nothing is left out. Files from
-  before it have no `by_recipient`.
+  `withdrawn` also counts the held orders of a unit the bot's own army control
+  takes from BARb (`control_taken_late`). `by_recipient` splits the minute by
+  the class of the unit a command goes to (`army`, `scout`, `builder`,
+  `factory`, `commander`, `other`, told from the unit def as
+  `reason8.analysis.unit_classes` tells them, with every fighting or
+  supporting mobile class as `army`) and then by priority (`high` for builds
+  and for builders and factories, `normal` for the rest), each with `seen`,
+  `sent` (at once or later), `deferred`, `held` (at the end of the minute) and
+  `delay_frames` (the frames the commands sent later in the minute were held,
+  summed). A class or priority with nothing is left out. Files from before it
+  have no `by_recipient`.
 
 `governor_total`
 : At the end: the same tally, `by_topic` (commands by the engine's command
@@ -497,3 +499,40 @@ The army's answers
   `moments_by_event`, `group_events`, `passed`, `handed_over`, `taken`,
   `handed_back`, `gone`, `taken_by_barb`, `held_at_end`, `mean_ms`, `max_ms`,
   `steps`.
+
+The bot's own control of the whole army, with the AI option
+`army_control=player` ([`in-game.md`](in-game.md#the-bots-own-army-control)):
+
+`army_control`
+: At the start: `mode` (`player`).
+
+`control_taken_late`
+: A unit taken from a task other than BARb's idle one, or with orders the
+  governor still held: `unit`, `unit_def`, `task_type` (BARb's task type
+  number), `withdrawn` (the held orders withdrawn).
+
+`control_left`
+: A unit that left the control task for another: `unit`, `unit_def`,
+  `task_type` of the task it has now (-1 for none). It should not happen.
+
+`control_foreign`
+: One of the first 20 commands of an AI sent to a unit of the task that the
+  controller did not give: `unit`, `topic` (the engine's command topic),
+  `order` (an order rather than a setting such as a fire state).
+
+`control_gesture`
+: One gesture of the controller: `command` (`move`, `attack_move`), `queued`,
+  `orders` (asked for), `given`, `unreachable` (sent to the nearest place the
+  unit can reach instead).
+
+`control_minute`
+: A game minute: `minute` (from 1), `part` (the last one, cut short), `units`
+  (in the task at its end), `taken`, `left`, `gone` (destroyed or given away),
+  `withdrawn`, `foreign_orders`, `foreign_settings`, `move_failed` (the
+  engine's reports of a unit that could not move on, which BARb is not told
+  of).
+
+`control_totals`
+: At the end: `taken`, `left`, `gone`, `held_at_end`, `withdrawn`,
+  `foreign_orders`, `foreign_settings`, `move_failed`, `gestures`,
+  `orders_given`.

@@ -21,7 +21,8 @@
  * threat joined with it, if there is one) or after ANSWER_LONGEST. The first
  * answer to a threat waits for a reaction delay drawn from players' times
  * (army_reactions.json). The AI option `army_control=threats` turns it on
- * (ArmyControl.h).
+ * (ArmyControl.h); with `army_control=player` the bot's own controller has
+ * the whole army and the answers are off.
  * Every line goes to the engine log with the prefix
  * "Reason8 army: team <id>: ".
  *
