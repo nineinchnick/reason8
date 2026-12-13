@@ -90,9 +90,9 @@ public:
 	virtual const std::set<int>& Units() const = 0;
 	/* Gives the gesture's orders to those of its units in the control task,
 	 * in this frame, through the governor (which may hold them as it holds
-	 * any command); returns how many units got one. A place the unit cannot
-	 * reach becomes the nearest one it can. */
-	virtual int Give(const Gesture& gesture) = 0;
+	 * any command); returns the orders given. A place the unit cannot reach
+	 * becomes the nearest one it can, and the order returned has that place. */
+	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
 };
 
 /* What decides the army's orders in `player` mode, consulted on every frame

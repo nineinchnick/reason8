@@ -103,11 +103,12 @@ public:
 
 	const std::set<int>& Units() const override { return owned; }
 
-	int Give(const Gesture& gesture) override
+	std::vector<Gesture::Order> Give(const Gesture& gesture) override
 	{
 		const int frame = Engine()->Game_getCurrentFrame(Id());
 		const short options = gesture.queued ? UNIT_COMMAND_OPTION_SHIFT_KEY : 0;
-		int given = 0, unreachable = 0;
+		std::vector<Gesture::Order> given;
+		int unreachable = 0;
 		const Marking marking(Id());
 		for (const Gesture::Order& order : gesture.orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(order.unitId);
@@ -133,15 +134,15 @@ public:
 				circuit->Garbage(unit, e.what());  // as BARb's TRY_UNIT
 				continue;
 			}
-			++given;
+			given.push_back({order.unitId, place.x, place.z});
 		}
 		++totals.gestures;
-		totals.ordersGiven += given;
+		totals.ordersGiven += static_cast<int>(given.size());
 		Event(events::Kind::control_gesture, frame)
 			.Str("command", gesture.command == Gesture::Command::ATTACK_MOVE ? "attack_move" : "move")
 			.Bool("queued", gesture.queued)
 			.Int("orders", static_cast<long>(gesture.orders.size()))
-			.Int("given", given)
+			.Int("given", static_cast<long>(given.size()))
 			.Int("unreachable", unreachable);
 		return given;
 	}
