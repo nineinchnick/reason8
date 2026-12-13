@@ -9,6 +9,7 @@ set(ORT_INCLUDE "" CACHE PATH "ONNX Runtime include directory")
 set(OUTPUT_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Directory for test executables")
 set(POLICY_VECTORS "" CACHE STRING "Semicolon-separated policy test vector paths")
 set(ARMY_VECTORS "" CACHE STRING "Semicolon-separated army test vector paths")
+set(ARMY_CONTROL "" CACHE STRING "Semicolon-separated player army model export folders")
 set(TEST_POLICY_ASAN_OPTIONS "detect_leaks=0" CACHE STRING "ASAN_OPTIONS for test_policy")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -52,12 +53,18 @@ add_native_test(
 	ARGS ${POLICY_VECTORS}
 )
 add_native_test(test_army USES_JSON ARGS ${ARMY_VECTORS})
+add_native_test(
+	test_army_models
+	USES_JSON
+	SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp"
+	ARGS ${ARMY_CONTROL}
+)
 add_native_test(test_army_state USES_JSON)
 add_native_test(test_team_pings USES_JSON)
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
 set_tests_properties(
-	test_policy
+	test_policy test_army_models
 	PROPERTIES ENVIRONMENT "ASAN_OPTIONS=${TEST_POLICY_ASAN_OPTIONS}"
 )

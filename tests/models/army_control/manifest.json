@@ -1,0 +1,267 @@
+{
+ "format": "reason8.army-control/1",
+ "interval_frames": 6,
+ "end_frame": 36000,
+ "clock": {
+  "file": "clock.onnx",
+  "inputs": {
+   "history": [
+    "start",
+    "moved",
+    "fought",
+    "attacked",
+    "formation",
+    "queued",
+    "same",
+    "shared",
+    "updates",
+    "orders",
+    "size",
+    "spacing",
+    "last_size",
+    "last_frame",
+    "last_move_frame",
+    "dx",
+    "dz",
+    "no_command",
+    "no_move",
+    "finished",
+    "unfinished",
+    "arrivals",
+    "departures",
+    "completions",
+    "since_arrival",
+    "since_completion"
+   ],
+   "state": 32
+  },
+  "outputs": {
+   "logits": [
+    "nothing",
+    "other_command",
+    "move_same_group",
+    "move_new_group"
+   ],
+   "probabilities": [
+    "nothing",
+    "other_command",
+    "move_same_group",
+    "move_new_group"
+   ],
+   "next_state": 32
+  },
+  "cutoffs": {
+   "move": 0.25,
+   "switch": 0.2
+  },
+  "sha256": "78f5b875e5e8e4cbb27d391738030cbd6d34a45bb7510ce2c4204c908d83af9c"
+ },
+ "first_move": {
+  "file": "first_move.onnx",
+  "inputs": {
+   "history": [
+    "start",
+    "moved",
+    "fought",
+    "attacked",
+    "formation",
+    "queued",
+    "same",
+    "shared",
+    "updates",
+    "orders",
+    "size",
+    "spacing",
+    "last_size",
+    "last_frame",
+    "last_move_frame",
+    "dx",
+    "dz",
+    "no_command",
+    "no_move",
+    "finished",
+    "unfinished",
+    "arrivals",
+    "departures",
+    "completions",
+    "since_arrival",
+    "since_completion"
+   ]
+  },
+  "outputs": {
+   "probability": "chance of the first MOVE in this interval"
+  },
+  "sha256": "8cbc45188ced2d338646895da8932a9f91539ce113a025079808f94fbceba1d3"
+ },
+ "selection": {
+  "inputs": [
+   "frame",
+   "gap",
+   "previous_size",
+   "shift",
+   "formation",
+   "roster",
+   "moves",
+   "group_size",
+   "age",
+   "moves_since",
+   "orders",
+   "repeat",
+   "radius",
+   "group_distance",
+   "finished_age",
+   "health",
+   "speed",
+   "range",
+   "metal",
+   "x",
+   "z",
+   "distance",
+   "to_point",
+   "offset_x",
+   "offset_z",
+   "same_type",
+   "fresh_type",
+   "unmoved",
+   "motion",
+   "damage",
+   "scout",
+   "raider",
+   "assault",
+   "artillery",
+   "antiair",
+   "support",
+   "air",
+   "naval"
+  ],
+  "cutoff": 0.5,
+  "state": {
+   "file": "selection_state.json",
+   "health": {
+    "training_rows": 865,
+    "training_moves": 300,
+    "leaves": 42,
+    "train_loss_at": {
+     "2": 0.5057104750229109,
+     "4": 0.38975533421747743,
+     "6": 0.3059853805109135
+    },
+    "validation_loss_at": {
+     "2": 0.555123756209868,
+     "4": 0.46276241694283765,
+     "6": 0.39277277317524584
+    }
+   },
+   "sha256": "2e8173c8e3280d4f9789191c34e58923eacdced0b45d195bfd206e349d99df60"
+  },
+  "replacement": {
+   "file": "selection_replacement.json",
+   "health": {
+    "training_rows": 415,
+    "training_moves": 150,
+    "leaves": 42,
+    "train_loss_at": {
+     "2": 0.5209499924867154,
+     "4": 0.41245242227162593,
+     "6": 0.32967039533969184
+    },
+    "validation_loss_at": {
+     "2": 0.5559572877113506,
+     "4": 0.459870204003019,
+     "6": 0.3992985069079853
+    }
+   },
+   "sha256": "ec4d9ea13c6a706a077ceaea5076d33148f43a0d696bc3b0010e3ba60addbc55"
+  }
+ },
+ "destination": {
+  "file": "destination.onnx",
+  "grid": 32,
+  "scale": 256,
+  "inputs": {
+   "grid": [
+    "own_mobile",
+    "own_static",
+    "allied_mobile",
+    "allied_static",
+    "enemy_mobile",
+    "enemy_static",
+    "selected_positions",
+    "selected_earlier_points",
+    "own_start",
+    "allied_starts",
+    "public_starts"
+   ],
+   "group": [
+    "cell_width",
+    "cell_depth",
+    "anchor_x",
+    "anchor_z",
+    "current_x",
+    "current_z",
+    "home_x",
+    "home_z",
+    "previous_x",
+    "previous_z"
+   ],
+   "features": [
+    "frame",
+    "gap",
+    "recipients",
+    "previous_size",
+    "shift",
+    "formation",
+    "orders",
+    "repeat",
+    "health",
+    "finished_age",
+    "speed",
+    "range",
+    "metal",
+    "elapsed",
+    "no_elapsed",
+    "position_from_current_x",
+    "position_from_current_z",
+    "earlier_point_from_anchor_x",
+    "earlier_point_from_anchor_z",
+    "movement_x",
+    "movement_z",
+    "earlier_point_from_position_x",
+    "earlier_point_from_position_z",
+    "previous_from_current_x",
+    "previous_from_current_z"
+   ],
+   "offset": [
+    "earlier_point_from_anchor_x",
+    "earlier_point_from_anchor_z"
+   ],
+   "valid": "unit slot holds a selected unit"
+  },
+  "outputs": {
+   "logits": 1024,
+   "correction": [
+    "cell_x",
+    "cell_z"
+   ],
+   "layout": [
+    "x",
+    "z"
+   ],
+   "center": [
+    "x",
+    "z"
+   ],
+   "points": [
+    "x",
+    "z"
+   ]
+  },
+  "sha256": "10299d27d235b4736b8f655483debd16a9574a676a8c9fae771df6a435164a5e"
+ },
+ "vectors": {
+  "file": "vectors.json",
+  "sha256": "22fbb7d0a09cf764ef2999efa86524d0bcb484c9e742f897eece4f2a61dc304a",
+  "tolerance": 1e-05,
+  "center_tolerance": 0.0001
+ }
+}
