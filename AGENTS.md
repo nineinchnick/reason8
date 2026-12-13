@@ -49,10 +49,20 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 
 ## Decisions and questions
 
-- Ask the maintainer as soon as a decision is theirs to make, during the work,
-  not at the end: a choice between approaches, a change to a recorded
-  decision, anything with no clear default. Wait for the answer before
-  building on one side of it.
+- The maintainer decides what the bot should do and what it may cost: the
+  goals, the roadmap's phases and exit gates, the recorded decisions, how a
+  good player behaves, and spending beyond the stated budgets. Ask as soon as
+  such a decision comes up, during the work, not at the end, and wait for the
+  answer before building on one side of it.
+- The agent decides the method: which model, inputs, training setup, measure
+  and experiment come next. Pick one, state the reason and the options passed
+  over, and carry on. Do not hand the maintainer a choice between methods they
+  cannot judge.
+- Treat a suggestion from the maintainer about method as a hypothesis. Check
+  it against the evidence before building on it, and say so when the evidence
+  or standard practice is against it.
+- Change a recommendation only for new evidence or a new argument, and say
+  which. Being questioned is not a reason to reverse it.
 - Before opening a pull request, ask the open questions it raises first. Don't
   leave them in the PR description to be found later.
 
