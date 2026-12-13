@@ -2,6 +2,8 @@
 
 #include "ArmyAnswers.h"
 
+#include "ArmyControl.h"
+
 #include "Events.h"
 #include "Sha256.h"
 
@@ -61,9 +63,6 @@ using circuit::IUnitTask;
  * `reason8 bot build --army-model`. */
 const char* const ARMY_FILE = "reason8/army.r8army";
 const char* const REACTIONS_FILE = "army_reactions.json";
-/* Whether the army model answers threats when the AI option army_model is not
- * given. */
-constexpr bool ARMY_DEFAULT_ON = false;
 /* Whether the bot pings its team about big fights when the AI option
  * team_pings is not given. */
 constexpr bool PINGS_DEFAULT_ON = true;
@@ -153,12 +152,18 @@ public:
 	bool StartModel()
 	{
 		const SSkirmishAICallback* engine = Engine();
-		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "army_model");
-		const bool wanted = option == nullptr || *option == '\0' ? ARMY_DEFAULT_ON : std::strcmp(option, "off") != 0;
+		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), ARMY_CONTROL_OPTION);
+		ArmyControlMode mode;
+		if (!ParseArmyControl(option, mode)) {
+			Log(std::string("unknown value of the AI option army_control: ") + option + "; BARb's military manager keeps the army");
+			Event(events::Kind::notice)
+				.Str("code", "army_control_unknown")
+				.Str("text", std::string("unknown value of the AI option army_control: ") + option);
+		}
 		const std::string path = Folder() + "/" + ARMY_FILE;
-		if (!wanted) {
-			Log("off (the AI option army_model): BARb's military manager keeps the army");
-			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_model)");
+		if (mode != ArmyControlMode::THREATS) {
+			Log("off (the AI option army_control): BARb's military manager keeps the army");
+			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control)");
 			return false;
 		}
 		if (!std::ifstream(path).is_open()) {

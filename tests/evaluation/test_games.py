@@ -311,10 +311,10 @@ def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(
         timeout=10,
         free_memory=8,
         ai_a="Reason8",
-        ai_option_a=["army_model=off"],
+        ai_option_a=["army_control=barb"],
         out_a=out_a,
         ai_b="Reason8",
-        ai_option_b=["army_model=on"],
+        ai_option_b=["army_control=threats"],
         out_b=out_b,
     )
     assert evaluation_games.run_compare(args) == 0
@@ -328,8 +328,8 @@ def test_run_compare_interleaves_with_memory_guard_and_writes_both_dirs(
         ("baseline", "002-b"),
         ("candidate", "002-b"),
     ]
-    assert call_order[0][2]["army_model"] == "off"
-    assert call_order[1][2]["army_model"] == "on"
+    assert call_order[0][2]["army_control"] == "barb"
+    assert call_order[1][2]["army_control"] == "threats"
     assert memory_checks == [8] * 8
 
     teams_a = pl.read_parquet(out_a / evaluation_games.TEAMS_NAME)

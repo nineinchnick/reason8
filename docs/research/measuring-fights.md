@@ -57,14 +57,14 @@ repeats
   (`opening-draws-after`, `-after1`, `-after2`).
 
 without the army model
-: Three builds of the army work with the option `army_model` off (`army-off`,
+: Three builds of the army work with the army model off (`army-off`,
   `army-joint-off`, `army-events-off`); the builds differ only in the army
   library, which is off.
 
 with the army model
-: Each of the last three with `army_model` on: `army_v1_converged`, the model
-  of all open threats decided on the clock only (and with BARb's defenders
-  left to BARb), and `army_v2`, which also decides at events.
+: Each of the last three with the army model on: `army_v1_converged`, the
+  model of all open threats decided on the clock only (and with BARb's
+  defenders left to BARb), and `army_v2`, which also decides at events.
 
 Two extra runs of 3 minutes, stock BARb against itself with the AI option
 `random_seed=7`, test whether a fixed seed makes a game repeat.

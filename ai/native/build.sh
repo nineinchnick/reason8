@@ -173,7 +173,7 @@ native_sources=(
 	"$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h"
 	"$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp"
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h"
-	"$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp"
+	"$here/ArmyAnswers.cpp" "$here/ArmyControl.h" "$here/Events.h" "$here/Events.cpp"
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
 	"$here/Sha256.h" "$here/UnitClasses.h"
 	"$ort_dir/include/onnxruntime_c_api.h"

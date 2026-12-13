@@ -6,7 +6,7 @@ Usage::
     uv run reason8 eval scenario raid_on_extractors --data-dir data/bar \\
         --game "Beyond All Reason test-32018-ad135b9" \\
         --engine-dir data/bar/engine-variants/reason8 \\
-        --ai-option army_model=on --out data/eval/scenarios/raid-army-on
+        --ai-option army_control=threats --out data/eval/scenarios/raid-army-on
     # every scenario of the repo, each into its own folder of --out
     uv run reason8 eval scenario all ... --out data/eval/scenarios/army-on
     # the games of a folder played before, measured again from their files
@@ -681,7 +681,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="an option of the AI, e.g. army_model=on (repeatable)",
+        help="an option of the AI, e.g. army_control=threats (repeatable)",
     )
     parser.add_argument("--out", type=Path, required=True, help="folder of the games")
 

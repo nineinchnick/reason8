@@ -259,9 +259,9 @@ model's most likely answer did (9.3%): drawing stays the way to decide.
 The bot with the clock-only model, against stock BARb as the first model was
 measured: Supreme Isthmus, seeds 1 to 5 from both sides, the neural policy
 deciding one order at a time, the limits off, the same build with the AI
-option `army_model` off and on, and on with BARb's defenders near a threat
-left to BARb (an AI option of that build, removed since it made no
-difference). Built metal against BARb's:
+option that turns the army model off and on (now `army_control`), and on with
+BARb's defenders near a threat left to BARb (an AI option of that build,
+removed since it made no difference). Built metal against BARb's:
 
 | built metal, limits off           | 4:00          | 10:00        | 15:00       | 20:00       |
 | --------------------------------- | ------------- | ------------ | ----------- | ----------- |

@@ -754,7 +754,7 @@ sequenceDiagram
 
 ```sh
 # once per build: the AI in a copy of the engine, here with the army model
-# besides the neural policy (the AI option army_model turns the model on)
+# besides the neural policy (the AI option army_control=threats turns it on)
 uv run reason8 bot build --data-dir data/bar \
     --game "Beyond All Reason test-32018-ad135b9" --army-model army_v6 \
     --engine-copy data/bar/engine-variants/reason8
@@ -765,7 +765,7 @@ uv run reason8 eval scenario all --data-dir data/bar \
     --engine-dir data/bar/engine-variants/reason8 \
     --jobs 6 \
     --ai-option reaction_delays=off --ai-option command_budget=off \
-    --ai-option batch_cap=1 --ai-option army_model=on \
+    --ai-option batch_cap=1 --ai-option army_control=threats \
     --out data/eval/scenarios/army-on
 # one scenario only, into a folder of its own
 uv run reason8 eval scenario raid_on_extractors ... \
