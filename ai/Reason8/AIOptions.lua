@@ -14,7 +14,8 @@
 --                        trained on.
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
---   army_model           Whether the army model answers threats (ADR 0006).
+--   army_control         Who commands the army (ADR 0006): BARb's military
+--                        manager, or the army model for threats.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -166,21 +167,21 @@ local options = {
 		},
 	},
 	{
-		key = 'army_model',
-		name = 'Army model',
-		desc = 'Whether the army model answers threats with the army when the AI folder has one (reason8/army.r8army); off: BARb\'s military manager keeps the whole army.\nkey: army_model',
+		key = 'army_control',
+		name = 'Army control',
+		desc = 'Who commands the army.\nkey: army_control',
 		type = 'list',
-		def = 'off',
+		def = 'barb',
 		items = {
 			{
-				key = 'on',
-				name = 'On',
-				desc = 'The army model sends, pulls back and moves army units to answer threats',
+				key = 'barb',
+				name = 'BARb',
+				desc = 'BARb\'s military manager commands the whole army',
 			},
 			{
-				key = 'off',
-				name = 'Off',
-				desc = 'BARb\'s military manager keeps the army',
+				key = 'threats',
+				name = 'Threats',
+				desc = 'The army model (reason8/army.r8army in the AI folder) sends, pulls back and moves army units to answer threats; BARb\'s military manager commands the army otherwise',
 			},
 		},
 	},

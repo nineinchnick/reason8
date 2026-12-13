@@ -88,7 +88,7 @@ BARb's army controller, with different economies and action limits.
 
 ## Phase 3 army control
 
-BARb directs the army in default games. With `army_model=on`, Reason8's
+BARb directs the army in default games. With `army_control=threats`, Reason8's
 experimental `army_v6` responds to threats and BARb retains other army
 control. Neither setup demonstrates independent attacks. Full games use
 commander victory. Report wins over all starts alongside wins among decisive

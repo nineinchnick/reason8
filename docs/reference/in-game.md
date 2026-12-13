@@ -145,7 +145,8 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    committed; `reason8_build.json` records its name, size and SHA-256. Without
    it the build stops; only `--limits-only` builds BARbLimited without one;
 6. an optional experimental army model (`--army-model`), copied to
-   `reason8/army.r8army`. The AI option `army_model=on` enables it in a game.
+   `reason8/army.r8army`. The AI option `army_control=threats` enables it in a
+   game.
 
 The generated tables are rows of strings that the scripts split on read.
 
@@ -1115,12 +1116,12 @@ the existing chunks predate this disguise rule.
 
 ### Answering threats
 
-With `bot build --army-model` and the AI option `army_model` on, the bot
-answers threats to it with the army model of
+With `bot build --army-model` and the AI option `army_control=threats`, the
+bot answers threats to it with the army model of
 [ADR 0006](../decisions/0006-one-network-decides-building-and-the-army.md)
 (`ai/native/ArmyAnswers.cpp`), all its open threats together, while BARb's
 military manager keeps the army otherwise. Without the file, or with the
-option off (the default), BARb's manager keeps the whole army.
+option at `barb` (the default), BARb's manager keeps the whole army.
 
 The model
 : `reason8/army.r8army` in the AI folder

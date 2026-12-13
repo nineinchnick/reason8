@@ -227,7 +227,7 @@ uv run reason8 army rollout data/models/army_trial_clean.pt \
 # model on and off, compare
 uv run reason8 army export data/models/army_trial_clean.pt \
     --samples data/cache/army_samples_trial_clean
-uv run reason8 eval scenario all ... --ai-option army_model=on --out DIR
+uv run reason8 eval scenario all ... --ai-option army_control=threats --out DIR
 uv run reason8 eval scenario-compare OFF_DIR DIR
 ```
 

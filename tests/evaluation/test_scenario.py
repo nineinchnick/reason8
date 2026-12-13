@@ -126,13 +126,13 @@ def test_unknown_unit_types_stop_the_run():
 def test_script_carries_the_units_as_the_games_loadout():
     parsed = parse_scenario("two-raiders", TEXT)
     script = scenario_script(
-        parsed, game="Game 1", ai="Reason8", seed=7, options={"army_model": "on"}
+        parsed, game="Game 1", ai="Reason8", seed=7, options={"army_control": "threats"}
     )
     assert "MapName=Some Map 1.0;" in script and "GameType=Game 1;" in script
     assert "FixedRNGSeed=7;" in script
     assert "[TEAM0] { Side=Armada; Handicap=0; AllyTeam=0; TeamLeader=0; StartPosX=1000;" in script
     assert "[TEAM1] { Side=Cortex; Handicap=0; AllyTeam=1; TeamLeader=0; StartPosX=5000;" in script
-    assert "ShortName=Reason8; Team=0; [OPTIONS] { army_model=on; } }" in script
+    assert "ShortName=Reason8; Team=0; [OPTIONS] { army_control=threats; } }" in script
     assert "ShortName=NullAI; Version=0.1; Team=1; }" in script
     assert "debugcommands=1:cheat 1|2:godmode 3|3600:quitforce;" in script
     # the game reads the option as base64url(zlib(json)), one unit per entry

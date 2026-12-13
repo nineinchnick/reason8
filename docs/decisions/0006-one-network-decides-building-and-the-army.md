@@ -103,7 +103,7 @@ to summarise a strategy so that it does is not settled
 ### The army head
 
 The current army model answers threats and BARb's military manager keeps
-everything else. It is off by default behind `army_model` because it loses
+everything else. It is off by default (`army_control=barb`) because it loses
 more fighters in the front push. Test independent control in parallel with
 production. To replace the manager, the player must also be able to take the
 initiative and direct a group after contact. Measure the results in games

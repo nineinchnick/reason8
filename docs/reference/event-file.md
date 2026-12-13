@@ -170,17 +170,18 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_model`, `team_pings`, `share_builders`, `log_inputs`,
+  `batch_cap`, `army_control`, `team_pings`, `share_builders`, `log_inputs`,
   `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
   `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
-  `army_unreadable`, `no_reaction_delays`, `engine_mismatch`, `inputs_on`,
-  `inputs_off` (the AI option `log_inputs`). For `construction_interrupted`,
-  the text gives the builder, the source of the move (`player` or `unknown`)
-  and how many queued sites it replaced. Older runs can also report
-  `barb_recovery` when a movement failure cleared a construction queue.
+  `army_unreadable`, `army_control_unknown`, `no_reaction_delays`,
+  `engine_mismatch`, `inputs_on`, `inputs_off` (the AI option `log_inputs`).
+  For `construction_interrupted`, the text gives the builder, the source of
+  the move (`player` or `unknown`) and how many queued sites it replaced.
+  Older runs can also report `barb_recovery` when a movement failure cleared a
+  construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and

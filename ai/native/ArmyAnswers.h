@@ -20,7 +20,8 @@
  * the manager's idle units when the threat closes (handed over to an open
  * threat joined with it, if there is one) or after ANSWER_LONGEST. The first
  * answer to a threat waits for a reaction delay drawn from players' times
- * (army_reactions.json). The AI option `army_model` turns it on or off.
+ * (army_reactions.json). The AI option `army_control=threats` turns it on
+ * (ArmyControl.h).
  * Every line goes to the engine log with the prefix
  * "Reason8 army: team <id>: ".
  *
