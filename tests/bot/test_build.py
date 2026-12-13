@@ -409,6 +409,25 @@ def test_assemble_with_player_army_models(tmp_path):
     assert not any(name.startswith("reason8/army_control/") for name in files)
 
 
+def test_assemble_with_army_general(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    exported = REPO_ROOT / "tests" / "models" / "army_general"
+    files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), army_general=exported)
+    installed = {
+        name.removeprefix("reason8/army_general/")
+        for name in files
+        if name.startswith("reason8/army_general/")
+    }
+    # the test vectors stay out of the AI folder
+    assert installed == {"manifest.json", "general.onnx", "unit_classes.json", "maps.json"}
+    assert facts["army_general"]["format"] == "reason8.army-general/1"
+    for name in installed:
+        assert files[f"reason8/army_general/{name}"] == (exported / name).read_bytes()
+    files, facts = build.assemble(**make_inputs(tmp_path / "none", stock_hash))
+    assert facts["army_general"] is None
+    assert not any(name.startswith("reason8/army_general/") for name in files)
+
+
 def test_player_army_models_must_match_their_manifest(tmp_path):
     exported = tmp_path / "army_control_v1"
     exported.mkdir()

@@ -37,7 +37,10 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      `tools.export_army_control`) to reason8/army_control/: the models that
      decide when the army acts, which units and where to; with them
      starts.json, the recommended starts of the map list's maps, which the
-     destination model sees.
+     destination model sees. With --army-general, the army's general (a folder
+     of `tools.export_army_general`) to reason8/army_general/: the network that
+     says how much of the army each area of the map holds, its unit classes
+     and the maps' metal spots.
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
      neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
@@ -110,6 +113,8 @@ ARMY_CONTROL_VECTORS = "vectors"
 # the recommended starts of the maps, by number of teams and team size, for the destination
 ARMY_STARTS = "starts.json"
 ARMY_STARTS_FORMAT = "reason8.army-starts/1"
+ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-model.md)
+ARMY_GENERAL_FORMAT = "reason8.army-general/1"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -347,6 +352,7 @@ def assemble(
     army_model: Path | None = None,
     army_control: Path | None = None,
     map_list: Mapping[str, MapMetadata] | None = None,
+    army_general: Path | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -359,7 +365,8 @@ def assemble(
     which our library plays (None only with `limits_only`). `army_model` is
     the army model's file, with which our library answers threats (None: BARb's military
     manager keeps the army). `army_control` is the folder of the player army models, installed
-    with the recommended starts of `map_list`'s maps (`army_starts`).
+    with the recommended starts of `map_list`'s maps (`army_starts`). `army_general` is the
+    folder of the army's general.
     """
     files: dict[str, bytes] = {}
 
@@ -451,6 +458,12 @@ def assemble(
             "bytes": len(starts),
             "sha256": sha256(starts),
         }
+    general_facts = None
+    if army_general is not None and not limits_only:
+        general_files, general_facts = model_folder_files(
+            army_general, ARMY_GENERAL, ARMY_GENERAL_FORMAT, "army general"
+        )
+        files.update(general_files)
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -474,6 +487,8 @@ def assemble(
         "army_model": army_facts,
         # the player army models, or None
         "army_control": control_facts,
+        # the army's general, or None
+        "army_general": general_facts,
         "usual_metal_spot_positions": len(next_order.get("metal_spots", [])),
         "positions_with_role": sum(
             (row["map"], row["position"]) in (roles or {})
@@ -590,6 +605,20 @@ def find_army_control(choice: str | None) -> Path | None:
     raise SystemExit(f"no player army models at {path}")
 
 
+def find_army_general(choice: str | None) -> Path | None:
+    """The army's general to install: a folder, or a name in the data directory's models/
+    (``army_general_v1`` finds ``models/army_general_v1/``). None when the choice is
+    `NO_MODEL`, the default."""
+    if choice is None or choice == NO_MODEL:
+        return None
+    path = Path(choice)
+    if not path.is_dir():
+        path = data_dir() / "models" / choice
+    if (path / ARMY_CONTROL_MANIFEST).is_file():
+        return path.resolve()
+    raise SystemExit(f"no army general at {path}")
+
+
 def build(args: argparse.Namespace) -> dict:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = find_engine(data_dir, args.engine)
@@ -614,6 +643,7 @@ def build(args: argparse.Namespace) -> dict:
         army_model=find_army_model(args.army_model),
         army_control=find_army_control(args.army_control),
         map_list=map_list,
+        army_general=find_army_general(args.army_general),
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
@@ -684,6 +714,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=NO_MODEL,
         help="the player army models: a name in <data dir>/models/ (army_control_v1 finds "
         "its folder) or a folder written by `python -m tools.export_army_control`; "
+        f"default '{NO_MODEL}'",
+    )
+    parser.add_argument(
+        "--army-general",
+        default=NO_MODEL,
+        help="the army's general: a name in <data dir>/models/ (army_general_v1 finds its "
+        "folder) or a folder written by `python -m tools.export_army_general`; "
         f"default '{NO_MODEL}'",
     )
     parser.add_argument(

@@ -1,0 +1,116 @@
+{
+ "format": "reason8.army-general/1",
+ "cell": 1024,
+ "side": 12,
+ "horizons": [
+  900,
+  1800,
+  3600
+ ],
+ "played_horizon": 1800,
+ "tilt_scale": 2.4,
+ "settings": {
+  "cell": 1024,
+  "tick_frames": 900,
+  "last_frame": 32400,
+  "end_frame": 36000,
+  "horizon_frames": 3600,
+  "debounce_frames": 150,
+  "snapshot_frames": 150,
+  "arrival_frames": 450,
+  "arrival_share": 0.15,
+  "arrival_metal": 300,
+  "big_metal": 2000,
+  "loss_frames": 1800,
+  "damage_frames": 900,
+  "event_frames": 2700,
+  "event_half_life_frames": 900
+ },
+ "moment_kinds": [
+  "ping",
+  "help",
+  "threat",
+  "big",
+  "loss",
+  "sighting",
+  "arrival"
+ ],
+ "channels": {
+  "cells": [
+   "own_army",
+   "own_scouts",
+   "ally_army",
+   "ally_structures",
+   "enemy_army",
+   "enemy_structures",
+   "lost_metal",
+   "own_structures",
+   "ally_extractors",
+   "damaged",
+   "enemy_radar",
+   "enemy_players",
+   "own_builders",
+   "own_commander",
+   "own_extractors",
+   "own_share",
+   "event_ping",
+   "event_help",
+   "event_threat",
+   "event_ally_threat",
+   "event_big",
+   "event_loss",
+   "event_sighting",
+   "event_arrival"
+  ],
+  "static": [
+   "on_map",
+   "x",
+   "z",
+   "front",
+   "own_start",
+   "ally_starts",
+   "across_start",
+   "enemy_starts",
+   "metal_spots"
+  ],
+  "global": [
+   "minute",
+   "army_metal",
+   "army_units",
+   "scout_metal",
+   "tick",
+   "ping",
+   "help",
+   "threat",
+   "big",
+   "loss",
+   "sighting",
+   "arrival",
+   "hidden"
+  ]
+ },
+ "general": {
+  "file": "general.onnx",
+  "inputs": [
+   "inputs",
+   "on_map"
+  ],
+  "outputs": [
+   "log_shares"
+  ],
+  "sha256": "c609724b37920d434bc61b065f891e85db8b3d1d650e07ea10d33863efa12ad2"
+ },
+ "unit_classes": {
+  "file": "unit_classes.json",
+  "sha256": "06148cf9c011768339b50f85732e70e11a7c663c085aa7e24b922bcf6c44877b"
+ },
+ "maps": {
+  "file": "maps.json",
+  "sha256": "2a74b6e497445080e1dcebc81cfc63c55d8a4f9863f3d632fc38a3bf58c316d3"
+ },
+ "vectors": {
+  "file": "vectors.json",
+  "sha256": "a3b22c621a6c1b37b98259423d4dea355b8226b28a491cf45c21e80e2274a911",
+  "tolerance": 0.0001
+ }
+}
