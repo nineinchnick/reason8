@@ -35,7 +35,9 @@ The AI folder <shortName>/<version>/ is put together from six sources:
      its reaction delays from army_reactions.json (`reason8 army reactions`).
      With --army-control, the player army models (a folder of
      `tools.export_army_control`) to reason8/army_control/: the models that
-     decide when the army acts, which units and where to.
+     decide when the army acts, which units and where to; with them
+     starts.json, the recommended starts of the map list's maps, which the
+     destination model sees.
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
      neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
@@ -105,6 +107,9 @@ ARMY_CONTROL_FORMAT = "reason8.army-control/1"
 ARMY_CONTROL_MANIFEST = "manifest.json"
 # the test vectors stay out of the AI folder: only the build's checks read them
 ARMY_CONTROL_VECTORS = "vectors"
+# the recommended starts of the maps, by number of teams and team size, for the destination
+ARMY_STARTS = "starts.json"
+ARMY_STARTS_FORMAT = "reason8.army-starts/1"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -341,6 +346,7 @@ def assemble(
     policy: Path | None = None,
     army_model: Path | None = None,
     army_control: Path | None = None,
+    map_list: Mapping[str, MapMetadata] | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -352,7 +358,8 @@ def assemble(
     roles (`position_roles`), for the model's inputs; `policy` the neural policy's file,
     which our library plays (None only with `limits_only`). `army_model` is
     the army model's file, with which our library answers threats (None: BARb's military
-    manager keeps the army). `army_control` is the folder of the player army models.
+    manager keeps the army). `army_control` is the folder of the player army models, installed
+    with the recommended starts of `map_list`'s maps (`army_starts`).
     """
     files: dict[str, bytes] = {}
 
@@ -435,6 +442,15 @@ def assemble(
     if army_control is not None and not limits_only:
         control_files, control_facts = army_control_files(army_control)
         files.update(control_files)
+        if not map_list:
+            raise SystemExit("no map list for the army models' starts: run `reason8 maps fetch`")
+        starts = army_starts(map_list)
+        files[f"{ARMY_CONTROL}/{ARMY_STARTS}"] = starts
+        control_facts["starts"] = {
+            "maps": len(json.loads(starts)["maps"]),
+            "bytes": len(starts),
+            "sha256": sha256(starts),
+        }
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -489,6 +505,27 @@ def army_control_files(directory: Path) -> tuple[dict[str, bytes], dict]:
         files[f"{ARMY_CONTROL}/{name}"] = content
         listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
     return files, {"name": directory.name, "format": ARMY_CONTROL_FORMAT, "files": listed}
+
+
+def army_starts(map_list: Mapping[str, MapMetadata]) -> bytes:
+    """The recommended starts of every map of `map_list` that has some, by layout: what
+    the destination model saw of the map in its training games
+    (``tools/army_starts.py``, the ``public`` rows)."""
+    maps = {}
+    for name, metadata in sorted(map_list.items()):
+        if metadata.start_positions is None:
+            continue
+        maps[name] = [
+            {
+                "teams": layout.team_count,
+                "team_size": layout.players_per_team,
+                "sides": [[[point.x, point.z] for point in side] for side in layout.sides],
+            }
+            for layout in metadata.start_positions.layouts
+        ]
+    return (json.dumps({"format": ARMY_STARTS_FORMAT, "maps": maps}, indent=1) + "\n").encode(
+        "utf-8"
+    )
 
 
 def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:
@@ -564,10 +601,11 @@ def build(args: argparse.Namespace) -> dict:
         limits_only=args.limits_only,
         library=library,
         short_name=args.short_name,
-        roles=position_roles(load_map_list()),
+        roles=position_roles(map_list := load_map_list()),
         policy=None if args.limits_only else find_policy(args.policy),
         army_model=find_army_model(args.army_model),
         army_control=find_army_control(args.army_control),
+        map_list=map_list,
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 

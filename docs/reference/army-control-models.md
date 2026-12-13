@@ -62,6 +62,12 @@ largest errors.
 `destination.onnx`
 : Where the selected units go, one MOVE per batch row.
 
+`starts.json`
+: Written by `bot build`, not the export: the recommended start positions of
+  the map list's maps, format `reason8.army-starts/1`, by map and layout
+  (`teams`, `team_size`, `sides`, each a list of `x`, `z`): the public starts
+  the destination's grid shows.
+
 `vectors.json`
 : Inputs from validation games (the destination's from one game) with the
   outputs PyTorch and XGBoost give for them. `bot build` leaves it out of the

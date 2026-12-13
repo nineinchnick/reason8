@@ -289,6 +289,19 @@ def test_position_roles():
     assert build.position_roles(map_list) == {("Some Map v1", "1"): "tech"}
 
 
+def test_army_starts():
+    point = maps.SpawnPoint
+    layouts = (maps.Layout(2, 1, ((point("1", 0, 10, "front"),), (point("2", 90, 99.5, None),))),)
+    map_list = {
+        "Some Map v1": maps.MapMetadata(maps.StartPositions(layouts), None, {}),
+        "No Positions v1": maps.MapMetadata(None, None, {}),
+    }
+    assert json.loads(build.army_starts(map_list)) == {
+        "format": "reason8.army-starts/1",
+        "maps": {"Some Map v1": [{"teams": 2, "team_size": 1, "sides": [[[0, 10]], [[90, 99.5]]]}]},
+    }
+
+
 def test_exported_next_order_files_build():
     next_order = json.loads((SOURCE / "next_order.json").read_text(encoding="utf-8"))
     assert "USUAL_SPOTS = {" in build.next_order_table(next_order)
@@ -357,7 +370,19 @@ def test_find_policy(tmp_path, monkeypatch):
 def test_assemble_with_player_army_models(tmp_path):
     stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
     exported = REPO_ROOT / "tests" / "models" / "army_control"
-    files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), army_control=exported)
+    point = maps.SpawnPoint
+    layouts = (maps.Layout(2, 1, ((point("1", 0, 0, None),), (point("2", 9, 9, None),))),)
+    map_list = {"Some Map v1": maps.MapMetadata(maps.StartPositions(layouts), None, {})}
+    files, facts = build.assemble(
+        **make_inputs(tmp_path, stock_hash), army_control=exported, map_list=map_list
+    )
+    starts = files.pop("reason8/army_control/starts.json")
+    assert json.loads(starts)["maps"].keys() == {"Some Map v1"}
+    assert facts["army_control"].pop("starts") == {
+        "maps": 1,
+        "bytes": len(starts),
+        "sha256": hashlib.sha256(starts).hexdigest(),
+    }
     installed = {
         name.removeprefix("reason8/army_control/")
         for name in files
