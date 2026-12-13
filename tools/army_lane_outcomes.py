@@ -4,10 +4,11 @@
 
 Every game under the RUN directories (a ``result.json`` next to the game's state export)
 gets one row per player and block (``OUT/player_blocks.parquet``) and one per player
-(``OUT/player_games.parquet``), from the SQL of ``tools/sql/army_outcomes``. A block is
+(``OUT/player_games.parquet``), from the SQL of ``tools/sql/army_outcomes``, and the
+tilts the library drew (``OUT/tilts.parquet``) when it explored. A block is
 3 minutes from 1:30 on, judged until 60 s after its end, the last ending by 19:30 (the
 general plays to 18:00). The lane is the player's part of the base and the cells its
-army stood in.
+army stood in (`reason8.army.tilt_effects` reads the rows).
 """
 
 import argparse
@@ -21,7 +22,7 @@ from polars import col
 
 from reason8 import paths
 from reason8.analysis.unit_classes import ARMY, SCOUT
-from reason8.army import general
+from reason8.army import general, tilt_effects
 from reason8.context import views_sql
 from reason8.replays.replay import GAME_SPEED
 
@@ -49,7 +50,7 @@ def main(argv=None):
     parser.add_argument("--threads", type=int, default=4)
     arguments = parser.parse_args(argv)
     kinds = unit_kinds()
-    blocks, games = [], []
+    blocks, games, tilts = [], [], []
     for run in arguments.runs:
         for result in sorted(run.rglob("result.json")):
             if not (result.parent / "state.units.parquet").exists():
@@ -60,10 +61,15 @@ def main(argv=None):
             tables = game_outcomes(result.parent, name, kinds, arguments.threads)
             blocks.append(tables["player_blocks"])
             games.append(tables["player_games"])
+            drawn = tilt_effects.drawn_tilts(result.parent / "run")
+            tilts.append(drawn.with_columns(game=pl.lit(name)))
             print(name, f"{time.monotonic() - started:.1f} s", flush=True)
     arguments.out.mkdir(parents=True, exist_ok=True)
     pl.concat(blocks).write_parquet(arguments.out / "player_blocks.parquet")
     pl.concat(games).write_parquet(arguments.out / "player_games.parquet")
+    tilts = pl.concat(tilts)
+    if not tilts.is_empty():
+        tilts.write_parquet(arguments.out / "tilts.parquet")
 
 
 def unit_kinds() -> pl.DataFrame:
