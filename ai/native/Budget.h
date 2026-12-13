@@ -16,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <list>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -209,6 +210,19 @@ private:
 	int finishedFrame = -1;
 };
 
+/* What happened to the commands to one class of recipient at one priority:
+ * the recipient is the governor's class of the unit (Governor.cpp), which this
+ * header does not interpret. */
+struct Split {
+	long seen = 0;
+	long sent = 0;         // at once or later
+	long deferred = 0;     // held at least one frame
+	long delayFrames = 0;  // frames the commands sent later were held, summed
+};
+
+/* A recipient class and whether its commands drain at high priority. */
+using SplitKey = std::pair<int, bool>;
+
 struct Tally {
 	long seen = 0;       // unit commands the AI gave
 	long sentAtOnce = 0;  // sent in the frame they were given
@@ -222,6 +236,7 @@ struct Tally {
 	long actions = 0;     // commands sent that counted as actions
 	int worstDelay = 0;   // most frames a command was held
 	std::vector<int> actionFrames;  // frames of the actions
+	std::map<SplitKey, Split> split;  // by recipient and priority
 };
 
 /* Holds the commands that do not fit the budget and sends them later, in the
@@ -249,9 +264,13 @@ public:
 	/* A command given at `frame`; returns the engine's result when it was sent
 	 * at once, 0 when held or expired. A deadline includes its own frame. */
 	int Submit(int frame, int unitId, Kind kind, bool supersedes, bool collapsible, Payload payload,
-		bool highPriority = false, int deadline = NO_DEADLINE)
+		bool highPriority = false, int deadline = NO_DEADLINE, int recipient = 0)
 	{
-		Count([](Tally& tally) { ++tally.seen; });
+		const SplitKey key{recipient, highPriority};
+		Count([&key](Tally& tally) {
+			++tally.seen;
+			++tally.split[key].seen;
+		});
 		// An already expired order must not replace a pending route either.
 		if (deadline < frame) {
 			Count([](Tally& tally) { ++tally.expired; });
@@ -261,12 +280,18 @@ public:
 			Collapse(unitId);
 		}
 		if (heldByUnit.count(unitId) == 0 && Fits(unitId, frame, kind)) {
-			Count([](Tally& tally) { ++tally.sentAtOnce; });
+			Count([&key](Tally& tally) {
+				++tally.sentAtOnce;
+				++tally.split[key].sent;
+			});
 			return Dispatch(unitId, frame, kind, payload);
 		}
-		Count([](Tally& tally) { ++tally.deferred; });
+		Count([&key](Tally& tally) {
+			++tally.deferred;
+			++tally.split[key].deferred;
+		});
 		auto& queue = held[highPriority];
-		queue.push_back({unitId, frame, kind, collapsible, highPriority, deadline, std::move(payload)});
+		queue.push_back({unitId, frame, kind, collapsible, highPriority, deadline, recipient, std::move(payload)});
 		earliestDeadline = std::min(earliestDeadline, deadline);
 		heldByUnit[unitId].push_back(std::prev(queue.end()));
 		return 0;
@@ -279,12 +304,15 @@ public:
 		return !counter.Counts(unitId, frame, kind) || counter.Fits(frame);
 	}
 
-	bool RecordTransferStop(int unitId, int frame, Kind kind)
+	bool RecordTransferStop(int unitId, int frame, Kind kind, int recipient = 0, bool highPriority = false)
 	{
 		Collapse(unitId);  // the STOP replaces held mobile orders too
-		Count([](Tally& tally) {
+		const SplitKey key{recipient, highPriority};
+		Count([&key](Tally& tally) {
 			++tally.seen;
 			++tally.sentAtOnce;
+			++tally.split[key].seen;
+			++tally.split[key].sent;
 		});
 		return Record(unitId, frame, kind);
 	}
@@ -323,11 +351,13 @@ public:
 
 	/* A task can submit one last setting while being removed from a lost
 	 * unit. Account for it without spending an action or a queue slot. */
-	void WithdrawSubmission()
+	void WithdrawSubmission(int recipient = 0, bool highPriority = false)
 	{
-		Count([](Tally& tally) {
+		const SplitKey key{recipient, highPriority};
+		Count([&key](Tally& tally) {
 			++tally.seen;
 			++tally.withdrawn;
+			++tally.split[key].seen;
 		});
 	}
 
@@ -347,6 +377,18 @@ public:
 	}
 
 	std::size_t Held() const { return held[0].size() + held[1].size(); }
+
+	/* The commands held now, by recipient and priority. */
+	std::map<SplitKey, long> HeldBySplit() const
+	{
+		std::map<SplitKey, long> counts;
+		for (const Queue& queue : held) {
+			for (const Entry& entry : queue) {
+				++counts[{entry.recipient, entry.highPriority}];
+			}
+		}
+		return counts;
+	}
 
 	/* Whether a command to `unitId` is held. */
 	bool Holds(int unitId) const { return heldByUnit.count(unitId) != 0; }
@@ -368,6 +410,7 @@ private:
 		bool collapsible;
 		bool highPriority;
 		int deadline;
+		int recipient;
 		Payload payload;
 	};
 
@@ -388,9 +431,13 @@ private:
 				continue;
 			}
 			const int delay = frame - it->frame;
-			Count([delay](Tally& tally) {
+			const SplitKey key{it->recipient, it->highPriority};
+			Count([delay, &key](Tally& tally) {
 				++tally.sentLater;
 				tally.worstDelay = std::max(tally.worstDelay, delay);
+				Split& split = tally.split[key];
+				++split.sent;
+				split.delayFrames += delay;
 			});
 			// A loss callback during dispatch may withdraw the rest of this unit's queue.
 			Entry outgoing = std::move(*it);
