@@ -49,8 +49,13 @@ def player_orders(
     commands: pl.DataFrame, lives: pl.DataFrame, army_types: list[str]
 ) -> pl.DataFrame:
     """Resolve recipients at the frame before the order, including transfers and reused IDs."""
+    return orders_of(manual_commands(commands), lives, army_types)
+
+
+def manual_commands(commands: pl.DataFrame) -> pl.DataFrame:
+    """The players' own commands: clicked, or sent by a formation widget for them."""
     options = pl.col("options").fill_null(0)
-    manual = commands.filter(
+    return commands.filter(
         (pl.col("via") == "COMMAND")
         | ((pl.col("ai") == 255) & ((options & tables.OPTION["right"]) != 0))
     ).with_columns(
@@ -60,6 +65,11 @@ def player_orders(
         .alias("origin"),
         ((options & tables.OPTION["shift"]) != 0).alias("shift"),
     )
+
+
+def orders_of(manual: pl.DataFrame, lives: pl.DataFrame, army_types: list[str]) -> pl.DataFrame:
+    """The packets of `manual` commands (with their `origin` and `shift`) to army units, in
+    steps, with the recipients resolved at the frame before each."""
     with views_sql.temporary_database(threads=4) as connection:
         views_sql.table_of(connection, "units", lives)
         views_sql.table_of(
