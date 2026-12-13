@@ -145,7 +145,11 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    committed; `reason8_build.json` records its name, size and SHA-256. Without
    it the build stops; only `--limits-only` builds BARbLimited without one;
 6. an optional experimental army model (`--army-model`), copied to
-   `reason8/army.r8army`. The AI option `army_model=on` enables it in a game.
+   `reason8/army.r8army`. The AI option `army_model=on` enables it in a game;
+7. the optional player army models (`--army-control`, a folder of
+   [`army-control-models.md`](army-control-models.md)), copied without their
+   test vectors to `reason8/army_control/`. `reason8_build.json` records each
+   file's size and SHA-256.
 
 The generated tables are rows of strings that the scripts split on read.
 

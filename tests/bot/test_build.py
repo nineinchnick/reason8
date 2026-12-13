@@ -354,6 +354,63 @@ def test_find_policy(tmp_path, monkeypatch):
     assert build.find_policy(str(policy)) == policy.resolve()
 
 
+def test_assemble_with_player_army_models(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    exported = REPO_ROOT / "tests" / "models" / "army_control"
+    files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), army_control=exported)
+    installed = {
+        name.removeprefix("reason8/army_control/")
+        for name in files
+        if name.startswith("reason8/army_control/")
+    }
+    assert installed == {
+        "manifest.json",
+        "clock.onnx",
+        "first_move.onnx",
+        "selection_state.json",
+        "selection_replacement.json",
+        "destination.onnx",
+    }
+    assert facts["army_control"]["format"] == "reason8.army-control/1"
+    for name in installed:
+        content = files[f"reason8/army_control/{name}"]
+        assert content == (exported / name).read_bytes()
+        assert facts["army_control"]["files"][name] == {
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    files, facts = build.assemble(**make_inputs(tmp_path / "none", stock_hash))
+    assert facts["army_control"] is None
+    assert not any(name.startswith("reason8/army_control/") for name in files)
+
+
+def test_player_army_models_must_match_their_manifest(tmp_path):
+    exported = tmp_path / "army_control_v1"
+    exported.mkdir()
+    source = REPO_ROOT / "tests" / "models" / "army_control"
+    for path in source.iterdir():
+        (exported / path.name).write_bytes(path.read_bytes())
+    (exported / "clock.onnx").write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="SHA-256"):
+        build.army_control_files(exported)
+    (exported / "manifest.json").write_text(json.dumps({"format": "other"}))
+    with pytest.raises(SystemExit, match="not reason8.army-control/1"):
+        build.army_control_files(exported)
+
+
+def test_find_army_control(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    assert build.find_army_control(None) is None
+    assert build.find_army_control("none") is None
+    with pytest.raises(SystemExit, match="no player army models"):
+        build.find_army_control("army_control_v1")
+    folder = tmp_path / "models" / "army_control_v1"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text("{}")
+    assert build.find_army_control("army_control_v1") == folder.resolve()
+    assert build.find_army_control(str(folder)) == folder.resolve()
+
+
 def test_library_scouts_are_those_of_first_contact():
     source = (REPO_ROOT / "ai" / "native" / "LiveState.cpp").read_text(encoding="utf-8")
     listed = re.search(r"SCOUTS = \{(.*?)\};", source, re.S).group(1)

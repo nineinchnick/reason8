@@ -168,8 +168,9 @@ order and what each one talks to.
   library, `ai/Reason8` and the neural policy (`--policy`, by default
   `neural_policy_v4_attention_stage2_opt1_v4`). The Reason8 build requires an
   exported `.r8onnx` file. `--army-model` also installs an experimental army
-  enabled in a game with `army_model=on`. `--limits-only` builds
-  `BARbLimited`, stock BARb under the bot's limits, without a policy
+  enabled in a game with `army_model=on`; `--army-control` the player army
+  models ([`army-control-models.md`](army-control-models.md)). `--limits-only`
+  builds `BARbLimited`, stock BARb under the bot's limits, without a policy
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
