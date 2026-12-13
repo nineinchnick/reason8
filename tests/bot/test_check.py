@@ -291,3 +291,27 @@ def test_check_events_max_decision_ms_gate():
         ["game.sdfz", "--infolog", "infolog.txt", "--max-decision-ms", "50"]
     )
     assert gated_args.max_decision_ms == 50.0
+
+
+def test_check_events_fails_a_game_whose_army_controller_stopped():
+    failed = events.RECORDS["notice"](
+        kind="notice",
+        frame=5400,
+        team=2,
+        ai=1,
+        code="control_failed",
+        text="the destination model failed; the controller gives no more orders",
+    )
+    starts = events.RECORDS["notice"](
+        kind="notice",
+        frame=0,
+        team=3,
+        ai=2,
+        code="control_starts_missing",
+        text="no recommended starts: the destination sees none",
+    )
+    game = events.GameEvents(source="events", paths=[], events=[failed, starts])
+
+    assert check.check_events(game)["errors"] == [
+        "army of team 2: the destination model failed; the controller gives no more orders"
+    ]

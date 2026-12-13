@@ -278,11 +278,11 @@ built them from the replays and the state export: positions only as the
 export's position lines had them (every second, never at the 5-second
 snapshots, truncated to whole map units), the team's own army packets, and the
 units of the team, its allies and the enemies in sight. Two differences
-remain: the AI interface gives a unit's middle point where the export writes
-its base point (a few map units apart: 3 for a commander), and a gesture is in
-the controller's history from the frame it decided it, while the governor
-sends it later (about a second) or drops it when a newer order for the unit
-replaces it before it goes.
+remain, and `bot check --state` shows them: the AI interface gives a unit's
+middle point where the export writes its base point (a few map units apart: 3
+for a commander), and a gesture is in the controller's history from the frame
+it decided it, while the governor sends it later (about a second) or drops it
+when a newer order for the unit replaces it before it goes.
 
 A gesture counts as a formation when it has more than one unit. In the replays
 a formation is a packet of the formation widget, which a player's plain
@@ -302,4 +302,6 @@ by default and logged in `control_decision` whenever it acts:
   trained on.
 
 With `log_inputs=on` the controller logs every input
-([`event-file.md`](event-file.md)).
+([`event-file.md`](event-file.md)), and `reason8 bot check --state` builds
+them again from the replay and the state export with the training's code
+(`reason8/bot/control_inputs.py`) and counts where they differ.
