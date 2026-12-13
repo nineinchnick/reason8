@@ -106,6 +106,16 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_army_minute, "minute units metal_own_half metal_middle metal_enemy_half never_ordered idle_60s " \
 		"intervals drawn first_move_draws gestures fights clamped mean_ms max_ms slow") \
 	KIND(control_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures fights clamped") \
+	KIND(general_models, "folder manifest_sha256 general_sha256 tilt tilt_levels tilt_scale across_team clamp_game_time " \
+		"log_inputs") \
+	KIND(general_decision, "moment tick kinds beta beta_p block tilt_scale clamped army_metal army_units shares acted " \
+		"gestures ms") \
+	KIND(general_inputs, "moment grid") \
+	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
+	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half never_ordered idle_60s decisions " \
+		"ticks events gestures orders sent_at_once held sent_later replaced clamped mean_ms max_ms slow") \
+	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
+		"replaced clamped") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

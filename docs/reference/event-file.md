@@ -171,7 +171,7 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_control`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `event_file`, `general_tilt`, `general_tilt_levels`, `general_tilt_scale`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -504,7 +504,7 @@ The bot's own control of the whole army, with the AI option
 `army_control=player` ([`in-game.md`](in-game.md#the-bots-own-army-control)):
 
 `army_control`
-: At the start: `mode` (`player`).
+: At the start: `mode` (`player`, `general`).
 
 `control_taken_late`
 : A unit taken from a task other than BARb's idle one, or with orders the
@@ -586,3 +586,48 @@ The controller that decides the army's gestures with the player army models
 `control_times`
 : At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
   `gestures`, `fights`, `clamped`.
+
+The general that decides where the army stands, with `army_control=general`
+([`army-general-model.md`](army-general-model.md)), and the dispatcher, a
+stopgap for the officer, that moves the army towards it:
+
+`general_models`
+: At the start: `folder`, `manifest_sha256`, `general_sha256`, the AI options
+  `tilt` (`0`, a number or `explore`), `tilt_levels` (the numbers `explore`
+  draws from), `tilt_scale`, `clamp_game_time` and `log_inputs`, and
+  `across_team` (the enemy player across the front).
+
+`general_decision`
+: A decision: `moment` (the state frame it saw), `tick` (made by the 30 s
+  tick), `kinds` (the events that made it), `beta` (the tilt towards the enemy
+  played), `beta_p` (the chance it had: 1, or one over the number of levels
+  with `explore`), `block` (the 3-minute block it was drawn for, -1 when not
+  drawn), `tilt_scale`, `clamped` (the stopgap held the game time at 18:00),
+  `army_metal`, `army_units`, `shares` (the network's share of the army for
+  each of the 144 cells, untilted) and `acted` (tilted, what the dispatcher
+  moved to), `gestures` (each one `from` and `to` cell, `x`, `z`, `metal`,
+  `units`, `sent` at once and `held` by the governor) and `ms`.
+
+`general_inputs`
+: With `log_inputs` on, every decision: `moment` and `grid`, every input of
+  the network (46 channels of 144 cells) as half-precision numbers,
+  little-endian, in base64.
+
+`general_gesture_resolved`
+: A gesture whose orders the governor held is over: `decision`, `gesture`,
+  `held`, `sent_later`, `replaced` (by a newer order of the unit before it was
+  sent) and `gone` (the unit died or left).
+
+`general_minute`
+: A game minute: `minute`, `units`, their metal by where they stand
+  (`metal_own_half`, `metal_middle`, `metal_enemy_half`, as
+  `control_army_minute` counts them), `never_ordered`, `idle_60s`,
+  `decisions`, `ticks`, `events` (by kind, in `GeneralInputs.h`'s order: ping,
+  help, threat, ally threat, big, loss, sighting, arrival), `gestures`,
+  `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`, `clamped`,
+  `mean_ms`, `max_ms`, `slow`.
+
+`general_times`
+: At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
+  `gestures`, `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`,
+  `clamped`.

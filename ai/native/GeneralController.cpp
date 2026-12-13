@@ -1,0 +1,1101 @@
+/* Reason8 army general controller; see GeneralController.h. GPL-2.0-or-later. */
+
+#include "GeneralController.h"
+
+#include "ArmyControl.h"
+#include "ControlInputs.h"
+#include "ControlSetup.h"
+#include "Events.h"
+#include "GeneralInputs.h"
+#include "Governor.h"
+#include "Model.h"
+#include "OnnxModel.h"
+#include "PlayerController.h"
+#include "Sha256.h"
+#include "TeamNews.h"
+
+#include "CircuitAI.h"
+
+#include "ExternalAI/Interface/SSkirmishAICallback.h"
+#include "ExternalAI/Interface/SSkirmishAILibrary.h"
+
+#include "json/json.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace reason8 {
+
+namespace {
+
+using circuit::CCircuitAI;
+using control::ExportPlace;
+using control::IsPositionLineFrame;
+using control::PositionLog;
+using namespace general;
+
+/* The general in the AI's folder, copied there by `reason8 bot build --army-general`. */
+const char* const MODELS_DIR = "reason8/army_general";
+const char* const MANIFEST_FILE = "manifest.json";
+const char* const MANIFEST_FORMAT = "reason8.army-general/1";
+constexpr int HORIZONS = 3;
+constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
+/* A unit with no order for this long counts as idle in the minute's line. */
+constexpr int IDLE_FRAMES = 60 * SECOND;
+/* A decision slower than this is a slow one (the bot check's limit). */
+constexpr double SLOW_MS = 50.;
+/* Enemy army in sight within this of a threat's first event is its size
+ * (reason8.context.army.THREAT_REACH). */
+constexpr float THREAT_REACH = 1200.f;
+/* Where a unit counts as in the middle: its way to the enemy between these
+ * (reason8.army.general.MIDDLE and ENEMY_HALF). */
+constexpr double MIDDLE_FROM = 0.4;
+constexpr double MIDDLE_TO = 0.6;
+constexpr int MAX_UNITS = 32000;
+
+/* What the general counts a unit def as (the manifest's unit_classes.json). */
+struct Kind {
+	bool known = false;
+	float metal = 0.f;
+	bool army = false;
+	bool scout = false;
+	bool extractor = false;
+	bool builder = false;
+	bool commander = false;
+	bool structure = false;
+	bool moves = false;
+	bool critter = false;  // Gaia's animals
+};
+
+/* What the controller learned of a friendly unit: where its life began. */
+struct Known {
+	int team = -1;
+	float x = 0.f, z = 0.f;
+	int fromFrame = 0;
+};
+
+/* An order of the dispatcher that the governor held: it is sent later, or
+ * replaced by a newer one before it is. */
+struct Held {
+	int decided = 0;
+	int gesture = 0;
+};
+
+struct GestureState {
+	int held = 0;
+	int sentLater = 0;
+	int replaced = 0;
+	int gone = 0;
+};
+
+std::string Base64(const std::vector<std::uint8_t>& bytes)
+{
+	static const char* const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string text;
+	text.reserve((bytes.size() + 2) / 3 * 4);
+	for (std::size_t at = 0; at < bytes.size(); at += 3) {
+		const std::uint32_t chunk = (static_cast<std::uint32_t>(bytes[at]) << 16)
+			| (at + 1 < bytes.size() ? static_cast<std::uint32_t>(bytes[at + 1]) << 8 : 0u)
+			| (at + 2 < bytes.size() ? static_cast<std::uint32_t>(bytes[at + 2]) : 0u);
+		text += ALPHABET[(chunk >> 18) & 63u];
+		text += ALPHABET[(chunk >> 12) & 63u];
+		text += at + 1 < bytes.size() ? ALPHABET[(chunk >> 6) & 63u] : '=';
+		text += at + 2 < bytes.size() ? ALPHABET[chunk & 63u] : '=';
+	}
+	return text;
+}
+
+/* Every team's start in the start script ([teamN] with StartPosX and
+ * StartPosZ, as `reason8.bot.game` writes it). */
+std::vector<Start> ScriptStarts(const char* script)
+{
+	std::string text = script == nullptr ? "" : script;
+	std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+	std::vector<Start> starts;
+	const auto valueOf = [&text](std::size_t from, std::size_t to, const std::string& key, double& value) {
+		const std::size_t at = text.find(key, from);
+		if (at == std::string::npos || at >= to) {
+			return false;
+		}
+		value = std::strtod(text.c_str() + at + key.size(), nullptr);
+		return true;
+	};
+	for (std::size_t at = text.find("[team"); at != std::string::npos; at = text.find("[team", at + 1)) {
+		const std::size_t end = std::min(text.find('[', at + 1), text.size());
+		Start start;
+		start.team = std::atoi(text.c_str() + at + 5);
+		double ally = 0., x = 0., z = 0.;
+		if (valueOf(at, end, "allyteam=", ally) && valueOf(at, end, "startposx=", x) && valueOf(at, end, "startposz=", z)) {
+			start.allyTeam = static_cast<int>(ally);
+			start.x = static_cast<float>(x);
+			start.z = static_cast<float>(z);
+			starts.push_back(start);
+		}
+	}
+	return starts;
+}
+
+class GeneralController final : public ArmyController {
+public:
+	explicit GeneralController(CCircuitAI* circuit) : circuit(circuit)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		clampGameTime = OptionOn(engine, Id(), CLAMP_GAME_TIME_OPTION);
+		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
+		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
+		const char* script = engine->Game_getSetupScript(Id());
+		tilt.Seed(GameSeed(script) * 1000003ull + static_cast<std::uint64_t>(circuit->GetTeamId()));
+		allyTeam = engine->Game_getMyAllyTeam(Id());
+		gaiaTeam = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
+		width = static_cast<float>(engine->Map_getWidth(Id()) * 8);
+		depth = static_cast<float>(engine->Map_getHeight(Id()) * 8);
+		const char* map = engine->Map_getName(Id());
+		mapName = map == nullptr ? "" : map;
+		starts = ScriptStarts(script);
+		ready = LoadModel() && SetUpMap() && ReadTilt();
+		if (ready) {
+			LogModels();
+		}
+	}
+
+	void Update(int frame, ArmyControl& control) override
+	{
+		if (!ready) {
+			return;
+		}
+		if (!swept) {
+			swept = true;
+			SweepTeam(frame);
+		}
+		const int stateFrame = frame - 1;  // the moment, as the state export has it
+		if (stateFrame >= 0 && IsPositionLineFrame(stateFrame)) {
+			KnowFriends(frame);
+			SamplePositions(stateFrame);
+			LookForSightings(stateFrame);
+		}
+		if (stateFrame >= 0 && stateFrame % SNAPSHOT_FRAMES == 0) {
+			FindArrivals(stateFrame);
+		}
+		ReadNews(stateFrame);
+		if (frame % SECOND == 0) {
+			FollowIdle(frame, control);
+		}
+		CloseMinutes(frame, control);
+		bool tick = false;
+		unsigned kinds = 0;
+		if (stateFrame > 0 && moments.Due(stateFrame, tick, kinds)) {
+			Decide(frame, stateFrame, tick, kinds, control);
+		}
+	}
+
+	void UnitChanged(int unitId, UnitChange change, int frame) override
+	{
+		if (!ready) {
+			return;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		switch (change) {
+			case UnitChange::CREATED:
+			case UnitChange::RECEIVED: {
+				float position[3] = {0.f, 0.f, 0.f};
+				engine->Unit_getPos(Id(), unitId, position);
+				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
+				positions.Forget(unitId);
+				if (change == UnitChange::RECEIVED && !engine->Unit_isBeingBuilt(Id(), unitId)) {
+					finishedAt[unitId] = frame;
+				}
+				break;
+			}
+			case UnitChange::FINISHED:
+				finishedAt[unitId] = frame;
+				break;
+			case UnitChange::DESTROYED:
+			case UnitChange::GIVEN_AWAY:
+				positions.Forget(unitId);
+				known.erase(unitId);
+				finishedAt.erase(unitId);
+				idleSince.erase(unitId);
+				sent.erase(unitId);
+				Resolve(unitId, &GestureState::gone);
+				break;
+		}
+	}
+
+	void EnemySight(int enemyId, bool inSight, int frame) override
+	{
+		if (!ready) {
+			return;
+		}
+		if (!inSight) {
+			positions.Forget(enemyId);  // a line is the enemy's only while it stays in sight
+			counted.erase(enemyId);
+			return;
+		}
+		Sighted(enemyId, frame);
+	}
+
+	void OrderSent(int unitId, int /*frame*/) override { Resolve(unitId, &GestureState::sentLater); }
+
+	void Release(int frame) override
+	{
+		if (decisionMs.empty()) {
+			return;
+		}
+		std::vector<double> sorted = decisionMs;
+		std::sort(sorted.begin(), sorted.end());
+		const auto quantile = [&sorted](double q) {
+			return sorted[std::min(sorted.size() - 1, static_cast<std::size_t>(q * sorted.size()))];
+		};
+		double sum = 0.;
+		for (double ms : sorted) {
+			sum += ms;
+		}
+		Event(events::Kind::general_times, frame)
+			.Int("decisions", static_cast<long>(sorted.size()))
+			.Num("mean_ms", sum / sorted.size())
+			.Num("median_ms", quantile(0.5))
+			.Num("p99_ms", quantile(0.99))
+			.Num("max_ms", sorted.back())
+			.Int("slow", totals.slow)
+			.Int("gestures", totals.gestures)
+			.Int("orders", totals.orders)
+			.Int("sent_at_once", totals.sentAtOnce)
+			.Int("held", totals.held)
+			.Int("sent_later", totals.sentLater)
+			.Int("replaced", totals.replaced)
+			.Int("clamped", totals.clamped);
+		Log("totals: " + std::to_string(sorted.size()) + " decisions, " + std::to_string(totals.gestures) + " gestures of "
+			+ std::to_string(totals.orders) + " orders (" + std::to_string(totals.held) + " held by the governor, "
+			+ std::to_string(totals.replaced) + " of them replaced before they were sent); slowest decision "
+			+ std::to_string(sorted.back()) + " ms");
+	}
+
+private:
+	struct Minute {
+		long decisions = 0;
+		long ticks = 0;
+		long gestures = 0;
+		long orders = 0;
+		long sentAtOnce = 0;
+		long held = 0;
+		long sentLater = 0;
+		long replaced = 0;
+		long clamped = 0;
+		long slow = 0;
+		double sumMs = 0.;
+		double maxMs = 0.;
+	};
+
+	const SSkirmishAICallback* Engine() const { return EngineCallback(Id()); }
+	int Id() const { return circuit->GetSkirmishAIId(); }
+	int Team() const { return circuit->GetTeamId(); }
+
+	void Log(const std::string& text) const
+	{
+		const std::string line = "Reason8 army general: team " + std::to_string(Team()) + ": " + text;
+		Engine()->Log_log(Id(), line.c_str());
+	}
+
+	events::Event Event(events::Kind kind, int frame = -1) const
+	{
+		return events::Event(Id(), Team(), frame < 0 ? Engine()->Game_getCurrentFrame(Id()) : frame, kind);
+	}
+
+	void Notice(const std::string& code, const std::string& text) const
+	{
+		Log(text);
+		Event(events::Kind::notice).Str("code", code).Str("text", text);
+	}
+
+	std::string Folder() const
+	{
+		const char* folder = Engine()->SkirmishAI_Info_getValueByKey(Id(), SKIRMISH_AI_PROPERTY_DATA_DIR);
+		return std::string(folder == nullptr ? "." : folder) + "/" + MODELS_DIR;
+	}
+
+	/* The network, its manifest and its tables; false, with a notice, when one
+	 * is missing or does not read as this library builds its inputs: the army
+	 * then keeps the orders its factories gave it. */
+	bool LoadModel()
+	{
+		const std::string folder = Folder();
+		std::string error;
+		if (!ReadJson(folder + "/" + MANIFEST_FILE, manifest, error)) {
+			Notice("general_missing", "no army general (" + error + "): the army stands where its factories send it");
+			return false;
+		}
+		const Json::Value& settings = manifest["settings"];
+		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
+			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
+			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
+			&& SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES)
+			&& SameNames(manifest["channels"]["static"], STATIC_NAMES)
+			&& SameNames(manifest["channels"]["global"], GLOBAL_NAMES)
+			&& SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES) && settings["tick_frames"].asInt() == TICK_FRAMES
+			&& settings["last_frame"].asInt() == LAST_FRAME && settings["debounce_frames"].asInt() == DEBOUNCE_FRAMES
+			&& settings["snapshot_frames"].asInt() == SNAPSHOT_FRAMES && settings["arrival_frames"].asInt() == ARRIVAL_FRAMES
+			&& settings["arrival_share"].asFloat() == ARRIVAL_SHARE && settings["arrival_metal"].asFloat() == ARRIVAL_METAL
+			&& settings["big_metal"].asFloat() == BIG_METAL && settings["loss_frames"].asInt() == LOSS_FRAMES
+			&& settings["damage_frames"].asInt() == DAMAGE_FRAMES && settings["event_frames"].asInt() == EVENT_FRAMES
+			&& settings["event_half_life_frames"].asInt() == EVENT_HALF_LIFE_FRAMES;
+		if (!layout) {
+			Notice("general_unknown", "the army general's manifest does not match the inputs this library builds");
+			return false;
+		}
+		for (const char* key : {"general", "unit_classes", "maps"}) {
+			const std::string file = manifest[key]["file"].asString();
+			if (HashOf(folder + "/" + file).sha256 != manifest[key]["sha256"].asString()) {
+				Notice("general_unreadable", "the army general's " + file + " is not the one its manifest names");
+				return false;
+			}
+		}
+		Json::Value classes, maps;
+		if (!ReadJson(folder + "/" + manifest["unit_classes"]["file"].asString(), classes, error)
+			|| !ReadJson(folder + "/" + manifest["maps"]["file"].asString(), maps, error)
+			|| !network.Load(folder + "/" + manifest["general"]["file"].asString(), error)) {
+			Notice("general_unreadable", "cannot read the army general: " + error);
+			return false;
+		}
+		ReadKinds(classes);
+		for (const Json::Value& spot : maps["metal_spots"][mapName]) {
+			spots.push_back({spot[0].asFloat(), spot[1].asFloat()});
+		}
+		if (spots.empty()) {
+			Notice("general_no_spots", "the army general knows no metal spots of " + mapName + ": it sees none");
+		}
+		tiltScale = manifest["tilt_scale"].asDouble();
+		return true;
+	}
+
+	void ReadKinds(const Json::Value& classes)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int defs = engine->getUnitDefs(Id(), nullptr, 0);
+		std::vector<int> ids(static_cast<std::size_t>(std::max(defs, 0)));
+		engine->getUnitDefs(Id(), ids.data(), defs);
+		for (const int defId : ids) {
+			const char* name = engine->UnitDef_getName(Id(), defId);
+			const Json::Value& entry = classes[name == nullptr ? "" : name];
+			Kind kind;
+			kind.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
+			kind.critter = name != nullptr && std::strncmp(name, "critter_", 8) == 0;
+			if (entry.isObject()) {
+				const std::string cls = entry["class"].asString();
+				kind.known = true;
+				kind.metal = entry["metal"].asFloat();
+				kind.extractor = entry["extractor"].asBool();
+				kind.scout = cls == "scout";
+				kind.army = !kind.scout && std::find_if(control::ARMY_CLASSES.begin(), control::ARMY_CLASSES.end(),
+					[&cls](const char* army) { return cls == army; }) != control::ARMY_CLASSES.end();
+				kind.builder = cls == "builder";
+				kind.commander = cls == "commander";
+				kind.structure = cls == "factory" || cls == "structure" || cls == "defence";
+			}
+			kinds[defId] = kind;
+		}
+	}
+
+	const Kind& KindOf(int defId) const
+	{
+		static const Kind none;
+		const auto found = kinds.find(defId);
+		return found == kinds.end() ? none : found->second;
+	}
+
+	/* The map's cells for the player, the opponent across the front and the
+	 * map's planes, from the starts of the start script. */
+	bool SetUpMap()
+	{
+		const Start* own = nullptr;
+		for (const Start& start : starts) {
+			own = start.team == Team() ? &start : own;
+		}
+		if (own == nullptr) {
+			Notice("general_no_start", "the start script gives no start of this team: the general cannot place the map");
+			return false;
+		}
+		layout = Layout::Of(width, depth, own->x, own->z);
+		const std::map<int, int> across = AcrossFront(mapName, starts, width, depth);
+		const auto opponent = across.find(Team());
+		acrossTeam = opponent == across.end() ? -1 : opponent->second;
+		if (acrossTeam < 0) {
+			Notice("general_no_front", "no opponent across the front known on " + mapName + ": every enemy start is one of the others");
+		}
+		mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots);
+		return true;
+	}
+
+	bool ReadTilt()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const char* value = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_TILT_OPTION);
+		if (!tilt.Parse(value)) {
+			Notice("general_tilt_unknown", std::string("unknown value of the AI option general_tilt: ") + value);
+			return false;
+		}
+		const char* levels = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_TILT_LEVELS_OPTION);
+		if (!tilt.ParseLevels(levels)) {
+			Notice("general_tilt_unknown", std::string("unknown value of the AI option general_tilt_levels: ") + levels);
+			return false;
+		}
+		const char* scale = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_TILT_SCALE_OPTION);
+		if (scale != nullptr && *scale != '\0') {
+			char* end = nullptr;
+			const double parsed = std::strtod(scale, &end);
+			if (end == scale || *end != '\0' || !std::isfinite(parsed)) {
+				Notice("general_tilt_unknown", std::string("unknown value of the AI option general_tilt_scale: ") + scale);
+				return false;
+			}
+			tiltScale = parsed;
+		}
+		const char* given = value == nullptr ? "" : value;
+		tiltName = *given == '\0' ? "0" : given;
+		return true;
+	}
+
+	void LogModels()
+	{
+		const std::string folder = Folder();
+		Event(events::Kind::general_models)
+			.Str("folder", MODELS_DIR)
+			.Str("manifest_sha256", HashOf(folder + "/" + MANIFEST_FILE).sha256)
+			.Str("general_sha256", manifest["general"]["sha256"].asString())
+			.Str("tilt", tiltName)
+			.Items("tilt_levels", tilt.Levels())
+			.Num("tilt_scale", tiltScale)
+			.Int("across_team", acrossTeam)
+			.Bool("clamp_game_time", clampGameTime)
+			.Bool("log_inputs", logInputs);
+		Log("the army general commands the army through the dispatcher (a stopgap for the officer); tilt " + tiltName
+			+ " at scale " + std::to_string(tiltScale) + "; clamp_game_time " + (clampGameTime ? "on" : "off"));
+	}
+
+	/* The units the team had before the controller started. */
+	void SweepTeam(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_UNITS);
+		const int count = std::min(engine->getTeamUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
+		for (int index = 0; index < count; ++index) {
+			const int unitId = ids[index];
+			if (known.count(unitId) == 0 && engine->Unit_getHealth(Id(), unitId) > 0.f) {
+				UnitChanged(unitId, UnitChange::CREATED, frame);
+				if (!engine->Unit_isBeingBuilt(Id(), unitId)) {
+					finishedAt[unitId] = frame;
+				}
+			}
+		}
+	}
+
+	/* The team's and its allies' units: the engine's friendly ones and the
+	 * neutral ones of the ally team, as the game makes a unit neutral while
+	 * it is being built. */
+	std::vector<int> FriendlyUnits() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_UNITS);
+		const int friendly = std::min(engine->getFriendlyUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
+		std::vector<int> found(ids.begin(), ids.begin() + friendly);
+		const int neutral = std::min(engine->getNeutralUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
+		for (int index = 0; index < neutral; ++index) {
+			if (engine->Unit_getAllyTeam(Id(), ids[index]) == allyTeam) {
+				found.push_back(ids[index]);
+			}
+		}
+		return found;
+	}
+
+	/* The team's and its allies' units alive one frame before `frame`, each
+	 * with the place and frame it was first seen at: its creation for the
+	 * team's own, the first look for an ally's (the AI hears of its allies'
+	 * units only by looking, each second). */
+	void KnowFriends(int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const std::unordered_set<int> before(friends.begin(), friends.end());
+		friends = FriendlyUnits();
+		for (const int unitId : friends) {
+			const int team = engine->Unit_getTeam(Id(), unitId);
+			const auto found = known.find(unitId);
+			// the AI is not told of its allies' losses: an id it did not see
+			// on the last look is a new unit's, which may reuse a lost one's
+			const bool seen = before.count(unitId) > 0 || (team == Team() && found != known.end());
+			if (found != known.end() && found->second.team == team && seen) {
+				continue;
+			}
+			if (found != known.end()) {
+				positions.Forget(unitId);
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			known.insert_or_assign(unitId, Known{team, ExportPlace(position[0]), ExportPlace(position[2]), frame - 1});
+		}
+	}
+
+	/* The export's position line at `lineFrame`: every finished unit that
+	 * moves, of the team, its allies and the enemy in sight. */
+	void SamplePositions(int lineFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> enemies(MAX_UNITS);
+		enemies.resize(std::min(engine->getEnemyUnitsInRadarAndLos(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		for (const std::vector<int>& units : {friends, enemies}) {
+			for (const int unitId : units) {
+				const float health = engine->Unit_getHealth(Id(), unitId);
+				const int defId = engine->Unit_getDef(Id(), unitId);
+				if (health <= 0.f || defId < 0 || !KindOf(defId).moves || engine->Unit_isBeingBuilt(Id(), unitId)) {
+					continue;
+				}
+				float position[3];
+				engine->Unit_getPos(Id(), unitId, position);
+				positions.Add(unitId, lineFrame, ExportPlace(position[0]), ExportPlace(position[2]), 0);
+			}
+		}
+	}
+
+	/* Where the export places a friendly unit at `frame`: its last position
+	 * line of this life, else where its life began. */
+	void Placed(int unitId, const Known& life, int frame, float& x, float& z) const
+	{
+		const control::Sample* line = positions.Before(unitId, frame + 1);  // up to `frame`, as the queries' asof join
+		if (line != nullptr && line->frame >= life.fromFrame) {
+			x = line->x;
+			z = line->z;
+			return;
+		}
+		x = life.x;
+		z = life.z;
+	}
+
+	/* An enemy came into sight: the team's first sight of enemy army in a cell
+	 * is an event (04_events.sql's first_sightings), for a unit still being
+	 * built when it is finished (LookForSightings). */
+	void Sighted(int enemyId, int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int defId = engine->Unit_getDef(Id(), enemyId);
+		if (defId < 0 || !KindOf(defId).army || counted.count(enemyId) > 0 || IsGaia(enemyId, defId)) {
+			return;
+		}
+		if (engine->Unit_isBeingBuilt(Id(), enemyId)) {
+			return;
+		}
+		counted.insert(enemyId);
+		float position[3];
+		engine->Unit_getPos(Id(), enemyId, position);
+		const int column = layout.Column(ExportPlace(position[0])), row = layout.Row(ExportPlace(position[2]));
+		if (!sightedCells.insert(column * SIDE + row).second) {
+			return;
+		}
+		Happened(SIGHTING, frame, (column + 0.5f) * CELL, (row + 0.5f) * CELL, frame);
+	}
+
+	/* Enemy army in sight that no sighting counted yet: one that was built or
+	 * created in sight, which the engine does not tell as coming into it. */
+	void LookForSightings(int lineFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> enemies(MAX_UNITS);
+		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		for (const int enemyId : enemies) {
+			if (counted.count(enemyId) == 0 && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
+				Sighted(enemyId, lineFrame);
+			}
+		}
+	}
+
+	/* The snapshot of the player's finished army every SNAPSHOT_FRAMES, and the
+	 * cells it arrived in. */
+	void FindArrivals(int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<Arrivals::Placed> army;
+		for (const auto& [unitId, life] : known) {
+			const auto finished = finishedAt.find(unitId);
+			if (life.team != Team() || finished == finishedAt.end() || finished->second > stateFrame) {
+				continue;
+			}
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || !KindOf(defId).army) {
+				continue;
+			}
+			float x = 0.f, z = 0.f;
+			Placed(unitId, life, stateFrame, x, z);
+			army.push_back({layout.Column(x), layout.Row(z), KindOf(defId).metal, finished->second});
+		}
+		for (const Arrivals::Arrival& arrival : arrivals.Snapshot(stateFrame, army)) {
+			Happened(ARRIVAL, arrival.frame, arrival.x, arrival.z, stateFrame);
+		}
+	}
+
+	/* An event the player knows of from `known` on. */
+	void Happened(int kind, int frame, float x, float z, int known)
+	{
+		happenings.push_back({frame, kind, x, z});
+		moments.Heard(MomentKindOf(kind), frame, known);
+		++eventCounts[kind];
+	}
+
+	/* The team's news posted since the last read: the player's threats and its
+	 * extractors and builders lost, its allies' threats and pings. */
+	void ReadNews(int stateFrame)
+	{
+		news::Board& board = news::Of(allyTeam);
+		for (const news::Threat& threat : board.threats) {
+			if (threat.id < newsRead) {
+				continue;
+			}
+			const bool own = threat.team == Team();
+			Happened(own ? THREAT : ALLY_THREAT, threat.frame, threat.x, threat.z, stateFrame);
+			if (EnemyArmyNear(threat.x, threat.z) >= BIG_METAL) {
+				Happened(BIG, threat.frame, threat.x, threat.z, stateFrame);
+			}
+		}
+		for (const news::Ping& ping : board.pings) {
+			if (ping.id >= newsRead && ping.team != Team()) {
+				Happened(ping.help ? HELP : PING, ping.frame, ping.x, ping.z, stateFrame);
+			}
+		}
+		for (const news::Hurt& hurt : board.hurt) {
+			if (hurt.id < newsRead || hurt.team != Team() || hurt.how != news::Hurt::LOST) {
+				continue;
+			}
+			const Kind& kind = KindOf(hurt.defId);
+			if (kind.extractor || kind.builder) {
+				Happened(LOSS, hurt.frame, hurt.x, hurt.z, stateFrame);
+			}
+		}
+		newsRead = board.Next();
+		const auto old = std::remove_if(happenings.begin(), happenings.end(),
+			[stateFrame](const Happening& happening) { return stateFrame - happening.frame >= EVENT_FRAMES; });
+		happenings.erase(old, happenings.end());
+	}
+
+	/* Gaia's units, which the training's queries leave out with every unit of
+	 * no ally team: its team's, and its animals by name when the engine does
+	 * not tell a blip's team. */
+	bool IsGaia(int unitId, int defId) const
+	{
+		return Engine()->Unit_getTeam(Id(), unitId) == gaiaTeam || (defId >= 0 && KindOf(defId).critter);
+	}
+
+	/* The enemy army in the team's sight within THREAT_REACH of a place: a
+	 * threat's size when it opens (reason8.context.army.threat_size). */
+	double EnemyArmyNear(float x, float z) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> enemies(MAX_UNITS);
+		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		double metal = 0.;
+		for (const int enemyId : enemies) {
+			const int defId = engine->Unit_getDef(Id(), enemyId);
+			if (defId < 0 || engine->Unit_getHealth(Id(), enemyId) <= 0.f || IsGaia(enemyId, defId)) {
+				continue;
+			}
+			const Kind& kind = KindOf(defId);
+			float position[3];
+			engine->Unit_getPos(Id(), enemyId, position);
+			if ((kind.army || kind.scout) && std::hypot(position[0] - x, position[2] - z) <= THREAT_REACH) {
+				metal += kind.metal;
+			}
+		}
+		return metal;
+	}
+
+	/* What the team knew at the moment `stateFrame`. */
+	View Look(int stateFrame, bool tick, unsigned kinds)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		View view;
+		view.frame = stateFrame;
+		view.timeFrame = clampGameTime ? std::min(stateFrame, LAST_FRAME) : stateFrame;
+		view.tick = tick;
+		view.kinds = kinds;
+		for (const int unitId : friends) {
+			const auto life = known.find(unitId);
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (life == known.end() || defId < 0 || engine->Unit_getHealth(Id(), unitId) <= 0.f
+				|| engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			const Kind& kind = KindOf(defId);
+			Friendly unit;
+			Placed(unitId, life->second, stateFrame, unit.x, unit.z);
+			unit.own = life->second.team == Team();
+			unit.metal = kind.metal;
+			unit.army = kind.army;
+			unit.scout = kind.scout;
+			unit.extractor = kind.extractor;
+			unit.builder = kind.builder;
+			unit.commander = kind.commander;
+			unit.structure = kind.structure;
+			view.friends.push_back(unit);
+			if (unit.own && unit.army) {
+				view.armyMetal += unit.metal;
+				++view.armyUnits;
+			}
+			if (unit.own && unit.scout) {
+				view.scoutMetal += unit.metal;
+			}
+		}
+		std::vector<int> ids(MAX_UNITS);
+		const int listed = std::min(engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
+		for (int index = 0; index < listed; ++index) {
+			const int enemyId = ids[index];
+			const float health = engine->Unit_getHealth(Id(), enemyId);
+			const int defId = engine->Unit_getDef(Id(), enemyId);
+			if (health == 0.f || IsGaia(enemyId, defId)) {
+				continue;  // dying, or Gaia's
+			}
+			Enemy enemy;
+			float position[3];
+			engine->Unit_getPos(Id(), enemyId, position);
+			enemy.x = ExportPlace(position[0]);
+			enemy.z = ExportPlace(position[2]);
+			enemy.inSight = health > 0.f;
+			if (enemy.inSight && defId >= 0) {
+				const Kind& kind = KindOf(defId);
+				const control::Sample* line = positions.Before(enemyId, stateFrame + 1);
+				if (kind.moves && line != nullptr) {
+					enemy.x = line->x;
+					enemy.z = line->z;
+				}
+				enemy.owner = engine->Unit_getTeam(Id(), enemyId);
+				enemy.metal = kind.metal;
+				enemy.mobileArmy = kind.army || kind.scout;
+				enemy.moves = kind.moves;
+			}
+			view.enemies.push_back(enemy);
+		}
+		for (const news::Hurt& hurt : news::Of(allyTeam).hurt) {
+			if (hurt.frame <= stateFrame && stateFrame - hurt.frame < LOSS_FRAMES) {
+				view.hurt.push_back({hurt.frame, hurt.x, hurt.z, hurt.how == news::Hurt::LOST, KindOf(hurt.defId).metal});
+			}
+		}
+		for (const Happening& happening : happenings) {
+			if (happening.frame <= stateFrame) {
+				view.happenings.push_back(happening);
+			}
+		}
+		return view;
+	}
+
+	void Decide(int frame, int stateFrame, bool tick, unsigned kinds, ArmyControl& control)
+	{
+		const auto started = std::chrono::steady_clock::now();
+		KnowFriends(frame);
+		const View view = Look(stateFrame, tick, kinds);
+		if (view.armyUnits == 0) {
+			return;  // a moment needs the player's army
+		}
+		const Grid inputs = general::Inputs(view, layout, mapPlanes);
+		std::vector<std::uint8_t> onMap(CELLS);
+		for (int cell = 0; cell < CELLS; ++cell) {
+			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
+		}
+		std::vector<std::vector<float>> outputs;
+		std::string error;
+		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+				{"log_shares"}, outputs, error)
+			|| outputs[0].size() != static_cast<std::size_t>(HORIZONS * CELLS)) {
+			ready = false;
+			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
+			return;
+		}
+		const float* played = outputs[0].data() + CELLS;  // the second horizon: 60 s
+		const std::array<float, CELLS> shares = Shares(played, mapPlanes, 0.);
+		double probability = 1.;
+		int block = -1;
+		const double beta = tilt.Beta(stateFrame, probability, block);
+		const std::array<float, CELLS> acted = beta == 0. ? shares : Shares(played, mapPlanes, beta * tiltScale);
+		const std::vector<ArmyUnit> army = Army(control);
+		const std::vector<Move> moves = Dispatch(army, acted, sent, frame, layout);
+		events::Event decision = Event(events::Kind::general_decision, frame);
+		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
+		for (int kind = 0; kind < static_cast<int>(MOMENT_KIND_NAMES.size()); ++kind) {
+			if ((kinds >> kind) & 1u) {
+				decision.Item(MOMENT_KIND_NAMES[static_cast<std::size_t>(kind)]);
+			}
+		}
+		decision.End()
+			.Num("beta", beta)
+			.Num("beta_p", probability)
+			.Int("block", block)
+			.Num("tilt_scale", tiltScale)
+			.Bool("clamped", view.timeFrame != stateFrame)
+			.Num("army_metal", view.armyMetal)
+			.Int("army_units", view.armyUnits)
+			.Items("shares", shares)
+			.Items("acted", acted)
+			.Array("gestures");
+		const int decided = ++decisions;
+		for (std::size_t index = 0; index < moves.size(); ++index) {
+			Give(frame, decided, static_cast<int>(index), moves[index], acted, control, decision);
+		}
+		decision.End();
+		const double ms = Timed(started);
+		decision.Num("ms", ms);
+		++minute.decisions;
+		minute.ticks += tick;
+		minute.clamped += view.timeFrame != stateFrame;
+		totals.clamped += view.timeFrame != stateFrame;
+		if (logInputs) {
+			std::vector<std::uint8_t> bytes;
+			bytes.reserve(inputs.size() * 2);
+			for (const float value : inputs) {
+				const std::uint16_t bits = HalfBits(value);
+				bytes.push_back(static_cast<std::uint8_t>(bits & 0xffu));
+				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
+			}
+			Event(events::Kind::general_inputs, frame).Int("moment", stateFrame).Str("grid", Base64(bytes));
+		}
+	}
+
+	/* The army the dispatcher commands: the finished army units of the control
+	 * task, scouts left out. */
+	std::vector<ArmyUnit> Army(const ArmyControl& control) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<ArmyUnit> army;
+		for (const int unitId : control.Units()) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || !KindOf(defId).army || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			army.push_back({unitId, position[0], position[2], KindOf(defId).metal,
+				engine->Unit_getCurrentCommands(Id(), unitId) == 0});
+		}
+		return army;
+	}
+
+	/* One of the dispatcher's moves: an attack-move of its units to the middle
+	 * of its cell, in one frame, through the governor. */
+	void Give(int frame, int decided, int index, const Move& move, const std::array<float, CELLS>& acted,
+		ArmyControl& control, events::Event& decision)
+	{
+		Gesture gesture;
+		gesture.command = Gesture::Command::ATTACK_MOVE;
+		float x = 0.f, z = 0.f;
+		layout.Centre(move.to, x, z);
+		x = std::clamp(x, 0.f, width);
+		z = std::clamp(z, 0.f, depth);
+		for (const int unitId : move.units) {
+			gesture.orders.push_back({unitId, x, z});
+			Resolve(unitId, &GestureState::replaced);  // a held order to it gives way to this one
+		}
+		const std::vector<Gesture::Order> orders = control.Give(gesture);
+		GestureState& state = gestureStates[{decided, index}];
+		std::vector<int> given;
+		int sentNow = 0;
+		for (const Gesture::Order& order : orders) {
+			given.push_back(order.unitId);
+			sent[order.unitId] = {frame, move.to, acted[static_cast<std::size_t>(move.to)]};
+			lastOrder[order.unitId] = frame;
+			if (GovernorHolds(Id(), order.unitId)) {
+				held[order.unitId] = {decided, index};
+				++state.held;
+			} else {
+				++sentNow;
+			}
+		}
+		if (state.held == 0) {
+			gestureStates.erase({decided, index});
+		}
+		decision.Object(nullptr)
+			.Int("from", move.from)
+			.Int("to", move.to)
+			.Num("x", x)
+			.Num("z", z)
+			.Num("metal", move.metal)
+			.Items("units", given)
+			.Int("sent", sentNow)
+			.Int("held", static_cast<long>(given.size()) - sentNow)
+			.End();
+		if (!given.empty()) {
+			++minute.gestures;
+			++totals.gestures;
+		}
+		minute.orders += static_cast<long>(given.size());
+		totals.orders += static_cast<long>(given.size());
+		minute.sentAtOnce += sentNow;
+		totals.sentAtOnce += sentNow;
+		minute.held += static_cast<long>(given.size()) - sentNow;
+		totals.held += static_cast<long>(given.size()) - sentNow;
+	}
+
+	/* A held order to `unitId` is over: sent, replaced or its unit gone. */
+	void Resolve(int unitId, int GestureState::*outcome)
+	{
+		const auto found = held.find(unitId);
+		if (found == held.end()) {
+			return;
+		}
+		const std::pair<int, int> key{found->second.decided, found->second.gesture};
+		held.erase(found);
+		const auto state = gestureStates.find(key);
+		if (state == gestureStates.end()) {
+			return;
+		}
+		++(state->second.*outcome);
+		if (outcome == &GestureState::sentLater) {
+			++minute.sentLater;
+			++totals.sentLater;
+		} else if (outcome == &GestureState::replaced) {
+			++minute.replaced;
+			++totals.replaced;
+		}
+		const GestureState& counts = state->second;
+		if (counts.sentLater + counts.replaced + counts.gone < counts.held) {
+			return;
+		}
+		Event(events::Kind::general_gesture_resolved)
+			.Int("decision", key.first)
+			.Int("gesture", key.second)
+			.Int("held", counts.held)
+			.Int("sent_later", counts.sentLater)
+			.Int("replaced", counts.replaced)
+			.Int("gone", counts.gone);
+		gestureStates.erase(state);
+	}
+
+	double Timed(std::chrono::steady_clock::time_point started)
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		decisionMs.push_back(ms);
+		minute.sumMs += ms;
+		minute.maxMs = std::max(minute.maxMs, ms);
+		if (ms > SLOW_MS) {
+			++minute.slow;
+			++totals.slow;
+		}
+		return ms;
+	}
+
+	/* Which of the task's units have stood without a command since when. */
+	void FollowIdle(int frame, ArmyControl& control)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		for (int unitId : control.Units()) {
+			if (engine->Unit_getCurrentCommands(Id(), unitId) == 0) {
+				idleSince.try_emplace(unitId, frame);
+			} else {
+				idleSince.erase(unitId);
+			}
+		}
+	}
+
+	void CloseMinutes(int frame, ArmyControl& control)
+	{
+		while (minuteIndex < frame / FRAMES_PER_MINUTE) {
+			LogMinute(frame, control);
+		}
+	}
+
+	/* Where the army's metal is, by its way to the enemy between the starts
+	 * (WayForward), and the minute's decisions. */
+	void LogMinute(int frame, ArmyControl& control)
+	{
+		++minuteIndex;
+		double ownMetal = 0., middleMetal = 0., enemyMetal = 0.;
+		long units = 0, neverOrdered = 0, idle = 0;
+		for (const ArmyUnit& unit : Army(control)) {
+			++units;
+			const double way = WayForward(starts, allyTeam, unit.x, unit.z);
+			(way < MIDDLE_FROM ? ownMetal : way > MIDDLE_TO ? enemyMetal : middleMetal) += unit.metal;
+			neverOrdered += lastOrder.count(unit.id) == 0;
+			const auto since = idleSince.find(unit.id);
+			idle += since != idleSince.end() && frame - since->second >= IDLE_FRAMES;
+		}
+		events::Event line = Event(events::Kind::general_minute, frame);
+		line.Int("minute", minuteIndex)
+			.Int("units", units)
+			.Num("metal_own_half", ownMetal)
+			.Num("metal_middle", middleMetal)
+			.Num("metal_enemy_half", enemyMetal)
+			.Int("never_ordered", neverOrdered)
+			.Int("idle_60s", idle)
+			.Int("decisions", minute.decisions)
+			.Int("ticks", minute.ticks)
+			.Items("events", eventCounts)
+			.Int("gestures", minute.gestures)
+			.Int("orders", minute.orders)
+			.Int("sent_at_once", minute.sentAtOnce)
+			.Int("held", minute.held)
+			.Int("sent_later", minute.sentLater)
+			.Int("replaced", minute.replaced)
+			.Int("clamped", minute.clamped)
+			.Num("mean_ms", minute.decisions > 0 ? minute.sumMs / minute.decisions : 0.)
+			.Num("max_ms", minute.maxMs)
+			.Int("slow", minute.slow);
+		minute = Minute();
+		eventCounts = {};
+	}
+
+	CCircuitAI* circuit;
+	bool ready = false;
+	bool swept = false;
+	bool clampGameTime = true;
+	bool logInputs = false;
+	int allyTeam = -1;
+	int gaiaTeam = -1;
+	float width = 0.f, depth = 0.f;
+	std::string mapName;
+	Json::Value manifest;
+	OnnxModel network;
+	std::unordered_map<int, Kind> kinds;
+	std::vector<std::array<float, 2>> spots;
+	std::vector<Start> starts;
+	int acrossTeam = -1;
+	Layout layout;
+	StaticPlanes mapPlanes{};
+	Tilt tilt;
+	std::string tiltName = "0";
+	double tiltScale = 1.;
+	MomentClock moments;
+	Arrivals arrivals;
+	PositionLog positions;
+	std::vector<int> friends;                     // KnowFriends' units, alive
+	std::unordered_map<int, Known> known;
+	std::unordered_map<int, int> finishedAt;      // the team's units, when finished
+	std::unordered_set<int> counted;              // enemies in sight a sighting looked at
+	std::unordered_set<int> sightedCells;         // column * SIDE + row of the map
+	std::vector<Happening> happenings;            // the last EVENT_FRAMES
+	long newsRead = 0;
+	std::unordered_map<int, Sent> sent;           // the dispatcher's last order to each unit
+	std::unordered_map<int, int> lastOrder;
+	std::unordered_map<int, int> idleSince;
+	std::unordered_map<int, Held> held;           // orders the governor held, by unit
+	std::map<std::pair<int, int>, GestureState> gestureStates;
+	std::array<long, EVENT_KINDS> eventCounts{};
+	int decisions = 0;
+	std::vector<double> decisionMs;
+	int minuteIndex = 0;
+	Minute minute;
+	Minute totals;
+};
+
+}  // namespace
+
+void StartGeneralController(CCircuitAI* circuit)
+{
+	const int id = circuit->GetSkirmishAIId();
+	ArmyControlMode mode;
+	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
+	if (mode == ArmyControlMode::GENERAL) {
+		SetArmyController(id, std::make_unique<GeneralController>(circuit));
+	}
+}
+
+}  // namespace reason8

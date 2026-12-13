@@ -1,6 +1,6 @@
 /* Reason8 army control: who commands the army, the AI option `army_control`
- * (ADR 0006), and in `player` mode the units the bot's own controller
- * commands. GPL-2.0-or-later.
+ * (ADR 0006), and in the `player` and `general` modes the units the bot's
+ * own controller commands. GPL-2.0-or-later.
  *
  *   barb     BARb's military manager commands the whole army (the default).
  *   threats  The army model answers threats with the units it chooses
@@ -24,7 +24,10 @@
  *            orders; with none, they keep what their factory gave them.
  *            BARb still sends them settings: those it gives every finished
  *            unit, when the governor held them past the takeover, and the
- *            stockpile of a mobile stockpiler.
+ *            stockpile of a mobile stockpiler. The controller is the
+ *            player army models' (PlayerController.h).
+ *   general  The same takeover, with the army's general and its dispatcher
+ *            as the controller (GeneralController.h).
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -43,7 +46,7 @@ class CCircuitAI;
 
 namespace reason8 {
 
-enum class ArmyControlMode { BARB, THREATS, PLAYER };
+enum class ArmyControlMode { BARB, THREATS, PLAYER, GENERAL };
 
 constexpr const char* ARMY_CONTROL_OPTION = "army_control";
 
@@ -60,6 +63,10 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
 	}
 	if (std::strcmp(value, "player") == 0) {
 		mode = ArmyControlMode::PLAYER;
+		return true;
+	}
+	if (std::strcmp(value, "general") == 0) {
+		mode = ArmyControlMode::GENERAL;
 		return true;
 	}
 	mode = ArmyControlMode::BARB;
@@ -104,11 +111,14 @@ class ArmyController {
 public:
 	virtual ~ArmyController() = default;
 	virtual void Update(int frame, ArmyControl& control) = 0;
+	/* An order the controller gave to a unit of the task goes to the engine now:
+	 * at once, or later when the governor held it. */
+	virtual void OrderSent(int /*unitId*/, int /*frame*/) {}
 	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
 	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
 	/* A unit of the team was created, finished, destroyed or changed hands. */
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
-	/* An enemy came into or left the team's sight. */
+	/* An enemy came into or left the team's sight, or died. */
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
 	/* The AI ends: the controller's totals, before the control task's. */
 	virtual void Release(int /*frame*/) {}

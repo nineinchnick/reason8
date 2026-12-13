@@ -198,6 +198,8 @@ The models and the bot:
 - [`army-control-models.md`](reference/army-control-models.md): the files of
   the models learned from players' army orders, their inputs in order and
   their test vectors.
+- [`army-general-model.md`](reference/army-general-model.md): the army
+  general's files, its inputs, when it decides and how the bot plays it.
 - [`event-file.md`](reference/event-file.md): the file in which the bot
   reports what it did in a game, its schema and how it is read.
 - [`in-game.md`](reference/in-game.md): how the bot is built on BARb's library

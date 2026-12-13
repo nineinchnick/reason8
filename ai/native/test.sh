@@ -2,9 +2,9 @@
 # Compile and run the tests of the parts of the library that need no engine:
 # the command budget, the choice, the bot's own orders, the event file, the
 # army's state and pings, the sharing of builders, and the neural policy, the
-# army model and the player army models against their test vectors
-# (tests/models). build.sh runs it with the compiler of the library before
-# every build, CI with the system's compiler.
+# army model, the player army models and the army's general against their
+# test vectors (tests/models). build.sh runs it with the compiler of the
+# library before every build, CI with the system's compiler.
 #
 #   ai/native/test.sh [--windows] <work dir> <json lib> <compiler> [option ...]
 #
@@ -61,11 +61,13 @@ policy_vec_1=$models/policy_vectors.json
 policy_vec_2=$models/policy_attention_vectors.json
 army_vec=$models/army_vectors.json
 army_control=$models/army_control
+army_general=$models/army_general
 if [ -n "$windows" ] && [ -n "$run" ]; then
 	policy_vec_1=$(wslpath -w "$policy_vec_1")
 	policy_vec_2=$(wslpath -w "$policy_vec_2")
 	army_vec=$(wslpath -w "$army_vec")
 	army_control=$(wslpath -w "$army_control")
+	army_general=$(wslpath -w "$army_general")
 fi
 
 cxx=${compiler[0]}
@@ -86,6 +88,7 @@ cmake_args=(
 	"-DPOLICY_VECTORS=$policy_vec_1;$policy_vec_2"
 	"-DARMY_VECTORS=$army_vec"
 	"-DARMY_CONTROL=$army_control"
+	"-DARMY_GENERAL=$army_general"
 	"-DTEST_POLICY_ASAN_OPTIONS=${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 )
 if [ -n "$cxx_flags" ]; then

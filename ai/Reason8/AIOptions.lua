@@ -16,14 +16,24 @@
 --                        (ADR 0006); 1: one order a decision.
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or the bot's
---                        own controller for the whole army.
+--                        own controller for the whole army: the player
+--                        army models, or the army's general.
 --   other_as_fight       With army_control=player, whether the controller's
 --                        other-command class becomes an attack-move (a
 --                        labelled stopgap); on unless turned off.
---   clamp_game_time      With army_control=player, whether the models read
---                        any time after minute 20 as minute 20, the last
---                        they were trained on (a labelled stopgap); on
---                        unless turned off.
+--   clamp_game_time      With army_control=player or general, whether the
+--                        models read any time after the last they were
+--                        trained on (minute 20, the general's 18:00) as that
+--                        time (a labelled stopgap); on unless turned off.
+--   general_tilt         With army_control=general, how far forward the
+--                        general's shares are tilted: 0 (the default), a
+--                        fixed beta, or explore (a beta drawn per 3-minute
+--                        block).
+--   general_tilt_levels  The betas explore draws from, separated by
+--                        commas; 0,3 by default.
+--   general_tilt_scale   The tilt's scale: a beta of 1 adds this times a
+--                        cell's way to the enemy to its score; empty: the
+--                        general's manifest's.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -196,6 +206,11 @@ local options = {
 				name = 'Player',
 				desc = 'The bot\'s own controller commands every mobile army unit, as one player; BARb\'s military manager gives them no orders',
 			},
+			{
+				key = 'general',
+				name = 'General',
+				desc = 'The army\'s general (reason8/army_general in the AI folder) says how much of the army each area of the map holds, and a dispatcher sends the units there; BARb\'s military manager gives them no orders',
+			},
 		},
 	},
 	{
@@ -220,7 +235,7 @@ local options = {
 	{
 		key = 'clamp_game_time',
 		name = 'Clamp game time',
-		desc = 'With army control by the player models: whether the models read any time after minute 20 as minute 20, the last they were trained on (a stopgap).\nkey: clamp_game_time',
+		desc = 'With army control by the player models or the general: whether the models read any time after the last they were trained on (minute 20, the general\'s 18:00) as that time (a stopgap).\nkey: clamp_game_time',
 		type = 'list',
 		def = 'on',
 		items = {
@@ -235,6 +250,27 @@ local options = {
 				desc = 'The game time as it is',
 			},
 		},
+	},
+	{
+		key = 'general_tilt',
+		name = 'General\'s tilt',
+		desc = 'With army control by the general: how far forward its shares are tilted. 0 leaves them, a number is a fixed beta, explore draws a beta from general_tilt_levels for each 3-minute block from 1:30 on.\nkey: general_tilt',
+		type = 'string',
+		def = '0',
+	},
+	{
+		key = 'general_tilt_levels',
+		name = 'General\'s tilt levels',
+		desc = 'With general_tilt=explore: the betas drawn from, uniformly, separated by commas.\nkey: general_tilt_levels',
+		type = 'string',
+		def = '0,3',
+	},
+	{
+		key = 'general_tilt_scale',
+		name = 'General\'s tilt scale',
+		desc = 'With army control by the general: what a beta of 1 adds to a cell\'s score per unit of its way to the enemy; empty takes the general\'s manifest\'s.\nkey: general_tilt_scale',
+		type = 'string',
+		def = '',
 	},
 	{
 		key = 'team_pings',

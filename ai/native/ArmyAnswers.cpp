@@ -3,6 +3,7 @@
 #include "ArmyAnswers.h"
 
 #include "ArmyControl.h"
+#include "GeneralController.h"
 #include "PlayerController.h"
 
 #include "Events.h"
@@ -13,6 +14,7 @@
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
+#include "TeamNews.h"
 #include "TeamPings.h"
 #include "UnitClasses.h"
 
@@ -137,13 +139,15 @@ public:
 	ArmyAnswers(CCircuitAI* circuit, ArmyWorld* world) : circuit(circuit), world(world), random(std::random_device()())
 	{
 		metalId = Engine()->getResourceByName(Id(), "Metal");
+		allyTeam = Engine()->Game_getMyAllyTeam(Id());
 		answering = StartModel();
 		if (answering) {
 			eachSecond = network->EachSecond();
 			world->KeepSnapshots(eachSecond);
 		}
 		pinging = StartPings();
-		tracking = answering || pinging;
+		// the general reads the team's news, which the threats and the hurt make
+		tracking = answering || pinging || general;
 		if (tracking && !answering) {
 			classes = army::Classes::From(ENGINE_CLASS_NAMES);  // without the model's: the engine's unit defs
 		}
@@ -162,9 +166,11 @@ public:
 				.Str("text", std::string("unknown value of the AI option army_control: ") + option);
 		}
 		const std::string path = Folder() + "/" + ARMY_FILE;
-		if (mode == ArmyControlMode::PLAYER) {
-			Log("off (the AI option army_control=player): the bot's own controller has the army");
-			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control=player)");
+		if (mode == ArmyControlMode::PLAYER || mode == ArmyControlMode::GENERAL) {
+			const std::string value = mode == ArmyControlMode::PLAYER ? "player" : "general";
+			general = mode == ArmyControlMode::GENERAL;
+			Log("off (the AI option army_control=" + value + "): the bot's own controller has the army");
+			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control=" + value + ")");
 			return false;
 		}
 		if (mode != ArmyControlMode::THREATS) {
@@ -738,6 +744,14 @@ private:
 		event.moves = facts.moves;
 		event.how = how;
 		hurt.Add(event);
+		news::Hurt told;
+		told.team = circuit->GetTeamId();
+		told.frame = frame;
+		told.x = event.x;
+		told.z = event.z;
+		told.how = how == HurtEvent::LOST ? news::Hurt::LOST : how == HurtEvent::DAMAGED ? news::Hurt::DAMAGED : news::Hurt::HIT;
+		told.defId = defId;
+		news::Of(allyTeam).Post(told);
 		const int kind = army::HurtKind(classes, facts.unitClass, NearestStructure(event.x, event.z, except));
 		if (kind >= 0) {
 			AddEvent(kind, frame, event.x, event.z, how == HurtEvent::LOST);
@@ -764,6 +778,12 @@ private:
 		if (!began) {
 			return;
 		}
+		news::Threat told;
+		told.team = circuit->GetTeamId();
+		told.frame = threat->First();
+		told.x = x;
+		told.z = z;
+		news::Of(allyTeam).Post(told);
 		ThreatState& state = states[threat->id];
 		state.kind = kind;
 		std::uniform_real_distribution<double> uniform(0.0, 1.0);
@@ -978,6 +998,13 @@ private:
 		float position[3] = {x, 0.f, z};
 		SAddPointDrawCommand command = {position, pings::LABELS[kind]};
 		Engine()->Engine_handleCommand(Id(), COMMAND_TO_ID_ENGINE, -1, COMMAND_DRAWER_POINT_ADD, &command);
+		news::Ping told;
+		told.team = circuit->GetTeamId();
+		told.frame = frame;
+		told.x = x;
+		told.z = z;
+		told.help = kind == pings::NEED_HELP;
+		news::Of(allyTeam).Post(told);
 		++pingTotals.pinged[kind];
 		events::Event event = Event(events::Kind::ping, frame);
 		event.Str("ping", pings::NAMES[kind]).Str("label", pings::LABELS[kind]).Num("x", x).Num("z", z);
@@ -1931,6 +1958,7 @@ private:
 	bool answering = false;  // the army model answers them
 	bool eachSecond = false;  // it reads the entities of state format 8 (LiveEntities.h)
 	bool pinging = false;    // pings the team about big fights
+	bool general = false;    // the army's general has the army (army_control=general)
 	int allyTeam = -1;
 	FightLedger ledger;
 	int lastPing = -1;  // the frame of the bot's last ping
@@ -2025,6 +2053,7 @@ void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
 	StartArmyControl(circuit);
 	StartPlayerController(circuit);
+	StartGeneralController(circuit);
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 
@@ -2066,6 +2095,7 @@ void ArmyEnemyLeft(int skirmishAIId, int)
 
 void ArmyEnemyDestroyed(int skirmishAIId, int enemyId)
 {
+	ArmyControlEnemySight(skirmishAIId, enemyId, false);  // the engine tells no leaving sight for a unit that dies in it
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->EnemyDestroyed(enemyId);
 	}
@@ -2093,6 +2123,7 @@ void ReleaseArmy(int skirmishAIId)
 	if (armies.empty()) {
 		const std::lock_guard<std::mutex> lock(boardsMutex);
 		boards.clear();  // the next game's pings start afresh
+		news::Clear();
 	}
 }
 

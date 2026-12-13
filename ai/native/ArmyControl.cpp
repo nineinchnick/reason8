@@ -92,10 +92,10 @@ private:
 
 class PlayerArmy final : public ArmyControl {
 public:
-	explicit PlayerArmy(CCircuitAI* circuit) : circuit(circuit)
+	PlayerArmy(CCircuitAI* circuit, const char* mode) : circuit(circuit)
 	{
-		Log("player: the bot's own controller commands every mobile unit of BARb's military manager");
-		Event(events::Kind::army_control).Str("mode", "player");
+		Log(std::string(mode) + ": the bot's own controller commands every mobile unit of BARb's military manager");
+		Event(events::Kind::army_control).Str("mode", mode);
 		SetCommandObserver(Id(), [this](int frame, int topic, const void* data, bool marked) {
 			CommandSent(frame, topic, data, marked);
 		});
@@ -353,11 +353,17 @@ private:
 	void CommandSent(int frame, int topic, const void* data, bool marked)
 	{
 		// with the governor off the observer hears every command, not only the units'
-		if (marked || topic < COMMAND_UNIT_BUILD || topic > COMMAND_UNIT_CUSTOM) {
+		if (topic < COMMAND_UNIT_BUILD || topic > COMMAND_UNIT_CUSTOM) {
 			return;
 		}
 		const int unitId = static_cast<const SStopUnitCommand*>(data)->unitId;
 		if (owned.count(unitId) == 0) {
+			return;
+		}
+		if (marked) {
+			if (controller && IsQueuedOrder(topic)) {
+				controller->OrderSent(unitId, frame);
+			}
 			return;
 		}
 		CloseMinutes(frame);  // a held command can go out before this frame's update
@@ -436,7 +442,9 @@ void StartArmyControl(CCircuitAI* circuit)
 	ArmyControlMode mode;
 	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
 	if (mode == ArmyControlMode::PLAYER) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit);
+		armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
+	} else if (mode == ArmyControlMode::GENERAL) {
+		armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
 	}
 }
 

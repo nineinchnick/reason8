@@ -1251,8 +1251,8 @@ What it reports
 
 ### The bot's own army control
 
-With the AI option `army_control=player` the library takes the whole army from
-BARb's military manager for the bot's own controller
+With the AI option `army_control=player` (or `general`) the library takes the
+whole army from BARb's military manager for the bot's own controller
 (`ai/native/ArmyControl.cpp`): every mobile unit whose BARb manager is the
 military manager, scouts and Fleas included, but not the commander, builders,
 factories or static weapons. They go into one task of BARb's player-controlled
@@ -1288,6 +1288,14 @@ answers to threats are off in this mode; the pings to the team are not.
   army keeps what its factory gave it and stands at the factory's exit,
   answering what comes into range by its move state. Its two stopgaps are the
   AI options `other_as_fight` and `clamp_game_time`, both on by default.
+- **The general instead.** With `army_control=general` the same task holds the
+  army, and the army's general decides how much of it each area of the map
+  holds; a dispatcher, a labelled stopgap for the officer still to come, sends
+  units from the areas over their share to those under it
+  ([`army-general-model.md`](army-general-model.md#in-the-game)). It needs the
+  general installed by `reason8 bot build --army-general`. The AI option
+  `general_tilt` pushes its map towards the enemy (`0`, a number, or `explore`
+  over `general_tilt_levels`).
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and the governor's observer counts commands to them that
   the controller did not give: the governor marks the controller's own
