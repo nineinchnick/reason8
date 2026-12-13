@@ -114,9 +114,8 @@ HeldCommand WithPosition(int topic, const void* data, float* Command::*position)
 	return held;
 }
 
-/* Whether a unit command topic is an order that goes into the unit's queue, so
- * that a new one given without shift replaces the queue. The others set a
- * state (fire state, on/off, ...) and never replace anything. */
+}  // namespace
+
 bool IsQueuedOrder(int topic)
 {
 	switch (topic) {
@@ -133,6 +132,8 @@ bool IsQueuedOrder(int topic)
 			return false;
 	}
 }
+
+namespace {
 
 /* A copy of a unit command; false for a topic that is not a unit command. */
 bool Copy(int topic, const void* data, HeldCommand& held)
