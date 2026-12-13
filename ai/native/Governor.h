@@ -54,6 +54,11 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient);
  * id reuse and mark a newly finished unit's settings free for this frame. */
 void GovernorUnitEvent(int skirmishAIId, int topic, const void* data);
 
+/* Whether a unit command topic is an order that goes into the unit's queue, so
+ * that a new one given without shift replaces the queue. The others set a
+ * state (fire state, on/off, ...) and never replace anything. */
+bool IsQueuedOrder(int topic);
+
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);
 
