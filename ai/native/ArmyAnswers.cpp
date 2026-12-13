@@ -3,6 +3,7 @@
 #include "ArmyAnswers.h"
 
 #include "ArmyControl.h"
+#include "PlayerController.h"
 
 #include "Events.h"
 #include "Sha256.h"
@@ -2023,6 +2024,7 @@ ArmyAnswers* Find(int skirmishAIId)
 void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
 	StartArmyControl(circuit);
+	StartPlayerController(circuit);
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 

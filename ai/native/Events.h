@@ -97,6 +97,15 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_minute, "minute part units taken left gone withdrawn foreign_orders foreign_settings move_failed") \
 	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
 		"orders_given") \
+	KIND(control_models, "folder manifest_sha256 clock_sha256 first_move_sha256 selection_state_sha256 " \
+		"selection_replacement_sha256 destination_sha256 other_as_fight clamp_game_time log_inputs") \
+	KIND(control_decision, "model p first_move_p drawn command trees candidates selected other_as_fight clamped given units " \
+		"points trips ms") \
+	KIND(control_clock_inputs, "inputs p first_move_p") \
+	KIND(control_move_inputs, "trees candidates chances selected sums missing rows group features grid") \
+	KIND(control_army_minute, "minute units metal_own_half metal_middle metal_enemy_half never_ordered idle_60s " \
+		"intervals drawn first_move_draws gestures fights clamped mean_ms max_ms slow") \
+	KIND(control_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures fights clamped") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

@@ -16,9 +16,9 @@ flowchart LR
 ```
 
 The models were trained offline on 24 replays and scored on 24 others
-([`army-dataset.md`](army-dataset.md)). None has played a game yet.
-[Machine-learning terms](architecture.md#the-terms). The code is
-`tools/export_army_control.py`, `ai/native/OnnxModel.h` and
+([`army-dataset.md`](army-dataset.md)); how the bot plays them is
+[below](#in-the-game). [Machine-learning terms](architecture.md#the-terms).
+The code is `tools/export_army_control.py`, `ai/native/OnnxModel.h` and
 `ai/native/ArmyTrees.h`.
 
 ```sh
@@ -246,3 +246,60 @@ uv run python -m tools.army_visibility orders map/visibility
 uv run python -m tools.army_map_orders orders map/points
 uv run python -m tools.forecast_army_map orders map map/fits --previous
 ```
+
+## In the game
+
+With the AI option `army_control=player`
+([`in-game.md`](in-game.md#the-bots-own-army-control)) the library's
+controller (`ai/native/PlayerController.cpp`, its inputs in
+`ai/native/ControlInputs.h`) plays these models for every team of the bot. At
+the start it checks every file against the manifest's SHA-256 and the inputs'
+names against its own, and logs `control_models`; when a file does not match,
+it logs a notice and the army keeps the orders its factories gave it. Then,
+every 6 frames:
+
+1. Before the team's first MOVE it draws from `first_move.onnx`'s chance
+   whether to MOVE; after it, one of the clock's four classes from its
+   chances. The draws come from a random stream seeded with the game's seed
+   and the team, so a start played again draws the same.
+2. For a MOVE it builds a row per army unit the team owns, built or not, and
+   runs the trees: the `replacement` ones when the clock drew "MOVE with a new
+   group", else the `state` ones. Of the units in the control task (a unit
+   still being built is a candidate, as in training, but cannot take an
+   order), those whose chance is at least the cutoff (0.5) are selected, or
+   else the one with the highest chance.
+3. The destination network gives each selected unit its point, clipped to the
+   map. The gesture goes to them in one frame, through the governor, which may
+   hold it as it holds any command; a place a unit cannot reach becomes the
+   nearest one it can.
+
+The inputs are built from what the AI can know at the frame as the training
+built them from the replays and the state export: positions only as the
+export's position lines had them (every second, never at the 5-second
+snapshots, truncated to whole map units), the team's own army packets, and the
+units of the team, its allies and the enemies in sight. Two differences
+remain: the AI interface gives a unit's middle point where the export writes
+its base point (a few map units apart: 3 for a commander), and a gesture is in
+the controller's history from the frame it decided it, while the governor
+sends it later (about a second) or drops it when a newer order for the unit
+replaces it before it goes.
+
+A gesture counts as a formation when it has more than one unit. In the replays
+a formation is a packet of the formation widget, which a player's plain
+right-click on many units is not; the controller gives no such packets, so it
+uses the count, and the check, building its orders the same way, cannot see
+what this changes.
+
+There are no rules beyond the models, only two stopgaps, each an AI option on
+by default and logged in `control_decision` whenever it acts:
+
+`other_as_fight`
+: The clock's class "another command" becomes a FIGHT to the destination's
+  points: the models do not say which other command a player would give.
+
+`clamp_game_time`
+: The clock reads the game time as at most 20:00, the last minute it was
+  trained on.
+
+With `log_inputs=on` the controller logs every input
+([`event-file.md`](event-file.md)).

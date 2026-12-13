@@ -60,6 +60,7 @@ add_native_test(
 	ARGS ${ARMY_CONTROL}
 )
 add_native_test(test_army_state USES_JSON)
+add_native_test(test_army_control)
 add_native_test(test_team_pings USES_JSON)
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's

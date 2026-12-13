@@ -536,3 +536,53 @@ The bot's own control of the whole army, with the AI option
 : At the end: `taken`, `left`, `gone`, `held_at_end`, `withdrawn`,
   `foreign_orders`, `foreign_settings`, `move_failed`, `gestures`,
   `orders_given`.
+
+The controller that decides the army's gestures with the player army models
+([`army-control-models.md`](army-control-models.md#in-the-game)):
+
+`control_models`
+: At the start: `folder`, the SHA-256 of the manifest and of each model file
+  (`manifest_sha256`, `clock_sha256`, `first_move_sha256`,
+  `selection_state_sha256`, `selection_replacement_sha256`,
+  `destination_sha256`), and the AI options `other_as_fight`,
+  `clamp_game_time` and `log_inputs`.
+
+`control_decision`
+: A gesture the controller decided: `model` (`first_move` before the first
+  MOVE, else `clock`), `p` (the clock's four chances: nothing, another
+  command, MOVE with the same group, MOVE with a new group), `first_move_p`
+  (-1 after the first MOVE), `drawn` (the class drawn), `command` (`move`,
+  `fight`), `trees` (`state` or `replacement`, the trees that chose the
+  units), `candidates`, `selected`, `other_as_fight` (the stopgap made it a
+  FIGHT), `clamped` (the stopgap held the game time at 20:00), `given` (units
+  that got the order), `units` and `points` (their ids and places, `x`, `z`
+  each, after the governor's correction of an unreachable place), `trips`
+  (each unit's distance to its place), `ms` (the time of the decision).
+
+`control_clock_inputs`
+: With `log_inputs` on, every interval of 6 frames: `inputs` (the clock's 26
+  inputs, in the manifest's order), `p`, `first_move_p`.
+
+`control_move_inputs`
+: With `log_inputs` on, every gesture: `trees`, `candidates` (every
+  candidate's id), `chances` (each one's chance to be selected), `selected`,
+  `sums` and `missing` (each of the 38 inputs summed over the candidates and
+  counted where missing), `rows` (the full rows of up to 8: the selected ones
+  first, as `unit` and `row`), and the destination's inputs: `group`,
+  `features` (per selected unit, in order) and `grid` (the cells that are not
+  0, as channel, row, column, units).
+
+`control_army_minute`
+: A game minute: `minute`, `units` (in the control task), their metal by where
+  they stand between the nearest start of the own side and of the enemy's (the
+  map's recommended starts, else the own start and its mirror): under 40% of
+  the way (`metal_own_half`), 40% to 60% (`metal_middle`) or beyond
+  (`metal_enemy_half`); `never_ordered` (units of the task the controller
+  never gave an order), `idle_60s` (units of the task idle for 60 s or more),
+  `intervals`, `drawn` (the classes drawn, by class), `first_move_draws`,
+  `gestures`, `fights`, `clamped`, `mean_ms`, `max_ms`, `slow` (decisions over
+  50 ms).
+
+`control_times`
+: At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
+  `gestures`, `fights`, `clamped`.

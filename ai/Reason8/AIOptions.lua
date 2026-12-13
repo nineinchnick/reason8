@@ -17,6 +17,13 @@
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or the bot's
 --                        own controller for the whole army.
+--   other_as_fight       With army_control=player, whether the controller's
+--                        other-command class becomes an attack-move (a
+--                        labelled stopgap); on unless turned off.
+--   clamp_game_time      With army_control=player, whether the models read
+--                        any time after minute 20 as minute 20, the last
+--                        they were trained on (a labelled stopgap); on
+--                        unless turned off.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -188,6 +195,44 @@ local options = {
 				key = 'player',
 				name = 'Player',
 				desc = 'The bot\'s own controller commands every mobile army unit, as one player; BARb\'s military manager gives them no orders',
+			},
+		},
+	},
+	{
+		key = 'other_as_fight',
+		name = 'Other command as attack-move',
+		desc = 'With army control by the player models: whether the clock\'s other-command class sends the units an attack-move to the destination\'s points (a stopgap: the models do not say which command).\nkey: other_as_fight',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'An attack-move to the points',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'No order',
+			},
+		},
+	},
+	{
+		key = 'clamp_game_time',
+		name = 'Clamp game time',
+		desc = 'With army control by the player models: whether the models read any time after minute 20 as minute 20, the last they were trained on (a stopgap).\nkey: clamp_game_time',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'Minute 20 from then on',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The game time as it is',
 			},
 		},
 	},

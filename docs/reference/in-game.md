@@ -1280,9 +1280,14 @@ answers to threats are off in this mode; the pings to the team are not.
   stockpile; they count as `foreign_settings`, not as errors.
 - **What they do.** The controller's interface (`ArmyControl`,
   `ArmyController`) gives the owned units and sends a gesture, one kind of
-  order to many units in one frame, through the governor. No controller is
-  installed yet, so the army keeps what its factory gave it and stands at the
-  factory's exit, answering what comes into range by its move state.
+  order to many units in one frame, through the governor. The controller
+  installed decides every gesture with the player army models, which learned
+  from players' army orders: when to act, which units and where to
+  ([`army-control-models.md`](army-control-models.md#in-the-game)). It needs
+  the models installed by `reason8 bot build --army-control`; without them the
+  army keeps what its factory gave it and stands at the factory's exit,
+  answering what comes into range by its move state. Its two stopgaps are the
+  AI options `other_as_fight` and `clamp_game_time`, both on by default.
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and the governor's observer counts commands to them that
   the controller did not give: the governor marks the controller's own
