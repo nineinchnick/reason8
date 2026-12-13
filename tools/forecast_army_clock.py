@@ -13,6 +13,7 @@ from torch import nn
 from torch.nn import functional as functional
 
 from reason8.openings.dataset import split_of
+from reason8.replays.replay import GAME_SPEED
 from tools.army_clock import END, WIDTH
 
 HIDDEN = 32
@@ -23,7 +24,18 @@ SEED = 17
 KEYS = ["match_id", "player_slot", "start"]
 
 
-def features(rows):
+ROSTER = [
+    "finished",
+    "unfinished",
+    "arrivals",
+    "departures",
+    "completions",
+    "since_arrival",
+    "since_completion",
+]
+
+
+def features(rows, roster=False):
     # No step index, future action or recipient from the interval being scored.
     inputs = (
         rows.select(
@@ -43,6 +55,7 @@ def features(rows):
             *[(col(name) / 256).arcsinh() for name in ("dx", "dz")],
             col("last_frame").is_null().alias("no_command"),
             col("last_move_frame").is_null().alias("no_move"),
+            *([col(ROSTER).log1p()] if roster else []),
         )
         .cast(pl.Float32)
         .fill_null(0)
@@ -50,7 +63,7 @@ def features(rows):
     return inputs.to_numpy(order="c")
 
 
-def load(directory, split, device):
+def load(directory, split, device, roster=False):
     rows = pl.read_parquet(directory / split / "*.parquet").sort(KEYS)
     if any(split_of(match) != split for match in rows["match_id"].unique()):
         raise ValueError(f"Unexpected game in {split}")
@@ -65,13 +78,20 @@ def load(directory, split, device):
         )
     ):
         raise ValueError("Missing or repeated player intervals")
-    inputs = torch.tensor(features(rows), device=device).reshape(len(groups), ticks, -1)
+    inputs = torch.tensor(features(rows, roster), device=device).reshape(len(groups), ticks, -1)
     if not torch.isfinite(inputs).all():
         raise ValueError("Non-finite player history")
     target = torch.tensor(rows["label"].to_numpy(), dtype=torch.long, device=device)
     return (
         rows.select(
-            *KEYS, "map", "action_frame", "step_index", "label", "repeated", "last_move_frame"
+            *KEYS,
+            "map",
+            "action_frame",
+            "step_index",
+            "label",
+            "repeated",
+            "last_move_frame",
+            *(["finished", "unfinished"] if roster else []),
         ),
         inputs,
         target.reshape(len(groups), ticks),
@@ -90,6 +110,23 @@ class Clock(nn.Module):
         if self.memory is not None:
             values, state = self.memory(values, state)
         return self.decode(values), state
+
+
+class RosterClock(nn.Module):
+    """Adjust both MOVE scores equally so the conditional group choice stays fixed."""
+
+    def __init__(self, base):
+        super().__init__()
+        self.base = base.requires_grad_(False)
+        self.adjust = nn.Sequential(nn.Linear(len(ROSTER) + 4, 16), nn.SiLU(), nn.Linear(16, 1))
+        nn.init.zeros_(self.adjust[-1].weight)
+        nn.init.zeros_(self.adjust[-1].bias)
+
+    def forward(self, history, state=None):
+        commands, roster = history[..., : -len(ROSTER)], history[..., -len(ROSTER) :]
+        logits, state = self.base(commands, state)
+        change = self.adjust(torch.cat([roster, logits], dim=-1))
+        return torch.cat([logits[..., :2], logits[..., 2:] + change], dim=-1), state
 
 
 def run(model, data, optimizer=None, rng=None):
@@ -187,13 +224,49 @@ def print_counts(result, mode):
         )
 
 
-def fit(train, validation, memory, out):
+def timing_report(result, available):
+    """Measure MOVE probability even when no prediction clears the call threshold."""
+    reports = {}
+    first = col("last_move_frame").is_null()
+    paused = col("start") - col("last_move_frame") >= 10 * GAME_SPEED
+    probability = col("move_probability").cast(pl.Float64).clip(1e-12, 1 - 1e-12)
+    moved = col("label") >= 2
+    error = -pl.when(moved).then(probability).otherwise(1 - probability).log()
+    for name, condition in (
+        ("all", pl.lit(True)),
+        ("first", first),
+        ("restart", paused),
+        ("first_available", first & available),
+        ("first_empty", first & ~available),
+        ("restart_available", paused & available),
+    ):
+        subset = result.filter(condition)
+        reports[name] = subset.select(
+            pl.len().alias("intervals"),
+            moved.sum().alias("moves"),
+            error.mean().alias("move_loss"),
+            probability.sum().alias("expected_moves"),
+            ((col("calibrated") >= 2) & moved).sum().alias("hits"),
+        ).row(0, named=True)
+    return reports
+
+
+def fit(train, validation, memory, out, baseline=None):
     torch.manual_seed(SEED)
     rng = np.random.default_rng(SEED)
-    model = Clock(train[1].shape[-1], memory).to(train[1].device)
+    width = train[1].shape[-1]
+    if baseline:
+        base = Clock(width - len(ROSTER), memory)
+        base.load_state_dict(torch.load(baseline, map_location="cpu", weights_only=True))
+        model = RosterClock(base)
+    else:
+        model = Clock(width, memory)
+    model = model.to(train[1].device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.003)
     name = "memory" if memory else "latest"
-    report = dict(parameters=sum(p.numel() for p in model.parameters()), passes=[])
+    report = dict(
+        parameters=sum(p.numel() for p in model.parameters() if p.requires_grad), passes=[]
+    )
     print(name, report["parameters"], "parameters")
     for epoch in range(PASSES):
         start = perf_counter()
@@ -208,6 +281,15 @@ def fit(train, validation, memory, out):
     report["final_train"] = loss
     result, report["cutoffs"] = evaluate(train[0], training_scores, validation[0], scores)
     print(name, "frozen training", loss, report["cutoffs"])
+    if baseline:
+        available = (result["finished"] + result["unfinished"]) > 0
+        _, original = run(
+            model.base, (validation[0], validation[1][..., : -len(ROSTER)], validation[2])
+        )
+        _, original_train = run(model.base, (train[0], train[1][..., : -len(ROSTER)], train[2]))
+        reference, _ = evaluate(train[0], original_train, validation[0], original)
+        report["before"] = timing_report(reference, available)
+        report["after"] = timing_report(result, available)
     for mode in ("ranked", "calibrated"):
         print_counts(result, mode)
     result.write_parquet(out / f"{name}.parquet")
@@ -219,16 +301,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("windows", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument(
+        "--adjust",
+        type=Path,
+        help="Freeze the supplied command-only memory.pt and learn from army counts",
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    train, validation = (load(args.windows, split, device) for split in ("train", "validation"))
+    train, validation = (
+        load(args.windows, split, device, args.adjust is not None)
+        for split in ("train", "validation")
+    )
     if set(train[0]["match_id"]) & set(validation[0]["match_id"]):
         raise ValueError("Shared training and validation games")
     print(device, len(train[0]), len(validation[0]))
-    for memory in (False, True):
-        fit(train, validation, memory, args.out)
+    if not args.adjust:
+        fit(train, validation, False, args.out)
+    fit(train, validation, True, args.out, args.adjust)
     if device == "cuda":
         print("peak GPU bytes", torch.cuda.max_memory_allocated())
 

@@ -143,6 +143,31 @@ and 3 proposes a switch. A false switch includes calling one during a quiet
 interval. Check first orders and restarts separately because an accurate
 forecast during rapid exchanges can still miss the start of every exchange.
 
+### Include the army available to the player
+
+For an offline check of opening moves and restarts, use the same orders,
+windows and trained command history as above.
+
+```sh
+uv run python -m tools.army_clock_roster orders windows with-units
+uv run python -m tools.forecast_army_clock with-units adjusted --adjust forecasts/memory.pt
+```
+
+The extra inputs count finished and unfinished mobile army units, arrivals,
+departures and completions, plus the time since the last arrival and
+completion. The window starting at frame F sees events through F−1. A gift
+changes ownership and can bring an already finished unit. It counts as an
+arrival for the new owner.
+
+The command model stays fixed. The adjustment changes the chance of a MOVE
+while keeping the relative odds of continuing or changing groups at each
+instant. Different instants can still clear the cutoff. The report in
+`adjusted/memory.json` compares the original and updated MOVE probability
+errors on intervals up to and including the first MOVE and on intervals
+starting at least ten seconds after the last MOVE update. Lower error can mean
+correctly anticipating inactivity. Check the separate results with army units
+available and the number of actual MOVE intervals found.
+
 ## Steps
 
 `steps/<split>.parquet`, one row per army step of a player, keyed by
