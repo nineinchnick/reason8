@@ -104,6 +104,45 @@ without `selection_size`. It also skips a whole gesture if any recipient has
 two assignments or lacks a clear point. A later update never substitutes for
 an unclear first gesture. Score a step once, including all its targets.
 
+### Predict when the player acts
+
+The offline timing check uses the first 20 minutes of complete training and
+validation games. Start from an army orders directory with both splits. Use
+new output directories for each run.
+
+```sh
+uv run python -m tools.army_clock orders windows
+uv run python -m tools.forecast_army_clock windows forecasts
+```
+
+Each row covers six frames, the same interval used to group held clicks. The
+first new step in that interval gives the answer. Later steps still enter the
+player's history. A held update alone counts as no new step. A formation lists
+all its recipients together. History ends before the first frame of the
+interval, even if the player issues several commands in that interval.
+
+The model predicts four probabilities. The `label` column records what
+happened.
+
+- 0 means no new army step.
+- 1 means another kind of army command.
+- 2 means a MOVE with at least one recipient from the last MOVE, or the
+  player's first MOVE.
+- 3 means a MOVE with no recipients in common with the last MOVE.
+
+`latest` sees the last occupied interval, including the time since the last
+command and the last MOVE. `memory` also carries a learned summary of earlier
+intervals for that player. Both use the human's previous orders. Neither sees
+which units are available or what the enemy is doing.
+
+The reports compare MOVE proposals in two ways. `ranked` gives each model the
+observed total number of MOVEs and switches across validation. It measures
+ranking only. `calibrated` sets both cutoffs on training games and uses them
+unchanged. In these two columns 0 means no MOVE proposed, 2 proposes a MOVE
+and 3 proposes a switch. A false switch includes calling one during a quiet
+interval. Check first orders and restarts separately because an accurate
+forecast during rapid exchanges can still miss the start of every exchange.
+
 ## Steps
 
 `steps/<split>.parquet`, one row per army step of a player, keyed by
