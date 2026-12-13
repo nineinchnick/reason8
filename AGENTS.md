@@ -133,6 +133,9 @@ the four-tier fast-fail evaluation funnel.
 
 ## Tracking the work
 
+- Start every piece of work from the current `origin/main`: fetch, branch from
+  it, and read this file and the roadmap from it. A checkout left behind shows
+  an old phase and old rules.
 - One pinned issue, "Status", holds the milestone-level view: active bets with
   their stop rules, what long jobs are running and where, what waits on the
   maintainer, and what is parked and why. Update it when a bet starts, changes
