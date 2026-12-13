@@ -1,0 +1,501 @@
+"""The army's general: a slow network that says how much of a player's army each area of
+the map should hold, above the networks that give single orders.
+
+Its examples come from ``tools/army_general_data.py`` (one directory per game: moments,
+cells, targets, starts). `pack` turns a split's games into arrays: every moment's cells
+as a sparse list of (channel, cell, value), the player's map (`STATIC`) once per player,
+and the shares of the army's metal per cell then (`HORIZONS` 0) and later. Maps are
+placed on a `SIDE` x `SIDE` grid of cells, flipped so that the player's start is in the
+low corner; cells off the map are masked.
+
+`General` reads the cells and answers a share per cell for each later horizon. It is
+scored by the earth mover's distance (`earth_movers`): how far, in map units, the
+predicted army metal has to move on average to stand where the army stood.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from polars import col
+from scipy.optimize import linear_sum_assignment
+from torch import nn
+
+CELL = 1024
+SIDE = 12
+CELLS = SIDE * SIDE
+SECOND = 30
+#: Horizons of the targets in frames; the first is the army where it stands.
+HORIZONS = (0, 30 * SECOND, 60 * SECOND, 120 * SECOND)
+MOMENT_KINDS = ("ping", "help", "threat", "big", "loss", "sighting", "arrival")
+EVENT_CHANNELS = tuple(
+    f"event_{kind}"
+    for kind in ("ping", "help", "threat", "ally_threat", "big", "loss", "sighting", "arrival")
+)
+METAL_CHANNELS = (
+    "own_army",
+    "own_scouts",
+    "ally_army",
+    "ally_structures",
+    "enemy_army",
+    "enemy_structures",
+    "lost_metal",
+    "own_structures",
+)
+COUNT_CHANNELS = (
+    "ally_extractors",
+    "damaged",
+    "enemy_radar",
+    "enemy_players",
+    "own_builders",
+    "own_commander",
+    "own_extractors",
+)
+#: The player's own army where it stands now: hidden in part of the training examples.
+OWN_ARMY = ("own_army", "own_share")
+CELL_CHANNELS = (*METAL_CHANNELS, *COUNT_CHANNELS, "own_share", *EVENT_CHANNELS)
+STATIC = (
+    "on_map",
+    "x",
+    "z",
+    "front",
+    "own_start",
+    "ally_starts",
+    "across_start",
+    "enemy_starts",
+    "metal_spots",
+)
+GLOBAL = ("minute", "army_metal", "army_units", "scout_metal", "tick", *MOMENT_KINDS, "hidden")
+CHANNELS = (*CELL_CHANNELS, *STATIC, *GLOBAL)
+#: A player's army moved when this share of its metal stands elsewhere later.
+MOVED = 0.10
+#: Shares of the way from the player's side to the enemy's: the enemy half and the middle,
+#: as the measures of the live army controller count them.
+ENEMY_HALF = 0.6
+MIDDLE = 0.4
+
+
+def mirrored(map_name: str, x: np.ndarray, z: np.ndarray, size: tuple[int, int]):
+    """A start's counterpart across the front: the maps' layouts match after a reflection
+    over their midline (z on All That Glitters, x on Rosetta, the diagonal on Isthmus)."""
+    width, height = size
+    if map_name.startswith("All That Glitters"):
+        return x, height - z
+    if map_name.startswith("Rosetta"):
+        return width - x, z
+    if map_name.startswith("Supreme Isthmus"):
+        return z, x
+    raise ValueError(f"No front known for {map_name}")
+
+
+def across_front(map_name: str, starts: pl.DataFrame, size: tuple[int, int]) -> dict[int, int]:
+    """Each team's opponent across the front: the enemy start nearest to its mirrored
+    start, paired one to one between the two ally teams."""
+    pairs = {}
+    teams = starts.partition_by("ally_team", as_dict=True)
+    keys = sorted(teams)
+    if len(keys) != 2:
+        return pairs
+    first, second = teams[keys[0]], teams[keys[1]]
+    mirror_x, mirror_z = mirrored(map_name, first["x"].to_numpy(), first["z"].to_numpy(), size)
+    cost = (mirror_x[:, None] - second["x"].to_numpy()[None]) ** 2 + (
+        mirror_z[:, None] - second["z"].to_numpy()[None]
+    ) ** 2
+    rows, columns = linear_sum_assignment(cost)
+    for row, column in zip(rows, columns, strict=True):
+        one, other = int(first["team"][int(row)]), int(second["team"][int(column)])
+        pairs[one], pairs[other] = other, one
+    return pairs
+
+
+@dataclass
+class Packed:
+    """A split's moments as arrays (module docs). `offsets` index the sparse cells of each
+    moment; `player` gives each moment's row of `static`."""
+
+    moments: pl.DataFrame
+    offsets: np.ndarray
+    channel: np.ndarray
+    cell: np.ndarray
+    value: np.ndarray
+    static: np.ndarray
+    player: np.ndarray
+    globals: np.ndarray
+    targets: np.ndarray
+    scouts: np.ndarray
+
+    def save(self, path: Path) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+        self.moments.write_parquet(path / "moments.parquet")
+        arrays = {name: getattr(self, name) for name in self.__dataclass_fields__}
+        del arrays["moments"]
+        np.savez(path / "arrays.npz", **arrays)
+
+    @classmethod
+    def load(cls, path: Path, skip: tuple[str, ...] = ()) -> Packed:
+        """A saved split; the arrays named in `skip` are left empty, to save memory."""
+        arrays = np.load(path / "arrays.npz")
+        loaded = {name: np.empty(0) if name in skip else arrays[name] for name in arrays.files}
+        return cls(pl.read_parquet(path / "moments.parquet"), **loaded)
+
+
+def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Packed:
+    """The games `matches` of a split's directory of examples as one `Packed`."""
+    parts = [_pack_game(directory / str(match), metal_spots) for match in matches]
+    moments = pl.concat([part["moments"] for part in parts])
+    counts = np.concatenate([part["counts"] for part in parts])
+    offsets = np.zeros(len(counts) + 1, np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
+    return Packed(
+        moments=moments,
+        offsets=offsets,
+        channel=np.concatenate([part["channel"] for part in parts]),
+        cell=np.concatenate([part["cell"] for part in parts]),
+        value=np.concatenate([part["value"] for part in parts]),
+        static=np.concatenate([part["static"] for part in parts]),
+        player=np.concatenate(
+            [part["player"] + base for part, base in zip(parts, player_base, strict=True)]
+        ),
+        globals=np.concatenate([part["globals"] for part in parts]),
+        targets=np.concatenate([part["targets"] for part in parts]),
+        scouts=np.concatenate([part["scouts"] for part in parts]),
+    )
+
+
+def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
+    moments = pl.read_parquet(directory / "moments.parquet").sort("team", "frame")
+    starts = pl.read_parquet(directory / "starts.parquet")
+    map_name = moments["map"][0]
+    columns, rows = int(moments["columns"][0]), int(moments["rows"][0])
+    size = (columns * CELL, rows * CELL)
+    across = across_front(map_name, starts, size)
+    teams = sorted(moments["team"].unique().to_list())
+    team_row = {team: index for index, team in enumerate(teams)}
+    spots = metal_spots.filter(col("map") == map_name)
+    flips = {}
+    static = np.zeros((len(teams), len(STATIC), CELLS), np.float16)
+    by_team = {row["team"]: row for row in starts.iter_rows(named=True)}
+    for team in teams:
+        own = by_team.get(team)
+        flip_x = own is not None and own["x"] > size[0] / 2
+        flip_z = own is not None and own["z"] > size[1] / 2
+        flips[team] = (flip_x, flip_z)
+        static[team_row[team]] = _static(
+            own, starts, across.get(team), spots, columns, rows, flips[team]
+        )
+    moments = moments.with_row_index("moment")
+    index = moments.select("moment", "team", "frame")
+
+    def canonical(frame: pl.DataFrame) -> np.ndarray:
+        flip = frame["team"].map_elements(lambda team: flips[team][0], pl.Boolean).to_numpy()
+        flip_z = frame["team"].map_elements(lambda team: flips[team][1], pl.Boolean).to_numpy()
+        cx = frame["cx"].to_numpy()
+        cz = frame["cz"].to_numpy()
+        cx = np.where(flip, columns - 1 - cx, cx)
+        cz = np.where(flip_z, rows - 1 - cz, cz)
+        return (cz * SIDE + cx).astype(np.int16)
+
+    cells = pl.read_parquet(directory / "cells.parquet").join(index, on=["team", "frame"])
+    cells = cells.join(moments.select("moment", col("metal").alias("army")), on="moment")
+    share = cells.filter(col("name") == "own_army").with_columns(
+        name=pl.lit("own_share"), value=(col("value") / col("army")).cast(pl.Float32)
+    )
+    cells = pl.concat([cells, share]).with_columns(
+        value=pl.when(col("name").is_in(METAL_CHANNELS))
+        .then((col("value") / 100).log1p())
+        .when(col("name").is_in(COUNT_CHANNELS))
+        .then(col("value").log1p())
+        .otherwise(col("value"))
+    )
+    channel_index = {name: index for index, name in enumerate(CELL_CHANNELS)}
+    cells = cells.with_columns(
+        channel=col("name").replace_strict(channel_index, return_dtype=pl.Int8)
+    ).sort("moment")
+    counts = np.bincount(cells["moment"].to_numpy(), minlength=len(moments))
+
+    targets = np.zeros((len(moments), len(HORIZONS), CELLS), np.float32)
+    scouts = np.zeros((len(moments), 2, CELLS), np.float32)
+    placed = pl.read_parquet(directory / "targets.parquet").join(index, on=["team", "frame"])
+    horizon_index = {frame: index for index, frame in enumerate(HORIZONS)}
+    army = placed.filter(~col("is_scout"))
+    np.add.at(
+        targets,
+        (
+            army["moment"].to_numpy(),
+            army["horizon"].replace_strict(horizon_index).to_numpy(),
+            canonical(army),
+        ),
+        army["metal"].to_numpy(),
+    )
+    targets /= np.maximum(targets.sum(axis=2, keepdims=True), 1e-6)
+    scouting = placed.filter(col("is_scout") & col("horizon").is_in([0, 60 * SECOND]))
+    np.add.at(
+        scouts,
+        (
+            scouting["moment"].to_numpy(),
+            (scouting["horizon"] > 0).cast(pl.Int8).to_numpy(),
+            canonical(scouting),
+        ),
+        scouting["metal"].to_numpy(),
+    )
+    scout_metal = scouts[:, 0].sum(axis=1)
+    scouts /= np.maximum(scouts.sum(axis=2, keepdims=True), 1e-6)
+
+    kinds = moments["kinds"].to_list()
+    globals_ = np.zeros((len(moments), len(GLOBAL)), np.float32)
+    globals_[:, 0] = moments["frame"].to_numpy() / (20 * 60 * SECOND)
+    globals_[:, 1] = np.log1p(moments["metal"].to_numpy() / 1000)
+    globals_[:, 2] = np.log1p(moments["units"].to_numpy()) / 5
+    globals_[:, 3] = np.log1p(scout_metal / 100)
+    globals_[:, 4] = moments["tick"].to_numpy()
+    for offset, kind in enumerate(MOMENT_KINDS):
+        globals_[:, 5 + offset] = [kind in listed for listed in kinds]
+    flipped = moments["team"].map_elements(
+        lambda team: flips[team][0] * 1 + flips[team][1] * 2, pl.Int8
+    )
+    return {
+        "moments": moments.drop("moment").with_columns(flips=flipped),
+        "counts": counts,
+        "channel": cells["channel"].to_numpy(),
+        "cell": canonical(cells),
+        "value": cells["value"].to_numpy().astype(np.float16),
+        "static": static,
+        "player": moments["team"].replace_strict(team_row).to_numpy().astype(np.int32),
+        "globals": globals_.astype(np.float16),
+        "targets": targets.astype(np.float16),
+        "scouts": scouts.astype(np.float16),
+    }
+
+
+def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
+    """A player's map: which cells are on it, where they are, how far towards the enemy,
+    the starts and the metal spots."""
+    flip_x, flip_z = flips
+    planes = np.zeros((len(STATIC), SIDE, SIDE), np.float32)
+    cx, cz = np.meshgrid(np.arange(columns), np.arange(rows))
+    centre_x, centre_z = (cx + 0.5) * CELL, (cz + 0.5) * CELL
+
+    def place(plane: int, map_x: np.ndarray, map_z: np.ndarray, values) -> None:
+        column = np.clip((np.asarray(map_x) // CELL).astype(int), 0, columns - 1)
+        row = np.clip((np.asarray(map_z) // CELL).astype(int), 0, rows - 1)
+        column = columns - 1 - column if flip_x else column
+        row = rows - 1 - row if flip_z else row
+        np.add.at(planes[plane], (row, column), values)
+
+    def grid(plane: int, values: np.ndarray) -> None:
+        values = values[:, ::-1] if flip_x else values
+        values = values[::-1, :] if flip_z else values
+        planes[plane, :rows, :columns] = values
+
+    grid(0, np.ones((rows, columns)))
+    grid(1, np.where(flip_x, columns - 1 - cx, cx) / SIDE)
+    grid(2, np.where(flip_z, rows - 1 - cz, cz) / SIDE)
+    if own is not None:
+        friends = starts.filter(col("ally_team") == own["ally_team"])
+        enemies = starts.filter(col("ally_team") != own["ally_team"])
+
+        def nearest(group: pl.DataFrame) -> np.ndarray:
+            return np.sqrt(
+                (centre_x[..., None] - group["x"].to_numpy()) ** 2
+                + (centre_z[..., None] - group["z"].to_numpy()) ** 2
+            ).min(axis=-1)
+
+        if len(enemies):
+            to_own, to_enemy = nearest(friends), nearest(enemies)
+            grid(3, to_own / np.maximum(to_own + to_enemy, 1))
+        place(4, [own["x"]], [own["z"]], 1)
+        others = friends.filter(col("team") != own["team"])
+        place(5, others["x"].to_numpy(), others["z"].to_numpy(), 1)
+        opponent = enemies.filter(col("team") == across) if across is not None else enemies.head(0)
+        place(6, opponent["x"].to_numpy(), opponent["z"].to_numpy(), 1)
+        rest = enemies.filter(col("team") != across) if across is not None else enemies
+        place(7, rest["x"].to_numpy(), rest["z"].to_numpy(), 1)
+    place(8, spots["x"].to_numpy(), spots["z"].to_numpy(), 1)
+    planes[8] = np.log1p(planes[8])
+    return planes.reshape(len(STATIC), CELLS).astype(np.float16)
+
+
+class OnDevice:
+    """A `Packed` split held on a device, giving dense batches of inputs."""
+
+    def __init__(self, packed: Packed, device: torch.device) -> None:
+        self.device = device
+        self.size = len(packed.moments)
+        self.offsets = torch.from_numpy(packed.offsets).to(device)
+        # kept small on the device and widened a batch at a time
+        self.channel = torch.from_numpy(packed.channel.astype(np.int16)).to(device)
+        self.cell = torch.from_numpy(packed.cell).to(device)
+        self.value = torch.from_numpy(packed.value).to(device)
+        self.static = torch.from_numpy(packed.static).to(device)
+        self.player = torch.from_numpy(packed.player.astype(np.int64)).to(device)
+        self.globals = torch.from_numpy(packed.globals).to(device)
+        self.targets = torch.from_numpy(packed.targets).to(device)
+
+    def inputs(
+        self,
+        moments: torch.Tensor,
+        hidden: torch.Tensor | None = None,
+        events: bool = True,
+        home: torch.Tensor | None = None,
+        layout: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Dense inputs of `moments` (`CHANNELS` x `CELLS`); where `hidden`, without the
+        player's army where it stands. Without `events`, the events and the moments' kinds
+        are left out. Where `home`, the player's and the allies' army stand at their
+        starts (`at_home`). With `layout` (which moments, the player's and the allies'
+        army per cell), the army stands as given (`replace_army`)."""
+        batch = len(moments)
+        starts = self.offsets[moments]
+        counts = self.offsets[moments + 1] - starts
+        rows = torch.repeat_interleave(torch.arange(batch, device=self.device), counts)
+        first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
+        entries = torch.repeat_interleave(starts, counts) + (
+            torch.arange(len(rows), device=self.device) - first
+        )
+        cells = torch.zeros(batch, len(CELL_CHANNELS), CELLS, device=self.device)
+        channels = self.channel[entries].long()
+        cells[rows, channels, self.cell[entries].long()] = self.value[entries].float()
+        globals_ = self.globals[moments].float().clone()
+        static = self.static[self.player[moments]].float()
+        if home is not None:
+            at_home(cells, static, globals_, home)
+        if layout is not None:
+            replace_army(cells, globals_, *layout)
+        if hidden is not None:
+            for name in OWN_ARMY:
+                cells[:, CELL_CHANNELS.index(name)] *= (~hidden)[:, None]
+            globals_[:, GLOBAL.index("hidden")] = hidden.float()
+        if not events:
+            for name in EVENT_CHANNELS:
+                cells[:, CELL_CHANNELS.index(name)] = 0
+            for kind in MOMENT_KINDS:
+                globals_[:, GLOBAL.index(kind)] = 0
+        broadcast = globals_[:, :, None].expand(-1, -1, CELLS)
+        return torch.cat([cells, static, broadcast], dim=1).view(batch, len(CHANNELS), SIDE, SIDE)
+
+    def on_map(self, moments: torch.Tensor) -> torch.Tensor:
+        return self.static[self.player[moments], STATIC.index("on_map")] > 0
+
+
+def at_home(cells: torch.Tensor, static: torch.Tensor, globals_: torch.Tensor, home) -> None:
+    """The state a team of bots that never leaves its base shows: where `home`, the
+    player's army, all of it, at the player's start, and the allies' army, as much as
+    there is, shared out over the allies' starts."""
+    own_start = static[:, STATIC.index("own_start")]
+    ally_starts = static[:, STATIC.index("ally_starts")]
+    replace_army(cells, globals_, home, own_start, ally_starts)
+
+
+def replace_army(cells, globals_, chosen, own_layout, ally_layout) -> None:
+    """Where `chosen`, the player's army stands as `own_layout` and the allies' as
+    `ally_layout` (shares or weights per cell), each as much army as there is."""
+    own_army = CELL_CHANNELS.index("own_army")
+    own_share = CELL_CHANNELS.index("own_share")
+    ally_army = CELL_CHANNELS.index("ally_army")
+    own_layout = own_layout / own_layout.sum(1, keepdim=True).clamp_min(1e-6)
+    ally_layout = ally_layout / ally_layout.sum(1, keepdim=True).clamp_min(1e-6)
+    metal = torch.expm1(globals_[:, GLOBAL.index("army_metal")]) * 1000
+    allies = (torch.expm1(cells[:, ally_army]) * 100).sum(1)
+    chosen = chosen[:, None]
+    cells[:, own_share] = torch.where(chosen, own_layout, cells[:, own_share])
+    cells[:, own_army] = torch.where(
+        chosen, torch.log1p(own_layout * metal[:, None] / 100), cells[:, own_army]
+    )
+    cells[:, ally_army] = torch.where(
+        chosen, torch.log1p(ally_layout * allies[:, None] / 100), cells[:, ally_army]
+    )
+
+
+class Block(nn.Module):
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.first = nn.Conv2d(width, width, 3, padding=1)
+        self.second = nn.Conv2d(width, width, 3, padding=1)
+        self.context = nn.Linear(width, width)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # the mean over the map lets a cell see the whole map in one block
+        context = self.context(x.mean(dim=(2, 3)))[:, :, None, None]
+        return x + self.second(torch.relu(self.first(torch.relu(x)) + context))
+
+
+class General(nn.Module):
+    """Convolutions over the map, each block with the map's mean added, and a share per
+    cell for each later horizon."""
+
+    def __init__(self, width: int = 32, blocks: int = 4) -> None:
+        super().__init__()
+        self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
+        self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
+        self.head = nn.Conv2d(width, len(HORIZONS) - 1, 1)
+
+    def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
+        """Log-shares, batch x later horizons x `CELLS`."""
+        logits = self.head(torch.relu(self.blocks(self.stem(inputs)))).flatten(2)
+        logits = logits.masked_fill(~on_map[:, None, :], float("-inf"))
+        return torch.log_softmax(logits, dim=2)
+
+
+def cell_distances(device: torch.device) -> torch.Tensor:
+    """Map units between the centres of every two cells of the grid."""
+    cz, cx = torch.meshgrid(torch.arange(SIDE), torch.arange(SIDE), indexing="ij")
+    points = torch.stack([cx.flatten(), cz.flatten()], 1).float() * CELL
+    return torch.cdist(points, points).to(device)
+
+
+def earth_movers(
+    predicted: torch.Tensor,
+    actual: torch.Tensor,
+    distances: torch.Tensor,
+    epsilon: float = 50.0,
+    iterations: int = 400,
+) -> torch.Tensor:
+    """The earth mover's distance between two batches of shares per cell, in map units,
+    by Sinkhorn's iterations with a small entropy (`epsilon` map units): the average
+    distance the predicted metal has to move to stand as the actual does."""
+    predicted = predicted.float().clamp_min(0)
+    actual = actual.float().clamp_min(0)
+    predicted = predicted / predicted.sum(1, keepdim=True)
+    actual = actual / actual.sum(1, keepdim=True)
+    kernel = -distances.float() / epsilon
+    log_p = predicted.clamp_min(1e-30).log()
+    log_q = actual.clamp_min(1e-30).log()
+    f = torch.zeros_like(log_p)
+    g = torch.zeros_like(log_q)
+    for _ in range(iterations):
+        f = log_p - torch.logsumexp(kernel[None] + g[:, None, :], dim=2)
+        g = log_q - torch.logsumexp(kernel[None] + f[:, :, None], dim=1)
+    plan = torch.exp(f[:, :, None] + kernel[None] + g[:, None, :])
+    plan = plan * (predicted > 0)[:, :, None] * (actual > 0)[:, None, :]
+    return (plan * distances.float()[None]).sum((1, 2))
+
+
+@torch.no_grad()
+def transport_potentials(
+    predicted: torch.Tensor,
+    actual: torch.Tensor,
+    distances: torch.Tensor,
+    epsilon: float = 200.0,
+    iterations: int = 100,
+) -> torch.Tensor:
+    """How much the earth mover's distance grows per unit of predicted share in each
+    cell: the first potential of Sinkhorn's iterations, centred. Its product with the
+    predicted shares has the distance's gradient, without differentiating the
+    iterations. The iterations scale rather than take logarithms, which is fast; the
+    entropy `epsilon` is large enough (map units) for the kernel to stay above zero
+    across the whole grid in single precision."""
+    kernel = torch.exp(-distances.float() / epsilon)
+    p = predicted.float().clamp_min(1e-12)
+    q = actual.float()
+    v = torch.ones_like(q)
+    for _ in range(iterations):
+        u = p / (v @ kernel.T).clamp_min(1e-30)
+        v = q / (u @ kernel).clamp_min(1e-30)
+    potential = epsilon * torch.log(u)
+    potential = torch.nan_to_num(potential, nan=0.0, posinf=0.0, neginf=0.0)
+    return potential - (potential * predicted).sum(1, keepdim=True)
