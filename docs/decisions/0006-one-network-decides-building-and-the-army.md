@@ -43,6 +43,18 @@ AlphaStar read the state with one network and decided every kind of action
 from heads on top of it
 ([`replay-learning.md`](../research/replay-learning.md)).
 
+Players decide the army at two speeds. Every few seconds they send a group to
+a point, and they re-click the same group on its way there; over half a minute
+or more they decide which part of the map their army holds. A click-level
+model that learns only the next click learns mostly to resend units to their
+earlier point. Fed its own short orders in the game, it kept the army at home:
+the army's metal was never on the enemy's half in any minute of the first
+games, against 2-13% for players
+([`army-general.md`](../research/army-general.md)). Which areas need army also
+depends on the team: the player across the front makes about half of the first
+hits on a player's extractors, and facing two or three opponents in one place
+costs about 10 points more of the local force than facing one.
+
 Team games are where the bot is wanted and where the data is: Large Team (8
 against 8) is the biggest queue, one game holds 16 players' decisions, and on
 popular team maps each start position has an established opening meta
@@ -99,6 +111,34 @@ so that the choices of one game belong together. The bot plays it trained
 without that summary: it adds nothing measurable to predicting orders, and how
 to summarise a strategy so that it does is not settled
 ([`neural-policy.md`](../research/neural-policy.md)).
+
+### The army's general
+
+The army is decided at two levels. Above the click-level models a **general**
+decides, for the player's whole army, the share of its metal each area of the
+map should hold. The models below it decide which units go where, with the
+general's areas as their destination input.
+
+- **When it decides:** every 30 s of game time, and when something happens
+  that the team knows of: a teammate pings the map or asks for help, a threat
+  to the player opens, a big fight starts near the team, the player loses an
+  extractor or a builder, the team first sees enemy army in an area, or the
+  player's army arrives somewhere. Events within 5 s of each other are one
+  moment.
+- **What it reads, per area:** the player's own, allied and seen enemy army
+  metal, enemy radar blips, how many enemy players are seen there, the
+  player's extractors, builders and structures and the allies', damage and
+  losses taken lately, the recent events there with their age, the public
+  starts (own, allies', the opponent across the front), the metal spots; and
+  game time and the size of the army. Only what the player's team could know.
+- **What it learns from:** where the player's army stood a fixed time later,
+  from the re-simulated state, not from clicks, so that re-clicks and orders
+  replaced on the way do not count.
+- **How it is judged:** on the moments the army moved, against "the army stays
+  where it is", by how far the predicted army metal has to move to stand where
+  the army stood, and by how much of it goes to the enemy's half.
+
+Scouts are not part of the army it places.
 
 ### The army head
 
@@ -176,9 +216,9 @@ The existing threat responder works as follows.
   [`evaluation.md`](../reference/evaluation.md).
 - The army head cannot pull back units after a threat closes: BARb's manager
   has them again by then.
-- Separate models coordinated by a strategist above them are not built. Which
-  areas to hold, attacking, scouting and team play (answering help requests,
-  following a captain) come as further heads or inputs of this network.
+- Which areas to hold is the general's. Attacking a target, scouting and team
+  play (answering help requests, following a captain) come as further heads or
+  inputs of this network.
 - Revisit combining into a single shared backbone once both the builder policy
   and army model independently beat stock BARb and show clear evidence that
   cross-domain coordination requires shared weights rather than shared inputs.
