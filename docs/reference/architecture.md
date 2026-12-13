@@ -419,3 +419,24 @@ Strategy input, "no strategy"
 
 Stop rule
 : The result, named before an experiment, that would end it.
+
+General
+: The slow army network that says how much of a player's army each area of the
+  map should hold, every 30 s and when something happens. The faster army
+  networks decide which units go where.
+
+Convolutional network
+: A network that reads a map cut into a grid of cells and computes, for every
+  cell, from that cell and its neighbours, the same way everywhere on the map.
+  Stacking a few such steps lets a cell see further.
+
+Earth mover's distance
+: How far, on average, the predicted army metal would have to travel to stand
+  as the real army did, in map units. It is small when a prediction is near
+  but not exactly right, unlike scores that only count the right cells.
+  Sinkhorn's iterations compute it approximately and quickly.
+
+Teacher forcing, drift
+: Teacher forcing runs a model on what players really did before each
+  decision. Drift is what happens when it is fed its own earlier answers
+  instead, situations unlike its training, so that errors add up.
