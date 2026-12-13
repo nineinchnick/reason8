@@ -175,7 +175,7 @@ native_sources=(
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h"
 	"$here/ArmyAnswers.cpp" "$here/Events.h" "$here/Events.cpp"
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
-	"$here/Sha256.h"
+	"$here/Sha256.h" "$here/UnitClasses.h"
 	"$ort_dir/include/onnxruntime_c_api.h"
 	"$ort_dir/include/onnxruntime_error_code.h"
 	"$ort_dir/include/onnxruntime_ep_c_api.h"

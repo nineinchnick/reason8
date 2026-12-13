@@ -11,6 +11,7 @@
 #include "LiveEntities.h"
 #include "Model.h"
 #include "TeamPings.h"
+#include "UnitClasses.h"
 
 #include "CircuitAI.h"
 #include "map/MapManager.h"
@@ -66,12 +67,6 @@ constexpr bool ARMY_DEFAULT_ON = false;
 /* Whether the bot pings its team about big fights when the AI option
  * team_pings is not given. */
 constexpr bool PINGS_DEFAULT_ON = true;
-/* The classes of unit types when no army model gives them, told from the
- * engine's unit defs by the rules of reason8.analysis.unit_classes; the army's
- * ground classes are not told apart (raiders, assault and artillery are all
- * assault), since only what is army matters to the threats. */
-const std::vector<std::string> ENGINE_CLASS_NAMES = {
-	"commander", "builder", "factory", "scout", "assault", "antiair", "support", "air", "naval", "defence", "structure", "other"};
 /* Units taken for an answer go back to BARb's manager at the latest this long
  * after they were first taken, whether or not the threat is still open. */
 constexpr int ANSWER_LONGEST = 150 * army::SECOND;
@@ -637,92 +632,11 @@ private:
 		const char* name = engine->UnitDef_getName(Id(), defId);
 		facts.name = name == nullptr ? "" : name;
 		facts.type = network ? network->TypeIndex(facts.name) : -1;
-		facts.unitClass = network ? network->ClassOf(facts.type) : EngineClass(defId);
+		facts.unitClass = network ? network->ClassOf(facts.type) : EngineUnitClass(Engine(), Id(), defId);
 		facts.metal = metalId < 0 ? 0.f : engine->UnitDef_getCost(Id(), defId, metalId);
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
 		facts.critter = facts.name.rfind("critter_", 0) == 0;
 		return defFacts.emplace(defId, facts).first->second;
-	}
-
-	/* The class of a unit type among ENGINE_CLASS_NAMES, from its unit def
-	 * (reason8.analysis.unit_classes.unit_class). */
-	int EngineClass(int defId) const
-	{
-		const SSkirmishAICallback* engine = Engine();
-		const auto index = [](const char* name) {
-			return static_cast<int>(std::find(ENGINE_CLASS_NAMES.begin(), ENGINE_CLASS_NAMES.end(), name) - ENGINE_CLASS_NAMES.begin());
-		};
-		std::map<std::string, std::string> custom;
-		const int size = engine->UnitDef_getCustomParams(Id(), defId, nullptr, nullptr);
-		if (size > 0) {
-			std::vector<const char*> keys(size), values(size);
-			engine->UnitDef_getCustomParams(Id(), defId, keys.data(), values.data());
-			for (int at = 0; at < size; ++at) {
-				if (keys[at] != nullptr && values[at] != nullptr) {
-					custom[keys[at]] = values[at];
-				}
-			}
-		}
-		const auto param = [&custom](const char* key) {
-			const auto found = custom.find(key);
-			return found == custom.end() ? std::string() : found->second;
-		};
-		const std::string commander = param("iscommander");
-		if (!commander.empty() && commander != "0" && commander != "false") {
-			return index("commander");
-		}
-		const bool moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
-		// the weapons that fight: not those some units carry to aim or to show a
-		// range, nor melee ones (unit_classes._weapons)
-		bool armed = false;
-		const int mounts = engine->UnitDef_getWeaponMounts(Id(), defId);
-		for (int mount = 0; mount < mounts && !armed; ++mount) {
-			const int weaponDef = engine->UnitDef_WeaponMount_getWeaponDef(Id(), defId, mount);
-			if (weaponDef < 0) {
-				continue;
-			}
-			const char* weaponName = engine->WeaponDef_getName(Id(), weaponDef);
-			const char* weaponType = engine->WeaponDef_getType(Id(), weaponDef);
-			std::string lowered = weaponName == nullptr ? "" : weaponName;
-			std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
-			armed = lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
-				&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0);
-		}
-		const bool antiAir = param("unitgroup") == "aa";
-		if (engine->UnitDef_getBuildSpeed(Id(), defId) > 0.f) {
-			return !moves && engine->UnitDef_getBuildOptions(Id(), defId, nullptr, 0) > 0 ? index("factory") : index("builder");
-		}
-		if (!moves) {
-			return armed ? index("defence") : index("structure");
-		}
-		if (engine->UnitDef_isAbleToFly(Id(), defId)) {
-			return index("air");
-		}
-		const char* moveName = engine->UnitDef_isMoveDataAvailable(Id(), defId) ? engine->UnitDef_MoveData_getName(Id(), defId) : nullptr;
-		std::string movement = moveName == nullptr ? "" : moveName;
-		std::transform(movement.begin(), movement.end(), movement.begin(), [](unsigned char c) { return std::toupper(c); });
-		if (movement.rfind("BOAT", 0) == 0 || movement.rfind("UBOAT", 0) == 0) {
-			return index("naval");
-		}
-		// a category whose name has "scout" in it, read without creating one
-		// (Game_getCategoryFlag would)
-		const unsigned int categories = static_cast<unsigned int>(engine->UnitDef_getCategory(Id(), defId));
-		for (unsigned int bit = 1; bit != 0; bit <<= 1) {
-			if ((categories & bit) == 0) {
-				continue;
-			}
-			char name[64] = {0};
-			engine->Game_getCategoryName(Id(), static_cast<int>(bit), name, sizeof(name));
-			std::string lowered = name;
-			std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
-			if (lowered.find("scout") != std::string::npos) {
-				return index("scout");
-			}
-		}
-		if (!armed) {
-			return index("support");
-		}
-		return antiAir ? index("antiair") : index("assault");
 	}
 
 	std::vector<int> EnemyIds() const
