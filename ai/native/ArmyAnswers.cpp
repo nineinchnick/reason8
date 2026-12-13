@@ -161,6 +161,11 @@ public:
 				.Str("text", std::string("unknown value of the AI option army_control: ") + option);
 		}
 		const std::string path = Folder() + "/" + ARMY_FILE;
+		if (mode == ArmyControlMode::PLAYER) {
+			Log("off (the AI option army_control=player): the bot's own controller has the army");
+			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control=player)");
+			return false;
+		}
 		if (mode != ArmyControlMode::THREATS) {
 			Log("off (the AI option army_control): BARb's military manager keeps the army");
 			Event(events::Kind::notice).Str("code", "army_off").Str("text", "off (the AI option army_control)");
@@ -202,7 +207,7 @@ public:
 		}
 		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
-		SetCommandObserver(Id(), [this](int frame, int topic, const void* data) { CommandSent(frame, topic, data); });
+		SetCommandObserver(Id(), [this](int frame, int topic, const void* data, bool) { CommandSent(frame, topic, data); });
 		Log("model " + network->Name() + " (the army model) from " + ARMY_FILE + ": " + std::to_string(network->Weights())
 			+ " weights, " + (loaded ? "read in " + Number(seconds) + " s, " + Number(network->Bytes() / 1e6) + " MB"
 			                         : "shared with an AI of this process")
@@ -2017,11 +2022,13 @@ ArmyAnswers* Find(int skirmishAIId)
 
 void StartArmy(CCircuitAI* circuit, ArmyWorld* world)
 {
+	StartArmyControl(circuit);
 	armies[circuit->GetSkirmishAIId()] = std::make_unique<ArmyAnswers>(circuit, world);
 }
 
 void ArmyUpdate(int skirmishAIId, int frame)
 {
+	ArmyControlUpdate(skirmishAIId, frame);
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->Update(frame);
 	}
@@ -2064,6 +2071,7 @@ void ArmyEnemyDestroyed(int skirmishAIId, int enemyId)
 
 void ArmyUnitCreated(int skirmishAIId, int unitId)
 {
+	ArmyControlUnitCreated(skirmishAIId, unitId);
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->UnitCreated(unitId);
 	}
@@ -2071,6 +2079,7 @@ void ArmyUnitCreated(int skirmishAIId, int unitId)
 
 void ReleaseArmy(int skirmishAIId)
 {
+	ReleaseArmyControl(skirmishAIId);
 	const auto found = armies.find(skirmishAIId);
 	if (found == armies.end()) {
 		return;

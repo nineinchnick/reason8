@@ -300,3 +300,44 @@ def test_legacy_opening_over_parses_from_event_file_and_engine_log(tmp_path):
     )
     assert from_log is not None and from_log.kind == "opening_over"
     assert from_log.factories == 1 and from_log.extractors == 3
+
+
+def test_army_control_totals_make_a_game_invalid_when_a_unit_leaves_the_task():
+    records = [
+        events.make(
+            "control_totals",
+            27000,
+            2,
+            taken=40,
+            left=0,
+            gone=12,
+            held_at_end=28,
+            withdrawn=1,
+            foreign_orders=0,
+            foreign_settings=3,
+            move_failed=0,
+            gestures=0,
+            orders_given=0,
+        ),
+        events.make(
+            "control_totals",
+            27000,
+            3,
+            taken=40,
+            left=2,
+            gone=0,
+            held_at_end=38,
+            withdrawn=0,
+            foreign_orders=1,
+            foreign_settings=0,
+            move_failed=4,
+            gestures=0,
+            orders_given=0,
+        ),
+    ]
+    found = check.check_events(events.GameEvents("events", [], records))
+    assert found["control_by_team"][2]["held_at_end"] == 28
+    assert found["errors"] == [
+        "army control of team 3: 2 units left the task",
+        "army control of team 3: 1 orders to its units from elsewhere",
+    ]

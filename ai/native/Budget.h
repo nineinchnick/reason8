@@ -229,7 +229,7 @@ struct Tally {
 	long sentLater = 0;   // held, then sent
 	long deferred = 0;    // held at least one frame
 	long collapsed = 0;   // held, then replaced by a newer order to the same unit
-	long withdrawn = 0;   // unsent on unit loss or id reuse, including cleanup after loss
+	long withdrawn = 0;   // unsent on unit loss, id reuse or a new owner of the unit's orders
 	long expired = 0;     // direct army moves past their deadline before dispatch
 	long dropped = 0;     // kept for older logs that reported queue evictions
 	long failed = 0;      // held, then refused by the engine (the unit was gone)
@@ -374,6 +374,34 @@ public:
 			Count([](Tally& tally) { ++tally.withdrawn; });
 		}
 		heldByUnit.erase(found);
+	}
+
+	/* A unit's orders that a new order without shift would replace
+	 * (`collapsible`) are no longer wanted: its new owner gives its own. Its
+	 * settings stay held. Returns how many were withdrawn. */
+	int WithdrawOrders(int unitId)
+	{
+		const auto found = heldByUnit.find(unitId);
+		if (found == heldByUnit.end()) {
+			return 0;
+		}
+		int withdrawn = 0;
+		auto& orders = found->second;
+		for (auto it = orders.begin(); it != orders.end();) {
+			auto order = *it;
+			if (!order->collapsible) {
+				++it;
+				continue;
+			}
+			it = orders.erase(it);
+			held[order->highPriority].erase(order);
+			Count([](Tally& tally) { ++tally.withdrawn; });
+			++withdrawn;
+		}
+		if (orders.empty()) {
+			heldByUnit.erase(found);
+		}
+		return withdrawn;
 	}
 
 	std::size_t Held() const { return held[0].size() + held[1].size(); }

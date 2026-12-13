@@ -1,19 +1,49 @@
 /* Reason8 army control: who commands the army, the AI option `army_control`
- * (ADR 0006). GPL-2.0-or-later.
+ * (ADR 0006), and in `player` mode the units the bot's own controller
+ * commands. GPL-2.0-or-later.
  *
  *   barb     BARb's military manager commands the whole army (the default).
  *   threats  The army model answers threats with the units it chooses
  *            (ArmyAnswers.h); BARb's manager commands the army otherwise.
- */
+ *   player   The library takes every mobile unit of BARb's military manager
+ *            (scouts, raiders, assault, artillery, anti-air, support, air,
+ *            naval; not the commander, builders, factories or static
+ *            weapons) into one task of BARb's player-controlled type, which
+ *            BARb's managers and their watchdogs leave alone. A unit is taken
+ *            on the update after BARb gives it its first, idle task, before
+ *            BARb's idle task gives it a fighting one, and any order to it
+ *            the governor still holds is withdrawn; one BARb gave a task
+ *            first (a resurrected unit sent to repair) keeps the order that
+ *            task sent. A unit whose AI control the game turned off (another
+ *            player-controlled task) is left alone. The units keep BARb's
+ *            military manager as their manager, so that the army's cost and
+ *            threat, which BARb's builders ask for defences by, still count
+ *            them. BARb is not told when one of them fails to move (it
+ *            would send it a move of its own, or stop it and reclaim it);
+ *            the controller is. A controller (ArmyController) decides their
+ *            orders; with none, they keep what their factory gave them.
+ *            BARb still sends them settings: those it gives every finished
+ *            unit, when the governor held them past the takeover, and the
+ *            stockpile of a mobile stockpiler.
+ *
+ * Every line goes to the engine log with the prefix
+ * "Reason8 army control: team <id>: ". */
 
 #ifndef REASON8_ARMY_CONTROL_H
 #define REASON8_ARMY_CONTROL_H
 
 #include <cstring>
+#include <memory>
+#include <set>
+#include <vector>
+
+namespace circuit {
+class CCircuitAI;
+}
 
 namespace reason8 {
 
-enum class ArmyControlMode { BARB, THREATS };
+enum class ArmyControlMode { BARB, THREATS, PLAYER };
 
 constexpr const char* ARMY_CONTROL_OPTION = "army_control";
 
@@ -28,9 +58,78 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
 		mode = ArmyControlMode::THREATS;
 		return true;
 	}
+	if (std::strcmp(value, "player") == 0) {
+		mode = ArmyControlMode::PLAYER;
+		return true;
+	}
 	mode = ArmyControlMode::BARB;
 	return false;
 }
+
+/* One kind of order to several units in one frame, each to its own place:
+ * one action of the budget (ADR 0004), as a player's click to a selection or
+ * a formation move. */
+struct Gesture {
+	enum class Command { MOVE, ATTACK_MOVE };
+	struct Order {
+		int unitId = -1;
+		float x = 0.f;
+		float z = 0.f;
+	};
+
+	Command command = Command::MOVE;
+	bool queued = false;  // with shift: after the units' current orders
+	std::vector<Order> orders;
+};
+
+/* The army the controller commands in `player` mode. */
+class ArmyControl {
+public:
+	virtual ~ArmyControl() = default;
+	/* The ids of the units in the control task. */
+	virtual const std::set<int>& Units() const = 0;
+	/* Gives the gesture's orders to those of its units in the control task,
+	 * in this frame, through the governor (which may hold them as it holds
+	 * any command); returns how many units got one. A place the unit cannot
+	 * reach becomes the nearest one it can. */
+	virtual int Give(const Gesture& gesture) = 0;
+};
+
+/* What decides the army's orders in `player` mode, consulted on every frame
+ * after new units are taken. */
+class ArmyController {
+public:
+	virtual ~ArmyController() = default;
+	virtual void Update(int frame, ArmyControl& control) = 0;
+	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
+	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
+};
+
+/* Reads the AI option; in `player` mode starts taking the army. */
+void StartArmyControl(circuit::CCircuitAI* circuit);
+
+/* The army of an AI in `player` mode, null otherwise or before BARb's
+ * managers exist. */
+ArmyControl* FindArmyControl(int skirmishAIId);
+
+/* Hands the AI's army to `controller`, which replaces any earlier one. */
+void SetArmyController(int skirmishAIId, std::unique_ptr<ArmyController> controller);
+
+/* Called on every frame of an AI, before BARb's own update. */
+void ArmyControlUpdate(int skirmishAIId, int frame);
+
+/* A unit of the team was created, before BARb gives it a task: it is looked
+ * at again on the following updates until it can be taken. */
+void ArmyControlUnitCreated(int skirmishAIId, int unitId);
+
+/* A unit failed to move, before BARb is told: true when it is a unit of the
+ * control task, which BARb must then not be told about. */
+bool ArmyControlMoveFailed(int skirmishAIId, int unitId);
+
+/* Logs the totals and frees the control task without touching its units,
+ * which BARb's release has deleted by then. Called before the AI is
+ * deleted. */
+void ReleaseArmyControl(int skirmishAIId);
 
 }  // namespace reason8
 

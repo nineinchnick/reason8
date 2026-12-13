@@ -62,12 +62,23 @@ bool IsQueuedOrder(int topic);
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);
 
+/* Withdraws the orders held for `unitId` that a new order without shift
+ * would replace, keeping its held settings: its new owner gives its own.
+ * Returns how many were withdrawn. */
+int GovernorWithdrawOrders(int skirmishAIId, int unitId);
+
 /* Logs the last minute and the totals, and frees the governor's state. */
 void ReleaseGovernor(int skirmishAIId);
 
 /* Told of every unit command of an AI when it goes to the engine (held ones
- * when they are sent): the frame, the command's topic and its struct. */
-using CommandObserver = std::function<void(int frame, int topic, const void* data)>;
+ * when they are sent): the frame, the command's topic and its struct, and
+ * whether it was given while the AI marked its commands. With the governor
+ * off it is told of every command, not only the units'. */
+using CommandObserver = std::function<void(int frame, int topic, const void* data, bool marked)>;
+
+/* Marks the commands the AI gives from now on, until called with false, so
+ * that the observer can tell them from the others when they are sent. */
+void MarkCommands(int skirmishAIId, bool on);
 
 /* Sets the observer of an AI's commands, in every mode of the governor. */
 void SetCommandObserver(int skirmishAIId, CommandObserver observer);

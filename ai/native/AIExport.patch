@@ -1,18 +1,19 @@
 diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 --- a/src/AIExport.cpp
 +++ b/src/AIExport.cpp
-@@ -9,6 +9,10 @@
+@@ -9,6 +9,11 @@
  
  #include "circuit/CircuitAI.h"
  #include "util/Profiler.h"
 +#include "ArmyAnswers.h"  // Reason8
++#include "ArmyControl.h"  // Reason8
 +#include "Governor.h"  // Reason8
 +#include "LiveState.h"  // Reason8
 +#include "NextOrder.h"  // Reason8
  
  #include <stdexcept>
  #include <map>
-@@ -38,6 +42,7 @@
+@@ -38,6 +43,7 @@
  	try {
  		circuit::CProfiler::GetInstance().InitNames(skirmishAIId);
  
@@ -20,7 +21,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  		springai::OOAICallback* clb = springai::WrappOOAICallback::GetInstance(innerCallback, skirmishAIId);
  		circuit::CCircuitAI* ai = new circuit::CCircuitAI(clb);
  
-@@ -61,8 +66,10 @@
+@@ -61,8 +67,10 @@
  		circuit::CCircuitAI* ai = myAIs[skirmishAIId];
  		myAIs.erase(skirmishAIId);
  
@@ -31,7 +32,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +84,48 @@
+@@ -77,6 +85,51 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -77,6 +78,9 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +			reason8::NextOrderEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +			reason8::ArmyEnemyDestroyed(skirmishAIId, static_cast<const SEnemyDestroyedEvent*>(data)->enemy);
 +		}
++		if (topic == EVENT_UNIT_MOVE_FAILED  // Reason8: the bot's own army control, not BARb, unsticks its units
++			&& reason8::ArmyControlMoveFailed(skirmishAIId, static_cast<const SUnitMoveFailedEvent*>(data)->unit))
++			return 0;
  		ret = myAIs[skirmishAIId]->HandleEvent(topic, data);
  	} CATCH_CPP_AI_EXCEPTION(ret);
  

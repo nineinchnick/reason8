@@ -1243,6 +1243,49 @@ What it reports
   built from the state export and the replay of the same game
   (`reason8/bot/army_inputs.py`).
 
+### The bot's own army control
+
+With the AI option `army_control=player` the library takes the whole army from
+BARb's military manager for the bot's own controller
+(`ai/native/ArmyControl.cpp`): every mobile unit whose BARb manager is the
+military manager, scouts and Fleas included, but not the commander, builders,
+factories or static weapons. They go into one task of BARb's player-controlled
+type, which BARb's managers skip when they reconsider tasks and its military
+manager's watchdog skips when it looks for idle units. The army model's
+answers to threats are off in this mode; the pings to the team are not.
+
+- **When a unit is taken.** BARb gives a finished unit its idle task, and the
+  idle task gives it a fighting one 20 frames later at the earliest. The
+  library takes a unit on its next update after the idle task, before that. An
+  order the governor still holds for it is withdrawn; its settings (fire
+  state, stockpile) stay held and go out. A unit given by an ally is taken by
+  a sweep over the team's units every 10 frames, half the idle task's wait. A
+  unit BARb gave another task first (a resurrected one, sent to repair) keeps
+  the order that task sent (`control_taken_late`). A unit whose AI control the
+  game turned off, which BARb puts in a player-controlled task of its own, is
+  left alone.
+- **What stays with BARb.** The units keep the military manager as their
+  manager, so BARb still counts their cost and threat, which its builders ask
+  for defences by. BARb is not told when one of them fails to move: its
+  answer, for any task, is a one-second move to a random place nearby, or a
+  STOP and a builder sent to reclaim the unit. The controller is told instead.
+  BARb still sends the units settings: the ones it gives every finished unit,
+  when the governor held them past the takeover, and a mobile stockpiler's
+  stockpile; they count as `foreign_settings`, not as errors.
+- **What they do.** The controller's interface (`ArmyControl`,
+  `ArmyController`) gives the owned units and sends a gesture, one kind of
+  order to many units in one frame, through the governor. No controller is
+  installed yet, so the army keeps what its factory gave it and stands at the
+  factory's exit, answering what comes into range by its move state.
+- **What is checked.** Every update the library checks that each unit taken is
+  still in the task, and the governor's observer counts commands to them that
+  the controller did not give: the governor marks the controller's own
+  (`MarkCommands`), so that one it holds and sends later is still told apart.
+  They make `control_left` and `control_foreign` events, and the counts per
+  minute and at the end (`control_minute`, `control_totals`);
+  `reason8 bot check` reports a unit that left or an order from elsewhere as
+  an error.
+
 ### Pinging the team
 
 Each bot marks its big fights on the map for its allies

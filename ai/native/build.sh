@@ -173,7 +173,7 @@ native_sources=(
 	"$here/FactoryCounts.h" "$here/FactoryHelp.h" "$here/SiteSearch.h"
 	"$here/Timing.h" "$here/NextOrder.h" "$here/NextOrder.cpp"
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h"
-	"$here/ArmyAnswers.cpp" "$here/ArmyControl.h" "$here/Events.h" "$here/Events.cpp"
+	"$here/ArmyAnswers.cpp" "$here/ArmyControl.h" "$here/ArmyControl.cpp" "$here/Events.h" "$here/Events.cpp"
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
 	"$here/Sha256.h" "$here/UnitClasses.h"
 	"$ort_dir/include/onnxruntime_c_api.h"
@@ -196,7 +196,7 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::GovernorUnitEvent' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::ArmyControlMoveFailed' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi

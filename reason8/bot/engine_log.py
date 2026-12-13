@@ -172,6 +172,7 @@ VERBS = {"sends": "send", "pulls back": "pull_back", "moves in place": "in_place
 KEEPS_ARMY = (
     ": BARb's military manager keeps the army",
     "; BARb's military manager keeps the army",
+    ": the bot's own controller has the army",
 )
 
 # --- the governor and the library (Governor.cpp)
