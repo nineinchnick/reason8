@@ -168,6 +168,40 @@ starting at least ten seconds after the last MOVE update. Lower error can mean
 correctly anticipating inactivity. Check the separate results with army units
 available and the number of actual MOVE intervals found.
 
+### When does the player first move army units?
+
+The first MOVE check gives the model the player's army roster as it changes
+over time. It withholds all human order history. Run this after the timing
+adjustment above.
+
+```sh
+uv run python -m tools.first_army_move with-units adjusted/memory.pt first.json
+```
+
+Each interval with a selectable unit offers a chance to start. That includes
+units still under construction. The model learns from the waits and the first
+MOVE. A player with no MOVE contributes waits until the end of the
+observation. Multiplying the chances of waiting through successive intervals
+gives the chance the player has yet to start.
+
+The report compares three predictions.
+
+- `history` uses the previous timing adjustment with no commands supplied.
+- `elapsed` uses the fraction of training players who first moved at each
+  count of intervals with selectable units, among those still waiting. A count
+  never observed in training receives zero probability.
+- `first` learns the chance of starting from game time, changes in army
+  numbers and time since arrival or completion.
+
+`timeline_error` averages the squared difference between the probability of
+having started and whether the player had started at each interval. Lower is
+better. `within_10` is the predicted probability of a start within ten seconds
+of the player's first MOVE, averaged over players who moved. Check
+`missing_players_predicted_to_start` separately for the others. The roster
+comes from the human game. Later losses and arrivals may depend on commands
+already issued in that game. The check cannot show how an independent player
+would fare.
+
 ## Steps
 
 `steps/<split>.parquet`, one row per army step of a player, keyed by
