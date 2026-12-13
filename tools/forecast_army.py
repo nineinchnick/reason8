@@ -20,6 +20,15 @@ METHODS = ["repeat", "history", "state", "combined"]
 
 
 def _fit(name, train, validation, fields, *, predict=None):
+    model, held_out, _ = train_selection(name, train, validation, fields)
+    # Only the loss of the replacement model is conditional on a true switch.
+    # It must make a prediction on every candidate, including false alarms.
+    if predict is not None:
+        return model.inplace_predict(predict.select(fields).to_numpy())
+    return model.predict(held_out)
+
+
+def train_selection(name, train, validation, fields, *, rounds=60, leaves=15):
     """Limit CPU cost with shallow trees. Give each MOVE the same total weight."""
 
     def matrix(rows, reference=None):
@@ -42,7 +51,7 @@ def _fit(name, train, validation, fields, *, predict=None):
             objective="binary:logistic",
             nthread=4,
             tree_method="hist",
-            max_leaves=15,
+            max_leaves=leaves,
             grow_policy="lossguide",
             learning_rate=0.15,
             max_bin=128,
@@ -50,22 +59,18 @@ def _fit(name, train, validation, fields, *, predict=None):
             seed=348,
         ),
         training,
-        60,
+        rounds,
         evals=[(training, "train"), (held_out, "validation")],
         verbose_eval=False,
         evals_result=losses,
     )
     leaves = sum(tree.count('"leaf"') for tree in model.get_dump(dump_format="json"))
     print(f"{name} · {len(train):,} training rows · {leaves} leaves")
-    for step in (20, 40, 60):
+    for step in (rounds // 3, 2 * rounds // 3, rounds):
         train_loss = losses["train"]["logloss"][step - 1]
         validation_loss = losses["validation"]["logloss"][step - 1]
         print(f"  {step}  {train_loss:.5f} / {validation_loss:.5f}")
-    # Only the loss of the replacement model is conditional on a true switch.
-    # It must make a prediction on every candidate, including false alarms.
-    if predict is not None:
-        return model.inplace_predict(predict.select(fields).to_numpy())
-    return model.predict(held_out)
+    return model, held_out, losses
 
 
 def _groups(steps, rows):
