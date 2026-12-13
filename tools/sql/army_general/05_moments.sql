@@ -1,0 +1,44 @@
+-- The moments the general decides at: every `tick_frames` while the player has army,
+-- and when an event of `moment_kinds` happens. Events in the same `debounce_frames`
+-- make one moment at the first of them, with the kinds of all; those in the stretch
+-- that starts at a tick join the tick. A moment needs `horizon_frames` of game after it.
+create or replace temp table candidate_moments as
+with ticks as (
+    select team, unnest(generate_series(
+        getvariable('tick_frames'), getvariable('last_frame'), getvariable('tick_frames')
+    ))::integer as frame
+    from teams
+),
+triggers as (
+    select team, frame, kind
+    from events
+    where kind in (select unnest(getvariable('moment_kinds')))
+        and frame between getvariable('tick_frames') and getvariable('last_frame')
+),
+binned as (
+    select team, frame // getvariable('debounce_frames') as bin, min(frame) as frame,
+        list(distinct kind order by kind) as kinds
+    from triggers
+    group by team, bin
+)
+
+select team, frame, true as tick, []::varchar[] as kinds from ticks
+union all
+select team, frame, false, kinds
+from binned
+where frame % getvariable('tick_frames') >= getvariable('debounce_frames');
+
+-- The player's army when the moment comes: a moment without one is left out.
+create or replace temp table moment_army as
+select moment.team, moment.frame, sum(life.metal) as metal, count(*) as units
+from candidate_moments as moment
+join general_lives as life
+    on life.team = moment.team and life.is_army
+    and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+group by all;
+
+create or replace temp table game_moments as
+select getvariable('game')::bigint as match_id, moment.frame as state_frame, moment.team
+from candidate_moments as moment
+semi join moment_army using (team, frame)
+where moment.frame + getvariable('horizon_frames') <= getvariable('game_end_frame');
