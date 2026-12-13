@@ -277,6 +277,9 @@ The models:
 - [`measuring-fights.md`](research/measuring-fights.md): why runs of the same
   bot differ, and which measures (the fights at threats, the economy at 10:00)
   tell two runs apart in how many games.
+- [`army-general.md`](research/army-general.md): the first offline version of
+  the army's general, which says how much army each area of the map should
+  hold, scored against "the army stays where it is".
 - [`team-pings.md`](research/team-pings.md): how often players ping the map,
   their labels, and how pings follow threats and fights.
 - [`sharing-second-tier-builders.md`](research/sharing-second-tier-builders.md):
