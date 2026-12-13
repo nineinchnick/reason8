@@ -484,16 +484,24 @@ def assemble(
 
 
 def army_control_files(directory: Path) -> tuple[dict[str, bytes], dict]:
-    """The files of the player army models under `ARMY_CONTROL`, and their facts. Every
-    file the manifest names must have the SHA-256 it records."""
+    """The files of the player army models under `ARMY_CONTROL`, and their facts."""
+    return model_folder_files(directory, ARMY_CONTROL, ARMY_CONTROL_FORMAT, "player army models")
+
+
+def model_folder_files(
+    directory: Path, target: str, format_name: str, what: str
+) -> tuple[dict[str, bytes], dict]:
+    """The files of a folder of models under `target` in the AI folder, and their facts.
+    Its manifest must be of `format_name`, and every file it names must have the SHA-256
+    it records."""
     manifest_path = directory / ARMY_CONTROL_MANIFEST
     if not manifest_path.is_file():
-        raise SystemExit(f"no player army models at {directory}: {ARMY_CONTROL_MANIFEST} missing")
+        raise SystemExit(f"no {what} at {directory}: {ARMY_CONTROL_MANIFEST} missing")
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
-    if manifest.get("format") != ARMY_CONTROL_FORMAT:
-        raise SystemExit(f"{manifest_path}: not {ARMY_CONTROL_FORMAT}")
-    files = {f"{ARMY_CONTROL}/{ARMY_CONTROL_MANIFEST}": manifest_bytes}
+    if manifest.get("format") != format_name:
+        raise SystemExit(f"{manifest_path}: not {format_name}")
+    files = {f"{target}/{ARMY_CONTROL_MANIFEST}": manifest_bytes}
     listed = {
         ARMY_CONTROL_MANIFEST: {"bytes": len(manifest_bytes), "sha256": sha256(manifest_bytes)}
     }
@@ -502,9 +510,9 @@ def army_control_files(directory: Path) -> tuple[dict[str, bytes], dict]:
         content = (directory / name).read_bytes()
         if sha256(content) != entry["sha256"]:
             raise SystemExit(f"{directory / name}: SHA-256 differs from the manifest")
-        files[f"{ARMY_CONTROL}/{name}"] = content
+        files[f"{target}/{name}"] = content
         listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
-    return files, {"name": directory.name, "format": ARMY_CONTROL_FORMAT, "files": listed}
+    return files, {"name": directory.name, "format": format_name, "files": listed}
 
 
 def army_starts(map_list: Mapping[str, MapMetadata]) -> bytes:
