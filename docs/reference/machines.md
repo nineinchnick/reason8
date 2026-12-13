@@ -56,6 +56,151 @@ Notes on common traps:
    per hour at zero marginal cloud cost (~3 days for 2,500–3,000 games). Spot
    instances only pay off when backfilling 10,000+ games at once.
 
+## The job queue
+
+Games, re-simulations and trainings that run for days go through one queue on
+Fractal (the main host), which hands them to Fractal, the Ryzen PC (the second
+host) and the MacBook VM by the budgets above. One command stops the hosts
+that have to be free when the maintainer is away, and one gives them work
+again:
+
+```sh
+uv run reason8 jobs resume   # after getting home: Ryzen and the VM take work
+uv run reason8 jobs pause    # before leaving: their jobs stop and go back to the queue
+uv run reason8 jobs pause fractal   # before playing on Fractal; resume it after
+uv run reason8 jobs status   # what runs where
+```
+
+A bare `pause` or `resume` acts on the hosts marked `attended = true` (Ryzen
+and the VM); a host name or `--all` acts on any host. A pause stops the jobs
+within seconds, whether or not the dispatcher runs, and is kept on disk, so it
+holds through reboots and restarts. Nothing pauses by itself: playing a game
+on Fractal needs `pause fractal`.
+
+```mermaid
+flowchart LR
+    Add["reason8 jobs add"] --> Queue["queued/ on Fractal"]
+    Queue --> Dispatcher["dispatcher on Fractal"]
+    Dispatcher -->|"local shell"| Fractal
+    Dispatcher -->|SSH| Ryzen
+    Dispatcher -->|SSH| VM["MacBook VM"]
+    Dispatcher --> Done["done/ or failed/"]
+```
+
+### What a job must be
+
+A pause kills a job at once, and the job starts again later from the
+beginning, possibly on another host. So every job must:
+
+- be safe to run again: skip what is done (`headless batch` skips games that
+  have a state file; a killed game leaves none, so it is played again) and
+  never leave half-written output that a second run trips over;
+- be small enough that losing a run is cheap: a chunk of replays, a few
+  evaluation seeds; a training resumes from its last checkpoint;
+- keep its processes in its own environment: they are found and stopped by the
+  `REASON8_JOB_TOKEN` variable they inherit, not by name;
+- exit with 0 when it succeeded. It fails after `--attempts` failures (default
+  3); a pause is not a failure.
+
+A job gets `REASON8_JOB_DIR`, a folder of its own on its host that is kept
+between attempts on that host (for checkpoints), and `REASON8_JOB_ID` and
+`REASON8_JOB_ATTEMPT`. `--result PATH` (in that folder, or absolute) is copied
+to `data/jobs/results/<job id>/` on Fractal with `rsync` when it succeeds.
+With `--commit REF` the job runs in that commit's tree, unpacked on the host
+from a `git archive`, with the host's virtual environment; without it, in the
+host's checkout. A training that resumes from a checkpoint in
+`REASON8_JOB_DIR` names its host (`--host`), since another host does not have
+the checkpoint.
+
+### Where a job starts
+
+A job states what it needs: `--threads`, `--memory-gb` (its peak), `--engines`
+(headless engines at once), `--gpu`, and the hosts it may run on (`--host`,
+repeated; any host when left out). The dispatcher starts the oldest queued job
+that fits on a resumed host:
+
+- memory: the host's free memory now, less what our running jobs have not
+  taken yet of their stated peak, less the job's, must stay above the host's
+  floor (8 GB on Fractal and the VM, 4 GB on Ryzen);
+- engines: every headless engine on the host counts, ours and others', up to
+  the host's limit (3 on Ryzen);
+- threads: our jobs' threads up to the host's processors;
+- GPU: one job per GPU, and none while other GPU memory is in use (nvidia-smi
+  on WSL lists no processes, so the memory in use is the sign).
+
+Work started outside the queue counts through the free memory and the engines,
+so agents can keep starting jobs by hand while the queue takes over.
+
+### How it keeps a job from running twice
+
+The queue is files under `data/jobs/`: `queued/`, `running/`, `done/` and
+`failed/` hold one JSON file per job, moved between them by an atomic rename,
+and `events.jsonl` logs every move. A host claims a job by renaming it, and
+the claim is written before the launch. On the host the job runs in a session
+of its own under a wrapper that records its PID, start time and boot id before
+the command starts. Then:
+
+- a restarted dispatcher finds its running jobs by that record and adopts
+  them;
+- a host that does not answer (asleep, away) keeps its jobs as they were: they
+  may still run, or be frozen in a sleeping laptop. When it answers again, the
+  dispatcher first carries out what was asked meanwhile (a pause, a cancel),
+  then starts anything new;
+- a job whose processes are gone without an exit code is a failed attempt;
+- a job goes back to the queue only when none of its processes is left. The
+  headless engines start in sessions of their own, so a job is stopped by its
+  environment variable, by PID, never by a pattern on the command line.
+
+Ryzen goes to sleep unless kept awake. While it is resumed and has work, the
+dispatcher runs its own copy of a PowerShell loop that holds Windows awake,
+next to anyone else's; the loop ends within a minute of a pause, or ten
+minutes after the dispatcher stopped.
+
+### Setting it up
+
+The host settings are one file, `data/jobs/hosts.toml`, not committed because
+it holds the machines' addresses; `reason8/jobs/hosts.example.toml` shows
+every setting. The dispatcher runs on Fractal as a systemd user service,
+[`tools/reason8-jobs.service`](../../tools/reason8-jobs.service), which leaves
+the jobs running when it stops; `uv run reason8 jobs dispatch` runs it in the
+foreground. Restart it after changing `hosts.toml`.
+
+### Re-simulation and evaluation games as jobs
+
+A bulk re-simulation is one job per chunk of replays (250 games), each a
+`headless batch` that skips the games already played. The lists name the
+replays by the host's own paths, so the chunks for a host are written with its
+replay folder, and the host needs the replays (copied with `rsync`) and the
+engines (`headless setup`):
+
+```sh
+uv run reason8 jobs add --name resim-s3 --host fractal --host orb \
+    --engines 4 --threads 5 --memory-gb 27 --each-line chunks.txt \
+    'reason8 headless batch --data-dir "$REASON8_DATA_DIR/bar" --jobs 4 \
+       --out-dir "$REASON8_DATA_DIR/state-v8" --max-frame 0 --list {item}'
+```
+
+`chunks.txt` lists one chunk list per line. Ryzen takes chunks of its own with
+`--engines 3 --jobs 3` (or fewer when other engines run there). The tables
+stay on each host's disk, as before.
+
+Evaluation games go in as one job per seed, each writing to a fresh folder in
+its job folder: a game killed halfway leaves a folder `eval games` refuses to
+resume, so the job clears it first, and the result comes back to Fractal:
+
+```sh
+uv run reason8 jobs add --name eval-candidate --host fractal --engines 2 \
+    --threads 3 --memory-gb 13 --result eval --each 1 2 3 4 5 6 7 8 9 10 \
+    'rm -rf "$REASON8_JOB_DIR/eval" && reason8 eval games --data-dir data/bar \
+       --game "Beyond All Reason test-32018-ad135b9" \
+       --engine-dir data/bar/engine-variants/reason8 --seeds {item}-{item} \
+       --jobs 2 --out "$REASON8_JOB_DIR/eval"'
+```
+
+`eval report` reads one folder, so the seeds' folders cannot yet be reported
+together; and `eval compare` must play baseline and candidate in one pool, so
+a comparison stays one job on one host until it can be split.
+
 ## The four-tier fast-fail evaluation funnel
 
 A full 20-game paired comparison (or a multi-map full-game run) takes 1–4

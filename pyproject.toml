@@ -33,6 +33,10 @@ module-root = ""
 [tool.ruff]
 line-length = 100
 
+# the job queue's helper runs with the hosts' system Python, the oldest of which is 3.12
+[tool.ruff.per-file-target-version]
+"reason8/jobs/remote.py" = "py312"
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 

@@ -1,0 +1,419 @@
+"""Run the job queue: start queued jobs where they fit and follow them to the end.
+
+    uv run reason8 jobs dispatch            # in the foreground; as a service on Fractal
+
+One thread per host, so a host that does not answer holds up no other. Each pass of a host
+(every few seconds) asks the host's helper what has become of the host's jobs, and then:
+
+- adopts jobs that still run (after a dispatcher restart nothing else is needed);
+- stops the jobs of a paused host, and cancelled jobs, and puts them back in the queue (or
+  in ``failed/`` when cancelled) once none of their processes is left;
+- moves jobs that ended to ``done/`` (after copying their results) or back to the queue, and
+  to ``failed/`` after their last attempt;
+- starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused.
+
+A host that does not answer keeps its jobs as they were: they may still run, or be frozen in
+a sleeping laptop. When it answers again, the pass above runs first, so a pause asked for
+while it was away is carried out before anything new starts. A job is never in the queue
+while a process of it is alive, so it never runs twice at once.
+
+Stopping the dispatcher leaves the jobs running; the next dispatcher adopts them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+
+from reason8.jobs import placement, transport
+from reason8.jobs.hosts import Host, load_hosts
+from reason8.jobs.queue import Job, JobQueue, default_root
+from reason8.jobs.transport import HelperError, Unreachable
+
+KEEP_AWAKE_SCRIPT = Path(__file__).with_name("keep-awake.ps1")
+# a paused host with nothing of ours on it is only probed now and then, for `jobs status`
+IDLE_PROBE_SECONDS = 60
+UNREACHABLE_RETRY_SECONDS = 30
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    add_root_argument(parser)
+    parser.add_argument(
+        "--interval", type=float, default=5.0, help="seconds between passes of a host"
+    )
+    parser.add_argument("--once", action="store_true", help="one pass of every host, then exit")
+
+
+def add_root_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="the queue's folder, holding hosts.toml (default: <data>/jobs)",
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    queue = JobQueue(args.root or default_root())
+    hosts = load_hosts(queue.root / "hosts.toml")
+    with queue.dispatcher_lock():
+        Dispatcher(queue, hosts, args.interval).run(once=args.once)
+    return 0
+
+
+class Dispatcher:
+    def __init__(self, queue: JobQueue, hosts: dict[str, Host], interval: float) -> None:
+        self.queue = queue
+        self.workers = [HostWorker(queue, host) for host in hosts.values()]
+        self.interval = interval
+        self.stopping = threading.Event()
+
+    def run(self, once: bool = False) -> None:
+        self.queue.log("dispatcher started", pid=os.getpid())
+        if once:
+            for worker in self.workers:
+                worker.tick()
+            return
+        for signal_number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(signal_number, lambda *_: self.stopping.set())
+        threads = [
+            threading.Thread(target=self.loop, args=(worker,), name=worker.host.name, daemon=True)
+            for worker in self.workers
+        ]
+        for thread in threads:
+            thread.start()
+        while not self.stopping.wait(1):
+            pass
+        for thread in threads:
+            thread.join(timeout=120)
+        self.queue.log("dispatcher stopped", pid=os.getpid())
+
+    def loop(self, worker: HostWorker) -> None:
+        while not self.stopping.is_set():
+            try:
+                reachable = worker.tick()
+            except Exception as error:  # keep the other passes going; the log shows it
+                self.queue.log("error", host=worker.host.name, error=repr(error))
+                reachable = False
+            self.stopping.wait(self.interval if reachable else UNREACHABLE_RETRY_SECONDS)
+
+
+class HostWorker:
+    """One host's pass. `reason8 jobs pause` and `cancel` run the same pass at once, so they
+    stop jobs within seconds whether or not the dispatcher runs."""
+
+    def __init__(self, queue: JobQueue, host: Host) -> None:
+        self.queue = queue
+        self.host = host
+        self.last_probe = 0.0
+        # attempts this worker started or adopted
+        self.followed: set[str] = set()
+
+    def tick(self, force_probe: bool = False, collect: bool = True) -> bool:
+        """One pass; ``False`` when the host did not answer."""
+        paused = self.host.name in self.queue.paused_hosts([self.host])
+        if paused and not force_probe and not self.running_jobs():
+            if time.time() - self.last_probe < IDLE_PROBE_SECONDS:
+                return True
+        with self.queue.lock(self.host.name):
+            running = self.running_jobs()
+            try:
+                probe = transport.call_helper(self.host, self.probe_request(running, paused))
+            except (Unreachable, HelperError) as error:
+                self.record_status(paused, error=error)
+                return False
+            self.last_probe = time.time()
+            self.record_status(paused, probe=probe)
+            for job in running:
+                self.reconcile(job, probe["attempts"][job.token], paused)
+            if not paused:
+                self.start_jobs(probe)
+        if collect:
+            self.collect_results()
+        return True
+
+    def running_jobs(self) -> list[Job]:
+        return [job for job in self.queue.jobs("running") if job.host == self.host.name]
+
+    def probe_request(self, running: list[Job], paused: bool) -> dict:
+        request = {
+            "action": "probe",
+            "attempts": [{"token": job.token, "prefix": self.prefix(job)} for job in running],
+            "code_directories": sorted(
+                {self.code_directory(job.commit) for job in self.eligible_jobs() if job.commit}
+            ),
+            "nvidia_smi": self.host.nvidia_smi if self.host.gpu else None,
+        }
+        if self.host.keep_awake:
+            wanted = not paused and bool(running or self.eligible_jobs())
+            request["keep_awake"] = self.keep_awake_settings(wanted)
+        return request
+
+    def reconcile(self, job: Job, state: dict, paused: bool) -> None:
+        if job.directory is None:
+            job.directory = state["directory"]
+            self.queue.write("running", job)
+        if state["state"] == "running":
+            if not (paused or job.cancel_requested):
+                self.adopt(job, state)
+                return
+            if self.stop(job):
+                if job.cancel_requested:
+                    self.finish(job, "failed", "cancelled")
+                else:
+                    self.requeue(job, "stopped", "host paused")
+            return
+        if state["leftover"] and not self.stop(job):
+            return  # processes of it are still alive; try again on the next pass
+        if state["state"] == "unlaunched":
+            if job.cancel_requested:
+                self.finish(job, "failed", "cancelled")
+            else:
+                self.requeue(job, "not launched", "the launch did not reach the host")
+            return
+        if state["state"] == "exited" and state["exit_code"] == 0:
+            if job.exit_code == 0:
+                return  # its results are being copied
+            job.exit_code = 0
+            if job.results:
+                self.queue.write("running", job)
+                return
+            self.finish(job, "done", None)
+            return
+        if state["state"] == "exited":
+            self.fail(job, f"exit code {state['exit_code']}", state["exit_code"])
+            return
+        self.fail(job, "its processes are gone without an exit record", None)
+
+    def adopt(self, job: Job, state: dict) -> None:
+        """Take on a job this worker did not start, for example after a dispatcher restart."""
+        if job.token in self.followed:
+            return
+        self.followed.add(job.token)
+        if job.pid != state["pid"]:
+            job.pid = state["pid"]
+            self.queue.write("running", job)
+        self.queue.log("adopted", job=job.id, host=self.host.name, pid=job.pid)
+
+    def stop(self, job: Job) -> bool:
+        """Stop every process of the job's attempt; ``True`` when none is left."""
+        try:
+            result = transport.call_helper(
+                self.host,
+                {
+                    "action": "stop",
+                    "tokens": [job.token],
+                    "grace_seconds": self.host.stop_grace_seconds,
+                },
+            )
+        except (Unreachable, HelperError) as error:
+            self.queue.log("stop failed", job=job.id, host=self.host.name, error=str(error))
+            return False
+        remaining = result["remaining"][job.token]
+        if remaining:
+            self.queue.log("stop incomplete", job=job.id, host=self.host.name, left=remaining)
+        return remaining == 0
+
+    def fail(self, job: Job, reason: str, exit_code: int | None) -> None:
+        job.failures += 1
+        job.history.append(
+            {
+                "attempt": job.attempt,
+                "host": self.host.name,
+                "launched": job.launched,
+                "ended": round(time.time(), 3),
+                "reason": reason,
+                "exit_code": exit_code,
+                "log": self.log_tail(job),
+            }
+        )
+        job.exit_code = exit_code
+        if job.cancel_requested:
+            self.finish(job, "failed", "cancelled")
+        elif job.failures >= job.max_attempts:
+            self.finish(job, "failed", f"{reason}, attempt {job.attempt} of {job.max_attempts}")
+        else:
+            self.requeue(job, "retry", reason)
+
+    def requeue(self, job: Job, event: str, reason: str) -> None:
+        host = job.host
+        if not job.history or job.history[-1]["attempt"] != job.attempt:
+            job.history.append(
+                {
+                    "attempt": job.attempt,
+                    "host": host,
+                    "launched": job.launched,
+                    "ended": round(time.time(), 3),
+                    "reason": reason,
+                }
+            )
+        job.host = None
+        job.pid = None
+        job.exit_code = None
+        job.reason = reason
+        self.queue.move(job, "running", "queued", event, from_host=host, reason=reason)
+
+    def finish(self, job: Job, state: str, reason: str | None) -> None:
+        job.finished = round(time.time(), 3)
+        job.reason = reason
+        self.queue.move(job, "running", state, state, reason=reason)
+
+    def start_jobs(self, probe: dict) -> None:
+        running = self.running_jobs()
+        present = set(probe["code_present"])
+        for job in self.eligible_jobs():
+            if placement.refusal(job, self.host, probe, running) is not None:
+                continue
+            if job.commit and self.code_directory(job.commit) not in present:
+                try:
+                    transport.ship_code(self.host, job.commit, self.code_directory(job.commit))
+                except (Unreachable, HelperError) as error:
+                    self.queue.log("code not shipped", host=self.host.name, error=str(error))
+                    return
+                present.add(self.code_directory(job.commit))
+            launched = self.launch(job)
+            if launched is None:
+                return  # the host stopped answering; the next pass sorts it out
+            if launched:
+                running.append(launched)
+
+    def eligible_jobs(self) -> list[Job]:
+        return [
+            job for job in self.queue.jobs("queued") if not job.hosts or self.host.name in job.hosts
+        ]
+
+    def launch(self, queued: Job) -> Job | None | bool:
+        """Claim and start one job. The claim is written before the launch, so a dispatcher
+        that dies in between finds the job on this host and resolves it on its next pass."""
+        job = self.queue.claim(queued.id)
+        if job is None:
+            return False
+        job.attempt += 1
+        job.host = self.host.name
+        job.launched = round(time.time(), 3)
+        job.pid = None
+        job.exit_code = None
+        job.reason = None
+        self.queue.write("running", job)
+        self.queue.log("claimed", job=job.id, host=self.host.name, attempt=job.attempt)
+        try:
+            identity = transport.call_helper(self.host, self.launch_request(job))
+        except Unreachable as error:
+            self.queue.log("launch unanswered", job=job.id, host=self.host.name, error=str(error))
+            return None
+        except HelperError as error:
+            self.fail(job, f"launch failed: {error}", None)
+            return False
+        job.pid = identity["pid"]
+        job.directory = os.path.dirname(identity["prefix"])
+        self.queue.write("running", job)
+        self.followed.add(job.token)
+        self.queue.log("started", job=job.id, host=self.host.name, pid=job.pid)
+        return job
+
+    def launch_request(self, job: Job) -> dict:
+        environment = {
+            **self.host.environment,
+            "REASON8_JOB_ID": job.id,
+            "REASON8_JOB_ATTEMPT": str(job.attempt),
+            "REASON8_JOB_DIR": self.work_directory(job),
+        }
+        path = list(self.host.path)
+        working_directory = self.host.repository
+        if job.commit:
+            working_directory = self.code_directory(job.commit)
+            environment["PYTHONPATH"] = working_directory
+        return {
+            "action": "launch",
+            "prefix": self.prefix(job),
+            "token": job.token,
+            "command": job.command,
+            "working_directory": working_directory,
+            "environment": environment,
+            "path": path,
+            "nice": self.host.nice,
+        }
+
+    def collect_results(self) -> None:
+        for job in self.running_jobs():
+            if job.exit_code != 0 or not job.results:
+                continue
+            try:
+                for result in job.results:
+                    transport.copy_results(
+                        self.host,
+                        "/" if result.startswith("/") else self.work_directory_absolute(job),
+                        result.lstrip("/"),
+                        self.queue.root / "results" / job.id,
+                    )
+            except (Unreachable, HelperError) as error:
+                self.queue.log("results not copied", job=job.id, error=str(error))
+                continue
+            with self.queue.lock(self.host.name):
+                current = self.queue.read("running", job.id)
+                if current is not None and current.exit_code == 0:
+                    self.finish(current, "done", None)
+
+    def log_tail(self, job: Job, lines: int = 30) -> str | None:
+        try:
+            result = transport.call_helper(
+                self.host, {"action": "tail", "path": self.prefix(job) + ".log", "lines": lines}
+            )
+        except Unreachable, HelperError:
+            return None
+        return result["text"]
+
+    def record_status(
+        self, paused: bool, probe: dict | None = None, error: Exception | None = None
+    ) -> None:
+        previous = self.queue.host_status(self.host.name) or {}
+        now = round(time.time(), 3)
+        status = {"host": self.host.name, "paused": paused, "checked": now}
+        if probe is not None:
+            status |= {
+                "reachable": True,
+                "last_seen": now,
+                "probe": {name: value for name, value in probe.items() if name != "attempts"},
+                "attempts": probe["attempts"],
+            }
+        else:
+            status |= {
+                "reachable": False,
+                "error": str(error),
+                "last_seen": previous.get("last_seen"),
+                "probe": previous.get("probe"),
+                "unreachable_since": (
+                    previous.get("unreachable_since", now)
+                    if previous.get("reachable") is False
+                    else now
+                ),
+            }
+        if previous.get("reachable") != status["reachable"]:
+            event = "reachable" if status["reachable"] else "unreachable"
+            self.queue.log(event, host=self.host.name, error=status.get("error"))
+        self.queue.write_host_status(self.host.name, status)
+
+    def keep_awake_settings(self, wanted: bool) -> dict:
+        return {
+            "wanted": wanted,
+            "directory": f"{self.host.work_directory}/keep-awake",
+            "powershell": self.host.powershell,
+            "script": KEEP_AWAKE_SCRIPT.read_text(encoding="utf-8"),
+        }
+
+    def prefix(self, job: Job) -> str:
+        return f"{self.host.work_directory}/jobs/{job.id}/attempt-{job.attempt}"
+
+    def work_directory(self, job: Job) -> str:
+        return f"{self.host.work_directory}/jobs/{job.id}/work"
+
+    def work_directory_absolute(self, job: Job) -> str:
+        assert job.directory is not None
+        return f"{job.directory}/work"
+
+    def code_directory(self, commit: str) -> str:
+        return f"{self.host.work_directory}/code/{commit}"

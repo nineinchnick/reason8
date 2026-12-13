@@ -1,0 +1,40 @@
+# Hosts of the job queue (`reason8 jobs`). Copy to <data>/jobs/hosts.toml and fill in the
+# addresses; that copy is not committed. Every setting but the table name is optional.
+
+[hosts.fractal]
+# no address: the helper runs through a local shell, not SSH
+attended = false
+memory_floor_gb = 8
+gpu = true
+nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
+work_directory = "~/src/reason8/data/jobs-work"
+repository = "~/src/reason8"
+path = ["~/src/reason8/.venv/bin"]
+nice = 5
+environment = { REASON8_DATA_DIR = "~/src/reason8/data", POLARS_MAX_THREADS = "4" }
+
+[hosts.ryzen]
+address = "user@ryzen.local"
+ssh = ["ssh", "-p", "22", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+# taken back by `reason8 jobs pause` before the maintainer leaves
+attended = true
+# WSL sees 28 GB there: a lower floor than Fractal's, and at most 3 engines
+memory_floor_gb = 4
+max_engines = 3
+gpu = true
+nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
+# keeps Windows from sleeping while the host is resumed and runs a job
+keep_awake = true
+work_directory = "~/reason8-jobs"
+repository = "~/src/reason8"
+path = ["~/src/reason8/.venv/bin"]
+environment = { REASON8_DATA_DIR = "~/src/reason8/data", POLARS_MAX_THREADS = "2" }
+
+[hosts.orb]
+address = "reason8-orb"
+attended = true
+memory_floor_gb = 8
+work_directory = "~/reason8-jobs"
+repository = "~/src/reason8"
+path = ["~/src/reason8/.venv/bin"]
+environment = { REASON8_DATA_DIR = "~/data", POLARS_SKIP_CPU_CHECK = "1", POLARS_MAX_THREADS = "2" }
