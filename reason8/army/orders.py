@@ -133,9 +133,27 @@ def player_orders(
             "delay_frames",
             "gesture_seq",
             "unit_ids",
+            pl.when(pl.col("via") == "COMMAND")
+            .then(pl.col("targets").list.len())
+            .alias("selection_size"),
         )
         .rename({"team": "player_slot"})
     )
+
+
+def move_targets(packets: pl.DataFrame) -> pl.DataFrame:
+    """Return one issued point per recipient for unambiguous MOVE gestures.
+
+    Pass complete player-order packets, including held updates. Only direct
+    single-unit clicks have a known destination for a six-parameter MOVE.
+    Older tables have no selection size, so keep their three-coordinate
+    points without guessing from the filtered list of army units.
+    """
+    if "selection_size" not in packets.columns:
+        packets = packets.with_columns(pl.lit(None, dtype=pl.UInt32).alias("selection_size"))
+    with views_sql.temporary_database(threads=4) as connection:
+        connection.register("packets", packets.to_arrow())
+        return connection.sql((SQL / "move_targets.sql").read_text()).pl()
 
 
 def replay_commands(directory: Path, replay: str, until: int) -> pl.DataFrame:
