@@ -181,7 +181,25 @@ public:
 		}
 	}
 
-	void UnitCreated(int unitId) { created.insert(unitId); }
+	void UnitCreated(int unitId)
+	{
+		created.insert(unitId);
+		UnitChanged(unitId, UnitChange::CREATED);
+	}
+
+	void UnitChanged(int unitId, UnitChange change)
+	{
+		if (controller) {
+			controller->UnitChanged(unitId, change, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
+
+	void EnemySight(int enemyId, bool inSight)
+	{
+		if (controller) {
+			controller->EnemySight(enemyId, inSight, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
 
 	/* Whether a unit that failed to move is the task's, for the controller
 	 * alone to answer. */
@@ -211,6 +229,9 @@ public:
 	{
 		const int frame = Engine()->Game_getCurrentFrame(Id());
 		SetCommandObserver(Id(), nullptr);
+		if (controller) {
+			controller->Release(frame);
+		}
 		LogMinute(frame, true);
 		Log("totals: taken " + std::to_string(totals.taken) + ", left the task " + std::to_string(totals.left) + ", gone "
 			+ std::to_string(totals.gone) + ", held at the end " + std::to_string(owned.size()) + "; orders withdrawn from "
@@ -444,6 +465,20 @@ void ArmyControlUnitCreated(int skirmishAIId, int unitId)
 	const auto found = armies.find(skirmishAIId);
 	if (found != armies.end()) {
 		found->second->UnitCreated(unitId);
+	}
+}
+
+void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->UnitChanged(unitId, change);
+	}
+}
+
+void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->EnemySight(enemyId, inSight);
 	}
 }
 

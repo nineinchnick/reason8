@@ -95,6 +95,9 @@ public:
 	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
 };
 
+/* What happened to a unit of the team, for the controller's roster. */
+enum class UnitChange { CREATED, FINISHED, DESTROYED, GIVEN_AWAY, RECEIVED };
+
 /* What decides the army's orders in `player` mode, consulted on every frame
  * after new units are taken. */
 class ArmyController {
@@ -103,6 +106,12 @@ public:
 	virtual void Update(int frame, ArmyControl& control) = 0;
 	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
 	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
+	/* A unit of the team was created, finished, destroyed or changed hands. */
+	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
+	/* An enemy came into or left the team's sight. */
+	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
+	/* The AI ends: the controller's totals, before the control task's. */
+	virtual void Release(int /*frame*/) {}
 };
 
 /* Reads the AI option; in `player` mode starts taking the army. */
@@ -121,6 +130,13 @@ void ArmyControlUpdate(int skirmishAIId, int frame);
 /* A unit of the team was created, before BARb gives it a task: it is looked
  * at again on the following updates until it can be taken. */
 void ArmyControlUnitCreated(int skirmishAIId, int unitId);
+
+/* A unit of the team changed (UnitChange), for the controller; created
+ * units are told by ArmyControlUnitCreated. */
+void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change);
+
+/* An enemy came into (`inSight`) or left the team's sight, for the controller. */
+void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight);
 
 /* A unit failed to move, before BARb is told: true when it is a unit of the
  * control task, which BARb must then not be told about. */
