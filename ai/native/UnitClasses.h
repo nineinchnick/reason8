@@ -24,6 +24,29 @@ namespace reason8 {
 inline const std::vector<std::string> ENGINE_CLASS_NAMES = {
 	"commander", "builder", "factory", "scout", "assault", "antiair", "support", "air", "naval", "defence", "structure", "other"};
 
+/* The weapon defs of a unit type's weapons that fight: not those some units
+ * carry to aim or to show a range, nor melee ones (unit_classes._weapons). */
+inline std::vector<int> FightingWeapons(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
+{
+	std::vector<int> weapons;
+	const int mounts = engine->UnitDef_getWeaponMounts(skirmishAIId, defId);
+	for (int mount = 0; mount < mounts; ++mount) {
+		const int weaponDef = engine->UnitDef_WeaponMount_getWeaponDef(skirmishAIId, defId, mount);
+		if (weaponDef < 0) {
+			continue;
+		}
+		const char* weaponName = engine->WeaponDef_getName(skirmishAIId, weaponDef);
+		const char* weaponType = engine->WeaponDef_getType(skirmishAIId, weaponDef);
+		std::string lowered = weaponName == nullptr ? "" : weaponName;
+		std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+		if (lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
+			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0)) {
+			weapons.push_back(weaponDef);
+		}
+	}
+	return weapons;
+}
+
 /* The class of a unit type among ENGINE_CLASS_NAMES, from its unit def
  * (reason8.analysis.unit_classes.unit_class). */
 inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
@@ -51,22 +74,7 @@ inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, 
 		return index("commander");
 	}
 	const bool moves = engine->UnitDef_getSpeed(skirmishAIId, defId) > 0.f;
-	// the weapons that fight: not those some units carry to aim or to show a
-	// range, nor melee ones (unit_classes._weapons)
-	bool armed = false;
-	const int mounts = engine->UnitDef_getWeaponMounts(skirmishAIId, defId);
-	for (int mount = 0; mount < mounts && !armed; ++mount) {
-		const int weaponDef = engine->UnitDef_WeaponMount_getWeaponDef(skirmishAIId, defId, mount);
-		if (weaponDef < 0) {
-			continue;
-		}
-		const char* weaponName = engine->WeaponDef_getName(skirmishAIId, weaponDef);
-		const char* weaponType = engine->WeaponDef_getType(skirmishAIId, weaponDef);
-		std::string lowered = weaponName == nullptr ? "" : weaponName;
-		std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
-		armed = lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
-			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0);
-	}
+	const bool armed = !FightingWeapons(engine, skirmishAIId, defId).empty();
 	const bool antiAir = param("unitgroup") == "aa";
 	if (engine->UnitDef_getBuildSpeed(skirmishAIId, defId) > 0.f) {
 		return !moves && engine->UnitDef_getBuildOptions(skirmishAIId, defId, nullptr, 0) > 0 ? index("factory") : index("builder");
