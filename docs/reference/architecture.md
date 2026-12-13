@@ -384,6 +384,11 @@ Baseline, n-gram, gradient-boosted trees
   orders in training. Gradient-boosted trees combine many branching rules
   trained in succession to correct earlier prediction errors.
 
+Recurrent network
+: A model that keeps a running summary of earlier observations. In the army
+  timing check, each player has a separate memory that starts empty and
+  updates every six frames.
+
 Mask, ablation, rollout
 : A mask excludes impossible answers before the model picks one. An ablation
   removes an input or a part of a model to measure what it contributes. A
