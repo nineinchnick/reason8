@@ -176,7 +176,7 @@ native_sources=(
 	"$here/ArmyAnswers.cpp" "$here/ArmyControl.h" "$here/ArmyControl.cpp" "$here/Events.h" "$here/Events.cpp"
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
 	"$here/Sha256.h" "$here/UnitClasses.h" "$here/ArmyTrees.h" "$here/OnnxModel.h"
-	"$here/ControlInputs.h" "$here/PlayerController.h" "$here/PlayerController.cpp"
+	"$here/ControlInputs.h" "$here/ControlSetup.h" "$here/PlayerController.h" "$here/PlayerController.cpp"
 	"$ort_dir/include/onnxruntime_c_api.h"
 	"$ort_dir/include/onnxruntime_error_code.h"
 	"$ort_dir/include/onnxruntime_ep_c_api.h"

@@ -5,6 +5,7 @@
 #include "ArmyControl.h"
 #include "ArmyTrees.h"
 #include "ControlInputs.h"
+#include "ControlSetup.h"
 #include "Events.h"
 #include "Governor.h"
 #include "Model.h"
@@ -72,57 +73,6 @@ constexpr double MIDDLE_TO = 0.6;
 constexpr int MAX_UNITS = 32000;
 constexpr float ARTILLERY_RANGE = 700.f;  // reason8.analysis.unit_classes.ARTILLERY_RANGE
 constexpr float RAIDER_SPEED = 80.f;      // reason8.analysis.unit_classes.RAIDER_SPEED
-
-bool OptionOn(const SSkirmishAICallback* engine, int id, const char* key)
-{
-	const char* value = engine->SkirmishAI_OptionValues_getValueByKey(id, key);
-	return value == nullptr || *value == '\0' || std::strcmp(value, "off") != 0;
-}
-
-bool ReadJson(const std::string& path, Json::Value& document, std::string& error)
-{
-	std::ifstream file(path, std::ios::binary);
-	if (!file) {
-		error = "cannot open " + path;
-		return false;
-	}
-	std::stringstream text;
-	text << file.rdbuf();
-	Json::CharReaderBuilder builder;
-	std::string errors;
-	if (!Json::parseFromStream(builder, text, &document, &errors)) {
-		error = path + ": " + errors;
-		return false;
-	}
-	return true;
-}
-
-template <std::size_t N>
-bool SameNames(const Json::Value& given, const std::array<const char*, N>& expected)
-{
-	if (!given.isArray() || given.size() != N) {
-		return false;
-	}
-	for (std::size_t index = 0; index < N; ++index) {
-		if (given[static_cast<Json::ArrayIndex>(index)].asString() != expected[index]) {
-			return false;
-		}
-	}
-	return true;
-}
-
-/* The seed of the game's random numbers in the start script (FixedRNGSeed),
- * else a hash of the whole script: the same start gives the same draws. */
-std::uint64_t GameSeed(const char* script)
-{
-	const std::string text = script == nullptr ? "" : script;
-	const std::string key = "FixedRNGSeed=";
-	const std::size_t at = text.find(key);
-	if (at != std::string::npos) {
-		return std::strtoull(text.c_str() + at + key.size(), nullptr, 10);
-	}
-	return std::hash<std::string>()(text);
-}
 
 /* The number of ally teams and the size of the largest one, as the start
  * script lists its teams (reason8.game.positions.game_shape). */
