@@ -41,6 +41,7 @@ from tools.army_map_model import ArmyMap, geometric_median
 from tools.army_selection import HISTORY, KEY, STATE
 from tools.army_selection import load as load_selection
 from tools.first_army_move import design
+from tools.first_army_move import predict as predict_first_move
 from tools.forecast_army import train_selection
 from tools.forecast_army_clock import HIDDEN, ROSTER, Clock, RosterClock
 from tools.forecast_army_clock import load as load_windows
@@ -418,10 +419,8 @@ def write_first_move(
             expected = model(history).numpy()
     else:
         # The fit's own double-precision formula, not the exported module.
-        values, available = design(history)
-        mean, scale, weights = (torch.tensor(fitted[name]).double() for name in KEYS_FIRST)
-        logits = ((values.double() - mean) / scale) @ weights[1:] + weights[0]
-        expected = (logits.sigmoid() * available).float().numpy()
+        fit = tuple(torch.tensor(fitted[name]).double() for name in KEYS_FIRST)
+        expected = predict_first_move(fit, *design(history)).float().numpy()
     vectors["first_move"] = {
         "history": as_tensor(history.numpy()),
         "probability": as_tensor(expected),
