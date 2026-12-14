@@ -19,6 +19,15 @@ players' 4-13%. Training with that state in 30% of the examples fixes the
 first check (8.2%) and reaches about half of players' rate in the second
 (2.5-11%), at a cost of 1 point on the main score.
 
+**Per class, the general keeps each class where players keep it.** A version
+with one map per class of unit (raiders, assault, artillery, anti-air,
+support, air, naval), trained on all 3,610 training games, is 19% better than
+"stay" on the whole army and 23-29% for raiders, assault, artillery and
+support. It puts artillery and anti-air behind the assault units by the same
+margins players do. Anti-air, air and naval are learned weakly (5-10%). From
+the live controller's layouts it still sends too little forward (2.5-3.6%
+against players' 4-10%).
+
 What can be used from it:
 
 - **The data.** The SQL builds a player's view per area of the map at about 1
@@ -250,6 +259,75 @@ they are (0 own side, 1 enemy side).
   training data was not varied; more games are cheap to add (2,402 in the
   split).
 
+## Per class
+
+The general above has one map for the whole army, so it cannot say that
+artillery stands behind the assault units or anti-air near what it guards.
+This version has one map per class of `reason8/analysis/unit_classes.py`.
+
+Which classes
+: On 100 training games, at the moment itself: assault holds 31.9% of the
+  army's metal and is present in 49% of moments, naval 21.8% (only on Isthmus,
+  12.5% of moments), artillery 19.1% (22.5%), air 13.0% (36.5%), raiders 11.0%
+  (40.3%), anti-air 1.7% (6.4%), support 0.5% (6.3%). Each class gets its own
+  map: every one is present in at least 6% of moments (about 300,000 over the
+  training games), a map costs one output channel per horizon, and merging the
+  small ones would blur anti-air, the class whose place differs most. Scouts
+  stay out, as before.
+
+Target and inputs
+: For each class, its share of the class's metal per cell at 0, 60 and 120 s,
+  built in the same SQL. Weighted by each class's metal, the class targets add
+  up to the old all-army target exactly (1,884,168 rows on the 100 games, none
+  different). The inputs add own, allies' and seen enemies' metal per class
+  (21 channels, 67 in all). A class with no metal at a moment has no target
+  and is left out of the loss.
+
+Training
+: The wide network (64 channels, 6 blocks, 508,117 parameters), all 3,610
+  training games (4,636,036 moments), 12,016 steps, the at-home state in 30%
+  of examples, the loss as above, averaged over the classes present.
+
+### Results per class
+
+Better than "stay" at 60 s, and where each class stands 60 s later: its
+metal's way from the own start (0) to the enemy's (1), and its distance to the
+nearest seen enemy army, for players and for the network. Held-out moments
+where the class is present.
+
+| Class     | Moments | vs stay | Players: way | Network: way | Players: distance | Network: distance |
+| --------- | ------: | ------: | -----------: | -----------: | ----------------: | ----------------: |
+| raider    |  14,523 |   23.0% |        0.412 |        0.414 |             1,584 |             1,527 |
+| assault   |  18,308 |   28.9% |        0.425 |        0.425 |             1,303 |             1,267 |
+| artillery |   8,334 |   27.4% |        0.384 |        0.384 |             1,357 |             1,336 |
+| antiair   |   2,431 |    9.5% |        0.363 |        0.363 |             2,190 |             2,202 |
+| support   |   3,427 |   24.9% |        0.392 |        0.397 |             1,246 |             1,216 |
+| air       |  12,422 |    4.5% |        0.210 |        0.200 |             3,516 |             3,518 |
+| naval     |   2,805 |    9.6% |        0.467 |        0.468 |             2,366 |             2,318 |
+
+- **The whole army:** 19.0% better than "stay" at 60 s on moved moments (the
+  all-army general trained the same way: 17.8%), 21.7% at 120 s.
+- **Artillery and anti-air behind assault:** 0.04 and 0.06 of the way back, as
+  players. The averages match closely; a single moment can still be far off,
+  and the averages say nothing about how the classes stand relative to each
+  other within one army.
+- **All at home:** 7.4% of the army's metal on the enemy's half 60 s later,
+  against players' 8.8%.
+- **Live layouts:** 2.5-3.6% on the enemy's half at minutes 2-10, against
+  players' 4.3-9.6%. Every class stands further back there (assault 0.40,
+  artillery 0.35, anti-air 0.28 of the way). The trap is only partly closed.
+
+### Model health, per class
+
+- **Still improving at the end?** Barely: the 60 s distance on held-out
+  moments went 925, 924, 923 over the last three checks.
+- **Training against held-out loss:** 5.63 against 5.57: no gap.
+- **Size and length:** not varied for this version. For the all-army general,
+  more games helped only with the wide network and twice the steps (14.5% on
+  600 games with the small one, 17.8-18.4% on 3,610 with the wide one).
+- **Data per parameter:** about 9 moments per parameter, 2.65 passes over the
+  data.
+
 ## Reproduce
 
 On Fractal, CPU only:
@@ -274,6 +352,17 @@ uv run python -m tools.army_general_train fit PACKED RUN --epochs 8 --emd 0.9 --
 uv run python -m tools.army_general_train score PACKED RUN
 uv run python -m tools.army_general_show RUN --horizon 60s
 uv run python -m tools.army_general_examples PACKED RUN
+```
+
+The per-class version, on all training games (`--matches` with the policy
+table's training split; `--policy` and `--army` for games built after the
+table), then on a GPU:
+
+```sh
+uv run python -m tools.army_general_train fit PACKED RUN --width 64 --blocks 6 \
+    --steps 12016 --checks 8 --emd 0.9 --home 0.3
+uv run python -m tools.army_general_train score PACKED RUN --splits heldout
+uv run python -m tools.export_army_general OUT --run RUN --packed PACKED
 ```
 
 Code: `tools/sql/army_general/`, `tools/army_general_*.py`,
