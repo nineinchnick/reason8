@@ -168,6 +168,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 CHECKED_OPTIONS = {"log_inputs": "on"}
 
 
+#: Options the AI no longer has, with what replaced them: the AI would ignore them and play
+#: its default without a word.
+REMOVED_OPTIONS = {
+    "army_model": "army_control (army_model=on is army_control=threats)",
+}
+
+
 def parse_options(options: list[str]) -> dict[str, str]:
     """``KEY=VALUE`` arguments as a mapping, after `CHECKED_OPTIONS`."""
     parsed = dict(CHECKED_OPTIONS)
@@ -175,6 +182,8 @@ def parse_options(options: list[str]) -> dict[str, str]:
         key, equals, value = option.partition("=")
         if not equals:
             raise SystemExit(f"--ai-option {option!r}: expected KEY=VALUE")
+        if key in REMOVED_OPTIONS:
+            raise SystemExit(f"--ai-option {option!r}: {key} is gone, use {REMOVED_OPTIONS[key]}")
         parsed[key] = value
     return parsed
 
