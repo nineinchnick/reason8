@@ -118,6 +118,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"max_ms slow") \
 	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
 		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
+	KIND(general_retreats, "started returned lost at_end unit_seconds") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

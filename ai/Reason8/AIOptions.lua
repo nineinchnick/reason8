@@ -34,6 +34,9 @@
 --   general_tilt_scale   The tilt's scale: a beta of 1 adds this times a
 --                        cell's way to the enemy to its score; empty: the
 --                        general's manifest's.
+--   general_diagnostic   A diagnostic for the general, not for play: off (the
+--                        default) or retreat (hurt units go back to a haven
+--                        by BARb's threshold until repaired).
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -271,6 +274,13 @@ local options = {
 		desc = 'With army control by the general: what a beta of 1 adds to a cell\'s score per unit of its way to the enemy; empty takes the general\'s manifest\'s.\nkey: general_tilt_scale',
 		type = 'string',
 		def = '',
+	},
+	{
+		key = 'general_diagnostic',
+		name = 'General\'s diagnostic',
+		desc = 'A diagnostic for the army\'s general, not for play: off leaves the matching as it is, retreat sends a unit at or under BARb\'s retreat health for its type back to a haven, out of the matching until it is repaired.\nkey: general_diagnostic',
+		type = 'string',
+		def = 'off',
 	},
 	{
 		key = 'team_pings',

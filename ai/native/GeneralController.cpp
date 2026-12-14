@@ -15,6 +15,12 @@
 #include "TeamNews.h"
 
 #include "CircuitAI.h"
+#include "module/BuilderManager.h"
+#include "module/FactoryManager.h"
+#include "setup/SetupManager.h"
+#include "unit/CircuitDef.h"
+#include "unit/CircuitUnit.h"
+#include "util/math/Geometry.h"
 
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
@@ -52,6 +58,8 @@ constexpr int HORIZONS = 3;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 /* A unit with no order for this long counts as idle in the minute's line. */
 constexpr int IDLE_FRAMES = 60 * SECOND;
+/* How often the diagnostic retreat looks at the army's health: BARb looks on every hit. */
+constexpr int RETREAT_CHECK_FRAMES = SECOND / 2;
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
 /* Enemy army in sight within this of a threat's first event is its size
@@ -154,6 +162,8 @@ public:
 		clampGameTime = OptionOn(engine, Id(), CLAMP_GAME_TIME_OPTION);
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
+		const char* diagnostic = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_DIAGNOSTIC_OPTION);
+		retreatOn = diagnostic != nullptr && std::strcmp(diagnostic, "retreat") == 0;
 		const char* script = engine->Game_getSetupScript(Id());
 		tilt.Seed(GameSeed(script) * 1000003ull + static_cast<std::uint64_t>(circuit->GetTeamId()));
 		allyTeam = engine->Game_getMyAllyTeam(Id());
@@ -192,6 +202,9 @@ public:
 			FollowIdle(frame, control);
 		}
 		CloseMinutes(frame, control);
+		if (retreatOn && frame % RETREAT_CHECK_FRAMES == 0) {
+			Retreat(frame, control);
+		}
 		bool tick = false;
 		unsigned kinds = 0;
 		if (stateFrame > 0 && moments.Due(stateFrame, tick, kinds)) {
@@ -229,6 +242,11 @@ public:
 				assigned.erase(unitId);
 				sentTo.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
+				if (const auto since = retreatingSince.find(unitId); since != retreatingSince.end()) {
+					retreatFrames += frame - since->second;
+					++retreatsLost;
+					retreatingSince.erase(since);
+				}
 				break;
 		}
 	}
@@ -250,6 +268,19 @@ public:
 
 	void Release(int frame) override
 	{
+		if (retreatOn) {
+			long stillRetreating = 0;
+			for (const auto& [unitId, since] : retreatingSince) {
+				retreatFrames += frame - since;
+				++stillRetreating;
+			}
+			Event(events::Kind::general_retreats, frame)
+				.Int("started", retreatsStarted)
+				.Int("returned", retreatsReturned)
+				.Int("lost", retreatsLost)
+				.Int("at_end", stillRetreating)
+				.Num("unit_seconds", static_cast<double>(retreatFrames) / SECOND);
+		}
 		if (decisionMs.empty()) {
 			return;
 		}
@@ -837,7 +868,8 @@ private:
 			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes, beta * tiltScale);
 		}
-		const std::vector<ArmyUnit> army = Army(control);
+		std::vector<ArmyUnit> army = Army(control);
+		std::erase_if(army, [this](const ArmyUnit& unit) { return retreatingSince.count(unit.id) > 0; });
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
@@ -888,6 +920,57 @@ private:
 				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
 			}
 			Event(events::Kind::general_inputs, frame).Int("moment", stateFrame).Str("grid", Base64(bytes));
+		}
+	}
+
+	/* The diagnostic retreat, as BARb's fighters do it: a unit at or under its
+	 * type's retreat health (BARb's own threshold, set by its military manager)
+	 * moves to the factories' closest haven, or the base, with a repair asked
+	 * of the builders unless it flies; at over 98% health it is matched again. */
+	void Retreat(int frame, ArmyControl& control)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		Gesture gesture;
+		gesture.command = Gesture::Command::MOVE;
+		for (const int unitId : control.Units()) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || !KindOf(defId).army || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			circuit::CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit == nullptr) {
+				continue;
+			}
+			const float health = unit->GetHealthPercent();
+			if (const auto since = retreatingSince.find(unitId); since != retreatingSince.end()) {
+				if (health > 0.98f) {
+					retreatFrames += frame - since->second;
+					++retreatsReturned;
+					retreatingSince.erase(since);
+				}
+				continue;
+			}
+			circuit::CCircuitDef* type = unit->GetCircuitDef();
+			if (health > type->GetRetreat()) {
+				continue;
+			}
+			springai::AIFloat3 haven = circuit->GetFactoryManager()->GetClosestHaven(unit);
+			if (!::geom::is_valid(haven)) {
+				haven = circuit->GetSetupManager()->GetBasePos();
+			}
+			gesture.orders.push_back({unitId, haven.x, haven.z});
+			retreatingSince[unitId] = frame;
+			++retreatsStarted;
+			assigned.erase(unitId);
+			sentTo.erase(unitId);
+			Resolve(unitId, &GestureState::replaced);
+			if (!type->IsAbleToFly() && !unit->IsAttrNoRepair()) {
+				circuit->GetBuilderManager()->Enqueue(
+					circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
+			}
+		}
+		if (!gesture.orders.empty()) {
+			control.Give(gesture);
 		}
 	}
 
@@ -1144,6 +1227,10 @@ private:
 	std::vector<Happening> happenings;            // the last EVENT_FRAMES
 	long newsRead = 0;
 	std::unordered_map<int, int> assigned;        // each unit's cell at the last decision
+	bool retreatOn = false;
+	std::unordered_map<int, int> retreatingSince;  // the frame each retreating unit was sent back
+	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0;
+	long long retreatFrames = 0;
 	std::unordered_map<int, SentTo> sentTo;       // where each unit's last order sent it
 	std::unordered_map<int, int> lastOrder;
 	std::unordered_map<int, int> idleSince;
