@@ -198,11 +198,13 @@ class Packed:
 def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Packed:
     """The games `matches` of a split's directory of examples as one `Packed`."""
     parts = [_pack_game(directory / str(match), metal_spots) for match in matches]
-    moments = pl.concat([part["moments"] for part in parts])
+    moments = pl.concat([part.pop("moments") for part in parts])
     player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
 
     def joined(name: str) -> np.ndarray:
-        return np.concatenate([part[name] for part in parts])
+        """The games' arrays of `name` as one, each game's let go as it is copied, so
+        that the split is held about once and not twice."""
+        return np.concatenate([part.pop(name) for part in parts])
 
     return Packed(
         moments=moments,
@@ -212,7 +214,7 @@ def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Pack
         value=joined("value"),
         static=joined("static"),
         player=np.concatenate(
-            [part["player"] + base for part, base in zip(parts, player_base, strict=True)]
+            [part.pop("player") + base for part, base in zip(parts, player_base, strict=True)]
         ),
         globals=joined("globals"),
         class_metal=joined("class_metal"),
