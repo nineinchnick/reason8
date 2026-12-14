@@ -11,7 +11,7 @@ block with a known chance (``tilts``: game, team, block, beta, probability), whi
 
     lane outcome = team-block constant + effect(β) + spillover x neighbours' mean β,
 
-with one effect per β level against β = 0, each block weighted by one over the chance
+with one effect per β level the rows hold against β = 0, each block weighted by one over the chance
 of its draw. The constant takes out what the whole side gained in the block, so that
 teammates are each other's controls. `resampled` gives 95% intervals by drawing whole
 games again, since the blocks of a game share its course.
@@ -35,8 +35,10 @@ from polars import col
 
 from reason8.bot import events as bot_events
 
+#: The β levels of the placebo draws of `noise`: those of the design.
 LEVELS = (0, 1, 2, 3)
-#: The effect the stop rule calls too small to matter: extractors per player-block.
+#: The effect the design's stop rule calls too small to matter: extractors per
+#: player-block. An experiment states its own band (`verdict`).
 NEGLIGIBLE = 0.1
 Z_95 = 1.96
 Z_POWER = 1.96 + 0.84  # 95% two-sided, 80% power
@@ -123,17 +125,27 @@ def with_tilts(blocks: pl.DataFrame, tilts: pl.DataFrame, games: pl.DataFrame) -
     )
 
 
+def levels_of(rows: pl.DataFrame) -> tuple[int, ...]:
+    """The β levels drawn in `rows`, lowest first."""
+    return tuple(rows["beta"].unique().sort().to_list())
+
+
 def effects(
-    rows: pl.DataFrame, outcome: str = "extractors_change", covariates: tuple[str, ...] = ()
+    rows: pl.DataFrame,
+    outcome: str = "extractors_change",
+    covariates: tuple[str, ...] = (),
+    levels: tuple[int, ...] | None = None,
 ) -> dict[str, float]:
-    """The regression's effects (module docs): ``effect_1`` .. ``effect_3`` against β = 0
-    and ``spillover`` per unit of the neighbours' mean β. `covariates`, columns known
-    before the draw, take out what the state predicts: since β is drawn at random they
-    narrow the intervals without moving the effects."""
+    """The regression's effects (module docs): ``effect_<level>`` for each of `levels`
+    (by default those of `rows`) above the first, against it, and ``spillover`` per unit
+    of the neighbours' mean β. `covariates`, columns known before the draw, take out what
+    the state predicts: since β is drawn at random they narrow the intervals without
+    moving the effects."""
+    levels = levels or levels_of(rows)
     groups = rows.select(pl.struct(GROUP).rank("dense").alias("group"))["group"].to_numpy()
     weights = 1 / rows["probability"].to_numpy()
     beta = rows["beta"].to_numpy()
-    columns = [(beta == level).astype(float) for level in LEVELS[1:]]
+    columns = [(beta == level).astype(float) for level in levels[1:]]
     columns.append(rows["neighbour_beta"].to_numpy().astype(float))
     columns += [rows[name].cast(pl.Float64).to_numpy() for name in covariates]
     design = np.column_stack(columns)
@@ -142,7 +154,7 @@ def effects(
     response = _within(response[:, None], groups, weights)[:, 0]
     root = np.sqrt(weights)
     solution, *_ = np.linalg.lstsq(design * root[:, None], response * root, rcond=None)
-    names = [f"effect_{level}" for level in LEVELS[1:]] + ["spillover"]
+    names = [f"effect_{level}" for level in levels[1:]] + ["spillover"]
     return dict(zip(names, solution[: len(names)].tolist(), strict=True))
 
 
@@ -153,8 +165,10 @@ def resampled(
     draws: int = 1000,
     seed: int = 0,
 ) -> dict[str, Interval]:
-    """`effects` with 95% intervals from drawing whole games again (percentiles)."""
-    estimate = effects(rows, outcome, covariates)
+    """`effects` with 95% intervals from drawing whole games again (percentiles), at the
+    levels of all of `rows` also when a draw misses one."""
+    levels = levels_of(rows)
+    estimate = effects(rows, outcome, covariates, levels)
     games = rows["game"].unique().sort().to_list()
     by_game = rows.partition_by("game", as_dict=True)
     generator = np.random.default_rng(seed)
@@ -165,7 +179,7 @@ def resampled(
             by_game[(games[index],)].with_columns(game=pl.lit(f"{draw}"))
             for draw, index in enumerate(chosen)
         )
-        for name, value in effects(sample, outcome, covariates).items():
+        for name, value in effects(sample, outcome, covariates, levels).items():
             found[name].append(value)
     return {
         name: Interval(value, *np.percentile(found[name], [2.5, 97.5]).tolist())
@@ -235,13 +249,18 @@ def built_metal_ratio(zero_arm: pl.DataFrame, barb_arm: pl.DataFrame, ai: str = 
     return side_metal(zero_arm) / side_metal(barb_arm)
 
 
-def verdict(effect: Interval, metal: Interval, mechanics: bool | None = None) -> str:
-    """The stop rule's verdict on the effect of β = 3 against β = 0 (extractors per
-    player-block) and the built-metal check: ``pass`` when the interval leaves out 0,
+def verdict(
+    effect: Interval,
+    metal: Interval,
+    mechanics: bool | None = None,
+    negligible: float = NEGLIGIBLE,
+) -> str:
+    """The stop rule's verdict on the effect of the highest β against β = 0 (extractors
+    per player-block) and the built-metal check: ``pass`` when the interval leaves out 0,
     the built metal's slope has the same sign and the mechanics held; ``fail`` when the
-    interval lies within ±`NEGLIGIBLE`; else ``in between``. Mechanics unknown (None)
+    interval lies within ±`negligible`; else ``in between``. Mechanics unknown (None)
     hold back a pass, not a fail."""
-    if -NEGLIGIBLE <= effect.low and effect.high <= NEGLIGIBLE:
+    if -negligible <= effect.low and effect.high <= negligible:
         return "fail"
     excludes_zero = effect.low > 0 or effect.high < 0
     same_sign = np.sign(effect.estimate) == np.sign(metal.estimate)
@@ -274,9 +293,12 @@ def noise(
     covariates: tuple[str, ...] = (),
     placebos: int = 200,
     seed: int = 0,
+    levels: tuple[int, ...] = LEVELS,
 ) -> Noise:
     """The spread of one player-block's outcome and its clustering (module docs), on the
-    bot's player-blocks of games played without a tilt."""
+    bot's player-blocks of games played without a tilt, with placebo tilts drawn from
+    `levels`; the placebo effect is that of the highest level."""
+    top = f"effect_{levels[-1]}"
     rows = blocks.drop_nulls([outcome, *covariates])
     groups = rows.select(pl.struct(GROUP).rank("dense").alias("group"))["group"].to_numpy()
     values = rows[outcome].cast(pl.Float64).to_numpy()
@@ -299,15 +321,15 @@ def noise(
             "game",
             "team",
             "block",
-            beta=pl.Series(generator.integers(0, len(LEVELS), len(rows))),
-            probability=pl.lit(1 / len(LEVELS)),
+            beta=pl.Series(np.asarray(levels)[generator.integers(0, len(levels), len(rows))]),
+            probability=pl.lit(1 / len(levels)),
         )
         drawn = with_tilts(rows, tilts, games)
-        placebo.append(effects(drawn, outcome, covariates)["effect_3"])
+        placebo.append(effects(drawn, outcome, covariates, levels)[top])
         if draw == 0:
-            interval = resampled(drawn, outcome, covariates, draws=200, seed=seed)["effect_3"]
+            interval = resampled(drawn, outcome, covariates, draws=200, seed=seed)[top]
             resampled_se = (interval.high - interval.low) / (2 * Z_95)
-    per_level = len(rows) / len(LEVELS)
+    per_level = len(rows) / len(levels)
     return Noise(
         games=rows["game"].n_unique(),
         blocks=len(rows),

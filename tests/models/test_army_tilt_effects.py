@@ -11,17 +11,17 @@ from reason8.army import tilt_effects
 from reason8.army.tilt_effects import Interval
 
 
-def _explore(games=40, effect=1.0, seed=0):
-    """Player-blocks of explore games with a known effect of β = 3 and a constant per
-    team-block, and the tilts drawn."""
+def _explore(games=40, effect=1.0, seed=0, levels=(0, 1, 2, 3)):
+    """Player-blocks of explore games with a known effect of the highest β and a constant
+    per team-block, and the tilts drawn."""
     generator = np.random.default_rng(seed)
     rows = []
     for game in range(games):
         for block in range(6):
             constant = generator.normal(0, 5)
             for team in range(8):
-                beta = int(generator.integers(0, 4))
-                outcome = constant + effect * (beta == 3) + generator.normal(0, 1)
+                beta = levels[int(generator.integers(0, len(levels)))]
+                outcome = constant + effect * (beta == levels[-1]) + generator.normal(0, 1)
                 rows.append(
                     {
                         "game": f"g{game}",
@@ -29,7 +29,7 @@ def _explore(games=40, effect=1.0, seed=0):
                         "ally_team": 0,
                         "block": block,
                         "beta": beta,
-                        "probability": 0.25,
+                        "probability": 1 / len(levels),
                         "extractors_change": outcome,
                         "ai": "Reason8",
                     }
@@ -66,6 +66,15 @@ def test_effects_recover_the_effect_through_the_team_block_constants():
     assert intervals["effect_1"].low < 0 < intervals["effect_1"].high
 
 
+def test_effects_take_the_levels_drawn():
+    blocks, tilts, games = _explore(levels=(0, 3))
+
+    intervals = tilt_effects.resampled(tilt_effects.with_tilts(blocks, tilts, games), draws=20)
+
+    assert set(intervals) == {"effect_3", "spillover"}
+    assert intervals["effect_3"].estimate == pytest.approx(1.0, abs=0.15)
+
+
 def test_noise_measures_the_spread_after_the_constants():
     blocks, _, games = _explore(games=20, effect=0.0)
 
@@ -91,6 +100,12 @@ def test_noise_measures_the_spread_after_the_constants():
 )
 def test_verdict(effect, metal, mechanics, expected):
     assert tilt_effects.verdict(effect, metal, mechanics) == expected
+
+
+def test_verdict_takes_the_experiments_band():
+    effect, metal = Interval(0.07, -0.06, 0.21), Interval(-0.08, -0.13, -0.03)
+    assert tilt_effects.verdict(effect, metal, True) == "in between"
+    assert tilt_effects.verdict(effect, metal, True, negligible=0.25) == "fail"
 
 
 def test_drawn_tilts_from_the_decision_events(tmp_path):
