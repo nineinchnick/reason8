@@ -98,6 +98,7 @@ from reason8.evaluation import breakdown
 from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
+from reason8.openings import clean
 from reason8.openings import dataset as openings
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
@@ -1703,15 +1704,20 @@ def build(
     workers: int = WORKERS,
     games_per_chunk: int = GAMES_PER_CHUNK,
     limit: int | None = None,
+    clean_games: Path | None = None,
     log=lambda message: print(message, file=sys.stderr),
 ) -> dict[str, Any]:
-    """Build the army table for the games of the policy table `policy_dir` into `out_dir`;
-    return its manifest. `workers` processes build `games_per_chunk` games each at a time,
-    which bounds the memory. Chunks already written to ``<out_dir>.building/parts`` are
-    kept, so a stopped build goes on where it stopped."""
+    """Build the army table for the clean games (by the clean-games table `clean_games`, by
+    default `reason8.openings.clean.dataset_dir`) of the policy table `policy_dir` into
+    `out_dir`; return its manifest. `workers` processes build `games_per_chunk` games each
+    at a time, which bounds the memory. Chunks already written to
+    ``<out_dir>.building/parts`` are kept, so a stopped build goes on where it stopped."""
     started = time.monotonic()
     classes_path = data / analysis.OUT / "unit_classes.parquet"
     games = pl.read_parquet(policy_dir / "games.parquet").sort("match_id")
+    kept_games = clean.clean_match_ids(games["match_id"], resimulated=True, directory=clean_games)
+    log(f"{len(kept_games)} of {games.height} games of the policy table are clean")
+    games = games.filter(pl.col("match_id").is_in(list(kept_games)))
     if not classes_path.is_file():
         classes_path.parent.mkdir(parents=True, exist_ok=True)
         vocabulary = pl.read_parquet(policy_dir / "unit_types.parquet")
@@ -1785,6 +1791,7 @@ def build(
             "code": policy_manifest.get("code"),
         },
         "span_frames": policy_manifest.get("span_frames"),
+        "clean_games": str(clean_games or clean.dataset_dir()),
         "settings": {
             "repeat_frames": REPEAT_FRAMES,
             "by_hand": list(BY_HAND),
@@ -1849,6 +1856,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--limit", type=int, default=None, help="only the first N games of each split"
     )
+    parser.add_argument(
+        "--clean-games",
+        type=Path,
+        default=None,
+        help="the clean-games table: only its clean games are built "
+        "(default: <data dir>/datasets/clean_games)",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -1859,6 +1873,7 @@ def run(args: argparse.Namespace) -> int:
         workers=args.workers,
         games_per_chunk=args.games_per_chunk,
         limit=args.limit,
+        clean_games=args.clean_games,
     )
     print(json.dumps(manifest["counts"], indent=2))
     return 0

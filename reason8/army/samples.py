@@ -58,7 +58,7 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,6 +82,7 @@ from reason8.context.army_loader import (
 )
 from reason8.context.entities import RADAR_BLIP
 from reason8.context.table import dataset_dir as decision_table_dir
+from reason8.openings import clean
 from reason8.openings.dataset import _code_version
 from reason8.paths import data_dir
 from reason8.policy.samples import WRITING, signed_log, write_part
@@ -900,7 +901,14 @@ def gesture_counts(directory: Path) -> dict[str, int]:
     return {"seen": seen, "dropped": dropped}
 
 
-def chunks(army_dir: Path, split: str, games_per_chunk: int, share: float = 1.0) -> list[list[int]]:
+def chunks(
+    army_dir: Path,
+    split: str,
+    games_per_chunk: int,
+    share: float = 1.0,
+    kept_games: Collection[int] | None = None,
+) -> list[list[int]]:
+    """The games of a split of the army table, among `kept_games` when given, in chunks."""
     match_ids = sorted(
         pl.scan_parquet(army_dir / "moments" / f"{split}.parquet")
         .select("match_id")
@@ -908,6 +916,8 @@ def chunks(army_dir: Path, split: str, games_per_chunk: int, share: float = 1.0)
         .collect()["match_id"]
         .to_list()
     )
+    if kept_games is not None:
+        match_ids = [match_id for match_id in match_ids if match_id in kept_games]
     if share < 1.0:
         kept = np.random.default_rng(0).permutation(len(match_ids))[
             : max(1, round(len(match_ids) * share))
@@ -928,8 +938,11 @@ def prepare(
     share: float = 1.0,
     sql_threads: int = SQL_THREADS,
     sql_memory: str = SQL_MEMORY,
+    clean_games: Path | None = None,
 ) -> dict[str, Any]:
-    """Write the samples of `splits` of the army table `army_dir` to `out`, with the team
+    """Write the samples of `splits` of the army table `army_dir` to `out`, of the games that
+    the clean-games table `clean_games` (by default `reason8.openings.clean.dataset_dir`)
+    calls clean, with the team
     vectors of the decision table `decision_dir`, using `workers` processes; the manifest
     written next to them. Chunks already complete are kept. `targets` says which gestures
     are learned from (`TARGETS`); a directory that holds samples of the other is refused,
@@ -950,11 +963,15 @@ def prepare(
     # the work is mostly Python, one moment at a time: Polars' threads in every worker would
     # only crowd the machine, and each takes memory while it reads the tables
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
+    table_games = pl.read_parquet(army_dir / "games.parquet", columns=["match_id"])["match_id"]
+    kept_games = clean.clean_match_ids(table_games, resimulated=True, directory=clean_games)
+    log(f"{len(kept_games)} of {table_games.len()} games of the army table are clean")
     context = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
         futures = []
         for split in splits:
-            for index, match_ids in enumerate(chunks(army_dir, split, games_per_chunk, share)):
+            split_chunks = chunks(army_dir, split, games_per_chunk, share, kept_games)
+            for index, match_ids in enumerate(split_chunks):
                 part = out / split / f"part-{index:04d}"
                 if complete(part):
                     continue
@@ -983,6 +1000,7 @@ def prepare(
         "code": _code_version(),
         "army_table": army_dir.name,
         "decision_table": decision_dir.name,
+        "clean_games": {"table": str(clean_games or clean.dataset_dir()), "games": len(kept_games)},
         "inputs": inputs.to_json(),
         "settings": {
             "limits": LIMITS,

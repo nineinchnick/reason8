@@ -40,7 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -119,10 +119,12 @@ def load_builder_steps(
     games_per_chunk: int = GAMES_PER_CHUNK,
     order_view: bool = False,
     parts_dir: Path | None = None,
+    match_ids: Collection[int] | None = None,
 ) -> BuilderSteps:
     """The steps of a decision table, one row per builder an order went to, with the
     columns of the context `groups` (default: all of them) and the rows of the `splits`
-    (default: all); the order history is always there. The games are read a chunk at a
+    (default: all), of the games `match_ids` (default: all); the order history is always
+    there. The games are read a chunk at a
     time: joining all their decisions with the context columns at once took 13 GB, for 3 GB
     of steps.
 
@@ -143,6 +145,8 @@ def load_builder_steps(
             continue
         scan = pl.scan_parquet(directory / f"{split}.parquet")
         games = scan.select(pl.col("match_id").unique().sort()).collect()["match_id"].to_list()
+        if match_ids is not None:
+            games = [match_id for match_id in games if match_id in match_ids]
         for start in range(0, len(games), games_per_chunk):
             chunk = scan.filter(pl.col("match_id").is_in(games[start : start + games_per_chunk]))
             if order_view:

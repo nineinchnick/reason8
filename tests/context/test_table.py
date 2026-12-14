@@ -512,6 +512,9 @@ def test_load_builder_steps(tmp_path):
     assert first["ordered_mex"].to_list() == [0, 2, 2, 2, 3]
     assert first["ordered_reclaim"].to_list() == [0, 0, 0, 1, 1]
     assert set(steps.groups) == {"history", *table.GROUPS}
+    assert builder_measure.load_builder_steps(out, match_ids={8}).frame.is_empty()
+    kept = builder_measure.load_builder_steps(out, match_ids={7})
+    assert kept.frame.equals(steps.frame)
     mask = builder_measure.mask_matrix(
         first, ["armlab", "armmex", "armpw", "reclaim", "<unknown>"], steps.answers
     )
