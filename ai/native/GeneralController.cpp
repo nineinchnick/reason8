@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -173,6 +174,8 @@ public:
 		const char* diagnostic = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_DIAGNOSTIC_OPTION);
 		retreatOn = diagnostic != nullptr && std::strcmp(diagnostic, "retreat") == 0;
 		gatherOn = diagnostic != nullptr && std::strcmp(diagnostic, "gather") == 0;
+		const char* peaksValue = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_PEAKS_OPTION);
+		peaks = peaksValue == nullptr ? 0 : std::clamp(std::atoi(peaksValue), 0, CELLS);
 		const char* script = engine->Game_getSetupScript(Id());
 		tilt.Seed(GameSeed(script) * 1000003ull + static_cast<std::uint64_t>(circuit->GetTeamId()));
 		allyTeam = engine->Game_getMyAllyTeam(Id());
@@ -900,6 +903,9 @@ private:
 			// the class's second horizon: 60 s
 			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes, beta * tiltScale);
+			if (peaks > 0) {
+				KeepPeaks(acted[static_cast<std::size_t>(armyClass)], peaks);
+			}
 		}
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreatingSince.count(unit.id) > 0; });
@@ -1433,6 +1439,7 @@ private:
 		std::vector<int> held;   // those of them sent to the gathering cell
 	};
 	bool gatherOn = false;
+	int peaks = 0;  // the cells each class's map is cut to; 0 keeps the whole map
 	std::map<std::pair<int, int>, GatherGroup> gatherGroups;  // by class and cell
 	std::unordered_map<int, int> gatheringSince;              // the frame each held unit was first held
 	long gathersHeld = 0, gathersByShare = 0, gathersByTimeout = 0, gathersDissolved = 0;

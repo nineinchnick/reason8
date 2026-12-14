@@ -1013,6 +1013,35 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 	return assigned;
 }
 
+/* A share map cut to its `count` largest cells and made again to add up to one:
+ * the map's peaks instead of its spread. Ties go to the lower cell. */
+inline void KeepPeaks(std::array<float, CELLS>& shares, int count)
+{
+	std::array<int, CELLS> order{};
+	for (int cell = 0; cell < CELLS; ++cell) {
+		order[static_cast<std::size_t>(cell)] = cell;
+	}
+	const int kept = std::clamp(count, 0, CELLS);
+	std::partial_sort(order.begin(), order.begin() + kept, order.end(), [&shares](int left, int right) {
+		return shares[static_cast<std::size_t>(left)] > shares[static_cast<std::size_t>(right)]
+			|| (shares[static_cast<std::size_t>(left)] == shares[static_cast<std::size_t>(right)] && left < right);
+	});
+	std::array<float, CELLS> peaks{};
+	double sum = 0.;
+	for (int rank = 0; rank < kept; ++rank) {
+		const auto cell = static_cast<std::size_t>(order[static_cast<std::size_t>(rank)]);
+		peaks[cell] = std::max(shares[cell], 0.f);
+		sum += peaks[cell];
+	}
+	if (sum <= 0.) {
+		return;
+	}
+	for (float& share : peaks) {
+		share = static_cast<float>(share / sum);
+	}
+	shares = peaks;
+}
+
 /* Where a place lies between the two sides: its distance to the nearest own-side start
  * over that to it and to the nearest enemy start (0 at home, 1 at the enemy's start). */
 inline double WayForward(const std::vector<Start>& starts, int allyTeam, float x, float z)

@@ -39,6 +39,9 @@
 --                        by BARb's threshold until repaired) or gather (a
 --                        class's units bound for the middle wait in the last
 --                        own-side cell on their way until most are there).
+--   general_peaks        A diagnostic: a count above 0 (0 is the default)
+--                        cuts each class's map to that many of its largest
+--                        cells before the matching.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -283,6 +286,13 @@ local options = {
 		desc = 'A diagnostic for the army\'s general, not for play: off leaves the matching as it is, retreat sends a unit at or under BARb\'s retreat health for its type back to a haven, out of the matching until it is repaired, gather holds a class\'s units bound for the middle or beyond in the last own-side cell on their way until 60% of their metal is there or for 60 s.\nkey: general_diagnostic',
 		type = 'string',
 		def = 'off',
+	},
+	{
+		key = 'general_peaks',
+		name = 'General\'s peaks',
+		desc = 'A diagnostic for the army\'s general, not for play: 0 leaves the maps as they are, a count above 0 cuts each class\'s map to that many of its largest cells, made again to add up to one, before the matching.\nkey: general_peaks',
+		type = 'string',
+		def = '0',
 	},
 	{
 		key = 'team_pings',

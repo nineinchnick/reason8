@@ -55,6 +55,9 @@ constexpr const char* GENERAL_TILT_SCALE_OPTION = "general_tilt_scale";
  * or beyond in the last own-side cell on their way until most of them are
  * there. */
 constexpr const char* GENERAL_DIAGNOSTIC_OPTION = "general_diagnostic";
+/* A diagnostic, not for play: a count above 0 cuts each class's map to that
+ * many of its largest cells before the matching. */
+constexpr const char* GENERAL_PEAKS_OPTION = "general_peaks";
 
 /* Hands the army of an AI in `general` mode to the general; does nothing in
  * the other modes. */
