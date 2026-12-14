@@ -393,6 +393,11 @@ def test_player_army_models_must_match_their_manifest(tmp_path):
     (exported / "clock.onnx").write_bytes(b"changed")
     with pytest.raises(SystemExit, match="SHA-256"):
         build.army_control_files(exported)
+    manifest = json.loads((source / "manifest.json").read_text())
+    del manifest["selection"]["replacement"]
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="no 'replacement' model"):
+        build.army_control_files(exported)
     (exported / "manifest.json").write_text(json.dumps({"format": "other"}))
     with pytest.raises(SystemExit, match="not reason8.army-control/1"):
         build.army_control_files(exported)

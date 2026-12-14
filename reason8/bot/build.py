@@ -103,8 +103,6 @@ ARMY_CONTROL = (
 )
 ARMY_CONTROL_FORMAT = "reason8.army-control/1"
 ARMY_CONTROL_MANIFEST = "manifest.json"
-# the test vectors stay out of the AI folder: only the build's checks read them
-ARMY_CONTROL_VECTORS = "vectors"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -481,7 +479,7 @@ def army_control_files(directory: Path) -> tuple[dict[str, bytes], dict]:
     listed = {
         ARMY_CONTROL_MANIFEST: {"bytes": len(manifest_bytes), "sha256": sha256(manifest_bytes)}
     }
-    for entry in model_files(manifest):
+    for entry in model_files(manifest, manifest_path):
         name = entry["file"]
         content = (directory / name).read_bytes()
         if sha256(content) != entry["sha256"]:
@@ -491,15 +489,19 @@ def army_control_files(directory: Path) -> tuple[dict[str, bytes], dict]:
     return files, {"name": directory.name, "format": ARMY_CONTROL_FORMAT, "files": listed}
 
 
-def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:
-    """Every entry of the manifest that names a file with its hash, but the vectors'."""
-    if key == ARMY_CONTROL_VECTORS:
-        return []
-    found = [manifest] if "file" in manifest and "sha256" in manifest else []
-    for name, value in manifest.items():
-        if isinstance(value, Mapping):
-            found += model_files(value, name)
-    return found
+def model_files(manifest: Mapping, manifest_path: Path) -> list[Mapping]:
+    """The manifest's entry of each of the five models. The test vectors stay out of the AI
+    folder: only the build's checks read them."""
+    try:
+        return [
+            manifest["clock"],
+            manifest["first_move"],
+            manifest["selection"]["state"],
+            manifest["selection"]["replacement"],
+            manifest["destination"],
+        ]
+    except KeyError as missing:
+        raise SystemExit(f"{manifest_path}: no {missing} model") from None
 
 
 def find_policy(choice: str | None) -> Path:
