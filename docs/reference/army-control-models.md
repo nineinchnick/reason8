@@ -81,7 +81,14 @@ the bit.
 `ai/native/test_army_models.cpp` checks `tests/models/army_control`, small
 random models of every kind, in every build of the library
 (`ai/native/test.sh`); `python -m tools.export_army_control` writes the real
-ones and `test_army_models <folder>` checks them through ONNX Runtime.
+ones and `test_army_models <folder>` checks them through ONNX Runtime. The
+small models come from the export's `write_synthetic`, and a Python test fails
+when they differ from what it writes; after a change to the export, rewrite
+them:
+
+```sh
+uv run python -c "from tools.export_army_control import write_synthetic; write_synthetic()"
+```
 
 ## When to act
 

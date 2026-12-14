@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import onnx
 import polars as pl
 import pytest
 import torch
@@ -9,6 +10,8 @@ import xgboost as xgb
 from tools import export_army_control as export
 from tools.army_map_model import ArmyMap
 from tools.forecast_army_clock import HIDDEN, Clock, RosterClock
+
+TREE_FILES = ("selection_state.json", "selection_replacement.json")
 
 
 def test_vectors_hold_for_their_files():
@@ -106,3 +109,43 @@ def test_selection_vectors_include_missing_inputs():
     rows = export.selection_vectors(frame, decisions=1)
     assert rows.shape == (3, len(export.SELECTION_INPUTS))
     assert np.isnan(rows[2, export.SELECTION_INPUTS.index("gap")])
+
+
+def test_fixtures_are_what_write_synthetic_writes(tmp_path):
+    """Rewrite the committed fixtures with `write_synthetic()` when this fails."""
+    export.write_synthetic(tmp_path)
+    for name in ("manifest.json", "vectors.json", *TREE_FILES):
+        expected = json.loads((export.SYNTHETIC / name).read_text())
+        assert_same(json.loads((tmp_path / name).read_text()), expected, name)
+    for name in ("clock.onnx", "first_move.onnx", "destination.onnx"):
+        written = onnx.load(tmp_path / name)
+        committed = onnx.load(export.SYNTHETIC / name)
+        assert graph_bytes(written) == graph_bytes(committed), name
+
+
+def assert_same(actual, expected, where):
+    """Equal JSON documents, numbers within the export's tolerance; file hashes are left out
+    since the ONNX files carry the exporting checkout's paths."""
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys(), where
+        for key in expected:
+            if key != "sha256":
+                assert_same(actual[key], expected[key], f"{where}.{key}")
+    elif isinstance(expected, list):
+        assert len(actual) == len(expected), where
+        for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
+            assert_same(left, right, f"{where}[{index}]")
+    elif isinstance(expected, float) and isinstance(actual, float):
+        assert export.difference(actual, expected) <= export.TOLERANCE, where
+    else:
+        assert actual == expected, where
+
+
+def graph_bytes(model) -> bytes:
+    """The graph without the source paths and stack traces the exporter records."""
+    for node in model.graph.node:
+        node.ClearField("metadata_props")
+        node.doc_string = ""
+    model.ClearField("metadata_props")
+    model.graph.doc_string = ""
+    return model.graph.SerializeToString(deterministic=True)
