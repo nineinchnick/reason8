@@ -368,7 +368,9 @@ void TestMalformedTrees()
 		"default_left": [false], "leaf": [1]})",
 		error)
 				.first);
-	EXPECT(!load(R"({"feature": [], "threshold": [], "left": [], "right": [], "default_left": [], "leaf": []})", error)
+	// An empty tree is refused as empty, before its other fields' lengths are compared.
+	EXPECT(!load(R"({"feature": [], "threshold": [1], "left": [], "right": [], "default_left": [], "leaf": []})",
+		error)
 				.first);
 	EXPECT(error == "tree 0 is empty");
 	// A value of the wrong type is refused, not thrown; a failed reload keeps the trees.
