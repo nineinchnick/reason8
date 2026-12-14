@@ -72,8 +72,7 @@ void ReleaseGovernor(int skirmishAIId);
 
 /* Told of every unit command of an AI when it goes to the engine (held ones
  * when they are sent): the frame, the command's topic and its struct, and
- * whether it was given while the AI marked its commands. With the governor
- * off it is told of every command, not only the units'. */
+ * whether it was given while the AI marked its commands. */
 using CommandObserver = std::function<void(int frame, int topic, const void* data, bool marked)>;
 
 /* Marks the commands the AI gives from now on, until called with false, so

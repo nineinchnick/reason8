@@ -330,8 +330,7 @@ private:
 	 * the controller did not give came from elsewhere. */
 	void CommandSent(int frame, int topic, const void* data, bool marked)
 	{
-		// with the governor off the observer hears every command, not only the units'
-		if (marked || topic < COMMAND_UNIT_BUILD || topic > COMMAND_UNIT_CUSTOM) {
+		if (marked) {
 			return;
 		}
 		const int unitId = static_cast<const SStopUnitCommand*>(data)->unitId;

@@ -467,6 +467,37 @@ void CheckTransferModes()
 	}
 }
 
+/* The observer hears the same commands in every mode: those to one unit,
+ * not a group's nor the ones that are no unit's. */
+void CheckObserverModes()
+{
+	for (const char* mode : {"off", "count", "defer"}) {
+		frame = 0;
+		sent.clear();
+		observed.clear();
+		auto engine = Engine();
+		static const char* selected;
+		selected = mode;
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
+		};
+		const auto* callback = InstallGovernor(AI, &engine);
+		SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
+			observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
+		});
+		SStopUnitCommand unit{LIVE, -1, 0, INT_MAX};
+		SStopUnitCommand group{-1, 2, 0, INT_MAX};
+		SSendResourcesCommand resources{};
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &unit);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &group);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_SEND_RESOURCES, &resources);
+		AdvanceTo(30);
+		assert(sent.size() == 3);
+		assert((observed == std::vector<Delivery>{{0, LIVE, COMMAND_UNIT_STOP}}));
+		ReleaseGovernor(AI);
+	}
+}
+
 }  // namespace
 
 int main()
@@ -477,6 +508,7 @@ int main()
 	CheckTransferPriority();
 	CheckTransferExemptions();
 	CheckTransferModes();
+	CheckObserverModes();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};
