@@ -3,12 +3,12 @@
     uv run reason8 jobs status
 
 Per host: paused or resumed, whether it answered the dispatcher's last pass and when, its
-free memory and disk space, load, GPU memory and engines of others, and why a resumed host
-starts nothing when its disk is low; then each running job with its host, priority, age and
-attempt; then how many jobs are queued, per priority, done and failed, with the newest
-failures. The host lines come from the dispatcher's last pass of each host
-(``<data>/jobs/hosts/``), so they are as old as the age they show; when no dispatcher runs,
-the command says so.
+free memory and disk space, load, GPU memory and engines of others; who paused a host, when
+and why, or why a resumed host starts nothing (a low disk); then each running job with its
+host, priority, age and attempt; then how many jobs are queued, per priority, done and
+failed, with the newest failures. The host lines come from the dispatcher's last pass of each
+host (``<data>/jobs/hosts/``), so they are as old as the age they show; when no dispatcher
+runs, the command says so.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
     for name in hosts:
         rows.append(host_row(name, name in paused, queue.host_status(name), running, now))
     lines += table(rows)
-    lines += hold_lines(queue, hosts, paused)
+    lines += hold_lines(queue, hosts, paused, now)
     lines.append("")
     job_rows = [("running job", "host", "priority", "age", "attempt", "pid")]
     for job in running:
@@ -100,14 +100,32 @@ def host_row(name: str, paused: bool, status: dict | None, running: list[Job], n
     )
 
 
-def hold_lines(queue: JobQueue, hosts: dict, paused: set[str]) -> list[str]:
-    """Why a resumed host starts nothing, in plain words, one line a host."""
+def hold_lines(queue: JobQueue, hosts: dict, paused: set[str], now: float) -> list[str]:
+    """Why a host starts nothing, in plain words, one line a host: who paused it, when and
+    why, or why a resumed host is held."""
+    recorded = queue.read_host_state()
     lines = []
     for name in hosts:
+        if name in paused:
+            lines.append(f"  {name} {pause_note(recorded.get(name), now)}")
+            continue
         status = queue.host_status(name) or {}
-        if name not in paused and status.get("hold"):
+        if status.get("hold"):
             lines.append(f"  {name} starts nothing: {status['hold']}")
     return lines
+
+
+def pause_note(record: dict | None, now: float) -> str:
+    """``paused 2026-12-14 03:35 (5h10m ago) by jwas as resim-agent: C: under 30 GB``."""
+    if record is None:
+        return "paused: attended, not resumed since the queue began"
+    since = time.strftime("%Y-%m-%d %H:%M", time.localtime(record["since"]))
+    note = f"paused {since} ({duration(now - record['since'])} ago)"
+    if record.get("user"):
+        note += f" by {record['user']}"
+    if record.get("by"):
+        note += f" as {record['by']}"
+    return note + f": {record.get('reason') or 'no reason given'}"
 
 
 def disk_cell(disk: dict) -> str:

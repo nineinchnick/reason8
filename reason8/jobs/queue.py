@@ -11,6 +11,7 @@ long as it runs.
 from __future__ import annotations
 
 import fcntl
+import getpass
 import json
 import os
 import re
@@ -182,16 +183,22 @@ class JobQueue:
             host.name for host in hosts if recorded.get(host.name, {}).get("paused", host.attended)
         }
 
-    def set_paused(self, names: Iterable[str], paused: bool) -> None:
+    def set_paused(
+        self, names: Iterable[str], paused: bool, reason: str | None = None, by: str | None = None
+    ) -> None:
+        """Record the hosts as paused or resumed, with who did it (the OS user, and ``by``, the
+        name an agent gives itself) and why."""
+        names = list(names)
+        change = {"user": os_user(), "by": by, "reason": reason}
         with self.lock("host-state"):
             state = self.read_host_state()
             for name in names:
-                state[name] = {"paused": paused, "since": round(time.time(), 3)}
+                state[name] = {"paused": paused, "since": round(time.time(), 3), **change}
             part = self.host_state.with_name(self.host_state.name + ".part")
             part.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
             os.replace(part, self.host_state)
         for name in names:
-            self.log("paused" if paused else "resumed", host=name)
+            self.log("paused" if paused else "resumed", host=name, **change)
 
     def read_host_state(self) -> dict:
         if not self.host_state.exists():
@@ -246,6 +253,13 @@ class JobQueue:
                 return int(text) if text.isdigit() else -1
             fcntl.flock(lock_file, fcntl.LOCK_UN)
             return None
+
+
+def os_user() -> str:
+    try:
+        return getpass.getuser()
+    except OSError:
+        return "unknown"
 
 
 def start_order(jobs: Iterable[Job]) -> list[Job]:

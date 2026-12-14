@@ -56,9 +56,10 @@ order and what each one talks to.
   `--each-line FILE`, `--count N`), with what it needs (`--threads`,
   `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`) and
   its `--priority` (`filler`, `normal`, `urgent`); see what runs where, and
-  why a host starts nothing (a low disk); pause the attended hosts (or named
-  ones, `--all`) at once and resume them; change the priority of jobs by name
-  pattern; cancel or retry jobs; show a job's output; run the dispatcher
+  why a host starts nothing (a low disk, or who paused it and why); pause the
+  attended hosts (or named ones, `--all`) at once and resume them, with
+  `--reason` and `--by` (agents give both); change the priority of jobs by
+  name pattern; cancel or retry jobs; show a job's output; run the dispatcher
   ([reference](machines.md#the-job-queue)).
 
 `contact`
