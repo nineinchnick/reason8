@@ -436,6 +436,18 @@ Earth mover's distance
   but not exactly right, unlike scores that only count the right cells.
   Sinkhorn's iterations compute it approximately and quickly.
 
+Forward tilt, β
+: A knob on the general: β times a scale times each cell's way to the enemy is
+  added to the cell's score before the shares are made, so a larger β sends
+  more of the army forward. Drawn at random per player and block, it lets the
+  bot's own games measure what going forward gains.
+
+Placebo, design effect
+: A placebo draws the choices at random over games where nothing was chosen,
+  so any effect it finds is chance: its spread is the error of a real
+  experiment of that size. The design effect is how many times larger that
+  error's square is than if every block were independent.
+
 Teacher forcing, drift
 : Teacher forcing runs a model on what players really did before each
   decision. Drift is what happens when it is fed its own earlier answers

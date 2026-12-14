@@ -285,6 +285,9 @@ The models:
 - [`army-general.md`](research/army-general.md): the first offline version of
   the army's general, which says how much army each area of the map should
   hold, scored against "the army stays where it is".
+- [`army-tilt.md`](research/army-tilt.md): the lane outcomes of the bot's own
+  games, how noisy they are for the general's forward tilt, and the tilt's
+  scale.
 - [`team-pings.md`](research/team-pings.md): how often players ping the map,
   their labels, and how pings follow threats and fights.
 - [`sharing-second-tier-builders.md`](research/sharing-second-tier-builders.md):
