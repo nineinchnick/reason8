@@ -277,7 +277,7 @@ public:
 			return 0;
 		}
 		if (supersedes) {
-			Collapse(unitId);
+			RemoveCollapsible(unitId, &Tally::collapsed);
 		}
 		if (heldByUnit.count(unitId) == 0 && Fits(unitId, frame, kind)) {
 			Count([&key](Tally& tally) {
@@ -306,7 +306,7 @@ public:
 
 	bool RecordTransferStop(int unitId, int frame, Kind kind, int recipient = 0, bool highPriority = false)
 	{
-		Collapse(unitId);  // the STOP replaces held mobile orders too
+		RemoveCollapsible(unitId, &Tally::collapsed);  // the STOP replaces held mobile orders too
 		const SplitKey key{recipient, highPriority};
 		Count([&key](Tally& tally) {
 			++tally.seen;
@@ -379,30 +379,7 @@ public:
 	/* A unit's orders that a new order without shift would replace
 	 * (`collapsible`) are no longer wanted: its new owner gives its own. Its
 	 * settings stay held. Returns how many were withdrawn. */
-	int WithdrawOrders(int unitId)
-	{
-		const auto found = heldByUnit.find(unitId);
-		if (found == heldByUnit.end()) {
-			return 0;
-		}
-		int withdrawn = 0;
-		auto& orders = found->second;
-		for (auto it = orders.begin(); it != orders.end();) {
-			auto order = *it;
-			if (!order->collapsible) {
-				++it;
-				continue;
-			}
-			it = orders.erase(it);
-			held[order->highPriority].erase(order);
-			Count([](Tally& tally) { ++tally.withdrawn; });
-			++withdrawn;
-		}
-		if (orders.empty()) {
-			heldByUnit.erase(found);
-		}
-		return withdrawn;
-	}
+	int WithdrawOrders(int unitId) { return RemoveCollapsible(unitId, &Tally::withdrawn); }
 
 	std::size_t Held() const { return held[0].size() + held[1].size(); }
 
@@ -515,12 +492,15 @@ private:
 		}
 	}
 
-	void Collapse(int unitId)
+	/* Removes the unit's held orders that a new order without shift would
+	 * replace, counting each in `field`; returns how many. */
+	int RemoveCollapsible(int unitId, long Tally::*field)
 	{
 		const auto found = heldByUnit.find(unitId);
 		if (found == heldByUnit.end()) {
-			return;
+			return 0;
 		}
+		int removed = 0;
 		auto& orders = found->second;
 		for (auto it = orders.begin(); it != orders.end();) {
 			auto order = *it;
@@ -530,11 +510,13 @@ private:
 			}
 			it = orders.erase(it);
 			held[order->highPriority].erase(order);
-			Count([](Tally& tally) { ++tally.collapsed; });
+			Count([field](Tally& tally) { ++(tally.*field); });
+			++removed;
 		}
 		if (orders.empty()) {
 			heldByUnit.erase(found);
 		}
+		return removed;
 	}
 
 	bool Record(int unitId, int frame, Kind kind)
