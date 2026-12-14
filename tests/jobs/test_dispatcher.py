@@ -7,8 +7,6 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
-
 from reason8 import cli
 from reason8.jobs import add, cancel, placement, remote
 from reason8.jobs.dispatcher import HostWorker
@@ -20,11 +18,6 @@ from reason8.jobs.queue import Job, JobQueue, new_job_id
 FAKE_SSH = ("sh", "-c", 'shift; exec sh -c "$1"', "ssh")
 # Fails the way ssh does when the host is asleep or away.
 UNREACHABLE_SSH = ("sh", "-c", "echo 'connect to host: timed out' >&2; exit 255", "ssh")
-
-
-@pytest.fixture
-def queue(tmp_path):
-    return JobQueue(tmp_path / "jobs")
 
 
 def local_host(tmp_path: Path, name: str = "here", **settings) -> Host:
