@@ -171,8 +171,8 @@ inline UniqueValue WrapBoolTensor(
 	return UniqueValue(raw, ValueDeleter{runtime.Api()});
 }
 
-inline bool CheckTensorOutput(
-	const OrtApi* api, OrtValue* value, ONNXTensorElementDataType expectedType, std::size_t expectedCount)
+/* The element type and number of elements of a tensor; false when ONNX Runtime cannot tell. */
+inline bool TensorTypeAndCount(const OrtApi* api, OrtValue* value, ONNXTensorElementDataType& type, std::size_t& count)
 {
 	if (value == nullptr) {
 		return false;
@@ -184,10 +184,8 @@ inline bool CheckTensorOutput(
 		}
 		return false;
 	}
-	ONNXTensorElementDataType actualType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
-	std::size_t actualCount = 0;
-	OrtStatus* typeStatus = api->GetTensorElementType(info, &actualType);
-	OrtStatus* countStatus = typeStatus == nullptr ? api->GetTensorShapeElementCount(info, &actualCount) : nullptr;
+	OrtStatus* typeStatus = api->GetTensorElementType(info, &type);
+	OrtStatus* countStatus = typeStatus == nullptr ? api->GetTensorShapeElementCount(info, &count) : nullptr;
 	api->ReleaseTensorTypeAndShapeInfo(info);
 	if (typeStatus != nullptr) {
 		api->ReleaseStatus(typeStatus);
@@ -197,7 +195,16 @@ inline bool CheckTensorOutput(
 		api->ReleaseStatus(countStatus);
 		return false;
 	}
-	return actualType == expectedType && actualCount >= expectedCount;
+	return true;
+}
+
+inline bool CheckTensorOutput(
+	const OrtApi* api, OrtValue* value, ONNXTensorElementDataType expectedType, std::size_t expectedCount)
+{
+	ONNXTensorElementDataType actualType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+	std::size_t actualCount = 0;
+	return TensorTypeAndCount(api, value, actualType, actualCount) && actualType == expectedType
+		&& actualCount >= expectedCount;
 }
 
 inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& destination, std::size_t count)
