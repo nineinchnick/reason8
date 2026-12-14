@@ -367,6 +367,9 @@ void TestMalformedTrees()
 		"default_left": [false], "leaf": [1]})",
 		error)
 				.first);
+	EXPECT(!load(R"({"feature": [], "threshold": [], "left": [], "right": [], "default_left": [], "leaf": []})", error)
+				.first);
+	EXPECT(error == "tree 0 is empty");
 	// A value of the wrong type is refused, not thrown; a failed reload keeps the trees.
 	const std::string wrongType = R"({"feature": [1, -1, -1], "threshold": [2, 0, 0], "left": [1, -1, -1],
 		"right": [2, -1, -1], "default_left": [true, false, false], "leaf": [0, "one", 2]})";

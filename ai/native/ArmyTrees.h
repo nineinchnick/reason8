@@ -101,6 +101,10 @@ private:
 		for (const Json::Value& given : document["trees"]) {
 			Tree tree;
 			const std::size_t count = given["feature"].size();
+			if (count == 0) {
+				error = "tree " + std::to_string(trees.size()) + " is empty";
+				return false;
+			}
 			for (const char* field : {"threshold", "left", "right", "default_left", "leaf"}) {
 				if (given[field].size() != count) {
 					error = "tree " + std::to_string(trees.size()) + ": " + field + " has the wrong length";
@@ -123,10 +127,6 @@ private:
 					error = "tree " + std::to_string(trees.size()) + ": bad node " + std::to_string(index);
 					return false;
 				}
-			}
-			if (count == 0) {
-				error = "tree " + std::to_string(trees.size()) + " is empty";
-				return false;
 			}
 			trees.push_back(std::move(tree));
 		}
