@@ -128,8 +128,9 @@ class HostWorker:
                 return False
             self.last_probe = time.time()
             self.record_status(paused, probe=probe)
+            stop_reason = "host paused" if paused else None
             for job in running:
-                self.reconcile(job, probe["attempts"][job.token], paused)
+                self.reconcile(job, probe["attempts"][job.token], stop_reason)
             if not paused:
                 self.start_jobs(probe)
         if collect:
@@ -153,19 +154,20 @@ class HostWorker:
             request["keep_awake"] = self.keep_awake_settings(wanted)
         return request
 
-    def reconcile(self, job: Job, state: dict, paused: bool) -> None:
+    def reconcile(self, job: Job, state: dict, stop_reason: str | None) -> None:
+        """Follow one running attempt; ``stop_reason`` stops it and puts it back in the queue."""
         if job.directory is None:
             job.directory = state["directory"]
             self.queue.write("running", job)
         if state["state"] == "running":
-            if not (paused or job.cancel_requested):
+            if not (stop_reason or job.cancel_requested):
                 self.adopt(job, state)
                 return
             if self.stop(job):
                 if job.cancel_requested:
                     self.finish(job, "failed", "cancelled")
                 else:
-                    self.requeue(job, "stopped", "host paused")
+                    self.requeue(job, "stopped", stop_reason)
             return
         if state["leftover"] and not self.stop(job):
             return  # processes of it are still alive; try again on the next pass
