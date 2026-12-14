@@ -109,18 +109,18 @@ def copy_results(host: Host, job_directory: str, relative: str, target: Path) ->
     Fractal with rsync, over the host's SSH command, keeping the relative path."""
     target.mkdir(parents=True, exist_ok=True)
     source = f"{job_directory.rstrip('/')}/./{relative}"
-    if host.is_local:
-        command = ["rsync", "-a", "--relative", source, f"{target}/"]
-    else:
-        command = [
-            "rsync",
-            "-a",
-            "--relative",
-            "-e",
-            shlex.join(host.ssh),
-            f"{host.address}:{source}",
-            f"{target}/",
-        ]
+    command = ["rsync", "-a", "--relative", *rsync_shell(host), rsync_path(host, source)]
+    command.append(f"{target}/")
     completed = subprocess.run(command, capture_output=True, text=True, timeout=3600)
     if completed.returncode != 0:
         raise HelperError(f"{host.name}: copying {relative} failed: {completed.stderr[-500:]}")
+
+
+def rsync_shell(host: Host) -> list[str]:
+    """rsync's options that reach the host over its own SSH command; none for a local host."""
+    return [] if host.is_local else ["-e", shlex.join(host.ssh)]
+
+
+def rsync_path(host: Host, path: str) -> str:
+    """A path on the host as rsync names it."""
+    return path if host.is_local else f"{host.address}:{path}"
