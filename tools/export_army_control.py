@@ -227,11 +227,12 @@ def main():
 
 def export(args):
     manifest = {"format": FORMAT, "interval_frames": WIDTH, "end_frame": END}
+    vectors = {}
     clock = load_clock(args.clock)
     rows, inputs, _ = load_windows(args.windows, "validation", "cpu", roster=True)
     sequences = clock_sequences(inputs, rows, players=2, steps=1800)
     manifest["clock"] = {
-        **write_clock(args.out, clock, sequences),
+        **write_clock(args.out, vectors, clock, sequences),
         "source": source(args.clock),
         "cutoffs": json.loads(args.clock_report.read_text())["cutoffs"],
         "health": clock_health(json.loads(args.clock_report.read_text())),
@@ -240,7 +241,7 @@ def export(args):
     first_model = FirstMove(first["mean"], first["scale"], first["weights"])
     first_rows = inputs[:4, :1800].reshape(-1, inputs.shape[-1])
     manifest["first_move"] = {
-        **write_first_move(args.out, first_model, first_rows, first),
+        **write_first_move(args.out, vectors, first_model, first_rows, first),
         "source": source(args.first_move),
         "health": {
             "values": len(first["weights"]),
@@ -250,15 +251,15 @@ def export(args):
         },
     }
     splits = load_selection(args.selection_orders)
-    manifest["selection"] = write_selection(args.out, splits)
+    manifest["selection"] = write_selection(args.out, vectors, splits)
     model = load_map(args.map)
     data = dataset(args.map_orders, args.map_inputs, "validation", "cpu", pilot=True)
     manifest["destination"] = {
-        **write_destination(args.out, model, destination_cases(data)),
+        **write_destination(args.out, vectors, model, destination_cases(data)),
         "source": source(args.map),
         "health": map_health(json.loads(args.map_report.read_text()), model),
     }
-    write_manifest(args.out, manifest)
+    write_manifest(args.out, manifest, vectors)
 
 
 def check(directory: Path) -> dict:
@@ -317,28 +318,32 @@ def write_synthetic(directory: Path = SYNTHETIC, seed: int = 378) -> None:
     rng = np.random.default_rng(seed)
     directory.mkdir(parents=True, exist_ok=True)
     manifest = {"format": FORMAT, "interval_frames": WIDTH, "end_frame": END}
+    vectors = {}
     clock = RosterClock(Clock(len(CLOCK_INPUTS) - len(ROSTER), True))
     for parameter in clock.adjust.parameters():
         nn.init.normal_(parameter, std=0.3)
     clock.eval()
     history = synthetic_history(rng, 2, 40)
     manifest["clock"] = {
-        **write_clock(directory, clock, history),
+        **write_clock(directory, vectors, clock, history),
         "cutoffs": {"move": 0.25, "switch": 0.2},
     }
     weights = rng.normal(size=13).tolist()
     first = FirstMove(rng.normal(size=12).tolist(), rng.uniform(0.5, 2, 12).tolist(), weights)
     rows = torch.from_numpy(synthetic_history(rng, 1, 24)[0])
-    manifest["first_move"] = write_first_move(directory, first, rows, None)
+    manifest["first_move"] = write_first_move(directory, vectors, first, rows, None)
     splits = synthetic_selection(rng)
-    manifest["selection"] = write_selection(directory, splits, rounds=6, leaves=7)
+    manifest["selection"] = write_selection(directory, vectors, splits, rounds=6, leaves=7)
     model = ArmyMap(True, True)
     nn.init.normal_(model.last_group.weight, std=0.3)
     model.eval()
     manifest["destination"] = write_destination(
-        directory, model, [synthetic_destination(rng, 2, 3), synthetic_destination(rng, 1, 1)]
+        directory,
+        vectors,
+        model,
+        [synthetic_destination(rng, 2, 3), synthetic_destination(rng, 1, 1)],
     )
-    write_manifest(directory, manifest)
+    write_manifest(directory, manifest, vectors)
 
 
 def load_clock(path: Path) -> RosterClock:
@@ -362,7 +367,7 @@ def clock_sequences(inputs, rows, players, steps):
     return inputs[chosen, :steps].numpy()
 
 
-def write_clock(directory, clock: RosterClock, history: np.ndarray) -> dict:
+def write_clock(directory, vectors: dict, clock: RosterClock, history: np.ndarray) -> dict:
     if history.shape[-1] != len(CLOCK_INPUTS):
         raise ValueError("Unexpected clock input width")
     step = ClockStep(clock)
@@ -378,14 +383,13 @@ def write_clock(directory, clock: RosterClock, history: np.ndarray) -> dict:
     )
     with torch.no_grad():
         logits, _ = clock(torch.from_numpy(history))
-    vectors = [
+    vectors["clock"] = [
         {
             "history": as_tensor(history),
             "logits": as_tensor(logits.numpy()),
             "probabilities": as_tensor(logits.softmax(-1).numpy()),
         }
     ]
-    write_vectors(directory, "clock", vectors)
     return {
         "file": "clock.onnx",
         "inputs": {"history": CLOCK_INPUTS, "state": HIDDEN},
@@ -397,7 +401,9 @@ def write_clock(directory, clock: RosterClock, history: np.ndarray) -> dict:
     }
 
 
-def write_first_move(directory, model: FirstMove, history: torch.Tensor, fitted) -> dict:
+def write_first_move(
+    directory, vectors: dict, model: FirstMove, history: torch.Tensor, fitted
+) -> dict:
     export_onnx(
         model,
         (history,),
@@ -415,11 +421,10 @@ def write_first_move(directory, model: FirstMove, history: torch.Tensor, fitted)
         mean, scale, weights = (torch.tensor(fitted[name]).double() for name in KEYS_FIRST)
         logits = ((values.double() - mean) / scale) @ weights[1:] + weights[0]
         expected = (logits.sigmoid() * available).float().numpy()
-    write_vectors(
-        directory,
-        "first_move",
-        {"history": as_tensor(history.numpy()), "probability": as_tensor(expected)},
-    )
+    vectors["first_move"] = {
+        "history": as_tensor(history.numpy()),
+        "probability": as_tensor(expected),
+    }
     return {
         "file": "first_move.onnx",
         "inputs": {"history": CLOCK_INPUTS},
@@ -427,7 +432,7 @@ def write_first_move(directory, model: FirstMove, history: torch.Tensor, fitted)
     }
 
 
-def write_selection(directory, splits, rounds=60, leaves=15) -> dict:
+def write_selection(directory, vectors: dict, splits, rounds=60, leaves=15) -> dict:
     """Train the state and replacement trees as `tools.forecast_army.predict` does."""
     (train_steps, train_rows), (validation_steps, validation_rows) = (
         splits["train"],
@@ -457,15 +462,11 @@ def write_selection(directory, splits, rounds=60, leaves=15) -> dict:
         check_trees(document, model, validation_rows)
         rows = selection_vectors(validation_rows)
         margin, probability = xgboost_outputs(model, rows)
-        write_vectors(
-            directory,
-            ("selection", name),
-            {
-                "rows": as_tensor(rows),
-                "margin": as_tensor(margin),
-                "probability": as_tensor(probability),
-            },
-        )
+        vectors.setdefault("selection", {})[name] = {
+            "rows": as_tensor(rows),
+            "margin": as_tensor(margin),
+            "probability": as_tensor(probability),
+        }
         result[name] = {
             "file": path.name,
             "health": {
@@ -608,7 +609,7 @@ def destination_cases(data, size=4):
     ]
 
 
-def write_destination(directory, model: ArmyMap, cases) -> dict:
+def write_destination(directory, vectors: dict, model: ArmyMap, cases) -> dict:
     module = Destination(model).eval()
     sample = tuple(torch.from_numpy(cases[0][name]) for name in DESTINATION_INPUTS)
     batch, units = "batch", "units"
@@ -626,18 +627,18 @@ def write_destination(directory, model: ArmyMap, cases) -> dict:
             "valid": {0: batch, 1: units},
         },
     )
-    vectors = []
+    cases_with_outputs = []
     for case in cases:
         with torch.no_grad():
             outputs = module(*(torch.from_numpy(case[name]) for name in DESTINATION_INPUTS))
-        vectors.append(
+        cases_with_outputs.append(
             {name: as_tensor(case[name]) for name in DESTINATION_INPUTS}
             | {
                 name: as_tensor(value.numpy())
                 for name, value in zip(DESTINATION_OUTPUTS, outputs, strict=True)
             }
         )
-    write_vectors(directory, "destination", vectors)
+    vectors["destination"] = cases_with_outputs
     return {
         "file": "destination.onnx",
         "grid": GRID,
@@ -677,17 +678,8 @@ def export_onnx(module, args, path, input_names, output_names, dynamic):
     path.write_bytes(proto.SerializeToString())
 
 
-def write_vectors(directory, key, value):
-    path = directory / "vectors.json"
-    vectors = json.loads(path.read_text()) if path.exists() else {}
-    if isinstance(key, tuple):
-        vectors.setdefault(key[0], {})[key[1]] = value
-    else:
-        vectors[key] = value
-    path.write_text(json.dumps(vectors, separators=(",", ":")) + "\n")
-
-
-def write_manifest(directory, manifest):
+def write_manifest(directory, manifest, vectors):
+    (directory / "vectors.json").write_text(json.dumps(vectors, separators=(",", ":")) + "\n")
     for entry in model_entries(manifest):
         entry["sha256"] = file_sha256(directory / entry["file"])
     manifest["vectors"] = {
