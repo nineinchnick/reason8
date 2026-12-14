@@ -40,6 +40,14 @@ SSkirmishAICallback Engine()
 	engine.Unit_getDef = [](int, int) { return 1; };
 	engine.UnitDef_isBuilder = [](int, int) { return true; };
 	engine.UnitDef_getSpeed = [](int, int) { return 1.f; };
+	// what the governor reads to tell whose orders a command is (UnitClasses.h)
+	engine.UnitDef_getBuildSpeed = [](int, int) { return 0.f; };
+	engine.UnitDef_getCustomParams = [](int, int, const char**, const char**) { return 0; };
+	engine.UnitDef_getWeaponMounts = [](int, int) { return 0; };
+	engine.UnitDef_getBuildOptions = [](int, int, int*, int) { return 0; };
+	engine.UnitDef_isAbleToFly = [](int, int) { return false; };
+	engine.UnitDef_isMoveDataAvailable = [](int, int) { return false; };
+	engine.UnitDef_getCategory = [](int, int) { return 0; };
 	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
 		if (topic == COMMAND_SEND_UNITS) {
 			auto& transfer = *static_cast<SSendUnitsCommand*>(data);
@@ -70,7 +78,7 @@ void CheckLoss(int topic, const void* event, int error = 0)
 	observed.clear();
 	const auto engine = Engine();
 	const auto* callback = InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int when, int kind, const void* data) {
+	SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
 		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
 	});
 	const auto& total = governors.at(AI)->throttle->Total();
@@ -180,7 +188,7 @@ void CheckArmyMoveExpiry()
 		return 0;
 	};
 	const auto* callback = InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int when, int topic, const void* data) {
+	SetCommandObserver(AI, [](int when, int topic, const void* data, bool) {
 		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, topic);
 	});
 	const auto& total = governors.at(AI)->throttle->Total();
@@ -277,7 +285,7 @@ void CheckBuildRecovery()
 	const auto* callback = InstallGovernor(AI, &engine);
 	auto& governor = *governors.at(AI);
 	const auto& total = governor.throttle->Total();
-	SetCommandObserver(AI, [](int when, int topic, const void* data) {
+	SetCommandObserver(AI, [](int when, int topic, const void* data, bool) {
 		const int unit = static_cast<const SStopUnitCommand*>(data)->unitId;
 		observed.emplace_back(when, unit, topic);
 		if (topic == COMMAND_UNIT_CUSTOM) {
@@ -352,7 +360,7 @@ void CheckTransferPriority()
 	const auto* callback = InstallGovernor(AI, &engine);
 	auto& governor = *governors.at(AI);
 	const auto& total = governor.throttle->Total();
-	SetCommandObserver(AI, [](int when, int kind, const void* data) {
+	SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
 		observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
 	});
 	auto build = [&](int unit) {
@@ -444,7 +452,7 @@ void CheckTransferModes()
 		};
 		engine.Unit_getTeam = [](int, int unit) { return unit == LOST ? 2 : TEAM; };
 		InstallGovernor(AI, &engine);
-		SetCommandObserver(AI, [](int when, int kind, const void* data) {
+		SetCommandObserver(AI, [](int when, int kind, const void* data, bool) {
 			observed.emplace_back(when, static_cast<const SStopUnitCommand*>(data)->unitId, kind);
 		});
 		assert(!SendTransfer(AI, LOST, 2) && sent.empty());
