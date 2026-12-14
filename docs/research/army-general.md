@@ -26,7 +26,9 @@ support, air, naval), trained on all 3,610 training games, is 19% better than
 support. It puts artillery and anti-air behind the assault units by the same
 margins players do. Anti-air, air and naval are learned weakly (5-10%). From
 the live controller's layouts it still sends too little forward (2.5-3.6%
-against players' 4-10%).
+against players' 4-10%). Trained on the 1,738 clean games only, the version
+the game plays, it scores about half a point lower on the same clean moments,
+about the noise between two runs.
 
 What can be used from it:
 
@@ -316,6 +318,40 @@ where the class is present.
 - **Live layouts:** 2.5-3.6% on the enemy's half at minutes 2-10, against
   players' 4.3-9.6%. Every class stands further back there (assault 0.40,
   artillery 0.35, anti-air 0.28 of the way). The trap is only partly closed.
+
+### Clean games only
+
+The training data is now limited to clean games: a game is dropped whole when
+it is in a mode that changes play, ends before 10:00, or has a player who
+stopped or left before 20:00 while the game went on, took over a stopped
+teammate's army, idled 3 or more minutes, used a widget that decides builds,
+or was 20 or more points below the lobby. That keeps 1,738 of the 3,610
+training games (Glitters 884 of 1,623, Rosetta 86 of 362, Isthmus 768 of
+1,625), 13 of the 24 held-out games (7, 2, 4) and 124 of the other 275
+held-out games (57, 3, 64). The same network trained the same 12,016 steps on
+the clean games, and both versions are scored on the same clean moments.
+
+| Measure, 60 s, moved moments           | All games | Clean only |
+| -------------------------------------- | --------: | ---------: |
+| Held-out, 13 games: vs stay            |     23.3% |      22.9% |
+| Held-out, 13 games: vs stay at 120 s   |     25.6% |      25.1% |
+| Other held-out, 124 games: vs stay     |     22.2% |      21.7% |
+| Other held-out: assault                |     35.5% |      35.2% |
+| Other held-out: artillery              |     34.3% |      34.2% |
+| Other held-out: anti-air               |     17.3% |      16.7% |
+| Other held-out: naval                  |     14.3% |      12.9% |
+| All at home, enemy half (players 8.2%) |      6.7% |       6.6% |
+
+- **The filter costs about half a point,** about the noise between two runs.
+  The classes stand where players keep them in both versions; on the live
+  layouts the clean version sends slightly more forward (2.4-4.6% against
+  2.2-4.3% at minutes 2-10, players 3.3-9.9%).
+- **Health:** on half the games the same steps are 5.5 passes. The held-out
+  distance stopped improving after about 9,000 steps (853, 848, 849), and
+  training loss fell below held-out (5.34 against 5.50): the start of
+  overfitting, which the all-games version did not show.
+- **What it can hide:** the clean held-out set has 13 games, only 2 on
+  Rosetta, and the other held-out set only 3 on Rosetta.
 
 ### Model health, per class
 
