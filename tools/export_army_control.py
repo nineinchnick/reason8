@@ -231,11 +231,12 @@ def export(args):
     clock = load_clock(args.clock)
     rows, inputs, _ = load_windows(args.windows, "validation", "cpu", roster=True)
     sequences = clock_sequences(inputs, rows, players=2, steps=1800)
+    clock_report = json.loads(args.clock_report.read_text())
     manifest["clock"] = {
         **write_clock(args.out, vectors, clock, sequences),
         "source": source(args.clock),
-        "cutoffs": json.loads(args.clock_report.read_text())["cutoffs"],
-        "health": clock_health(json.loads(args.clock_report.read_text())),
+        "cutoffs": clock_report["cutoffs"],
+        "health": clock_health(clock_report),
     }
     first = json.loads(args.first_move.read_text())
     first_model = FirstMove(first["mean"], first["scale"], first["weights"])
