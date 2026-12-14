@@ -4,6 +4,11 @@
     uv run reason8 jobs resume           # after getting home: they take work again
     uv run reason8 jobs pause fractal    # before playing on Fractal
     uv run reason8 jobs resume --all
+    uv run reason8 jobs pause fractal --by resim-agent --reason "C: under 30 GB"
+
+``--reason`` and ``--by`` are recorded with the OS user and the time, and shown by ``jobs
+status`` next to a paused host and in ``events.jsonl``. An agent always gives both, so the
+maintainer can tell who paused a host and why.
 
 Without a host name both act on the hosts marked ``attended = true`` in ``hosts.toml``. A
 pause is recorded first and then carried out at once, by this command, whether or not the
@@ -28,12 +33,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_root_argument(parser)
     parser.add_argument("hosts", nargs="*", help="hosts to act on (default: the attended ones)")
     parser.add_argument("--all", action="store_true", help="every host")
+    parser.add_argument("--reason", help="why, shown in `jobs status` (agents must give one)")
+    parser.add_argument("--by", help="who asks, beside the OS user: an agent names itself")
 
 
 def run(args: argparse.Namespace) -> int:
     queue, hosts = open_queue(args)
     selected = selected_hosts(args, hosts)
-    queue.set_paused([host.name for host in selected], True)
+    queue.set_paused([host.name for host in selected], True, args.reason, args.by)
     started = time.monotonic()
     outcomes: dict[str, str] = {}
     threads = [
@@ -53,7 +60,7 @@ def run_resume(args: argparse.Namespace) -> int:
     """Resume hosts: the dispatcher starts jobs there again within seconds."""
     queue, hosts = open_queue(args)
     selected = selected_hosts(args, hosts)
-    queue.set_paused([host.name for host in selected], False)
+    queue.set_paused([host.name for host in selected], False, args.reason, args.by)
     for host in selected:
         print(f"{host.name}: resumed")
     if queue.dispatcher_pid() is None:

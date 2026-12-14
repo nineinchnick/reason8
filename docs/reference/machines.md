@@ -75,7 +75,19 @@ A bare `pause` or `resume` acts on the hosts marked `attended = true` (Ryzen
 and the VM); a host name or `--all` acts on any host. A pause stops the jobs
 within seconds, whether or not the dispatcher runs, and is kept on disk, so it
 holds through reboots and restarts. Nothing pauses by itself: playing a game
-on Fractal needs `pause fractal`.
+on Fractal needs `pause fractal` (a low disk holds a host back without pausing
+it, see [where a job starts](#where-a-job-starts)).
+
+`--reason TEXT` and `--by NAME` say why and who, beside the OS user that is
+always recorded; `jobs status` shows them next to the paused host, and
+`events.jsonl` with every pause and resume. The maintainer's plain `pause` and
+`resume` need neither. **An agent always gives both**, naming itself with
+`--by`, so whoever finds a host paused knows who to ask and when it may be
+resumed:
+
+```sh
+uv run reason8 jobs pause fractal --by resim-agent --reason "C: under 30 GB, clearing caches"
+```
 
 ```mermaid
 flowchart LR
