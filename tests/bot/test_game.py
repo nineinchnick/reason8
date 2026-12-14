@@ -177,6 +177,8 @@ def test_ai_options_are_checked():
     with pytest.raises(SystemExit, match="KEY=VALUE"):
         parse_options(["skill"])
     assert parse_options(["a=b", "c=d=e"]) == {"log_inputs": "on", "a": "b", "c": "d=e"}
+    with pytest.raises(SystemExit, match="army_control=threats"):
+        parse_options(["army_model=on"])
 
 
 def test_our_games_log_the_inputs_unless_told_otherwise():
