@@ -2,7 +2,7 @@
 
 import torch
 from torch import nn
-from torch.nn import functional as functional
+from torch.nn import functional
 
 from tools.army_map_data import CHANNELS, GRID, SCALE
 
