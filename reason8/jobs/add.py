@@ -9,7 +9,10 @@
 A job is a shell command, run with bash on one host in its repository (or, with ``--commit``,
 in that commit's tree, shipped to the host as a `git archive`). What it needs decides where
 it may start: ``--threads``, ``--memory-gb`` (its peak), ``--gpu``, ``--engines`` (headless
-engines it runs at once) and ``--host`` (any host when left out).
+engines it runs at once) and ``--host`` (any host when left out). ``--priority`` is
+``filler``, ``normal`` (the default) or ``urgent``: a host starts the highest first, and stops
+running ``filler`` jobs to make room for a job above them that would not fit otherwise. Bulk
+re-simulation is ``filler``.
 
 ``--each`` (values), ``--each-line`` (a file, one value a line, ``#`` lines skipped) and
 ``--count`` add one job per value or number, with ``{item}`` and ``{index}`` replaced in the
@@ -34,7 +37,14 @@ from pathlib import Path
 
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import load_hosts
-from reason8.jobs.queue import Job, JobQueue, default_root, new_job_id
+from reason8.jobs.queue import (
+    DEFAULT_PRIORITY,
+    PRIORITIES,
+    Job,
+    JobQueue,
+    default_root,
+    new_job_id,
+)
 from reason8.paths import REPO_ROOT
 
 
@@ -54,6 +64,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--result", action="append", default=[], help="a path to copy back on success"
     )
     parser.add_argument("--attempts", type=int, default=3, help="failures before giving up")
+    parser.add_argument(
+        "--priority",
+        choices=PRIORITIES,
+        default=DEFAULT_PRIORITY,
+        help="higher starts first; running filler jobs make room for the others",
+    )
     batch = parser.add_mutually_exclusive_group()
     batch.add_argument("--each", nargs="+", help="one job per value")
     batch.add_argument("--each-line", type=Path, help="one job per line of the file")
@@ -102,6 +118,7 @@ def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> lis
                 results=list(args.result),
                 max_attempts=args.attempts,
                 batch=batch,
+                priority=args.priority,
                 submitted=round(added, 3),
             )
         )

@@ -3,20 +3,22 @@
     uv run reason8 jobs status
 
 Per host: paused or resumed, whether it answered the dispatcher's last pass and when, its
-free memory, load, GPU memory and engines of others; then each running job with its host, age
-and attempt; then how many jobs are queued, done and failed, with the newest failures. The
-host lines come from the dispatcher's last pass of each host (``<data>/jobs/hosts/``), so
-they are as old as the age they show; when no dispatcher runs, the command says so.
+free memory, load, GPU memory and engines of others; then each running job with its host,
+priority, age and attempt; then how many jobs are queued, per priority, done and failed, with
+the newest failures. The host lines come from the dispatcher's last pass of each host
+(``<data>/jobs/hosts/``), so they are as old as the age they show; when no dispatcher runs,
+the command says so.
 """
 
 from __future__ import annotations
 
 import argparse
 import time
+from collections import Counter
 
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import load_hosts
-from reason8.jobs.queue import Job, JobQueue, default_root
+from reason8.jobs.queue import PRIORITIES, Job, JobQueue, default_root, start_order
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -41,23 +43,34 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
         rows.append(host_row(name, name in paused, queue.host_status(name), running, now))
     lines += table(rows)
     lines.append("")
-    job_rows = [("running job", "host", "age", "attempt", "pid")]
+    job_rows = [("running job", "host", "priority", "age", "attempt", "pid")]
     for job in running:
         age = duration(now - job.launched) if job.launched else "-"
         state = "copying results" if job.exit_code == 0 else str(job.pid or "launching")
-        job_rows.append((job.name, job.host or "-", age, f"{job.attempt}", state))
+        job_rows.append((job.name, job.host or "-", job.priority, age, f"{job.attempt}", state))
     lines += table(job_rows) if running else ["no job runs"]
-    queued = queue.jobs("queued")
+    queued = start_order(queue.jobs("queued"))
     failed = queue.jobs("failed")
     lines.append("")
     lines.append(
-        f"queued {len(queued)}, done {len(queue.jobs('done'))}, failed {len(failed)}"
+        f"queued {len(queued)}{priority_counts(queued)}, done {len(queue.jobs('done'))},"
+        f" failed {len(failed)}"
         + (f"; next: {', '.join(job.name for job in queued[:3])}" if queued else "")
     )
     newest_failures = sorted(failed, key=lambda job: job.finished or 0)[-failures_shown:]
     for job in newest_failures:
         lines.append(f"  failed {job.name} ({job.id}): {job.reason}")
     return lines
+
+
+def priority_counts(jobs: list[Job]) -> str:
+    """`` (urgent 2, normal 5, filler 600)``, highest first; empty for no jobs."""
+    counts = Counter(job.priority for job in jobs)
+    if not counts:
+        return ""
+    known = [priority for priority in reversed(PRIORITIES) if counts[priority]]
+    others = sorted(set(counts) - set(PRIORITIES))
+    return " (" + ", ".join(f"{priority} {counts[priority]}" for priority in known + others) + ")"
 
 
 def host_row(name: str, paused: bool, status: dict | None, running: list[Job], now: float):
