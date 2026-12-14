@@ -276,10 +276,7 @@ private:
 			return;
 		}
 		const int unitId = unit->GetId();
-		int withdrawn = 0;
-		if (GovernorHolds(Id(), unitId)) {
-			withdrawn = GovernorWithdrawOrders(Id(), unitId);  // the first task's orders, not sent yet
-		}
+		const int withdrawn = GovernorWithdrawOrders(Id(), unitId);  // the first task's orders, not sent yet
 		{
 			const Marking marking(Id());  // what leaving its task sends is part of the takeover
 			military->AssignTask(unit, task);  // out of its task, into ours
