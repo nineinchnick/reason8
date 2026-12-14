@@ -54,7 +54,7 @@ def main(request):
 
 
 def probe(request):
-    """The host's free memory, GPU and engines, and the state of the given attempts."""
+    """The host's free memory, disk, GPU and engines, and the state of the given attempts."""
     processes = read_processes()
     tokens = {attempt["token"] for attempt in request.get("attempts", [])}
     attempts = {
@@ -80,6 +80,8 @@ def probe(request):
         "time": time.time(),
         **memory(),
     }
+    if request.get("disk_paths"):
+        result["disk"] = {path: disk_free(path) for path in request["disk_paths"]}
     if request.get("nvidia_smi"):
         result["gpu"] = gpu(request["nvidia_smi"])
     keep_awake = request.get("keep_awake")
@@ -281,6 +283,15 @@ def memory():
         "memory_available_gb": round(values["MemAvailable"] / 1048576, 2),
         "memory_total_gb": round(values["MemTotal"] / 1048576, 2),
     }
+
+
+def disk_free(path):
+    """The GB free on the file system holding ``path``, for an unprivileged user."""
+    try:
+        stats = os.statvfs(os.path.expanduser(path))
+    except OSError as error:
+        return {"error": str(error)}
+    return {"free_gb": round(stats.f_bavail * stats.f_frsize / 1024**3, 1)}
 
 
 def gpu(nvidia_smi):

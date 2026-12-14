@@ -10,10 +10,13 @@ One thread per host, so a host that does not answer holds up no other. Each pass
   in ``failed/`` when cancelled) once none of their processes is left;
 - moves jobs that ended to ``done/`` (after copying their results) or back to the queue, and
   to ``failed/`` after their last attempt;
-- starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused: the
-  highest priority first, oldest first within a priority. A job above ``filler`` that does
-  not fit, after a minute in the queue, has running filler jobs stopped and queued again
-  when that makes room for it, as few as needed; jobs of other priorities are never stopped.
+- stops every job of a host whose disk is under its stop floor, and puts them back in the
+  queue;
+- starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused or a
+  disk of it is under its floor (or could not be checked): the highest priority first,
+  oldest first within a priority. A job above ``filler`` that does not fit, after a minute
+  in the queue, has running filler jobs stopped and queued again when that makes room for
+  it, as few as needed; jobs of other priorities are never stopped.
 
 A host that does not answer keeps its jobs as they were: they may still run, or be frozen in
 a sleeping laptop. When it answers again, the pass above runs first, so a pause asked for
@@ -133,11 +136,12 @@ class HostWorker:
                 self.record_status(paused, error=error)
                 return False
             self.last_probe = time.time()
-            self.record_status(paused, probe=probe)
-            stop_reason = "host paused" if paused else None
+            hold = placement.disk_hold(self.host, probe)
+            self.record_status(paused, probe=probe, hold=hold)
+            stop_reason = "host paused" if paused else placement.disk_stop(self.host, probe)
             for job in running:
                 self.reconcile(job, probe["attempts"][job.token], stop_reason)
-            if not paused:
+            if not (paused or hold):
                 self.start_jobs(probe)
         if collect:
             self.collect_results()
@@ -154,6 +158,7 @@ class HostWorker:
                 {self.code_directory(job.commit) for job in self.eligible_jobs() if job.commit}
             ),
             "nvidia_smi": self.host.nvidia_smi if self.host.gpu else None,
+            "disk_paths": self.host.disk_paths,
         }
         if self.host.keep_awake:
             wanted = not paused and bool(running or self.eligible_jobs())
@@ -393,13 +398,21 @@ class HostWorker:
         return result["text"]
 
     def record_status(
-        self, paused: bool, probe: dict | None = None, error: Exception | None = None
+        self,
+        paused: bool,
+        probe: dict | None = None,
+        error: Exception | None = None,
+        hold: str | None = None,
     ) -> None:
+        """Write the host's state for `jobs status`; ``hold`` says why nothing starts there."""
         previous = self.queue.host_status(self.host.name) or {}
         now = round(time.time(), 3)
         status = {"host": self.host.name, "paused": paused, "checked": now}
         if probe is not None:
+            if previous.get("hold") != hold:
+                self.queue.log("held" if hold else "hold lifted", host=self.host.name, reason=hold)
             status |= {
+                "hold": hold,
                 "reachable": True,
                 "last_seen": now,
                 "probe": {name: value for name, value in probe.items() if name != "attempts"},
@@ -409,6 +422,7 @@ class HostWorker:
             status |= {
                 "reachable": False,
                 "error": str(error),
+                "hold": previous.get("hold"),
                 "last_seen": previous.get("last_seen"),
                 "probe": previous.get("probe"),
                 "unreachable_since": (

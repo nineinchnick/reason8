@@ -39,6 +39,38 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     return None
 
 
+def disk_hold(host: Host, probe: dict) -> str | None:
+    """Why no job starts on the host because of its disks, or ``None`` when they have room.
+
+    A path with only a stop floor holds the host at that floor too."""
+    for path in host.disk_paths:
+        floor = max(host.disk_floor_gb.get(path, 0.0), host.disk_stop_gb.get(path, 0.0))
+        reason = disk_shortage(path, floor, probe)
+        if reason is not None:
+            return reason
+    return None
+
+
+def disk_stop(host: Host, probe: dict) -> str | None:
+    """Why the host's running jobs must stop because of its disks, or ``None``.
+
+    A disk that could not be checked holds new jobs back but stops none."""
+    for path, floor in sorted(host.disk_stop_gb.items()):
+        free = probe.get("disk", {}).get(path, {}).get("free_gb")
+        if free is not None and free < floor:
+            return f"disk low: {path} {free:g} GB < {floor:g} GB, the stop floor"
+    return None
+
+
+def disk_shortage(path: str, floor: float, probe: dict) -> str | None:
+    state = probe.get("disk", {}).get(path)
+    if state is None or "error" in state:
+        return f"disk not checked: {path}: {(state or {}).get('error', 'no answer')}"
+    if state["free_gb"] < floor:
+        return f"disk low: {path} {state['free_gb']:g} GB < {floor:g} GB"
+    return None
+
+
 def filler_to_stop(job: Job, host: Host, probe: dict, running: list[Job]) -> list[Job] | None:
     """The fewest running filler jobs whose stop lets ``job`` start, newest first, so the least
     work is lost; ``None`` when the job is filler itself or stopping them all would not do.

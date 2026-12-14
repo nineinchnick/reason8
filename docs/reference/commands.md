@@ -55,10 +55,11 @@ order and what each one talks to.
 : The job queue on Fractal: add a job or a batch of them (`--each`,
   `--each-line FILE`, `--count N`), with what it needs (`--threads`,
   `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`) and
-  its `--priority` (`filler`, `normal`, `urgent`); see what runs where; pause
-  the attended hosts (or named ones, `--all`) at once and resume them; change
-  the priority of jobs by name pattern; cancel or retry jobs; show a job's
-  output; run the dispatcher ([reference](machines.md#the-job-queue)).
+  its `--priority` (`filler`, `normal`, `urgent`); see what runs where, and
+  why a host starts nothing (a low disk); pause the attended hosts (or named
+  ones, `--all`) at once and resume them; change the priority of jobs by name
+  pattern; cancel or retry jobs; show a job's output; run the dispatcher
+  ([reference](machines.md#the-job-queue)).
 
 `contact`
 : Measure first contact in re-simulated replays, where the opening dataset

@@ -3,9 +3,10 @@
     uv run reason8 jobs status
 
 Per host: paused or resumed, whether it answered the dispatcher's last pass and when, its
-free memory, load, GPU memory and engines of others; then each running job with its host,
-priority, age and attempt; then how many jobs are queued, per priority, done and failed, with
-the newest failures. The host lines come from the dispatcher's last pass of each host
+free memory and disk space, load, GPU memory and engines of others, and why a resumed host
+starts nothing when its disk is low; then each running job with its host, priority, age and
+attempt; then how many jobs are queued, per priority, done and failed, with the newest
+failures. The host lines come from the dispatcher's last pass of each host
 (``<data>/jobs/hosts/``), so they are as old as the age they show; when no dispatcher runs,
 the command says so.
 """
@@ -38,10 +39,12 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
     lines = [f"dispatcher: {'runs, pid ' + str(pid) if pid else 'NOT RUNNING'}", ""]
     running = queue.jobs("running")
     paused = queue.paused_hosts(hosts.values())
-    rows = [("host", "state", "answered", "free GB", "load", "GPU MiB", "other eng", "jobs")]
+    header = ("host", "state", "answered", "free GB", "disk GB", "load", "GPU MiB", "other eng")
+    rows = [(*header, "jobs")]
     for name in hosts:
         rows.append(host_row(name, name in paused, queue.host_status(name), running, now))
     lines += table(rows)
+    lines += hold_lines(queue, hosts, paused)
     lines.append("")
     job_rows = [("running job", "host", "priority", "age", "attempt", "pid")]
     for job in running:
@@ -77,10 +80,10 @@ def host_row(name: str, paused: bool, status: dict | None, running: list[Job], n
     jobs = str(sum(1 for job in running if job.host == name))
     state = "paused" if paused else "resumed"
     if status is None:
-        return (name, state, "never", "-", "-", "-", "-", jobs)
+        return (name, state, "never", "-", "-", "-", "-", "-", jobs)
     if not status.get("reachable"):
         since = status.get("unreachable_since") or status["checked"]
-        return (name, state, f"NO, for {duration(now - since)}", "-", "-", "-", "-", jobs)
+        return (name, state, f"NO, for {duration(now - since)}", "-", "-", "-", "-", "-", jobs)
     answered = f"{duration(now - status['checked'])} ago"
     probe = status.get("probe") or {}
     gpu = probe.get("gpu") or {}
@@ -89,10 +92,30 @@ def host_row(name: str, paused: bool, status: dict | None, running: list[Job], n
         state,
         answered,
         f"{probe['memory_available_gb']:.1f}/{probe['memory_total_gb']:.0f}" if probe else "-",
+        disk_cell(probe.get("disk") or {}),
         f"{probe['load']:.1f}" if probe else "-",
         f"{gpu['used_mb']}/{gpu['total_mb']}" if "used_mb" in gpu else "-",
         str(probe.get("engines_outside", "-")),
         jobs,
+    )
+
+
+def hold_lines(queue: JobQueue, hosts: dict, paused: set[str]) -> list[str]:
+    """Why a resumed host starts nothing, in plain words, one line a host."""
+    lines = []
+    for name in hosts:
+        status = queue.host_status(name) or {}
+        if name not in paused and status.get("hold"):
+            lines.append(f"  {name} starts nothing: {status['hold']}")
+    return lines
+
+
+def disk_cell(disk: dict) -> str:
+    if not disk:
+        return "-"
+    return " ".join(
+        f"{path} {state['free_gb']:.0f}" if "free_gb" in state else f"{path} ?"
+        for path, state in disk.items()
     )
 
 
