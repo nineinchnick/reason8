@@ -15,9 +15,11 @@ flowchart LR
     where --> move["MOVE to each unit's point"]
 ```
 
-The models were trained offline on 24 replays and scored on 24 others
-([`army-dataset.md`](army-dataset.md)). None has played a game yet.
-[Machine-learning terms](architecture.md#the-terms). The code is
+The models were trained offline on the player orders of 24 replays and scored
+on 24 others: the `games.parquet` of the orders directory the export reads
+lists them with their split
+([`army-dataset.md`](army-dataset.md#player-orders)). None has played a game
+yet. [Machine-learning terms](architecture.md#the-terms). The code is
 `tools/export_army_control.py`, `ai/native/OnnxModel.h` and
 `ai/native/ArmyTrees.h`.
 
