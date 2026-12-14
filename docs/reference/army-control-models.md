@@ -224,7 +224,9 @@ MOVE, or else its position.
 : float `[batch, units, 2]`: the earlier point minus `anchor`, divided by 256.
 
 `valid`
-: bool `[batch, units]`: the slot holds a unit. A row needs at least one.
+: bool `[batch, units]`: the slot holds a unit. A row needs at least one: the
+  unit inputs are averaged over the valid slots, so a row with none gives NaN
+  in every output of that row (the other rows are not affected).
 
 The outputs: `logits` over the 1,024 cells (`row * 32 + column`), `correction`
 the point within each cell, `layout` each unit's place in the formation,
