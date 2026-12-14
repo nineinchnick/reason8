@@ -468,6 +468,15 @@ KINDS: dict[str, tuple[str, ...]] = {
         "clamped",
     ),
     "general_retreats": ("started", "returned", "lost", "at_end", "unit_seconds"),
+    "general_gathers": (
+        "held",
+        "by_share",
+        "by_timeout",
+        "dissolved",
+        "at_end",
+        "group_seconds",
+        "unit_seconds",
+    ),
     "pings_state": ("on", "text"),
     "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
     "ping_held_back": (

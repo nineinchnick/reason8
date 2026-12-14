@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -60,6 +61,13 @@ constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 constexpr int IDLE_FRAMES = 60 * SECOND;
 /* How often the diagnostic retreat looks at the army's health: BARb looks on every hit. */
 constexpr int RETREAT_CHECK_FRAMES = SECOND / 2;
+/* The diagnostic gathering: a class's units bound for a cell in the middle or
+ * beyond wait in the last own-side cell on their way until this share of the
+ * group's metal is there or past it, or for this long. */
+constexpr double GATHER_SHARE = 0.6;
+constexpr int GATHER_FRAMES = 60 * SECOND;
+/* The step the way to a group's cell is searched for the gathering cell at. */
+constexpr float GATHER_STEP = 128.f;
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
 /* Enemy army in sight within this of a threat's first event is its size
@@ -164,6 +172,7 @@ public:
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
 		const char* diagnostic = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_DIAGNOSTIC_OPTION);
 		retreatOn = diagnostic != nullptr && std::strcmp(diagnostic, "retreat") == 0;
+		gatherOn = diagnostic != nullptr && std::strcmp(diagnostic, "gather") == 0;
 		const char* script = engine->Game_getSetupScript(Id());
 		tilt.Seed(GameSeed(script) * 1000003ull + static_cast<std::uint64_t>(circuit->GetTeamId()));
 		allyTeam = engine->Game_getMyAllyTeam(Id());
@@ -204,6 +213,9 @@ public:
 		CloseMinutes(frame, control);
 		if (retreatOn && frame % RETREAT_CHECK_FRAMES == 0) {
 			Retreat(frame, control);
+		}
+		if (gatherOn && frame % SECOND == 0) {
+			ReleaseGathered(frame, control);
 		}
 		bool tick = false;
 		unsigned kinds = 0;
@@ -247,6 +259,10 @@ public:
 					++retreatsLost;
 					retreatingSince.erase(since);
 				}
+				if (const auto since = gatheringSince.find(unitId); since != gatheringSince.end()) {
+					gatherFrames += frame - since->second;
+					gatheringSince.erase(since);
+				}
 				break;
 		}
 	}
@@ -280,6 +296,23 @@ public:
 				.Int("lost", retreatsLost)
 				.Int("at_end", stillRetreating)
 				.Num("unit_seconds", static_cast<double>(retreatFrames) / SECOND);
+		}
+		if (gatherOn) {
+			long stillHeld = 0;
+			for (const auto& [key, group] : gatherGroups) {
+				stillHeld += !group.released;
+			}
+			for (const auto& [unitId, since] : gatheringSince) {
+				gatherFrames += frame - since;
+			}
+			Event(events::Kind::general_gathers, frame)
+				.Int("held", gathersHeld)
+				.Int("by_share", gathersByShare)
+				.Int("by_timeout", gathersByTimeout)
+				.Int("dissolved", gathersDissolved)
+				.Int("at_end", stillHeld)
+				.Num("group_seconds", static_cast<double>(gatherGroupFrames) / SECOND)
+				.Num("unit_seconds", static_cast<double>(gatherFrames) / SECOND);
 		}
 		if (decisionMs.empty()) {
 			return;
@@ -870,7 +903,10 @@ private:
 		}
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreatingSince.count(unit.id) > 0; });
-		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
+		std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
+		if (gatherOn) {
+			Gather(frame, army, cells);
+		}
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
 		for (int kind = 0; kind < static_cast<int>(MOMENT_KIND_NAMES.size()); ++kind) {
@@ -972,6 +1008,164 @@ private:
 		if (!gesture.orders.empty()) {
 			control.Give(gesture);
 		}
+	}
+
+	/* The diagnostic gathering. The units of a class the matching sends to one
+	 * cell in the middle or beyond are a group; while it is held, its units
+	 * still on the own side are sent to the gathering cell (the last own-side
+	 * cell on the line from them to their cell) instead. A group is released
+	 * once and stays so while the matching keeps sending the class there. */
+	void Gather(int frame, const std::vector<ArmyUnit>& army, std::unordered_map<int, int>& cells)
+	{
+		std::map<std::pair<int, int>, std::vector<const ArmyUnit*>> bound;
+		for (const ArmyUnit& unit : army) {
+			const auto found = cells.find(unit.id);
+			if (found != cells.end() && CellWay(found->second) >= MIDDLE_FROM) {
+				bound[{unit.armyClass, found->second}].push_back(&unit);
+			}
+		}
+		for (auto group = gatherGroups.begin(); group != gatherGroups.end();) {
+			if (bound.count(group->first) > 0) {
+				++group;
+				continue;
+			}
+			if (!group->second.released) {
+				++gathersDissolved;
+				gatherGroupFrames += frame - group->second.since;
+			}
+			group = gatherGroups.erase(group);
+		}
+		std::unordered_set<int> holding;
+		for (const auto& [key, members] : bound) {
+			std::vector<const ArmyUnit*> behind;
+			for (const ArmyUnit* unit : members) {
+				if (WayForward(starts, allyTeam, unit->x, unit->z) < MIDDLE_FROM) {
+					behind.push_back(unit);
+				}
+			}
+			const auto [group, fresh] = gatherGroups.try_emplace(key);
+			if (fresh) {
+				group->second.since = frame;
+				group->second.released = behind.empty();
+				if (!behind.empty()) {
+					group->second.staging = GatheringCell(behind, key.second);
+					++gathersHeld;
+				}
+			}
+			group->second.bound.clear();
+			for (const ArmyUnit* unit : members) {
+				group->second.bound.push_back(unit->id);
+			}
+			if (group->second.released) {
+				continue;
+			}
+			group->second.held.clear();
+			for (const ArmyUnit* unit : behind) {
+				group->second.held.push_back(unit->id);
+				cells[unit->id] = group->second.staging;
+				gatheringSince.try_emplace(unit->id, frame);
+				holding.insert(unit->id);
+			}
+		}
+		for (auto since = gatheringSince.begin(); since != gatheringSince.end();) {
+			if (holding.count(since->first) > 0) {
+				++since;
+				continue;
+			}
+			gatherFrames += frame - since->second;
+			since = gatheringSince.erase(since);
+		}
+	}
+
+	/* Each second: a held group whose metal is in its gathering cell or past
+	 * the middle's start, by the share, or that has waited its time, goes on
+	 * to its cell in one attack-move gesture. */
+	void ReleaseGathered(int frame, ArmyControl& control)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		for (auto& [key, group] : gatherGroups) {
+			if (group.released) {
+				continue;
+			}
+			double boundMetal = 0., gatheredMetal = 0.;
+			for (const int unitId : group.bound) {
+				const int defId = engine->Unit_getDef(Id(), unitId);
+				if (defId < 0 || known.count(unitId) == 0) {
+					continue;
+				}
+				float position[3];
+				engine->Unit_getPos(Id(), unitId, position);
+				const double metal = KindOf(defId).metal;
+				boundMetal += metal;
+				const bool there = layout.CellOf(ExportPlace(position[0]), ExportPlace(position[2])) == group.staging
+					|| WayForward(starts, allyTeam, position[0], position[2]) >= MIDDLE_FROM;
+				gatheredMetal += there ? metal : 0.;
+			}
+			const bool byShare = boundMetal > 0. && gatheredMetal >= GATHER_SHARE * boundMetal;
+			if (!byShare && frame - group.since < GATHER_FRAMES) {
+				continue;
+			}
+			group.released = true;
+			++(byShare ? gathersByShare : gathersByTimeout);
+			gatherGroupFrames += frame - group.since;
+			float x = 0.f, z = 0.f;
+			layout.Centre(key.second, x, z);
+			Gesture gesture;
+			gesture.command = Gesture::Command::ATTACK_MOVE;
+			for (const int unitId : group.held) {
+				const auto since = gatheringSince.find(unitId);
+				if (since == gatheringSince.end()) {
+					continue;  // gone, or no longer held
+				}
+				gatherFrames += frame - since->second;
+				gatheringSince.erase(since);
+				gesture.orders.push_back({unitId, std::clamp(x, 0.f, width), std::clamp(z, 0.f, depth)});
+				Resolve(unitId, &GestureState::replaced);
+			}
+			if (gesture.orders.empty()) {
+				continue;
+			}
+			for (const Gesture::Order& order : control.Give(gesture)) {
+				assigned[order.unitId] = key.second;
+				sentTo[order.unitId] = {key.second, layout.CellOf(ExportPlace(order.x), ExportPlace(order.z))};
+				lastOrder[order.unitId] = frame;
+			}
+		}
+	}
+
+	/* The last cell on the own side of the middle on the line from the held
+	 * units' metal centre to their group's cell. */
+	int GatheringCell(const std::vector<const ArmyUnit*>& held, int cell) const
+	{
+		double metal = 0., sumX = 0., sumZ = 0.;
+		for (const ArmyUnit* unit : held) {
+			const double weight = std::max<double>(unit->metal, 1.);
+			metal += weight;
+			sumX += weight * unit->x;
+			sumZ += weight * unit->z;
+		}
+		const float fromX = static_cast<float>(sumX / metal), fromZ = static_cast<float>(sumZ / metal);
+		float toX = 0.f, toZ = 0.f;
+		layout.Centre(cell, toX, toZ);
+		const int steps = std::max(1, static_cast<int>(std::hypot(toX - fromX, toZ - fromZ) / GATHER_STEP));
+		float lastX = fromX, lastZ = fromZ;
+		for (int step = 1; step <= steps; ++step) {
+			const float along = static_cast<float>(step) / static_cast<float>(steps);
+			const float x = fromX + (toX - fromX) * along, z = fromZ + (toZ - fromZ) * along;
+			if (WayForward(starts, allyTeam, x, z) >= MIDDLE_FROM) {
+				break;
+			}
+			lastX = x;
+			lastZ = z;
+		}
+		return layout.CellOf(ExportPlace(lastX), ExportPlace(lastZ));
+	}
+
+	double CellWay(int cell) const
+	{
+		float x = 0.f, z = 0.f;
+		layout.Centre(cell, x, z);
+		return WayForward(starts, allyTeam, x, z);
 	}
 
 	/* The army the matching places: the finished army units of the control
@@ -1231,6 +1425,18 @@ private:
 	std::unordered_map<int, int> retreatingSince;  // the frame each retreating unit was sent back
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0;
 	long long retreatFrames = 0;
+	struct GatherGroup {
+		int staging = -1;  // the gathering cell
+		int since = 0;
+		bool released = false;
+		std::vector<int> bound;  // the group's units at the last decision
+		std::vector<int> held;   // those of them sent to the gathering cell
+	};
+	bool gatherOn = false;
+	std::map<std::pair<int, int>, GatherGroup> gatherGroups;  // by class and cell
+	std::unordered_map<int, int> gatheringSince;              // the frame each held unit was first held
+	long gathersHeld = 0, gathersByShare = 0, gathersByTimeout = 0, gathersDissolved = 0;
+	long long gatherFrames = 0, gatherGroupFrames = 0;
 	std::unordered_map<int, SentTo> sentTo;       // where each unit's last order sent it
 	std::unordered_map<int, int> lastOrder;
 	std::unordered_map<int, int> idleSince;

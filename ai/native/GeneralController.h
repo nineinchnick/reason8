@@ -51,7 +51,9 @@ constexpr const char* GENERAL_TILT_LEVELS_OPTION = "general_tilt_levels";
 constexpr const char* GENERAL_TILT_SCALE_OPTION = "general_tilt_scale";
 /* A diagnostic, not for play: `retreat` sends a unit whose health falls to
  * BARb's retreat threshold of its type back to a haven, out of the matching
- * until it is repaired. */
+ * until it is repaired; `gather` holds a class's units bound for the middle
+ * or beyond in the last own-side cell on their way until most of them are
+ * there. */
 constexpr const char* GENERAL_DIAGNOSTIC_OPTION = "general_diagnostic";
 
 /* Hands the army of an AI in `general` mode to the general; does nothing in
