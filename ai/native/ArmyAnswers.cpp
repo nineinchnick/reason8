@@ -642,7 +642,7 @@ private:
 		const char* name = engine->UnitDef_getName(Id(), defId);
 		facts.name = name == nullptr ? "" : name;
 		facts.type = network ? network->TypeIndex(facts.name) : -1;
-		facts.unitClass = network ? network->ClassOf(facts.type) : EngineUnitClass(Engine(), Id(), defId);
+		facts.unitClass = network ? network->ClassOf(facts.type) : static_cast<int>(EngineUnitClass(Engine(), Id(), defId));
 		facts.metal = metalId < 0 ? 0.f : engine->UnitDef_getCost(Id(), defId, metalId);
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
 		facts.critter = facts.name.rfind("critter_", 0) == 0;

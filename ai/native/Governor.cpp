@@ -39,25 +39,19 @@ enum class Mode { OFF, COUNT, DEFER };
 enum Recipient { ARMY, SCOUT, BUILDER, FACTORY, COMMANDER, OTHER, RECIPIENTS };
 const char* const RECIPIENT_NAMES[RECIPIENTS] = {"army", "scout", "builder", "factory", "commander", "other"};
 
-Recipient RecipientOf(const std::string& engineClass)
+Recipient RecipientOf(UnitClass unitClass)
 {
-	if (engineClass == "commander") {
-		return COMMANDER;
+	switch (unitClass) {
+		case UnitClass::COMMANDER: return COMMANDER;
+		case UnitClass::BUILDER: return BUILDER;
+		case UnitClass::FACTORY: return FACTORY;
+		case UnitClass::SCOUT: return SCOUT;
+		case UnitClass::ASSAULT: case UnitClass::ANTIAIR: case UnitClass::SUPPORT: case UnitClass::AIR:
+		case UnitClass::NAVAL:
+			return ARMY;
+		default:
+			return OTHER;
 	}
-	if (engineClass == "builder") {
-		return BUILDER;
-	}
-	if (engineClass == "factory") {
-		return FACTORY;
-	}
-	if (engineClass == "scout") {
-		return SCOUT;
-	}
-	if (engineClass == "assault" || engineClass == "antiair" || engineClass == "support" || engineClass == "air"
-		|| engineClass == "naval") {
-		return ARMY;
-	}
-	return OTHER;
 }
 
 /* A copy of a command struct and of the arrays it points to, so that it can
@@ -368,7 +362,7 @@ Recipient RecipientOfUnit(Governor& governor, int unitId)
 		return found->second;
 	}
 	const Recipient recipient
-		= defId < 0 ? OTHER : RecipientOf(ENGINE_CLASS_NAMES.at(EngineUnitClass(governor.inner, governor.skirmishAIId, defId)));
+		= defId < 0 ? OTHER : RecipientOf(EngineUnitClass(governor.inner, governor.skirmishAIId, defId));
 	governor.recipientDefs[defId] = recipient;
 	return recipient;
 }
