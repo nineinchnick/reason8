@@ -21,16 +21,16 @@ namespace reason8 {
  * engine's unit defs by the rules of reason8.analysis.unit_classes; the army's
  * ground classes are not told apart (raiders, assault and artillery are all
  * assault), since only what is army matters to the threats. */
+enum class UnitClass { COMMANDER, BUILDER, FACTORY, SCOUT, ASSAULT, ANTIAIR, SUPPORT, AIR, NAVAL, DEFENCE, STRUCTURE, OTHER };
+
+/* The names of the classes, in UnitClass's order. */
 inline const std::vector<std::string> ENGINE_CLASS_NAMES = {
 	"commander", "builder", "factory", "scout", "assault", "antiair", "support", "air", "naval", "defence", "structure", "other"};
 
-/* The class of a unit type among ENGINE_CLASS_NAMES, from its unit def
+/* The class of a unit type, from its unit def
  * (reason8.analysis.unit_classes.unit_class). */
-inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
+inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, int defId)
 {
-	const auto index = [](const char* name) {
-		return static_cast<int>(std::find(ENGINE_CLASS_NAMES.begin(), ENGINE_CLASS_NAMES.end(), name) - ENGINE_CLASS_NAMES.begin());
-	};
 	std::map<std::string, std::string> custom;
 	const int size = engine->UnitDef_getCustomParams(skirmishAIId, defId, nullptr, nullptr);
 	if (size > 0) {
@@ -48,7 +48,7 @@ inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, 
 	};
 	const std::string commander = param("iscommander");
 	if (!commander.empty() && commander != "0" && commander != "false") {
-		return index("commander");
+		return UnitClass::COMMANDER;
 	}
 	const bool moves = engine->UnitDef_getSpeed(skirmishAIId, defId) > 0.f;
 	// the weapons that fight: not those some units carry to aim or to show a
@@ -69,19 +69,19 @@ inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, 
 	}
 	const bool antiAir = param("unitgroup") == "aa";
 	if (engine->UnitDef_getBuildSpeed(skirmishAIId, defId) > 0.f) {
-		return !moves && engine->UnitDef_getBuildOptions(skirmishAIId, defId, nullptr, 0) > 0 ? index("factory") : index("builder");
+		return !moves && engine->UnitDef_getBuildOptions(skirmishAIId, defId, nullptr, 0) > 0 ? UnitClass::FACTORY : UnitClass::BUILDER;
 	}
 	if (!moves) {
-		return armed ? index("defence") : index("structure");
+		return armed ? UnitClass::DEFENCE : UnitClass::STRUCTURE;
 	}
 	if (engine->UnitDef_isAbleToFly(skirmishAIId, defId)) {
-		return index("air");
+		return UnitClass::AIR;
 	}
 	const char* moveName = engine->UnitDef_isMoveDataAvailable(skirmishAIId, defId) ? engine->UnitDef_MoveData_getName(skirmishAIId, defId) : nullptr;
 	std::string movement = moveName == nullptr ? "" : moveName;
 	std::transform(movement.begin(), movement.end(), movement.begin(), [](unsigned char c) { return std::toupper(c); });
 	if (movement.rfind("BOAT", 0) == 0 || movement.rfind("UBOAT", 0) == 0) {
-		return index("naval");
+		return UnitClass::NAVAL;
 	}
 	// a category whose name has "scout" in it, read without creating one
 	// (Game_getCategoryFlag would)
@@ -95,13 +95,13 @@ inline int EngineUnitClass(const SSkirmishAICallback* engine, int skirmishAIId, 
 		std::string lowered = name;
 		std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
 		if (lowered.find("scout") != std::string::npos) {
-			return index("scout");
+			return UnitClass::SCOUT;
 		}
 	}
 	if (!armed) {
-		return index("support");
+		return UnitClass::SUPPORT;
 	}
-	return antiAir ? index("antiair") : index("assault");
+	return antiAir ? UnitClass::ANTIAIR : UnitClass::ASSAULT;
 }
 
 }  // namespace reason8
