@@ -41,7 +41,9 @@ constexpr int FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND;
 /* Besides the units created since, every unit of the team is looked at this
  * often, for those that reach the military manager without a creation event
  * of their own (given by an ally): sooner than BARb's idle task gives a unit
- * its first task, 20 frames after the idle one at the earliest. */
+ * its first task, 20 frames after the idle one at the earliest. New units
+ * are not left to the sweep: the idle task sends one hit below its retreat
+ * health into a retreat at once, without that wait. */
 constexpr int SWEEP_FRAMES = 10;
 /* The most commands to the army from elsewhere logged one by one, per AI;
  * the totals count them all. */
