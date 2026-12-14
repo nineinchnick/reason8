@@ -118,8 +118,16 @@ custom unit tweaks or stat multipliers
 changed water level
 : the `map_waterlevel` option changes the terrain
 
+a mode that changes play
+: one of `PLAY_CHANGING_MODES` (`reason8.game.versions`) is off its default:
+  evolving commanders, zombies, another death mode, water is lava, the Extra
+  Units Pack, proposed unit reworks, a faction limiter
+
 not two teams of 8
 : the replay does not have two ally teams of 8 players each
+
+ended before 10:00 of game time
+: the replay's end frame is before 10:00
 
 Openings left out (`openings.parquet`, column `status`):
 
