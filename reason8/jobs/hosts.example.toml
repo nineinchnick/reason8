@@ -5,6 +5,11 @@
 # no address: the helper runs through a local shell, not SSH
 attended = false
 memory_floor_gb = 8
+# free GB on each file system: under the floor no job starts there, under the stop floor the
+# host's jobs stop and go back to the queue. WSL crashes when the Windows drive under its disk
+# file fills up, so that drive is watched too.
+disk_floor_gb = { "/" = 50, "/mnt/c" = 25 }
+disk_stop_gb = { "/" = 20, "/mnt/c" = 10 }
 gpu = true
 nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
 work_directory = "~/src/reason8/data/jobs-work"

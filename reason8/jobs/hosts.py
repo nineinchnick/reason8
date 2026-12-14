@@ -29,6 +29,10 @@ class Host:
     # attended hosts are the ones a bare `reason8 jobs pause` or `resume` acts on
     attended: bool = False
     memory_floor_gb: float = 8.0
+    # path -> free GB under which no job starts on the host
+    disk_floor_gb: dict[str, float] = field(default_factory=dict)
+    # path -> free GB under which the host's running jobs are stopped and queued again
+    disk_stop_gb: dict[str, float] = field(default_factory=dict)
     max_engines: int | None = None
     threads: int | None = None
     gpu: bool = False
@@ -44,6 +48,10 @@ class Host:
     @property
     def is_local(self) -> bool:
         return self.address is None
+
+    @property
+    def disk_paths(self) -> list[str]:
+        return sorted(set(self.disk_floor_gb) | set(self.disk_stop_gb))
 
 
 def load_hosts(path: Path) -> dict[str, Host]:

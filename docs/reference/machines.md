@@ -131,6 +131,16 @@ repeated; any host when left out). The dispatcher starts the first queued job
 Work started outside the queue counts through the free memory and the engines,
 so agents can keep starting jobs by hand while the queue takes over.
 
+A host's disks have floors too, in `hosts.toml`: `disk_floor_gb` maps a path
+to the free GB under which no job starts on the host, and `disk_stop_gb` to a
+lower floor under which its running jobs are stopped and queued again. Above
+the stop floor running jobs are left alone. On Fractal both `/` and `/mnt/c`
+are watched: WSL crashes when the Windows drive that holds its disk file fills
+up, since the file cannot grow. A path that cannot be checked holds the host
+as well. `jobs status` shows each host's free disk space and, under the hosts,
+why a resumed host starts nothing:
+`fractal starts nothing: disk low: /mnt/c 23 GB < 25 GB`.
+
 ### Which job starts first
 
 A job has a priority, `--priority filler`, `normal` (the default) or `urgent`.
