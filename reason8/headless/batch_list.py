@@ -12,7 +12,9 @@ Usage::
 
 The games are those of a sample (``--sample``, by default the context sample of
 `reason8 context sample`), in its order, without the games that already have a state file in
-``--state-dir``, the folder the batch writes to. A game's replay is looked for in its date
+``--state-dir``, the folder the batch writes to, and without those that the clean-games table
+(``--clean-games``, `reason8.openings.clean`) does not call clean: no engine time goes to a
+game that would be dropped. A game's replay is looked for in its date
 partition of ``--replays``; a game whose replay is not there is left out and counted.
 
 With ``--first N`` only the first N games of the sample are listed (those with a state file
@@ -34,7 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,19 +46,26 @@ import polars as pl
 from reason8.context.sample import description_path, sample_file
 from reason8.context.table import STATE_AREA, state_dir
 from reason8.headless.state import state_path
+from reason8.openings import clean
 from reason8.paths import data_dir, partitioned_path
 
 
 def replays_to_play(
-    sample: pl.DataFrame, replays: Path, states: Path
+    sample: pl.DataFrame,
+    replays: Path,
+    states: Path,
+    clean_match_ids: Collection[int] | None = None,
 ) -> tuple[list[Path], dict[str, int]]:
     """The replay paths of the sample's games, in its order, without those that have a state
-    file in `states`, and the counts of games left out."""
+    file in `states` and, when `clean_match_ids` are given, those not among them, and the
+    counts of games left out."""
     paths = []
-    counts = {"games": sample.height, "with_state": 0, "missing_replay": 0}
-    for name in sample["replay_file_name"]:
+    counts = {"games": sample.height, "unclean": 0, "with_state": 0, "missing_replay": 0}
+    for match_id, name in sample.select("match_id", "replay_file_name").iter_rows():
         path = partitioned_path(replays, name)
-        if state_path(states, path).exists():
+        if clean_match_ids is not None and match_id not in clean_match_ids:
+            counts["unclean"] += 1
+        elif state_path(states, path).exists():
             counts["with_state"] += 1
         elif not path.is_file():
             counts["missing_replay"] += 1
@@ -93,7 +102,13 @@ def part_path(out: Path, part: int, parts: int) -> Path:
 
 
 def header(
-    sample: Path, states: Path, part: int, parts: int, games: int, first: int | None = None
+    sample: Path,
+    states: Path,
+    part: int,
+    parts: int,
+    games: int,
+    first: int | None = None,
+    clean_games: Path | None = None,
 ) -> list[str]:
     description_file = description_path(sample)
     seed = None
@@ -104,6 +119,7 @@ def header(
     return [
         f"# replays of the sample {sample} (sha256 {digest}, {drawn})",
         *([f"# its first {first} games"] if first is not None else []),
+        *([f"# without the games that {clean_games} does not call clean"] if clean_games else []),
         f"# without the games that have a state file in {states}",
         f"# part {part} of {parts}: {games} games; written "
         + datetime.now(UTC).isoformat(timespec="seconds"),
@@ -137,6 +153,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--out", type=Path, required=True, help="the list to write")
     parser.add_argument("--first", type=int, help="only the first N games of the sample")
+    parser.add_argument(
+        "--clean-games",
+        type=Path,
+        default=clean.dataset_dir(),
+        help="the clean-games table: games it does not call clean are left out",
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--parts", type=int, default=1, help="equal parts, one per machine")
     group.add_argument(
@@ -153,13 +175,16 @@ def run(args: argparse.Namespace) -> int:
     sample = pl.read_parquet(args.sample)
     if args.first is not None:
         sample = sample.head(args.first)
-    paths, counts = replays_to_play(sample, replays, states)
+    clean_match_ids = clean.clean_match_ids(sample["match_id"], directory=args.clean_games)
+    paths, counts = replays_to_play(sample, replays, states, clean_match_ids)
     parts = split(paths, weights)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     written = []
     for index, part in enumerate(parts, start=1):
         target = part_path(args.out, index, len(parts))
-        lines = header(args.sample, states, index, len(parts), len(part), args.first)
+        lines = header(
+            args.sample, states, index, len(parts), len(part), args.first, args.clean_games
+        )
         target.write_text("\n".join([*lines, *(str(path) for path in part)]) + "\n")
         written.append({"file": str(target), "games": len(part)})
     print(json.dumps({**counts, "to_play": len(paths), "parts": written}, indent=2))

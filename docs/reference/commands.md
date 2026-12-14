@@ -39,9 +39,11 @@ order and what each one talks to.
 `headless setup|run|batch|list|state|tables`
 : Fetch an engine, game and map; run a game or play back a replay headlessly;
   play many replays and keep their state; write a batch's replay list from a
-  sample, in parts for several machines or only its first games (`--first`);
-  summarise a state file; convert state files to Parquet tables and check them
-  (`--check`) ([workflow](workflows.md#re-simulating-replays-for-game-state)).
+  sample, in parts for several machines or only its first games (`--first`),
+  without the games the clean-games table does not call clean
+  (`--clean-games DIR`); summarise a state file; convert state files to
+  Parquet tables and check them (`--check`)
+  ([workflow](workflows.md#re-simulating-replays-for-game-state)).
 
 `cloud up|content|run|status|down|worker`
 : Re-simulate a batch of replays on EC2 spot instances: deploy the stack of
@@ -86,10 +88,11 @@ order and what each one talks to.
   opening dataset.
 
 `context sample|build|check|measure`
-: Draw the games the decision table is built from; build it from the orders of
-  re-simulated games and their state, whole games by default (`--span`,
-  `--games-per-chunk`, `--keep-roles-of`; a stopped build goes on where it
-  stopped); check the join; measure what the state adds
+: Draw the games the decision table is built from, clean games only
+  (`--clean-games DIR`); build it from the orders of re-simulated games and
+  their state, whole games by default (`--span`, `--games-per-chunk`,
+  `--keep-roles-of`; a stopped build goes on where it stopped); check the
+  join; measure what the state adds
   ([workflow](workflows.md#building-the-decision-table)).
 
 `context policy`
