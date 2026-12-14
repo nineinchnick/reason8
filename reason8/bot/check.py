@@ -368,6 +368,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     ping_teams: dict[int, dict] = {}
     waits: dict[int, dict] = {}
     control: dict[int, dict] = {}
+    control_teams: set[int] = set()
     for event in game.events:
         if event.team < 0:
             continue
@@ -384,12 +385,16 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             state_lines.setdefault(event.team, []).append(live_state.from_event(event))
         if event.kind == "reaction_wait":
             count_wait(waits, event)
+        if event.kind == "army_control" and event.mode == "player":
+            control_teams.add(event.team)
         if event.kind == "control_totals":
             control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
     army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
     for team, found in army.items():
         if found["never_returned"]:
             errors.append(f"army of team {team}: {found['never_returned']} units never returned")
+    for team in sorted(control_teams - control.keys()):
+        errors.append(f"army control of team {team}: no totals: the AI did not end cleanly")
     for team, totals in sorted(control.items()):
         errors += control_problems(team, totals)
     pings = {team: team_pings.summary(counts) for team, counts in sorted(ping_teams.items())}

@@ -341,3 +341,27 @@ def test_army_control_totals_make_a_game_invalid_when_a_unit_leaves_the_task():
         "army control of team 3: 2 units left the task",
         "army control of team 3: 1 orders to its units from elsewhere",
     ]
+
+
+def test_a_game_with_army_control_but_no_totals_is_invalid():
+    records = [
+        events.make("army_control", 0, 2, mode="player"),
+        events.make("army_control", 0, 3, mode="player"),
+        events.make(
+            "control_totals",
+            27000,
+            3,
+            taken=40,
+            left=0,
+            gone=0,
+            held_at_end=40,
+            withdrawn=0,
+            foreign_orders=0,
+            foreign_settings=0,
+            move_failed=0,
+            gestures=0,
+            orders_given=0,
+        ),
+    ]
+    found = check.check_events(events.GameEvents("events", [], records))
+    assert found["errors"] == ["army control of team 2: no totals: the AI did not end cleanly"]
