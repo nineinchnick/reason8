@@ -70,6 +70,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     preparer = commands.add_parser("prepare", help="write the samples the army model learns from")
     preparer.add_argument("--table", type=Path, default=army.dataset_dir())
     preparer.add_argument("--decision-table", type=Path, default=decision_table_dir())
+    preparer.add_argument(
+        "--clean-games",
+        type=Path,
+        default=None,
+        help="the clean-games table: only its clean games are prepared "
+        "(default: <data dir>/datasets/clean_games)",
+    )
     preparer.add_argument("--out", type=Path, default=None)
     preparer.add_argument("--workers", type=int, default=samples.WORKERS)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
@@ -265,6 +272,7 @@ def run(args: argparse.Namespace) -> int:
             share=args.share,
             sql_threads=args.sql_threads,
             sql_memory=args.sql_memory,
+            clean_games=args.clean_games,
         )
         print(
             f"{out}: {manifest['samples']}, gestures {manifest['gestures']}, "

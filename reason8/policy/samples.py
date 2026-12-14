@@ -80,6 +80,7 @@ from reason8.context.policy_loader import PolicyDataset
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
 from reason8.headless import tables as state_tables
 from reason8.models.ngram import START, UNKNOWN
+from reason8.openings import clean
 from reason8.openings.dataset import _code_version
 from reason8.openings.extract import unit_role
 from reason8.paths import data_dir
@@ -1413,10 +1414,13 @@ def prepare(
     sql_memory: str = SQL_MEMORY,
     states: Path | None = None,
     content_dir: Path | None = None,
+    clean_games: Path | None = None,
 ) -> dict[str, Any]:
-    """Write the samples of every split of the decision table `table_dir` and the policy
-    table `policy_dir` to `out`, with the inputs of `inputs_file` (by default the definition
-    the models share), using `workers` processes; the manifest written next to them. The
+    """Write the samples of the clean games (by the clean-games table `clean_games`, by
+    default `reason8.openings.clean.dataset_dir`) of every split of the decision table
+    `table_dir` and the policy table `policy_dir` to `out`, with the inputs of
+    `inputs_file` (by default the definition the models share), using `workers`
+    processes; the manifest written next to them. The
     training split keeps its steps after `LATE_FRAME` at `late_share`. Each process has
     `sql_threads` threads and `sql_memory` of memory for DuckDB besides. The build progress
     of structures comes from the state tables in `states` (by default `state_dir`), those
@@ -1433,6 +1437,9 @@ def prepare(
     groups = sorted({entry.group for entry in definition.inputs} - {HISTORY_GROUP})
     type_moves = type_moves_of(policy_dir, inputs.unit_types)
     scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"
+    table_games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id"])["match_id"]
+    kept_games = clean.clean_match_ids(table_games, resimulated=True, directory=clean_games)
+    log(f"{len(kept_games)} of {table_games.len()} games of the tables are clean")
     if not any(scratch.glob("part-*.parquet")):
         log(f"writing the steps to {scratch}")
         load_builder_steps(
@@ -1441,6 +1448,7 @@ def prepare(
             games_per_chunk=games_per_chunk,
             order_view=True,
             parts_dir=scratch,
+            match_ids=kept_games,
         )
     parts = sorted(scratch.glob("part-*.parquet"))
     log(f"{len(parts)} steps files in {time.monotonic() - started:.0f} s")
@@ -1491,6 +1499,7 @@ def prepare(
         "decision_table": str(table_dir.name),
         "policy_table": str(policy_dir.name),
         "state": str((states or state_dir()).name),
+        "clean_games": {"table": str(clean_games or clean.dataset_dir()), "games": len(kept_games)},
         "inputs_and_answers": definition.name,
         "inputs": inputs.to_json(),
         "settings": {

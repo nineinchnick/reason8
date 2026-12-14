@@ -62,6 +62,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the state tables the policy table was built from, for the build progress of "
         "structures (default: <data dir>/state-v8)",
     )
+    preparer.add_argument(
+        "--clean-games",
+        type=Path,
+        default=None,
+        help="the clean-games table: only its clean games are prepared "
+        "(default: <data dir>/datasets/clean_games)",
+    )
     preparer.add_argument("--workers", type=int, default=6)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
     preparer.add_argument(
@@ -249,6 +256,7 @@ def run(args: argparse.Namespace) -> int:
             sql_threads=args.sql_threads,
             sql_memory=args.sql_memory,
             states=args.state_dir,
+            clean_games=args.clean_games,
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0

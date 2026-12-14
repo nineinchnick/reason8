@@ -201,3 +201,13 @@ def test_a_share_of_the_games_is_the_same_on_every_run(tmp_path):
     some = samples.chunks(tmp_path, "train", 25, share=0.25)
     assert some == samples.chunks(tmp_path, "train", 25, share=0.25)
     assert len(some) == 1 and len(some[0]) == 10 and set(some[0]) < set(range(100, 140))
+
+
+def test_chunks_keep_only_the_kept_games(tmp_path):
+    (tmp_path / "moments").mkdir()
+    pl.DataFrame({"match_id": list(range(100, 140)) * 2}).write_parquet(
+        tmp_path / "moments" / "train.parquet"
+    )
+    kept = set(range(100, 140, 2))
+    found = samples.chunks(tmp_path, "train", 25, kept_games=kept)
+    assert [match_id for chunk in found for match_id in chunk] == sorted(kept)

@@ -116,27 +116,27 @@ order and what each one talks to.
   ([research](../research/tables-of-format-8.md#queues)).
 
 `context army`, `context army-baselines`
-: Build the army table: every army step of the policy table's games with its
-  units, place or target and what the place lies at, every threat with what
-  the player did after it and at a quiet moment, the decision points of a
-  model that answers threats one by one, and the moments a team decides at for
-  all its open threats together, with the threats joined and the player's
-  gestures, and what happened at each threat (`--limit`, `--workers`,
-  `--games-per-chunk`; a stopped build goes on where it stopped); score on its
-  validation games the rules such a model has to beat, and print what the
-  table holds ([reference](army-dataset.md),
+: Build the army table: every army step of the policy table's clean games
+  (`--clean-games DIR`) with its units, place or target and what the place
+  lies at, every threat with what the player did after it and at a quiet
+  moment, the decision points of a model that answers threats one by one, and
+  the moments a team decides at for all its open threats together, with the
+  threats joined and the player's gestures, and what happened at each threat
+  (`--limit`, `--workers`, `--games-per-chunk`; a stopped build goes on where
+  it stopped); score on its validation games the rules such a model has to
+  beat, and print what the table holds ([reference](army-dataset.md),
   [research](../research/army-baselines.md)).
 
 `policy prepare|train|score|export|vectors|rollout|draws`
 : Write the samples the neural policy learns from (every step of the decision
-  table with its entities, its strategy and the orders of its batch, into
-  `data/cache/policy_samples_v4`, with the build progress of structures from
-  the state tables, `--state-dir`); train the policy by imitation on the GPU
-  (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
-  `--training-games`, `--width` for a network with every hidden size
-  multiplied, `--entity-size` for the size of an entity's encoding,
-  `--attention-layers` and `--attention-heads` for attention between the
-  entities, `--attention-nearest` to let only the entities nearest to the
+  table's clean games, `--clean-games DIR`, with its entities, its strategy
+  and the orders of its batch, into `data/cache/policy_samples_v4`, with the
+  build progress of structures from the state tables, `--state-dir`); train
+  the policy by imitation on the GPU (`--no-entities`, `--no-strategy` for the
+  ablations, `--epochs`, `--training-games`, `--width` for a network with
+  every hidden size multiplied, `--entity-size` for the size of an entity's
+  encoding, `--attention-layers` and `--attention-heads` for attention between
+  the entities, `--attention-nearest` to let only the entities nearest to the
   builder attend, `--attention-spots` for how many of them are the nearest
   metal spots); score saved policies on a split against the first of them and
   the nearest-candidate baselines
@@ -153,11 +153,12 @@ order and what each one talks to.
 
 `army prepare|train|score|rollout|export|vectors|reactions|outcomes|outcome-scores`
 : Write the samples the army model learns from (one per gesture of every
-  moment of the army table and one for "nothing more", with the open threats,
-  the team's vector from the decision table, the entities near the threats and
-  the player's gesture, into `data/cache/army_samples_v6`; without the
-  gestures that only pass by a threat, or with `--targets all` every gesture,
-  into `army_samples_v6_uncleaned`
+  moment of the army table's clean games, `--clean-games DIR`, and one for
+  "nothing more", with the open threats, the team's vector from the decision
+  table, the entities near the threats and the player's gesture, into
+  `data/cache/army_samples_v6`; without the gestures that only pass by a
+  threat, or with `--targets all` every gesture, into
+  `army_samples_v6_uncleaned`
   ([`army-dataset.md`](army-dataset.md#the-samples-and-their-targets)); a
   stopped run goes on where it stopped); train the model by imitation on the
   GPU (`--without enemies|remembered|hurt` for the ablations, `--epochs`,
