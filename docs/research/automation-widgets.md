@@ -13,10 +13,11 @@ The flag is a lower bound (players can turn off the report, and widgets are
 known only by name), and the lobby option that forbids such widgets is not a
 reliable filter.
 
-What to use: keep these players' orders and flag them, so that a measurement
-can report them apart, as the count of orders per action does
-(`reason8 analysis orders`). ADR 0009 records this
-([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)); the flags
+What to use: flag these players' orders, so that a measurement can report them
+apart, as the count of orders per action does (`reason8 analysis orders`).
+Games with a widget that decides builds are now left out with the other games
+that are poor examples of play ([`clean-games.md`](clean-games.md),
+[ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)); the flags
 are columns of the opening dataset
 ([`openings-dataset.md`](../reference/openings-dataset.md)), whose players the
 decision table uses for the whole game.

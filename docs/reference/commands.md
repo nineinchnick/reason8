@@ -72,6 +72,15 @@ order and what each one talks to.
   the tables of [`openings-dataset.md`](openings-dataset.md);
   [workflow](workflows.md#building-the-opening-dataset)).
 
+`clean-games`
+: Say which games of the opening dataset are clean, with the reasons of those
+  that are not: header rules, stops, idle players, widgets, far-below-lobby
+  players and periodic orders from the parsed-replay tables, and takeovers
+  from the state in `--state DIR` (repeatable, default `data/state-v8`);
+  `--state-only` keeps the replays' signals and checks the state again, after
+  a re-simulation batch ([research](../research/clean-games.md),
+  [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)).
+
 `baseline`
 : Fit, score and save the counting baselines of the next build order on the
   opening dataset.

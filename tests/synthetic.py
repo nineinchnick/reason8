@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+import polars as pl
 
 from reason8.game.maps import encode_option
 from reason8.paths import PARTITION_PREFIX, partition
@@ -399,4 +401,24 @@ def write_tables(directory: Path, replays: Mapping[str, Replay | dict]) -> Path:
         for day, documents in sorted(by_day.items())
     ]
     tables.update_days(plans, directory, _stage, jobs=0, log=lambda message: None)
+    return directory
+
+
+# --- the clean-games table
+
+
+def write_clean_games(directory: Path, games: pl.DataFrame, unclean: Iterable = ()) -> Path:
+    """A clean-games table in `directory` (`reason8.openings.clean`) for `games` (with
+    ``match_id``, ``replay_file_name``, ``map`` and ``split``), all of them clean but those
+    in `unclean`, and all checked in their state. Returns `directory`."""
+    unclean = list(unclean)
+    directory.mkdir(parents=True, exist_ok=True)
+    games.select("match_id", "replay_file_name", "map", "split").with_columns(
+        (~pl.col("match_id").is_in(unclean)).alias("clean"),
+        pl.when(pl.col("match_id").is_in(unclean))
+        .then(pl.lit(["a player was idle 3 minutes in a row"]))
+        .otherwise(pl.lit([], pl.List(pl.String)))
+        .alias("reasons"),
+        pl.lit(True).alias("state_checked"),
+    ).write_parquet(directory / "games.parquet")
     return directory

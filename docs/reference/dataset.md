@@ -179,6 +179,32 @@ window, across balance patches
 `select_matches(min_build=...)` cuts at a patch if that ever changes
 ([`game-versions.md`](../research/game-versions.md)).
 
+### Clean games
+
+Models learn from the clean games of the slice only
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md),
+[`clean-games.md`](../research/clean-games.md)). `reason8 clean-games` writes
+the verdict of every game of the opening dataset, with its reasons, to
+`datasets/clean_games/games.parquet`; the context sample, the re-simulation
+lists and the samples of the models read it (`reason8.openings.clean`). The
+rules that need only the replay are checked for every game; the takeover of a
+stopped teammate's army only for the re-simulated games (`state_checked`).
+
+Funnel after the slice: 42,913 games → 42,904 parsed → 42,095 pass the header
+rules of the opening dataset → 41,676 without a mode that changes play or an
+end before 10:00 → **22,203 clean before re-simulation**. Of the 4,498 games
+re-simulated in state format 8, 2,174 are clean after the takeover check.
+
+| map                      | parsed | header rules | clean before re-simulation | re-simulated | clean |
+| ------------------------ | -----: | -----------: | -------------------------: | -----------: | ----: |
+| Supreme Isthmus v2.1     | 22,126 |       21,390 |                     10,886 |        2,023 |   957 |
+| All That Glitters v2.2.3 | 19,636 |       19,178 |                     11,016 |        2,025 | 1,108 |
+| Rosetta 1.4.4            |  1,142 |        1,108 |                        301 |          450 |   109 |
+| all                      | 42,904 |       41,676 |                     22,203 |        4,498 | 2,174 |
+
+The counts per split and the player-minutes are in
+[`clean-games.md`](../research/clean-games.md#counts).
+
 ## Downloading the replays
 
 `uv run reason8 download --limit N` (`reason8/data/download.py`) downloads the
@@ -255,9 +281,10 @@ of each dataset in `datasets/` and each sample cache in `cache/` when named
 ([what and why](commands.md#using-the-s3-bucket)); the rest is local:
 
 `datasets/`
-: `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the decision
-  table `context_v4`, the policy table `policy_v2` and the army table
-  `army_v5`. [Decision and policy tables](context-dataset.md) and
+: `openings_v2` ([`openings-dataset.md`](openings-dataset.md)), the verdicts
+  of `clean_games` ([clean games](#clean-games)), the decision table
+  `context_v4`, the policy table `policy_v2` and the army table `army_v5`.
+  [Decision and policy tables](context-dataset.md) and
   [army table](army-dataset.md).
 
 `models/`

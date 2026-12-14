@@ -159,8 +159,12 @@ test ([`openings-dataset.md`](openings-dataset.md),
 [ADR 0015](../decisions/0015-learn-from-orders-joined-with-the-state-before-them.md)).
 It is used as data: the decision table takes its players and splits from it,
 the counting baselines are trained and scored on it, and the bot's usual metal
-spots per position come from it. First contact is measured on re-simulated
-games (next section) where there are some, and taken per position elsewhere.
+spots per position come from it. `reason8 clean-games` then says which of its
+games are clean
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)): the sample,
+the re-simulation lists and the samples of the models take only those. First
+contact is measured on re-simulated games (next section) where there are some,
+and taken per position elsewhere.
 
 ```mermaid
 sequenceDiagram
@@ -185,6 +189,7 @@ sequenceDiagram
 uv run reason8 contact                  # re-simulated games -> first contact
 uv run reason8 dataset                  # -> data/datasets/openings_v2/
 uv run reason8 dataset --stats          # the tables of openings-dataset.md
+uv run reason8 clean-games              # -> data/datasets/clean_games/
 uv run reason8 baseline                 # train, score validation, save
 uv run reason8 baseline --split test    # score the counting baseline on held-out games
 ```
