@@ -42,6 +42,14 @@ SSkirmishAICallback Engine()
 	engine.UnitDef_isBuilder = [](int, int) { return true; };
 	engine.UnitDef_isAbleToMove = [](int, int) { return true; };
 	engine.UnitDef_getSpeed = [](int, int) { return 1.f; };
+	// what the governor reads to tell whose orders a command is (UnitClasses.h)
+	engine.UnitDef_getBuildSpeed = [](int, int) { return 0.f; };
+	engine.UnitDef_getCustomParams = [](int, int, const char**, const char**) { return 0; };
+	engine.UnitDef_getWeaponMounts = [](int, int) { return 0; };
+	engine.UnitDef_getBuildOptions = [](int, int, int*, int) { return 0; };
+	engine.UnitDef_isAbleToFly = [](int, int) { return false; };
+	engine.UnitDef_isMoveDataAvailable = [](int, int) { return false; };
+	engine.UnitDef_getCategory = [](int, int) { return 0; };
 	engine.Unit_CurrentCommand_getType = [](int, int) { return int(CCommandQueue::CommandQueueType); };
 	engine.Unit_getCurrentCommands = [](int, int) { return 0; };
 	engine.Engine_handleCommand = [](int, int, int, int topic, void*) {
@@ -69,7 +77,7 @@ const Tally& Start(const SSkirmishAICallback& engine)
 	sent.clear();
 	observed.clear();
 	InstallGovernor(AI, &engine);
-	SetCommandObserver(AI, [](int, int topic, const void*) { observed.push_back(topic); });
+	SetCommandObserver(AI, [](int, int topic, const void*, bool) { observed.push_back(topic); });
 	return governors.at(AI)->throttle->Total();
 }
 
