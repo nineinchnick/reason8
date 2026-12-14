@@ -328,15 +328,13 @@ int CheckPackage(const std::string& directory)
 
 void TestMalformedTrees()
 {
-	const char* base = R"({"format": "reason8.army-trees/1", "name": "t", "objective": "binary:logistic",
-		"inputs": ["a", "b"], "base_margin": 0.5, "trees": [%s]})";
+	const std::string prefix = R"({"format": "reason8.army-trees/1", "name": "t", "objective": "binary:logistic",
+		"inputs": ["a", "b"], "base_margin": 0.5, "trees": [)";
 	auto load = [&](const std::string& trees, std::string& error) {
-		std::vector<char> text(std::strlen(base) + trees.size() + 1);
-		std::snprintf(text.data(), text.size(), base, trees.c_str());
 		Json::Value document;
 		Json::CharReaderBuilder builder;
 		std::string errors;
-		std::istringstream stream(text.data());
+		std::istringstream stream(prefix + trees + "]}");
 		EXPECT(Json::parseFromStream(builder, stream, &document, &errors));
 		ArmyTrees model;
 		const bool loaded = model.Read(document, error);
