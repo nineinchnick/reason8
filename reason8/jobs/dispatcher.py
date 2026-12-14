@@ -10,7 +10,10 @@ One thread per host, so a host that does not answer holds up no other. Each pass
   in ``failed/`` when cancelled) once none of their processes is left;
 - moves jobs that ended to ``done/`` (after copying their results) or back to the queue, and
   to ``failed/`` after their last attempt;
-- starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused.
+- starts queued jobs that fit (`reason8.jobs.placement`), unless the host is paused: the
+  highest priority first, oldest first within a priority. A job above ``filler`` that does
+  not fit, after a minute in the queue, has running filler jobs stopped and queued again
+  when that makes room for it, as few as needed; jobs of other priorities are never stopped.
 
 A host that does not answer keeps its jobs as they were: they may still run, or be frozen in
 a sleeping laptop. When it answers again, the pass above runs first, so a pause asked for
@@ -31,13 +34,16 @@ from pathlib import Path
 
 from reason8.jobs import placement, transport
 from reason8.jobs.hosts import Host, load_hosts
-from reason8.jobs.queue import Job, JobQueue, default_root
+from reason8.jobs.queue import Job, JobQueue, default_root, start_order
 from reason8.jobs.transport import HelperError, Unreachable
 
 KEEP_AWAKE_SCRIPT = Path(__file__).with_name("keep-awake.ps1")
 # a paused host with nothing of ours on it is only probed now and then, for `jobs status`
 IDLE_PROBE_SECONDS = 60
 UNREACHABLE_RETRY_SECONDS = 30
+# a job waits this long before running filler jobs are stopped for it, so that a host with
+# room has a pass to take it first
+PREEMPT_AFTER_SECONDS = 60
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -265,11 +271,20 @@ class HostWorker:
         self.queue.move(job, "running", state, state, reason=reason)
 
     def start_jobs(self, probe: dict) -> None:
+        """Start what fits, highest priority first. A job above ``filler`` that has waited a
+        while and fits once some running filler jobs stop has them stopped and queued again."""
         running = self.running_jobs()
         present = set(probe["code_present"])
         for job in self.eligible_jobs():
             if placement.refusal(job, self.host, probe, running) is not None:
-                continue
+                if time.time() - queued_since(job) < PREEMPT_AFTER_SECONDS:
+                    continue
+                to_stop = placement.filler_to_stop(job, self.host, probe, running)
+                if to_stop is None:
+                    continue
+                if not self.make_room(job, to_stop):
+                    return
+                probe, running = placement.without(probe, running, to_stop)
             if job.commit and self.code_directory(job.commit) not in present:
                 try:
                     transport.ship_code(self.host, job.commit, self.code_directory(job.commit))
@@ -283,10 +298,18 @@ class HostWorker:
             if launched:
                 running.append(launched)
 
+    def make_room(self, job: Job, to_stop: list[Job]) -> bool:
+        """Stop the filler jobs and queue them again; ``False`` when one is not stopped yet."""
+        for filler in to_stop:
+            if not self.stop(filler):
+                return False
+            self.requeue(filler, "preempted", f"stopped to make room for {job.priority} {job.id}")
+        return True
+
     def eligible_jobs(self) -> list[Job]:
-        return [
+        return start_order(
             job for job in self.queue.jobs("queued") if not job.hosts or self.host.name in job.hosts
-        ]
+        )
 
     def launch(self, queued: Job) -> Job | None | bool:
         """Claim and start one job. The claim is written before the launch, so a dispatcher
@@ -419,3 +442,10 @@ class HostWorker:
 
     def code_directory(self, commit: str) -> str:
         return f"{self.host.work_directory}/code/{commit}"
+
+
+def queued_since(job: Job) -> float:
+    """When the job last entered the queue: when it was added, or when its last attempt ended."""
+    if job.history:
+        return job.history[-1].get("ended") or job.submitted
+    return job.submitted

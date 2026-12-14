@@ -15,7 +15,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -23,6 +23,10 @@ from pathlib import Path
 from reason8.paths import data_dir
 
 STATES = ("queued", "running", "done", "failed")
+# lowest first; a host starts the highest first, and may stop running filler jobs to make
+# room for a job above them
+PRIORITIES = ("filler", "normal", "urgent")
+DEFAULT_PRIORITY = "normal"
 
 
 def default_root() -> Path:
@@ -43,6 +47,7 @@ class Job:
     results: list[str] = field(default_factory=list)
     max_attempts: int = 3
     batch: str | None = None
+    priority: str = DEFAULT_PRIORITY
     submitted: float = 0.0
     # how often it was launched, and how often it failed; a pause is not a failure
     attempt: int = 0
@@ -57,6 +62,13 @@ class Job:
     finished: float | None = None
     reason: str | None = None
     history: list[dict] = field(default_factory=list)
+
+    @property
+    def rank(self) -> int:
+        """The priority's place in `PRIORITIES`; an unknown level counts as the default."""
+        if self.priority in PRIORITIES:
+            return PRIORITIES.index(self.priority)
+        return PRIORITIES.index(DEFAULT_PRIORITY)
 
     @property
     def token(self) -> str:
@@ -100,6 +112,25 @@ class JobQueue:
             except FileNotFoundError:
                 continue  # moved on between the listing and the read
         return found
+
+    def update_queued(self, job_id: str, change: Callable[[Job], None]) -> Job | None:
+        """Change a queued job's record; ``None`` when a host claimed it first.
+
+        The record is renamed out of the queue's view while it changes, so a host cannot claim
+        it meanwhile and the new record cannot bring back a job that was claimed."""
+        path = self.path("queued", job_id)
+        hidden = path.with_name(path.name + ".changing")
+        try:
+            os.rename(path, hidden)
+        except FileNotFoundError:
+            return None
+        job = Job.from_json(hidden.read_text(encoding="utf-8"))
+        change(job)
+        part = hidden.with_name(hidden.name + ".part")
+        part.write_text(job.to_json(), encoding="utf-8")
+        os.replace(part, hidden)
+        os.rename(hidden, path)
+        return job
 
     def find(self, job_id: str) -> tuple[str, Job] | None:
         for state in STATES:
@@ -215,6 +246,11 @@ class JobQueue:
                 return int(text) if text.isdigit() else -1
             fcntl.flock(lock_file, fcntl.LOCK_UN)
             return None
+
+
+def start_order(jobs: Iterable[Job]) -> list[Job]:
+    """Highest priority first, oldest first within a priority."""
+    return sorted(jobs, key=lambda job: (-job.rank, job.id))
 
 
 def new_job_id(name: str, index: int, added: float) -> str:

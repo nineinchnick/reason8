@@ -147,6 +147,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 CommandTarget("reason8.jobs.pause", run="run_resume", doc_attr="run_resume"),
                 "let paused hosts take work again",
             ),
+            (
+                "reprioritize",
+                CommandTarget("reason8.jobs.reprioritize"),
+                "change the priority of queued and running jobs by name",
+            ),
             ("cancel", CommandTarget("reason8.jobs.cancel"), "cancel queued or running jobs"),
             (
                 "retry",

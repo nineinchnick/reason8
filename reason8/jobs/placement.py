@@ -8,7 +8,7 @@ compute processes that are not ours.
 from __future__ import annotations
 
 from reason8.jobs.hosts import Host
-from reason8.jobs.queue import Job
+from reason8.jobs.queue import PRIORITIES, Job
 
 
 def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None:
@@ -37,6 +37,46 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     if job.gpu:
         return gpu_refusal(host, probe, running)
     return None
+
+
+def filler_to_stop(job: Job, host: Host, probe: dict, running: list[Job]) -> list[Job] | None:
+    """The fewest running filler jobs whose stop lets ``job`` start, newest first, so the least
+    work is lost; ``None`` when the job is filler itself or stopping them all would not do.
+
+    What GPU memory a stopped job frees is not known, so it never makes room on the GPU."""
+    if job.rank <= PRIORITIES.index("filler"):
+        return None
+    fillers = sorted(
+        (
+            other
+            for other in running
+            if other.priority == "filler" and other.exit_code != 0 and not other.cancel_requested
+        ),
+        key=lambda other: (other.launched or 0.0, other.id),
+        reverse=True,
+    )
+    chosen: list[Job] = []
+    for filler in fillers:
+        chosen.append(filler)
+        if refusal(job, host, *without(probe, running, chosen)) is None:
+            break
+    else:
+        return None
+    for filler in list(chosen):
+        fewer = [other for other in chosen if other is not filler]
+        if refusal(job, host, *without(probe, running, fewer)) is None:
+            chosen = fewer
+    return chosen
+
+
+def without(probe: dict, running: list[Job], stopped: list[Job]) -> tuple[dict, list[Job]]:
+    """The probe and running jobs as they are once ``stopped`` have stopped: the memory they
+    use is free again, and what they were held back for is no longer held."""
+    stopped_ids = {job.id for job in stopped}
+    attempts = probe.get("attempts", {})
+    freed = sum(attempts.get(job.token, {}).get("memory_gb", 0.0) for job in stopped)
+    remaining = [job for job in running if job.id not in stopped_ids]
+    return {**probe, "memory_available_gb": probe["memory_available_gb"] + freed}, remaining
 
 
 def gpu_refusal(host: Host, probe: dict, running: list[Job]) -> str | None:

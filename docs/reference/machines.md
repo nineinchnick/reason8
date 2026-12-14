@@ -116,8 +116,8 @@ the checkpoint.
 
 A job states what it needs: `--threads`, `--memory-gb` (its peak), `--engines`
 (headless engines at once), `--gpu`, and the hosts it may run on (`--host`,
-repeated; any host when left out). The dispatcher starts the oldest queued job
-that fits on a resumed host:
+repeated; any host when left out). The dispatcher starts the first queued job
+(by [priority](#which-job-starts-first)) that fits on a resumed host:
 
 - memory: the host's free memory now, less what our running jobs have not
   taken yet of their stated peak, less the job's, must stay above the host's
@@ -130,6 +130,33 @@ that fits on a resumed host:
 
 Work started outside the queue counts through the free memory and the engines,
 so agents can keep starting jobs by hand while the queue takes over.
+
+### Which job starts first
+
+A job has a priority, `--priority filler`, `normal` (the default) or `urgent`.
+A host starts the highest priority that fits first, and the oldest first
+within a priority. Bulk re-simulation is `filler`: work that soaks up idle
+hosts and gives way to anything else.
+
+A full host would still make a higher job wait for hours behind running filler
+jobs, so a job above `filler` that does not fit after a minute in the queue
+(time for a host with room to take it) has running `filler` jobs on a host
+stopped and queued again when that makes room for it. The newest go first, as
+few as are needed, and none when stopping all of them would not make room.
+They start again later from the beginning, as after a pause, which the
+contract below already asks every job to survive. Jobs of the other priorities
+are never stopped for another job. Stopping a filler job never makes room on
+the GPU, since what GPU memory it frees is not known.
+
+```sh
+uv run reason8 jobs add --name resim-s4 --priority filler ...   # bulk work
+uv run reason8 jobs reprioritize filler 'resim-*'   # waiting and running jobs by name
+uv run reason8 jobs reprioritize urgent eval-candidate
+```
+
+`reprioritize` matches the jobs' names, batches or ids, with `*` and `?` as in
+the shell. `jobs status` shows each running job's priority and how many wait
+at each level.
 
 ### How it keeps a job from running twice
 
@@ -174,7 +201,7 @@ replay folder, and the host needs the replays (copied with `rsync`) and the
 engines (`headless setup`):
 
 ```sh
-uv run reason8 jobs add --name resim-s3 --host fractal --host orb \
+uv run reason8 jobs add --name resim-s3 --priority filler --host fractal --host orb \
     --engines 4 --threads 5 --memory-gb 27 --each-line chunks.txt \
     'reason8 headless batch --data-dir "$REASON8_DATA_DIR/bar" --jobs 4 \
        --out-dir "$REASON8_DATA_DIR/state-v8" --max-frame 0 --list {item}'
