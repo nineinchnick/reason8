@@ -11,7 +11,8 @@ decision table (`reason8 context build`) is built from a sample of the games of 
 dataset, not from all of them; `reason8 headless list` writes the replays of its games that
 are not re-simulated yet for `reason8 headless batch`. The rule:
 
-1. the games of the opening dataset (``openings_v2``) whose status is ``ok``;
+1. the games of the opening dataset (``openings_v2``) whose status is ``ok`` and that the
+   clean-games table (`reason8.openings.clean`, ``--clean-games``) calls clean;
 2. without the games that already have a state file in an ``--exclude-state`` directory, if
    any is given;
 3. sorted by match id, so the draw does not depend on the order of the dataset's file;
@@ -20,9 +21,10 @@ are not re-simulated yet for `reason8 headless batch`. The rule:
 5. all of them shuffled with the same seed, so the first games of the sample, which a batch
    plays first, are a sample too.
 
-The games keep the split the dataset gave them. The existing sample was drawn with this rule,
-the default counts and seed 48, with ``--exclude-state data/state`` as it was then, when it
-held the state of earlier batches. Excluding is off by default.
+The games keep the split the dataset gave them. The existing sample was drawn before step 1
+asked the clean-games table, with the default counts and seed 48 and with ``--exclude-state
+data/state`` as it was then, when it held the state of earlier batches; `reason8 headless
+list` leaves its unclean games out. Excluding is off by default.
 
 The output, ``--out`` (default ``<data dir>/logs/context-sample.parquet``):
 
@@ -52,6 +54,7 @@ from typing import Any
 import polars as pl
 
 from reason8.headless.state import STATE_SUFFIX
+from reason8.openings import clean
 from reason8.openings import dataset as openings
 from reason8.paths import data_dir, find_files
 
@@ -61,7 +64,8 @@ COUNTS = {"Supreme Isthmus v2.1": 1350, "All That Glitters v2.2.3": 1350, "Roset
 SEED = 48
 COLUMNS = ("match_id", "replay_file_name", "map", "split")
 RULE = (
-    "the ok games of the source dataset, without those with a state file in exclude_state, "
+    "the ok games of the source dataset that the clean-games table calls clean, without "
+    "those with a state file in exclude_state, "
     "sorted by match_id; per map, counts[map] games drawn with seed; then all of them "
     "shuffled with seed"
 )
@@ -94,16 +98,17 @@ def draw(
     counts: Mapping[str, int] = COUNTS,
     seed: int = SEED,
     excluded: Collection[str] = (),
+    clean_match_ids: Collection[int] | None = None,
 ) -> pl.DataFrame:
     """The sample of `games` (the opening dataset's ``games.parquet``) by the rule above.
 
-    `excluded` holds replay names without ``.sdfz``.
+    `excluded` holds replay names without ``.sdfz``; `clean_match_ids` the clean games
+    (`reason8.openings.clean.clean_match_ids`), or None to draw from every ok game.
     """
-    pool = (
-        games.filter(pl.col("status") == "ok")
-        .filter(~replay_stem().is_in(list(excluded)))
-        .sort("match_id")
-    )
+    pool = games.filter(pl.col("status") == "ok")
+    if clean_match_ids is not None:
+        pool = pool.filter(pl.col("match_id").is_in(list(clean_match_ids)))
+    pool = pool.filter(~replay_stem().is_in(list(excluded))).sort("match_id")
     parts = []
     for map_name, count in counts.items():
         of_map = pool.filter(pl.col("map") == map_name)
@@ -121,6 +126,7 @@ def describe(
     source: Path,
     exclude_state: Iterable[Path],
     excluded_match_ids: Iterable[str],
+    clean_games: Path | None = None,
 ) -> dict[str, Any]:
     manifest_path = source / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
@@ -142,6 +148,7 @@ def describe(
                 else None
             ),
         },
+        "clean_games": _clean_games_source(clean_games),
         "exclude_state": [str(directory) for directory in exclude_state],
         "excluded_match_ids": sorted(excluded_match_ids),
         "games": sample.height,
@@ -150,6 +157,14 @@ def describe(
             for row in by_map_and_split.iter_rows(named=True)
         ],
     }
+
+
+def _clean_games_source(directory: Path | None) -> dict[str, Any] | None:
+    if directory is None:
+        return None
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    return {"table": str(directory), "built_at": manifest.get("built_at")}
 
 
 def parse_count(text: str) -> tuple[str, int]:
@@ -174,6 +189,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument(
+        "--clean-games",
+        type=Path,
+        default=clean.dataset_dir(),
+        help="the clean-games table: only its clean games are drawn",
+    )
+    parser.add_argument(
         "--exclude-state",
         type=Path,
         action="append",
@@ -193,7 +214,8 @@ def run(args: argparse.Namespace) -> int:
     counts = dict(args.count) if args.count else COUNTS
     games = pl.read_parquet(args.source / "games.parquet")
     excluded = state_stems(args.exclude_state)
-    sample = draw(games, counts, args.seed, excluded)
+    clean_match_ids = clean.clean_match_ids(directory=args.clean_games)
+    sample = draw(games, counts, args.seed, excluded, clean_match_ids)
     excluded_match_ids = (
         games.filter(pl.col("status") == "ok")
         .filter(replay_stem().is_in(list(excluded)))["match_id"]
@@ -206,6 +228,7 @@ def run(args: argparse.Namespace) -> int:
         source=args.source,
         exclude_state=args.exclude_state,
         excluded_match_ids=excluded_match_ids,
+        clean_games=args.clean_games,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     sample.write_parquet(args.out)

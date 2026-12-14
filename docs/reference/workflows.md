@@ -243,8 +243,9 @@ A run that reports a desync was not re-simulated correctly and exits non-zero.
 A batch plays the games of a sample: by default the context sample, the games
 the decision table is built from. `reason8 context sample` draws it once, with
 a seed, and `reason8 headless list` writes the replays of its games that have
-no state file yet, in parts when several machines share the work. The parts do
-not overlap, so no two machines play the same game.
+no state file yet and that the clean-games table calls clean, in parts when
+several machines share the work. The parts do not overlap, so no two machines
+play the same game.
 
 ```mermaid
 sequenceDiagram
@@ -280,6 +281,7 @@ uv run reason8 headless list --state-dir data/state-v8 \
 uv run reason8 headless batch --data-dir data/bar --out-dir data/state-v8 \
     --jobs 6 --list data/workers/context.1.txt
 uv run reason8 headless tables --state-dir data/state-v8 --check
+uv run reason8 clean-games --state-only   # check the new games for takeovers
 ```
 
 `context sample` writes, next to the sample, how it was drawn: the rule, the
@@ -287,10 +289,12 @@ seed, the counts per map and the source dataset; it does not overwrite a
 sample without `--force`. Each list starts with `#` lines naming the sample it
 came from, which the batch skips. An engine needs 5 to 6 GB of memory, which
 decides `--jobs`. A batch can be stopped and run again: replays with a state
-file are skipped. To share out what is left, write the lists again. The tables
-read `data/state-v8`, the whole games re-simulated in state format 8. A new
-state format gets an area of its own (`state-<name>`), so two formats never
-mix.
+file are skipped. To share out what is left, write the lists again. After a
+batch, `reason8 clean-games --state-only` checks the new games for the one
+rule that needs the state, a takeover of a stopped teammate's army; the
+samples of the models refuse games that were not checked. The tables read
+`data/state-v8`, the whole games re-simulated in state format 8. A new state
+format gets an area of its own (`state-<name>`), so two formats never mix.
 
 The tables of a game, one file each, described in
 `reason8 headless tables --help`: `game`, `resources`, `events`, `units`,

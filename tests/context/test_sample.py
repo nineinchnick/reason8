@@ -7,6 +7,7 @@ import pytest
 
 from reason8 import cli
 from reason8.context import sample
+from tests import synthetic
 
 MAPS = {"Map A": 30, "Map B": 20}
 
@@ -54,6 +55,12 @@ def test_draw_leaves_out_excluded_games():
     assert not {name.removesuffix(".sdfz") for name in drawn["replay_file_name"]} & excluded
 
 
+def test_draw_takes_only_clean_games():
+    clean_ids = set(games()["match_id"].to_list()[::2])
+    drawn = sample.draw(games(), {"Map A": 10, "Map B": 5}, seed=1, clean_match_ids=clean_ids)
+    assert set(drawn["match_id"]) <= clean_ids
+
+
 def test_draw_refuses_more_games_than_a_map_has():
     with pytest.raises(ValueError, match="Map B: 50 games asked for, 18 to draw from"):
         sample.draw(games(), {"Map B": 50}, seed=1)
@@ -68,6 +75,8 @@ def test_the_command_writes_the_sample_and_how_it_was_drawn(tmp_path, capsys):
     state = tmp_path / "state" / "date=2026-11-01"
     state.mkdir(parents=True)
     (state / f"{excluded_name}.jsonl.gz").write_bytes(b"")
+    unclean = games()["match_id"][2]
+    synthetic.write_clean_games(tmp_path / "clean_games", games(), unclean=[unclean])
     out = tmp_path / "logs" / "sample.parquet"
     arguments = [
         "context",
@@ -82,14 +91,24 @@ def test_the_command_writes_the_sample_and_how_it_was_drawn(tmp_path, capsys):
         "3",
         "--exclude-state",
         str(tmp_path / "state"),
+        "--clean-games",
+        str(tmp_path / "clean_games"),
         "--out",
         str(out),
     ]
 
     assert cli.main(arguments) == 0
     drawn = pl.read_parquet(out)
-    expected = sample.draw(games(), {"Map A": 10, "Map B": 5}, seed=3, excluded={excluded_name})
+    clean_ids = set(games()["match_id"].to_list()) - {unclean}
+    expected = sample.draw(
+        games(),
+        {"Map A": 10, "Map B": 5},
+        seed=3,
+        excluded={excluded_name},
+        clean_match_ids=clean_ids,
+    )
     assert drawn.equals(expected)
+    assert unclean not in drawn["match_id"].to_list()
     description = json.loads((tmp_path / "logs" / "sample.json").read_text())
     assert description["format"] == sample.FORMAT
     assert description["seed"] == 3
