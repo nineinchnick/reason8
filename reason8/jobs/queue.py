@@ -46,6 +46,8 @@ class Job:
     hosts: list[str] = field(default_factory=list)
     commit: str | None = None
     results: list[str] = field(default_factory=list)
+    # what the dispatcher brings back to Fractal once the job is done (`reason8.jobs.collection`)
+    collect: list[dict] = field(default_factory=list)
     max_attempts: int = 3
     batch: str | None = None
     priority: str = DEFAULT_PRIORITY
@@ -63,6 +65,8 @@ class Job:
     finished: float | None = None
     reason: str | None = None
     history: list[dict] = field(default_factory=list)
+    # how far collecting ``collect`` got: its state, tries, sizes and the reason it waits
+    collection: dict | None = None
 
     @property
     def rank(self) -> int:
@@ -93,6 +97,7 @@ class JobQueue:
         (root / "locks").mkdir(exist_ok=True)
         (root / "hosts").mkdir(exist_ok=True)
         (root / "results").mkdir(exist_ok=True)
+        (root / "collect").mkdir(exist_ok=True)
         self.events = root / "events.jsonl"
         self.host_state = root / "host-state.json"
 
@@ -223,6 +228,20 @@ class JobQueue:
             fcntl.flock(lock_file, fcntl.LOCK_EX)
             try:
                 yield
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+    @contextmanager
+    def try_lock(self, name: str) -> Iterator[bool]:
+        """The lock if it is free, without waiting: yields whether it was taken."""
+        with (self.root / "locks" / f"{name}.lock").open("a") as lock_file:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
 

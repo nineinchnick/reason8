@@ -16,6 +16,9 @@ dispatcher runs: every process of the host's jobs is stopped (TERM, then KILL af
 seconds) and the jobs go back to the queue, so another host can take them. A host that does
 not answer keeps its jobs as they were; the dispatcher stops them as soon as it answers
 again, before it starts anything there. The paused state survives reboots and restarts.
+
+A pause also stops a copy of finished jobs' outputs from the host within a second; the copy
+continues where it was once the host is resumed (`reason8.jobs.collection`).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import argparse
 import threading
 import time
 
+from reason8.jobs.collection import stop_copy
 from reason8.jobs.dispatcher import HostWorker, add_root_argument
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import JobQueue, default_root
@@ -69,6 +73,12 @@ def run_resume(args: argparse.Namespace) -> int:
 
 
 def stop_host(queue: JobQueue, host: Host, outcomes: dict[str, str]) -> None:
+    copy_note = "; its copy of outputs stopped" if stop_copy(queue, host.name) else ""
+    stop_jobs(queue, host, outcomes)
+    outcomes[host.name] += copy_note
+
+
+def stop_jobs(queue: JobQueue, host: Host, outcomes: dict[str, str]) -> None:
     before = {job.id for job in queue.jobs("running") if job.host == host.name}
     if not before and not host.keep_awake:
         outcomes[host.name] = "no job ran there"

@@ -44,10 +44,19 @@ class Host:
     keep_awake: bool = False
     powershell: str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     stop_grace_seconds: float = 5.0
+    # where a collection's relative source paths start; REASON8_DATA_DIR of `environment` when
+    # not set
+    data_directory: str | None = None
+    # rsync's limit for collecting the host's results, in MB/s; none when not set
+    collect_mb_per_second: float | None = None
 
     @property
     def is_local(self) -> bool:
         return self.address is None
+
+    @property
+    def data_path(self) -> str | None:
+        return self.data_directory or self.environment.get("REASON8_DATA_DIR")
 
     @property
     def disk_paths(self) -> list[str]:

@@ -158,6 +158,21 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 CommandTarget("reason8.jobs.cancel", run="run_retry", doc_attr="run_retry"),
                 "put failed jobs back in the queue",
             ),
+            (
+                "collect",
+                CommandTarget("reason8.jobs.collect"),
+                "bring done jobs' outputs to Fractal now",
+            ),
+            (
+                "set-collect",
+                CommandTarget(
+                    "reason8.jobs.collect",
+                    add_arguments="add_set_arguments",
+                    run="run_set",
+                    doc_attr="run_set",
+                ),
+                "declare what to collect for queued, running and done jobs by name",
+            ),
             ("logs", CommandTarget("reason8.jobs.logs"), "the end of a job's output"),
             (
                 "dispatch",

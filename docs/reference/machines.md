@@ -69,6 +69,7 @@ uv run reason8 jobs resume   # after getting home: Ryzen and the VM take work
 uv run reason8 jobs pause    # before leaving: their jobs stop and go back to the queue
 uv run reason8 jobs pause fractal   # before playing on Fractal; resume it after
 uv run reason8 jobs status   # what runs where
+uv run reason8 jobs collect orb   # before the MacBook leaves: its finished outputs come now
 ```
 
 A bare `pause` or `resume` acts on the hosts marked `attended = true` (Ryzen
@@ -123,6 +124,74 @@ from a `git archive`, with the host's virtual environment; without it, in the
 host's checkout. A training that resumes from a checkpoint in
 `REASON8_JOB_DIR` names its host (`--host`), since another host does not have
 the checkpoint.
+
+### Bringing outputs back to Fractal
+
+Outputs that belong in Fractal's data folder, such as re-simulated games'
+state files, are declared when the job is added, and the dispatcher brings
+them over after the job is done. Nobody runs a copy by hand:
+
+```sh
+uv run reason8 jobs add ... --result out \
+    --collect state-v8 state-v8 --collect-files out/collect.txt '...'
+```
+
+`--collect SOURCE TARGET` (repeat for more) names a file or folder on the
+host, relative to its data folder (`data_directory` in `hosts.toml`, or its
+`REASON8_DATA_DIR`) or absolute, and a folder under Fractal's data folder; a
+folder's files keep their paths below it. `--collect-files LIST` brings only
+the paths LIST names, relative to SOURCE, one a line: the job writes LIST into
+a `--result` folder, so only its own games come back from a host folder that
+holds others too. Without a list the whole folder comes, so give one whenever
+other jobs still write into that folder: a file still being written would be
+copied as it is then, and found to differ afterwards. `--collect-remove`
+removes the host's copies once Fractal's are verified; by default they stay. A
+job that ran on Fractal with its outputs already in place needs no copy; one
+that wrote them elsewhere on Fractal is copied the same way.
+
+The job is `done` as soon as it ends well, so its slot is free while its
+outputs travel. One copy per host runs at a time, in a thread of the
+dispatcher, with `rsync` over the host's SSH command:
+
+- a file Fractal has with the same size and time is skipped; a file with the
+  same name and other content is a **conflict**: nothing is overwritten, the
+  job waits with its collection in conflict and `jobs status` names the files.
+  Move Fractal's file aside (nothing deletes on Fractal) and run
+  `jobs collect JOB`;
+- each file is written to a temporary name and renamed when complete, so a
+  reader never sees half a file; rsync checks each file's checksum, and the
+  dispatcher then compares every file's size and time with the host's;
+- no copy starts when it would take any disk Fractal watches below its floor
+  (`disk_floor_gb`, or `disk_stop_gb` when higher, of the local host): the
+  target's, and `/mnt/c`, whose drive holds the WSL disk file that grows with
+  the copy;
+- a copy killed hard (not by a pause) can leave rsync's hidden temporary file,
+  `.NAME.XXXXXX`, next to where the file belongs; it never takes the file's
+  name, and nothing removes it;
+- `collect_mb_per_second` in a host's settings limits the copy's bandwidth;
+  none is set on the LAN.
+
+A **pause** frees the host at once, copies included: the running copy stops
+within a second, the part of the file copied so far is kept in
+`data/jobs/collect/`, and the copy continues from there after `resume`. A
+dispatcher that stops or dies mid-copy leaves the same, and the next one goes
+on. A host that does not answer (the MacBook left) keeps its jobs' collections
+waiting until it answers; a copy that fails otherwise is tried again ten
+minutes later. Neither marks the job failed. `jobs status` lists, per host,
+the done jobs whose outputs wait, their size once the host has listed them,
+the copy that runs, and why nothing is copied (paused, unreachable, disk low),
+with the failures and conflicts.
+
+```sh
+uv run reason8 jobs collect           # everything that waits, now, in the foreground
+uv run reason8 jobs collect orb       # before the MacBook leaves, also when paused
+uv run reason8 jobs collect 'resim-clean-orb-*'   # named jobs, retrying conflicts
+uv run reason8 jobs set-collect 'resim-*' --collect state-v8 state-v8 \
+    --collect-files out/collect.txt  # declare it for queued, running and done jobs
+```
+
+`set-collect` takes the same options as `add` and replaces the declarations of
+the queued, running and done jobs that match; done ones are collected next.
 
 ### Where a job starts
 
@@ -231,7 +300,9 @@ uv run reason8 jobs add --name resim-s3 --priority filler --host fractal --host 
 
 `chunks.txt` lists one chunk list per line. Ryzen takes chunks of its own with
 `--engines 3 --jobs 3` (or fewer when other engines run there). The tables
-stay on each host's disk, as before.
+come to Fractal's `data/state-v8` when the job also writes the list of its
+games' files and declares it
+([bringing outputs back](#bringing-outputs-back-to-fractal)).
 
 Evaluation games go in as one job per seed, each writing to a fresh folder in
 its job folder: a game killed halfway leaves a folder `eval games` refuses to

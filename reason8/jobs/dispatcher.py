@@ -23,7 +23,12 @@ a sleeping laptop. When it answers again, the pass above runs first, so a pause 
 while it was away is carried out before anything new starts. A job is never in the queue
 while a process of it is alive, so it never runs twice at once.
 
-Stopping the dispatcher leaves the jobs running; the next dispatcher adopts them.
+A second thread per host brings done jobs' declared outputs back to Fractal
+(`reason8.jobs.collection`), one job at a time, while the host is resumed and answers; it
+looks for them as often as the host's passes run.
+
+Stopping the dispatcher leaves the jobs running; the next dispatcher adopts them. A copy of
+outputs stops with it and continues where it was when the next dispatcher starts.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ import time
 from pathlib import Path
 
 from reason8.jobs import placement, transport
+from reason8.jobs.collection import Collector
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, start_order
 from reason8.jobs.transport import HelperError, Unreachable
@@ -80,18 +86,33 @@ class Dispatcher:
         self.workers = [HostWorker(queue, host) for host in hosts.values()]
         self.interval = interval
         self.stopping = threading.Event()
+        self.collectors = [
+            Collector(queue, host, hosts, should_stop=self.stopping.is_set)
+            for host in hosts.values()
+        ]
 
     def run(self, once: bool = False) -> None:
         self.queue.log("dispatcher started", pid=os.getpid())
         if once:
             for worker in self.workers:
                 worker.tick()
+            for collector in self.collectors:
+                collector.automatic_pass()
             return
         for signal_number in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signal_number, lambda *_: self.stopping.set())
         threads = [
             threading.Thread(target=self.loop, args=(worker,), name=worker.host.name, daemon=True)
             for worker in self.workers
+        ]
+        threads += [
+            threading.Thread(
+                target=self.collect_loop,
+                args=(collector,),
+                name=f"{collector.host.name}-collect",
+                daemon=True,
+            )
+            for collector in self.collectors
         ]
         for thread in threads:
             thread.start()
@@ -109,6 +130,14 @@ class Dispatcher:
                 self.queue.log("error", host=worker.host.name, error=repr(error))
                 reachable = False
             self.stopping.wait(self.interval if reachable else UNREACHABLE_RETRY_SECONDS)
+
+    def collect_loop(self, collector: Collector) -> None:
+        while not self.stopping.is_set():
+            try:
+                collector.automatic_pass()
+            except Exception as error:  # keep the other passes going; the log shows it
+                self.queue.log("error", host=collector.host.name, error=repr(error))
+            self.stopping.wait(self.interval)
 
 
 class HostWorker:

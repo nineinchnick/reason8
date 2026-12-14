@@ -15,6 +15,7 @@ never by a pattern on their command line.
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -45,7 +46,14 @@ printf '%s\\n' "$code" >"$prefix.exit.part" && mv "$prefix.exit.part" "$prefix.e
 
 
 def main(request):
-    actions = {"probe": probe, "launch": launch, "stop": stop, "tail": tail}
+    actions = {
+        "probe": probe,
+        "launch": launch,
+        "stop": stop,
+        "tail": tail,
+        "inventory": inventory,
+        "remove_files": remove_files,
+    }
     try:
         result = actions[request["action"]](request)
     except Exception as error:  # the dispatcher needs the reason, not a traceback
@@ -167,6 +175,64 @@ def tail(request):
         log.seek(max(0, size - request.get("bytes", 20000)))
         text = log.read().decode("utf-8", "replace")
     return {"text": "\n".join(text.splitlines()[-request.get("lines", 40) :])}
+
+
+def inventory(request):
+    """The files a collection brings back: size and modification time of each, by its path
+    relative to ``base``, the folder they are copied from.
+
+    A folder source lists every regular file in it, or only ``files`` (paths relative to it)
+    when given; a file source is its folder's one file. ``missing`` names what is not there."""
+    source = os.path.expanduser(request["source"]).rstrip("/") or "/"
+    listed = request.get("files")
+    if os.path.isfile(source):
+        base = os.path.dirname(source)
+        listed = [os.path.basename(source)]
+    else:
+        base = source
+    if not os.path.isdir(base):
+        return {"base": base, "files": [], "missing": [request["source"]]}
+    found = []
+    missing = []
+    if listed is None:
+        for directory, _, names in os.walk(base):
+            for name in names:
+                path = os.path.join(directory, name)
+                status = os.lstat(path)
+                if stat.S_ISREG(status.st_mode):
+                    found.append([os.path.relpath(path, base), status.st_size, status.st_mtime])
+    else:
+        for relative in listed:
+            try:
+                status = os.lstat(os.path.join(base, relative))
+            except FileNotFoundError:
+                missing.append(relative)
+                continue
+            if not stat.S_ISREG(status.st_mode):
+                missing.append(relative)
+                continue
+            found.append([relative, status.st_size, status.st_mtime])
+    found.sort()
+    return {"base": base, "files": found, "missing": missing}
+
+
+def remove_files(request):
+    """Remove the copies a collection brought back, only those still of the size and time
+    that were copied; a file that changed since is kept and named."""
+    removed = 0
+    kept = []
+    for relative, size, modified in request["files"]:
+        path = os.path.join(request["base"], relative)
+        try:
+            status = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if status.st_size != size or int(status.st_mtime) != int(modified):
+            kept.append(relative)
+            continue
+        os.remove(path)
+        removed += 1
+    return {"removed": removed, "kept": kept}
 
 
 def attempt_state(prefix, token, processes):

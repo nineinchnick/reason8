@@ -43,3 +43,7 @@ work_directory = "~/reason8-jobs"
 repository = "~/src/reason8"
 path = ["~/src/reason8/.venv/bin"]
 environment = { REASON8_DATA_DIR = "~/data", POLARS_SKIP_CPU_CHECK = "1", POLARS_MAX_THREADS = "2" }
+# where `--collect` sources relative paths start; REASON8_DATA_DIR above when left out
+# data_directory = "~/data"
+# rsync's bandwidth limit when collecting this host's outputs, in MB/s; none on the LAN
+# collect_mb_per_second = 20
