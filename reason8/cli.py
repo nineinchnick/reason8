@@ -177,6 +177,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         "build the opening dataset from parsed replays",
     ),
     (
+        "clean-games",
+        CommandTarget("reason8.openings.clean"),
+        "tell the clean games of the opening dataset from poor examples of play",
+    ),
+    (
         "baseline",
         CommandTarget("reason8.models.evaluate"),
         "fit, score and save the next-build baselines",

@@ -129,6 +129,10 @@ not two teams of 8
 ended before 10:00 of game time
 : the replay's end frame is before 10:00
 
+The other rules for a clean game, which need the players' orders or the
+re-simulated state, are in the clean-games table
+([`dataset.md`](dataset.md#clean-games)).
+
 Openings left out (`openings.parquet`, column `status`):
 
 orders a removed unit

@@ -222,6 +222,8 @@ The game and BARb:
   enemy, the end of an opening in the data.
 - [`automation-widgets.md`](research/automation-widgets.md): how many orders
   come from widgets that play for the player.
+- [`clean-games.md`](research/clean-games.md): which games are poor examples
+  of play (stops, idle players, takeovers, modes), and how many are left.
 
 How people play, and the limits the bot keeps:
 

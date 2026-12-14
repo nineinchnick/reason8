@@ -315,6 +315,11 @@ Sample
 : One example a model learns from: what a team knew at a moment, and what the
   player did then.
 
+Clean game
+: A game whose players all played it as a normal game: nobody stopped, idled
+  for minutes, let a widget decide the builds or took over a stopped
+  teammate's army. Models learn from clean games only.
+
 Decision tree
 : A series of questions about the inputs, such as how long a queue has been
   empty. Each answer leads to another question or a final prediction called a
