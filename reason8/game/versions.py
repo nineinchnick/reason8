@@ -219,6 +219,32 @@ def balance_options(modoptions: Mapping[str, str]) -> dict[str, str]:
     return dict(sorted(switched_on.items()))
 
 
+# Lobby options that change how a game is played, not only the balance of its units, by
+# their default value: evolving commanders, dead units rising as scavengers, a team out
+# on another loss than its commanders, water that burns, units outside the normal roster,
+# the slot for official balance tests and a cap on the factions. A game with one of them
+# off its default is no example of normal play. They are kept apart from
+# `BALANCE_OPTIONS`, which the games used may differ in (ADR 0009).
+PLAY_CHANGING_MODES: dict[str, str] = {
+    "evocom": "0",
+    "zombies": "disabled",
+    "deathmode": "com",
+    "map_waterislava": "0",
+    "experimentalextraunits": "0",
+    "proposed_unit_reworks": "0",
+    "factionlimiter": "0",
+}
+
+
+def play_changing_modes(modoptions: Mapping[str, str]) -> dict[str, str]:
+    """The `PLAY_CHANGING_MODES` that are off their default, with their values."""
+    return {
+        name: str(modoptions[name])
+        for name, default in PLAY_CHANGING_MODES.items()
+        if str(modoptions.get(name, default)) not in (default, "")
+    }
+
+
 # Unit names that changed: old name -> current name. None found in the builds 29036..32018
 # (docs/research/game-versions.md); the table is here so a rename becomes a one-line change.
 UNIT_RENAMES: dict[str, str] = {}

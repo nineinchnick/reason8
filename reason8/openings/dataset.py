@@ -67,6 +67,7 @@ from reason8.game.versions import (
     current_unit_name,
     loaded_factions,
     opening_era,
+    play_changing_modes,
 )
 from reason8.openings import contact
 from reason8.openings.extract import (
@@ -110,6 +111,8 @@ NOT_A_RELEASE = "not a released game version"
 UNIT_TWEAKS = "custom unit tweaks or stat multipliers"
 WATER_LEVEL = "changed water level"
 WRONG_SHAPE = "not two teams of 8"
+PLAY_CHANGING_MODE = "a mode that changes play"
+SHORT_GAME = "ended before 10:00 of game time"
 # Why an opening is dropped (openings.parquet, column `status`).
 REMOVED_UNIT = "orders a removed unit"
 BUILT_AWAY = "first buildings away from the start"
@@ -120,6 +123,11 @@ BUILT_AWAY = "first buildings away from the start"
 # from 700 on the counts per distance stay flat: such buildings are at another place.
 FIRST_PLACES = 3
 BUILT_AWAY_DISTANCE = 700.0
+
+# A game shorter than this is left out: the models read the first 20 minutes, and a game
+# over before 10:00 is a rout or a lobby that broke up, not the opening and middle game
+# the models learn.
+SHORTEST_GAME_SECONDS = 600
 
 _TWEAK_PREFIXES = ("tweakdefs", "tweakunits", "multiplier_")
 _GAMES_PER_PART = 250
@@ -148,9 +156,13 @@ def game_exclusion(replay: Replay) -> str | None:
         return UNIT_TWEAKS
     if str((replay.doc.get("modoptions") or {}).get("map_waterlevel", "0")) not in ("0", ""):
         return WATER_LEVEL
+    if play_changing_modes(replay.doc.get("modoptions") or {}):
+        return PLAY_CHANGING_MODE
     team_sizes = Counter(team.ally_team_id for team in replay.teams().values())
     if sorted(team_sizes.values()) != [TEAM_SIZE] * TEAM_COUNT:
         return WRONG_SHAPE
+    if replay.end_frame is not None and replay.end_frame < SHORTEST_GAME_SECONDS * GAME_SPEED:
+        return SHORT_GAME
     return None
 
 

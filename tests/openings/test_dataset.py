@@ -11,7 +11,9 @@ from reason8.openings.dataset import (
     BUILT_AWAY,
     INCLUDED,
     NOT_A_RELEASE,
+    PLAY_CHANGING_MODE,
     REMOVED_UNIT,
+    SHORT_GAME,
     SPLITS,
     UNIT_TWEAKS,
     UNTIL_CONTACT,
@@ -33,15 +35,19 @@ from reason8.openings.dataset import (
 )
 from reason8.openings.extract import opening_orders
 from reason8.replays import widgets
-from reason8.replays.replay import Replay, load_replay
+from reason8.replays.replay import GAME_SPEED, Replay, load_replay
 from tests import synthetic
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "replay.json"
 
 
 def fixture_document() -> dict:
-    """The fixture replay with recommended positions made from its own starts."""
-    return synthetic.with_own_starts_recommended(load_replay(FIXTURE).doc)
+    """The fixture replay with recommended positions made from its own starts, as a game
+    that lasted 20 minutes: the game it was cut from ended at 7:28, before the shortest game
+    the dataset keeps."""
+    document = synthetic.with_own_starts_recommended(load_replay(FIXTURE).doc)
+    document["meta"]["endFrame"] = 20 * 60 * GAME_SPEED
+    return document
 
 
 def test_split_of_is_a_fixed_function_of_the_match_id():
@@ -67,6 +73,21 @@ def test_game_exclusion():
     assert changed(lambda d: d["modoptions"].update(multiplier_metal="1")) is None
     assert changed(lambda d: d["modoptions"].update(map_waterlevel="-50")) == WATER_LEVEL
     assert changed(lambda d: d["players"].pop()) == WRONG_SHAPE
+    assert changed(lambda d: d["modoptions"].update(evocom="1")) == PLAY_CHANGING_MODE
+    assert changed(lambda d: d["modoptions"].update(evocom="0")) is None
+    assert changed(lambda d: d["modoptions"].update(zombies="nightmare")) == PLAY_CHANGING_MODE
+    assert changed(lambda d: d["modoptions"].update(deathmode="own_com")) == PLAY_CHANGING_MODE
+    assert changed(lambda d: d["modoptions"].update(deathmode="com")) is None
+    assert changed(lambda d: d["modoptions"].update(map_waterislava="1")) == PLAY_CHANGING_MODE
+    assert (
+        changed(lambda d: d["modoptions"].update(experimentalextraunits="1")) == PLAY_CHANGING_MODE
+    )
+    assert (
+        changed(lambda d: d["modoptions"].update(proposed_unit_reworks="1")) == PLAY_CHANGING_MODE
+    )
+    assert changed(lambda d: d["modoptions"].update(factionlimiter="27")) == PLAY_CHANGING_MODE
+    assert changed(lambda d: d["meta"].update(endFrame=10 * 60 * GAME_SPEED - 1)) == SHORT_GAME
+    assert changed(lambda d: d["meta"].update(endFrame=10 * 60 * GAME_SPEED)) is None
 
 
 def test_extract_game_has_a_row_per_order():
