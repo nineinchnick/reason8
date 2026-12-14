@@ -25,6 +25,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -238,7 +239,7 @@ void CheckSelection(const std::string& directory, const Json::Value& manifest, c
 		double worst = 0.;
 		const auto started = std::chrono::steady_clock::now();
 		for (std::size_t row = 0; row < margin.values.size(); ++row) {
-			const float* inputs = rows.values.data() + row * width;
+			const std::span<const float> inputs(rows.values.data() + row * width, width);
 			const float got = trees.Margin(inputs);
 			differentMargins += Bits(got) != Bits(margin.values[row]);
 			const float chance = trees.Probability(inputs);
@@ -352,6 +353,8 @@ void TestMalformedTrees()
 	EXPECT(model.Margin(above) == 2.5f);
 	EXPECT(model.Margin(missing) == -1.0f);
 	EXPECT(std::fabs(model.Probability(above) - 1.f / (1.f + std::exp(-2.5f))) < 1e-7f);
+	const float narrow[] = {9.f};
+	EXPECT(std::isnan(model.Margin(narrow)) && std::isnan(model.Probability(narrow)));
 	// A child before its parent could loop; an input past the inputs reads past the row.
 	EXPECT(!load(R"({"feature": [1, -1], "threshold": [2, 0], "left": [0, -1], "right": [1, -1],
 		"default_left": [true, false], "leaf": [0, 1]})",
