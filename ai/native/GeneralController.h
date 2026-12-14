@@ -1,7 +1,7 @@
 /* Reason8 army general controller: in `army_control=general` mode the army's
  * general (docs/reference/army-general-model.md, in the AI's folder at
- * reason8/army_general/) decides how much of the army each cell of the map
- * holds, and a dispatcher sends the units. GPL-2.0-or-later.
+ * reason8/army_general/) decides how much of each class of the army each cell
+ * of the map holds, and a matching places the units. GPL-2.0-or-later.
  *
  * At each moment the general's training decides at (GeneralInputs.h: every
  * 30 s, and at a teammate's ping, a threat opening, a big fight, an extractor
@@ -9,22 +9,22 @@
  * cell), from what the team knows (ArmyControl.h's units, the enemy in sight
  * and on radar, the team's news of TeamNews.h):
  *
- *   1. the general's share of the army per cell 60 s later;
+ *   1. the general's share of each class's metal per cell 60 s later;
  *   2. the tilt (the AI option `general_tilt`): `0` (the default), a fixed β,
  *      or `explore`, a β drawn uniformly from the levels (the AI option
  *      `general_tilt_levels`, by default 0 and 3) for each 3-minute block
  *      from 1:30 on, from a random stream seeded by the game's seed and the
  *      team; β times the scale (the manifest's `tilt_scale`, or the AI option
  *      `general_tilt_scale`) times each cell's way to the enemy is added to
- *      the cell's score before the shares are made again;
- *   3. the dispatcher, a labelled stopgap standing in for the officer, the
- *      model that is to place the units from the general's map: cells over
- *      their target by more than 10% of the army and 200 metal send their
- *      nearest units, idle first, to the cell furthest under its own, an
- *      attack-move (FIGHT) to the cell's centre, at most 3 gestures, each one
- *      action of the budget through the governor (ArmyControl::Give); a unit
- *      is not ordered again for 30 s unless its cell's share halves. Scouts
- *      are left out.
+ *      every class's cell scores before the shares are made again;
+ *   3. the matching, a labelled stopgap standing in for the officer, the
+ *      model that is to place the units from the general's maps: each class's
+ *      units are shared out over the cells by the class's map (the largest
+ *      remainders) and matched to those places with the least total travel
+ *      (GeneralInputs.h's Assign); every unit not in its cell, and not on its
+ *      way there with the order it was given, gets an attack-move (FIGHT) to
+ *      the cell's centre, all in one gesture: one action of the budget
+ *      through the governor (ArmyControl::Give). Scouts are left out.
  *
  * A second labelled stopgap, `clamp_game_time` (on unless turned off), reads
  * any time after 18:00, the last moment of the training, as 18:00.

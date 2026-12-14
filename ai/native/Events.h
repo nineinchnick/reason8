@@ -108,14 +108,16 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures fights clamped") \
 	KIND(general_models, "folder manifest_sha256 general_sha256 tilt tilt_levels tilt_scale across_team clamp_game_time " \
 		"log_inputs") \
-	KIND(general_decision, "moment tick kinds beta beta_p block tilt_scale clamped army_metal army_units shares acted " \
-		"gestures ms") \
+	KIND(general_decision, "moment tick kinds beta beta_p block tilt_scale clamped army_metal army_units classes orders " \
+		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid") \
 	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
-	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half never_ordered idle_60s decisions " \
-		"ticks events gestures orders sent_at_once held sent_later replaced clamped mean_ms max_ms slow") \
+	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half class_units class_metal_own_half " \
+		"class_metal_middle class_metal_enemy_half never_ordered never_placed idle_60s decisions ticks events gestures " \
+		"orders sent_at_once held sent_later replaced reassigned first_orders sent_elsewhere sent_again clamped mean_ms " \
+		"max_ms slow") \
 	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
-		"replaced clamped") \
+		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

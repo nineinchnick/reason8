@@ -587,9 +587,9 @@ The controller that decides the army's gestures with the player army models
 : At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
   `gestures`, `fights`, `clamped`.
 
-The general that decides where the army stands, with `army_control=general`
-([`army-general-model.md`](army-general-model.md)), and the dispatcher, a
-stopgap for the officer, that moves the army towards it:
+The general that decides where each class of the army stands, with
+`army_control=general` ([`army-general-model.md`](army-general-model.md)), and
+the matching, a stopgap for the officer, that places the units by it:
 
 `general_models`
 : At the start: `folder`, `manifest_sha256`, `general_sha256`, the AI options
@@ -603,31 +603,41 @@ stopgap for the officer, that moves the army towards it:
   played), `beta_p` (the chance it had: 1, or one over the number of levels
   with `explore`), `block` (the 3-minute block it was drawn for, -1 when not
   drawn), `tilt_scale`, `clamped` (the stopgap held the game time at 18:00),
-  `army_metal`, `army_units`, `shares` (the network's share of the army for
-  each of the 144 cells, untilted) and `acted` (tilted, what the dispatcher
-  moved to), `gestures` (each one `from` and `to` cell, `x`, `z`, `metal`,
-  `units`, `sent` at once and `held` by the governor) and `ms`.
+  `army_metal`, `army_units`, `classes` (for each class the player has:
+  `class`, `units`, `metal` and `acted`, the class's share for each of the 144
+  cells, tilted, that the matching placed it by), `orders` (`[unit, cell]` of
+  each order, all in one gesture), `kept` (units in their cell idle or sent
+  there, or stopped as near to it as they can get; not ordered), `on_the_way`
+  (units still going to their cell, not ordered again), `reassigned` (units
+  whose cell changed since the last decision), `first_orders`,
+  `sent_elsewhere` (to another cell than their last order), `sent_again` (to
+  the cell of their last order, which they stopped short of), `sent` at once
+  and `held` by the governor, and `ms`.
 
 `general_inputs`
 : With `log_inputs` on, every decision: `moment` and `grid`, every input of
-  the network (46 channels of 144 cells) as half-precision numbers,
+  the network (67 channels of 144 cells) as half-precision numbers,
   little-endian, in base64.
 
 `general_gesture_resolved`
-: A gesture whose orders the governor held is over: `decision`, `gesture`,
-  `held`, `sent_later`, `replaced` (by a newer order of the unit before it was
-  sent) and `gone` (the unit died or left).
+: A gesture whose orders the governor held is over: `decision`, `gesture` (0,
+  the decision's one gesture), `held`, `sent_later`, `replaced` (by a newer
+  order of the unit before it was sent) and `gone` (the unit died or left).
 
 `general_minute`
 : A game minute: `minute`, `units`, their metal by where they stand
   (`metal_own_half`, `metal_middle`, `metal_enemy_half`, as
-  `control_army_minute` counts them), `never_ordered`, `idle_60s`,
-  `decisions`, `ticks`, `events` (by kind, in `GeneralInputs.h`'s order: ping,
-  help, threat, ally threat, big, loss, sighting, arrival), `gestures`,
-  `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`, `clamped`,
+  `control_army_minute` counts them), per class in `CLASS_NAMES`' order the
+  units (`class_units`) and their metal by where they stand
+  (`class_metal_own_half`, `class_metal_middle`, `class_metal_enemy_half`),
+  `never_ordered`, `never_placed` (units no decision has placed yet),
+  `idle_60s`, `decisions`, `ticks`, `events` (by kind, in `GeneralInputs.h`'s
+  order: ping, help, threat, ally threat, big, loss, sighting, arrival),
+  `gestures`, `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`,
+  `reassigned`, `first_orders`, `sent_elsewhere`, `sent_again`, `clamped`,
   `mean_ms`, `max_ms`, `slow`.
 
 `general_times`
 : At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
   `gestures`, `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`,
-  `clamped`.
+  `reassigned`, `first_orders`, `sent_elsewhere`, `sent_again`, `clamped`.

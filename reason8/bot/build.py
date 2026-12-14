@@ -114,7 +114,7 @@ ARMY_CONTROL_VECTORS = "vectors"
 ARMY_STARTS = "starts.json"
 ARMY_STARTS_FORMAT = "reason8.army-starts/1"
 ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-model.md)
-ARMY_GENERAL_FORMAT = "reason8.army-general/1"
+ARMY_GENERAL_FORMAT = "reason8.army-general/2"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -607,7 +607,7 @@ def find_army_control(choice: str | None) -> Path | None:
 
 def find_army_general(choice: str | None) -> Path | None:
     """The army's general to install: a folder, or a name in the data directory's models/
-    (``army_general_v1`` finds ``models/army_general_v1/``). None when the choice is
+    (``army_general_v2`` finds ``models/army_general_v2/``). None when the choice is
     `NO_MODEL`, the default."""
     if choice is None or choice == NO_MODEL:
         return None
@@ -719,7 +719,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--army-general",
         default=NO_MODEL,
-        help="the army's general: a name in <data dir>/models/ (army_general_v1 finds its "
+        help="the army's general: a name in <data dir>/models/ (army_general_v2 finds its "
         "folder) or a folder written by `python -m tools.export_army_general`; "
         f"default '{NO_MODEL}'",
     )

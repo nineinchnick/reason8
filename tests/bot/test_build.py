@@ -420,7 +420,7 @@ def test_assemble_with_army_general(tmp_path):
     }
     # the test vectors stay out of the AI folder
     assert installed == {"manifest.json", "general.onnx", "unit_classes.json", "maps.json"}
-    assert facts["army_general"]["format"] == "reason8.army-general/1"
+    assert facts["army_general"]["format"] == "reason8.army-general/2"
     for name in installed:
         assert files[f"reason8/army_general/{name}"] == (exported / name).read_bytes()
     files, facts = build.assemble(**make_inputs(tmp_path / "none", stock_hash))

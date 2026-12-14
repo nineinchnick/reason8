@@ -47,7 +47,7 @@ using namespace general;
 /* The general in the AI's folder, copied there by `reason8 bot build --army-general`. */
 const char* const MODELS_DIR = "reason8/army_general";
 const char* const MANIFEST_FILE = "manifest.json";
-const char* const MANIFEST_FORMAT = "reason8.army-general/1";
+const char* const MANIFEST_FORMAT = "reason8.army-general/2";
 constexpr int HORIZONS = 3;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 /* A unit with no order for this long counts as idle in the minute's line. */
@@ -68,6 +68,7 @@ struct Kind {
 	bool known = false;
 	float metal = 0.f;
 	bool army = false;
+	int armyClass = -1;  // among CLASS_NAMES, for the army
 	bool scout = false;
 	bool extractor = false;
 	bool builder = false;
@@ -84,7 +85,7 @@ struct Known {
 	int fromFrame = 0;
 };
 
-/* An order of the dispatcher that the governor held: it is sent later, or
+/* An order of the matching that the governor held: it is sent later, or
  * replaced by a newer one before it is. */
 struct Held {
 	int decided = 0;
@@ -225,7 +226,8 @@ public:
 				known.erase(unitId);
 				finishedAt.erase(unitId);
 				idleSince.erase(unitId);
-				sent.erase(unitId);
+				assigned.erase(unitId);
+				sentTo.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				break;
 		}
@@ -273,6 +275,10 @@ public:
 			.Int("held", totals.held)
 			.Int("sent_later", totals.sentLater)
 			.Int("replaced", totals.replaced)
+			.Int("reassigned", totals.reassigned)
+			.Int("first_orders", totals.firstOrders)
+			.Int("sent_elsewhere", totals.sentElsewhere)
+			.Int("sent_again", totals.sentAgain)
 			.Int("clamped", totals.clamped);
 		Log("totals: " + std::to_string(sorted.size()) + " decisions, " + std::to_string(totals.gestures) + " gestures of "
 			+ std::to_string(totals.orders) + " orders (" + std::to_string(totals.held) + " held by the governor, "
@@ -292,6 +298,10 @@ private:
 		long replaced = 0;
 		long clamped = 0;
 		long slow = 0;
+		long reassigned = 0;
+		long firstOrders = 0;
+		long sentElsewhere = 0;
+		long sentAgain = 0;
 		double sumMs = 0.;
 		double maxMs = 0.;
 	};
@@ -338,6 +348,7 @@ private:
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
 			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
+			&& SameNames(manifest["classes"], CLASS_NAMES)
 			&& SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES)
 			&& SameNames(manifest["channels"]["static"], STATIC_NAMES)
 			&& SameNames(manifest["channels"]["global"], GLOBAL_NAMES)
@@ -397,6 +408,9 @@ private:
 				kind.scout = cls == "scout";
 				kind.army = !kind.scout && std::find_if(control::ARMY_CLASSES.begin(), control::ARMY_CLASSES.end(),
 					[&cls](const char* army) { return cls == army; }) != control::ARMY_CLASSES.end();
+				for (int index = 0; index < CLASSES && kind.army; ++index) {
+					kind.armyClass = cls == CLASS_NAMES[static_cast<std::size_t>(index)] ? index : kind.armyClass;
+				}
 				kind.builder = cls == "builder";
 				kind.commander = cls == "commander";
 				kind.structure = cls == "factory" || cls == "structure" || cls == "defence";
@@ -476,7 +490,7 @@ private:
 			.Int("across_team", acrossTeam)
 			.Bool("clamp_game_time", clampGameTime)
 			.Bool("log_inputs", logInputs);
-		Log("the army general commands the army through the dispatcher (a stopgap for the officer); tilt " + tiltName
+		Log("the army general places each class of the army, its units matched to their places (a stopgap for the officer); tilt " + tiltName
 			+ " at scale " + std::to_string(tiltScale) + "; clamp_game_time " + (clampGameTime ? "on" : "off"));
 	}
 
@@ -734,6 +748,7 @@ private:
 			unit.own = life->second.team == Team();
 			unit.metal = kind.metal;
 			unit.army = kind.army;
+			unit.armyClass = kind.armyClass;
 			unit.scout = kind.scout;
 			unit.extractor = kind.extractor;
 			unit.builder = kind.builder;
@@ -774,6 +789,7 @@ private:
 				enemy.metal = kind.metal;
 				enemy.mobileArmy = kind.army || kind.scout;
 				enemy.moves = kind.moves;
+				enemy.armyClass = kind.army ? kind.armyClass : -1;
 			}
 			view.enemies.push_back(enemy);
 		}
@@ -807,19 +823,22 @@ private:
 		std::string error;
 		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
 				{"log_shares"}, outputs, error)
-			|| outputs[0].size() != static_cast<std::size_t>(HORIZONS * CELLS)) {
+			|| outputs[0].size() != static_cast<std::size_t>(CLASSES * HORIZONS * CELLS)) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
 		}
-		const float* played = outputs[0].data() + CELLS;  // the second horizon: 60 s
-		const std::array<float, CELLS> shares = Shares(played, mapPlanes, 0.);
 		double probability = 1.;
 		int block = -1;
 		const double beta = tilt.Beta(stateFrame, probability, block);
-		const std::array<float, CELLS> acted = beta == 0. ? shares : Shares(played, mapPlanes, beta * tiltScale);
+		std::array<std::array<float, CELLS>, CLASSES> acted{};
+		for (int armyClass = 0; armyClass < CLASSES; ++armyClass) {
+			// the class's second horizon: 60 s
+			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
+			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes, beta * tiltScale);
+		}
 		const std::vector<ArmyUnit> army = Army(control);
-		const std::vector<Move> moves = Dispatch(army, acted, sent, frame, layout);
+		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
 		for (int kind = 0; kind < static_cast<int>(MOMENT_KIND_NAMES.size()); ++kind) {
@@ -835,14 +854,25 @@ private:
 			.Bool("clamped", view.timeFrame != stateFrame)
 			.Num("army_metal", view.armyMetal)
 			.Int("army_units", view.armyUnits)
-			.Items("shares", shares)
-			.Items("acted", acted)
-			.Array("gestures");
-		const int decided = ++decisions;
-		for (std::size_t index = 0; index < moves.size(); ++index) {
-			Give(frame, decided, static_cast<int>(index), moves[index], acted, control, decision);
+			.Array("classes");
+		for (int armyClass = 0; armyClass < CLASSES; ++armyClass) {
+			long units = 0;
+			double metal = 0.;
+			for (const ArmyUnit& unit : army) {
+				units += unit.armyClass == armyClass;
+				metal += unit.armyClass == armyClass ? unit.metal : 0.f;
+			}
+			if (units > 0) {
+				decision.Object(nullptr)
+					.Str("class", CLASS_NAMES[static_cast<std::size_t>(armyClass)])
+					.Int("units", units)
+					.Num("metal", metal)
+					.Items("acted", acted[static_cast<std::size_t>(armyClass)])
+					.End();
+			}
 		}
 		decision.End();
+		Order(frame, ++decisions, army, cells, control, decision);
 		const double ms = Timed(started);
 		decision.Num("ms", ms);
 		++minute.decisions;
@@ -861,7 +891,7 @@ private:
 		}
 	}
 
-	/* The army the dispatcher commands: the finished army units of the control
+	/* The army the matching places: the finished army units of the control
 	 * task, scouts left out. */
 	std::vector<ArmyUnit> Army(const ArmyControl& control) const
 	{
@@ -874,65 +904,87 @@ private:
 			}
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
-			army.push_back({unitId, position[0], position[2], KindOf(defId).metal,
+			army.push_back({unitId, position[0], position[2], KindOf(defId).metal, KindOf(defId).armyClass,
 				engine->Unit_getCurrentCommands(Id(), unitId) == 0});
 		}
 		return army;
 	}
 
-	/* One of the dispatcher's moves: an attack-move of its units to the middle
-	 * of its cell, in one frame, through the governor. */
-	void Give(int frame, int decided, int index, const Move& move, const std::array<float, CELLS>& acted,
+	/* Every unit to the middle of its cell (`cells`), as attack-moves in one
+	 * gesture: one action through the governor. A unit in its cell gets none,
+	 * nor one with the order to its cell still going. */
+	void Order(int frame, int decided, const std::vector<ArmyUnit>& army, const std::unordered_map<int, int>& cells,
 		ArmyControl& control, events::Event& decision)
 	{
 		Gesture gesture;
 		gesture.command = Gesture::Command::ATTACK_MOVE;
-		float x = 0.f, z = 0.f;
-		layout.Centre(move.to, x, z);
-		x = std::clamp(x, 0.f, width);
-		z = std::clamp(z, 0.f, depth);
-		for (const int unitId : move.units) {
-			gesture.orders.push_back({unitId, x, z});
-			Resolve(unitId, &GestureState::replaced);  // a held order to it gives way to this one
+		long kept = 0, onTheWay = 0, reassigned = 0;
+		for (const ArmyUnit& unit : army) {
+			const auto found = cells.find(unit.id);
+			if (found == cells.end()) {
+				assigned.erase(unit.id);  // its class has no places: it stays out of the next ties
+				continue;
+			}
+			const int cell = found->second;
+			const auto before = assigned.find(unit.id);
+			reassigned += before != assigned.end() && before->second != cell;
+			assigned[unit.id] = cell;
+			const auto last = sentTo.find(unit.id);
+			const Placing placing = PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
+				last == sentTo.end() ? nullptr : &last->second);
+			kept += placing == Placing::KEPT;
+			onTheWay += placing == Placing::ON_THE_WAY;
+			if (placing != Placing::ORDER) {
+				continue;
+			}
+			float x = 0.f, z = 0.f;
+			layout.Centre(cell, x, z);
+			gesture.orders.push_back({unit.id, std::clamp(x, 0.f, width), std::clamp(z, 0.f, depth)});
+			Resolve(unit.id, &GestureState::replaced);  // a held order to it gives way to this one
 		}
-		const std::vector<Gesture::Order> orders = control.Give(gesture);
-		GestureState& state = gestureStates[{decided, index}];
-		std::vector<int> given;
-		int sentNow = 0;
+		const std::vector<Gesture::Order> orders = gesture.orders.empty() ? std::vector<Gesture::Order>() : control.Give(gesture);
+		GestureState& state = gestureStates[{decided, 0}];
+		long sentNow = 0, first = 0, elsewhere = 0, again = 0;
+		decision.Array("orders");
 		for (const Gesture::Order& order : orders) {
-			given.push_back(order.unitId);
-			sent[order.unitId] = {frame, move.to, acted[static_cast<std::size_t>(move.to)]};
+			const int cell = assigned[order.unitId];
+			const auto last = sentTo.find(order.unitId);
+			first += last == sentTo.end();
+			elsewhere += last != sentTo.end() && last->second.cell != cell;
+			again += last != sentTo.end() && last->second.cell == cell;
+			sentTo[order.unitId] = {cell, layout.CellOf(ExportPlace(order.x), ExportPlace(order.z))};
 			lastOrder[order.unitId] = frame;
+			decision.Items(nullptr, std::array<long, 2>{order.unitId, cell});
 			if (GovernorHolds(Id(), order.unitId)) {
-				held[order.unitId] = {decided, index};
+				held[order.unitId] = {decided, 0};
 				++state.held;
 			} else {
 				++sentNow;
 			}
 		}
+		decision.End();
 		if (state.held == 0) {
-			gestureStates.erase({decided, index});
+			gestureStates.erase({decided, 0});
 		}
-		decision.Object(nullptr)
-			.Int("from", move.from)
-			.Int("to", move.to)
-			.Num("x", x)
-			.Num("z", z)
-			.Num("metal", move.metal)
-			.Items("units", given)
+		const long given = static_cast<long>(orders.size());
+		decision.Int("kept", kept)
+			.Int("on_the_way", onTheWay)
+			.Int("reassigned", reassigned)
+			.Int("first_orders", first)
+			.Int("sent_elsewhere", elsewhere)
+			.Int("sent_again", again)
 			.Int("sent", sentNow)
-			.Int("held", static_cast<long>(given.size()) - sentNow)
-			.End();
-		if (!given.empty()) {
-			++minute.gestures;
-			++totals.gestures;
+			.Int("held", given - sentNow);
+		for (Minute* counts : {&minute, &totals}) {
+			counts->gestures += given > 0;
+			counts->orders += given;
+			counts->sentAtOnce += sentNow;
+			counts->held += given - sentNow;
+			counts->reassigned += reassigned;
+			counts->firstOrders += first;
+			counts->sentElsewhere += elsewhere;
+			counts->sentAgain += again;
 		}
-		minute.orders += static_cast<long>(given.size());
-		totals.orders += static_cast<long>(given.size());
-		minute.sentAtOnce += sentNow;
-		totals.sentAtOnce += sentNow;
-		minute.held += static_cast<long>(given.size()) - sentNow;
-		totals.held += static_cast<long>(given.size()) - sentNow;
 	}
 
 	/* A held order to `unitId` is over: sent, replaced or its unit gone. */
@@ -1004,17 +1056,26 @@ private:
 	}
 
 	/* Where the army's metal is, by its way to the enemy between the starts
-	 * (WayForward), and the minute's decisions. */
+	 * (WayForward), of all of it and of each class, and the minute's
+	 * decisions. */
 	void LogMinute(int frame, ArmyControl& control)
 	{
 		++minuteIndex;
 		double ownMetal = 0., middleMetal = 0., enemyMetal = 0.;
-		long units = 0, neverOrdered = 0, idle = 0;
+		std::array<double, CLASSES> classOwn{}, classMiddle{}, classEnemy{};
+		std::array<long, CLASSES> classUnits{};
+		long units = 0, neverOrdered = 0, neverPlaced = 0, idle = 0;
 		for (const ArmyUnit& unit : Army(control)) {
 			++units;
 			const double way = WayForward(starts, allyTeam, unit.x, unit.z);
 			(way < MIDDLE_FROM ? ownMetal : way > MIDDLE_TO ? enemyMetal : middleMetal) += unit.metal;
+			if (unit.armyClass >= 0) {
+				const auto index = static_cast<std::size_t>(unit.armyClass);
+				(way < MIDDLE_FROM ? classOwn : way > MIDDLE_TO ? classEnemy : classMiddle)[index] += unit.metal;
+				++classUnits[index];
+			}
 			neverOrdered += lastOrder.count(unit.id) == 0;
+			neverPlaced += assigned.count(unit.id) == 0;
 			const auto since = idleSince.find(unit.id);
 			idle += since != idleSince.end() && frame - since->second >= IDLE_FRAMES;
 		}
@@ -1024,7 +1085,12 @@ private:
 			.Num("metal_own_half", ownMetal)
 			.Num("metal_middle", middleMetal)
 			.Num("metal_enemy_half", enemyMetal)
+			.Items("class_units", classUnits)
+			.Items("class_metal_own_half", classOwn)
+			.Items("class_metal_middle", classMiddle)
+			.Items("class_metal_enemy_half", classEnemy)
 			.Int("never_ordered", neverOrdered)
+			.Int("never_placed", neverPlaced)
 			.Int("idle_60s", idle)
 			.Int("decisions", minute.decisions)
 			.Int("ticks", minute.ticks)
@@ -1035,6 +1101,10 @@ private:
 			.Int("held", minute.held)
 			.Int("sent_later", minute.sentLater)
 			.Int("replaced", minute.replaced)
+			.Int("reassigned", minute.reassigned)
+			.Int("first_orders", minute.firstOrders)
+			.Int("sent_elsewhere", minute.sentElsewhere)
+			.Int("sent_again", minute.sentAgain)
 			.Int("clamped", minute.clamped)
 			.Num("mean_ms", minute.decisions > 0 ? minute.sumMs / minute.decisions : 0.)
 			.Num("max_ms", minute.maxMs)
@@ -1073,7 +1143,8 @@ private:
 	std::unordered_set<int> sightedCells;         // column * SIDE + row of the map
 	std::vector<Happening> happenings;            // the last EVENT_FRAMES
 	long newsRead = 0;
-	std::unordered_map<int, Sent> sent;           // the dispatcher's last order to each unit
+	std::unordered_map<int, int> assigned;        // each unit's cell at the last decision
+	std::unordered_map<int, SentTo> sentTo;       // where each unit's last order sent it
 	std::unordered_map<int, int> lastOrder;
 	std::unordered_map<int, int> idleSince;
 	std::unordered_map<int, Held> held;           // orders the governor held, by unit

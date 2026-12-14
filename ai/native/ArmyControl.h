@@ -26,7 +26,7 @@
  *            unit, when the governor held them past the takeover, and the
  *            stockpile of a mobile stockpiler. The controller is the
  *            player army models' (PlayerController.h).
- *   general  The same takeover, with the army's general and its dispatcher
+ *   general  The same takeover, with the army's general and its matching
  *            as the controller (GeneralController.h).
  *
  * Every line goes to the engine log with the prefix

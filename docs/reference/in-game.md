@@ -1289,9 +1289,9 @@ answers to threats are off in this mode; the pings to the team are not.
   answering what comes into range by its move state. Its two stopgaps are the
   AI options `other_as_fight` and `clamp_game_time`, both on by default.
 - **The general instead.** With `army_control=general` the same task holds the
-  army, and the army's general decides how much of it each area of the map
-  holds; a dispatcher, a labelled stopgap for the officer still to come, sends
-  units from the areas over their share to those under it
+  army, and the army's general decides how much of each class of it each area
+  of the map holds; a matching, a labelled stopgap for the officer still to
+  come, gives every unit a cell by its class's map with the least total travel
   ([`army-general-model.md`](army-general-model.md#in-the-game)). It needs the
   general installed by `reason8 bot build --army-general`. The AI option
   `general_tilt` pushes its map towards the enemy (`0`, a number, or `explore`
