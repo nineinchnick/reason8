@@ -26,6 +26,13 @@ its last checkpoint. ``REASON8_JOB_DIR`` is a folder of its own on the host that
 between attempts on that host; ``--result PATH`` (inside that folder, or absolute) is copied
 back to ``<data>/jobs/results/<job id>/`` when the job succeeds. A job must not detach from
 its process tree's environment: its processes are found by ``REASON8_JOB_TOKEN``.
+
+Big outputs that belong in Fractal's data folder are declared with ``--collect SOURCE
+TARGET`` (and ``--collect-files``, ``--collect-remove``; see `reason8.jobs.collect`): the
+dispatcher brings them over after the job is done, while the job's slot is already free.
+
+    uv run reason8 jobs add --name resim-orb --host orb ... --result out \
+        --collect state-v8 state-v8 --collect-files out/collect.txt 'bash resim-job.sh ...'
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from reason8.jobs.collect import add_declaration_arguments, declarations
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import (
@@ -63,6 +71,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--result", action="append", default=[], help="a path to copy back on success"
     )
+    add_declaration_arguments(parser)
     parser.add_argument("--attempts", type=int, default=3, help="failures before giving up")
     parser.add_argument(
         "--priority",
@@ -94,6 +103,7 @@ def run(args: argparse.Namespace) -> int:
 
 def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> list[Job]:
     items = batch_items(args)
+    collect = declarations(args)
     batch = args.name if items is not None else None
     jobs = []
     for index, item in enumerate(items if items is not None else [None]):
@@ -116,6 +126,7 @@ def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> lis
                 hosts=list(args.host),
                 commit=commit,
                 results=list(args.result),
+                collect=collect,
                 max_attempts=args.attempts,
                 batch=batch,
                 priority=args.priority,

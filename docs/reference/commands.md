@@ -53,16 +53,20 @@ order and what each one talks to.
   ([reference](cloud.md),
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
-`jobs add|status|pause|resume|reprioritize|cancel|retry|logs|dispatch`
+`jobs add|status|pause|resume|reprioritize|cancel|retry|collect|set-collect|logs|dispatch`
 : The job queue on Fractal: add a job or a batch of them (`--each`,
   `--each-line FILE`, `--count N`), with what it needs (`--threads`,
-  `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`) and
-  its `--priority` (`filler`, `normal`, `urgent`); see what runs where, and
-  why a host starts nothing (a low disk, or who paused it and why); pause the
-  attended hosts (or named ones, `--all`) at once and resume them, with
-  `--reason` and `--by` (agents give both); change the priority of jobs by
-  name pattern; cancel or retry jobs; show a job's output; run the dispatcher
-  ([reference](machines.md#the-job-queue)).
+  `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`), what
+  the dispatcher brings back to Fractal's data folder once it is done
+  (`--collect SOURCE TARGET`, `--collect-files LIST`, `--collect-remove`) and
+  its `--priority` (`filler`, `normal`, `urgent`); see what runs where, why a
+  host starts nothing (a low disk, or who paused it and why) and what waits to
+  be collected; pause the attended hosts (or named ones, `--all`) at once,
+  their copies included, and resume them, with `--reason` and `--by` (agents
+  give both); change the priority of jobs by name pattern; cancel or retry
+  jobs; collect done jobs' outputs now (all, a host or named jobs) and declare
+  what to collect for jobs already added; show a job's output; run the
+  dispatcher ([reference](machines.md#the-job-queue)).
 
 `contact`
 : Measure first contact in re-simulated replays, where the opening dataset

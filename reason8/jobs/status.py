@@ -6,17 +6,21 @@ Per host: paused or resumed, whether it answered the dispatcher's last pass and 
 free memory and disk space, load, GPU memory and engines of others; who paused a host, when
 and why, or why a resumed host starts nothing (a low disk); then each running job with its
 host, priority, age and attempt; then how many jobs are queued, per priority, done and
-failed, with the newest failures. The host lines come from the dispatcher's last pass of each
-host (``<data>/jobs/hosts/``), so they are as old as the age they show; when no dispatcher
-runs, the command says so.
+failed, with the newest failures; then per host the done jobs whose declared outputs are not
+on Fractal yet, their size when the host has listed them, the copy that runs and why
+collection is held, and jobs whose collection failed or found a conflict. The host lines come
+from the dispatcher's last pass of each host (``<data>/jobs/hosts/``), so they are as old as
+the age they show; when no dispatcher runs, the command says so.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from collections import Counter
 
+from reason8.jobs.collection import needs_collection
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import PRIORITIES, Job, JobQueue, default_root, start_order
@@ -63,7 +67,67 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
     newest_failures = sorted(failed, key=lambda job: job.finished or 0)[-failures_shown:]
     for job in newest_failures:
         lines.append(f"  failed {job.name} ({job.id}): {job.reason}")
+    lines += collection_lines(queue, hosts, paused, failures_shown, now)
     return lines
+
+
+def collection_lines(
+    queue: JobQueue, hosts: dict, paused: set[str], failures_shown: int, now: float
+) -> list[str]:
+    """Per host: how many done jobs wait for their outputs to come to Fractal, how big they
+    are as far as known, and why nothing is copied now."""
+    waiting: dict[str, list[Job]] = {}
+    for job in queue.jobs("done"):
+        if needs_collection(job):
+            waiting.setdefault(job.host or "unknown", []).append(job)
+    if not waiting:
+        return []
+    lines = ["", "to collect:"]
+    for name, jobs in waiting.items():
+        sizes = [
+            (job.collection or {}).get("bytes_to_copy")
+            for job in jobs
+            if (job.collection or {}).get("declarations") == job.collect
+        ]
+        known = [size for size in sizes if size is not None]
+        line = f"  {name}: {len(jobs)} done jobs"
+        if known:
+            line += f", {sum(known) / 1024**3:.2f} GB"
+            if len(known) < len(jobs):
+                line += f" known for {len(known)}"
+        status = read_collect_status(queue, name)
+        if status.get("copying"):
+            line += f"; copying {status['copying']}"
+        elif name in paused:
+            line += "; held: host paused (collected when resumed, or with `jobs collect`)"
+        elif status.get("held"):
+            line += f"; held: {status['held']}"
+        if status.get("checked"):
+            line += f" ({duration(now - status['checked'])} ago)"
+        lines.append(line)
+        troubled = [
+            job
+            for job in jobs
+            if (job.collection or {}).get("state") in ("failed", "conflict")
+            and job.collection.get("declarations") == job.collect
+        ]
+        for job in troubled[:failures_shown]:
+            collection = job.collection or {}
+            lines.append(
+                f"    {collection['state']} {job.name}, try {collection.get('tries', 0)}:"
+                f" {collection.get('note')}"
+            )
+        if len(troubled) > failures_shown:
+            lines.append(f"    and {len(troubled) - failures_shown} more failed or in conflict")
+    return lines
+
+
+def read_collect_status(queue: JobQueue, name: str) -> dict:
+    path = queue.root / "collect" / f"{name}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError, json.JSONDecodeError:
+        return {}
 
 
 def priority_counts(jobs: list[Job]) -> str:
