@@ -123,8 +123,7 @@ public:
 		}
 		outputs.assign(names.size(), {});
 		for (std::size_t index = 0; index < names.size(); ++index) {
-			const std::size_t count = ElementCount(api, results[index].get());
-			if (!onnx_runtime::CopyFloats(api, results[index].get(), outputs[index], count)) {
+			if (!onnx_runtime::CopyFloats(api, results[index].get(), outputs[index])) {
 				error = std::string("output ") + names[index] + " is not a float tensor";
 				return false;
 			}
@@ -133,27 +132,6 @@ public:
 	}
 
 private:
-	static std::size_t ElementCount(const OrtApi* api, OrtValue* value)
-	{
-		OrtTensorTypeAndShapeInfo* info = nullptr;
-		if (value == nullptr) {
-			return 0;
-		}
-		if (OrtStatus* status = api->GetTensorTypeAndShape(value, &info); status != nullptr || info == nullptr) {
-			if (status != nullptr) {
-				api->ReleaseStatus(status);
-			}
-			return 0;
-		}
-		std::size_t count = 0;
-		if (OrtStatus* status = api->GetTensorShapeElementCount(info, &count); status != nullptr) {
-			api->ReleaseStatus(status);
-			count = 0;
-		}
-		api->ReleaseTensorTypeAndShapeInfo(info);
-		return count;
-	}
-
 	onnx_runtime::OrtRuntime* runtime = nullptr;
 	onnx_runtime::UniqueSession session{nullptr, onnx_runtime::SessionDeleter{}};
 };

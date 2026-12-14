@@ -226,6 +226,27 @@ inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& d
 	return true;
 }
 
+/* Copies every element of a float tensor, however many it has. */
+inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& destination)
+{
+	ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+	std::size_t count = 0;
+	destination.clear();
+	if (!TensorTypeAndCount(api, value, type, count) || type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+		return false;
+	}
+	float* data = nullptr;
+	OrtStatus* status = api->GetTensorMutableData(value, reinterpret_cast<void**>(&data));
+	if (status != nullptr || data == nullptr) {
+		if (status != nullptr) {
+			api->ReleaseStatus(status);
+		}
+		return false;
+	}
+	destination.assign(data, data + count);
+	return true;
+}
+
 inline bool CopyFloatsTo(const OrtApi* api, OrtValue* value, float* destination, std::size_t count)
 {
 	if (!CheckTensorOutput(api, value, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, count)) {
