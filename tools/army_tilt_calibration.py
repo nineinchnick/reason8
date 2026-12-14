@@ -60,7 +60,7 @@ def main(argv=None):
         "map",
         (col("frame") / 1800).floor().cast(pl.Int32).alias("minute"),
         pl.Series("live", live["chosen"]),
-        pl.Series("players", (data.targets[:, PLAYED + 1].float() * enemy_half).sum(1).numpy()),
+        pl.Series("players", (_players(data)[:, PLAYED + 1] * enemy_half).sum(1).numpy()),
     )
     states = {
         "state": log_shares(model, data, settings["events"]),
@@ -72,12 +72,14 @@ def main(argv=None):
     scales = {}
     for name, shares in states.items():
         chosen = in_minutes & (moments["live"].to_numpy() if name == "live" else True)
-        scales[name] = general_tilt.calibrated_scale(shares[chosen], front[chosen])
+        scales[name] = general_tilt.calibrated_scale(
+            shares[chosen], front[chosen], class_metal=data.class_metal[chosen]
+        )
     scale = scales["live"]
     columns = {}
     for name, shares in states.items():
         for beta in BETAS:
-            share = general_tilt.enemy_half_share(shares, front, beta * scale)
+            share = general_tilt.enemy_half_share(shares, front, beta * scale, data.class_metal)
             columns[f"{name}_{beta}"] = share.numpy()
     table_rows = moments.with_columns(
         **{name: pl.Series(values) for name, values in columns.items()}
@@ -88,9 +90,13 @@ def main(argv=None):
     print(report(table_rows, scales, scale))
 
 
+def _players(data) -> torch.Tensor:
+    return torch.cat([data.army_targets(part) for part in torch.arange(data.size).split(8192)])
+
+
 @torch.no_grad()
 def log_shares(model, data, events, home=False, layout=None, batch=2048) -> torch.Tensor:
-    """The general's 60 s log-shares of every moment, in the state asked for."""
+    """The general's 60 s log-shares of every moment and class, in the state asked for."""
     found = []
     for begin in range(0, data.size, batch):
         moments = torch.arange(begin, min(begin + batch, data.size))
@@ -98,7 +104,7 @@ def log_shares(model, data, events, home=False, layout=None, batch=2048) -> torc
         at_home = torch.full((len(moments),), home)
         chosen = None if layout is None else tuple(part[moments] for part in layout)
         inputs = data.inputs(moments, hidden, events, at_home, chosen)
-        found.append(model(inputs, data.on_map(moments))[:, PLAYED])
+        found.append(model(inputs, data.on_map(moments))[:, :, PLAYED])
     return torch.cat(found)
 
 

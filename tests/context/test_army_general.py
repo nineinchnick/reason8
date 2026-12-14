@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from reason8.army import general
@@ -130,13 +131,14 @@ def _game(directory):
     ).write_parquet(directory / "cells.parquet")
     pl.DataFrame(
         {
-            "team": [0, 0, 0, 0, 1, 1, 1, 1],
-            "frame": [900] * 8,
-            "horizon": [0, 900, 1800, 3600] * 2,
-            "is_scout": [False] * 8,
-            "cx": [0, 0, 1, 2, 5, 5, 4, 4],
-            "cz": [0, 0, 0, 0, 9, 9, 9, 8],
-            "metal": [1000.0] * 4 + [500.0] * 4,
+            "team": [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0],
+            "frame": [900] * 12,
+            "horizon": [0, 900, 1800, 3600] * 3,
+            "is_scout": [False] * 12,
+            "class": ["assault"] * 8 + ["artillery"] * 4,
+            "cx": [0, 0, 1, 2, 5, 5, 4, 4, 0, 0, 0, 0],
+            "cz": [0, 0, 0, 0, 9, 9, 9, 8, 0, 0, 0, 0],
+            "metal": [750.0] * 4 + [500.0] * 4 + [250.0] * 4,
         }
     ).write_parquet(directory / "targets.parquet")
     (directory / "done.json").write_text(json.dumps({}))
@@ -146,11 +148,19 @@ def test_packed_players_start_in_the_low_corner(tmp_path):
     _game(tmp_path / "1")
     spots = pl.DataFrame({"map": ["All That Glitters v2.2.3"], "x": [600.0], "z": [600.0]})
     packed = general.pack(tmp_path, [1], spots)
-    assert packed.targets.shape == (2, len(general.HORIZONS), general.CELLS)
-    np.testing.assert_allclose(packed.targets.astype(np.float32).sum(axis=2), 1, atol=1e-3)
+    assault, artillery = general.CLASSES.index("assault"), general.CLASSES.index("artillery")
+    assert packed.class_metal[:, assault].tolist() == [750, 500]
+    assert packed.class_metal[:, artillery].tolist() == [250, 0]
+    targets = packed.class_targets(np.arange(2))
+    assert targets.shape == (2, len(general.CLASSES), len(general.HORIZONS), general.CELLS)
+    np.testing.assert_allclose(targets[0, [assault, artillery]].sum(axis=2), 1, atol=1e-3)
+    assert targets[1, artillery].sum() == 0
     # the second player starts in the far corner: flipped, its army stands at cell 0
-    assert packed.targets[1, 0, 0] == 1
-    assert packed.targets[1, 3, general.SIDE + 1] == 1
+    assert targets[1, assault, 0, 0] == 1
+    assert targets[1, assault, 3, general.SIDE + 1] == 1
+    # the whole army: the classes weighed by their metal
+    army = packed.army_targets(np.arange(2))
+    assert army[0, 3, 2] == 0.75 and army[0, 3, 0] == 0.25
     own_start = general.STATIC.index("own_start")
     assert packed.static[:, own_start, 0].tolist() == [1, 1]
     on_map = packed.static[0, general.STATIC.index("on_map")].reshape(general.SIDE, general.SIDE)
@@ -168,8 +178,32 @@ def test_packed_players_start_in_the_low_corner(tmp_path):
     quiet = data.inputs(moments, events=False).flatten(2)
     assert quiet[0, ping].sum() == 0 and quiet[1, general.CHANNELS.index("ping")].sum() == 0
 
+    torch.testing.assert_close(data.army_targets(moments), torch.from_numpy(army))
+
     model = general.General(width=8, blocks=1)
     predicted = model(data.inputs(moments), data.on_map(moments))
-    assert predicted.shape == (2, len(general.HORIZONS) - 1, general.CELLS)
-    torch.testing.assert_close(predicted.exp().sum(2), torch.ones(2, 3))
-    assert torch.isinf(predicted[0, 0, 11])
+    assert predicted.shape == (2, len(general.CLASSES), len(general.HORIZONS) - 1, general.CELLS)
+    torch.testing.assert_close(predicted.exp().sum(3), torch.ones(2, len(general.CLASSES), 3))
+    assert torch.isinf(predicted[0, 0, 0, 11])
+
+
+def test_the_army_at_home_moves_each_class_with_it():
+    cells = torch.zeros(1, len(general.CELL_CHANNELS), general.CELLS)
+    own_artillery = general.CELL_CHANNELS.index("own_artillery")
+    ally_raider = general.CELL_CHANNELS.index("ally_raider")
+    cells[0, own_artillery, 5] = np.log1p(3.0)
+    cells[0, ally_raider, 7] = np.log1p(2.0)
+    cells[0, general.CELL_CHANNELS.index("ally_army"), 7] = np.log1p(2.0)
+    globals_ = torch.zeros(1, len(general.GLOBAL))
+    globals_[0, general.GLOBAL.index("army_metal")] = np.log1p(0.3)
+    own_layout = torch.zeros(1, general.CELLS)
+    own_layout[0, 0] = 1
+    ally_layout = torch.zeros(1, general.CELLS)
+    ally_layout[0, [1, 2]] = 1
+
+    general.replace_army(cells, globals_, torch.tensor([True]), own_layout, ally_layout)
+
+    metal = torch.expm1(cells[0]) * 100
+    assert metal[own_artillery, 0].item() == pytest.approx(300)
+    assert metal[own_artillery, 5].item() == pytest.approx(0, abs=1e-4)
+    assert metal[ally_raider, [1, 2]].tolist() == pytest.approx([100, 100])

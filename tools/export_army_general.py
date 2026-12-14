@@ -4,18 +4,19 @@
 
 RUN is a run of ``tools.army_general_train fit`` (``model.pt``, ``history.json``), PACKED
 its packed examples, whose held-out moments give the test vectors. OUT gets, format
-``reason8.army-general/1`` (docs/reference/army-general-model.md):
+``reason8.army-general/2`` (docs/reference/army-general-model.md):
 
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
   row: ``inputs`` (batch x channels x 12 x 12) and ``on_map`` (batch x 144) in,
-  ``log_shares`` (batch x 3 horizons x 144) out;
+  ``log_shares`` (batch x 7 classes x 3 horizons x 144) out;
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
   training's SQL counted them (the army table's ``unit_classes.parquet``);
 - ``maps.json``: the metal spots of every map of the policy table, which the network
   sees as a channel;
 - ``vectors.json``: held-out moments' inputs and the outputs PyTorch gives for them,
   checked here and by ``ai/native/test_army_general.cpp``;
-- ``manifest.json``: the files with their SHA-256, the channels in order, the settings
+- ``manifest.json``: the files with their SHA-256, the classes and the channels in order,
+  the settings
   of the moments and the inputs (`tools.army_general_data.SETTINGS`), the horizon the
   library plays, the tilt's scale and how the network trained.
 
@@ -45,7 +46,7 @@ from tools.export_army_control import (
     tensor,
 )
 
-FORMAT = "reason8.army-general/1"
+FORMAT = "reason8.army-general/2"
 SYNTHETIC = Path(__file__).resolve().parents[1] / "tests" / "models" / "army_general"
 INPUTS = ("inputs", "on_map")
 OUTPUTS = ("log_shares",)
@@ -113,6 +114,7 @@ def base_manifest(tilt_scale: float) -> dict:
         "format": FORMAT,
         "cell": general.CELL,
         "side": general.SIDE,
+        "classes": list(general.CLASSES),
         "horizons": list(general.HORIZONS[1:]),
         "played_horizon": general.HORIZONS[PLAYED_HORIZON],
         "tilt_scale": tilt_scale,

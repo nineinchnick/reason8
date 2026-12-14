@@ -80,12 +80,13 @@ def describe(packed, predicted, row) -> str:
     def counted(name: str) -> str:
         values = cells.get(name, {})
         found = sorted(values, key=lambda cell: -values[cell])[:3]
-        scale = 100 if name in general.METAL_CHANNELS else 1
+        scale = 100 if name in general.LOG_METAL_CHANNELS else 1
         return ", ".join(f"{np.expm1(values[c]) * scale:.0f} {place(c)}" for c in found) or "none"
 
-    now = packed.targets[moment, 0].astype(np.float32)
-    later = packed.targets[moment, 2].astype(np.float32)
-    wanted = predicted[moment, 1]
+    army = packed.army_targets(np.array([moment]))[0]
+    now, later = army[0], army[2]
+    class_metal = packed.class_metal[moment]
+    wanted = (predicted[moment, :, 1] * (class_metal / class_metal.sum())[:, None]).sum(0)
     events = [name for name in general.EVENT_CHANNELS if cells.get(name)]
     minute, second = divmod(info["frame"] // general.SECOND, 60)
     kind = "30 s tick" if info["tick"] else "event: " + ", ".join(info["kinds"])

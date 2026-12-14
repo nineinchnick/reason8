@@ -50,7 +50,9 @@ select
     enemy.frame,
     enemy.in_sight,
     life.team as owner,
+    life.class,
     life.metal,
+    life.is_army,
     life.is_army or life.is_scout as mobile_army,
     life.moves,
     cell_of(
@@ -76,6 +78,20 @@ unpivot (
     from enemy_placed
     group by all
 ) on columns(* exclude (team, frame, cx, cz)) into name name value value;
+
+-- The army of the player, of its allies and of the enemy in sight, per class (`own_`,
+-- `ally_` and `enemy_` and the class; scouts are kept apart).
+create or replace temp table class_cells as
+select viewer as team, frame, cell.cx, cell.cz, if(own, 'own_', 'ally_') || class as name,
+    sum(metal) as value
+from friendly_placed
+where is_army
+group by all
+union all
+select team, frame, cell.cx, cell.cz, 'enemy_' || class, sum(metal)
+from enemy_placed
+where in_sight and is_army
+group by all;
 
 -- The team's units hurt and lost recently.
 create or replace temp table hurt_cells as
@@ -123,4 +139,6 @@ select team, frame, cx, cz, name, value::float from enemy_cells where value <> 0
 union all
 select team, frame, cx, cz, name, value::float from hurt_cells where value <> 0
 union all
-select team, frame, cx, cz, name, value::float from event_cells;
+select team, frame, cx, cz, name, value::float from event_cells
+union all
+select team, frame, cx, cz, name, value::float from class_cells where value <> 0;

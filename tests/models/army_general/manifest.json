@@ -1,7 +1,16 @@
 {
- "format": "reason8.army-general/1",
+ "format": "reason8.army-general/2",
  "cell": 1024,
  "side": 12,
+ "classes": [
+  "raider",
+  "assault",
+  "artillery",
+  "antiair",
+  "support",
+  "air",
+  "naval"
+ ],
  "horizons": [
   900,
   1800,
@@ -60,7 +69,28 @@
    "event_big",
    "event_loss",
    "event_sighting",
-   "event_arrival"
+   "event_arrival",
+   "own_raider",
+   "own_assault",
+   "own_artillery",
+   "own_antiair",
+   "own_support",
+   "own_air",
+   "own_naval",
+   "ally_raider",
+   "ally_assault",
+   "ally_artillery",
+   "ally_antiair",
+   "ally_support",
+   "ally_air",
+   "ally_naval",
+   "enemy_raider",
+   "enemy_assault",
+   "enemy_artillery",
+   "enemy_antiair",
+   "enemy_support",
+   "enemy_air",
+   "enemy_naval"
   ],
   "static": [
    "on_map",
@@ -98,7 +128,7 @@
   "outputs": [
    "log_shares"
   ],
-  "sha256": "c609724b37920d434bc61b065f891e85db8b3d1d650e07ea10d33863efa12ad2"
+  "sha256": "4b7b6542a69351bb067fd808741707d57971c559be2f57459361c9906db3e05b"
  },
  "unit_classes": {
   "file": "unit_classes.json",
@@ -110,7 +140,7 @@
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "a3b22c621a6c1b37b98259423d4dea355b8226b28a491cf45c21e80e2274a911",
+  "sha256": "4134ad404e019d9ab92b6aa116a43e92f61cac0dbc4d23c3e9ad2d5fe85d28e7",
   "tolerance": 0.0001
  }
 }

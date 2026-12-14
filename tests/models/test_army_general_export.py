@@ -13,6 +13,7 @@ def test_manifest_names_the_channels_and_settings_the_training_used():
     manifest = json.loads((export.SYNTHETIC / "manifest.json").read_text())
     channels = manifest["channels"]
     assert (*channels["cells"], *channels["static"], *channels["global"]) == general.CHANNELS
+    assert tuple(manifest["classes"]) == general.CLASSES
     assert manifest["settings"] == SETTINGS
     assert tuple(manifest["moment_kinds"]) == MOMENT_KINDS
     assert manifest["tilt_scale"] == export.TILT_SCALE

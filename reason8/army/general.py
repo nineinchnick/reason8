@@ -4,13 +4,16 @@ the map should hold, above the networks that give single orders.
 Its examples come from ``tools/army_general_data.py`` (one directory per game: moments,
 cells, targets, starts). `pack` turns a split's games into arrays: every moment's cells
 as a sparse list of (channel, cell, value), the player's map (`STATIC`) once per player,
-and the shares of the army's metal per cell then (`HORIZONS` 0) and later. Maps are
-placed on a `SIDE` x `SIDE` grid of cells, flipped so that the player's start is in the
-low corner; cells off the map are masked.
+and for each class of the army (`CLASSES`) its metal and the shares of that metal per
+cell then (`HORIZONS` 0) and later, as a sparse list too. Maps are placed on a `SIDE` x
+`SIDE` grid of cells, flipped so that the player's start is in the low corner; cells off
+the map are masked.
 
-`General` reads the cells and answers a share per cell for each later horizon. It is
-scored by the earth mover's distance (`earth_movers`): how far, in map units, the
-predicted army metal has to move on average to stand where the army stood.
+`General` reads the cells and answers, for each class, a share per cell for each later
+horizon: where that class's metal stands. A class the player has none of at a moment is
+left out of the loss. It is scored by the earth mover's distance (`earth_movers`): how
+far, in map units, the predicted metal has to move on average to stand where it stood;
+the whole army's shares are the classes' weighed by their metal (`army_shares`).
 """
 
 from __future__ import annotations
@@ -36,6 +39,14 @@ EVENT_CHANNELS = tuple(
     f"event_{kind}"
     for kind in ("ping", "help", "threat", "ally_threat", "big", "loss", "sighting", "arrival")
 )
+#: The classes of the army the general places, each on its own map: every class of
+#: `reason8.analysis.unit_classes.ARMY` but scouts, which are kept apart.
+CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "naval")
+#: The player's, its allies' and the enemy's army per class (the enemy's in sight).
+OWN_CLASSES = tuple(f"own_{name}" for name in CLASSES)
+ALLY_CLASSES = tuple(f"ally_{name}" for name in CLASSES)
+ENEMY_CLASSES = tuple(f"enemy_{name}" for name in CLASSES)
+CLASS_CHANNELS = (*OWN_CLASSES, *ALLY_CLASSES, *ENEMY_CLASSES)
 METAL_CHANNELS = (
     "own_army",
     "own_scouts",
@@ -56,8 +67,10 @@ COUNT_CHANNELS = (
     "own_extractors",
 )
 #: The player's own army where it stands now: hidden in part of the training examples.
-OWN_ARMY = ("own_army", "own_share")
-CELL_CHANNELS = (*METAL_CHANNELS, *COUNT_CHANNELS, "own_share", *EVENT_CHANNELS)
+OWN_ARMY = ("own_army", "own_share", *OWN_CLASSES)
+CELL_CHANNELS = (*METAL_CHANNELS, *COUNT_CHANNELS, "own_share", *EVENT_CHANNELS, *CLASS_CHANNELS)
+#: The cell channels of metal, read as the logarithm of hundreds of metal.
+LOG_METAL_CHANNELS = (*METAL_CHANNELS, *CLASS_CHANNELS)
 STATIC = (
     "on_map",
     "x",
@@ -112,10 +125,20 @@ def across_front(map_name: str, starts: pl.DataFrame, size: tuple[int, int]) -> 
     return pairs
 
 
+def army_shares(class_shares: torch.Tensor, class_metal: torch.Tensor) -> torch.Tensor:
+    """The whole army's shares per cell from its classes' (batch x classes x ... x cells),
+    each weighed by the class's metal (batch x classes)."""
+    weights = class_metal / class_metal.sum(1, keepdim=True).clamp_min(1e-6)
+    return (class_shares * weights.view(*weights.shape, *([1] * (class_shares.dim() - 2)))).sum(1)
+
+
 @dataclass
 class Packed:
     """A split's moments as arrays (module docs). `offsets` index the sparse cells of each
-    moment; `player` gives each moment's row of `static`."""
+    moment; `player` gives each moment's row of `static`. `class_metal` holds each
+    class's metal at the moment and `target_offsets` index the sparse shares of it per
+    class, horizon and cell (`target_class`, `target_horizon`, `target_cell`,
+    `target_value`)."""
 
     moments: pl.DataFrame
     offsets: np.ndarray
@@ -125,8 +148,37 @@ class Packed:
     static: np.ndarray
     player: np.ndarray
     globals: np.ndarray
-    targets: np.ndarray
+    class_metal: np.ndarray
+    target_offsets: np.ndarray
+    target_class: np.ndarray
+    target_horizon: np.ndarray
+    target_cell: np.ndarray
+    target_value: np.ndarray
     scouts: np.ndarray
+
+    def class_targets(self, moments: np.ndarray) -> np.ndarray:
+        """The shares of each class's metal per cell at `moments` (moments x classes x
+        horizons x cells)."""
+        dense = np.zeros((len(moments), len(CLASSES), len(HORIZONS), CELLS), np.float32)
+        rows, entries = (
+            part.numpy()
+            for part in _entries(torch.from_numpy(self.target_offsets), torch.from_numpy(moments))
+        )
+        dense[
+            rows,
+            self.target_class[entries],
+            self.target_horizon[entries],
+            self.target_cell[entries],
+        ] = self.target_value[entries]
+        return dense
+
+    def army_targets(self, moments: np.ndarray) -> np.ndarray:
+        """The shares of the whole army's metal per cell at `moments` (moments x horizons
+        x cells): its classes' weighed by their metal."""
+        return army_shares(
+            torch.from_numpy(self.class_targets(moments)),
+            torch.from_numpy(self.class_metal[moments]),
+        ).numpy()
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
@@ -147,24 +199,36 @@ def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Pack
     """The games `matches` of a split's directory of examples as one `Packed`."""
     parts = [_pack_game(directory / str(match), metal_spots) for match in matches]
     moments = pl.concat([part["moments"] for part in parts])
-    counts = np.concatenate([part["counts"] for part in parts])
-    offsets = np.zeros(len(counts) + 1, np.int64)
-    np.cumsum(counts, out=offsets[1:])
     player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
+
+    def joined(name: str) -> np.ndarray:
+        return np.concatenate([part[name] for part in parts])
+
     return Packed(
         moments=moments,
-        offsets=offsets,
-        channel=np.concatenate([part["channel"] for part in parts]),
-        cell=np.concatenate([part["cell"] for part in parts]),
-        value=np.concatenate([part["value"] for part in parts]),
-        static=np.concatenate([part["static"] for part in parts]),
+        offsets=_offsets(joined("counts")),
+        channel=joined("channel"),
+        cell=joined("cell"),
+        value=joined("value"),
+        static=joined("static"),
         player=np.concatenate(
             [part["player"] + base for part, base in zip(parts, player_base, strict=True)]
         ),
-        globals=np.concatenate([part["globals"] for part in parts]),
-        targets=np.concatenate([part["targets"] for part in parts]),
-        scouts=np.concatenate([part["scouts"] for part in parts]),
+        globals=joined("globals"),
+        class_metal=joined("class_metal"),
+        target_offsets=_offsets(joined("target_counts")),
+        target_class=joined("target_class"),
+        target_horizon=joined("target_horizon"),
+        target_cell=joined("target_cell"),
+        target_value=joined("target_value"),
+        scouts=joined("scouts"),
     )
+
+
+def _offsets(counts: np.ndarray) -> np.ndarray:
+    offsets = np.zeros(len(counts) + 1, np.int64)
+    np.cumsum(counts, out=offsets[1:])
+    return offsets
 
 
 def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
@@ -206,7 +270,7 @@ def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
         name=pl.lit("own_share"), value=(col("value") / col("army")).cast(pl.Float32)
     )
     cells = pl.concat([cells, share]).with_columns(
-        value=pl.when(col("name").is_in(METAL_CHANNELS))
+        value=pl.when(col("name").is_in(LOG_METAL_CHANNELS))
         .then((col("value") / 100).log1p())
         .when(col("name").is_in(COUNT_CHANNELS))
         .then(col("value").log1p())
@@ -218,21 +282,31 @@ def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
     ).sort("moment")
     counts = np.bincount(cells["moment"].to_numpy(), minlength=len(moments))
 
-    targets = np.zeros((len(moments), len(HORIZONS), CELLS), np.float32)
     scouts = np.zeros((len(moments), 2, CELLS), np.float32)
     placed = pl.read_parquet(directory / "targets.parquet").join(index, on=["team", "frame"])
-    horizon_index = {frame: index for index, frame in enumerate(HORIZONS)}
-    army = placed.filter(~col("is_scout"))
-    np.add.at(
-        targets,
-        (
-            army["moment"].to_numpy(),
-            army["horizon"].replace_strict(horizon_index).to_numpy(),
-            canonical(army),
-        ),
-        army["metal"].to_numpy(),
+    horizon_of = {frame: index for index, frame in enumerate(HORIZONS)}
+    class_of = {name: index for index, name in enumerate(CLASSES)}
+    soldiers = placed.filter(~col("is_scout"))
+    army = (
+        soldiers.with_columns(
+            cell=pl.Series(canonical(soldiers)),
+            class_index=col("class").replace_strict(class_of, return_dtype=pl.Int8),
+            horizon_index=col("horizon").replace_strict(horizon_of, return_dtype=pl.Int8),
+        )
+        .group_by("moment", "class_index", "horizon_index", "cell")
+        .agg(col("metal").sum())
+        .with_columns(
+            share=col("metal") / col("metal").sum().over("moment", "class_index", "horizon_index")
+        )
+        .sort("moment", "class_index", "horizon_index", "cell")
     )
-    targets /= np.maximum(targets.sum(axis=2, keepdims=True), 1e-6)
+    class_metal = np.zeros((len(moments), len(CLASSES)), np.float32)
+    now = army.filter(col("horizon_index") == 0)
+    np.add.at(
+        class_metal,
+        (now["moment"].to_numpy(), now["class_index"].to_numpy()),
+        now["metal"].to_numpy(),
+    )
     scouting = placed.filter(col("is_scout") & col("horizon").is_in([0, 60 * SECOND]))
     np.add.at(
         scouts,
@@ -267,7 +341,12 @@ def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
         "static": static,
         "player": moments["team"].replace_strict(team_row).to_numpy().astype(np.int32),
         "globals": globals_.astype(np.float16),
-        "targets": targets.astype(np.float16),
+        "class_metal": class_metal,
+        "target_counts": np.bincount(army["moment"].to_numpy(), minlength=len(moments)),
+        "target_class": army["class_index"].to_numpy(),
+        "target_horizon": army["horizon_index"].to_numpy(),
+        "target_cell": army["cell"].to_numpy().astype(np.int16),
+        "target_value": army["share"].to_numpy().astype(np.float16),
         "scouts": scouts.astype(np.float16),
     }
 
@@ -334,7 +413,30 @@ class OnDevice:
         self.static = torch.from_numpy(packed.static).to(device)
         self.player = torch.from_numpy(packed.player.astype(np.int64)).to(device)
         self.globals = torch.from_numpy(packed.globals).to(device)
-        self.targets = torch.from_numpy(packed.targets).to(device)
+        self.class_metal = torch.from_numpy(packed.class_metal).to(device)
+        self.target_offsets = torch.from_numpy(packed.target_offsets).to(device)
+        self.target_class = torch.from_numpy(packed.target_class).to(device)
+        self.target_horizon = torch.from_numpy(packed.target_horizon).to(device)
+        self.target_cell = torch.from_numpy(packed.target_cell).to(device)
+        self.target_value = torch.from_numpy(packed.target_value).to(device)
+
+    def class_targets(self, moments: torch.Tensor) -> torch.Tensor:
+        """The shares of each class's metal per cell at `moments` (moments x classes x
+        horizons x cells)."""
+        rows, entries = _entries(self.target_offsets, moments)
+        dense = torch.zeros(len(moments), len(CLASSES), len(HORIZONS), CELLS, device=self.device)
+        dense[
+            rows,
+            self.target_class[entries].long(),
+            self.target_horizon[entries].long(),
+            self.target_cell[entries].long(),
+        ] = self.target_value[entries].float()
+        return dense
+
+    def army_targets(self, moments: torch.Tensor) -> torch.Tensor:
+        """The shares of the whole army's metal per cell at `moments` (moments x horizons
+        x cells)."""
+        return army_shares(self.class_targets(moments), self.class_metal[moments])
 
     def inputs(
         self,
@@ -350,13 +452,7 @@ class OnDevice:
         starts (`at_home`). With `layout` (which moments, the player's and the allies'
         army per cell), the army stands as given (`replace_army`)."""
         batch = len(moments)
-        starts = self.offsets[moments]
-        counts = self.offsets[moments + 1] - starts
-        rows = torch.repeat_interleave(torch.arange(batch, device=self.device), counts)
-        first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
-        entries = torch.repeat_interleave(starts, counts) + (
-            torch.arange(len(rows), device=self.device) - first
-        )
+        rows, entries = _entries(self.offsets, moments)
         cells = torch.zeros(batch, len(CELL_CHANNELS), CELLS, device=self.device)
         channels = self.channel[entries].long()
         cells[rows, channels, self.cell[entries].long()] = self.value[entries].float()
@@ -382,6 +478,18 @@ class OnDevice:
         return self.static[self.player[moments], STATIC.index("on_map")] > 0
 
 
+def _entries(offsets: torch.Tensor, moments: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The batch row and the index of every sparse entry of `moments`."""
+    starts = offsets[moments]
+    counts = offsets[moments + 1] - starts
+    rows = torch.repeat_interleave(torch.arange(len(moments), device=moments.device), counts)
+    first = torch.repeat_interleave(torch.cumsum(counts, 0) - counts, counts)
+    entries = torch.repeat_interleave(starts, counts) + (
+        torch.arange(len(rows), device=moments.device) - first
+    )
+    return rows, entries
+
+
 def at_home(cells: torch.Tensor, static: torch.Tensor, globals_: torch.Tensor, home) -> None:
     """The state a team of bots that never leaves its base shows: where `home`, the
     player's army, all of it, at the player's start, and the allies' army, as much as
@@ -393,7 +501,8 @@ def at_home(cells: torch.Tensor, static: torch.Tensor, globals_: torch.Tensor, h
 
 def replace_army(cells, globals_, chosen, own_layout, ally_layout) -> None:
     """Where `chosen`, the player's army stands as `own_layout` and the allies' as
-    `ally_layout` (shares or weights per cell), each as much army as there is."""
+    `ally_layout` (shares or weights per cell), each as much army as there is; each class
+    of it too, as much of the class as there is."""
     own_army = CELL_CHANNELS.index("own_army")
     own_share = CELL_CHANNELS.index("own_share")
     ally_army = CELL_CHANNELS.index("ally_army")
@@ -409,6 +518,13 @@ def replace_army(cells, globals_, chosen, own_layout, ally_layout) -> None:
     cells[:, ally_army] = torch.where(
         chosen, torch.log1p(ally_layout * allies[:, None] / 100), cells[:, ally_army]
     )
+    for names, layout in ((OWN_CLASSES, own_layout), (ALLY_CLASSES, ally_layout)):
+        for name in names:
+            channel = CELL_CHANNELS.index(name)
+            metal = (torch.expm1(cells[:, channel]) * 100).sum(1, keepdim=True)
+            cells[:, channel] = torch.where(
+                chosen, torch.log1p(layout * metal / 100), cells[:, channel]
+            )
 
 
 class Block(nn.Module):
@@ -425,20 +541,21 @@ class Block(nn.Module):
 
 
 class General(nn.Module):
-    """Convolutions over the map, each block with the map's mean added, and a share per
-    cell for each later horizon."""
+    """Convolutions over the map, each block with the map's mean added, and for each
+    class a share per cell for each later horizon."""
 
     def __init__(self, width: int = 32, blocks: int = 4) -> None:
         super().__init__()
         self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
-        self.head = nn.Conv2d(width, len(HORIZONS) - 1, 1)
+        self.head = nn.Conv2d(width, len(CLASSES) * (len(HORIZONS) - 1), 1)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        """Log-shares, batch x later horizons x `CELLS`."""
-        logits = self.head(torch.relu(self.blocks(self.stem(inputs)))).flatten(2)
-        logits = logits.masked_fill(~on_map[:, None, :], float("-inf"))
-        return torch.log_softmax(logits, dim=2)
+        """Log-shares, batch x `CLASSES` x later horizons x `CELLS`."""
+        logits = self.head(torch.relu(self.blocks(self.stem(inputs))))
+        logits = logits.view(len(inputs), len(CLASSES), len(HORIZONS) - 1, CELLS)
+        logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))
+        return torch.log_softmax(logits, dim=3)
 
 
 def cell_distances(device: torch.device) -> torch.Tensor:

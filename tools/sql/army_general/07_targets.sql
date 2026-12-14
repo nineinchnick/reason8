@@ -1,6 +1,6 @@
 -- Where the player's army of each moment stood then and `horizons` later: each unit of
 -- the moment's army at its last position up to then, so a unit that died on the way
--- counts where it died. Scouts are kept apart from the army.
+-- counts where it died, by unit class (scouts are kept apart from the army).
 create or replace temp table moment_targets as
 with horizons as (
     select unnest(getvariable('horizons'))::integer as horizon
@@ -11,6 +11,7 @@ placed as (
         moment.frame,
         horizon.horizon,
         life.is_scout,
+        life.class,
         life.metal,
         cell_of(
             placed_x(position.frame, position.x, life.from_frame, life.created_x),
@@ -27,6 +28,6 @@ placed as (
         and position.frame <= least(moment.frame + horizon.horizon, life.until_frame - 1)
 )
 
-select team, frame, horizon, is_scout, cell.cx, cell.cz, sum(metal)::float as metal
+select team, frame, horizon, is_scout, class, cell.cx, cell.cz, sum(metal)::float as metal
 from placed
 group by all;

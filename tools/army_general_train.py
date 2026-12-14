@@ -7,9 +7,14 @@
 ``pack`` writes ``train``, ``heldout`` (the army models' 24 validation games) and
 ``validation`` (the other validation games). ``fit`` hides the player's army where it
 stands in `--hide` of the training examples, and with ``--no-events`` leaves the events
-out. ``score`` writes ``RUN/scores.json``: for each horizon the earth mover's distance of
-the network, of the network without the army where it stands, and of "the army stays
-where it is", on all moments and on those where the army moved, by kind of moment.
+out. Its loss is the mean over the classes the player has at each moment. ``score``
+writes ``RUN/scores.json``: for each horizon the earth mover's distance of the network
+(its classes' shares weighed by their metal), of the network without the army where it
+stands, and of "the army stays where it is", on all moments and on those where the army
+moved, by kind of moment; and per class (``classes``) the same against "stay", and where
+the class stands 60 s later, by the network and by the players, from the true state,
+from home and from the live controller's layout: its share on the enemy's half, how far
+towards the enemy (the cells' `front`) and how far from the nearest enemy army in sight.
 """
 
 import argparse
@@ -177,26 +182,32 @@ def _batches(size, batch, device):
 
 
 def _loss(model, data, moments, hidden, events, home=None, emd=0.0):
-    """Cross-entropy of the predicted shares against where the army stood, summed over
-    the horizons; with `emd`, that weight of the earth mover's distance (in cells) instead."""
+    """Cross-entropy of each class's predicted shares against where its metal stood,
+    summed over the horizons, averaged over the classes the player had at the moments;
+    with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
+    counts the same, so that the small ones are learned too."""
     predicted = model(data.inputs(moments, hidden, events, home), data.on_map(moments))
-    actual = data.targets[moments, 1:].float()
+    present = data.class_metal[moments] > 0
+    predicted = predicted[present]
+    actual = data.class_targets(moments)[:, :, 1:][present]
     cross_entropy = -(actual * predicted.clamp_min(-1e4)).sum(2).sum(1).mean()
     if emd == 0:
         return cross_entropy
     shares = predicted.exp().flatten(0, 1)
-    potentials = general.transport_potentials(shares, actual.flatten(0, 1), _distances_on(data))
-    moved = (potentials * shares).sum(1).view(len(moments), -1).sum(1).mean() / general.CELL
+    potentials = general.transport_potentials(
+        shares, actual.flatten(0, 1), _distances_on(data.device)
+    )
+    moved = (potentials * shares).sum(1).view(len(predicted), -1).sum(1).mean() / general.CELL
     return (1 - emd) * cross_entropy + emd * moved
 
 
 _DISTANCES = {}
 
 
-def _distances_on(data):
-    if data.device not in _DISTANCES:
-        _DISTANCES[data.device] = general.cell_distances(data.device)
-    return _DISTANCES[data.device]
+def _distances_on(device):
+    if device not in _DISTANCES:
+        _DISTANCES[device] = general.cell_distances(device)
+    return _DISTANCES[device]
 
 
 @torch.no_grad()
@@ -215,27 +226,48 @@ def _mean_loss(model, data, hide, events, limit=None, batch=4096):
 @torch.no_grad()
 def _sample_distances(model, data, events, size=4096):
     """The 60 s earth mover's distance of the network and of "stay" on a fixed sample
-    of held-out moments where the army moved."""
+    of held-out moments where the army moved: of the whole army, and of each class on
+    those of the sample where it moved."""
     generator = torch.Generator(device="cpu").manual_seed(0)
     moments = torch.randperm(data.size, generator=generator)[: size * 2].to(data.device)
-    current, later = data.targets[moments, 0].float(), data.targets[moments, 2].float()
-    moments = moments[0.5 * (later - current).abs().sum(1) > general.MOVED][:size]
+    targets = data.army_targets(moments)
+    moved = 0.5 * (targets[:, 2] - targets[:, 0]).abs().sum(1) > general.MOVED
+    moments = moments[moved][:size]
     hidden = torch.zeros(len(moments), dtype=torch.bool, device=data.device)
     predicted = model(data.inputs(moments, hidden, events), data.on_map(moments)).exp()
-    distances = _distances_on(data)
-    actual = data.targets[moments, 2].float()
-    return {
-        "heldout_emd_60s": general.earth_movers(predicted[:, 1], actual, distances).mean().item(),
-        "heldout_stay_60s": general.earth_movers(
-            data.targets[moments, 0].float(), actual, distances
+    class_metal = data.class_metal[moments]
+    targets = data.class_targets(moments)
+    distances = _distances_on(data.device)
+    army = general.army_shares(targets, class_metal)
+    found = {
+        "heldout_emd_60s": general.earth_movers(
+            general.army_shares(predicted, class_metal)[:, 1], army[:, 2], distances
         )
         .mean()
         .item(),
+        "heldout_stay_60s": general.earth_movers(army[:, 0], army[:, 2], distances).mean().item(),
     }
+    for index, name in enumerate(general.CLASSES):
+        current, later = targets[:, index, 0], targets[:, index, 2]
+        chosen = (class_metal[:, index] > 0) & (
+            0.5 * (later - current).abs().sum(1) > general.MOVED
+        )
+        if not chosen.any():
+            continue
+        found[f"heldout_emd_60s_{name}"] = (
+            general.earth_movers(predicted[chosen, index, 1], later[chosen], distances)
+            .mean()
+            .item()
+        )
+        found[f"heldout_stay_60s_{name}"] = (
+            general.earth_movers(current[chosen], later[chosen], distances).mean().item()
+        )
+    return found
 
 
 @torch.no_grad()
 def predictions(model, data, hide, events, home=False, layout=None, batch=2048):
+    """Every moment's shares per class, cell and later horizon."""
     out = []
     for begin in range(0, data.size, batch):
         moments = torch.arange(begin, min(begin + batch, data.size), device=data.device)
@@ -247,37 +279,46 @@ def predictions(model, data, hide, events, home=False, layout=None, batch=2048):
     return torch.cat(out)
 
 
-@torch.no_grad()
-def score(packed_directory: Path, run: Path, split: str) -> None:
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def load_model(run: Path, device: torch.device) -> tuple[general.General, dict]:
     saved = torch.load(run / "model.pt", map_location=device)
     settings = saved["settings"]
     model = general.General(settings["width"], settings["blocks"]).to(device)
     model.load_state_dict(saved["state"])
-    model.eval()
+    return model.eval(), settings
+
+
+#: The later horizon the library plays: 60 s (index among the later horizons).
+PLAYED = 1
+
+
+@torch.no_grad()
+def score(packed_directory: Path, run: Path, split: str) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, settings = load_model(run, device)
     packed = general.Packed.load(packed_directory / split)
     data = general.OnDevice(packed, device)
     distances = general.cell_distances(device)
     front = data.static[data.player, general.STATIC.index("front")].float()
     enemy_half = front > general.ENEMY_HALF
-    current = data.targets[:, 0].float()
+    everything = torch.arange(data.size, device=device)
+    class_metal = data.class_metal
+    class_targets = torch.cat([data.class_targets(part) for part in everything.split(8192)])
+    army = general.army_shares(class_targets, class_metal)
+    current = army[:, 0]
     rows = {
         "moment": np.arange(data.size),
         "frame": packed.moments["frame"].to_numpy(),
         "tick": packed.moments["tick"].to_numpy(),
     }
     shown = {"visible": (False, False), "hidden": (True, False), "home": (False, True)}
+    played = {}
     for name, (hide, home) in shown.items():
         predicted = predictions(model, data, hide, settings["events"], home)
-        for index, horizon in HORIZON_NAMES.items():
-            rows[f"emd_{name}_{horizon}"] = _distances(
-                predicted[:, index - 1], data.targets[:, index], distances
-            )
-            rows[f"enemy_{name}_{horizon}"] = (
-                (predicted[:, index - 1] * enemy_half).sum(1).cpu().numpy()
-            )
+        _army_rows(rows, name, general.army_shares(predicted, class_metal), army, enemy_half)
+        played[name] = predicted[:, :, PLAYED]
         if name == "visible":
             np.save(run / f"{split}_predicted.npy", predicted.half().cpu().numpy())
+        del predicted
     live_file = packed_directory / split / "live_v2.npz"
     if live_file.exists():
         live = np.load(live_file)
@@ -290,18 +331,20 @@ def score(packed_directory: Path, run: Path, split: str) -> None:
         rows["enemy_live_now"] = (
             ((own / own.sum(1, keepdim=True).clamp_min(1e-6)) * enemy_half).sum(1).cpu().numpy()
         )
+        mixed = general.army_shares(predicted, class_metal)
         for index, horizon in HORIZON_NAMES.items():
-            rows[f"enemy_live_{horizon}"] = (
-                (predicted[:, index - 1] * enemy_half).sum(1).cpu().numpy()
-            )
+            rows[f"enemy_live_{horizon}"] = (mixed[:, index - 1] * enemy_half).sum(1).cpu().numpy()
+        played["live"] = predicted[:, :, PLAYED]
+        del predicted
     for index, horizon in HORIZON_NAMES.items():
-        actual = data.targets[:, index].float()
+        actual = army[:, index]
         rows[f"emd_stay_{horizon}"] = _distances(current, actual, distances)
         rows[f"moved_{horizon}"] = (
             (0.5 * (actual - current).abs().sum(1) > general.MOVED).cpu().numpy()
         )
         rows[f"enemy_actual_{horizon}"] = (actual * enemy_half).sum(1).cpu().numpy()
     rows["enemy_now"] = (current * enemy_half).sum(1).cpu().numpy()
+    _class_rows(rows, data, class_targets, played, distances, front, enemy_half)
     scouts = torch.from_numpy(packed.scouts).to(device).float()
     rows["scouted"] = (scouts[:, 0].sum(1) > 0).cpu().numpy()
     rows["scouts_enemy_now"] = (scouts[:, 0] * enemy_half).sum(1).cpu().numpy()
@@ -314,7 +357,56 @@ def score(packed_directory: Path, run: Path, split: str) -> None:
     existing = json.loads(scores.read_text()) if scores.exists() else {}
     existing[split] = summary
     scores.write_text(json.dumps(existing, indent=2) + "\n")
-    print(json.dumps({split: summary["moved"]}, indent=2))
+    print(json.dumps({split: {"moved": summary["moved"], "classes": summary["classes"]}}, indent=2))
+
+
+def _army_rows(rows, name, predicted, army, enemy_half) -> None:
+    """The whole army's distances and enemy-half shares of one way of showing the state."""
+    distances = _distances_on(army.device)
+    for index, horizon in HORIZON_NAMES.items():
+        rows[f"emd_{name}_{horizon}"] = _distances(
+            predicted[:, index - 1], army[:, index], distances
+        )
+        rows[f"enemy_{name}_{horizon}"] = (
+            (predicted[:, index - 1] * enemy_half).sum(1).cpu().numpy()
+        )
+
+
+def _class_rows(rows, data, class_targets, played, distances, front, enemy_half) -> None:
+    """Per class: its metal, whether it moved, the 60 s distance of the network and of
+    "stay", and where its metal stands, now and 60 s later by the players and by the
+    network from each way of showing the state (`played`): the share on the enemy's half,
+    how far towards the enemy and how far from the nearest enemy army in sight (none
+    where no enemy army is in sight)."""
+    to_enemy = _enemy_distances(data, distances)
+    for index, name in enumerate(general.CLASSES):
+        now, later = class_targets[:, index, 0], class_targets[:, index, PLAYED + 1]
+        present = data.class_metal[:, index] > 0
+        rows[f"{name}_metal"] = data.class_metal[:, index].cpu().numpy()
+        rows[f"{name}_moved_60s"] = (
+            (present & (0.5 * (later - now).abs().sum(1) > general.MOVED)).cpu().numpy()
+        )
+        rows[f"{name}_emd_stay_60s"] = _distances(now, later, distances)
+        rows[f"{name}_emd_visible_60s"] = _distances(played["visible"][:, index], later, distances)
+        states = {"now": now, "players": later} | {
+            state: shares[:, index] for state, shares in played.items()
+        }
+        for state, shares in states.items():
+            rows[f"{name}_enemy_{state}"] = (shares * enemy_half).sum(1).cpu().numpy()
+            rows[f"{name}_front_{state}"] = (shares * front).sum(1).cpu().numpy()
+            rows[f"{name}_distance_{state}"] = (shares * to_enemy).sum(1).cpu().numpy()
+
+
+def _enemy_distances(data, distances, batch=4096) -> torch.Tensor:
+    """Map units from each cell to the nearest cell with enemy army in sight at each
+    moment (moments x cells); not a number where none is in sight."""
+    channel = general.CHANNELS.index("enemy_army")
+    out = []
+    for moments in torch.arange(data.size, device=data.device).split(batch):
+        seen = data.inputs(moments)[:, channel].flatten(1) > 0
+        found = torch.where(seen[:, None, :], distances[None], torch.inf).amin(2)
+        out.append(torch.where(seen.any(1, keepdim=True), found, torch.nan))
+    return torch.cat(out)
 
 
 def _distances(predicted, actual, distances, batch=1024):
@@ -369,7 +461,50 @@ def summarize(table: pl.DataFrame) -> dict:
                 entry["hidden_vs_stay"] = 1 - entry["hidden"] / stay
                 summary[scope][horizon][name] = entry
     summary["by_minute"] = _by_minute(table)
+    summary["classes"] = _by_class(table)
     return summary
+
+
+def _by_class(table: pl.DataFrame) -> dict:
+    """Per class, on the moments the player has it: how much better than "stay" the
+    network is at 60 s where the class moved, and the mean share on the enemy's half,
+    way towards the enemy and distance from the nearest enemy army in sight (moments
+    with one in sight) of its metal now and 60 s later, by the players and by the
+    network from each state; the live state on the moments the live games cover."""
+    found = {}
+    for name in general.CLASSES:
+        if f"{name}_metal" not in table.columns:
+            continue
+        present = table.filter(col(f"{name}_metal") > 0)
+        if present.is_empty():
+            continue
+        moved = present.filter(col(f"{name}_moved_60s"))
+        stay = moved[f"{name}_emd_stay_60s"].mean()
+        entry = {
+            "moments": len(present),
+            "moved": len(moved),
+            "metal": present[f"{name}_metal"].mean(),
+            "stay_60s": stay,
+            "visible_60s": moved[f"{name}_emd_visible_60s"].mean(),
+        }
+        if stay:
+            entry["visible_vs_stay"] = 1 - entry["visible_60s"] / stay
+        states = [
+            column.removeprefix(f"{name}_enemy_")
+            for column in table.columns
+            if column.startswith(f"{name}_enemy_")
+        ]
+        for state in states:
+            chosen = present.filter(col("live")) if state == "live" else present
+            seen = chosen.filter(col(f"{name}_distance_{state}").is_not_nan())
+            entry[state] = {
+                "moments": len(chosen),
+                "enemy_half": chosen[f"{name}_enemy_{state}"].mean(),
+                "front": chosen[f"{name}_front_{state}"].mean(),
+                "enemy_distance": seen[f"{name}_distance_{state}"].mean(),
+            }
+        found[name] = entry
+    return found
 
 
 def _by_minute(table: pl.DataFrame) -> list[dict]:
