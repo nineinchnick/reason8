@@ -41,6 +41,10 @@ def main(argv=None):
     fitting.add_argument("--width", type=int, default=32)
     fitting.add_argument("--blocks", type=int, default=4)
     fitting.add_argument("--epochs", type=int, default=8)
+    fitting.add_argument(
+        "--steps", type=int, help="gradient steps in all, in place of --epochs passes"
+    )
+    fitting.add_argument("--checks", type=int, default=8, help="held-out checks with --steps")
     fitting.add_argument("--batch", type=int, default=1024)
     fitting.add_argument("--rate", type=float, default=2e-3)
     fitting.add_argument("--hide", type=float, default=0.5)
@@ -95,22 +99,24 @@ def pack(games: Path, packed: Path, first: Path) -> None:
 
 def fit(arguments) -> None:
     torch.manual_seed(arguments.seed)
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train = general.OnDevice(general.Packed.load(arguments.packed / "train", ("scouts",)), device)
     heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
     model = general.General(arguments.width, arguments.blocks).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
-    steps = arguments.epochs * ((train.size + arguments.batch - 1) // arguments.batch)
+    per_pass = (train.size + arguments.batch - 1) // arguments.batch
+    steps = arguments.steps or arguments.epochs * per_pass
+    checks = arguments.checks if arguments.steps else arguments.epochs
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, arguments.rate, total_steps=steps)
     events = not arguments.no_events
     history = []
-    for epoch in range(arguments.epochs):
+    batches = _batches(train.size, arguments.batch, device)
+    for check in range(checks):
         started = time.monotonic()
         model.train()
-        order = torch.randperm(train.size, device=device)
         total, count = 0.0, 0
-        for begin in range(0, train.size, arguments.batch):
-            moments = order[begin : begin + arguments.batch]
+        for _ in range(steps * (check + 1) // checks - steps * check // checks):
+            moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
             loss = _loss(model, train, moments, hidden, events, home, arguments.emd)
@@ -122,7 +128,9 @@ def fit(arguments) -> None:
             count += len(moments)
         model.eval()
         record = {
-            "epoch": epoch + 1,
+            "epoch": check + 1,
+            "steps": steps * (check + 1) // checks,
+            "passes": steps * (check + 1) / checks / per_pass,
             "train": total / count,
             **{
                 f"heldout_{name}": _mean_loss(model, heldout, hide, events)
@@ -142,6 +150,7 @@ def fit(arguments) -> None:
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": arguments.epochs,
+        "steps": steps,
         "batch": arguments.batch,
         "rate": arguments.rate,
         "hide": arguments.hide,
@@ -157,6 +166,14 @@ def fit(arguments) -> None:
     (arguments.run / "history.json").write_text(
         json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
     )
+
+
+def _batches(size, batch, device):
+    """Batches of moments, pass after pass, each pass in a new order."""
+    while True:
+        order = torch.randperm(size, device=device)
+        for begin in range(0, size, batch):
+            yield order[begin : begin + batch]
 
 
 def _loss(model, data, moments, hidden, events, home=None, emd=0.0):
@@ -232,7 +249,7 @@ def predictions(model, data, hide, events, home=False, layout=None, batch=2048):
 
 @torch.no_grad()
 def score(packed_directory: Path, run: Path, split: str) -> None:
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     saved = torch.load(run / "model.pt", map_location=device)
     settings = saved["settings"]
     model = general.General(settings["width"], settings["blocks"]).to(device)

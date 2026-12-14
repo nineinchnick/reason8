@@ -81,8 +81,10 @@ def main(argv=None):
     parser.add_argument("--games", type=int)
     parser.add_argument("--first", type=Path, help="a directory whose games come first")
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--policy", type=Path, help="the policy table (default: policy_v2)")
+    parser.add_argument("--army", type=Path, help="the army table (default: army_v5)")
     arguments = parser.parse_args(argv)
-    sources = Sources(arguments.split)
+    sources = Sources(arguments.split, arguments.policy, arguments.army)
     for game in sources.chosen(arguments.matches, arguments.games, arguments.first):
         target = arguments.out / arguments.split / str(game["match_id"])
         if (target / "done.json").exists():
@@ -101,11 +103,11 @@ def main(argv=None):
 class Sources:
     """Where one split's tables are."""
 
-    def __init__(self, split):
+    def __init__(self, split, policy=None, army=None):
         datasets = paths.data_dir() / "datasets"
         self.split = split
-        self.policy = datasets / "policy_v2"
-        self.army = datasets / "army_v5"
+        self.policy = policy or datasets / "policy_v2"
+        self.army = army or datasets / "army_v5"
         self.tables = paths.data_dir() / "tables"
         self.games = pl.read_parquet(self.policy / "games.parquet").filter(col("split") == split)
         self.kinds = pl.read_parquet(self.army / "unit_classes.parquet").select(
