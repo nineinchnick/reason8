@@ -462,10 +462,13 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 {
 	Governor& governor = *governors.at(skirmishAIId);
 	HeldCommand held;
-	if (governor.mode == Mode::OFF || data == nullptr || !Copy(topic, data, held)) {
+	if (data == nullptr || !Copy(topic, data, held)) {
+		return governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
+	}
+	if (governor.mode == Mode::OFF) {
 		const int result = governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
-		if (governor.mode == Mode::OFF) {
-			Observe(governor, topic, data, governor.marking);  // sent at once; the observer keeps the unit commands
+		if (static_cast<const SStopUnitCommand*>(data)->unitId >= 0) {  // as in the other modes, not a group's
+			Observe(governor, topic, data, governor.marking);
 		}
 		return result;
 	}
