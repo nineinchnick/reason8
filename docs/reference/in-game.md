@@ -1283,8 +1283,9 @@ answers to threats are off in this mode; the pings to the team are not.
   (`MarkCommands`), so that one it holds and sends later is still told apart.
   They make `control_left` and `control_foreign` events, and the counts per
   minute and at the end (`control_minute`, `control_totals`);
-  `reason8 bot check` reports a unit that left or an order from elsewhere as
-  an error.
+  `reason8 bot check` reports a unit that left, an order from elsewhere, and
+  an AI that took the army but wrote no totals (it did not end cleanly) as
+  errors.
 
 ### Pinging the team
 
