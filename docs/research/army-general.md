@@ -30,6 +30,14 @@ against players' 4-10%). Trained on the 1,738 clean games only, the version
 the game plays, it scores about half a point lower on the same clean moments,
 about the noise between two runs.
 
+**In the game the per-class general fails its stop rule.** In 60 games against
+BARbLimited, played by the matching, the clean version destroys 0.67 metal per
+metal lost (BARb's army 1.10, the all-army general with its dispatcher 0.62),
+and 12.6% of its units are never ordered (5% allowed). Built metal at 20:00
+passes: x1.33 the opponent's, against BARb's x1.70 and the old general's
+x1.13. Placing each class, with most units used, does not close the trading
+gap.
+
 What can be used from it:
 
 - **The data.** The SQL builds a player's view per area of the map at about 1
