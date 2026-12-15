@@ -16,7 +16,7 @@ import polars as pl
 
 from reason8.analysis import army
 from reason8.analysis import unit_classes as classes
-from reason8.analysis.apm import SKILL_BANDS
+from reason8.analysis.apm import SKILL_BANDS, skill_band
 from reason8.markdown import table
 
 SECOND = army.SECOND
@@ -36,17 +36,6 @@ def scan(out: Path, name: str) -> pl.LazyFrame:
         if not path.parent.name.endswith(".tmp")
     )
     return pl.scan_parquet(paths)
-
-
-def skill_band(column: str = "skill") -> pl.Expr:
-    expression = pl.lit(None, dtype=pl.String)
-    for name, low, high in reversed(SKILL_BANDS):
-        expression = (
-            pl.when((pl.col(column) >= low) & (pl.col(column) < high))
-            .then(pl.lit(name))
-            .otherwise(expression)
-        )
-    return expression.alias("skill_band")
 
 
 def pct(value: float | None, digits: int = 1) -> str:
