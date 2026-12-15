@@ -3,7 +3,10 @@
 import argparse
 import json
 import re
+import shutil
+import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -145,18 +148,36 @@ def test_script_carries_the_units_as_the_games_loadout():
     assert "MaxSpeed=100;" in headless_run.with_speed(script, 100)
 
 
-def test_orders_setting_is_what_the_widget_reads():
+def test_orders_setting_encodes_frames_and_queued_waypoints():
     parsed = parse_scenario("two-raiders", TEXT)
     setting = orders_setting(parsed)
     assert setting == "300,1,fight,1200,2200,0|300,1,fight,1000,2000,1|1815,1,move,5000,6000,0"
     # the pattern of readOrders() in the widget, as a regular expression
-    widget = scenario.ORDERS_WIDGET.read_text(encoding="utf-8")
-    assert '"^(%d+),(%d+),(%a+),(%-?[%d.]+),(%-?[%d.]+),([01])$"' in widget
     for part in setting.split("|"):
         assert re.fullmatch(r"\d+,\d+,[a-z]+,-?[\d.]+,-?[\d.]+,[01]", part)
-    assert scenario.ORDERS_SETTING in widget
-    for kind in scenario.ORDER_KINDS:
-        assert f"{kind} = CMD." in widget
+
+
+@pytest.mark.skipif(shutil.which("lua5.1") is None, reason="widget tests require lua5.1")
+@pytest.mark.parametrize("command", scenario.ORDER_KINDS)
+def test_widget_issues_each_waypoint_to_the_enemy_at_its_frame(command):
+    parsed = parse_scenario("two-raiders", TEXT.replace('order = "fight"', f'order = "{command}"'))
+    result = subprocess.run(
+        [
+            "lua5.1",
+            Path(__file__).with_name("scenario_orders.lua"),
+            scenario.ORDERS_WIDGET,
+            scenario.ORDERS_SETTING,
+            orders_setting(parsed),
+        ],
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE,
+    )
+    assert result.stdout.splitlines() == [
+        f"300 12,17 {command} 1200,42,2200",
+        f"300 12,17 {command} 1000,42,2000 shift",
+        "1815 12,17 move 5000,42,6000",
+    ]
 
 
 def finished(frame, team, name, unit):
