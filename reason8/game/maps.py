@@ -45,7 +45,7 @@ DIRECTORY = "maps-metadata"
 #: Start boxes are drawn on a grid of this many units per map side.
 BOX_GRID = 200
 
-Point = tuple[float, float]  # (x, z) in map units (elmos)
+type Point = tuple[float, float]  # (x, z) in map units (elmos)
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ class StartPositions:
 
 #: A start box: the corner points of a polygon on the box grid, each with the strength of
 #: the curve through it (None for a plain corner). Two points are the corners of a rectangle.
-Box = tuple[tuple[float, float, float | None], ...]
+type Box = tuple[tuple[float, float, float | None], ...]
 
 
 @dataclass(frozen=True)

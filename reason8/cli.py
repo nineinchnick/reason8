@@ -23,7 +23,7 @@ class CommandTarget:
 
 # (name, target, summary): each target module has `run(args)` and, when it takes arguments,
 # `add_arguments(parser)`. A group is (name, summary, [commands]).
-Command = tuple[str, CommandTarget, str]
+type Command = tuple[str, CommandTarget, str]
 COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
     (
         "download",
