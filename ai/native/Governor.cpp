@@ -460,7 +460,7 @@ bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, co
 	const auto* engine = governor.inner;
 	const int id = governor.skirmishAIId;
 	// Recoil reports zero commands even for a missing queue (type -1).
-	if (governor.possibleWait.count(unit) || governor.throttle->Holds(unit)
+	if (governor.possibleWait.contains(unit) || governor.throttle->Holds(unit)
 			|| !engine->Unit_getTeam || engine->Unit_getTeam(id, unit) != governor.teamId
 			|| !engine->Unit_CurrentCommand_getType || engine->Unit_CurrentCommand_getType(id, unit) != CCommandQueue::CommandQueueType
 			|| !engine->Unit_getCurrentCommands || engine->Unit_getCurrentCommands(id, unit) != 0) {
@@ -500,7 +500,7 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	++governor.topics[topic];
 	const bool highPriority = topic == COMMAND_UNIT_BUILD || IsEconomyUnit(governor, common->unitId);
 	const Recipient recipient = RecipientOfUnit(governor, common->unitId);
-	if (governor.lostUnits.count(common->unitId) != 0) {
+	if (governor.lostUnits.contains(common->unitId)) {
 		governor.throttle->WithdrawSubmission(recipient, highPriority);
 		return 0;
 	}
@@ -587,7 +587,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 	inner->Log_log(skirmishAIId, library.c_str());
 	const int frame = inner->Game_getCurrentFrame(skirmishAIId);
 	OpenEvents(*governor, running, builtFor, frame);
-	if (running.rfind(builtFor, 0) != 0) {
+	if (!running.starts_with(builtFor)) {
 		const std::string mismatch = "Reason8 library: team " + std::to_string(governor->teamId)
 			+ ": engine mismatch, rebuild the library for engine " + running;
 		inner->Log_log(skirmishAIId, mismatch.c_str());
@@ -639,7 +639,7 @@ void BuildRecovery::TrySend(int skirmishAIId, int unitId)
 	Governor& governor = *governors.at(skirmishAIId);
 	const auto* engine = governor.inner;
 	const int frame = engine->Game_getCurrentFrame(skirmishAIId);
-	if (tag <= 0 || frame > deadline || governor.lostUnits.count(unitId)
+	if (tag <= 0 || frame > deadline || governor.lostUnits.contains(unitId)
 		|| engine->Unit_getTeam(skirmishAIId, unitId) != governor.teamId
 		|| engine->Unit_getCurrentCommands(skirmishAIId, unitId) <= 0
 		|| engine->Unit_CurrentCommand_getTag(skirmishAIId, unitId, 0) != tag
@@ -704,7 +704,7 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 {
 	Governor& governor = *governors.at(skirmishAIId);
 	const int frame = governor.inner->Game_getCurrentFrame(skirmishAIId);
-	if (!TransferFits(skirmishAIId, unitId, frame) || governor.lostUnits.count(unitId)
+	if (!TransferFits(skirmishAIId, unitId, frame) || governor.lostUnits.contains(unitId)
 		|| governor.inner->Unit_getTeam(skirmishAIId, unitId) != governor.teamId) {
 		return false;
 	}

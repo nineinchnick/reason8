@@ -31,7 +31,7 @@ inline const std::vector<std::string>& Jobs()
 inline bool IsJob(const std::string& answer)
 {
 	const std::vector<std::string>& jobs = Jobs();
-	return answer == "reclaim_unit" || std::find(jobs.begin(), jobs.end(), answer) != jobs.end();
+	return answer == "reclaim_unit" || std::ranges::find(jobs, answer) != jobs.end();
 }
 
 struct Answer {
@@ -87,8 +87,7 @@ inline Answers Mask(const Answers& answers, const std::function<bool(const std::
 	for (Answer& answer : kept) {
 		answer.probability /= total;
 	}
-	std::stable_sort(kept.begin(), kept.end(),
-		[](const Answer& a, const Answer& b) { return a.probability > b.probability; });
+	std::ranges::stable_sort(kept, std::ranges::greater{}, &Answer::probability);
 	return kept;
 }
 

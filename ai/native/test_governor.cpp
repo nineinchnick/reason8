@@ -348,7 +348,7 @@ void CheckBuildRecovery()
 	assert(current.Covers(head) && !current.tag && sent.size() == 8);
 	assert(sent.back() == Delivery(103, LIVE, COMMAND_UNIT_CUSTOM));
 	assert(sent == observed && total.actions == 7 && total.actionFrames.back() == 103);
-	assert(!governor.possibleWait.count(LIVE));
+	assert(!governor.possibleWait.contains(LIVE));
 
 	AdvanceTo(130);
 	BuildRecovery replaced{head, 160, 10, 20, 30, -101};

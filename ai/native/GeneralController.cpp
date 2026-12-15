@@ -132,7 +132,7 @@ std::string Base64(const std::vector<std::uint8_t>& bytes)
 std::vector<Start> ScriptStarts(const char* script)
 {
 	std::string text = script == nullptr ? "" : script;
-	std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+	std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
 	std::vector<Start> starts;
 	const auto valueOf = [&text](std::size_t from, std::size_t to, const std::string& key, double& value) {
 		const std::size_t at = text.find(key, from);
@@ -344,7 +344,7 @@ public:
 			return;
 		}
 		std::vector<double> sorted = decisionMs;
-		std::sort(sorted.begin(), sorted.end());
+		std::ranges::sort(sorted);
 		const auto quantile = [&sorted](double q) {
 			return sorted[std::min(sorted.size() - 1, static_cast<std::size_t>(q * sorted.size()))];
 		};
@@ -563,7 +563,7 @@ private:
 		const int count = std::min(engine->getTeamUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
 		for (int index = 0; index < count; ++index) {
 			const int unitId = ids[index];
-			if (known.count(unitId) == 0 && engine->Unit_getHealth(Id(), unitId) > 0.f) {
+			if (!known.contains(unitId) && engine->Unit_getHealth(Id(), unitId) > 0.f) {
 				UnitChanged(unitId, UnitChange::CREATED, frame);
 				if (!engine->Unit_isBeingBuilt(Id(), unitId)) {
 					finishedAt[unitId] = frame;
@@ -666,7 +666,7 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const int defId = engine->Unit_getDef(Id(), enemyId);
-		if (defId < 0 || !KindOf(defId).army || counted.count(enemyId) > 0 || IsGaia(enemyId, defId)) {
+		if (defId < 0 || !KindOf(defId).army || counted.contains(enemyId) || IsGaia(enemyId, defId)) {
 			return;
 		}
 		if (engine->Unit_isBeingBuilt(Id(), enemyId)) {
@@ -690,7 +690,7 @@ private:
 		std::vector<int> enemies(MAX_UNITS);
 		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
 		for (const int enemyId : enemies) {
-			if (counted.count(enemyId) == 0 && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
+			if (!counted.contains(enemyId) && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
 				Sighted(enemyId, lineFrame);
 			}
 		}
@@ -758,9 +758,8 @@ private:
 			}
 		}
 		newsRead = board.Next();
-		const auto old = std::remove_if(happenings.begin(), happenings.end(),
+		std::erase_if(happenings,
 			[stateFrame](const Happening& happening) { return stateFrame - happening.frame >= EVENT_FRAMES; });
-		happenings.erase(old, happenings.end());
 	}
 
 	/* Gaia's units, which the training's queries leave out with every unit of
@@ -1414,8 +1413,8 @@ private:
 				region.byClass[index] += unit.metal;
 				++classUnits[index];
 			}
-			neverOrdered += lastOrder.count(unit.id) == 0;
-			neverPlaced += assigned.count(unit.id) == 0;
+			neverOrdered += !lastOrder.contains(unit.id);
+			neverPlaced += !assigned.contains(unit.id);
 			const auto since = idleSince.find(unit.id);
 			idle += since != idleSince.end() && frame - since->second >= IDLE_FRAMES;
 		}

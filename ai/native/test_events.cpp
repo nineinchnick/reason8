@@ -208,7 +208,7 @@ void TestStartAndRelease()
 	start.directory = Utf8(folder / "reason8" / "events");  // created when missing
 	start.options = {{"batch_cap", "1"}};
 	const std::string said = events::Open(start);
-	EXPECT(said.rfind("events to ", 0) == 0);
+	EXPECT(said.starts_with("events to "));
 	const std::string path = events::Path();
 	EXPECT(path.find("Reason8_test.jsonl") != std::string::npos);
 	events::Start second = start;
@@ -226,7 +226,7 @@ void TestStartAndRelease()
 	EXPECT(lines.size() == 5 && lines[4].find("\"kind\":\"release\"") != std::string::npos);
 
 	// a second game of the process in the same second keeps the first one's file
-	EXPECT(events::Open(start).rfind("events to ", 0) == 0);
+	EXPECT(events::Open(start).starts_with("events to "));
 	const std::string second_path = events::Path();
 	events::Close(2, 4, 1);
 	EXPECT(second_path != path);
@@ -242,7 +242,7 @@ void TestStartAndRelease()
 	const std::filesystem::path blocked = folder / "a file";
 	std::ofstream(blocked) << "not a directory";
 	nowhere.directory = Utf8(blocked / "events");
-	EXPECT(events::Open(nowhere).rfind("no event file: cannot write in ", 0) == 0);
+	EXPECT(events::Open(nowhere).starts_with("no event file: cannot write in "));
 	{
 		Event line(2, 4, 1, Kind::order_wait);
 		line.Int("unit", 1);

@@ -91,7 +91,7 @@ public:
 				++order;
 			}
 		}
-		std::sort(due.begin(), due.end(), [](const Order& a, const Order& b) {
+		std::ranges::sort(due, [](const Order& a, const Order& b) {
 			return a.frame != b.frame ? a.frame < b.frame : a.unitId < b.unitId;
 		});
 		return due;

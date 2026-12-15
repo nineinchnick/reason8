@@ -359,12 +359,12 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		for (int unitId : Allied()) {
 			const int owner = engine->Unit_getTeam(Id(), unitId);
-			if (owner == team || byCommander.count(owner) > 0) {
+			if (owner == team || byCommander.contains(owner)) {
 				continue;
 			}
 			CCircuitDef* def = Def(engine->Unit_getDef(Id(), unitId));
 			const bool commander = def != nullptr && def->IsRoleComm();
-			if (!commander && starts.count(owner) > 0) {
+			if (!commander && starts.contains(owner)) {
 				continue;
 			}
 			float position[3] = {0.f, 0.f, 0.f};
@@ -506,7 +506,7 @@ private:
 					.Str("unit_def", sentName)
 					.Int("to", sentTo)
 					.Str("to_role", sentRole)
-					.Bool("paid", paid.count(sentTo) > 0)
+					.Bool("paid", paid.contains(sentTo))
 					.Int("made", made)
 					.Int("given", given);
 			}
@@ -576,16 +576,16 @@ private:
 				row.backSeat = teammate.hasStart && sharing::IsBackSeat(RoleAt(teammate.x, teammate.z));
 				row.distance = teammate.hasStart && started ? sharing::Distance(teammate.x, teammate.z, startX, startZ)
 					: std::numeric_limits<float>::max();
-				row.paid = paid.count(other) > 0;
+				row.paid = paid.contains(other);
 				row.holdsOne = teammate.hasBuilder;
 				row.makesOwn = teammate.techs;
-				row.served = served.count(other) > 0 || (refused != refusedUntil.end() && frame < refused->second);
+				row.served = served.contains(other) || (refused != refusedUntil.end() && frame < refused->second);
 				teammates.push_back(row);
 			}
 			const int next = sharing::NextToServe(teammates);
 			int held = 0;  // the builders the team keeps: not this one, nor those still to decide
 			for (const auto& [ownId, own] : circuit->GetTeamUnits()) {
-				const bool waits = std::find(finished.begin(), finished.end(), ownId) != finished.end();
+				const bool waits = std::ranges::find(finished, ownId) != finished.end();
 				if (ownId != unitId && !waits && Kind(own->GetCircuitDef()->GetId()).builder && !engine->Unit_isBeingBuilt(Id(), ownId)) {
 					++held;
 				}

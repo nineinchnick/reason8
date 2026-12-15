@@ -519,7 +519,7 @@ private:
 			}
 			std::size_t shared = 0;
 			for (int unit : units) {
-				shared += group.units.count(unit);
+				shared += group.units.contains(unit);
 			}
 			const double overlap = static_cast<double>(shared) / static_cast<double>(units.size() + group.units.size() - shared);
 			if (overlap > bestOverlap) {
@@ -594,15 +594,15 @@ public:
 	void Present(const Set& present, int frame)
 	{
 		for (auto& [unitId, entry] : entries) {
-			if (entry.visible && present.count(unitId) == 0) {
+			if (entry.visible && !present.contains(unitId)) {
 				entry.visible = false;
 				entry.until = frame;
 			}
 		}
-		for (auto unit = dying.begin(); unit != dying.end();) {
-			const bool listed = present.count(unit->first) > 0 && frame - unit->second <= army::DYING_FRAMES;
-			unit = listed ? std::next(unit) : dying.erase(unit);
-		}
+		std::erase_if(dying, [&present, frame](const auto& entry) {
+			const auto& [unitId, destroyedAt] = entry;
+			return !present.contains(unitId) || frame - destroyedAt > army::DYING_FRAMES;
+		});
 	}
 
 	/* The team saw the enemy destroyed, which the engine tells it of one in its
@@ -798,7 +798,7 @@ std::vector<int> NearestAny(
 	}
 	std::vector<int> order(entities.size());
 	std::iota(order.begin(), order.end(), 0);
-	std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+	std::ranges::stable_sort(order, [&](int a, int b) { return squared[a] < squared[b]; });
 	if (static_cast<int>(order.size()) > limit) {
 		order.resize(limit);
 	}

@@ -46,7 +46,7 @@ public:
 			given.insert(order.unitId);
 		}
 		for (const auto& order : gesture.orders) {
-			if (given.count(order.unitId) == 0) {
+			if (!given.contains(order.unitId)) {
 				Failed(order.unitId, frame);
 			}
 		}
@@ -93,7 +93,7 @@ public:
 		return End(unitId);
 	}
 
-	bool Contains(int unitId) const { return active.count(unitId) != 0; }
+	bool Contains(int unitId) const { return active.contains(unitId); }
 
 	int End(int unitId)
 	{

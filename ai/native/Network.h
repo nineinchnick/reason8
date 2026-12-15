@@ -151,7 +151,7 @@ protected:
 			return false;
 		}
 		try {
-			if (std::find(formats.begin(), formats.end(), header["format"].asString()) == formats.end()) {
+			if (std::ranges::find(formats, header["format"].asString()) == formats.end()) {
 				error = "a " + kind + " file of format " + header["format"].asString() + ", not " + format;
 				return false;
 			}
@@ -287,7 +287,7 @@ protected:
 	};
 
 	const Tensor& Get(const std::string& tensorName) const { return tensors.at(tensorName); }
-	bool Has(const std::string& tensorName) const { return tensors.count(tensorName) > 0; }
+	bool Has(const std::string& tensorName) const { return tensors.contains(tensorName); }
 
 	/* Eight running sums, one per lane, so that the compiler can keep them in vector
 	 * registers: a single sum is a chain of dependent additions that it may not reorder

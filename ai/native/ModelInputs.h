@@ -35,8 +35,10 @@ constexpr int STEP_FRAMES = 6;
  * (reason8.openings.extract.unit_role). */
 inline std::string UnitType(const std::string& unit)
 {
-	const std::string prefix = unit.substr(0, 3);
-	return prefix == "arm" || prefix == "cor" || prefix == "leg" ? unit.substr(3) : unit;
+	if (unit.starts_with("arm") || unit.starts_with("cor") || unit.starts_with("leg")) {
+		return unit.substr(3);
+	}
+	return unit;
 }
 
 /* The type of a unit among `types`, OTHER_TYPE when it is none of them
@@ -44,7 +46,7 @@ inline std::string UnitType(const std::string& unit)
 inline std::string TypeOf(const std::string& unit, const std::set<std::string>& types)
 {
 	const std::string type = UnitType(unit);
-	return types.count(type) > 0 ? type : OTHER_TYPE;
+	return types.contains(type) ? type : OTHER_TYPE;
 }
 
 /* The faction of a unit, by its name's prefix; "" for none. */

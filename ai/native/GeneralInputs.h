@@ -235,17 +235,17 @@ struct Start {
 inline bool Mirrored(const std::string& map, float width, float depth, float x, float z, float& mirroredX,
 	float& mirroredZ)
 {
-	if (map.rfind("All That Glitters", 0) == 0) {
+	if (map.starts_with("All That Glitters")) {
 		mirroredX = x;
 		mirroredZ = depth - z;
 		return true;
 	}
-	if (map.rfind("Rosetta", 0) == 0) {
+	if (map.starts_with("Rosetta")) {
 		mirroredX = width - x;
 		mirroredZ = z;
 		return true;
 	}
-	if (map.rfind("Supreme Isthmus", 0) == 0) {
+	if (map.starts_with("Supreme Isthmus")) {
 		mirroredX = z;
 		mirroredZ = x;
 		return true;
@@ -268,9 +268,8 @@ inline std::map<int, int> AcrossFront(const std::string& map, const std::vector<
 		return pairs;
 	}
 	std::vector<Start> first = sides.begin()->second, second = std::next(sides.begin())->second;
-	const auto byTeam = [](const Start& one, const Start& other) { return one.team < other.team; };
-	std::sort(first.begin(), first.end(), byTeam);
-	std::sort(second.begin(), second.end(), byTeam);
+	std::ranges::sort(first, {}, &Start::team);
+	std::ranges::sort(second, {}, &Start::team);
 	std::vector<std::vector<double>> cost(first.size(), std::vector<double>(second.size()));
 	for (std::size_t row = 0; row < first.size(); ++row) {
 		float mirroredX = 0.f, mirroredZ = 0.f;
@@ -560,7 +559,7 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 			grid[static_cast<std::size_t>(channel) * CELLS + cell] = RoundToHalf(packed);
 		}
 	}
-	std::copy(map.begin(), map.end(), grid.begin() + static_cast<std::ptrdiff_t>(CELL_CHANNELS) * CELLS);
+	std::ranges::copy(map, grid.begin() + static_cast<std::ptrdiff_t>(CELL_CHANNELS) * CELLS);
 	std::array<float, GLOBAL_CHANNELS> globals{};
 	globals[0] = static_cast<float>(view.timeFrame / MINUTE_SCALE);
 	globals[1] = static_cast<float>(std::log1p(view.armyMetal / 1000.));
@@ -592,7 +591,7 @@ public:
 			return;
 		}
 		const int stretch = frame / DEBOUNCE_FRAMES;
-		if (stretch % (TICK_FRAMES / DEBOUNCE_FRAMES) == 0 || decided.count(stretch) > 0) {
+		if (stretch % (TICK_FRAMES / DEBOUNCE_FRAMES) == 0 || decided.contains(stretch)) {
 			return;  // it joins the tick, or the stretch has had its moment
 		}
 		waiting[stretch].push_back({kind, known});
@@ -672,7 +671,7 @@ public:
 				continue;
 			}
 			arrivedNow.insert(place);
-			if (arrivedLast.count(place) == 0 || lastSnapshot != frame - SNAPSHOT_FRAMES) {
+			if (!arrivedLast.contains(place) || lastSnapshot != frame - SNAPSHOT_FRAMES) {
 				found.push_back({frame, (place.first + 0.5f) * CELL, (place.second + 0.5f) * CELL});
 			}
 		}
@@ -793,7 +792,7 @@ inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const 
 	}
 	std::array<int, CELLS> order{};
 	std::iota(order.begin(), order.end(), 0);
-	std::sort(order.begin(), order.end(), [&](int one, int other) {
+	std::ranges::sort(order, [&](int one, int other) {
 		if (remainders[static_cast<std::size_t>(one)] != remainders[static_cast<std::size_t>(other)]) {
 			return remainders[static_cast<std::size_t>(one)] > remainders[static_cast<std::size_t>(other)];
 		}
@@ -947,7 +946,7 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
 			columnOfUnit[static_cast<std::size_t>(moved)] = column;
 			if (from >= 0) {
 				std::vector<int>& left = members[static_cast<std::size_t>(from)];
-				left.erase(std::find(left.begin(), left.end(), moved));
+				left.erase(std::ranges::find(left, moved));
 				exitsKnown[static_cast<std::size_t>(from)] = false;
 			}
 			column = from;

@@ -208,7 +208,7 @@ inline int RezbotWaitFrames(int times)
 template <typename Set>
 bool EnteredReach(const Set& before, const Set& now)
 {
-	return std::any_of(now.begin(), now.end(), [&](const auto& target) { return before.count(target) == 0; });
+	return std::ranges::any_of(now, [&](const auto& target) { return !before.contains(target); });
 }
 /* A build that started nothing is given at most this many times, the place
  * chosen again each time without the ones refused: the engine drops a build
@@ -359,7 +359,7 @@ inline OwnOrder* StartedSite(OwnOrder& first, std::vector<OwnOrder>& batch, Site
 	if (matches(first)) {
 		return &first;
 	}
-	const auto found = std::find_if(batch.begin(), batch.end(), matches);
+	const auto found = std::ranges::find_if(batch, matches);
 	return found == batch.end() ? nullptr : &*found;
 }
 
@@ -571,7 +571,7 @@ public:
 			return;
 		}
 		std::vector<std::string>& answers = found->second.second;
-		const auto position = std::find(answers.begin(), answers.end(), answer);
+		const auto position = std::ranges::find(answers, answer);
 		if (position != answers.end()) {
 			answers.erase(position);
 		}
@@ -634,7 +634,7 @@ public:
 			return std::nullopt;
 		}
 		auto& planned = found->second;
-		const auto match = std::find_if(planned.begin(), planned.end(), [&](const Site& site) {
+		const auto match = std::ranges::find_if(planned, [&](const Site& site) {
 			return site.built == built && site.x == x && site.z == z;
 		});
 		if (match == planned.end()) {
@@ -720,7 +720,7 @@ inline bool AnyOrderInWorkReach(const OwnOrder& first, const std::vector<OwnOrde
 	const auto isNear = [&](const OwnOrder& order) {
 		return WithinWorkReach(builderX, builderZ, order.x, order.z, buildDistance, order.targetRadius, margin);
 	};
-	return isNear(first) || std::any_of(batch.begin(), batch.end(), isNear);
+	return isNear(first) || std::ranges::any_of(batch, isNear);
 }
 
 /* Whether `order`'s builder has made no progress for STUCK_FRAMES at `frame`:
@@ -782,13 +782,13 @@ inline bool IsCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batc
 	const auto matchesCommand = [commandId](const OwnOrder& given) {
 		return given.commandId == commandId || (commandId == ANY_BUILD && given.commandId < 0);
 	};
-	return matchesCommand(order) || std::any_of(batch.begin(), batch.end(), matchesCommand);
+	return matchesCommand(order) || std::ranges::any_of(batch, matchesCommand);
 }
 
 /* Whether one of the commands `queued` with a unit is of `order` or its batch. */
 inline bool HasCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batch, const std::vector<int>& queued)
 {
-	return std::any_of(queued.begin(), queued.end(), [&](int commandId) { return IsCommandOf(order, batch, commandId); });
+	return std::ranges::any_of(queued, [&](int commandId) { return IsCommandOf(order, batch, commandId); });
 }
 
 /* The commands of `order` and its batch were all given just now, and the unit
