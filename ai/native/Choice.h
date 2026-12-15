@@ -5,8 +5,9 @@
  * a target (assist, reclaim, repair, resurrect). The answers the builder can
  * never carry out are removed and the rest rescaled to sum to one (the mask);
  * the bot then samples among the answers of at least CHOICE_THRESHOLD, in
- * proportion to their probabilities. When none reaches the threshold, the
- * order is left to BARb. */
+ * proportion to their probabilities. When possible answers remain but none
+ * reaches the threshold, Choose reports BELOW_THRESHOLD and keeps the most
+ * likely answer without drawing one. */
 
 #ifndef REASON8_CHOICE_H
 #define REASON8_CHOICE_H
@@ -44,9 +45,9 @@ constexpr float CHOICE_THRESHOLD = 0.05f;
 
 enum class Outcome {
 	CHOSEN,            // an answer was drawn
-	BELOW_THRESHOLD,   // no possible answer reached the threshold: left to BARb
-	NOTHING_POSSIBLE,  // the mask removed every answer: left to BARb
-	NO_ANSWERS,        // the model had no answer for this builder: left to BARb
+	BELOW_THRESHOLD,   // no possible answer reached the threshold
+	NOTHING_POSSIBLE,  // the mask removed every answer
+	NO_ANSWERS,        // the model had no answer for this builder
 };
 
 inline const char* OutcomeName(Outcome outcome)

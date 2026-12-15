@@ -28,9 +28,11 @@ namespace reason8 {
  *       gives the engine's commands for it and follows it to its end
  *       (OwnOrders.h). The task is of BARb's player-controlled type, so
  *       BARb's managers leave the unit alone until the order ends; then the
- *       unit is idle in its manager again. When the model chooses nothing
- *       the task only waits a few seconds. Null when the model has no
- *       answers for the unit: BARb decides for it
+ *       unit is idle in its manager again. When no answer reaches the
+ *       threshold for the first order, the library can try answers in
+ *       rank order before making the unit wait. For a later order this
+ *       ends the batch. When the model has no answers for the unit, the
+ *       function returns null and BARb decides for it
  *   void Reason8UsualSpot(float x, float z)
  *       a metal spot players of the AI's map and position usually take, in
  *       their order: extractors go there first
