@@ -189,6 +189,18 @@ void TestLayout()
 	EXPECT(layout.OnMap(9 * SIDE + 5) && !layout.OnMap(10 * SIDE) && !layout.OnMap(6));
 }
 
+void TestMirroredStart()
+{
+	const Start start{.x = 1000.f, .z = 2000.f};
+	const auto glitters = Mirrored("All That Glitters v2.2.3", 6144.f, 10240.f, start);
+	EXPECT(glitters && glitters->x == 1000.f && glitters->z == 8240.f);
+	const auto rosetta = Mirrored("Rosetta", 6144.f, 10240.f, start);
+	EXPECT(rosetta && rosetta->x == 5144.f && rosetta->z == 2000.f);
+	const auto isthmus = Mirrored("Supreme Isthmus v2.1", 6144.f, 10240.f, start);
+	EXPECT(isthmus && isthmus->x == 2000.f && isthmus->z == 1000.f);
+	EXPECT(!Mirrored("Unknown Rosetta", 6144.f, 10240.f, start));
+}
+
 void TestStarts()
 {
 	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 0, 5000.f, 1000.f}, {2, 1, 5100.f, 9100.f}, {3, 1, 900.f, 9300.f}};
@@ -577,6 +589,7 @@ int main(int argc, char** argv)
 {
 	TestHalf();
 	TestLayout();
+	TestMirroredStart();
 	TestStarts();
 	TestInputs();
 	TestMoments();
