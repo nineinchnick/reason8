@@ -199,8 +199,11 @@ order and what each one talks to.
   library, `ai/Reason8` and the neural policy (`--policy`, by default
   `neural_policy_v4_attention_stage2_opt1_v4`). The Reason8 build requires an
   exported `.r8onnx` file. `--army-model` also installs an experimental army
-  enabled in a game with `army_control=threats`. `--limits-only` builds
-  `BARbLimited`, stock BARb under the bot's limits, without a policy
+  enabled in a game with `army_control=threats`. For `army_control=general`,
+  pass `--army-general MODEL` with the
+  [combined export](../research/learned-retreat.md). The default army
+  controller remains BARb. `--limits-only` builds `BARbLimited`, stock BARb
+  under the bot's limits, without a policy
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 
@@ -211,8 +214,9 @@ order and what each one talks to.
   `--state`, compare the inputs the library logged with the state export of
   the same game, the policy's entities and the army's threats and inputs among
   them. A mismatch in a policy map input fails the check. With
-  `--max-decision-ms 50`, fail if any `slow_decision` event exceeds 50 ms;
-  with an army model, what it answered and every unit handed back
+  `--max-decision-ms 50`, fail when a builder decision, general placement or
+  retreat check takes over 50 ms; with an army model, what it answered and
+  every unit handed back
   ([workflow](workflows.md#running-a-headless-game-and-checking-it)).
 
 `eval games|compare|report|openings|breakdown|fights`

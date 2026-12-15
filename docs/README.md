@@ -270,6 +270,8 @@ The models:
   orders are drawn among, and when the opening ends.
 - [`army-model.md`](research/army-model.md): what changed when the army model
   answered all open threats together, with the first model as a comparison.
+- [`learned-retreat.md`](research/learned-retreat.md) covers the general that
+  places each army class and when to send hit units back.
 - [`army-targets.md`](research/army-targets.md): the army model without the
   gestures that only pass by a threat, with a memory of its answers and with
   moves in formation, on held-out games and in the scripted scenarios.
