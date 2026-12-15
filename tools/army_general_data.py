@@ -124,7 +124,7 @@ def team_pings(sources, replay):
     )
 
 
-def build_game(sources, game, threads=4):
+def build_game(sources, game, threads=4, *, last_frame=SETTINGS["last_frame"]):
     with views_sql.temporary_database(threads=threads, memory_limit="6GB") as connection:
         vocabulary = sources.kinds["unit_def"].to_list()
         type_class = [
@@ -136,6 +136,8 @@ def build_game(sources, game, threads=4):
         variables = {
             **sources.variables(),
             **SETTINGS,
+            "last_frame": last_frame,
+            "end_frame": last_frame + HORIZONS[-1],
             "game": game["match_id"],
             "game_end_frame": game["until_frame"],
             "horizons": list(HORIZONS),
