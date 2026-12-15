@@ -33,8 +33,11 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -229,35 +232,33 @@ struct Start {
 	float x = 0.f, z = 0.f;
 };
 
+struct MirroredStart {
+	float x;
+	float z;
+};
+
 /* A start's counterpart across the front: the maps' layouts match after a reflection
- * over their midline (reason8.army.general.mirrored); false on a map with no front
+ * over their midline (reason8.army.general.mirrored); absent on a map with no front
  * known. */
-inline bool Mirrored(const std::string& map, float width, float depth, float x, float z, float& mirroredX,
-	float& mirroredZ)
+inline std::optional<MirroredStart> Mirrored(std::string_view map, float width, float depth, const Start& start)
 {
 	if (map.starts_with("All That Glitters")) {
-		mirroredX = x;
-		mirroredZ = depth - z;
-		return true;
+		return MirroredStart{.x = start.x, .z = depth - start.z};
 	}
 	if (map.starts_with("Rosetta")) {
-		mirroredX = width - x;
-		mirroredZ = z;
-		return true;
+		return MirroredStart{.x = width - start.x, .z = start.z};
 	}
 	if (map.starts_with("Supreme Isthmus")) {
-		mirroredX = z;
-		mirroredZ = x;
-		return true;
+		return MirroredStart{.x = start.z, .z = start.x};
 	}
-	return false;
+	return std::nullopt;
 }
 
 /* Each team's opponent across the front: the enemy start nearest its mirrored start,
  * paired one to one between the two ally teams with the least total squared distance
  * (reason8.army.general.across_front). Empty with other than two ally teams or on a
  * map with no front known. */
-inline std::map<int, int> AcrossFront(const std::string& map, const std::vector<Start>& starts, float width, float depth)
+inline std::map<int, int> AcrossFront(std::string_view map, std::span<const Start> starts, float width, float depth)
 {
 	std::map<int, std::vector<Start>> sides;
 	for (const Start& start : starts) {
@@ -267,17 +268,19 @@ inline std::map<int, int> AcrossFront(const std::string& map, const std::vector<
 	if (sides.size() != 2) {
 		return pairs;
 	}
-	std::vector<Start> first = sides.begin()->second, second = std::next(sides.begin())->second;
+	auto& first = sides.begin()->second;
+	auto& second = std::next(sides.begin())->second;
 	std::ranges::sort(first, {}, &Start::team);
 	std::ranges::sort(second, {}, &Start::team);
 	std::vector<std::vector<double>> cost(first.size(), std::vector<double>(second.size()));
 	for (std::size_t row = 0; row < first.size(); ++row) {
-		float mirroredX = 0.f, mirroredZ = 0.f;
-		if (!Mirrored(map, width, depth, first[row].x, first[row].z, mirroredX, mirroredZ)) {
+		const auto mirrored = Mirrored(map, width, depth, first[row]);
+		if (!mirrored) {
 			return pairs;
 		}
 		for (std::size_t column = 0; column < second.size(); ++column) {
-			const double dx = mirroredX - second[column].x, dz = mirroredZ - second[column].z;
+			const double dx = mirrored->x - second[column].x;
+			const double dz = mirrored->z - second[column].z;
 			const double squared = dx * dx + dz * dz;
 			if (!std::isfinite(squared)) {
 				return pairs;
