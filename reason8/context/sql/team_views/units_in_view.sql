@@ -20,8 +20,10 @@ with friendly as (
         and life.until_frame > moments.frame
 )
 
-select * from friendly
+select match_id, frame, viewer_team, side, in_sight, unit_id, from_frame
+from friendly
 union all
-select * from enemies_in_view;
+select match_id, frame, viewer_team, side, in_sight, unit_id, from_frame
+from enemies_in_view;
 
 drop table if exists enemies_in_view;

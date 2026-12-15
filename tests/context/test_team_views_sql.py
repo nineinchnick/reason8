@@ -3,8 +3,9 @@
 
 import numpy as np
 import polars as pl
+import pytest
 
-from reason8.context import team_views_sql, views_sql
+from reason8.context import army_views_sql, team_views_sql, views_sql
 from reason8.context.entities import (
     BUILD_SCHEMA,
     FEATURE_SCHEMA,
@@ -196,6 +197,22 @@ def test_sql_views_are_the_loaders_at_every_moment():
     connection = loaded(timelines())
     team_views_sql.run_queries(connection)
     assert_views_equal(game, team_views_sql.GameViews(connection, 1))
+
+
+@pytest.mark.parametrize("view", [team_views_sql, army_views_sql])
+def test_enemy_identity_survives_reordered_sighting_columns(view):
+    with loaded(timelines()) as connection:
+        connection.execute((views_sql.SHARED_SQL / "lives.sql").read_text())
+        connection.execute("""
+            create temp table enemies_in_view as
+            select 1 as match_id, 300 as frame, 0 as viewer_team, 'enemy' as side,
+                   true as in_sight, 20 as from_frame, 77 as unit_id
+        """)
+        connection.execute((view.SQL_DIRECTORY / "units_in_view.sql").read_text())
+        enemies = connection.execute(
+            "select unit_id, from_frame from units_in_view where side = 'enemy'"
+        ).fetchall()
+        assert enemies == [(77, 20)]
 
 
 def test_two_games_in_one_run_do_not_mix():
