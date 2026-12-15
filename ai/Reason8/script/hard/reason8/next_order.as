@@ -67,9 +67,10 @@ void ChooseUsualSpots(const AIFloat3& in position)
 	areUsualSpotsChosen = true;
 	const string mapName = ai.GetMapName();
 	float nearest = -1.f;
-	string chosen;
 	string chosenPosition;
 	string chosenRole;
+	float chosenStartX = 0.f;
+	float chosenStartZ = 0.f;
 	string spots;
 	for (uint i = 0; i < USUAL_SPOTS.length(); ++i) {
 		array<string> parts = Split(USUAL_SPOTS[i], "|");
@@ -85,9 +86,10 @@ void ChooseUsualSpots(const AIFloat3& in position)
 		const float dz = startZ - position.z;
 		if (nearest < 0.f || dx * dx + dz * dz < nearest) {
 			nearest = dx * dx + dz * dz;
-			chosen = parts[1] + " (start " + parts[2] + ")";
 			chosenPosition = parts[1];
 			chosenRole = parts[4];
+			chosenStartX = startX;
+			chosenStartZ = startZ;
 			spots = parts[3];
 		}
 	}
@@ -99,17 +101,12 @@ void ChooseUsualSpots(const AIFloat3& in position)
 		usualZ.insertLast(float(parseFloat(values[i + 1])));
 	}
 	const float nearestDistance = sqrt(nearest);
-	if (usualX.length() > 0) {
-		array<string> start = Split(chosen.substr(chosen.findFirst("(start ") + 7), " ");
-		const float startX = float(parseFloat(start[0]));
-		const float startZ = float(parseFloat(start[1]));
-		for (uint i = 0; i < usualX.length(); ++i) {
-			const float dx = usualX[i] - startX;
-			const float dz = usualZ[i] - startZ;
-			const float distance = sqrt(dx * dx + dz * dz);
-			if (distance > usualReach)
-				usualReach = distance;
-		}
+	for (uint i = 0; i < usualX.length(); ++i) {
+		const float dx = usualX[i] - chosenStartX;
+		const float dz = usualZ[i] - chosenStartZ;
+		const float distance = sqrt(dx * dx + dz * dz);
+		if (distance > usualReach)
+			usualReach = distance;
 	}
 	for (uint i = 0; i < usualX.length(); ++i) {
 		const float fromStartX = usualX[i] - ownStart.x;
