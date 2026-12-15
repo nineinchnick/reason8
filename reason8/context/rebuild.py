@@ -10,10 +10,10 @@ Usage::
 The steps, each built from the ones before: the decision table (`reason8.context.table`,
 context_v4), the policy table (`reason8.context.policy`, policy_v2), the neural policy's
 samples (`reason8.policy.samples`), the army table (`reason8.context.army`, army_v5) and
-the army model's samples (`reason8.army.samples`). Each step whose output is complete (its
-manifest written) is skipped, and each step keeps the chunks it wrote, so a stopped
-rebuild goes on where it stopped when run again; after a change to the army table alone,
-remove its outputs and the same command builds only them.
+the army model's samples (`reason8.army.samples`). The rebuild skips steps with a complete
+manifest. Before skipping the policy samples it also checks the player selection.
+Each step keeps the chunks it wrote so a stopped rebuild can resume. After a change to
+the army table alone, remove its outputs and the same command builds only them.
 
 ``--memory`` is what the processes of a step may take together, in GB: the steps that join
 games in several processes run as many as fit in it by the peak one was measured to take
@@ -125,6 +125,7 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             log=log,
         )
     if complete(cache):
+        policy_samples.check_player_selection(tables, cache)
         log(f"{cache} is complete")
     else:
         workers = workers_for("policy samples", args.memory, args.workers)

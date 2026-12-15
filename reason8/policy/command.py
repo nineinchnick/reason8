@@ -66,7 +66,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--clean-games",
         type=Path,
         default=None,
-        help="the clean-games table: only its clean games are prepared "
+        help="prepare clean players from header-valid, state-checked games "
         "(default: <data dir>/datasets/clean_games)",
     )
     preparer.add_argument("--workers", type=int, default=6)

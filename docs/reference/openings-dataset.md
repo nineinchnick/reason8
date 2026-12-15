@@ -129,8 +129,8 @@ not two teams of 8
 ended before 10:00 of game time
 : the replay's end frame is before 10:00
 
-The other rules for a clean game, which need the players' orders or the
-re-simulated state, are in the clean-games table
+The clean-games table checks orders and re-simulated state per player. Builder
+samples use `player_slot` from the opening as `team_id` in that table
 ([`dataset.md`](dataset.md#clean-games)).
 
 Openings left out (`openings.parquet`, column `status`):

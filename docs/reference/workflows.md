@@ -160,11 +160,12 @@ test ([`openings-dataset.md`](openings-dataset.md),
 It is used as data: the decision table takes its players and splits from it,
 the counting baselines are trained and scored on it, and the bot's usual metal
 spots per position come from it. `reason8 clean-games` then says which of its
-games are clean
-([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)): the sample,
-the re-simulation lists and the samples of the models take only those. First
-contact is measured on re-simulated games (next section) where there are some,
-and taken per position elsewhere.
+games and players are clean
+([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)). Context
+draws, re-simulation lists and army samples use whole games. Builder samples
+keep eligible players in mixed games too. First contact is measured on
+re-simulated games (next section) where there are some, and taken per position
+elsewhere.
 
 ```mermaid
 sequenceDiagram
@@ -386,14 +387,16 @@ uv run reason8 context check --table data/datasets/context_v4
 uv run reason8 context queues
 ```
 
-A step whose output has its manifest is skipped, and a stopped step keeps the
-chunks it wrote: after a stop or a crash, run the same command again. The
-policy samples keep their steps in `data/scratch/policy_samples_v4-steps`
-until they are done. The decision table keeps the unit roles of the definition
-of the inputs and answers the samples read (`--inputs`,
-`whole_game/inputs_and_answers_v2.json` by default). `--suffix=-sample` with
-`--sample` builds the same into names ending in `-sample`, for a trial on a
-few games.
+After a stop or a crash, run the same command again. The rebuild reuses
+completed chunks and skips steps that have a manifest. Before reusing policy
+samples, it also checks that `selection.sha256` matches the current set of
+eligible players. If the marker is missing or the selection changed, move the
+old cache (`data/cache/policy_samples_v5`) and any saved steps
+(`data/scratch/policy_samples_v5-steps`) aside before restarting. The decision
+table keeps the unit roles of the definition of the inputs and answers the
+samples read (`--inputs`, `whole_game/inputs_and_answers_v2.json` by default).
+`--suffix=-sample` with `--sample` builds the same into names ending in
+`-sample`, for a trial on a few games.
 
 For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
@@ -452,6 +455,13 @@ entities over time
 ([`context-dataset.md`](context-dataset.md#the-policy-table-policy_v2)). The
 samples hold both, with the inputs and answers of their definition
 ([`context-dataset.md`](context-dataset.md#the-inputs-and-answers-the-models-share)).
+
+For tables built before player verdicts, run
+`reason8 clean-games --state-only`. Include mixed games in the source tables
+to recover their clean players. If the player selection changed or the cache
+predates `selection.sha256`, use fresh directories for `--out` and `--steps`.
+When using a custom output directory, pass it to `policy train --samples`.
+
 Training runs on the GPU. The network and its scores are in
 [`neural-policy.md`](../research/neural-policy.md), the file the bot reads in
 [`policy-file.md`](policy-file.md).
@@ -462,7 +472,7 @@ flowchart LR
     definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     state[("state-v8")]
-    samples[("cache/policy_samples_v4")]
+    samples[("cache/policy_samples_v5")]
     model[("neural_policy_v2*.pt")]
     file[(".r8onnx")]
     bot["Reason8 AI"]
@@ -475,7 +485,7 @@ flowchart LR
 
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v4/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v5/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --attention-layers 2 --attention-nearest 96 --attention-spots 24 \
     --name neural_policy_v4_attention_seed1

@@ -120,11 +120,12 @@ def load_builder_steps(
     order_view: bool = False,
     parts_dir: Path | None = None,
     match_ids: Collection[int] | None = None,
+    player_keys: Collection[tuple[int, int]] | None = None,
 ) -> BuilderSteps:
     """The steps of a decision table, one row per builder an order went to, with the
     columns of the context `groups` (default: all of them) and the rows of the `splits`
-    (default: all), of the games `match_ids` (default: all); the order history is always
-    there. The games are read a chunk at a
+    (default: all), of the games `match_ids` and players `player_keys` (default: all).
+    The order history is always there. The games are read a chunk at a
     time: joining all their decisions with the context columns at once took 13 GB, for 3 GB
     of steps.
 
@@ -140,6 +141,10 @@ def load_builder_steps(
     }
     loaded = {HISTORY_GROUP: history_features(roles), **loaded}
     frames = []
+    if player_keys is not None:
+        players = pl.DataFrame(
+            list(player_keys), schema={"match_id": pl.Int64, "player_slot": pl.Int32}, orient="row"
+        )
     for split, _ in SPLITS:
         if splits is not None and split not in splits:
             continue
@@ -149,9 +154,13 @@ def load_builder_steps(
             games = [match_id for match_id in games if match_id in match_ids]
         for start in range(0, len(games), games_per_chunk):
             chunk = scan.filter(pl.col("match_id").is_in(games[start : start + games_per_chunk]))
+            if player_keys is not None:
+                chunk = chunk.join(players.lazy(), on=PLAYER, how="semi")
             if order_view:
                 chunk = chunk.filter(pl.col("builder_index") == 0)
             steps = _steps_of(chunk.with_columns(pl.lit(split).alias("split")), roles, loaded)
+            if steps.is_empty():
+                continue
             if parts_dir is None:
                 frames.append(steps)
                 continue

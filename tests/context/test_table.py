@@ -515,6 +515,10 @@ def test_load_builder_steps(tmp_path):
     assert builder_measure.load_builder_steps(out, match_ids={8}).frame.is_empty()
     kept = builder_measure.load_builder_steps(out, match_ids={7})
     assert kept.frame.equals(steps.frame)
+    assert steps.frame["player_slot"].n_unique() > 1
+    selected = builder_measure.load_builder_steps(out, player_keys={(7, 0), (8, 1)})
+    assert selected.frame.equals(first)
+    assert builder_measure.load_builder_steps(out, player_keys=set()).frame.is_empty()
     mask = builder_measure.mask_matrix(
         first, ["armlab", "armmex", "armpw", "reclaim", "<unknown>"], steps.answers
     )

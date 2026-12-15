@@ -7,15 +7,15 @@ Usage::
     uv run reason8 clean-games --state-only         # after a re-simulation batch: state only
 
 A game is clean when nothing in it makes it a poor example of how BAR is played. The
-rules are ADR 0009's; a game that breaks one is left out whole, not cut per player:
+rules are ADR 0009's; builders keep the other players when one fails a player rule:
 
 - what the replay header says (`reason8.openings.dataset.game_exclusion`): bots, a mode
   that changes play, custom unit tweaks, a changed water level, not two teams of 8, a
   game over before 10:00;
 - what a player did before 20:00 of game time, from the parsed-replay tables
   (``sql/clean_games/player_signals.sql``): resigned or left while the game went on for
-  2 or more minutes, sat 3 or more minutes in a row without a command, used a widget that
-  decides what to build, was 20 or more skill points below the lobby average, or sent
+  more than 2 minutes, sat 3 or more minutes in a row without a command, used a widget that
+  decides what to build, was more than 20 skill points below the lobby average, or sent
   widget orders at a fixed rhythm;
 - what the re-simulation shows (``sql/clean_games/takeovers.sql``): a player took over
   1,000 metal or more of army from a teammate who had stopped.
@@ -29,12 +29,13 @@ the ``--state`` folders. The output, in ``<data dir>/datasets/clean_games/``:
     ``split``, ``clean``, ``reasons`` (why it is not clean, empty when it is),
     ``state_checked`` (whether the re-simulated state was looked at) and ``end_frame``.
 ``players.parquet``
-    One row per player of the games that pass the header: the signals above, by
+    One row per player of the games that pass the header: the signals, ``clean`` and ``reasons``, by
     ``match_id`` and ``team_id``.
 ``manifest.json``
     The thresholds, the sources and the counts.
 
-Consumers read the verdict with `clean_games` or `clean_match_ids`, or in DuckDB SQL with
+Builders read `clean_player_keys`. Whole-game consumers read `clean_games`,
+`clean_match_ids` or the DuckDB view from
 `register_clean_games`.
 """
 
@@ -61,7 +62,7 @@ from reason8.replays import tables, widgets
 from reason8.replays.replay import GAME_SPEED
 
 NAME = "clean_games"
-FORMAT = "reason8.clean-games/1"
+FORMAT = "reason8.clean-games/2"
 GAMES_FILE = "games.parquet"
 PLAYERS_FILE = "players.parquet"
 SQL_DIRECTORY = Path(__file__).parent / "sql" / NAME
@@ -79,6 +80,7 @@ PLAYER_REASONS = {
     "build_deciding_widget": BUILD_WIDGET,
     "far_below_lobby": FAR_BELOW_LOBBY,
     "periodic_widget_orders": PERIODIC_ORDERS,
+    "took_over_army": TOOK_OVER,
 }
 
 # The thresholds, from the scan of the 4,498 re-simulated games of state format 8
@@ -142,6 +144,8 @@ PLAYER_SCHEMA = {
     "periodic_widget_orders": pl.Boolean,
     "army_metal_from_stopped": pl.Float64,
     "took_over_army": pl.Boolean,
+    "clean": pl.Boolean,
+    "reasons": pl.List(pl.String),
 }
 
 
@@ -171,15 +175,66 @@ def clean_match_ids(
     verdicts = clean_games(directory)
     if match_ids is not None:
         verdicts = verdicts.filter(pl.col("match_id").is_in(list(match_ids)))
+    kept = verdicts.filter("clean")
     if resimulated:
-        unchecked = verdicts.filter(pl.col("clean") & ~pl.col("state_checked"))
-        if not unchecked.is_empty():
-            raise ValueError(
-                f"{unchecked.height} games have no state check, e.g. match "
-                f"{unchecked['match_id'][0]}: run `reason8 clean-games --state-only` with "
-                "the state folders they were re-simulated into"
-            )
-    return set(verdicts.filter("clean")["match_id"].to_list())
+        _require_state(kept)
+    return set(kept["match_id"].to_list())
+
+
+def clean_players(directory: Path | None = None) -> pl.DataFrame:
+    return pl.read_parquet(_players_path(directory))
+
+
+def clean_player_keys(
+    match_ids: Iterable[int] | None = None,
+    *,
+    resimulated: bool = False,
+    directory: Path | None = None,
+) -> set[tuple[int, int]]:
+    players = clean_players(directory)
+    if match_ids is not None:
+        players = players.filter(pl.col("match_id").is_in(list(match_ids)))
+    if resimulated:
+        # Only header-valid games have player rows. Even a flagged game can supply builders.
+        matches = players.select("match_id").unique()
+        verdicts = clean_games(directory).select("match_id", "state_checked")
+        _require_state(matches.join(verdicts, on="match_id", how="left"))
+    return set(players.filter("clean").select("match_id", "team_id").iter_rows())
+
+
+def register_clean_players(
+    connection: duckdb.DuckDBPyConnection, directory: Path | None = None
+) -> None:
+    path = _players_path(directory)
+    connection.execute(
+        f"create or replace view clean_players as select * from read_parquet({_sql_paths([path])})"
+    )
+
+
+def _players_path(directory: Path | None) -> Path:
+    path = (directory or dataset_dir()) / PLAYERS_FILE
+    if not path.is_file():
+        raise FileNotFoundError(f"{path}: build it with `reason8 clean-games`")
+    if "clean" not in pl.read_parquet_schema(path):
+        raise ValueError(f"{path}: update player verdicts with `reason8 clean-games --state-only`")
+    return path
+
+
+def _require_state(games: pl.DataFrame) -> None:
+    unchecked = games.filter(~pl.col("state_checked").fill_null(False))
+    if unchecked.is_empty():
+        return
+    if unchecked["state_checked"].null_count():
+        missing = unchecked.filter(pl.col("state_checked").is_null())
+        raise ValueError(
+            f"Missing game verdict, no state check for match {missing['match_id'][0]}: "
+            "rebuild the table with `reason8 clean-games`"
+        )
+    raise ValueError(
+        f"{unchecked.height} games have no state check, e.g. match "
+        f"{unchecked['match_id'][0]}: run `reason8 clean-games --state-only` with "
+        "the state folders they were re-simulated into"
+    )
 
 
 def register_clean_games(
@@ -310,12 +365,25 @@ def write(
     work_dir.mkdir(parents=True)
     verdicts.write_parquet(work_dir / GAMES_FILE)
     replays = dict(verdicts.select(replay_stem(), "match_id").iter_rows())
-    players.with_columns(
-        pl.col("replay").replace_strict(replays, return_dtype=pl.Int64).alias("match_id")
-    ).select(list(PLAYER_SCHEMA)).cast(PLAYER_SCHEMA).sort("match_id", "team_id").write_parquet(
-        work_dir / PLAYERS_FILE
+    players = (
+        players.with_columns(
+            pl.col("replay").replace_strict(replays, return_dtype=pl.Int64).alias("match_id"),
+            pl.concat_list(
+                [
+                    pl.when(pl.col(column)).then(pl.lit(reason))
+                    for column, reason in PLAYER_REASONS.items()
+                ]
+            )
+            .list.drop_nulls()
+            .alias("reasons"),
+        )
+        .with_columns(pl.col("reasons").list.len().eq(0).alias("clean"))
+        .select(list(PLAYER_SCHEMA))
+        .cast(PLAYER_SCHEMA)
+        .sort("match_id", "team_id")
     )
-    manifest = describe(verdicts, states)
+    players.write_parquet(work_dir / PLAYERS_FILE)
+    manifest = describe(verdicts, players, states)
     (work_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     shutil.rmtree(out_dir, ignore_errors=True)
     work_dir.rename(out_dir)
@@ -336,9 +404,7 @@ def game_verdicts(
             pl.when(pl.col(column).any()).then(pl.lit(reason)).alias(column)
             for column, reason in PLAYER_REASONS.items()
         ],
-        pl.when(pl.col("took_over_army").any()).then(pl.lit(TOOK_OVER)).alias("took_over_army"),
     )
-    columns = [*PLAYER_REASONS, "took_over_army"]
     return (
         games.select("match_id", "replay_file_name", "map", "split")
         .with_columns(replay_stem().alias("replay"))
@@ -351,7 +417,7 @@ def game_verdicts(
             .alias("reason")
         )
         .with_columns(
-            pl.concat_list("reason", *columns).list.drop_nulls().alias("reasons"),
+            pl.concat_list("reason", *PLAYER_REASONS).list.drop_nulls().alias("reasons"),
             pl.col("replay").is_in(list(resimulated)).alias("state_checked"),
         )
         .with_columns(pl.col("reasons").list.len().eq(0).alias("clean"))
@@ -361,7 +427,9 @@ def game_verdicts(
     )
 
 
-def describe(verdicts: pl.DataFrame, states: Sequence[Path]) -> dict[str, Any]:
+def describe(
+    verdicts: pl.DataFrame, players: pl.DataFrame, states: Sequence[Path]
+) -> dict[str, Any]:
     reasons = (
         verdicts.select(pl.col("reasons").explode())
         .drop_nulls()
@@ -393,6 +461,8 @@ def describe(verdicts: pl.DataFrame, states: Sequence[Path]) -> dict[str, Any]:
         },
         "states": [str(directory) for directory in states],
         "games": verdicts.height,
+        "players": players.height,
+        "clean_players": int(players["clean"].sum()),
         "clean": int(verdicts["clean"].sum()),
         "state_checked": int(verdicts["state_checked"].sum()),
         "reasons": {row["reasons"]: row["len"] for row in reasons.iter_rows(named=True)},
@@ -517,7 +587,8 @@ def _signal_schema() -> dict[str, Any]:
         **{
             name: dtype
             for name, dtype in PLAYER_SCHEMA.items()
-            if name not in ("match_id", "army_metal_from_stopped", "took_over_army")
+            if name
+            not in ("match_id", "army_metal_from_stopped", "took_over_army", "clean", "reasons")
         },
     }
 
@@ -600,7 +671,18 @@ def run(args: argparse.Namespace) -> int:
         )
     print(
         json.dumps(
-            {key: manifest[key] for key in ("games", "clean", "state_checked", "reasons")}, indent=2
+            {
+                key: manifest[key]
+                for key in (
+                    "games",
+                    "clean",
+                    "players",
+                    "clean_players",
+                    "state_checked",
+                    "reasons",
+                )
+            },
+            indent=2,
         )
     )
     return 0
