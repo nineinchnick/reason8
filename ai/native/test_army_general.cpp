@@ -136,13 +136,31 @@ void TestExport(const std::string& folder)
 		}
 		std::vector<std::vector<float>> outputs;
 		const auto started = std::chrono::steady_clock::now();
+		std::vector<std::string> names{"log_shares"};
+		if (item.isMember("enemy_commander_belief")) {
+			names.emplace_back("enemy_commander_belief");
+		}
 		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS + manifest["channels"]["memory"].size(), SIDE, SIDE}),
 										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
-			{"log_shares"}, outputs, error);
+			names, outputs, error);
 		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 		if (!ran || outputs[0].size() != expected.size()) {
 			Fail("the general did not run: " + error);
 			continue;
+		}
+		if (names.size() == 2) {
+			const auto belief = Values(item["enemy_commander_belief"]);
+			if (outputs.size() != 2 || outputs[1].size() != onMap.size() || belief.size() != onMap.size()) {
+				Fail("wrong commander distribution shape");
+				continue;
+			}
+			for (std::size_t cell = 0; cell < belief.size(); ++cell) {
+				if (onMap[cell]) {
+					EXPECT(std::fabs(outputs[1][cell] - belief[cell]) <= tolerance * std::max(1.f, std::fabs(belief[cell])));
+				} else {
+					EXPECT(std::isinf(outputs[1][cell]) && outputs[1][cell] < 0.f);
+				}
+			}
 		}
 		for (std::size_t index = 0; index < expected.size(); ++index) {
 			const auto row = index / (expected.size() / batch);
@@ -160,6 +178,30 @@ void TestExport(const std::string& folder)
 		Fail(folder + ": ONNX Runtime differs from PyTorch by " + std::to_string(worst));
 	}
 	std::printf("test_army_general: %s: largest difference %.2g, slowest run %.2f ms\n", folder.c_str(), worst, slowest);
+}
+
+void TestObjective()
+{
+	EXPECT(ObjectiveWeight(15 * 60 * SECOND, .5f) == 0.f);
+	EXPECT(ObjectiveWeight(25 * 60 * SECOND, .5f) == .25f);
+	EXPECT(ObjectiveWeight(45 * 60 * SECOND, .5f) == .5f);
+	std::array<Distribution, CLASSES> placements{};
+	for (auto& placement : placements) {
+		placement[0] = 1.f;
+	}
+	Distribution belief{};
+	belief[0] = .25f;
+	belief[1] = .75f;
+	const auto original = placements;
+	BlendObjective(placements, belief, 0.f);
+	EXPECT(placements == original);
+	BlendObjective(placements, belief, .5f);
+	for (int index : {0, 1, 2, 5}) {
+		EXPECT(placements[index][0] == .625f && placements[index][1] == .375f);
+	}
+	for (int index : {3, 4, 6}) {
+		EXPECT(placements[index] == original[index]);
+	}
 }
 
 void TestHalf()
@@ -627,6 +669,7 @@ void TestGuards()
 
 int main(int argc, char** argv)
 {
+	TestObjective();
 	TestHalf();
 	TestLayout();
 	TestMirroredStart();

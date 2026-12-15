@@ -722,6 +722,41 @@ inline std::array<float, CELLS> Shares(const float* logShares, const StaticPlane
 	return shares;
 }
 
+inline float ObjectiveWeight(int frame, float maximum)
+{
+	const float minutes = static_cast<float>(frame) / (60.f * SECOND);
+	return maximum * std::clamp((minutes - 15.f) / 20.f, 0.f, 1.f);
+}
+
+using Distribution = std::array<float, CELLS>;
+
+inline void BlendObjective(std::array<Distribution, CLASSES>& placements, const Distribution& belief, float weight)
+{
+	if (weight <= 0.f) {
+		return;
+	}
+	for (std::size_t index = 0; index < CLASS_NAMES.size(); ++index) {
+		const std::string_view name = CLASS_NAMES[index];
+		if (name != "raider" && name != "assault" && name != "artillery" && name != "air" && name != "naval") {
+			continue;
+		}
+		auto& placement = placements[index];
+		// The naval map is our proxy for water. Require at least a uniform cell's share.
+		const auto eligible = [&](int cell) { return name != "naval" || placement[cell] >= 1.f / CELLS; };
+		float mass = 0.f;
+		for (int cell = 0; cell < CELLS; ++cell) {
+			mass += eligible(cell) ? belief[cell] : 0.f;
+		}
+		if (mass <= 0.f) {
+			continue;
+		}
+		for (int cell = 0; cell < CELLS; ++cell) {
+			const float objective = eligible(cell) ? belief[cell] / mass : 0.f;
+			placement[cell] = (1.f - weight) * placement[cell] + weight * objective;
+		}
+	}
+}
+
 /* The matching (a stopgap standing in for the officer; module docs). */
 struct ArmyUnit {
 	int id = -1;

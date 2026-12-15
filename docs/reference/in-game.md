@@ -1306,6 +1306,20 @@ class's metal among 1024-unit cells. It reads the team's units, allies, recent
 events and visible or radar contacts. After 18:00 it keeps the time input at
 the last training minute unless `clamp_game_time=off`.
 
+An experimental general can also predict where living enemy commanders are
+now. Its extra output, `enemy_commander_belief`, contains log shares over the
+map. Training labels use all commanders. The inputs use only team knowledge.
+With this output, `general_objective_blend` sets the maximum fraction of the
+raider, assault, artillery and air distributions taken from this prediction.
+The fraction rises linearly from zero at 15:00 to the maximum at 35:00. Naval
+units use only cells with at least 1/144 of the predicted naval share, with
+commander shares rescaled to sum to one there. With no such mass, their
+placement stays unchanged.
+
+An empty option uses the bundle's maximum. Set it to `0` to disable blending.
+Short scenarios can use `fixed:0.25` for a constant fraction from the start.
+Bundles without the extra output always use the seven original distributions.
+
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least
 total travel. It leaves scouts, units already in place and units still

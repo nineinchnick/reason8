@@ -221,6 +221,13 @@ local options = {
 		},
 	},
 	{
+		key = 'general_objective_blend',
+		name = 'Commander objective weight',
+		desc = 'Maximum commander belief share from minute 15 to 35. Empty uses the model default. For short scenarios only, fixed:0.25 applies a constant share from the start.\nkey: general_objective_blend',
+		type = 'string',
+		def = '',
+	},
+	{
 		key = 'general_retreat',
 		name = 'General\'s retreat',
 		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',

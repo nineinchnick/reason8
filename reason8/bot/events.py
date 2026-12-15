@@ -304,6 +304,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "tick",
         "kinds",
         "clamped",
+        "objective_blend",
         "army_metal",
         "army_units",
         "classes",

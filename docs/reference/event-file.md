@@ -171,8 +171,8 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_control`, `clamp_game_time`, `general_retreat`,
-  `general_retreat_cut`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `general_retreat_cut`, `general_objective_blend`, `team_pings`,
+  `share_builders`, `log_inputs`, `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -552,8 +552,9 @@ The bot's own control of the whole army, with the AI option
   zero).
 
 `general_decision`
-: The state frame (`moment`), tick and event kinds, army totals, each present
-  class's counts, metal and shares (`classes[].acted`), unit and cell pairs
+: The state frame (`moment`), tick and event kinds, current commander
+  objective weight (`objective_blend`), army totals, each present class's
+  counts, metal and shares (`classes[].acted`), unit and cell pairs
   (`orders`), counts of units kept, reassigned, sent or held, and elapsed
   `ms`.
 

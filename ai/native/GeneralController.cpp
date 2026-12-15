@@ -35,11 +35,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -468,7 +470,7 @@ private:
 			&& settings["big_metal"].asFloat() == BIG_METAL && settings["loss_frames"].asInt() == LOSS_FRAMES
 			&& settings["damage_frames"].asInt() == DAMAGE_FRAMES && settings["event_frames"].asInt() == EVENT_FRAMES
 			&& settings["event_half_life_frames"].asInt() == EVENT_HALF_LIFE_FRAMES;
-		if (!layout) {
+		if (!layout || !ReadObjective()) {
 			Notice("general_unknown", "the army general's manifest does not match the inputs this library builds");
 			return false;
 		}
@@ -575,6 +577,34 @@ private:
 			los.resize(size);
 		}
 		return true;
+	}
+
+	bool ReadObjective()
+	{
+		const auto& outputs = manifest["general"]["outputs"];
+		if (!outputs.isArray() || outputs.empty() || outputs[0].asString() != "log_shares") {
+			return false;
+		}
+		if (outputs.size() == 1) {
+			return true;
+		}
+		if (outputs.size() != 2 || outputs[1].asString() != "enemy_commander_belief") {
+			return false;
+		}
+		outputNames.emplace_back("enemy_commander_belief");
+		maximumBlend = manifest["general_objective_blend"].asFloat();
+		const char* option = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), "general_objective_blend");
+		if (option != nullptr && *option) {
+			constexpr std::string_view prefix = "fixed:";
+			fixedBlend = std::string_view(option).starts_with(prefix);
+			const char* number = fixedBlend ? option + prefix.size() : option;
+			char* end = nullptr;
+			maximumBlend = std::strtof(number, &end);
+			if (end == number || *end) {
+				return false;
+			}
+		}
+		return std::isfinite(maximumBlend) && maximumBlend >= 0.f && maximumBlend <= 1.f;
 	}
 
 	void LogModels()
@@ -972,7 +1002,8 @@ private:
 		std::vector<std::vector<float>> outputs;
 		std::string error;
 		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS + memory.channels.Count(), SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				{"log_shares"}, outputs, error)
+				outputNames, outputs, error)
+			|| outputs.size() != outputNames.size() || (outputs.size() == 2 && outputs[1].size() != CELLS)
 			|| outputs[0].size() != static_cast<std::size_t>(CLASSES * HORIZONS * CELLS)) {
 			ready = false;
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
@@ -983,6 +1014,10 @@ private:
 			// the class's second horizon: 60 s
 			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
+		}
+		const float blend = fixedBlend ? maximumBlend : ObjectiveWeight(stateFrame, maximumBlend);
+		if (blend > 0.f) {
+			BlendObjective(acted, Shares(outputs[1].data(), mapPlanes), blend);
 		}
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
@@ -996,6 +1031,7 @@ private:
 		}
 		decision.End()
 			.Bool("clamped", view.timeFrame != stateFrame)
+			.Num("objective_blend", blend)
 			.Num("army_metal", view.armyMetal)
 			.Int("army_units", view.armyUnits)
 			.Array("classes");
@@ -1550,6 +1586,9 @@ private:
 	float width = 0.f, depth = 0.f;
 	std::string mapName;
 	Json::Value manifest;
+	std::vector<std::string> outputNames{"log_shares"};
+	float maximumBlend = 0.f;
+	bool fixedBlend = false;
 	OnnxModel network;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
