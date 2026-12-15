@@ -17,7 +17,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from reason8.bot import engine_log
-from reason8.bot.events import Event
+from reason8.bot.events import GOVERNOR_COUNTERS, Event
 
 FRAMES_PER_SECOND = 30
 FRAMES_PER_MINUTE = 60 * FRAMES_PER_SECOND
@@ -84,22 +84,6 @@ def windows_kept(frames: Iterable[int], band: str = DEFAULT_BAND) -> dict:
     return result
 
 
-TALLY = (
-    "seen",
-    "sent_at_once",
-    "sent_later",
-    "deferred",
-    "collapsed",
-    "withdrawn",
-    "expired",
-    "dropped",
-    "failed",
-    "actions",
-    "worst_delay",
-    "held",
-)
-
-
 def new_team() -> dict:
     return {
         "mode": None,
@@ -114,7 +98,9 @@ def new_team() -> dict:
 
 
 def read_tally(event: Event) -> dict[str, int]:
-    tally = {name: getattr(event, name) for name in TALLY if getattr(event, name) is not None}
+    tally = {
+        name: getattr(event, name) for name in GOVERNOR_COUNTERS if getattr(event, name) is not None
+    }
     tally.setdefault("withdrawn", 0)  # Older governors kept orders even after losing a unit.
     tally.setdefault("expired", 0)  # Older governors sent moves past their deadlines.
     return tally
