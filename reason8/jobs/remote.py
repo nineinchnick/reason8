@@ -52,6 +52,7 @@ def main(request):
         "stop": stop,
         "tail": tail,
         "inventory": inventory,
+        "attempt_file": attempt_file,
         "remove_files": remove_files,
     }
     try:
@@ -177,6 +178,20 @@ def tail(request):
     return {"text": "\n".join(text.splitlines()[-request.get("lines", 40) :])}
 
 
+def attempt_file(request):
+    """Retries share the work folder, so an earlier attempt's list must not be used."""
+    directory = request["directory"]
+    command = os.path.join(directory, f"attempt-{request['attempt']}.command.sh")
+    path = os.path.join(directory, "work", request["file"])
+    status = os.lstat(path)
+    if not stat.S_ISREG(status.st_mode):
+        raise ValueError(f"{path} is not a regular file")
+    if status.st_mtime_ns < os.stat(command).st_mtime_ns:
+        raise ValueError(f"{path} predates this attempt")
+    with open(path, encoding="utf-8") as file:
+        return {"text": file.read()}
+
+
 def inventory(request):
     """The files a collection brings back: size and modification time of each, by its path
     relative to ``base``, the folder they are copied from.
@@ -186,6 +201,8 @@ def inventory(request):
     source = os.path.expanduser(request["source"]).rstrip("/") or "/"
     listed = request.get("files")
     if os.path.isfile(source):
+        if listed is not None:
+            raise ValueError(f"a file list needs a directory source: {source}")
         base = os.path.dirname(source)
         listed = [os.path.basename(source)]
     else:

@@ -66,10 +66,22 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
         f" failed {len(failed)}, cancelled {len(finished) - len(failed)}"
         + (f"; next: {', '.join(job.name for job in queued[:3])}" if queued else "")
     )
+    recoverable = [job for job in failed if job.can_collect_after_failure]
+    recovered = [
+        job.collection["files"]
+        for job in recoverable
+        if not needs_collection(job) and job.collection and job.collection.get("files")
+    ]
+    if recovered:
+        files = sum(recovered)
+        lines.append(
+            f"collected {files} file{'s' if files != 1 else ''} from "
+            f"{len(recovered)} failed job{'s' if len(recovered) != 1 else ''}"
+        )
     newest_failures = sorted(failed, key=lambda job: job.finished or 0, reverse=True)
     for job in newest_failures[: max(0, failures_shown)]:
         lines.extend(failure_lines(job))
-    lines += collection_lines(queue, done, paused, failures_shown, now)
+    lines += collection_lines(queue, done + recoverable, paused, failures_shown, now)
     return lines
 
 
@@ -79,7 +91,12 @@ def failure_lines(job: Job) -> list[str]:
     suffix = f", attempt {job.attempt} of {job.max_attempts}"
     if job.failures and reason and reason.endswith(suffix):
         reason = f"{reason.removesuffix(suffix)}, {job.failures} of {job.max_attempts} failures"
-    return [f"  failed {job.name} ({job.id}): {reason}"]
+    line = f"  failed {job.name} ({job.id}): {reason}"
+    details = []
+    if job.can_collect_after_failure and job.collection and not needs_collection(job):
+        files = job.collection["files"]
+        details.append(f"    collected {files} file{'s' if files != 1 else ''}")
+    return [line, *details]
 
 
 def collection_lines(
@@ -101,7 +118,13 @@ def collection_lines(
             if (job.collection or {}).get("declarations") == job.collect
         ]
         known = [size for size in sizes if size is not None]
-        line = f"  {name}: {len(jobs)} done jobs"
+        partial = sum(job.can_collect_after_failure for job in jobs)
+        counts = []
+        if len(jobs) > partial:
+            counts.append(f"{len(jobs) - partial} done jobs")
+        if partial:
+            counts.append(f"{partial} failed job{'s' if partial != 1 else ''}")
+        line = f"  {name}: {', '.join(counts)}"
         if known:
             line += f", {sum(known) / 1024**3:.2f} GB"
             if len(known) < len(jobs):

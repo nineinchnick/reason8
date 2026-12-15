@@ -30,9 +30,10 @@ its process tree's environment: its processes are found by ``REASON8_JOB_TOKEN``
 Big outputs that belong in Fractal's data folder are declared with ``--collect SOURCE
 TARGET`` (and ``--collect-files``, ``--collect-remove``; see `reason8.jobs.collect`): the
 dispatcher brings them over after the job is done, while the job's slot is already free.
+With ``--collect-on-failure``, the final attempt's file list also applies after a nonzero exit.
 
-    uv run reason8 jobs add --name resim-orb --host orb ... --result out \
-        --collect state-v8 state-v8 --collect-files out/collect.txt 'bash resim-job.sh ...'
+    uv run reason8 jobs add --name export --result out \\
+        --collect exports exports --collect-files out/complete.txt --collect-on-failure '...'
 """
 
 from __future__ import annotations
@@ -127,6 +128,7 @@ def make_jobs(args: argparse.Namespace, commit: str | None, added: float) -> lis
                 commit=commit,
                 results=list(args.result),
                 collect=collect,
+                collect_on_failure=args.collect_on_failure,
                 max_attempts=args.attempts,
                 batch=batch,
                 priority=args.priority,

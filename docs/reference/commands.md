@@ -64,8 +64,9 @@ order and what each one talks to.
   be collected; pause the attended hosts (or named ones, `--all`) at once,
   their copies included, and resume them, with `--reason` and `--by` (agents
   give both); change the priority of jobs by name pattern; cancel or retry
-  jobs; collect done jobs' outputs now (all, a host or named jobs) and declare
-  what to collect for jobs already added; show a job's output; run the
+  jobs; collect outputs now (all, a host or named jobs), recover listed files
+  from failed jobs (`--collect-on-failure` on `add` or `set-collect`) and
+  declare what to collect for jobs already added; show a job's output; run the
   dispatcher ([reference](machines.md#the-job-queue)).
 
 `contact`

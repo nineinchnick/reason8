@@ -24,7 +24,7 @@ once:
 A pause of the host stops its copy within a second (rsync is killed, by the collector or by
 ``jobs pause`` itself); the part of a file copied so far is kept in ``<queue>/collect/`` and
 the copy continues from there once the host is resumed. The same happens when the dispatcher
-stops or dies. A host that does not answer, or a failed copy, leaves the job ``done`` with its
+stops or dies. A host that does not answer, or a failed copy, leaves the job in place with its
 collection waiting, retried later; ``jobs status`` shows what waits and why.
 """
 
@@ -83,6 +83,12 @@ def check_relative(path: str, what: str) -> None:
         raise ValueError(f"{what} must be a relative path without '..': {path!r}")
 
 
+def pending_collections(queue: JobQueue) -> list[Job]:
+    jobs = queue.jobs("done")
+    jobs.extend(job for job in queue.jobs("failed") if job.can_collect_after_failure)
+    return [job for job in jobs if needs_collection(job)]
+
+
 def needs_collection(job: Job) -> bool:
     """Whether the job declares outputs that are not on Fractal yet; a collection made for other
     declarations than the job's present ones does not count."""
@@ -118,7 +124,7 @@ class HostHeld(Exception):
 
 
 class Collector:
-    """Collects the done jobs of one host. ``should_stop`` ends a copy, as a pause does."""
+    """Collects finished jobs of one host. ``should_stop`` ends a copy, as a pause does."""
 
     def __init__(
         self,
@@ -156,11 +162,7 @@ class Collector:
             return self.collect_jobs(jobs, time.time(), report, wait=True)
 
     def pending_jobs(self) -> list[Job]:
-        return [
-            job
-            for job in self.queue.jobs("done")
-            if job.host == self.host.name and needs_collection(job)
-        ]
+        return [job for job in pending_collections(self.queue) if job.host == self.host.name]
 
     def hold_reason(self) -> str | None:
         if self.host.name in self.queue.paused_hosts([self.host]):
@@ -195,7 +197,15 @@ class Collector:
                 if not taken or self.stop_requested(copy_started):
                     held = "stopped: host paused or dispatcher stopping" if taken or wait else None
                     break
-                job = self.queue.read("done", listed.id)
+                state = "failed" if listed.can_collect_after_failure else "done"
+                job = self.queue.read(state, listed.id)
+                if listed.can_collect_after_failure and (
+                    job is None or job.token != listed.token or not job.can_collect_after_failure
+                ):
+                    outcomes["not collected"] += 1
+                    if report:
+                        report(f"{self.host.name}: {listed.name}: failed attempt changed")
+                    continue
                 if job is None or not needs_collection(job):
                     outcomes["collected"] += 1
                     if report:
@@ -268,6 +278,10 @@ class Collector:
     def collect_job(self, job: Job, copy_started: float) -> str:
         declarations = [Declaration.from_dict(values) for values in job.collect]
         totals = {"files": 0, "bytes": 0, "copied_files": 0, "copied_bytes": 0, "removed": 0}
+        if job.can_collect_after_failure and (
+            len(declarations) != 1 or not declarations[0].files or declarations[0].remove_source
+        ):
+            raise CollectionError("collection after failure requires one list and keeps sources")
         needed = False
         for declaration in declarations:
             counts = self.collect_declaration(job, declaration, copy_started)
@@ -293,12 +307,15 @@ class Collector:
         """Copy one declaration's files; ``None`` when they are where they belong already."""
         source = self.source_path(declaration)
         target = self.data_root / declaration.target
-        if self.host.is_local and same_place(source, target):
+        already_there = self.host.is_local and same_place(source, target)
+        if already_there and not job.can_collect_after_failure:
             return None
-        if self.host.is_local and overlapping(source, target):
+        if self.host.is_local and not already_there and overlapping(source, target):
             raise CollectionError(f"{source} and {target} overlap: nothing is copied")
-        listed = self.listed_files(job, declaration)
         try:
+            listed = self.listed_files(job, declaration)
+            if listed == []:
+                return {"files": 0, "bytes": 0, "copied_files": 0, "copied_bytes": 0, "removed": 0}
             inventory = transport.call_helper(
                 self.host,
                 {"action": "inventory", "source": source, "files": listed},
@@ -353,13 +370,27 @@ class Collector:
         return f"{base.rstrip('/')}/{declaration.source}"
 
     def listed_files(self, job: Job, declaration: Declaration) -> list[str] | None:
-        """The paths of the job's file list, read from its results on Fractal."""
         if declaration.files is None:
             return None
-        path = self.queue.root / "results" / job.id / declaration.files
-        if not path.exists():
-            raise CollectionError(f"no file list yet at {path}")
-        listed = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        if job.can_collect_after_failure:
+            # Failed jobs never copy their --result directories to Fractal.
+            path = declaration.files
+            result = transport.call_helper(
+                self.host,
+                {
+                    "action": "attempt_file",
+                    "directory": job.directory,
+                    "attempt": job.attempt,
+                    "file": path,
+                },
+            )
+            text = result["text"]
+        else:
+            path = self.queue.root / "results" / job.id / declaration.files
+            if not path.exists():
+                raise CollectionError(f"no file list yet at {path}")
+            text = path.read_text(encoding="utf-8")
+        listed = [line.strip() for line in text.splitlines()]
         listed = [line for line in listed if line and not line.startswith("#")]
         for line in listed:
             try:
@@ -582,10 +613,11 @@ class Collector:
         self.queue.log(event, job=job.id, host=self.host.name, reason=reason)
 
     def update(self, job: Job, change: Callable[[dict], None]) -> None:
-        """Change the done job's collection record, for the declarations it was started for."""
-        with self.queue.lock("done"):
-            current = self.queue.read("done", job.id)
-            if current is None:
+        """Change the finished job's collection record for the declarations it started with."""
+        state = "failed" if job.can_collect_after_failure else "done"
+        with self.queue.lock(state):
+            current = self.queue.read(state, job.id)
+            if current is None or current.token != job.token:
                 return
             collection = dict(current.collection or {})
             if collection.get("declarations") != job.collect:
@@ -593,7 +625,7 @@ class Collector:
             change(collection)
             collection["updated"] = round(time.time(), 3)
             current.collection = collection
-            self.queue.write("done", current)
+            self.queue.write(state, current)
 
     def write_status(self, held: str | None, copying: Job | None = None) -> None:
         status = {

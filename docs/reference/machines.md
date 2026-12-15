@@ -178,8 +178,8 @@ dispatcher that stops or dies mid-copy leaves the same, and the next one goes
 on. A host that does not answer (the MacBook left) keeps its jobs' collections
 waiting until it answers; a copy that fails otherwise is tried again ten
 minutes later. Neither marks the job failed. `jobs status` lists, per host,
-the done jobs whose outputs wait, their size once the host has listed them,
-the copy that runs, and why nothing is copied (paused, unreachable, disk low),
+the jobs whose outputs wait, their size once the host has listed them, the
+copy that runs, and why nothing is copied (paused, unreachable, disk low),
 with the failures and conflicts.
 
 ```sh
@@ -191,7 +191,35 @@ uv run reason8 jobs set-collect 'resim-*' --collect state-v8 state-v8 \
 ```
 
 `set-collect` takes the same options as `add` and replaces the declarations of
-the queued, running and done jobs that match; done ones are collected next.
+the queued, running and done jobs that match. It also updates failed jobs when
+enabling or disabling collection after failure.
+
+### Collecting finished files after a failure
+
+`jobs status` counts cancellations separately from failures, including old
+records in `failed/`. Use `--failed N` to see the newest N failures. A pause
+can increase a job's attempt number without using up a retry.
+
+When a job can finish some files before failing, add `--collect-on-failure` to
+`jobs add` or apply it to existing jobs:
+
+```sh
+uv run reason8 jobs set-collect 'export-*' --collect exports exports \
+    --collect-files out/complete.txt --collect-on-failure
+uv run reason8 jobs collect 'export-*'  # collect now instead of waiting
+```
+
+The job decides which files are complete. Write their relative paths to a
+temporary file in `REASON8_JOB_DIR`, then rename it to the declared list
+before exiting. An empty list means nothing is ready. On a final nonzero exit,
+the collector reads the list directly from the host. A missing list or one
+older than the attempt leaves collection waiting. The job stays failed and
+`jobs status` reports the number of files recovered.
+
+This option requires one `--collect` directory and `--collect-files`. The host
+keeps its copies, so `--collect-remove` cannot be combined with it.
+Cancellations never qualify. Successful jobs still use the list in their
+`--result` folder.
 
 ### Where a job starts
 
@@ -303,6 +331,24 @@ uv run reason8 jobs add --name resim-s3 --priority filler --host fractal --host 
 come to Fractal's `data/state-v8` when the job also writes the list of its
 games' files and declares it
 ([bringing outputs back](#bringing-outputs-back-to-fractal)).
+
+For partial recovery, the replay script can publish its file list with
+[`tools/replay_outputs.py`](../../tools/replay_outputs.py). On each attempt
+write fresh `batch.jsonl` from `headless batch` and `check.jsonl` from
+`headless tables --check` in `$REASON8_JOB_DIR/out`. Run the following step
+even when a replay fails, then preserve the batch's exit status:
+
+```sh
+uv run python tools/replay_outputs.py "$state" "$REASON8_JOB_DIR/out"
+```
+
+Use the absolute state folder as `$state`. The script needs the current
+`clean-games` table on that host. It writes `out/collect.txt` for clean games
+with successful playback and checked state. For older jobs, run it on the last
+attempt's saved reports before using `jobs set-collect`. Declare
+`--result out --collect "$state" state-v8 --collect-files out/collect.txt --collect-on-failure`.
+Before training, refresh the state checks on Fractal with
+`uv run reason8 clean-games --state-only`.
 
 Evaluation games go in as one job per seed, each writing to a fresh folder in
 its job folder: a game killed halfway leaves a folder `eval games` refuses to

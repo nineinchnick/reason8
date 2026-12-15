@@ -2,8 +2,8 @@
 
     uv run reason8 jobs collect                  # every host, before the MacBook leaves
     uv run reason8 jobs collect orb              # one host
-    uv run reason8 jobs collect 'resim-clean-orb-*'
-    uv run reason8 jobs set-collect 'resim-clean-orb-*' --collect state-v8 state-v8 \\
+    uv run reason8 jobs collect 'export-*'
+    uv run reason8 jobs set-collect 'export-*' --collect exports exports \\
         --collect-files out/collect.txt
 
 The dispatcher collects by itself (`reason8.jobs.collection`); ``collect`` is for when it
@@ -21,6 +21,10 @@ host, relative to its data folder (``data_directory`` in ``hosts.toml``, or its
 ``--collect-files LIST`` brings only the paths LIST names (relative to SOURCE, one a line),
 where LIST is a file the job leaves among its results (``--result``). ``--collect-remove``
 removes the host's copies once Fractal's are verified.
+
+With ``--collect-on-failure``, the last attempt can publish completed files even on a
+nonzero exit. The host must write LIST afresh in REASON8_JOB_DIR. Only listed files are
+collected. They stay on the host too. Cancelled jobs are excluded.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import argparse
 import signal
 import threading
 
-from reason8.jobs.collection import Collector, Declaration, needs_collection
+from reason8.jobs.collection import Collector, Declaration, pending_collections
 from reason8.jobs.dispatcher import add_root_argument
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root
@@ -63,6 +67,11 @@ def add_declaration_arguments(parser: argparse.ArgumentParser, required: bool = 
         help="only the paths this file of the job's results lists (one --collect only)",
     )
     parser.add_argument(
+        "--collect-on-failure",
+        action="store_true",
+        help="also collect files listed by the last attempt after a nonzero exit",
+    )
+    parser.add_argument(
         "--collect-remove",
         action="store_true",
         help="remove the host's copies once Fractal's are verified",
@@ -70,6 +79,8 @@ def add_declaration_arguments(parser: argparse.ArgumentParser, required: bool = 
 
 
 def declarations(args: argparse.Namespace) -> list[dict]:
+    if args.collect_on_failure and (not args.collect_files or args.collect_remove):
+        raise SystemExit("--collect-on-failure needs --collect-files and keeps the host copies")
     if args.collect_files and len(args.collect) != 1:
         raise SystemExit("--collect-files goes with exactly one --collect")
     try:
@@ -91,7 +102,7 @@ def run(args: argparse.Namespace) -> int:
     hosts = load_hosts(queue.root / "hosts.toml")
     host_names = [name for name in args.names if name in hosts]
     patterns = [name for name in args.names if name not in hosts]
-    pending = [job for job in queue.jobs("done") if needs_collection(job)]
+    pending = pending_collections(queue)
     if args.names:
         pending = [
             job
@@ -144,13 +155,14 @@ def run(args: argparse.Namespace) -> int:
 
 
 def run_set(args: argparse.Namespace) -> int:
-    """Declare what to collect for queued, running and done jobs by name pattern."""
+    """Declare outputs by name pattern, including failed jobs with --collect-on-failure."""
     queue = JobQueue(args.root or default_root())
     wanted = declarations(args)
-    changed = {"queued": 0, "running": 0, "done": 0}
+    changed = {"queued": 0, "running": 0, "done": 0, "failed": 0}
 
     def change(job: Job) -> None:
         job.collect = wanted
+        job.collect_on_failure = args.collect_on_failure
 
     for job in queue.jobs("queued"):
         if matches(job, args.patterns) and queue.update_queued(job.id, change):
@@ -165,18 +177,23 @@ def run_set(args: argparse.Namespace) -> int:
             change(current)
             queue.write("running", current)
         changed["running"] += 1
-    with queue.lock("done"):
-        for job in queue.jobs("done"):
-            if not matches(job, args.patterns):
-                continue
-            change(job)
-            queue.write("done", job)
-            changed["done"] += 1
+    for state in ("done", "failed"):
+        with queue.lock(state):
+            for job in queue.jobs(state):
+                if not matches(job, args.patterns):
+                    continue
+                was_enabled = job.can_collect_after_failure
+                change(job)
+                if state == "failed" and not (was_enabled or job.can_collect_after_failure):
+                    continue
+                queue.write(state, job)
+                changed[state] += 1
     if not any(changed.values()):
-        raise SystemExit(f"no queued, running or done job matches {', '.join(args.patterns)}")
+        raise SystemExit(f"no eligible job matches {', '.join(args.patterns)}")
     queue.log("collect set", patterns=args.patterns, declarations=wanted, **changed)
     print(
         f"collect set for {changed['queued']} queued, {changed['running']} running and"
         f" {changed['done']} done jobs"
+        + (f", {changed['failed']} failed jobs" if changed["failed"] else "")
     )
     return 0
