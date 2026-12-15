@@ -288,6 +288,9 @@ The models:
 - [`army-tilt.md`](research/army-tilt.md): the lane outcomes of the bot's own
   games, how noisy they are for the general's forward tilt, and the tilt's
   scale.
+- [`learned-retreat.md`](research/learned-retreat.md): what players and the
+  bot do in the seconds after an army unit is hit, and which label a learned
+  retreat should be trained on.
 - [`team-pings.md`](research/team-pings.md): how often players ping the map,
   their labels, and how pings follow threats and fights.
 - [`sharing-second-tier-builders.md`](research/sharing-second-tier-builders.md):
