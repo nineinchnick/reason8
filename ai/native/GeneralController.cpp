@@ -15,6 +15,7 @@
 #include "RetreatOrders.h"
 #include "Sha256.h"
 #include "TeamNews.h"
+#include "TacticalOfficer.h"
 
 #include "CircuitAI.h"
 #include "module/BuilderManager.h"
@@ -182,6 +183,9 @@ public:
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
 		learnedOn = learnedOn && ready && LoadRetreat();
+		if (learnedOn && !officer.Read(engine->SkirmishAI_OptionValues_getValueByKey(Id(), "tactical_officer"))) {
+			Log("invalid tactical_officer option");
+		}
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
@@ -213,6 +217,9 @@ public:
 		}
 		CloseMinutes(frame, control);
 		if (learnedOn && stateFrame >= 0 && stateFrame % RETREAT_CHECK_FRAMES == 0) {
+			if (officer.enabled && stateFrame % SECOND == 0) {
+				Direct(frame, control);
+			}
 			RateHits(frame, stateFrame, control);
 		}
 		bool tick = false;
@@ -254,6 +261,8 @@ public:
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
+				localHealth.erase(unitId);
+				contacts.erase(unitId);
 				if (const int since = retreats.Forget(unitId); since >= 0) {
 					retreatFrames += frame - since;
 					++retreatsLost;
@@ -320,6 +329,11 @@ public:
 			news::Boards().erase(allyTeam);
 		}
 		subscribed = false;
+		if (officer.enabled) {
+			Log("officer ticks " + std::to_string(officerTicks) + " max_ms " + std::to_string(officerMax)
+				+ " local " + std::to_string(localStarts) + " move " + std::to_string(actions[0])
+				+ " advance " + std::to_string(actions[1]) + " focus " + std::to_string(actions[2]));
+		}
 		if (learnedOn) {
 			retreatFrames += retreats.Frames(frame);
 			double sumMs = 0., maxMs = 0.;
@@ -961,6 +975,99 @@ private:
 		}
 	}
 
+	void Direct(int frame, ArmyControl& control)
+	{
+		const auto started = std::chrono::steady_clock::now();
+		contacts.clear();
+		const auto neighbours = RetreatNeighbours();
+		Gesture move, advance, focus;
+		advance.command = Gesture::Command::ATTACK_MOVE;
+		focus.command = Gesture::Command::ATTACK;
+		for (const int id : control.Units()) {
+			const auto& type = RetreatTypeOf(Engine()->Unit_getDef(Id(), id));
+			if (type.classIndex < 1 || type.classIndex > 3 || type.range <= 0.f) {
+				continue;
+			}
+			auto* unit = circuit->GetTeamUnit(id);
+			if (unit == nullptr) {
+				continue;
+			}
+			float position[3];
+			Engine()->Unit_getPos(Id(), id, position);
+			Gesture::Order order{id, position[0], position[2]};
+			const auto& contact = contacts[id] = Observe(order, type, neighbours);
+			if (!officer.engage || retreats.Contains(id) || GovernorHolds(Id(), id)
+				|| contact.distance > std::max(type.range + 150.f, 600.f)) {
+				continue;
+			}
+			const auto action = contact.Choose(officer, type.range, unit->GetHealthPercent(), unit->IsWeaponReady(frame), order);
+			if (action == Gesture::Command::ATTACK) {
+				if (focus.target < 0) {
+					focus.target = contact.target;
+				}
+				if (focus.target == contact.target) {
+					focus.orders.push_back(order);
+				}
+			} else if (action == Gesture::Command::MOVE) {
+				move.orders.push_back(order);
+			} else {
+				advance.orders.push_back(order);
+			}
+		}
+		for (const Gesture* gesture : {&move, &focus, &advance}) {
+			if (gesture->orders.empty()) {
+				continue;
+			}
+			for (const auto& order : control.Give(*gesture)) {
+				sentTo.erase(order.unitId);
+				lastOrder[order.unitId] = frame;
+				++actions[static_cast<std::size_t>(gesture->command)];
+			}
+		}
+		const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+		officerMax = std::max(officerMax, elapsed);
+		++officerTicks;
+	}
+
+	tactical::Contact Observe(const Gesture::Order& own, const retreat::UnitType& type,
+		const std::vector<retreat::Neighbour>& neighbours) const
+	{
+		tactical::Contact contact;
+		for (const auto& other : neighbours) {
+			const float dx = other.x - own.x, dz = other.z - own.z;
+			const float distance = std::sqrt(dx * dx + dz * dz);
+			if (other.side) {
+				if (other.unitId != own.unitId && distance <= retreat::RADIUS) {
+					contact.friendly += other.metal;
+					contact.supportX += dx * other.metal;
+					contact.supportZ += dz * other.metal;
+				}
+				continue;
+			}
+			const auto& enemy = RetreatTypeOf(Engine()->Unit_getDef(Id(), other.unitId));
+			contact.clearance = std::min(contact.clearance, distance - enemy.range);
+			if (distance <= retreat::RADIUS) {
+				contact.enemy += other.metal;
+			}
+			if (distance < contact.distance) {
+				contact.x = other.x;
+				contact.z = other.z;
+				contact.distance = distance;
+				contact.enemyRange = enemy.range;
+			}
+			if (distance > type.range || enemy.health <= 0.f) {
+				continue;
+			}
+			const float health = Engine()->Unit_getHealth(Id(), other.unitId);
+			if (health > 0.f && health < contact.targetHealth) {
+				contact.targetHealth = health;
+				contact.targetFraction = health / enemy.health;
+				contact.target = other.unitId;
+			}
+		}
+		return contact;
+	}
+
 	/* Whether the unit is still going back: at over 98% health it is matched
 	 * again, as BARb's fighters rejoin. */
 	bool Retreating(int unitId, circuit::CCircuitUnit& unit, int frame)
@@ -968,7 +1075,12 @@ private:
 		if (!retreats.Contains(unitId)) {
 			return false;
 		}
-		if (unit.GetHealthPercent() > RETURN_HEALTH) {
+		const auto local = localHealth.find(unitId);
+		const bool recovered = local != localHealth.end() && !GovernorHolds(Id(), unitId)
+			&& !hits.at(unitId).Hit(frame - 1) && contacts.count(unitId) && (contacts.at(unitId).Safe()
+				|| (unit.GetHealthPercent() > local->second && unit.GetHealthPercent() * 100 >= officer.recovery));
+		if (recovered || unit.GetHealthPercent() > RETURN_HEALTH) {
+			localHealth.erase(unitId);
 			retreatFrames += frame - retreats.End(unitId);
 			++retreatsReturned;
 		}
@@ -980,6 +1092,18 @@ private:
 	 * it is out of the matching until it is repaired. */
 	void SendBack(int unitId, circuit::CCircuitUnit& unit, Gesture& gesture)
 	{
+		localHealth.erase(unitId);
+		const auto contact = contacts.find(unitId);
+		if (contact != contacts.end()) {
+			float position[3];
+			Engine()->Unit_getPos(Id(), unitId, position);
+			Gesture::Order order{unitId, position[0], position[2]};
+			if (contact->second.PullBack(officer, order)) {
+				localHealth[unitId] = unit.GetHealthPercent();
+				gesture.orders.push_back(order);
+				return;
+			}
+		}
 		springai::AIFloat3 haven = circuit->GetFactoryManager()->GetClosestHaven(&unit);
 		if (!::geom::is_valid(haven)) {
 			haven = circuit->GetSetupManager()->GetBasePos();
@@ -991,6 +1115,7 @@ private:
 	{
 		lastOrder[unitId] = frame;
 		++retreatsStarted;
+		localStarts += localHealth.count(unitId);
 		assigned.erase(unitId);
 		sentTo.erase(unitId);
 		Resolve(unitId, &GestureState::replaced);
@@ -1482,6 +1607,12 @@ private:
 	std::vector<Happening> happenings;            // the last EVENT_FRAMES
 	long newsRead = 0;
 	std::unordered_map<int, int> assigned;        // each unit's cell at the last decision
+	tactical::Policy officer;
+	std::unordered_map<int, tactical::Contact> contacts;
+	std::unordered_map<int, float> localHealth;
+	std::array<long, 3> actions{};
+	long localStarts = 0, officerTicks = 0;
+	double officerMax = 0.;
 	retreat::Orders retreats;
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0, retreatsFailed = 0;
 	long long retreatFrames = 0;

@@ -216,6 +216,7 @@ native_sources=(
 	"$here/GeneralInputs.h"
 	"$here/RetreatInputs.h"
 	"$here/RetreatOrders.h"
+	"$here/TacticalOfficer.h"
 	"$here/GeneralController.h"
 	"$here/GeneralController.cpp"
 	"$ort_dir/include/onnxruntime_c_api.h"

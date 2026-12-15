@@ -228,6 +228,13 @@ local options = {
 		def = 'learned',
 	},
 	{
+		key = 'tactical_officer',
+		name = 'Tactical officer',
+		desc = 'With the learned retreat, off or mode.distance.recovery.spacing.focus. Mode local changes retreat only. Full adds engagement. Distance in map units, remaining values in percent.',
+		type = 'string',
+		def = 'off',
+	},
+	{
 		key = 'general_retreat_cut',
 		name = 'General\'s retreat cut',
 		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',

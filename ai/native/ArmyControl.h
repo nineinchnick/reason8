@@ -76,7 +76,7 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
  * one action of the budget (ADR 0004), as a player's click to a selection or
  * a formation move. */
 struct Gesture {
-	enum class Command { MOVE, ATTACK_MOVE };
+	enum class Command { MOVE, ATTACK_MOVE, ATTACK };
 	struct Order {
 		int unitId = -1;
 		float x = 0.f;
@@ -84,6 +84,7 @@ struct Gesture {
 	};
 
 	Command command = Command::MOVE;
+	int target = -1;  // one target per attack gesture
 	bool queued = false;  // with shift: after the units' current orders
 	std::vector<Order> orders;
 };

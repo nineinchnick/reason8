@@ -8,6 +8,7 @@
 
 #include "RetreatInputs.h"
 #include "RetreatOrders.h"
+#include "TacticalOfficer.h"
 
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,39 @@ void Expect(bool condition, const std::string& what, int line)
 }
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+void TestOfficer()
+{
+	using namespace reason8;
+	tactical::Policy policy;
+	EXPECT(policy.Read(nullptr) && !policy.enabled);
+	EXPECT(!policy.Read("full.300.65.90.60x"));
+	EXPECT(!policy.Read("local.0.65.90.60"));
+	EXPECT(policy.Read("local.300.65.90.60") && !policy.engage);
+	tactical::Contact contact;
+	Gesture::Order order{1, 200.f, 100.f};
+	EXPECT(!contact.PullBack(policy, order));
+	contact.distance = 100.f;
+	contact.x = 300.f;
+	contact.z = 100.f;
+	contact.clearance = -100.f;
+	contact.enemyRange = 200.f;
+	contact.friendly = 100.f;
+	contact.supportX = -10000.f;
+	contact.supportZ = 10000.f;
+	EXPECT(contact.PullBack(policy, order));
+	EXPECT(order.x < 200.f && order.z > 100.f);
+	EXPECT(std::abs(std::hypot(order.x - 200.f, order.z - 100.f) - 300.f) < 0.001f);
+	EXPECT(policy.Read("full.300.65.90.60") && policy.engage);
+	order = {1, 200.f, 100.f};
+	EXPECT(contact.Choose(policy, 300.f, 1.f, true, order) == Gesture::Command::MOVE);
+	EXPECT(order.x == 30.f && order.z == 100.f);
+	contact.target = 3;
+	contact.targetFraction = 0.5f;
+	EXPECT(contact.Choose(policy, 100.f, 1.f, true, order) == Gesture::Command::ATTACK);
+	EXPECT(contact.Choose(policy, 100.f, 1.f, false, order) == Gesture::Command::ATTACK_MOVE);
+	EXPECT(policy.Read("off") && !policy.enabled);
+}
 
 void TestDispatch()
 {
@@ -258,6 +292,7 @@ void TestNames()
 
 int main()
 {
+	TestOfficer();
 	TestDispatch();
 	TestCut();
 	TestDamageAndEpisodes();

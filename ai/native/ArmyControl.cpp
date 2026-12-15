@@ -15,6 +15,8 @@
 #include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
+#include "unit/enemy/EnemyUnit.h"
+#include "Unit.h"
 
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
@@ -136,7 +138,13 @@ public:
 			}
 			rejectedUnit = -1;
 			try {
-				if (gesture.command == Gesture::Command::ATTACK_MOVE) {
+				if (gesture.command == Gesture::Command::ATTACK) {
+					const auto* target = circuit->GetEnemyInfo(gesture.target);
+					if (target == nullptr || target->GetUnit() == nullptr) {
+						continue;
+					}
+					unit->GetUnit()->Attack(target->GetUnit(), options, frame + 2 * FRAMES_PER_SECOND);
+				} else if (gesture.command == Gesture::Command::ATTACK_MOVE) {
 					unit->CmdFightTo(place, options, INT_MAX);
 				} else {
 					unit->CmdMoveTo(place, options, INT_MAX);
@@ -152,7 +160,8 @@ public:
 		++totals.gestures;
 		totals.ordersGiven += static_cast<int>(given.size());
 		Event(events::Kind::control_gesture, frame)
-			.Str("command", gesture.command == Gesture::Command::ATTACK_MOVE ? "attack_move" : "move")
+			.Str("command", gesture.command == Gesture::Command::ATTACK ? "attack" :
+				gesture.command == Gesture::Command::ATTACK_MOVE ? "attack_move" : "move")
 			.Bool("queued", gesture.queued)
 			.Int("orders", static_cast<long>(gesture.orders.size()))
 			.Int("given", static_cast<long>(given.size()))
