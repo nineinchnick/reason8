@@ -22,3 +22,16 @@ def test_export_preserves_the_predictions_for_missing_and_observed_health():
         atol=retreat.MARGIN_TOLERANCE,
     )
     assert retreat.DEFAULT_CUT == 0.80
+
+
+def test_health_handles_fewer_than_300_rounds():
+    rows = np.zeros((30, len(retreat.INPUTS)), dtype=np.float32)
+    training = xgboost.DMatrix(rows, label=np.tile([0, 1], 15), nthread=1)
+    model = xgboost.train({"objective": "binary:logistic", "nthread": 1}, training, 5)
+    curve = {
+        "train": {"logloss": [0.69, 0.65, 0.62, 0.60, 0.59]},
+        "held_out": {"logloss": [0.70, 0.67, 0.65, 0.64, 0.63]},
+    }
+    summary = retreat.health(model, curve, pl.DataFrame({"x": range(30)}))
+    assert summary["rounds"] == 5
+    assert summary["held_out_loss_at_100_300_600"] == [0.63, 0.63, 0.63]

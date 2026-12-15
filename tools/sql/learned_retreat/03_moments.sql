@@ -28,7 +28,7 @@ join read_parquet(getvariable('teams_file')) as team using (game, team);
 create or replace view moments as
 select *,
     home_distance / nullif(home_distance + enemy_home_distance, 0) as front,
-    with_unit_metal / (with_unit_metal + seen_enemy_metal) as seen_balance,
+    with_unit_metal / nullif(with_unit_metal + seen_enemy_metal, 0) as seen_balance,
     list_position(getvariable('classes'), class) as class_index,
     coalesce(death_frame > frame + 60 and death_frame <= frame + getvariable('risk_frames'),
         false) as risk

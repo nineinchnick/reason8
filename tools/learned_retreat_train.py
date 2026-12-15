@@ -96,29 +96,33 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     players = moments(args.folder / args.players)
-    held_out = players["split"] != "train"
-    train, test = players.filter(~held_out), players.filter(held_out)
+    train = players.filter(pl.col("split") == "train")
+    validation = players.filter(pl.col("split") == "validation")
+    test = players.filter(pl.col("split") == "test")
     report = {"games": games_by_map(players)}
     print(json.dumps(report["games"], indent=1))
-    fit_train, fit_test = stayed(train), stayed(test)
+    fit_train, fit_val, fit_test = stayed(train), stayed(validation), stayed(test)
     report["rows"] = {
         "train_moments": len(train),
         "train_stayed": len(fit_train),
-        "held_out_stayed": len(fit_test),
-        "held_out_rate": round(float(fit_test["risk"].mean()), 4),
+        "validation_stayed": len(fit_val),
+        "test_stayed": len(fit_test),
+        "validation_rate": round(float(fit_val["risk"].mean()), 4),
+        "test_rate": round(float(fit_test["risk"].mean()), 4),
     }
     models = {}
     for depth in DEPTHS:
         started = time.time()
-        model, curve = fit(fit_train, fit_test, depth, args.device)
+        model, curve = fit(fit_train, fit_val, depth, args.device)
         models[depth] = model
         report[f"depth {depth}"] = {
             "seconds": round(time.time() - started),
             **health(model, curve, fit_train),
+            "validation": scores(model, fit_val),
             **scores(model, fit_test),
         }
         print(depth, json.dumps(report[f"depth {depth}"], indent=1))
-    losses = {depth: report[f"depth {depth}"]["held_out_logloss"] for depth in DEPTHS}
+    losses = {depth: report[f"depth {depth}"]["validation"]["held_out_logloss"] for depth in DEPTHS}
     chosen = DEPTHS[-1] if losses[DEPTHS[0]] - losses[DEPTHS[-1]] > SAME_LOSS else DEPTHS[0]
     report["chosen_depth"] = chosen
     report["export"] = export(models[chosen], fit_test, args)
@@ -218,7 +222,7 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args) -> dict:
     margins = tree_margins(document, sample)
     expected = model.inplace_predict(sample, predict_type="margin")
     worst = float(np.max(np.abs(margins - expected)))
-    if worst > MARGIN_TOLERANCE:
+    if not (worst <= MARGIN_TOLERANCE):
         raise ValueError(f"the exported trees' margins are off XGBoost's by {worst}")
     out = args.out
     if out.resolve() == args.general.resolve():
@@ -364,9 +368,12 @@ def health(model, curve: dict, train: pl.DataFrame, metric: str = "logloss") -> 
         "rounds": len(test_loss),
         "best_round": best + 1,
         "held_out_loss_at_100_300_600": [
-            round(test_loss[index], 4) for index in (99, 299, len(test_loss) - 1)
+            round(test_loss[min(index, len(test_loss) - 1)], 4)
+            for index in (99, 299, len(test_loss) - 1)
         ],
-        "held_out_gain_last_100_rounds": round(test_loss[-101] - test_loss[-1], 5),
+        "held_out_gain_last_100_rounds": round(
+            test_loss[max(0, len(test_loss) - 101)] - test_loss[-1], 5
+        ),
         "train_loss_end": round(train_loss[-1], 4),
         "held_out_loss_end": round(test_loss[-1], 4),
         "nodes": parameters,

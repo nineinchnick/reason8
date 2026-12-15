@@ -183,7 +183,12 @@ def check(directory: Path) -> dict:
     manifest = json.loads((directory / "manifest.json").read_text())
     if manifest["format"] != FORMAT:
         raise ValueError(f"{directory}: not an army general export")
-    for entry in (manifest["general"], manifest["unit_classes"], manifest["maps"]):
+    for entry in (
+        manifest["general"],
+        manifest["unit_classes"],
+        manifest["maps"],
+        manifest["vectors"],
+    ):
         if file_sha256(directory / entry["file"]) != entry["sha256"]:
             raise ValueError(f"{entry['file']}: SHA-256 differs from the manifest")
     vectors = json.loads((directory / "vectors.json").read_text())

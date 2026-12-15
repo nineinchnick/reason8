@@ -189,11 +189,11 @@ select
     recent.death_frame,
     -- How far the unit got from where its attacker stood, and toward its own start.
     sqrt(
-        (later.x_10s - coalesce(attacker.attacker_x, own_start.x)) ^ 2
-        + (later.z_10s - coalesce(attacker.attacker_z, own_start.z)) ^ 2
+        (later.x_10s - coalesce(attacker.attacker_x, hit.x)) ^ 2
+        + (later.z_10s - coalesce(attacker.attacker_z, hit.z)) ^ 2
     ) - sqrt(
-        (hit.x - coalesce(attacker.attacker_x, own_start.x)) ^ 2
-        + (hit.z - coalesce(attacker.attacker_z, own_start.z)) ^ 2
+        (hit.x - coalesce(attacker.attacker_x, hit.x)) ^ 2
+        + (hit.z - coalesce(attacker.attacker_z, hit.z)) ^ 2
     ) as away_10s,
     sqrt((hit.x - own_start.x) ^ 2 + (hit.z - own_start.z) ^ 2)
         - sqrt((later.x_10s - own_start.x) ^ 2 + (later.z_10s - own_start.z) ^ 2)
