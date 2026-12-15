@@ -53,6 +53,12 @@ constexpr const char* GENERAL_TILT_SCALE_OPTION = "general_tilt_scale";
  * BARb's retreat threshold of its type back to a haven, out of the matching
  * until it is repaired. */
 constexpr const char* GENERAL_DIAGNOSTIC_OPTION = "general_diagnostic";
+/* `learned` sends a hit unit whose risk of dying, by the trees in the
+ * general's folder, is at or above the cut back to a haven, out of the
+ * matching until it is repaired; off by default. */
+constexpr const char* GENERAL_RETREAT_OPTION = "general_retreat";
+/* The learned retreat's cut: empty takes the manifest's. */
+constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
 
 /* Hands the army of an AI in `general` mode to the general; does nothing in
  * the other modes. */

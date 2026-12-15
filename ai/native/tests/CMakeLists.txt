@@ -69,6 +69,7 @@ add_native_test(
 add_native_test(test_army_state USES_JSON)
 add_native_test(test_army_control)
 add_native_test(test_team_pings USES_JSON)
+add_native_test(test_retreat_inputs)
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.

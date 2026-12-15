@@ -37,6 +37,11 @@
 --   general_diagnostic   A diagnostic for the general, not for play: off (the
 --                        default) or retreat (hurt units go back to a haven
 --                        by BARb's threshold until repaired).
+--   general_retreat      off (the default) or learned: a hit unit whose risk
+--                        of dying, by the trees of the general's folder, is
+--                        at or above the cut goes back to a haven until
+--                        repaired; replaces general_diagnostic's retreat.
+--   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -281,6 +286,20 @@ local options = {
 		desc = 'A diagnostic for the army\'s general, not for play: off leaves the matching as it is, retreat sends a unit at or under BARb\'s retreat health for its type back to a haven, out of the matching until it is repaired.\nkey: general_diagnostic',
 		type = 'string',
 		def = 'off',
+	},
+	{
+		key = 'general_retreat',
+		name = 'General\'s retreat',
+		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',
+		type = 'string',
+		def = 'off',
+	},
+	{
+		key = 'general_retreat_cut',
+		name = 'General\'s retreat cut',
+		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
+		type = 'string',
+		def = '',
 	},
 	{
 		key = 'team_pings',

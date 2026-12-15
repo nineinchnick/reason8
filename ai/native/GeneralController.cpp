@@ -3,6 +3,7 @@
 #include "GeneralController.h"
 
 #include "ArmyControl.h"
+#include "ArmyTrees.h"
 #include "ControlInputs.h"
 #include "ControlSetup.h"
 #include "Events.h"
@@ -11,6 +12,7 @@
 #include "Model.h"
 #include "OnnxModel.h"
 #include "PlayerController.h"
+#include "RetreatInputs.h"
 #include "Sha256.h"
 #include "TeamNews.h"
 
@@ -58,8 +60,12 @@ constexpr int HORIZONS = 3;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 /* A unit with no order for this long counts as idle in the minute's line. */
 constexpr int IDLE_FRAMES = 60 * SECOND;
-/* How often the diagnostic retreat looks at the army's health: BARb looks on every hit. */
+/* How often the diagnostic retreat looks at the army's health (BARb looks on
+ * every hit), and the learned one rates the hit units. */
 constexpr int RETREAT_CHECK_FRAMES = SECOND / 2;
+/* A unit going back is matched again over this share of its health, as BARb's
+ * fighters rejoin (a stopgap for both retreats). */
+constexpr float RETURN_HEALTH = 0.98f;
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
 /* Enemy army in sight within this of a threat's first event is its size
@@ -164,6 +170,10 @@ public:
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
 		const char* diagnostic = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_DIAGNOSTIC_OPTION);
 		retreatOn = diagnostic != nullptr && std::strcmp(diagnostic, "retreat") == 0;
+		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
+		learnedOn = retreatMode != nullptr && std::strcmp(retreatMode, "learned") == 0;
+		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
+		unknownDiagnostic = diagnostic != nullptr && *diagnostic != '\0' && !retreatOn && std::strcmp(diagnostic, "off") != 0;
 		const char* script = engine->Game_getSetupScript(Id());
 		tilt.Seed(GameSeed(script) * 1000003ull + static_cast<std::uint64_t>(circuit->GetTeamId()));
 		allyTeam = engine->Game_getMyAllyTeam(Id());
@@ -176,6 +186,17 @@ public:
 		ready = LoadModel() && SetUpMap() && ReadTilt();
 		if (ready) {
 			LogModels();
+		}
+		if (unknownRetreat) {
+			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
+		}
+		if (unknownDiagnostic) {
+			Notice("general_diagnostic_unknown", "unknown value of the AI option general_diagnostic: it is off");
+		}
+		learnedOn = learnedOn && ready && LoadRetreat();
+		if (learnedOn && retreatOn) {
+			Notice("general_retreat_replaces", "the learned retreat replaces the diagnostic one: BARb's threshold sends no unit back");
+			retreatOn = false;
 		}
 	}
 
@@ -204,6 +225,9 @@ public:
 		CloseMinutes(frame, control);
 		if (retreatOn && frame % RETREAT_CHECK_FRAMES == 0) {
 			Retreat(frame, control);
+		}
+		if (learnedOn && stateFrame >= 0 && stateFrame % RETREAT_CHECK_FRAMES == 0) {
+			RateHits(frame, stateFrame, control);
 		}
 		bool tick = false;
 		unsigned kinds = 0;
@@ -242,6 +266,7 @@ public:
 				assigned.erase(unitId);
 				sentTo.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
+				hits.erase(unitId);
 				if (const auto since = retreatingSince.find(unitId); since != retreatingSince.end()) {
 					retreatFrames += frame - since->second;
 					++retreatsLost;
@@ -264,22 +289,54 @@ public:
 		Sighted(enemyId, frame);
 	}
 
+	/* Enemy damage to a unit the learned retreat rates, as the state export
+	 * counts it: no paralysis, and not by the team or its allies. An attacker
+	 * out of sight is -1 to the AI; a weapon's hit then counts as the enemy's. */
+	void UnitDamaged(const UnitDamage& damage, int frame) override
+	{
+		if (!learnedOn || damage.paralyzer || !(damage.damage > 0.f)) {
+			return;
+		}
+		const auto found = hits.find(damage.unitId);  // the task's units RateHits looks at
+		if (found == hits.end()) {
+			return;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		const bool enemy = damage.attackerId >= 0
+			? engine->Unit_getAllyTeam(Id(), damage.attackerId) != allyTeam && engine->Unit_getTeam(Id(), damage.attackerId) != gaiaTeam
+			: damage.weaponDefId >= 0;
+		if (enemy) {
+			found->second.Damaged(frame, damage.damage);
+		}
+	}
+
 	void OrderSent(int unitId, int /*frame*/) override { Resolve(unitId, &GestureState::sentLater); }
 
 	void Release(int frame) override
 	{
-		if (retreatOn) {
+		if (retreatOn || learnedOn) {
 			long stillRetreating = 0;
 			for (const auto& [unitId, since] : retreatingSince) {
 				retreatFrames += frame - since;
 				++stillRetreating;
+			}
+			double sumMs = 0., maxMs = 0.;
+			for (const double ms : retreatMs) {
+				sumMs += ms;
+				maxMs = std::max(maxMs, ms);
 			}
 			Event(events::Kind::general_retreats, frame)
 				.Int("started", retreatsStarted)
 				.Int("returned", retreatsReturned)
 				.Int("lost", retreatsLost)
 				.Int("at_end", stillRetreating)
-				.Num("unit_seconds", static_cast<double>(retreatFrames) / SECOND);
+				.Num("unit_seconds", static_cast<double>(retreatFrames) / SECOND)
+				.Str("trigger", learnedOn ? "learned" : "rule")
+				.Num("cut", learnedOn ? static_cast<double>(retreatCut) : 0.)
+				.Int("checks", static_cast<long>(retreatMs.size()))
+				.Int("rated", ratedHits)
+				.Num("mean_ms", retreatMs.empty() ? 0. : sumMs / static_cast<double>(retreatMs.size()))
+				.Num("max_ms", maxMs);
 		}
 		if (decisionMs.empty()) {
 			return;
@@ -958,7 +1015,7 @@ private:
 		if (since == retreatingSince.end()) {
 			return false;
 		}
-		if (unit.GetHealthPercent() > 0.98f) {
+		if (unit.GetHealthPercent() > RETURN_HEALTH) {
 			retreatFrames += frame - since->second;
 			++retreatsReturned;
 			retreatingSince.erase(since);
@@ -985,6 +1042,228 @@ private:
 		if (!type->IsAbleToFly() && !unit.IsAttrNoRepair()) {
 			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, &unit));
 		}
+	}
+
+	/* The learned retreat's trees and unit table (the manifest's `retreat`),
+	 * the cut and the starts; false, with a notice, when one is missing or the
+	 * trees read other inputs than this library builds: no unit is then sent
+	 * back. */
+	bool LoadRetreat()
+	{
+		const std::string folder = Folder();
+		const Json::Value& entry = manifest["retreat"];
+		std::string error;
+		Json::Value units;
+		for (const char* key : {"trees", "units"}) {
+			const std::string file = entry[key]["file"].asString();
+			if (file.empty() || HashOf(folder + "/" + file).sha256 != entry[key]["sha256"].asString()) {
+				Notice("general_retreat_unreadable", "the learned retreat's " + std::string(key)
+					+ " are not the ones the general's manifest names: no unit goes back");
+				return false;
+			}
+		}
+		if (!retreatTrees.Load(folder + "/" + entry["trees"]["file"].asString(), error)
+			|| !ReadJson(folder + "/" + entry["units"]["file"].asString(), units, error)) {
+			Notice("general_retreat_unreadable", "cannot read the learned retreat: " + error + "; no unit goes back");
+			return false;
+		}
+		if (!retreat::SameInputs(retreatTrees.Inputs())) {
+			Notice("general_retreat_unknown", "the learned retreat's trees read other inputs than this library builds: no unit goes back");
+			return false;
+		}
+		if (!entry["cut"].isNumeric()) {
+			Notice("general_retreat_unknown", "the learned retreat's manifest gives no cut: no unit goes back");
+			return false;
+		}
+		retreatCut = entry["cut"].asFloat();
+		const char* cut = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_CUT_OPTION);
+		if (cut != nullptr && *cut != '\0') {
+			char* end = nullptr;
+			const double parsed = std::strtod(cut, &end);
+			if (end == cut || *end != '\0' || !std::isfinite(parsed)) {
+				Notice("general_retreat_unknown", std::string("unknown value of the AI option general_retreat_cut: ") + cut);
+				return false;
+			}
+			retreatCut = static_cast<float>(parsed);
+		}
+		if (!(retreatCut > 0.f && retreatCut <= 1.f)) {
+			Notice("general_retreat_unknown", "the learned retreat's cut " + std::to_string(retreatCut)
+				+ " is not a risk above 0 and up to 1: no unit goes back");
+			return false;
+		}
+		ReadRetreatTypes(units);
+		int enemies = 0;
+		float enemyX = 0.f, enemyZ = 0.f;
+		for (const Start& start : starts) {
+			if (start.team == Team()) {
+				homes.ownX = start.x;
+				homes.ownZ = start.z;
+			} else if (start.allyTeam != allyTeam) {
+				enemyX += start.x;
+				enemyZ += start.z;
+				++enemies;
+			}
+		}
+		if (enemies > 0) {
+			homes.enemyX = enemyX / static_cast<float>(enemies);
+			homes.enemyZ = enemyZ / static_cast<float>(enemies);
+		}
+		Log("the learned retreat sends a hit unit back at a risk of dying of " + std::to_string(retreatCut)
+			+ " or more, by " + std::to_string(retreatTrees.TreeCount()) + " trees; where it goes and when it returns are BARb's rule's (stopgaps)");
+		return true;
+	}
+
+	/* Every unit def of the trees' unit table: [class, metal, health, speed,
+	 * range] by name, the class's index among `classes` from 1, 0 for one the
+	 * trees do not rate. */
+	void ReadRetreatTypes(const Json::Value& units)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int defs = engine->getUnitDefs(Id(), nullptr, 0);
+		std::vector<int> ids(static_cast<std::size_t>(std::max(defs, 0)));
+		engine->getUnitDefs(Id(), ids.data(), defs);
+		for (const int defId : ids) {
+			const char* name = engine->UnitDef_getName(Id(), defId);
+			const Json::Value& entry = units["units"][name == nullptr ? "" : name];
+			if (!entry.isObject()) {
+				continue;
+			}
+			retreat::UnitType type;
+			const std::string cls = entry["class"].asString();
+			type.defence = cls == "defence";
+			type.army = !type.defence;
+			for (Json::ArrayIndex index = 0; index < units["classes"].size(); ++index) {
+				type.classIndex = units["classes"][index].asString() == cls ? static_cast<int>(index) + 1 : type.classIndex;
+			}
+			type.metal = entry["metal"].asFloat();
+			type.health = entry["health"].asFloat();
+			type.speed = entry["speed"].asFloat();
+			type.range = entry["range"].asFloat();
+			retreatTypes[defId] = type;
+		}
+	}
+
+	const retreat::UnitType& RetreatTypeOf(int defId) const
+	{
+		static const retreat::UnitType none;
+		const auto found = retreatTypes.find(defId);
+		return found == retreatTypes.end() ? none : found->second;
+	}
+
+	/* The learned retreat, the trigger of a stopgap for the officer: each half
+	 * second every ground or naval army unit of the task hit in the last second
+	 * gets its risk of dying in the next 20 s from the trees, and at or above
+	 * the cut goes back. Where it goes and when it returns stay the diagnostic
+	 * rule's (SendBack, Retreating), stopgaps too. */
+	void RateHits(int frame, int stateFrame, ArmyControl& control)
+	{
+		const auto started = std::chrono::steady_clock::now();
+		const SSkirmishAICallback* engine = Engine();
+		const bool second = stateFrame % retreat::SECOND_FRAMES == 0;
+		struct Hit {
+			int unitId;
+			int defId;
+			int healthPct;
+			circuit::CCircuitUnit* unit;
+		};
+		std::vector<Hit> rated;
+		for (const int unitId : control.Units()) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || RetreatTypeOf(defId).classIndex == 0 || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			circuit::CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit == nullptr) {
+				continue;
+			}
+			const int healthPct = reason8::control::ExportHealth(engine->Unit_getHealth(Id(), unitId), engine->Unit_getMaxHealth(Id(), unitId));
+			retreat::UnitHits& unitHits = hits[unitId];
+			unitHits.Health(stateFrame, healthPct);
+			if (second) {
+				unitHits.Second(stateFrame);
+			}
+			unitHits.Forget(stateFrame);
+			if (Retreating(unitId, *unit, frame) || !unitHits.Hit(stateFrame)) {
+				continue;
+			}
+			rated.push_back({unitId, defId, healthPct, unit});
+		}
+		if (rated.empty()) {
+			retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+			return;
+		}
+		const std::vector<retreat::Neighbour> neighbours = RetreatNeighbours();
+		Gesture gesture;
+		gesture.command = Gesture::Command::MOVE;
+		for (const Hit& hit : rated) {
+			const retreat::UnitHits& unitHits = hits[hit.unitId];
+			float position[3];
+			engine->Unit_getPos(Id(), hit.unitId, position);
+			retreat::Moment moment;
+			moment.frame = stateFrame;
+			moment.x = ExportPlace(position[0]);
+			moment.z = ExportPlace(position[2]);
+			moment.healthPct = hit.healthPct;
+			moment.healthBefore = unitHits.HealthBefore(stateFrame);
+			moment.damage1s = unitHits.DamageIn(stateFrame - retreat::SECOND_FRAMES, stateFrame);
+			moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
+			moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
+			const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours);
+			const retreat::Row row = retreat::Inputs(moment, RetreatTypeOf(hit.defId), around, homes);
+			const float risk = retreatTrees.Probability(row);
+			++ratedHits;
+			if (logInputs) {
+				Event(events::Kind::general_retreat_inputs, frame)
+					.Int("moment", stateFrame)
+					.Int("unit", hit.unitId)
+					.Num("risk", risk)
+					.Items("inputs", row);
+			}
+			// NaN stays; so does a unit at the return's health, which would be
+			// matched again at the next check
+			if (!(risk >= retreatCut) || hit.unit->GetHealthPercent() > RETURN_HEALTH) {
+				continue;
+			}
+			SendBack(hit.unitId, *hit.unit, frame, gesture);
+		}
+		if (!gesture.orders.empty()) {
+			control.Give(gesture);
+		}
+		retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+	}
+
+	/* What the learned retreat counts around a hit unit: the finished army of
+	 * the team and its allies, and the enemy's finished army and defences in
+	 * the team's sight, Gaia's left out. */
+	std::vector<retreat::Neighbour> RetreatNeighbours() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<retreat::Neighbour> neighbours;
+		const auto add = [&](int unitId, bool side) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			const retreat::UnitType& type = RetreatTypeOf(defId);
+			if (defId < 0 || (!type.army && !(type.defence && !side))) {
+				return;
+			}
+			if (engine->Unit_getHealth(Id(), unitId) <= 0.f || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				return;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			neighbours.push_back({unitId, engine->Unit_getTeam(Id(), unitId), side, type.army, ExportPlace(position[0]),
+				ExportPlace(position[2]), type.metal});
+		};
+		for (const int unitId : FriendlyUnits()) {
+			add(unitId, true);
+		}
+		std::vector<int> enemies(MAX_UNITS);
+		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		for (const int enemyId : enemies) {
+			if (engine->Unit_getTeam(Id(), enemyId) != gaiaTeam) {
+				add(enemyId, false);
+			}
+		}
+		return neighbours;
 	}
 
 	/* The army the matching places: the finished army units of the control
@@ -1244,6 +1523,15 @@ private:
 	std::unordered_map<int, int> retreatingSince;  // the frame each retreating unit was sent back
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0;
 	long long retreatFrames = 0;
+	bool learnedOn = false;
+	bool unknownRetreat = false, unknownDiagnostic = false;
+	ArmyTrees retreatTrees;
+	float retreatCut = 1.f;
+	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def
+	std::unordered_map<int, retreat::UnitHits> hits;          // the task's units the trees rate
+	retreat::Homes homes;
+	long ratedHits = 0;
+	std::vector<double> retreatMs;                            // each rating's time
 	std::unordered_map<int, SentTo> sentTo;       // where each unit's last order sent it
 	std::unordered_map<int, int> lastOrder;
 	std::unordered_map<int, int> idleSince;

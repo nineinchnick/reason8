@@ -542,7 +542,8 @@ void OpenEvents(const Governor& governor, const std::string& running, const std:
 		}
 	}
 	for (const char* key : {"command_budget", "reaction_delays", "skill", "batch_cap", "army_control", "other_as_fight", "clamp_game_time", "general_tilt",
-			"general_tilt_levels", "general_tilt_scale", "team_pings", "share_builders",
+			"general_tilt_levels", "general_tilt_scale", "general_diagnostic", "general_retreat", "general_retreat_cut",
+			"team_pings", "share_builders",
 			"log_inputs", "event_file"}) {
 		const char* value = inner->SkirmishAI_OptionValues_getValueByKey(id, key);
 		if (value != nullptr) {

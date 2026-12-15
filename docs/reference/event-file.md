@@ -171,7 +171,8 @@ The file and the AIs:
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
   `batch_cap`, `army_control`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`, `general_tilt`, `general_tilt_levels`, `general_tilt_scale`).
+  `event_file`, `general_tilt`, `general_tilt_levels`, `general_tilt_scale`,
+  `general_diagnostic`, `general_retreat`, `general_retreat_cut`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -641,3 +642,16 @@ the matching, a stopgap for the officer, that places the units by it:
 : At the end: `decisions`, `mean_ms`, `median_ms`, `p99_ms`, `max_ms`, `slow`,
   `gestures`, `orders`, `sent_at_once`, `held`, `sent_later`, `replaced`,
   `reassigned`, `first_orders`, `sent_elsewhere`, `sent_again`, `clamped`.
+
+`general_retreats`
+: At the end, with `general_diagnostic=retreat` or `general_retreat=learned`:
+  retreats `started`, `returned` (repaired to over 98% health), `lost` (the
+  unit died or left on the way back) and still going back `at_end`,
+  `unit_seconds` spent going back, the `trigger` (`rule` or `learned`), the
+  learned retreat's `cut`, its `checks` (one each half second), the hit units
+  it `rated`, and the `mean_ms` and `max_ms` of a check.
+
+`general_retreat_inputs`
+: With `general_retreat=learned` and `log_inputs` on, every rated unit:
+  `moment` (the state frame), `unit`, `risk` and `inputs`, the row the trees
+  read in `RetreatInputs.h`' order.

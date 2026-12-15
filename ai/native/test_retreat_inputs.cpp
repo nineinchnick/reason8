@@ -1,0 +1,185 @@
+/* Tests of RetreatInputs.h: the learned retreat's inputs, against values
+ * worked out by hand from tools/sql/learned_retreat. ai/native/test.sh
+ * compiles and runs it before the library is built; the general's retreat
+ * logs its rows with log_inputs on, which tools/learned_retreat_parity.py
+ * compares with the queries' over the game's state export.
+ *
+ * GPL-2.0-or-later. */
+
+#include "RetreatInputs.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace reason8::retreat;
+
+namespace {
+
+int failures = 0;
+
+void Expect(bool condition, const std::string& what, int line)
+{
+	if (!condition) {
+		if (failures < 20) {
+			std::fprintf(stderr, "test_retreat_inputs.cpp:%d: %s\n", line, what.c_str());
+		}
+		++failures;
+	}
+}
+
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+bool Near(double a, double b)
+{
+	return std::abs(a - b) <= 1e-5 * std::max(1., std::abs(b));
+}
+
+std::size_t At(const char* name)
+{
+	for (std::size_t index = 0; index < INPUTS; ++index) {
+		if (std::string(INPUT_NAMES[index]) == name) {
+			return index;
+		}
+	}
+	return INPUTS;
+}
+
+void Look(UnitHits& hits, int moment, int healthPct)
+{
+	hits.Health(moment, healthPct);
+	hits.Second(moment);
+}
+
+void TestDamageAndEpisodes()
+{
+	UnitHits hits;
+	Look(hits, 0, 100);
+	EXPECT(!hits.Hit(0));
+	hits.Damaged(30, 7.f);  // the second before: out of the window (30, 60]
+	hits.Damaged(31, 40.f);
+	hits.Damaged(60, 10.f);
+	hits.Damaged(61, 5.f);  // in the next second
+	EXPECT(Near(hits.DamageIn(30, 60), 50.));
+	EXPECT(hits.Hit(60));
+	Look(hits, 60, 80);
+	EXPECT(hits.FramesIntoEpisode(60) == 0);
+	hits.Health(75, 79);
+	Look(hits, 90, 78);
+	EXPECT(hits.FramesIntoEpisode(90) == 30);
+	EXPECT(hits.FramesIntoEpisode(105) == 45);  // between seconds: in the last second's fight
+	EXPECT(std::isnan(hits.HealthBefore(90)));
+	EXPECT(hits.HealthBefore(210) == 80.f);
+	EXPECT(hits.HealthBefore(225) == 79.f);  // a half second reads the check 5 s before
+	// a gap of exactly EPISODE_GAP frames goes on with the fight; one more starts a new one
+	hits.Damaged(90 + EPISODE_GAP, 1.f);
+	Look(hits, 90 + EPISODE_GAP, 70);
+	EXPECT(hits.FramesIntoEpisode(90 + EPISODE_GAP) == 30 + EPISODE_GAP);
+	const int later = 90 + 2 * EPISODE_GAP + SECOND_FRAMES;
+	hits.Damaged(later, 1.f);
+	Look(hits, later, 60);
+	EXPECT(hits.FramesIntoEpisode(later) == 0);
+	hits.Health(later + 15, 59);
+	hits.Forget(later + 15 + RECENT_FRAMES);  // keeps what that moment reads
+	EXPECT(hits.HealthBefore(later + 15 + RECENT_FRAMES) == 59.f);
+	EXPECT(Near(hits.DamageIn(0, later), 0.));
+	EXPECT(!hits.Empty());  // the fight is remembered
+}
+
+void TestAround()
+{
+	const std::vector<Neighbour> neighbours = {
+		{1, 0, true, true, 100.f, 100.f, 50.f},     // the hit unit itself
+		{2, 0, true, true, 500.f, 100.f, 60.f},     // own, 400 away
+		{3, 1, true, true, 100.f, 700.f, 70.f},     // an ally's, 600 away: in
+		{4, 1, true, true, 600.f, 600.f, 80.f},     // 707 away: out
+		{5, 2, false, true, 100.f, 300.f, 200.f},   // an enemy in sight
+		{6, 2, false, false, 300.f, 100.f, 300.f},  // an enemy defence in sight
+	};
+	const Around around = CountAround(1, 0, 100.f, 100.f, neighbours);
+	EXPECT(Near(around.sideArmyMetal, 130.));
+	EXPECT(Near(around.ownArmyMetal, 60.));
+	EXPECT(around.sideArmyUnits == 2);
+	EXPECT(Near(around.seenEnemyArmyMetal, 200.));
+	EXPECT(around.seenEnemyArmyUnits == 1);
+	EXPECT(Near(around.enemyDefenceMetal, 300.));
+}
+
+void TestRow()
+{
+	UnitType type;
+	type.army = true;
+	type.classIndex = 2;
+	type.metal = 50.f;
+	type.health = 400.f;
+	type.speed = 60.f;
+	type.range = 300.f;
+	Moment moment;
+	moment.frame = 3600;
+	moment.x = 300.f;
+	moment.z = 400.f;
+	moment.healthPct = 70;
+	moment.healthBefore = 90.f;
+	moment.damage1s = 40.;
+	moment.damage5s = 80.;
+	moment.framesIntoEpisode = 120;
+	Around around;
+	around.sideArmyMetal = 150.;
+	around.ownArmyMetal = 100.;
+	around.sideArmyUnits = 3;
+	around.seenEnemyArmyMetal = 120.;
+	around.seenEnemyArmyUnits = 2;
+	around.enemyDefenceMetal = 80.;
+	const Homes homes{0.f, 0.f, 300.f, 900.f};
+	const Row row = Inputs(moment, type, around, homes);
+	EXPECT(row[At("health_pct")] == 70.f);
+	EXPECT(row[At("health_pct_5s_before")] == 90.f);
+	EXPECT(Near(row[At("damage_1s_share")], 0.1));
+	EXPECT(Near(row[At("damage_5s_share")], 0.2));
+	EXPECT(row[At("minute")] == 2.f);
+	EXPECT(row[At("frames_into_episode")] == 120.f);
+	EXPECT(row[At("side_army_units")] == 3.f);
+	EXPECT(Near(row[At("home_distance")], 500.));
+	EXPECT(Near(row[At("front")], 0.5));  // 500 from its start and from the enemy's
+	EXPECT(Near(row[At("seen_balance")], 200. / 400.));
+	EXPECT(row[At("class_index")] == 2.f);
+
+	moment.healthBefore = std::nanf("");
+	const Row alone = Inputs(moment, type, Around(), Homes{300.f, 400.f, 300.f, 400.f});
+	EXPECT(std::isnan(alone[At("health_pct_5s_before")]));
+	EXPECT(std::isnan(alone[At("front")]));  // standing on both starts
+	EXPECT(alone[At("seen_balance")] == 1.f);
+	EXPECT(std::isnan(Inputs(moment, type, Around(), Homes{})[At("front")]));  // no enemy start
+
+	type.health = 0.f;
+	const Row unknown = Inputs(moment, type, around, homes);
+	EXPECT(std::isnan(unknown[At("damage_1s_share")]));
+	EXPECT(std::isnan(unknown[At("damage_5s_share")]));
+}
+
+void TestNames()
+{
+	std::vector<std::string> names(INPUT_NAMES.begin(), INPUT_NAMES.end());
+	EXPECT(SameInputs(names));
+	std::swap(names[0], names[1]);
+	EXPECT(!SameInputs(names));
+	names.pop_back();
+	EXPECT(!SameInputs(names));
+}
+
+}  // namespace
+
+int main()
+{
+	TestDamageAndEpisodes();
+	TestAround();
+	TestRow();
+	TestNames();
+	if (failures > 0) {
+		std::fprintf(stderr, "test_retreat_inputs: %d failed\n", failures);
+		return 1;
+	}
+	std::printf("test_retreat_inputs: all passed\n");
+	return 0;
+}
