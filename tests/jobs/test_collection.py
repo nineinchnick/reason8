@@ -154,7 +154,10 @@ def test_a_pause_stops_the_copy_at_once_and_resume_continues_it(queue, tmp_path)
     paused = time.monotonic()
     run_command(queue, "pause", "remote")
     copying.join(timeout=10)
-    assert not copying.is_alive() and time.monotonic() - paused < 3
+    assert not copying.is_alive()
+    # The rsync receiver can save the partial file after the collector exits.
+    wait_until(partial.exists, timeout=3)
+    assert time.monotonic() - paused < 3
     target = tmp_path / "fractal-data" / "state" / "date=1" / "game one.bin"
     assert not target.exists(), "only a complete file takes its name"
     kept = partial.stat().st_size
