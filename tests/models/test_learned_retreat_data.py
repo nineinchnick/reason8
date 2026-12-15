@@ -70,7 +70,33 @@ def test_transfer_into_observing_alliance_closes_visibility(tmp_path):
     assert rows["enemy_defence_metal"].to_list() == [40, 0, 0]
 
 
-def write_game(connection, folder, damage, *, capture_into_ally=False):
+def test_missing_attacker_position_does_not_invert_away_10s(tmp_path):
+    folder = tmp_path / "games" / "map" / "001-a"
+    folder.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        pl.DataFrame(
+            {"map": ["Map"], "seed": [1], "game": ["a"], "team": [1], "ai": ["Reason8"]}
+        ).write_parquet(folder.parents[1] / "teams.parquet")
+        write_game(connection, folder, 10, attacker=-1)
+    args = Namespace(results=str(tmp_path), threads=1, memory="512MB")
+    games, teams = data.bot_games(args)
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["tank", "tower", "com"],
+            "class": ["assault", "defence", "commander"],
+            "health": [100, 100, 100],
+            "metal": [30, 40, 50],
+            "speed": [1, 0, 1],
+            "range": [10, 10, 10],
+        }
+    )
+    rows = data.run_batch(games, teams, kinds, args).filter(pl.col("frame") == 180).to_dicts()
+    assert len(rows) == 1
+    assert rows[0]["away_10s"] == 100.0
+    assert rows[0]["home_10s"] == 100.0
+
+
+def write_game(connection, folder, damage, *, capture_into_ally=False, attacker=2):
     def write(table, query):
         connection.execute(f"copy ({query}) to '{folder}/state.{table}.parquet' (format parquet)")
 
@@ -109,7 +135,7 @@ def write_game(connection, folder, damage, *, capture_into_ally=False):
     )
     write(
         "unit_damage",
-        f"""select frame, 1 as unit_id, 'tank' as unit_def, team, 2 as attacker,
+        f"""select frame, 1 as unit_id, 'tank' as unit_def, team, {attacker} as attacker,
         if(frame = 90, 4, 3) as attacker_team, {damage} as damage
         from (values (30,1),(90,2),(180,1)) t(frame,team)""",
     )

@@ -167,7 +167,11 @@ class Packed:
 
 def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Packed:
     """The games `matches` of a split's directory of examples as one `Packed`."""
-    parts = [_pack_game(directory / str(match), metal_spots) for match in matches]
+    parts = [
+        part
+        for match in matches
+        if (part := _pack_game(directory / str(match), metal_spots)) is not None
+    ]
     moments = pl.concat([part.pop("moments") for part in parts])
     player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
 
@@ -202,8 +206,10 @@ def _offsets(counts: np.ndarray) -> np.ndarray:
     return offsets
 
 
-def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict:
+def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict | None:
     moments = pl.read_parquet(directory / "moments.parquet").sort("team", "frame")
+    if moments.is_empty():
+        return None
     starts = pl.read_parquet(directory / "starts.parquet")
     map_name = moments["map"][0]
     columns, rows = int(moments["columns"][0]), int(moments["rows"][0])
@@ -332,8 +338,8 @@ def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
         planes[plane, :rows, :columns] = values
 
     grid(0, np.ones((rows, columns)))
-    grid(1, np.where(flip_x, columns - 1 - cx, cx) / SIDE)
-    grid(2, np.where(flip_z, rows - 1 - cz, cz) / SIDE)
+    planes[1, :rows, :columns] = cx / SIDE
+    planes[2, :rows, :columns] = cz / SIDE
     if own is not None:
         friends = starts.filter(col("ally_team") == own["ally_team"])
         enemies = starts.filter(col("ally_team") != own["ally_team"])

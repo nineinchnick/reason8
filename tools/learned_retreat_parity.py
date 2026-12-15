@@ -99,6 +99,11 @@ def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict
         )
     )
     library_risk = joined["risk"].to_numpy()
+    eval_diff = np.abs(risks - evaluated)
+    eval_diff = np.where(np.isnan(eval_diff), np.inf, eval_diff)
+    risk_diff = np.abs(library_risk - queried_risk)
+    nan_risks = int(np.isnan(risk_diff).sum())
+    risk_diff = np.where(np.isnan(risk_diff), np.inf, risk_diff)
     report = {
         "library_rows": len(logged),
         "library_rows_at_whole_seconds": len(seconds),
@@ -106,11 +111,12 @@ def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict
         "matched": len(joined),
         "library_only": len(seconds) - len(joined),
         "queried_only": len(queried) - len(joined),
-        "evaluator_worst_risk_difference": float(np.nanmax(np.abs(risks - evaluated))),
+        "evaluator_worst_risk_difference": float(np.max(eval_diff)),
         "risk_from_queried_inputs": {
-            "worst_difference": float(np.nanmax(np.abs(library_risk - queried_risk))),
-            "mean_difference": float(np.nanmean(np.abs(library_risk - queried_risk))),
-            "share_over_0.01": round(float((np.abs(library_risk - queried_risk) > 0.01).mean()), 4),
+            "worst_difference": float(np.max(risk_diff)),
+            "mean_difference": float(np.mean(risk_diff)),
+            "nan_risks": nan_risks,
+            "share_over_0.01": round(float((risk_diff > 0.01).mean()), 4),
             f"cut_disagreements_at_{DEFAULT_CUT:.2f}": int(
                 ((library_risk >= DEFAULT_CUT) != (queried_risk >= DEFAULT_CUT)).sum()
             ),

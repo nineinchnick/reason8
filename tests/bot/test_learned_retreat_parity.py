@@ -18,3 +18,28 @@ def test_empty_logs_and_unmatched_rows_explain_why_parity_is_unavailable(tmp_pat
     )
     with pytest.raises(SystemExit, match="No whole-second"):
         parity.compare(row, row, {})
+
+
+def test_nan_risk_is_not_hidden_by_parity_summary():
+    import math
+
+    document = {
+        "base_margin": 0.0,
+        "trees": [
+            {
+                "feature": [-1],
+                "threshold": [0.0],
+                "left": [-1],
+                "right": [-1],
+                "default_left": [False],
+                "leaf": [0.0],
+            }
+        ],
+    }
+    base = {"game": [0], "unit_id": [1], "frame": [30], **{key: [1.0] for key in parity.INPUTS}}
+    logged = pl.DataFrame({**base, "risk": [float("nan")]})
+    queried = pl.DataFrame(base)
+    report = parity.compare(logged, queried, document)
+    assert math.isinf(report["evaluator_worst_risk_difference"])
+    assert math.isinf(report["risk_from_queried_inputs"]["worst_difference"])
+    assert report["risk_from_queried_inputs"]["nan_risks"] == 1

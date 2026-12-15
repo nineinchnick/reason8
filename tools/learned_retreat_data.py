@@ -63,7 +63,7 @@ def main(argv=None):
         )
 
 
-def player_games(args) -> pl.DataFrame:
+def player_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
     data = paths.data_dir()
     clean = pl.read_parquet(
         args.clean_games or data / "datasets" / "clean_games" / "games.parquet"
@@ -90,48 +90,48 @@ def player_games(args) -> pl.DataFrame:
         .with_columns(pl.col("game").cast(pl.Int64))
     )
     teams = []
-    connection = duckdb.connect()
-    for game in games.iter_rows(named=True):
-        for team in game_teams(connection, game["prefix"]):
-            teams.append({**team, "game": game["game"], "role": None})
+    with duckdb.connect() as connection:
+        for game in games.iter_rows(named=True):
+            for team in game_teams(connection, game["prefix"]):
+                teams.append({**team, "game": game["game"], "role": None})
     return games, pl.DataFrame(teams)
 
 
-def bot_games(args) -> pl.DataFrame:
+def bot_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
     rows = []
     teams = []
-    connection = duckdb.connect()
-    for folder in sorted(Path(name) for name in glob.glob(args.results)):
-        roles = pl.read_parquet(folder / "games" / "teams.parquet")
-        # games/<map>/<seed>-<side>, or games/<seed>-<side> when one map was played
-        found = (folder / "games").glob("*/state.positions.parquet")
-        for game_folder in sorted(
-            path.parent
-            for path in [*found, *(folder / "games").glob("*/*/state.positions.parquet")]
-        ):
-            index = len(rows)
-            replay, map_name = connection.sql(
-                f"select replay, map from '{game_folder}/state.game.parquet'"
-            ).fetchall()[0]
-            seed_side = game_folder.name
-            seed, side = seed_side.split("-")
-            rows.append(
-                {
-                    "match_id": index,
-                    "replay": replay,
-                    "map": map_name,
-                    "split": folder.name,
-                    "prefix": str(game_folder / "state."),
-                }
-            )
-            game_roles = roles.filter(
-                (pl.col("map") == map_name)
-                & (pl.col("seed") == int(seed))
-                & (pl.col("game") == side)
-            )
-            ais = dict(zip(game_roles["team"], game_roles["ai"], strict=True))
-            for team in game_teams(connection, rows[-1]["prefix"]):
-                teams.append({**team, "game": index, "role": ais.get(team["team"])})
+    with duckdb.connect() as connection:
+        for folder in sorted(Path(name) for name in glob.glob(args.results)):
+            roles = pl.read_parquet(folder / "games" / "teams.parquet")
+            # games/<map>/<seed>-<side>, or games/<seed>-<side> when one map was played
+            found = (folder / "games").glob("*/state.positions.parquet")
+            for game_folder in sorted(
+                path.parent
+                for path in [*found, *(folder / "games").glob("*/*/state.positions.parquet")]
+            ):
+                index = len(rows)
+                replay, map_name = connection.sql(
+                    f"select replay, map from '{game_folder}/state.game.parquet'"
+                ).fetchall()[0]
+                seed_side = game_folder.name
+                seed, side = seed_side.split("-")
+                rows.append(
+                    {
+                        "match_id": index,
+                        "replay": replay,
+                        "map": map_name,
+                        "split": folder.name,
+                        "prefix": str(game_folder / "state."),
+                    }
+                )
+                game_roles = roles.filter(
+                    (pl.col("map") == map_name)
+                    & (pl.col("seed") == int(seed))
+                    & (pl.col("game") == side)
+                )
+                ais = dict(zip(game_roles["team"], game_roles["ai"], strict=True))
+                for team in game_teams(connection, rows[-1]["prefix"]):
+                    teams.append({**team, "game": index, "role": ais.get(team["team"])})
     games = pl.DataFrame(rows).with_row_index("game")
     return games.with_columns(pl.col("game").cast(pl.Int64)), pl.DataFrame(teams)
 
@@ -152,22 +152,24 @@ def kinds_table() -> pl.DataFrame:
 def run_batch(
     batch: pl.DataFrame, batch_teams: pl.DataFrame, kinds: pl.DataFrame, args
 ) -> pl.DataFrame:
-    connection = duckdb.connect(config={"memory_limit": args.memory, "threads": args.threads})
-    connection.execute(
-        f"set temp_directory = '{paths.data_dir() / 'scratch' / 'learned-retreat' / 'spill'}'"
-    )
-    batch_games = batch.select("prefix", "game")
-    connection.register("batch_games", batch_games.to_arrow())
-    connection.register("batch_teams", batch_teams.to_arrow())
-    connection.register("kinds", kinds.to_arrow())
-    for table in TABLES:
-        files = [f"{prefix}{table}.parquet" for prefix in batch["prefix"]]
-        connection.execute(f"set variable {table}_files = $files", {"files": files})
-    for name, value in SETTINGS.items():
-        connection.execute(f"set variable {name} = {value}")
-    for file in FILES:
-        connection.execute((SQL / file).read_text())
-    rows = pl.from_arrow(connection.sql("select * from seconds").arrow())
+    with duckdb.connect(
+        config={"memory_limit": args.memory, "threads": args.threads}
+    ) as connection:
+        connection.execute(
+            f"set temp_directory = '{paths.data_dir() / 'scratch' / 'learned-retreat' / 'spill'}'"
+        )
+        batch_games = batch.select("prefix", "game")
+        connection.register("batch_games", batch_games.to_arrow())
+        connection.register("batch_teams", batch_teams.to_arrow())
+        connection.register("kinds", kinds.to_arrow())
+        for table in TABLES:
+            files = [f"{prefix}{table}.parquet" for prefix in batch["prefix"]]
+            connection.execute(f"set variable {table}_files = $files", {"files": files})
+        for name, value in SETTINGS.items():
+            connection.execute(f"set variable {name} = {value}")
+        for file in FILES:
+            connection.execute((SQL / file).read_text())
+        rows = pl.from_arrow(connection.sql("select * from seconds").arrow())
     return rows.join(batch.select("game", "match_id"), on="game")
 
 

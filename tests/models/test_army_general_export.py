@@ -82,3 +82,17 @@ def test_bad_predictions_cannot_hide_behind_the_largest_difference():
     for pair in [[np.nan, -np.inf], [0, np.nan], [np.inf, -np.inf], [0, np.inf]]:
         with pytest.raises(ValueError):
             export.validate_predictions(np.array(pair).reshape(1, 1, 1, 2), mask)
+
+
+def test_check_verifies_vectors_sha256(tmp_path):
+    from pathlib import Path
+
+    import pytest
+
+    exported = tmp_path / "army_general"
+    exported.mkdir()
+    for path in Path("tests/models/army_general").iterdir():
+        (exported / path.name).write_bytes(path.read_bytes())
+    (exported / "vectors.json").write_text("{}\n")
+    with pytest.raises(ValueError, match="vectors.json: SHA-256"):
+        export.check(exported)

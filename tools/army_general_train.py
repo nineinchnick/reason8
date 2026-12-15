@@ -93,8 +93,9 @@ def fit(arguments) -> None:
             loss.backward()
             optimizer.step()
             schedule.step()
-            total += loss.item() * len(moments)
-            count += len(moments)
+            weight = int((train.class_metal[moments] > 0).sum().item())
+            total += loss.item() * weight
+            count += weight
         model.eval()
         record = {
             "epoch": check + 1,
@@ -177,13 +178,16 @@ def _distances_on(device):
 def _mean_loss(model, data, hide, limit=None, batch=4096):
     moments = torch.arange(data.size, device=data.device)
     if limit is not None and limit < data.size:
-        moments = torch.randperm(data.size, device=data.device, generator=None)[:limit]
-    total = 0.0
+        generator = torch.Generator(device="cpu").manual_seed(0)
+        moments = torch.randperm(data.size, generator=generator)[:limit].to(data.device)
+    total, count = 0.0, 0
     for begin in range(0, len(moments), batch):
         chunk = moments[begin : begin + batch]
         hidden = torch.full((len(chunk),), hide, device=data.device)
-        total += _loss(model, data, chunk, hidden).item() * len(chunk)
-    return total / len(moments)
+        weight = int((data.class_metal[chunk] > 0).sum().item())
+        total += _loss(model, data, chunk, hidden).item() * weight
+        count += weight
+    return total / count
 
 
 @torch.no_grad()
