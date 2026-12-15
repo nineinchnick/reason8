@@ -4707,34 +4707,32 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 	// still exists. Only a started army calls Released at teardown.
 	auto orders = std::make_unique<NextOrders>(circuit);
 	NextOrders* object = orders.get();
-	int result = engine->RegisterGlobalFunction("bool Reason8ModelOrders()", asMETHOD(NextOrders, IsOn), asCALL_THISCALL_ASGLOBAL, object);
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("IUnitTask@+ Reason8GiveOrder(CCircuitUnit@)", asMETHOD(NextOrders, GiveOrder), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("int Reason8OrderUnits(IUnitTask@)", asMETHOD(NextOrders, OrderUnits), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("void Reason8UsualSpot(float, float)", asMETHOD(NextOrders, UsualSpot), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("void Reason8BarbOrdered(CCircuitUnit@, IUnitTask@)", asMETHOD(NextOrders, BarbOrdered), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("void Reason8SetStart(const string& in, const string& in)", asMETHOD(NextOrders, SetStart), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("void Reason8Seat(const string& in, float, float, const string& in)", asMETHOD(NextOrders, Seat), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("bool Reason8ShouldRetreat(CCircuitUnit@)", asMETHOD(NextOrders, ShouldRetreat), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result >= 0) {
-		result = engine->RegisterGlobalFunction("void Reason8LogStart(float, float, int, int, int)", asMETHOD(NextOrders, LogStart), asCALL_THISCALL_ASGLOBAL, object);
-	}
-	if (result < 0) {
-		throw std::runtime_error("Reason8: cannot register the next order for the scripts");
-	}
+	const auto registerBinding = [engine, object](const char* signature, const asSFuncPtr& method) {
+		const int result = engine->RegisterGlobalFunction(signature, method, asCALL_THISCALL_ASGLOBAL, object);
+		if (result < 0) {
+			throw std::runtime_error(std::string("Reason8: cannot register ") + signature
+				+ " (AngelScript returned " + std::to_string(result) + ")");
+		}
+	};
+
+	registerBinding("bool Reason8ModelOrders()",
+		asMETHOD(NextOrders, IsOn));
+	registerBinding("IUnitTask@+ Reason8GiveOrder(CCircuitUnit@)",
+		asMETHOD(NextOrders, GiveOrder));
+	registerBinding("int Reason8OrderUnits(IUnitTask@)",
+		asMETHOD(NextOrders, OrderUnits));
+	registerBinding("void Reason8UsualSpot(float, float)",
+		asMETHOD(NextOrders, UsualSpot));
+	registerBinding("void Reason8BarbOrdered(CCircuitUnit@, IUnitTask@)",
+		asMETHOD(NextOrders, BarbOrdered));
+	registerBinding("void Reason8SetStart(const string& in, const string& in)",
+		asMETHOD(NextOrders, SetStart));
+	registerBinding("void Reason8Seat(const string& in, float, float, const string& in)",
+		asMETHOD(NextOrders, Seat));
+	registerBinding("bool Reason8ShouldRetreat(CCircuitUnit@)",
+		asMETHOD(NextOrders, ShouldRetreat));
+	registerBinding("void Reason8LogStart(float, float, int, int, int)",
+		asMETHOD(NextOrders, LogStart));
 	StartArmy(circuit, object);
 	nextOrders[circuit->GetSkirmishAIId()] = std::move(orders);
 }
