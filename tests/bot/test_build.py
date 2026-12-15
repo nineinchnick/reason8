@@ -386,6 +386,43 @@ def test_general_files_must_match_their_manifest(tmp_path):
     with pytest.raises(SystemExit, match="not reason8.army-general/2"):
         build.army_general_files(exported)
 
+    # Missing required sections, empty filenames, and missing files must fail with SystemExit.
+    (exported / "manifest.json").write_text(json.dumps({"format": "reason8.army-general/2"}))
+    with pytest.raises(SystemExit, match="missing required section"):
+        build.army_general_files(exported)
+
+    for path in source.iterdir():
+        (exported / path.name).write_bytes(path.read_bytes())
+    manifest = json.loads((exported / "manifest.json").read_text())
+    trees_bytes = b'{"format": "reason8.army-trees/1"}\n'
+    units_bytes = b'{"classes": [], "units": {}}\n'
+    (exported / "retreat_trees.json").write_bytes(trees_bytes)
+    (exported / "retreat_units.json").write_bytes(units_bytes)
+    manifest["retreat"] = {
+        "cut": 0.8,
+        "trees": {
+            "file": "retreat_trees.json",
+            "sha256": hashlib.sha256(trees_bytes).hexdigest(),
+        },
+        "units": {
+            "file": "retreat_units.json",
+            "sha256": hashlib.sha256(units_bytes).hexdigest(),
+        },
+    }
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    files, _ = build.army_general_files(exported)
+    assert "reason8/army_general/retreat_trees.json" in files
+    assert "reason8/army_general/retreat_units.json" in files
+
+    (exported / "retreat_trees.json").unlink()
+    with pytest.raises(SystemExit, match="missing model file"):
+        build.army_general_files(exported)
+
+    manifest["retreat"]["trees"]["file"] = ""
+    (exported / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="invalid or duplicate"):
+        build.army_general_files(exported)
+
 
 def test_find_army_general(tmp_path, monkeypatch):
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
