@@ -339,11 +339,14 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=100.0, z=100.0
     )
 
-    arrays = samples._empty(1)
-    idle_numeric = np.zeros((1, len(built_inputs.numeric)), dtype=np.float16)
-    idle_categorical = np.zeros((1, len(built_inputs.categorical)), dtype=np.int16)
+    normal_count = 2
+    idle_count = 2
+    arrays = samples._empty(normal_count + idle_count)
+    arrays["orders_what"][:normal_count, 0] = [0, 1]
+    idle_numeric = np.zeros((idle_count, len(built_inputs.numeric)), dtype=np.float16)
+    idle_categorical = np.zeros((idle_count, len(built_inputs.categorical)), dtype=np.int16)
     idle_meta = {
-        name: np.zeros(1, dtype=dtype)
+        name: np.zeros(idle_count, dtype=dtype)
         for name, dtype in (
             ("match_id", np.int64),
             ("player_slot", np.int16),
@@ -381,37 +384,52 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
             timeline,
             resources,
         )
-    samples.idle_checkpoint_samples(
-        [checkpoint],
-        match_id=1,
-        game_version="g1",
-        game_steps=game_steps,
-        factory_orders=factory_orders,
-        scalars=scalars,
-        builder_info={"armlab": ("factory", 100.0)},
-        game=fake_game,
-        inputs=built_inputs,
-        type_moves=type_moves,
-        arrays=arrays,
-        offset=0,
-        idle_numeric=idle_numeric,
-        idle_categorical=idle_categorical,
-        idle_meta=idle_meta,
-        idle_offset=0,
-    )
+    second_game_steps = game_steps.with_columns(match_id=2, faction=pl.lit("Cortex"), skill=40.0)
+    for idle_offset, steps in enumerate((game_steps, second_game_steps)):
+        samples.idle_checkpoint_samples(
+            [checkpoint],
+            match_id=steps["match_id"][0],
+            game_version="g1",
+            game_steps=steps,
+            factory_orders=factory_orders,
+            scalars=scalars,
+            builder_info={"armlab": ("factory", 100.0)},
+            game=fake_game,
+            inputs=built_inputs,
+            type_moves=type_moves,
+            arrays=arrays,
+            sample_offset=normal_count + idle_offset,
+            idle=samples.IdleRows(
+                numeric=idle_numeric,
+                categorical=idle_categorical,
+                metadata=idle_meta,
+                idle_offset=idle_offset,
+            ),
+        )
 
     stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
-    assert arrays["orders_what"][0, 0] == stay_idle_idx
-    assert arrays["orders_what"][0, 1] == -1
-    assert arrays["orders_stop"][0, 0] == 1
-    assert arrays["orders_target"][0, 0] == -1
-    assert arrays["orders_spot"][0, 0] == -1
-    assert arrays["orders_anchor"][0, 0] == -1
-    assert arrays["orders_cell"][0, 0] == -1
-    assert arrays["orders_facing"][0, 0] == -1
-    assert arrays["sample_weight"][0] == samples.IDLE_SAMPLE_WEIGHT
-    assert idle_meta["what"][0] == stay_idle_idx
-    assert idle_meta["mask"][0] == 1
+    assert arrays["orders_what"][:, 0].tolist() == [0, 1, stay_idle_idx, stay_idle_idx]
+    assert arrays["units_health"][:, 0].tolist() == [samples.HEALTH_UNKNOWN] * 2 + [100, 100]
+    assert arrays["orders_what"][normal_count, 1] == -1
+    assert arrays["orders_stop"][normal_count, 0] == 1
+    assert arrays["orders_target"][normal_count, 0] == -1
+    assert arrays["orders_spot"][normal_count, 0] == -1
+    assert arrays["orders_anchor"][normal_count, 0] == -1
+    assert arrays["orders_cell"][normal_count, 0] == -1
+    assert arrays["orders_facing"][normal_count, 0] == -1
+    assert arrays["sample_weight"].tolist() == [
+        1,
+        1,
+        samples.IDLE_SAMPLE_WEIGHT,
+        samples.IDLE_SAMPLE_WEIGHT,
+    ]
+    assert idle_meta["match_id"].tolist() == [1, 2]
+    assert idle_meta["what"].tolist() == [stay_idle_idx, stay_idle_idx]
+    assert idle_meta["mask"].tolist() == [1, 1]
+    assert idle_categorical[:, list(built_inputs.categorical).index("faction")].tolist() == [0, 1]
+    np.testing.assert_array_equal(
+        idle_numeric[:, built_inputs.numeric.index("skill")], np.log1p([30, 40]).astype(np.float16)
+    )
     # OrderHistory reflects the 1 prior normal step ("armmex") without adding stay_idle.
     num_idx = {name: pos for pos, name in enumerate(built_inputs.numeric)}
     expected_rem = float(
