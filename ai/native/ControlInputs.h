@@ -37,10 +37,17 @@ inline float ExportPlace(float value)
 /* The export's health percent: floor(100 * health / max), 0 for less. */
 inline int ExportHealth(float health, float maxHealth)
 {
-	if (!(maxHealth > 0.f)) {
+	if (!(maxHealth > 0.f) || !std::isfinite(health) || !std::isfinite(maxHealth) || !(health > 0.f)) {
 		return 0;
 	}
-	return std::max(0, static_cast<int>(std::floor(100.f * health / maxHealth)));
+	const double pct = std::floor(100. * static_cast<double>(health) / static_cast<double>(maxHealth));
+	if (!std::isfinite(pct) || pct <= 0.) {
+		return 0;
+	}
+	if (pct >= static_cast<double>(std::numeric_limits<int>::max())) {
+		return std::numeric_limits<int>::max();
+	}
+	return static_cast<int>(pct);
 }
 
 /* The last few position lines of each unit. */

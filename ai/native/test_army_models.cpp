@@ -1,5 +1,6 @@
 /* Retreat tree evaluation and malformed exports. GPL-2.0-or-later. */
 #include "ArmyTrees.h"
+#include "ControlInputs.h"
 #include <limits>
 #include <cmath>
 #include <cstdio>
@@ -96,6 +97,30 @@ void TestMalformedTrees()
 	EXPECT(Json::parseFromStream(builder, stream, &document, &error));
 	EXPECT(!model.Read(document, error));
 	EXPECT(model.Margin(above) == 2.5f && model.TreeCount() == 1);
+
+	// Non-array inputs field must be rejected.
+	Json::Value objectInputs;
+	std::istringstream objStream(
+		R"({"format": "reason8.army-trees/1", "objective": "binary:logistic", "name": "t", "inputs": {"a": "x"}, "base_margin": 0, "trees": [)"
+		+ good + "]}");
+	EXPECT(Json::parseFromStream(builder, objStream, &objectInputs, &error));
+	ArmyTrees rejectedObj;
+	EXPECT(!rejectedObj.Read(objectInputs, error));
+
+	// default_left: false sends NaN to the right branch.
+	auto [rightLoaded, rightModel] = load(
+		R"({"feature": [1, -1, -1], "threshold": [2, 0, 0], "left": [1, -1, -1], "right": [2, -1, -1],
+			"default_left": [false, false, false], "leaf": [0, -1.5, 2]})",
+		error);
+	EXPECT(rightLoaded && rightModel.Margin(missing) == 2.5f);
+
+	// ExportHealth handles non-finite inputs safely.
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	EXPECT(reason8::control::ExportHealth(nan, 100.f) == 0);
+	EXPECT(reason8::control::ExportHealth(50.f, nan) == 0);
+	EXPECT(reason8::control::ExportHealth(inf, 100.f) == 0);
+	EXPECT(reason8::control::ExportHealth(50.f, 100.f) == 50);
 }
 
 }  // namespace

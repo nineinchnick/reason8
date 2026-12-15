@@ -505,6 +505,72 @@ void TestPlacing()
 	EXPECT(PlacingOf(3, 2, true, &elsewhere) == Placing::ORDER);
 }
 
+void TestGuards()
+{
+	const Layout empty{};
+	EXPECT(empty.Column(100.f) == 0 && empty.Row(100.f) == 0);
+	const Layout layout = Layout::Of(8192.f, 8192.f, 100.f, 100.f);
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const float inf = std::numeric_limits<float>::infinity();
+	EXPECT(layout.Column(nan) == 0 && layout.Row(inf) == 0);
+	EXPECT(!layout.OnMap(-1) && layout.OnMap(0));
+
+	// AcrossFront must reject non-finite coordinates and scale beyond small team counts.
+	std::vector<Start> badStarts{{0, 0, nan, 100.f}, {1, 1, 100.f, 100.f}};
+	EXPECT(AcrossFront("All That Glitters v2.2", badStarts, 8192.f, 8192.f).empty());
+	std::vector<Start> bigStarts;
+	for (int team = 0; team < 12; ++team) {
+		bigStarts.push_back({team, 0, 500.f + team * 400.f, 1000.f});
+		bigStarts.push_back({12 + team, 1, 500.f + team * 400.f, 7192.f});
+	}
+	const std::map<int, int> paired = AcrossFront("All That Glitters v2.2", bigStarts, 8192.f, 8192.f);
+	EXPECT(paired.size() == 24);
+	for (int team = 0; team < 12; ++team) {
+		EXPECT(paired.at(team) == 12 + team && paired.at(12 + team) == team);
+	}
+
+	// MapInputs with own not in starts (empty friends) must not write NaN to FRONT.
+	const Start own{0, 0, 100.f, 100.f};
+	const StaticPlanes mapPlanes = MapInputs(layout, {{1, 1, 7000.f, 7000.f}}, &own, 1, {});
+	for (float value : mapPlanes) {
+		EXPECT(std::isfinite(value));
+	}
+
+	// Out-of-range armyClass / happening.kind / moment kind must be ignored safely.
+	View view;
+	view.frame = TICK_FRAMES;
+	view.timeFrame = TICK_FRAMES;
+	Friendly badFriend;
+	badFriend.own = true;
+	badFriend.army = true;
+	badFriend.armyClass = CLASSES + 3;
+	badFriend.metal = 100.f;
+	view.friends.push_back(badFriend);
+	Enemy badEnemy;
+	badEnemy.inSight = true;
+	badEnemy.armyClass = CLASSES + 2;
+	badEnemy.metal = 100.f;
+	view.enemies.push_back(badEnemy);
+	view.happenings.push_back({TICK_FRAMES, EVENT_KINDS + 4, 100.f, 100.f});
+	view.happenings.push_back({TICK_FRAMES, -1, 100.f, 100.f});
+	const Grid grid = Inputs(view, layout, mapPlanes);
+	EXPECT(grid.size() == static_cast<std::size_t>(CHANNELS) * CELLS);
+
+	MomentClock clock;
+	clock.Heard(static_cast<int>(MOMENT_KIND_NAMES.size()), TICK_FRAMES + 1, TICK_FRAMES + 1);
+	clock.Heard(32, TICK_FRAMES + 1, TICK_FRAMES + 1);
+	bool tick = false;
+	unsigned kinds = 0;
+	EXPECT(!clock.Due(TICK_FRAMES + 1, tick, kinds));
+
+	// Unnormalized shares must still sum to count in PlacesOf.
+	std::array<float, CELLS> unnormalized{};
+	unnormalized[0] = 2.f;
+	unnormalized[1] = 2.f;
+	const Places places = PlacesOf(unnormalized, 5, {});
+	EXPECT(places[0] + places[1] == 5);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -521,6 +587,7 @@ int main(int argc, char** argv)
 	TestMatchIsLeast();
 	TestPlacesAddUp();
 	TestPlacing();
+	TestGuards();
 	for (int index = 1; index < argc; ++index) {
 		TestExport(argv[index]);
 	}

@@ -55,11 +55,11 @@ public:
 			return false;
 		}
 		const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-		runtime = onnx_runtime::OrtRuntime::Instance(error);
-		if (runtime == nullptr) {
+		onnx_runtime::OrtRuntime* loadedRuntime = onnx_runtime::OrtRuntime::Instance(error);
+		if (loadedRuntime == nullptr) {
 			return false;
 		}
-		const OrtApi* api = runtime->Api();
+		const OrtApi* api = loadedRuntime->Api();
 		OrtSessionOptions* rawOptions = nullptr;
 		if (!onnx_runtime::CheckStatus(api, api->CreateSessionOptions(&rawOptions), "CreateSessionOptions", error)) {
 			return false;
@@ -75,10 +75,11 @@ public:
 		}
 		OrtSession* rawSession = nullptr;
 		if (!onnx_runtime::CheckStatus(api,
-				api->CreateSessionFromArray(runtime->Env(), bytes.data(), bytes.size(), options.get(), &rawSession),
+				api->CreateSessionFromArray(loadedRuntime->Env(), bytes.data(), bytes.size(), options.get(), &rawSession),
 				path.c_str(), error)) {
 			return false;
 		}
+		runtime = loadedRuntime;
 		session = onnx_runtime::UniqueSession(rawSession, onnx_runtime::SessionDeleter{api});
 		return true;
 	}
