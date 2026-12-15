@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from reason8 import cli
-from reason8.jobs import add, cancel, placement, remote
+from reason8.jobs import add, cancel, placement, remote, status
 from reason8.jobs.dispatcher import HostWorker
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import Job, JobQueue, new_job_id
@@ -84,6 +84,45 @@ def test_a_job_runs_to_done_and_its_results_come_back(queue, tmp_path):
     tick_until(worker, job, "done")
     copied = queue.root / "results" / job.id / "out" / "id"
     assert copied.read_text().strip() == job.id
+
+
+def test_status_counts_old_and_new_cancellations_separately_and_limits_failures(queue):
+    for index, reason in enumerate(("first", "second", "cancelled", "stopped")):
+        queue.write(
+            "failed",
+            Job(
+                id=str(index),
+                name=reason,
+                command="false",
+                finished=index,
+                reason=reason,
+                cancel_requested=index == 3,
+            ),
+        )
+    lines = status.status_lines(queue, {}, 1, time.time())
+    assert "queued 0, done 0, failed 2, cancelled 2" in lines
+    assert [line for line in lines if line.startswith("  failed")] == [
+        "  failed second (1): second"
+    ]
+    assert not any(
+        line.startswith("  failed") for line in status.status_lines(queue, {}, 0, time.time())
+    )
+
+
+def test_status_shows_failures_against_the_limit_even_in_old_records_with_pauses(queue):
+    job = Job(
+        id="paused",
+        name="resim",
+        command="false",
+        failures=2,
+        max_attempts=2,
+        attempt=3,
+        reason="exit code 1, attempt 3 of 2",
+    )
+    queue.write("failed", job)
+    assert "  failed resim (paused): exit code 1, 2 of 2 failures" in status.status_lines(
+        queue, {}, 1, time.time()
+    )
 
 
 def test_a_failing_job_is_retried_then_failed_with_its_output(queue, tmp_path):

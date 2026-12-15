@@ -6,7 +6,7 @@ Per host: paused or resumed, whether it answered the dispatcher's last pass and 
 free memory and disk space, load, GPU memory and engines of others; who paused a host, when
 and why, or why a resumed host starts nothing (a low disk); then each running job with its
 host, priority, age and attempt; then how many jobs are queued, per priority, done and
-failed, with the newest failures; then per host the done jobs whose declared outputs are not
+failed or cancelled, with the newest failures; then per host the jobs whose outputs are not
 on Fractal yet, their size when the host has listed them, the copy that runs and why
 collection is held, and jobs whose collection failed or found a conflict. The host lines come
 from the dispatcher's last pass of each host (``<data>/jobs/hosts/``), so they are as old as
@@ -57,27 +57,38 @@ def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) 
         job_rows.append((job.name, job.host or "-", job.priority, age, f"{job.attempt}", state))
     lines += table(job_rows) if running else ["no job runs"]
     queued = start_order(queue.jobs("queued"))
-    failed = queue.jobs("failed")
+    finished = queue.jobs("failed")
+    failed = [job for job in finished if not job.cancelled]
+    done = queue.jobs("done")
     lines.append("")
     lines.append(
-        f"queued {len(queued)}{priority_counts(queued)}, done {len(queue.jobs('done'))},"
-        f" failed {len(failed)}"
+        f"queued {len(queued)}{priority_counts(queued)}, done {len(done)},"
+        f" failed {len(failed)}, cancelled {len(finished) - len(failed)}"
         + (f"; next: {', '.join(job.name for job in queued[:3])}" if queued else "")
     )
-    newest_failures = sorted(failed, key=lambda job: job.finished or 0)[-failures_shown:]
-    for job in newest_failures:
-        lines.append(f"  failed {job.name} ({job.id}): {job.reason}")
-    lines += collection_lines(queue, hosts, paused, failures_shown, now)
+    newest_failures = sorted(failed, key=lambda job: job.finished or 0, reverse=True)
+    for job in newest_failures[: max(0, failures_shown)]:
+        lines.extend(failure_lines(job))
+    lines += collection_lines(queue, done, paused, failures_shown, now)
     return lines
 
 
+def failure_lines(job: Job) -> list[str]:
+    reason = job.reason
+    # Older records count pauses and preemptions towards the attempt number.
+    suffix = f", attempt {job.attempt} of {job.max_attempts}"
+    if job.failures and reason and reason.endswith(suffix):
+        reason = f"{reason.removesuffix(suffix)}, {job.failures} of {job.max_attempts} failures"
+    return [f"  failed {job.name} ({job.id}): {reason}"]
+
+
 def collection_lines(
-    queue: JobQueue, hosts: dict, paused: set[str], failures_shown: int, now: float
+    queue: JobQueue, finished: list[Job], paused: set[str], failures_shown: int, now: float
 ) -> list[str]:
-    """Per host: how many done jobs wait for their outputs to come to Fractal, how big they
+    """Per host: how many finished jobs wait for their outputs to come to Fractal, how big they
     are as far as known, and why nothing is copied now."""
     waiting: dict[str, list[Job]] = {}
-    for job in queue.jobs("done"):
+    for job in finished:
         if needs_collection(job):
             waiting.setdefault(job.host or "unknown", []).append(job)
     if not waiting:
