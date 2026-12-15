@@ -305,7 +305,7 @@ void AChoiceIsDrawnAgainWithoutWhatCannotBeGiven()
 	EXPECT(Near(again.possible.front().probability, 0.92f));  // rescaled without repair
 	EXPECT(again.candidates == 2);  // reclaim reaches the threshold once repair is out
 
-	// nothing is left once the only answer cannot be given: left to BARb
+	// nothing is left once the only answer cannot be given
 	const Answers one = {{"assist", 1.f}};
 	book.Failed(6, "assist", 200);
 	const auto none = Choose(one, [&](const std::string& answer) { return !book.HeldBack(6, answer, 200); }, 0.f);
