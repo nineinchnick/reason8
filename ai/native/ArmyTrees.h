@@ -16,6 +16,8 @@
 #include <cstddef>
 #include <exception>
 #include <fstream>
+#include <limits>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -63,18 +65,22 @@ public:
 		return true;
 	}
 
-	/* The sum of the trees for one unit's inputs, in the order of `Inputs()`. */
-	float Margin(const float* row) const
+	/* The sum of the trees for one unit's inputs, in the order of `Inputs()`. NaN for a row
+	 * of another width: the trees' splits may read any of their inputs. */
+	float Margin(std::span<const float> row) const
 	{
+		if (row.size() != inputs.size()) {
+			return std::numeric_limits<float>::quiet_NaN();
+		}
 		float margin = baseMargin;
 		for (const Tree& tree : trees) {
-			margin += tree.Leaf(row);
+			margin += tree.Leaf(row.data());
 		}
 		return margin;
 	}
 
 	/* The chance the player selects the unit, as XGBoost's logistic transform gives it. */
-	float Probability(const float* row) const { return 1.0f / (1.0f + std::exp(-Margin(row))); }
+	float Probability(std::span<const float> row) const { return 1.0f / (1.0f + std::exp(-Margin(row))); }
 
 	const std::string& Name() const { return name; }
 	const std::vector<std::string>& Inputs() const { return inputs; }
@@ -101,6 +107,10 @@ private:
 		for (const Json::Value& given : document["trees"]) {
 			Tree tree;
 			const std::size_t count = given["feature"].size();
+			if (count == 0) {
+				error = "tree " + std::to_string(trees.size()) + " is empty";
+				return false;
+			}
 			for (const char* field : {"threshold", "left", "right", "default_left", "leaf"}) {
 				if (given[field].size() != count) {
 					error = "tree " + std::to_string(trees.size()) + ": " + field + " has the wrong length";
@@ -123,10 +133,6 @@ private:
 					error = "tree " + std::to_string(trees.size()) + ": bad node " + std::to_string(index);
 					return false;
 				}
-			}
-			if (count == 0) {
-				error = "tree " + std::to_string(trees.size()) + " is empty";
-				return false;
 			}
 			trees.push_back(std::move(tree));
 		}

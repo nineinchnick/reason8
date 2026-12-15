@@ -634,7 +634,7 @@ private:
 		std::vector<const Candidate*> selected;
 		int best = -1;
 		for (std::size_t index = 0; index < candidates.size(); ++index) {
-			const float chance = trees.Probability(candidates[index].row.data());
+			const float chance = trees.Probability(candidates[index].row);
 			chances.push_back(chance);
 			if (control.Units().count(candidates[index].unitId) == 0) {
 				continue;

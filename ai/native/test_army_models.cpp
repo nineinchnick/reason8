@@ -25,6 +25,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -238,7 +239,7 @@ void CheckSelection(const std::string& directory, const Json::Value& manifest, c
 		double worst = 0.;
 		const auto started = std::chrono::steady_clock::now();
 		for (std::size_t row = 0; row < margin.values.size(); ++row) {
-			const float* inputs = rows.values.data() + row * width;
+			const std::span<const float> inputs(rows.values.data() + row * width, width);
 			const float got = trees.Margin(inputs);
 			differentMargins += Bits(got) != Bits(margin.values[row]);
 			const float chance = trees.Probability(inputs);
@@ -328,15 +329,13 @@ int CheckPackage(const std::string& directory)
 
 void TestMalformedTrees()
 {
-	const char* base = R"({"format": "reason8.army-trees/1", "name": "t", "objective": "binary:logistic",
-		"inputs": ["a", "b"], "base_margin": 0.5, "trees": [%s]})";
+	const std::string prefix = R"({"format": "reason8.army-trees/1", "name": "t", "objective": "binary:logistic",
+		"inputs": ["a", "b"], "base_margin": 0.5, "trees": [)";
 	auto load = [&](const std::string& trees, std::string& error) {
-		std::vector<char> text(std::strlen(base) + trees.size() + 1);
-		std::snprintf(text.data(), text.size(), base, trees.c_str());
 		Json::Value document;
 		Json::CharReaderBuilder builder;
 		std::string errors;
-		std::istringstream stream(text.data());
+		std::istringstream stream(prefix + trees + "]}");
 		EXPECT(Json::parseFromStream(builder, stream, &document, &errors));
 		ArmyTrees model;
 		const bool loaded = model.Read(document, error);
@@ -354,6 +353,8 @@ void TestMalformedTrees()
 	EXPECT(model.Margin(above) == 2.5f);
 	EXPECT(model.Margin(missing) == -1.0f);
 	EXPECT(std::fabs(model.Probability(above) - 1.f / (1.f + std::exp(-2.5f))) < 1e-7f);
+	const float narrow[] = {9.f};
+	EXPECT(std::isnan(model.Margin(narrow)) && std::isnan(model.Probability(narrow)));
 	// A child before its parent could loop; an input past the inputs reads past the row.
 	EXPECT(!load(R"({"feature": [1, -1], "threshold": [2, 0], "left": [0, -1], "right": [1, -1],
 		"default_left": [true, false], "leaf": [0, 1]})",
@@ -367,6 +368,11 @@ void TestMalformedTrees()
 		"default_left": [false], "leaf": [1]})",
 		error)
 				.first);
+	// An empty tree is refused as empty, before its other fields' lengths are compared.
+	EXPECT(!load(R"({"feature": [], "threshold": [1], "left": [], "right": [], "default_left": [], "leaf": []})",
+		error)
+				.first);
+	EXPECT(error == "tree 0 is empty");
 	// A value of the wrong type is refused, not thrown; a failed reload keeps the trees.
 	const std::string wrongType = R"({"feature": [1, -1, -1], "threshold": [2, 0, 0], "left": [1, -1, -1],
 		"right": [2, -1, -1], "default_left": [true, false, false], "leaf": [0, "one", 2]})";
