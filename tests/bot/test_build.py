@@ -277,10 +277,13 @@ def test_next_order_table_rejects_bad_input():
 
 
 def test_position_roles():
-    point = maps.SpawnPoint
+    front = maps.SpawnPoint(id="1", x=0, z=0, role="front")
+    opponent = maps.SpawnPoint(id="2", x=9, z=9, role="front")
+    tech = maps.SpawnPoint(id="1", x=0, z=0, role="tech")
+    unassigned = maps.SpawnPoint(id="3", x=1, z=1, role=None)
     layouts = (
-        maps.Layout(2, 1, ((point("1", 0, 0, "front"),), (point("2", 9, 9, "front"),))),
-        maps.Layout(2, 8, ((point("1", 0, 0, "tech"), point("3", 1, 1, None)),)),
+        maps.Layout(2, 1, ((front,), (opponent,))),
+        maps.Layout(2, 8, ((tech, unassigned),)),
     )
     map_list = {
         "Some Map v1": maps.MapMetadata(maps.StartPositions(layouts), None, {}),

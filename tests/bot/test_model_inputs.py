@@ -150,7 +150,7 @@ def test_compare_finds_what_differs():
         "skill=43.9"
     )
     lines = ["frame 31: armcom 100 commander: model chose armmex 0.90; 1 of 2 possible", logged]
-    layout = maps.Layout(2, 8, ((maps.SpawnPoint("P1", 0, 0, "front"),),))
+    layout = maps.Layout(2, 8, ((maps.SpawnPoint(id="P1", x=0, z=0, role="front"),),))
     map_list = {"Some Map v1": maps.MapMetadata(maps.StartPositions((layout,)), None, {})}
     definition = small_definition()
     result = model_inputs.compare(

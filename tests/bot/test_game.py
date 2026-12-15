@@ -18,8 +18,14 @@ LAYOUT = Layout(
     2,
     2,
     (
-        (SpawnPoint("P1", 100, 200, "front"), SpawnPoint("P2", 300, 400, "air")),
-        (SpawnPoint("P3", 900, 800, "front"), SpawnPoint("P4", 700, 600, "air")),
+        (
+            SpawnPoint(id="P1", x=100, z=200, role="front"),
+            SpawnPoint(id="P2", x=300, z=400, role="air"),
+        ),
+        (
+            SpawnPoint(id="P3", x=900, z=800, role="front"),
+            SpawnPoint(id="P4", x=700, z=600, role="air"),
+        ),
     ),
 )
 
