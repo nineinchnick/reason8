@@ -1,14 +1,13 @@
-"""The orders of a batch as the policy decides them in the game, on held-out steps.
+"""An offline approximation of the policy's batches on held-out steps.
 
 In training and scoring the later orders of a batch are predicted with the player's earlier
 orders of that batch given (teacher forcing). In the game the library feeds the policy its
 own: the answer it drew, and the place or target it chose for it
-(``ai/native/NextOrder.cpp``). `rollout` does the same on the steps of a split: for each
-order it draws the answer as the library does (the builder's mask, rescaled, among those
-of at least 5%), takes the target, metal spot or
-anchor and cell the policy finds most likely (the library takes the most likely one the
-game allows), gives that place to the next order, and draws the stop answer with the
-policy's probability, up to `SEQUENCE` orders.
+(``ai/native/NextOrder.cpp``). `rollout` also feeds back its own orders. It draws among
+masked answers of at least 5% when any qualify (see `draw_answer` for the fallback),
+takes the target, metal spot or anchor and cell the policy finds most likely (the
+library takes the most likely one the game allows), gives that place to the next order,
+and draws the stop answer with the policy's probability, up to `SEQUENCE` orders.
 Nothing else changes between the orders of a batch, in training and in the game: they are
 decided from the state at the step.
 
@@ -79,8 +78,13 @@ def load_steps(
 
 
 def draw_answer(probabilities: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
-    """The answer the library draws from masked probabilities (rows sum to one): among those
-    of at least `THRESHOLD`, in proportion to them; the most likely when none reaches it."""
+    """Draw in proportion to the masked probabilities that reach `THRESHOLD`.
+
+    If none qualify, the offline rollout draws from the full masked distribution.
+    For the first order in the game, the builder can try answers in rank order and
+    wait if none works.
+    For a later order it ends the batch.
+    """
     kept = torch.where(probabilities >= THRESHOLD, probabilities, torch.zeros_like(probabilities))
     none = kept.sum(1) <= 0
     kept[none] = probabilities[none]
@@ -160,7 +164,7 @@ def rollout(
     batch_size: int = 2048,
     device: torch.device | str | None = None,
 ) -> dict[str, np.ndarray]:
-    """For every step: the answers the policy gives its batch in the game (-1 after the
+    """For every step: the answers the rollout draws for its batch (-1 after the
     stop), the stop probability of each, and the stop probability of each of the player's
     orders under teacher forcing."""
     target_device = torch.device(device) if device is not None else next(model.parameters()).device
@@ -245,7 +249,7 @@ def batch_lengths(stops: np.ndarray, what: np.ndarray) -> np.ndarray:
 def compare(
     arrays: Mapping[str, np.ndarray], found: Mapping[str, np.ndarray], answers: Sequence[str]
 ) -> dict:
-    """The policy's batches in the game against the players'."""
+    """The rollout's batches against the players'."""
     players = batch_lengths(arrays["orders_stop"], arrays["orders_what"])
     own = (found["what"] >= 0).sum(1)
     reach = [1, 2, 3, 4, 8, 16]
