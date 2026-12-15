@@ -529,7 +529,7 @@ struct TargetChoice {
 	int chosen = -1;      // index in candidates, or -1 if none seen
 	int seen = 0;         // candidates present in the policy's slots
 	int rank = 0;         // 1-based rank among all valid target slots
-	float bestLogP = 0.f; // log-probability of the chosen candidate
+	float bestLogProbability = 0.f; // log-probability of the chosen candidate
 };
 
 /* Score target candidates using the policy's target-head logits.
@@ -557,22 +557,22 @@ inline TargetChoice ScorePolicyTargets(const std::string& answer, const std::vec
 			continue;
 		}
 		++result.seen;
-		if (result.chosen < 0 || logProbabilities[slot] > result.bestLogP) {
+		if (result.chosen < 0 || logProbabilities[slot] > result.bestLogProbability) {
 			result.chosen = static_cast<int>(index);
-			result.bestLogP = logProbabilities[slot];
+			result.bestLogProbability = logProbabilities[slot];
 		}
 	}
 	if (result.chosen >= 0) {
 		result.rank = 1;
 		for (float other : logProbabilities) {
-			result.rank += std::isfinite(other) && other > result.bestLogP ? 1 : 0;
+			result.rank += std::isfinite(other) && other > result.bestLogProbability ? 1 : 0;
 		}
 		if (answer == "reclaim_unit" && result.rank != 1) {
 			// own structures are reclaimed only when they are the policy's #1 unit target,
 			// never as a spillover after an enemy, ally, mobile or out-of-reach unit was filtered out
 			result.chosen = -1;
 			result.rank = 0;
-			result.bestLogP = 0.f;
+			result.bestLogProbability = 0.f;
 		}
 	}
 	return result;

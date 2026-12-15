@@ -57,12 +57,12 @@ inline std::string FactionOf(const std::string& unit)
 	return "";
 }
 
-/* Whether `defId` is the id of one of the game's `defCount` unit types: the
- * engine numbers them 1 to defCount. BARb's IsValidUnitDefId takes 0 to
- * defCount - 1 instead, so its GetCircuitDefSafe drops the last type. */
-inline bool IsUnitDefId(int defId, int defCount)
+/* Whether `defId` is the id of one of the game's `unitDefinitionCount` unit types: the
+ * engine numbers them 1 to unitDefinitionCount. BARb's IsValidUnitDefId takes 0 to
+ * unitDefinitionCount - 1 instead, so its GetCircuitDefSafe drops the last type. */
+inline bool IsUnitDefId(int defId, int unitDefinitionCount)
 {
-	return defId >= 1 && defId <= defCount;
+	return defId >= 1 && defId <= unitDefinitionCount;
 }
 
 /* A value as the state export writes it (reason8_state_export.lua): with

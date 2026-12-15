@@ -204,8 +204,8 @@ int main()
 	for (int commandId : {CMD_WAIT, CMD_TIMEWAIT, CMD_INSERT}) {
 		engine = Engine();
 		const auto& total = Start(engine);
-		float params[] = {0, CMD_WAIT, 0};
-		SCustomUnitCommand custom{UNIT, -1, 0, INT_MAX, commandId, params, 3};
+		float commandParameters[] = {0, CMD_WAIT, 0};
+		SCustomUnitCommand custom{UNIT, -1, 0, INT_MAX, commandId, commandParameters, 3};
 		Send(COMMAND_UNIT_CUSTOM, &custom);
 		cleanup = Cleanup();
 		Send(COMMAND_UNIT_CUSTOM, &cleanup);

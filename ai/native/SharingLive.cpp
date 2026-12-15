@@ -293,8 +293,8 @@ private:
 	{
 		if (leastPrice < 0.f) {
 			leastPrice = 0.f;
-			const int defs = static_cast<int>(circuit->GetCircuitDefs().size());
-			for (int defId = 1; defId <= defs; ++defId) {
+			const int unitDefinitionCount = static_cast<int>(circuit->GetCircuitDefs().size());
+			for (int defId = 1; defId <= unitDefinitionCount; ++defId) {
 				const DefKind& kind = Kind(defId);
 				if (kind.builder && CheaperThan(kind.price, leastPrice)) {
 					leastPrice = kind.price;

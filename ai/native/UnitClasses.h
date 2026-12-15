@@ -42,11 +42,11 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 			}
 		}
 	}
-	const auto param = [&custom](const char* key) {
+	const auto customParameter = [&custom](const char* key) {
 		const auto found = custom.find(key);
 		return found == custom.end() ? std::string() : found->second;
 	};
-	const std::string commander = param("iscommander");
+	const std::string commander = customParameter("iscommander");
 	if (!commander.empty() && commander != "0" && commander != "false") {
 		return UnitClass::COMMANDER;
 	}
@@ -67,7 +67,7 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 		armed = lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
 			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0);
 	}
-	const bool antiAir = param("unitgroup") == "aa";
+	const bool antiAir = customParameter("unitgroup") == "aa";
 	if (engine->UnitDef_getBuildSpeed(skirmishAIId, defId) > 0.f) {
 		return !moves && engine->UnitDef_getBuildOptions(skirmishAIId, defId, nullptr, 0) > 0 ? UnitClass::FACTORY : UnitClass::BUILDER;
 	}
