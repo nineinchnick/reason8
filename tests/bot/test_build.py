@@ -240,7 +240,7 @@ def test_library_bindings_are_those_the_scripts_call():
     registered = set()
     for name in ("LiveState.cpp", "NextOrder.cpp"):
         source = (REPO_ROOT / "ai" / "native" / name).read_text(encoding="utf-8")
-        registered |= set(re.findall(r'RegisterGlobalFunction\("[\w@+]+ (Reason8\w+)\(', source))
+        registered |= set(re.findall(r'"[\w@+]+ (Reason8\w+)\([^"]*\)"\s*,\s*asMETHOD\(', source))
     called = set(re.findall(r"(Reason8\w+)\(", build.live_state_script(True)))
     assert called == registered and "Reason8GiveOrder" in called
 
