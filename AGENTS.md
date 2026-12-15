@@ -218,7 +218,31 @@ the four-tier fast-fail evaluation funnel.
 
 ## Code
 
-- Use descriptive variable names; avoid abbreviations.
+- Name values for their role and unit. Choose verbs that tell the reader what
+  happens, such as `read`, `choose`, `queue` and `send`. Avoid abbreviations
+  except for familiar terms and coordinates.
+- Put the main operation before its private helpers where the language allows.
+  Use early returns and `continue` to keep the usual path clear. Extract a
+  helper when its name can explain a decision.
+- Give outcomes distinct names when callers must react differently. Keep
+  inline conditionals simple. Cover each case of a closed set explicitly so a
+  new case cannot silently inherit another case's behavior.
+- Keep fields named until a file, table or external interface requires a fixed
+  order. Define that order once. Label flags, offsets and arguments that a
+  reader could easily swap. Check agreement across languages with independent
+  examples.
+- Use comments to explain reasons, exceptions and compatibility constraints.
+  Say which component makes a decision and where an offline approximation
+  differs from live play. Keep those explanations current.
+- When calls and expressions wrap, align equivalent parts. Prefer one
+  substantial argument or step per line. Keep short key-value pairs together.
+  Follow the language's formatter and local conventions.
+- Write tests as carefully as production code. Name the guarantee, show what
+  varies and check observable results. Use small substitutes at external
+  boundaries. Check that a plausible wrong result would fail the test.
+- Report the failed operation and the affected resource. Preserve distinctions
+  that change recovery. Share duplicated logic only when callers follow the
+  same rule.
 - Follow
   [ADR 0022](docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)
   for replay analysis and training samples, including offline experiments. Use
