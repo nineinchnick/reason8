@@ -325,21 +325,21 @@ def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
     cx, cz = np.meshgrid(np.arange(columns), np.arange(rows))
     centre_x, centre_z = (cx + 0.5) * CELL, (cz + 0.5) * CELL
 
-    def place(plane: int, map_x: np.ndarray, map_z: np.ndarray, values) -> None:
+    def place(plane: int, map_x: np.ndarray, map_z: np.ndarray) -> None:
         column = np.clip((np.asarray(map_x) // CELL).astype(int), 0, columns - 1)
         row = np.clip((np.asarray(map_z) // CELL).astype(int), 0, rows - 1)
         column = columns - 1 - column if flip_x else column
         row = rows - 1 - row if flip_z else row
-        np.add.at(planes[plane], (row, column), values)
+        np.add.at(planes[plane], (row, column), 1)
 
     def grid(plane: int, values: np.ndarray) -> None:
         values = values[:, ::-1] if flip_x else values
         values = values[::-1, :] if flip_z else values
         planes[plane, :rows, :columns] = values
 
-    grid(0, np.ones((rows, columns)))
-    planes[1, :rows, :columns] = cx / SIDE
-    planes[2, :rows, :columns] = cz / SIDE
+    grid(STATIC.index("on_map"), np.ones((rows, columns)))
+    planes[STATIC.index("x"), :rows, :columns] = cx / SIDE
+    planes[STATIC.index("z"), :rows, :columns] = cz / SIDE
     if own is not None:
         friends = starts.filter(col("ally_team") == own["ally_team"])
         enemies = starts.filter(col("ally_team") != own["ally_team"])
@@ -352,16 +352,17 @@ def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
 
         if len(enemies):
             to_own, to_enemy = nearest(friends), nearest(enemies)
-            grid(3, to_own / np.maximum(to_own + to_enemy, 1))
-        place(4, [own["x"]], [own["z"]], 1)
+            grid(STATIC.index("front"), to_own / np.maximum(to_own + to_enemy, 1))
+        place(STATIC.index("own_start"), [own["x"]], [own["z"]])
         others = friends.filter(col("team") != own["team"])
-        place(5, others["x"].to_numpy(), others["z"].to_numpy(), 1)
+        place(STATIC.index("ally_starts"), others["x"].to_numpy(), others["z"].to_numpy())
         opponent = enemies.filter(col("team") == across) if across is not None else enemies.head(0)
-        place(6, opponent["x"].to_numpy(), opponent["z"].to_numpy(), 1)
+        place(STATIC.index("across_start"), opponent["x"].to_numpy(), opponent["z"].to_numpy())
         rest = enemies.filter(col("team") != across) if across is not None else enemies
-        place(7, rest["x"].to_numpy(), rest["z"].to_numpy(), 1)
-    place(8, spots["x"].to_numpy(), spots["z"].to_numpy(), 1)
-    planes[8] = np.log1p(planes[8])
+        place(STATIC.index("enemy_starts"), rest["x"].to_numpy(), rest["z"].to_numpy())
+    metal_spots = STATIC.index("metal_spots")
+    place(metal_spots, spots["x"].to_numpy(), spots["z"].to_numpy())
+    planes[metal_spots] = np.log1p(planes[metal_spots])
     return planes.reshape(len(STATIC), CELLS).astype(np.float16)
 
 
