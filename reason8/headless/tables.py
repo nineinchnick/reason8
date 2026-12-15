@@ -114,6 +114,7 @@ import argparse
 import json
 import sys
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -640,8 +641,8 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
     resources: dict[int, list[tuple]] = {}
     units: dict[int, list[tuple]] = {}
     feature_defs: dict[int, dict] = {}
-    features: list[list] = []  # one per feature, as in TABLE_SCHEMAS["features"]
-    standing_features: dict[int, list] = {}  # feature id -> its row, while it is there
+    features: list[_FeatureLife] = []  # one per feature, as in TABLE_SCHEMAS["features"]
+    standing_features: dict[int, _FeatureLife] = {}  # feature id -> its row, while it is there
     resurrected: set[tuple[int, int]] = set()  # (feature id, frame its unit was made)
 
     def name(unit_def_id: int | None) -> str | None:
@@ -714,27 +715,26 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
             }
         elif kind == "fcreated":
             feature_def = feature_defs.get(record["d"])
-            row = [
-                record["id"],
-                feature_def["name"] if feature_def else None,
-                record["x"],
-                record["z"],
-                frame,
-                record["metal"],
-                record["energy"],
-                name(record.get("rez")),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ]
-            features.append(row)
-            standing_features[record["id"]] = row
+            feature = _FeatureLife(
+                feature_id=record["id"],
+                feature_def=feature_def["name"] if feature_def else None,
+                x=record["x"],
+                z=record["z"],
+                created_frame=frame,
+                metal=record["metal"],
+                energy=record["energy"],
+                resurrect_as=name(record.get("rez")),
+            )
+            features.append(feature)
+            standing_features[feature.feature_id] = feature
         elif kind == "fdestroyed":
-            row = standing_features.pop(record["id"], None)
-            if row is not None:
-                row[8:12] = [frame, record["metal"], record["energy"], record["reclaim_left"]]
+            feature = standing_features.pop(record["id"], None)
+            if feature is None:
+                continue
+            feature.destroyed_frame = frame
+            feature.metal_left = record["metal"]
+            feature.energy_left = record["energy"]
+            feature.reclaim_left = record["reclaim_left"]
         elif kind == "reclaim":
             rows["reclaim"].append(
                 (
@@ -827,9 +827,10 @@ def to_tables(records: Iterable[dict], replay: str) -> dict[str, pl.DataFrame]:
 
     rows["resources"] = [row for frame_rows in resources.values() for row in frame_rows]
     rows["units"] = [row for frame_rows in units.values() for row in frame_rows]
-    for row in features:
-        row[12] = _feature_end(row, resurrected)
-    rows["features"] = [tuple(row) for row in features]
+    feature_columns = [column for column in TABLE_SCHEMAS["features"] if column != "replay"]
+    for feature in features:
+        feature.end = _feature_end(feature, resurrected)
+        rows["features"].append(tuple(getattr(feature, column) for column in feature_columns))
     game_row = _game_row(header, end, last_frame, replay, list(feature_defs.values()))
     tables = {"game": pl.DataFrame([game_row], schema=TABLE_SCHEMAS["game"])}
     for table, table_rows in rows.items():
@@ -900,19 +901,35 @@ def expand_queues(queues: pl.DataFrame) -> pl.DataFrame:
     return queues.with_columns(pl.Series("queue", whole, dtype=pl.List(_ORDER)))
 
 
-def _feature_end(row: list, resurrected: set[tuple[int, int]]) -> str | None:
+@dataclass(kw_only=True, slots=True)
+class _FeatureLife:
+    feature_id: int
+    feature_def: str | None
+    x: int
+    z: int
+    created_frame: int
+    metal: float
+    energy: float
+    resurrect_as: str | None
+    destroyed_frame: int | None = None
+    metal_left: float | None = None
+    energy_left: float | None = None
+    reclaim_left: float | None = None
+    end: str | None = None
+
+
+def _feature_end(feature: _FeatureLife, resurrected: set[tuple[int, int]]) -> str | None:
     """How a feature went: resurrected (a unit was made from it while it was there),
     reclaimed away, or destroyed otherwise (blown up, crushed, burnt); None while it is
     there."""
-    feature_id, created_frame, destroyed_frame, reclaim_left = row[0], row[4], row[8], row[11]
-    if destroyed_frame is None:
+    if feature.destroyed_frame is None:
         return None
     if any(
-        made == feature_id and created_frame <= frame <= destroyed_frame
+        made == feature.feature_id and feature.created_frame <= frame <= feature.destroyed_frame
         for made, frame in resurrected
     ):
         return "resurrected"
-    if reclaim_left == 0:
+    if feature.reclaim_left == 0:
         return "reclaimed"
     return "destroyed"
 
