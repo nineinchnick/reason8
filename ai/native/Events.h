@@ -109,6 +109,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"max_ms slow") \
 	KIND(general_times, "decisions mean_ms median_ms p99_ms max_ms slow gestures orders sent_at_once held sent_later " \
 		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
+	KIND(general_retreat_start, "unit") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
 	KIND(pings_state, "on text") \

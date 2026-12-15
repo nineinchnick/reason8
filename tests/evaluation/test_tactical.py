@@ -47,3 +47,14 @@ def test_trade_and_deaths_pool_counts_including_fights_without_retreats():
     assert trade == pytest.approx((1, 1, 1))
     assert deaths[0] == 75
     assert deaths[1] < deaths[0] < deaths[2]
+
+
+def test_follow_up_ignores_return_and_second_trigger_and_censors_late_starts():
+    from tools.tactical.screen import survival
+
+    counts = survival(
+        exposed=[1, 2, 3, 4, 5],
+        starts=[(1, 150), (1, 300), (2, 750), (3, 751), (4, 150)],
+        deaths=[(1, 750), (2, 1349), (3, 800), (4, 749), (6, 100)],
+    )
+    assert counts == dict(exposed=5, standing=1, followed=3, late=1, survived=1)

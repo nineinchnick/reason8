@@ -1115,6 +1115,7 @@ private:
 	{
 		lastOrder[unitId] = frame;
 		++retreatsStarted;
+		Event(events::Kind::general_retreat_start, frame).Int("unit", unitId);
 		localStarts += localHealth.count(unitId);
 		assigned.erase(unitId);
 		sentTo.erase(unitId);

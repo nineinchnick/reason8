@@ -566,6 +566,10 @@ The bot's own control of the whole army, with the AI option
   The final totals include decisions, gestures, orders, slow decisions and
   timing in milliseconds. `max_ms` covers the slowest placement.
 
+`general_retreat_start`
+: One `unit` per accepted retreat order, including moves the governor holds.
+  The event frame starts follow-up even if the unit rejoins before it dies.
+
 `general_retreats`
 : With learned retreat, final counts of checks, units rated, retreats started,
   returned, lost, failed at dispatch or after retry and still out,

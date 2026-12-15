@@ -380,6 +380,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "sent_again",
         "clamped",
     ),
+    "general_retreat_start": ("unit",),
     "general_retreats": (
         "started",
         "returned",
