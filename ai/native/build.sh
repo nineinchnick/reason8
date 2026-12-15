@@ -113,9 +113,16 @@ elif [ "$platform" = windows ]; then
 		echo "the Windows build needs podman or docker" >&2
 		exit 1
 	fi
+	# The image already launches both compilers through ccache. Only use
+	# a cache in the work directory mounted at the same path on both sides.
+	if [[ ${CCACHE_DIR:-} = "$work_dir/"* && -z ${CCACHE_DISABLE:-} ]]; then
+		container+=(-e CCACHE_DIR -e CCACHE_MAXSIZE -e CCACHE_COMPILERCHECK)
+	else
+		container+=(-e CCACHE_DISABLE=1)
+	fi
 	container+=(--rm --network=none --user "$(id -u):$(id -g)"
 	-v "$work_dir:$work_dir:z" -v "$here:$here:ro,z" -w "$work_dir"
-	-e CCACHE_DISABLE=1 -e JOBS="$jobs" "$windows_image")
+	-e JOBS="$jobs" "$windows_image")
 elif [ ! -x tools/env/bin/x86_64-conda-linux-gnu-g++ ]; then
 	mkdir -p tools/bin
 	curl -fsSL -o tools/micromamba.download \
