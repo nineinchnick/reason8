@@ -240,6 +240,13 @@ evaluation funnel.
 - Report the failed operation and the affected resource. Preserve distinctions
   that change recovery. Share duplicated logic only when callers follow the
   same rule.
+- When order affects a decision, a file or a test, define the order and how to
+  break ties. Do not rely on the iteration order of Python sets or C++
+  unordered containers. Prefer immutable values when the data should stay
+  fixed.
+- Keep lambdas short. Give a multi-step decision a named function when the
+  name makes the caller easier to read. In hot loops, avoid repeated
+  allocations and defer formatting until a message will be used.
 - Follow ADR 0022 in
   @docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md for replay
   analysis and training samples, including offline experiments. Use DuckDB SQL
@@ -248,6 +255,31 @@ evaluation funnel.
   layout, model training and single-moment checks in Python. When replacing an
   existing calculation, compare rows on saved games and explain any
   differences.
+
+### Python
+
+- Prefer f-strings for interpolating values. Keep lazy formatting for log
+  messages. When a method chain wraps, align the calls inside parentheses, one
+  step per line. Use `_` for deliberately unused values. Keep parameter names
+  that callers use as keywords.
+- Raise and catch the most specific exception that fits. When translating an
+  exception, preserve the cause with `raise ... from error`. In tests, use the
+  specific exception type or match the part of the message that distinguishes
+  the expected failure.
+- Compare arrays, tensors and tables with the library's test assertions so
+  failures show where the values differ. Use exact comparisons for discrete
+  values and choose tolerances deliberately for floating-point results.
+
+### C++
+
+- Use `auto` when the initializer makes the type clear. Spell out types when
+  width, signedness or a conversion matters. Keep references and `const`
+  explicit. Omit the names of unused parameters in definitions.
+- In an exhaustive enum switch, list every enumerator and omit `default` so
+  the compiler can flag new cases. When invalid values need a fallback, put it
+  after the switch. Keep a trailing comma in multiline enum declarations.
+- When an expression wraps, put binary operators at the start of continuation
+  lines. Align the `?` and `:` of a wrapped conditional.
 
 ## Dependencies
 
