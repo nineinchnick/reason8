@@ -755,6 +755,27 @@ FIGHT_OVER = re.compile(
 PING_TOTALS = re.compile(r"totals: pings (.*); held back (.*); fights over (\d+), big (\d+)")
 
 
+def general(team: int, text: str) -> Event | None:
+    match = re.fullmatch(
+        r"totals: (\d+) decisions, (\d+) gestures of (\d+) orders "
+        r"\((\d+) held by the governor, (\d+) of them replaced before they were sent\); "
+        r"slowest decision ([\d.]+) ms",
+        text,
+    )
+    if not match:
+        return None
+    return make(
+        "general_times",
+        team=team,
+        decisions=int(match[1]),
+        gestures=int(match[2]),
+        orders=int(match[3]),
+        held=int(match[4]),
+        replaced=int(match[5]),
+        max_ms=float(match[6]),
+    )
+
+
 def _pairs(text: str) -> dict[str, int]:
     return {name: int(value) for name, value in (item.split("=") for item in text.split())}
 
@@ -901,6 +922,7 @@ def bot(team: int, text: str) -> Event | None:
 PARSERS: dict[str, Callable[[int, str], Event | None]] = {
     "Reason8 next order": next_order,
     "Reason8 army": army,
+    "Reason8 army general": general,
     "Reason8 pings": pings,
     "Reason8 governor": governor,
     "Reason8 library": library,

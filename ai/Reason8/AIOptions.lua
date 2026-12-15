@@ -15,8 +15,13 @@
 --   batch_cap            The most orders of a batch the neural policy gives
 --                        (ADR 0006); 1: one order a decision.
 --   army_control         Who commands the army (ADR 0006): BARb's military
---                        manager, the army model for threats, or the bot's
---                        own controller for the whole army.
+--                        manager, the army model for threats, or our controller.
+--   clamp_game_time      Cap the general's time input at 18:00.
+--   general_retreat      off or learned (the default): a hit unit whose risk
+--                        of dying, by the trees of the general's folder, is
+--                        at or above the cut goes back to a haven until
+--                        repaired.
+--   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -189,7 +194,45 @@ local options = {
 				name = 'Player',
 				desc = 'The bot\'s own controller commands every mobile army unit, as one player; BARb\'s military manager gives them no orders',
 			},
+			{
+				key = 'general',
+				name = 'General',
+				desc = 'The army\'s general (reason8/army_general in the AI folder) says how much of the army each area of the map holds, and the matching sends the units there; BARb\'s military manager gives them no orders',
+			},
 		},
+	},
+	{
+		key = 'clamp_game_time',
+		name = 'Clamp game time',
+		desc = 'With army control by the general: whether the models read any time after the last they were trained on (18:00) as that time (a stopgap).\nkey: clamp_game_time',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'Minute 18 from then on',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'The game time as it is',
+			},
+		},
+	},
+	{
+		key = 'general_retreat',
+		name = 'General\'s retreat',
+		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',
+		type = 'string',
+		def = 'learned',
+	},
+	{
+		key = 'general_retreat_cut',
+		name = 'General\'s retreat cut',
+		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
+		type = 'string',
+		def = '0.80',
 	},
 	{
 		key = 'team_pings',

@@ -1,6 +1,6 @@
 /* Reason8 army control: who commands the army, the AI option `army_control`
- * (ADR 0006), and in `player` mode the units the bot's own controller
- * commands. GPL-2.0-or-later.
+ * (ADR 0006), and in the `player` and `general` modes the units the bot's
+ * own controller commands. GPL-2.0-or-later.
  *
  *   barb     BARb's military manager commands the whole army (the default).
  *   threats  The army model answers threats with the units it chooses
@@ -25,6 +25,8 @@
  *            BARb still sends them settings: those it gives every finished
  *            unit, when the governor held them past the takeover, and the
  *            stockpile of a mobile stockpiler.
+ *   general  The same takeover, with the army's general and its matching
+ *            as the controller (GeneralController.h).
  *
  * Every line goes to the engine log with the prefix
  * "Reason8 army control: team <id>: ". */
@@ -43,7 +45,7 @@ class CCircuitAI;
 
 namespace reason8 {
 
-enum class ArmyControlMode { BARB, THREATS, PLAYER };
+enum class ArmyControlMode { BARB, THREATS, PLAYER, GENERAL };
 
 constexpr const char* ARMY_CONTROL_OPTION = "army_control";
 
@@ -60,6 +62,10 @@ inline bool ParseArmyControl(const char* value, ArmyControlMode& mode)
 	}
 	if (std::strcmp(value, "player") == 0) {
 		mode = ArmyControlMode::PLAYER;
+		return true;
+	}
+	if (std::strcmp(value, "general") == 0) {
+		mode = ArmyControlMode::GENERAL;
 		return true;
 	}
 	mode = ArmyControlMode::BARB;
@@ -82,7 +88,7 @@ struct Gesture {
 	std::vector<Order> orders;
 };
 
-/* The army the controller commands in `player` mode. */
+/* The army the controller commands in `player` and `general` modes. */
 class ArmyControl {
 public:
 	virtual ~ArmyControl() = default;
@@ -90,25 +96,50 @@ public:
 	virtual const std::set<int>& Units() const = 0;
 	/* Gives the gesture's orders to those of its units in the control task,
 	 * in this frame, through the governor (which may hold them as it holds
-	 * any command); returns how many units got one. A place the unit cannot
-	 * reach becomes the nearest one it can. */
-	virtual int Give(const Gesture& gesture) = 0;
+	 * any command); returns the orders given. A place the unit cannot reach
+	 * becomes the nearest one it can, and the order returned has that place. */
+	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
 };
 
-/* What decides the army's orders in `player` mode, consulted on every frame
+/* What happened to a unit of the team, for the controller's roster. */
+enum class UnitChange { CREATED, FINISHED, DESTROYED, GIVEN_AWAY, RECEIVED };
+
+/* A hit on a unit of the team: the engine's EVENT_UNIT_DAMAGED. `attackerId` is
+ * -1 when no unit did it or the attacker is out of the team's sight. */
+struct UnitDamage {
+	int unitId = -1;
+	int attackerId = -1;
+	float damage = 0.f;
+	int weaponDefId = -1;
+	bool paralyzer = false;
+};
+
+/* What decides the army's orders in `player` and `general` modes, consulted on every frame
  * after new units are taken. */
 class ArmyController {
 public:
 	virtual ~ArmyController() = default;
 	virtual void Update(int frame, ArmyControl& control) = 0;
+	/* An order the controller gave to a unit of the task goes to the engine now:
+	 * at once, or later when the governor held it. */
+	virtual void OrderSent(int /*unitId*/, int /*frame*/) {}
+	virtual void OrderRejected(int /*unitId*/, int /*frame*/) {}
 	/* A unit of the task could not move on: the engine's EVENT_UNIT_MOVE_FAILED. */
 	virtual void MoveFailed(int /*unitId*/, ArmyControl& /*control*/) {}
+	/* A unit of the team was created, finished, destroyed or changed hands. */
+	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
+	/* An enemy came into or left the team's sight, or died. */
+	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
+	/* A unit of the team was hit. */
+	virtual void UnitDamaged(const UnitDamage& /*damage*/, int /*frame*/) {}
+	/* The AI ends: the controller's totals, before the control task's. */
+	virtual void Release(int /*frame*/) {}
 };
 
-/* Reads the AI option; in `player` mode starts taking the army. */
+/* Reads the AI option; in `player` and `general` modes starts taking the army. */
 void StartArmyControl(circuit::CCircuitAI* circuit);
 
-/* The army of an AI in `player` mode, null otherwise or before BARb's
+/* The army of an AI in `player` and `general` modes, null otherwise or before BARb's
  * managers exist. */
 ArmyControl* FindArmyControl(int skirmishAIId);
 
@@ -121,6 +152,16 @@ void ArmyControlUpdate(int skirmishAIId, int frame);
 /* A unit of the team was created, before BARb gives it a task: it is looked
  * at again on the following updates until it can be taken. */
 void ArmyControlUnitCreated(int skirmishAIId, int unitId);
+
+/* A unit of the team changed (UnitChange), for the controller; created
+ * units are told by ArmyControlUnitCreated. */
+void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change);
+
+/* An enemy came into (`inSight`) or left the team's sight, for the controller. */
+void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight);
+
+/* A unit of the team was hit, for the controller. */
+void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage);
 
 /* A unit failed to move, before BARb is told: true when it is a unit of the
  * control task, which BARb must then not be told about. */

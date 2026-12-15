@@ -185,7 +185,7 @@ void CheckArmyMoveExpiry()
 		if (topic == COMMAND_UNIT_MOVE && unit == LIVE) {
 			route = static_cast<SMoveUnitCommand*>(data)->toPos_posF3[0];
 		}
-		return 0;
+		return unit == LOST ? -3 : 0;
 	};
 	const auto* callback = InstallGovernor(AI, &engine);
 	SetCommandObserver(AI, [](int when, int topic, const void* data, bool) {
@@ -222,6 +222,22 @@ void CheckArmyMoveExpiry()
 	assert(total.expired == 1 && total.withdrawn == 1 && total.collapsed == 0);
 	assert(total.sentAtOnce + total.sentLater == 6 && total.failed == 0 && total.dropped == 0);
 	assert((total.actionFrames == std::vector<int>{0, 0, 0, 2, 5, 52}));
+	AdvanceTo(53);
+	int rejected = -1;
+	SetCommandObserver(AI,
+		[](int, int, const void*, bool) { assert(false); },
+		[&rejected](int when, int topic, const void* data) {
+			assert(when > 53 && topic == COMMAND_UNIT_MOVE);
+			rejected = static_cast<const SMoveUnitCommand*>(data)->unitId;
+		});
+	const SUnitCreatedEvent reused{LOST, LIVE};
+	GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &reused);
+	MarkCommands(AI, true);
+	move(LOST, INT_MAX, 500);
+	MarkCommands(AI, false);
+	assert(GovernorHolds(AI, LOST) && rejected == -1);
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LOST) && rejected == LOST && total.failed == 1);
 	ReleaseGovernor(AI);
 }
 

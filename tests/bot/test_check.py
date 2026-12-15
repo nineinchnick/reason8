@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from reason8.bot import check, events
+from reason8.bot import check, engine_log, events
 from reason8.replays.replay import BuildOrder
 
 
@@ -291,3 +291,50 @@ def test_check_events_max_decision_ms_gate():
         ["game.sdfz", "--infolog", "infolog.txt", "--max-decision-ms", "50"]
     )
     assert gated_args.max_decision_ms == 50.0
+
+
+def test_check_events_fails_a_game_whose_army_controller_stopped():
+    failed = events.RECORDS["notice"](
+        kind="notice",
+        frame=5400,
+        team=2,
+        ai=1,
+        code="general_failed",
+        text="the general failed; the controller gives no more orders",
+    )
+    starts = events.RECORDS["notice"](
+        kind="notice",
+        frame=0,
+        team=3,
+        ai=2,
+        code="general_no_spots",
+        text="no metal spots",
+    )
+    game = events.GameEvents(source="events", paths=[], events=[failed, starts])
+
+    assert check.check_events(game)["errors"] == [
+        "army of team 2: the general failed; the controller gives no more orders"
+    ]
+
+
+def test_general_and_retreat_timings_respect_the_decision_limit():
+    for kind in ("general_times", "general_retreats"):
+        record = events.make(kind, team=2, max_ms=50.1)
+        game = events.GameEvents("events", [], [record])
+        assert not check.check_events(game)["errors"]
+        assert not check.check_events(game, 50.1)["errors"]
+        report = check.check_events(game, 50)
+        assert report[f"{kind}_by_team"][2]["max_ms"] == 50.1
+        assert report["errors"] == [
+            f"{kind} of team 2: slowest decision took 50.1 ms (limit 50.0 ms)"
+        ]
+
+
+def test_general_times_from_engine_log():
+    summary = engine_log.line_event(
+        "Reason8 army general: team 2: totals: 12 decisions, 6 gestures of 19 orders "
+        "(4 held by the governor, 2 of them replaced before they were sent); "
+        "slowest decision 1.200000 ms"
+    )
+    assert summary.kind == "general_times"
+    assert (summary.team, summary.decisions, summary.gestures, summary.max_ms) == (2, 12, 6, 1.2)

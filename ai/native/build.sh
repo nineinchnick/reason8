@@ -175,7 +175,9 @@ native_sources=(
 	"$here/ArmyState.h" "$here/TeamPings.h" "$here/ArmyAnswers.h"
 	"$here/ArmyAnswers.cpp" "$here/ArmyControl.h" "$here/ArmyControl.cpp" "$here/Events.h" "$here/Events.cpp"
 	"$here/Sharing.h" "$here/SharingLive.h" "$here/SharingLive.cpp"
-	"$here/Sha256.h" "$here/UnitClasses.h"
+	"$here/Sha256.h" "$here/UnitClasses.h" "$here/ArmyTrees.h" "$here/OnnxModel.h"
+	"$here/ControlInputs.h" "$here/ControlSetup.h"
+	"$here/TeamNews.h" "$here/GeneralInputs.h" "$here/RetreatInputs.h" "$here/RetreatOrders.h" "$here/GeneralController.h" "$here/GeneralController.cpp"
 	"$ort_dir/include/onnxruntime_c_api.h"
 	"$ort_dir/include/onnxruntime_error_code.h"
 	"$ort_dir/include/onnxruntime_ep_c_api.h"
@@ -196,7 +198,7 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::ArmyControlMoveFailed' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::ArmyControlEnemySight' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi

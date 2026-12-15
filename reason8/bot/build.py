@@ -33,6 +33,10 @@ The AI folder <shortName>/<version>/ is put together from six sources:
   5. with --army-model, the army model (a file of `reason8 army export`), copied
      to reason8/army.r8army: our library answers threats with it (ADR 0006),
      its reaction delays from army_reactions.json (`reason8 army reactions`).
+     With --army-general, the army's general (a folder
+     of `tools.export_army_general`) to reason8/army_general/: the network that
+     says how much of the army each area of the map holds, its unit classes
+     and the maps' metal spots.
   6. the neural policy (--policy: a file of `reason8 policy export`, or its
      name in the data directory's models/, by default
      neural_policy_v4_attention_stage2_opt1_v4), copied to reason8/policy.r8onnx: our
@@ -95,6 +99,11 @@ ARMY_MODEL = "reason8/army.r8army"  # the army model, read by our library (ADR 0
 # none by default: BARb's military manager keeps the army until the army model plays better
 DEFAULT_ARMY_MODEL = "none"
 ARMY_MODEL_SUFFIX = ".r8army"
+ARMY_GENERAL_MANIFEST = "manifest.json"
+# the test vectors stay out of the AI folder: only the build's checks read them
+ARMY_GENERAL_VECTORS = "vectors"
+ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/in-game.md)
+ARMY_GENERAL_FORMAT = "reason8.army-general/2"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")  # Linux, Windows
@@ -330,6 +339,7 @@ def assemble(
     roles: Mapping[tuple[str, str], str] | None = None,
     policy: Path | None = None,
     army_model: Path | None = None,
+    army_general: Path | None = None,
 ) -> tuple[dict[str, bytes], dict]:
     """(files of the AI folder by relative path, facts about the build).
 
@@ -341,7 +351,7 @@ def assemble(
     roles (`position_roles`), for the model's inputs; `policy` the neural policy's file,
     which our library plays (None only with `limits_only`). `army_model` is
     the army model's file, with which our library answers threats (None: BARb's military
-    manager keeps the army).
+    manager keeps the army). `army_general` holds the general and its retreat model.
     """
     files: dict[str, bytes] = {}
 
@@ -420,6 +430,10 @@ def assemble(
         content = army_model.read_bytes()
         files[ARMY_MODEL] = content
         army_facts = {"name": army_model.stem, "bytes": len(content), "sha256": sha256(content)}
+    general_facts = None
+    if army_general is not None and not limits_only:
+        general_files, general_facts = army_general_files(army_general)
+        files.update(general_files)
     live_state = library is not None and library.live_state
     files[f"script/{profile}/{LIVE_STATE}"] = live_state_script(live_state).encode("utf-8")
 
@@ -441,6 +455,8 @@ def assemble(
         "policy": policy_facts,
         # the army model, or None: BARb's military manager keeps the army
         "army_model": army_facts,
+        # the army's general, or None
+        "army_general": general_facts,
         "usual_metal_spot_positions": len(next_order.get("metal_spots", [])),
         "positions_with_role": sum(
             (row["map"], row["position"]) in (roles or {})
@@ -448,6 +464,42 @@ def assemble(
         ),
     }
     return files, facts
+
+
+def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
+    """Check the hashes of all files the general loads, including the retreat trees."""
+    manifest_path = directory / ARMY_GENERAL_MANIFEST
+    if not manifest_path.is_file():
+        raise SystemExit(f"no army general at {directory}: {ARMY_GENERAL_MANIFEST} missing")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    if manifest.get("format") != ARMY_GENERAL_FORMAT:
+        raise SystemExit(f"{manifest_path}: not {ARMY_GENERAL_FORMAT}")
+    files = {f"{ARMY_GENERAL}/{ARMY_GENERAL_MANIFEST}": manifest_bytes}
+    listed = {
+        ARMY_GENERAL_MANIFEST: {"bytes": len(manifest_bytes), "sha256": sha256(manifest_bytes)}
+    }
+    for entry in model_files(manifest):
+        name = entry["file"]
+        if Path(name).name != name or name in listed:
+            raise SystemExit(f"{manifest_path}: invalid or duplicate model file {name}")
+        content = (directory / name).read_bytes()
+        if sha256(content) != entry["sha256"]:
+            raise SystemExit(f"{directory / name}: SHA-256 differs from the manifest")
+        files[f"{ARMY_GENERAL}/{name}"] = content
+        listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
+    return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
+
+
+def model_files(manifest: Mapping, key: str = "") -> list[Mapping]:
+    """Every entry of the manifest that names a file with its hash, but the vectors'."""
+    if key == ARMY_GENERAL_VECTORS:
+        return []
+    found = [manifest] if "file" in manifest and "sha256" in manifest else []
+    for name, value in manifest.items():
+        if isinstance(value, Mapping):
+            found += model_files(value, name)
+    return found
 
 
 def find_policy(choice: str | None) -> Path:
@@ -479,6 +531,20 @@ def find_army_model(choice: str | None) -> Path | None:
     raise SystemExit(f"no army model at {path}")
 
 
+def find_army_general(choice: str | None) -> Path | None:
+    """The army's general to install: a folder, or a name in the data directory's models/
+    (``army_general_v2`` finds ``models/army_general_v2/``). None when the choice is
+    `NO_MODEL`, the default."""
+    if choice is None or choice == NO_MODEL:
+        return None
+    path = Path(choice)
+    if not path.is_dir():
+        path = data_dir() / "models" / choice
+    if (path / ARMY_GENERAL_MANIFEST).is_file():
+        return path.resolve()
+    raise SystemExit(f"no army general at {path}")
+
+
 def build(args: argparse.Namespace) -> dict:
     data_dir = Path(args.data_dir).resolve()
     engine_dir = find_engine(data_dir, args.engine)
@@ -501,6 +567,7 @@ def build(args: argparse.Namespace) -> dict:
         roles=position_roles(load_map_list()),
         policy=None if args.limits_only else find_policy(args.policy),
         army_model=find_army_model(args.army_model),
+        army_general=find_army_general(args.army_general),
     )
     facts = {"engine": engine_dir.name, "game": args.game, **facts}
 
@@ -565,6 +632,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the army model, which answers threats with the army: a name in "
         "<data dir>/models/ (army_v6 finds its .r8army file) or a .r8army file; "
         f"default '{NO_MODEL}': BARb's military manager keeps the army",
+    )
+    parser.add_argument(
+        "--army-general",
+        default=NO_MODEL,
+        help="the army's general: a name in <data dir>/models/ (army_general_v2 finds its "
+        "folder) or a folder written by `python -m tools.export_army_general`; "
+        f"default '{NO_MODEL}'",
     )
     parser.add_argument(
         "--allow-base-drift",

@@ -354,6 +354,52 @@ def test_find_policy(tmp_path, monkeypatch):
     assert build.find_policy(str(policy)) == policy.resolve()
 
 
+def test_assemble_with_army_general(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    exported = REPO_ROOT / "tests" / "models" / "army_general"
+    files, facts = build.assemble(**make_inputs(tmp_path, stock_hash), army_general=exported)
+    installed = {
+        name.removeprefix("reason8/army_general/")
+        for name in files
+        if name.startswith("reason8/army_general/")
+    }
+    # the test vectors stay out of the AI folder
+    assert installed == {"manifest.json", "general.onnx", "unit_classes.json", "maps.json"}
+    assert facts["army_general"]["format"] == "reason8.army-general/2"
+    for name in installed:
+        assert files[f"reason8/army_general/{name}"] == (exported / name).read_bytes()
+    files, facts = build.assemble(**make_inputs(tmp_path / "none", stock_hash))
+    assert facts["army_general"] is None
+    assert not any(name.startswith("reason8/army_general/") for name in files)
+
+
+def test_general_files_must_match_their_manifest(tmp_path):
+    exported = tmp_path / "army_general_v2"
+    exported.mkdir()
+    source = REPO_ROOT / "tests" / "models" / "army_general"
+    for path in source.iterdir():
+        (exported / path.name).write_bytes(path.read_bytes())
+    (exported / "general.onnx").write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="SHA-256"):
+        build.army_general_files(exported)
+    (exported / "manifest.json").write_text(json.dumps({"format": "other"}))
+    with pytest.raises(SystemExit, match="not reason8.army-general/2"):
+        build.army_general_files(exported)
+
+
+def test_find_army_general(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    assert build.find_army_general(None) is None
+    assert build.find_army_general("none") is None
+    with pytest.raises(SystemExit, match="no army general"):
+        build.find_army_general("army_general_v2")
+    folder = tmp_path / "models" / "army_general_v2"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text("{}")
+    assert build.find_army_general("army_general_v2") == folder.resolve()
+    assert build.find_army_general(str(folder)) == folder.resolve()
+
+
 def test_library_scouts_are_those_of_first_contact():
     source = (REPO_ROOT / "ai" / "native" / "LiveState.cpp").read_text(encoding="utf-8")
     listed = re.search(r"SCOUTS = \{(.*?)\};", source, re.S).group(1)

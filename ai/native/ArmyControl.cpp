@@ -94,22 +94,31 @@ private:
 
 class PlayerArmy final : public ArmyControl {
 public:
-	explicit PlayerArmy(CCircuitAI* circuit) : circuit(circuit)
+	PlayerArmy(CCircuitAI* circuit, const char* mode) : circuit(circuit)
 	{
-		Log("player: the bot's own controller commands every mobile unit of BARb's military manager");
-		Event(events::Kind::army_control).Str("mode", "player");
-		SetCommandObserver(Id(), [this](int frame, int topic, const void* data, bool marked) {
-			CommandSent(frame, topic, data, marked);
-		});
+		Log(std::string(mode) + ": the bot's own controller commands every mobile unit of BARb's military manager");
+		Event(events::Kind::army_control).Str("mode", mode);
+		SetCommandObserver(Id(),
+			[this](int frame, int topic, const void* data, bool marked) { CommandSent(frame, topic, data, marked); },
+			[this](int frame, int topic, const void* data) {
+				if (!IsQueuedOrder(topic)) {
+					return;
+				}
+				rejectedUnit = static_cast<const SStopUnitCommand*>(data)->unitId;
+				if (controller) {
+					controller->OrderRejected(rejectedUnit, frame);
+				}
+			});
 	}
 
 	const std::set<int>& Units() const override { return owned; }
 
-	int Give(const Gesture& gesture) override
+	std::vector<Gesture::Order> Give(const Gesture& gesture) override
 	{
 		const int frame = Engine()->Game_getCurrentFrame(Id());
 		const short options = gesture.queued ? UNIT_COMMAND_OPTION_SHIFT_KEY : 0;
-		int given = 0, unreachable = 0;
+		std::vector<Gesture::Order> given;
+		int unreachable = 0;
 		const Marking marking(Id());
 		for (const Gesture::Order& order : gesture.orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(order.unitId);
@@ -125,6 +134,7 @@ public:
 				circuit::CTerrainManager::CorrectPosition(place);
 				++unreachable;
 			}
+			rejectedUnit = -1;
 			try {
 				if (gesture.command == Gesture::Command::ATTACK_MOVE) {
 					unit->CmdFightTo(place, options, INT_MAX);
@@ -135,15 +145,17 @@ public:
 				circuit->Garbage(unit, e.what());  // as BARb's TRY_UNIT
 				continue;
 			}
-			++given;
+			if (rejectedUnit != order.unitId) {
+				given.push_back({order.unitId, place.x, place.z});
+			}
 		}
 		++totals.gestures;
-		totals.ordersGiven += given;
+		totals.ordersGiven += static_cast<int>(given.size());
 		Event(events::Kind::control_gesture, frame)
 			.Str("command", gesture.command == Gesture::Command::ATTACK_MOVE ? "attack_move" : "move")
 			.Bool("queued", gesture.queued)
 			.Int("orders", static_cast<long>(gesture.orders.size()))
-			.Int("given", given)
+			.Int("given", static_cast<long>(given.size()))
 			.Int("unreachable", unreachable);
 		return given;
 	}
@@ -182,7 +194,32 @@ public:
 		}
 	}
 
-	void UnitCreated(int unitId) { created.insert(unitId); }
+	void UnitCreated(int unitId)
+	{
+		created.insert(unitId);
+		UnitChanged(unitId, UnitChange::CREATED);
+	}
+
+	void UnitChanged(int unitId, UnitChange change)
+	{
+		if (controller) {
+			controller->UnitChanged(unitId, change, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
+
+	void EnemySight(int enemyId, bool inSight)
+	{
+		if (controller) {
+			controller->EnemySight(enemyId, inSight, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
+
+	void UnitDamaged(const UnitDamage& damage)
+	{
+		if (controller) {
+			controller->UnitDamaged(damage, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
 
 	/* Whether a unit that failed to move is the task's, for the controller
 	 * alone to answer. */
@@ -212,6 +249,9 @@ public:
 	{
 		const int frame = Engine()->Game_getCurrentFrame(Id());
 		SetCommandObserver(Id(), nullptr);
+		if (controller) {
+			controller->Release(frame);
+		}
 		LogMinute(frame, true);
 		Log("totals: taken " + std::to_string(totals.taken) + ", left the task " + std::to_string(totals.left) + ", gone "
 			+ std::to_string(totals.gone) + ", held at the end " + std::to_string(owned.size()) + "; orders withdrawn from "
@@ -329,11 +369,14 @@ private:
 	 * the controller did not give came from elsewhere. */
 	void CommandSent(int frame, int topic, const void* data, bool marked)
 	{
-		if (marked) {
-			return;
-		}
 		const int unitId = static_cast<const SStopUnitCommand*>(data)->unitId;
 		if (owned.count(unitId) == 0) {
+			return;
+		}
+		if (marked) {
+			if (controller && IsQueuedOrder(topic)) {
+				controller->OrderSent(unitId, frame);
+			}
 			return;
 		}
 		CloseMinutes(frame);  // a held command can go out before this frame's update
@@ -380,6 +423,7 @@ private:
 	std::unique_ptr<ArmyController> controller;
 	std::set<int> owned;                        // the units in the task
 	std::unordered_set<int> created;            // created, not finished yet
+	int rejectedUnit = -1;  // the engine can reject synchronously inside CmdMoveTo
 	int lastSweep = -1;
 	int foreignLogged = 0;
 	int minuteIndex = 0;
@@ -412,7 +456,9 @@ void StartArmyControl(CCircuitAI* circuit)
 	ArmyControlMode mode;
 	ParseArmyControl(EngineCallback(id)->SkirmishAI_OptionValues_getValueByKey(id, ARMY_CONTROL_OPTION), mode);
 	if (mode == ArmyControlMode::PLAYER) {
-		armies[id] = std::make_unique<PlayerArmy>(circuit);
+		armies[id] = std::make_unique<PlayerArmy>(circuit, "player");
+	} else if (mode == ArmyControlMode::GENERAL) {
+		armies[id] = std::make_unique<PlayerArmy>(circuit, "general");
 	}
 }
 
@@ -441,6 +487,27 @@ void ArmyControlUnitCreated(int skirmishAIId, int unitId)
 	const auto found = armies.find(skirmishAIId);
 	if (found != armies.end()) {
 		found->second->UnitCreated(unitId);
+	}
+}
+
+void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->UnitChanged(unitId, change);
+	}
+}
+
+void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->EnemySight(enemyId, inSight);
+	}
+}
+
+void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->UnitDamaged(damage);
 	}
 }
 
