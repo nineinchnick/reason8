@@ -7,11 +7,8 @@
 #include "json/json.h"
 
 #include <array>
-#include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <functional>
 #include <sstream>
 #include <string>
 
@@ -50,7 +47,8 @@ bool SameNames(const Json::Value& given, const std::array<const char*, N>& expec
 		return false;
 	}
 	for (std::size_t index = 0; index < N; ++index) {
-		if (given[static_cast<Json::ArrayIndex>(index)].asString() != expected[index]) {
+		const Json::Value& element = given[static_cast<Json::ArrayIndex>(index)];
+		if (!element.isString() || element.asString() != expected[index]) {
 			return false;
 		}
 	}

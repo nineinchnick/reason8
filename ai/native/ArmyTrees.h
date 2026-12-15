@@ -98,12 +98,15 @@ private:
 			return false;
 		}
 		name = document["name"].asString();
+		if (!document["inputs"].isArray()) {
+			error = "expected an array of input names";
+			return false;
+		}
 		inputs.clear();
 		for (const Json::Value& input : document["inputs"]) {
 			inputs.push_back(input.asString());
 		}
-		baseMargin = static_cast<float>(document["base_margin"].asDouble());
-		if (!document["base_margin"].isNumeric() || !std::isfinite(baseMargin)
+		if (!ReadFiniteFloat(document["base_margin"], baseMargin)
 			|| !document["trees"].isArray() || document["trees"].empty()) {
 			error = "expected a finite base margin and at least one tree";
 			return false;
@@ -126,13 +129,11 @@ private:
 			for (Json::ArrayIndex index = 0; index < count; ++index) {
 				Node& node = tree.nodes[index];
 				node.feature = given["feature"][index].asInt();
-				node.threshold = static_cast<float>(given["threshold"][index].asDouble());
 				node.left = given["left"][index].asInt();
 				node.right = given["right"][index].asInt();
 				node.defaultLeft = given["default_left"][index].asBool();
-				node.leaf = static_cast<float>(given["leaf"][index].asDouble());
-				if (!given["threshold"][index].isNumeric() || !given["leaf"][index].isNumeric()
-					|| !std::isfinite(node.threshold) || !std::isfinite(node.leaf)) {
+				if (!ReadFiniteFloat(given["threshold"][index], node.threshold)
+					|| !ReadFiniteFloat(given["leaf"][index], node.leaf)) {
 					error = "expected finite tree thresholds and leaves";
 					return false;
 				}
@@ -172,6 +173,19 @@ private:
 			return node->leaf;
 		}
 	};
+
+	static bool ReadFiniteFloat(const Json::Value& value, float& out)
+	{
+		if (!value.isNumeric()) {
+			return false;
+		}
+		const double raw = value.asDouble();
+		if (!std::isfinite(raw) || std::fabs(raw) > static_cast<double>(std::numeric_limits<float>::max())) {
+			return false;
+		}
+		out = static_cast<float>(raw);
+		return true;
+	}
 
 	/* Children come after their parent, so every walk ends at a leaf. */
 	static bool IsChild(int child, std::size_t count, Json::ArrayIndex parent)

@@ -175,8 +175,34 @@ struct Layout {
 		return layout;
 	}
 
-	int Column(float x) const { return std::clamp(static_cast<int>(std::floor(x / CELL)), 0, columns - 1); }
-	int Row(float z) const { return std::clamp(static_cast<int>(std::floor(z / CELL)), 0, rows - 1); }
+	int Column(float x) const
+	{
+		if (columns <= 0 || !std::isfinite(x)) {
+			return 0;
+		}
+		const double scaled = std::floor(static_cast<double>(x) / CELL);
+		if (scaled <= 0.) {
+			return 0;
+		}
+		if (scaled >= columns - 1) {
+			return columns - 1;
+		}
+		return static_cast<int>(scaled);
+	}
+	int Row(float z) const
+	{
+		if (rows <= 0 || !std::isfinite(z)) {
+			return 0;
+		}
+		const double scaled = std::floor(static_cast<double>(z) / CELL);
+		if (scaled <= 0.) {
+			return 0;
+		}
+		if (scaled >= rows - 1) {
+			return rows - 1;
+		}
+		return static_cast<int>(scaled);
+	}
 	/* The grid's cell of the map's column and row. */
 	int Canonical(int column, int row) const
 	{
@@ -185,7 +211,7 @@ struct Layout {
 		return z * SIDE + x;
 	}
 	int CellOf(float x, float z) const { return Canonical(Column(x), Row(z)); }
-	bool OnMap(int cell) const { return cell % SIDE < columns && cell / SIDE < rows; }
+	bool OnMap(int cell) const { return cell >= 0 && cell % SIDE < columns && cell / SIDE < rows; }
 	/* The map's place at the middle of a grid cell. */
 	void Centre(int cell, float& x, float& z) const
 	{
@@ -253,38 +279,73 @@ inline std::map<int, int> AcrossFront(const std::string& map, const std::vector<
 		}
 		for (std::size_t column = 0; column < second.size(); ++column) {
 			const double dx = mirroredX - second[column].x, dz = mirroredZ - second[column].z;
-			cost[row][column] = dx * dx + dz * dz;
+			const double squared = dx * dx + dz * dz;
+			if (!std::isfinite(squared)) {
+				return pairs;
+			}
+			cost[row][column] = squared;
 		}
 	}
-	// the side with fewer teams is matched in full; teams are at most a handful
+	// the side with fewer teams is matched in full via O(N^3) Hungarian assignment
 	const bool transposed = first.size() > second.size();
 	const std::size_t rows = transposed ? second.size() : first.size();
 	const std::size_t columns = transposed ? first.size() : second.size();
 	const auto at = [&](std::size_t row, std::size_t column) { return transposed ? cost[column][row] : cost[row][column]; };
-	std::vector<int> best(rows, -1), current(rows, -1);
-	std::vector<bool> used(columns, false);
-	double bestCost = std::numeric_limits<double>::infinity();
-	const auto search = [&](auto& self, std::size_t row, double sum) -> void {
-		if (sum >= bestCost) {
-			return;
-		}
-		if (row == rows) {
-			bestCost = sum;
-			best = current;
-			return;
-		}
-		for (std::size_t column = 0; column < columns; ++column) {
-			if (used[column]) {
-				continue;
+	std::vector<double> u(rows + 1, 0.), v(columns + 1, 0.);
+	std::vector<int> match(columns + 1, 0), way(columns + 1, 0);
+	for (std::size_t row = 1; row <= rows; ++row) {
+		match[0] = static_cast<int>(row);
+		std::size_t col0 = 0;
+		std::vector<double> minv(columns + 1, std::numeric_limits<double>::infinity());
+		std::vector<bool> used(columns + 1, false);
+		do {
+			used[col0] = true;
+			const std::size_t row0 = static_cast<std::size_t>(match[col0]);
+			double delta = std::numeric_limits<double>::infinity();
+			std::size_t col1 = 0;
+			for (std::size_t col = 1; col <= columns; ++col) {
+				if (used[col]) {
+					continue;
+				}
+				const double cur = at(row0 - 1, col - 1) - u[row0] - v[col];
+				if (cur < minv[col]) {
+					minv[col] = cur;
+					way[col] = static_cast<int>(col0);
+				}
+				if (minv[col] < delta) {
+					delta = minv[col];
+					col1 = col;
+				}
 			}
-			used[column] = true;
-			current[row] = static_cast<int>(column);
-			self(self, row + 1, sum + at(row, column));
-			used[column] = false;
+			if (!std::isfinite(delta) || col1 == 0) {
+				return pairs;
+			}
+			for (std::size_t col = 0; col <= columns; ++col) {
+				if (used[col]) {
+					u[static_cast<std::size_t>(match[col])] += delta;
+					v[col] -= delta;
+				} else {
+					minv[col] -= delta;
+				}
+			}
+			col0 = col1;
+		} while (match[col0] != 0);
+		do {
+			const std::size_t col1 = static_cast<std::size_t>(way[col0]);
+			match[col0] = match[col1];
+			col0 = col1;
+		} while (col0 != 0);
+	}
+	std::vector<int> best(rows, -1);
+	for (std::size_t col = 1; col <= columns; ++col) {
+		if (match[col] > 0) {
+			best[static_cast<std::size_t>(match[col] - 1)] = static_cast<int>(col - 1);
 		}
-	};
-	search(search, 0, 0.);
+	}
 	for (std::size_t row = 0; row < rows; ++row) {
+		if (best[row] < 0) {
+			continue;
+		}
 		// a row is a team of the smaller side, its best column one of the other
 		const std::size_t column = static_cast<std::size_t>(best[row]);
 		const Start& one = transposed ? first[column] : first[row];
@@ -324,7 +385,7 @@ inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& st
 			}
 			return best;
 		};
-		if (!enemies.empty()) {
+		if (!friends.empty() && !enemies.empty()) {
 			for (int row = 0; row < layout.rows; ++row) {
 				for (int column = 0; column < layout.columns; ++column) {
 					const double x = (column + 0.5) * CELL, z = (row + 0.5) * CELL;
@@ -427,14 +488,14 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 			at[OWN_BUILDERS][cell] += unit.builder;
 			at[OWN_COMMANDER][cell] += unit.commander;
 			at[OWN_STRUCTURES][cell] += unit.structure && !unit.extractor ? unit.metal : 0.;
-			if (unit.army && unit.armyClass >= 0) {
+			if (unit.army && unit.armyClass >= 0 && unit.armyClass < CLASSES) {
 				at[OWN_CLASS_CHANNEL + unit.armyClass][cell] += unit.metal;
 			}
 		} else {
 			at[ALLY_ARMY][cell] += unit.army || unit.scout ? unit.metal : 0.;
 			at[ALLY_EXTRACTORS][cell] += unit.extractor;
 			at[ALLY_STRUCTURES][cell] += unit.structure && !unit.extractor ? unit.metal : 0.;
-			if (unit.army && unit.armyClass >= 0) {
+			if (unit.army && unit.armyClass >= 0 && unit.armyClass < CLASSES) {
 				at[ALLY_CLASS_CHANNEL + unit.armyClass][cell] += unit.metal;
 			}
 		}
@@ -450,7 +511,7 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 			cells[ENEMY_ARMY][cell] += enemy.metal;
 			owners[cell].insert(enemy.owner);
 		}
-		if (enemy.armyClass >= 0) {
+		if (enemy.armyClass >= 0 && enemy.armyClass < CLASSES) {
 			cells[ENEMY_CLASS_CHANNEL + enemy.armyClass][cell] += enemy.metal;
 		}
 		if (!enemy.moves) {
@@ -474,7 +535,7 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 	}
 	for (const Happening& happening : view.happenings) {
 		const int age = view.frame - happening.frame;
-		if (age < 0 || age >= EVENT_FRAMES) {
+		if (age < 0 || age >= EVENT_FRAMES || happening.kind < 0 || happening.kind >= EVENT_KINDS) {
 			continue;
 		}
 		cells[FIRST_EVENT_CHANNEL + happening.kind][layout.CellOf(happening.x, happening.z)]
@@ -524,7 +585,7 @@ public:
 	/* An event of the moment kind `kind` known at `known`, which happened at `frame`. */
 	void Heard(int kind, int frame, int known)
 	{
-		if (kind < 0 || frame < TICK_FRAMES) {
+		if (kind < 0 || kind >= static_cast<int>(MOMENT_KIND_NAMES.size()) || frame < TICK_FRAMES) {
 			return;
 		}
 		const int stretch = frame / DEBOUNCE_FRAMES;
@@ -704,10 +765,25 @@ inline Placing PlacingOf(int cell, int unitCell, bool idle, const SentTo* last)
 inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const Places& before)
 {
 	Places places{};
+	if (count <= 0) {
+		return places;
+	}
+	double total = 0.;
+	for (int cell = 0; cell < CELLS; ++cell) {
+		const float raw = shares[static_cast<std::size_t>(cell)];
+		if (std::isfinite(raw) && raw > 0.f) {
+			total += raw;
+		}
+	}
+	if (!(total > 0.)) {
+		return places;
+	}
 	std::array<double, CELLS> remainders{};
 	int given = 0;
 	for (int cell = 0; cell < CELLS; ++cell) {
-		const double wanted = std::max<double>(0., shares[static_cast<std::size_t>(cell)]) * count;
+		const float raw = shares[static_cast<std::size_t>(cell)];
+		const double share = std::isfinite(raw) && raw > 0.f ? static_cast<double>(raw) / total : 0.;
+		const double wanted = share * count;
 		places[static_cast<std::size_t>(cell)] = static_cast<int>(std::floor(wanted));
 		remainders[static_cast<std::size_t>(cell)] = wanted - std::floor(wanted);
 		given += places[static_cast<std::size_t>(cell)];
@@ -725,7 +801,8 @@ inline Places PlacesOf(const std::array<float, CELLS>& shares, int count, const 
 	});
 	for (int index = 0; given < count && index < CELLS; ++index) {
 		const int cell = order[static_cast<std::size_t>(index)];
-		if (shares[static_cast<std::size_t>(cell)] > 0.f) {  // never a cell off the map
+		const float raw = shares[static_cast<std::size_t>(cell)];
+		if (std::isfinite(raw) && raw > 0.f) {  // never a cell off the map
 			++places[static_cast<std::size_t>(cell)];
 			++given;
 		}
