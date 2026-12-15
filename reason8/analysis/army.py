@@ -46,8 +46,10 @@ import json
 import multiprocessing
 import sys
 import time
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -1455,7 +1457,7 @@ def analyse_game(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     }
 
 
-def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
+def _chunk(path: Path, games: Sequence[dict], settings: dict) -> dict[str, Any]:
     started = time.monotonic()
     tables: dict[str, list[pl.DataFrame]] = {}
     failed = []
@@ -1566,8 +1568,7 @@ def build(
     settings = load_settings(data)
     parts = out / "parts"
     parts.mkdir(parents=True, exist_ok=True)
-    rows = games.to_dicts()
-    chunks = [rows[i : i + GAMES_PER_CHUNK] for i in range(0, len(rows), GAMES_PER_CHUNK)]
+    chunks = list(batched(games.iter_rows(named=True), GAMES_PER_CHUNK, strict=False))
     todo = []
     for chunk in chunks:
         name = f"{chunk[0]['match_id']}-{chunk[-1]['match_id']}"

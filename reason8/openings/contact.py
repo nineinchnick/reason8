@@ -23,9 +23,10 @@ import argparse
 import math
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -604,16 +605,11 @@ def report(table: pl.DataFrame, window_seconds: int = OPENING_SECONDS) -> str:
         lines += [f'    "{map_name}": {{']
         lines += [
             "        " + ", ".join(f'"{position}": {seconds}' for position, seconds in chunk) + ","
-            for chunk in _chunks(list(by_position.items()), 6)
+            for chunk in batched(by_position.items(), 6, strict=False)
         ]
         lines += ["    },"]
     lines += ["}", "```"]
     return "\n".join(lines)
-
-
-def _chunks(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

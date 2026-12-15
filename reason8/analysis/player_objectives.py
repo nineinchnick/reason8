@@ -56,6 +56,7 @@ import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
+from itertools import batched
 from pathlib import Path
 
 import polars as pl
@@ -990,9 +991,7 @@ def build(
         (state_stem(states, row["replay"]), row["game"], row["replay"])
         for row in games.iter_rows(named=True)
     ]
-    chunks = [
-        stems[start : start + GAMES_PER_CHUNK] for start in range(0, len(stems), GAMES_PER_CHUNK)
-    ]
+    chunks = list(batched(stems, GAMES_PER_CHUNK, strict=False))
     parts: dict[str, list[pl.DataFrame]] = {"milestones": [], "minutes": [], "teams": []}
     with ProcessPoolExecutor(workers) as pool:
         arguments = [

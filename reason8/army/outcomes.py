@@ -39,6 +39,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -373,7 +374,7 @@ def _games(directory: Path, table: str, split: str, match_ids: Sequence[int]) ->
 
 
 def chunk_outcomes(
-    army_dir: Path, policy_dir: Path, split: str, match_ids: list[int], out: Path
+    army_dir: Path, policy_dir: Path, split: str, match_ids: Sequence[int], out: Path
 ) -> dict[str, Any]:
     """Write the outcomes of the moments of the games `match_ids` of `split` to the file
     `out`; how many and how long it took."""
@@ -460,11 +461,10 @@ def build(
                 .collect()["match_id"]
                 .to_list()
             )[:games]
-            for index in range(0, len(match_ids), games_per_chunk):
-                part = out / split / f"part-{index // games_per_chunk:04d}.parquet"
+            for index, chunk in enumerate(batched(match_ids, games_per_chunk, strict=False)):
+                part = out / split / f"part-{index:04d}.parquet"
                 if part.is_file():
                     continue
-                chunk = match_ids[index : index + games_per_chunk]
                 futures.append(
                     pool.submit(chunk_outcomes, army_dir, policy_dir, split, chunk, part)
                 )

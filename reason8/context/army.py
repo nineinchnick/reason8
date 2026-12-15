@@ -81,6 +81,7 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -1618,7 +1619,7 @@ def _order(name: str) -> tuple[str, ...]:
     return ("match_id", "frame") if name == "hurt" else ("match_id", "player_slot")
 
 
-def _chunk(path: Path, games: list[dict], settings: dict) -> dict[str, Any]:
+def _chunk(path: Path, games: Sequence[dict], settings: dict) -> dict[str, Any]:
     started = time.monotonic()
     tables: dict[str, list[pl.DataFrame]] = {}
     failed = []
@@ -1690,8 +1691,7 @@ def build(
     work_dir = out_dir.with_name(out_dir.name + ".building")
     parts_dir = work_dir / "parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
-    rows = games.to_dicts()
-    chunks = [rows[i : i + games_per_chunk] for i in range(0, len(rows), games_per_chunk)]
+    chunks = list(batched(games.iter_rows(named=True), games_per_chunk, strict=False))
     parts = [parts_dir / f"{chunk[0]['match_id']}-{chunk[-1]['match_id']}" for chunk in chunks]
     todo = [(part, chunk) for part, chunk in zip(parts, chunks, strict=True) if not part.is_dir()]
     log(f"{len(chunks) - len(todo)} of {len(chunks)} chunks done; {len(todo)} to go")

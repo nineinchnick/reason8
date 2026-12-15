@@ -60,6 +60,7 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from itertools import batched
 from pathlib import Path
 
 import numpy as np
@@ -386,14 +387,14 @@ def build(
     parts_dir.mkdir(exist_ok=True)
     names = games["replay"].to_list()
     parts = []
-    for start in range(0, len(names), GAMES_PER_CHUNK):
-        part = parts_dir / f"part-{start // GAMES_PER_CHUNK:04d}.parquet"
+    done = 0
+    for index, chunk in enumerate(batched(names, GAMES_PER_CHUNK, strict=False)):
+        part = parts_dir / f"part-{index:04d}.parquet"
         parts.append(part)
         if not part.is_file():
-            chunk_scores(
-                names[start : start + GAMES_PER_CHUNK], games, states, source, types
-            ).write_parquet(part)
-        log(f"{min(start + GAMES_PER_CHUNK, len(names))} of {len(names)} games scored")
+            chunk_scores(chunk, games, states, source, types).write_parquet(part)
+        done += len(chunk)
+        log(f"{done} of {len(names)} games scored")
     players = (
         source.scan(replay_tables.PLAYERS, names)
         .filter(pl.col("role") == "player")

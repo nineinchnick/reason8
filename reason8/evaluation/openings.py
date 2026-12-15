@@ -46,6 +46,7 @@ import argparse
 import json
 from collections import Counter
 from collections.abc import Sequence, Set
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -90,9 +91,7 @@ def sequence_features(units: Sequence[str], prefix: str) -> Counter:
     a run of the same unit counted once."""
     steps = collapse(units)[:STEPS]
     counted = Counter(f"{prefix}u:{unit}" for unit in steps)
-    counted.update(
-        f"{prefix}b:{first}>{second}" for first, second in zip(steps, steps[1:], strict=False)
-    )
+    counted.update(f"{prefix}b:{first}>{second}" for first, second in pairwise(steps))
     return counted
 
 

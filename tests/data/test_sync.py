@@ -1,6 +1,7 @@
 """Tests for ``reason8 sync`` against moto's in-memory S3 (no network, no real AWS)."""
 
 from datetime import UTC, date, datetime
+from unittest.mock import Mock
 
 import pytest
 
@@ -80,6 +81,20 @@ def test_bucket_requires_s3_scheme(uri):
 def test_bucket_requires_a_name():
     with pytest.raises(ValueError, match="no bucket name"):
         Bucket("s3://", client=object())
+
+
+def test_delete_keeps_the_last_partial_request():
+    client = Mock()
+    client.delete_objects.return_value = {}
+    bucket = Bucket("s3://name/prefix", client=client)
+    paths = [f"replays/{index}" for index in range(1001)]
+
+    bucket.delete(paths)
+
+    requests = client.delete_objects.call_args_list
+    assert len(requests) == 2
+    for request, batch in zip(requests, (paths[:1000], paths[1000:]), strict=True):
+        assert request.kwargs["Delete"]["Objects"] == [{"Key": f"prefix/{path}"} for path in batch]
 
 
 def test_s3_is_opt_in(monkeypatch):
