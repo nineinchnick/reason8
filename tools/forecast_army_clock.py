@@ -78,7 +78,9 @@ def load(directory, split, device, roster=False):
         )
     ):
         raise ValueError("Missing or repeated player intervals")
-    inputs = torch.tensor(features(rows, roster), device=device).reshape(len(groups), ticks, -1)
+    inputs = torch.tensor(features(rows, roster=roster), device=device).reshape(
+        len(groups), ticks, -1
+    )
     if not torch.isfinite(inputs).all():
         raise ValueError("Non-finite player history")
     target = torch.tensor(rows["label"].to_numpy(), dtype=torch.long, device=device)
@@ -256,11 +258,11 @@ def fit(train, validation, memory, out, baseline=None):
     rng = np.random.default_rng(SEED)
     width = train[1].shape[-1]
     if baseline:
-        base = Clock(width - len(ROSTER), memory)
+        base = Clock(width - len(ROSTER), memory=memory)
         base.load_state_dict(torch.load(baseline, map_location="cpu", weights_only=True))
         model = RosterClock(base)
     else:
-        model = Clock(width, memory)
+        model = Clock(width, memory=memory)
     model = model.to(train[1].device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.003)
     name = "memory" if memory else "latest"
@@ -311,15 +313,15 @@ def main():
     torch.set_num_threads(4)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     train, validation = (
-        load(args.windows, split, device, args.adjust is not None)
+        load(args.windows, split, device, roster=args.adjust is not None)
         for split in ("train", "validation")
     )
     if set(train[0]["match_id"]) & set(validation[0]["match_id"]):
         raise ValueError("Shared training and validation games")
     print(device, len(train[0]), len(validation[0]))
     if not args.adjust:
-        fit(train, validation, False, args.out)
-    fit(train, validation, True, args.out, args.adjust)
+        fit(train, validation, memory=False, out=args.out)
+    fit(train, validation, memory=True, out=args.out, baseline=args.adjust)
     if device == "cuda":
         print("peak GPU bytes", torch.cuda.max_memory_allocated())
 

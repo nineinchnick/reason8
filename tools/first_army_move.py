@@ -84,7 +84,7 @@ def elapsed_only(labels, available, validation):
 
 def reference(checkpoint, inputs, available):
     # No commands are disclosed even after the human's first MOVE.
-    memory = Clock(inputs.size(-1) - len(ROSTER), True)
+    memory = Clock(inputs.size(-1) - len(ROSTER), memory=True)
     model = RosterClock(memory)
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
     model.eval()
@@ -139,7 +139,9 @@ def scores(rate, labels, available):
 
 
 def compare(directory, checkpoint):
-    training, validation = (load(directory, s, "cpu", True) for s in ("train", "validation"))
+    training, validation = (
+        load(directory, split, "cpu", roster=True) for split in ("train", "validation")
+    )
     _, train_inputs, train_labels = training
     rows, inputs, labels = validation
     train, available = design(train_inputs)
