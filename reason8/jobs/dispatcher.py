@@ -277,7 +277,7 @@ class HostWorker:
         if job.cancel_requested:
             self.finish(job, "failed", "cancelled")
         elif job.failures >= job.max_attempts:
-            self.finish(job, "failed", f"{reason}, attempt {job.attempt} of {job.max_attempts}")
+            self.finish(job, "failed", f"{reason}, {job.failures} of {job.max_attempts} failures")
         else:
             self.requeue(job, "retry", reason)
 

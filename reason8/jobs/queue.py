@@ -69,6 +69,10 @@ class Job:
     collection: dict | None = None
 
     @property
+    def cancelled(self) -> bool:
+        return self.cancel_requested or self.reason == "cancelled"
+
+    @property
     def rank(self) -> int:
         """The priority's place in `PRIORITIES`; an unknown level counts as the default."""
         if self.priority in PRIORITIES:
