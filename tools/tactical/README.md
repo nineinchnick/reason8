@@ -27,41 +27,56 @@ base fallback available for retreats.
 
 ## Running on orb
 
-Use a fresh scratch folder on orb with two dedicated copies of the engine.
-Install the pinned library in `engine` and the experimental library and
-options in `candidate`. Both need the same general, retreat trees, builder
-policy and stock BARb. The runner reads game content from `~/data/bar`. Put
-the checkout on `PYTHONPATH` and use the project's Python environment. Allow
-eight engine slots and check memory before starting.
+Use a fresh scratch folder for each build. Install the experimental library,
+scripts, general, retreat trees and policy alongside stock BARb in a dedicated
+engine copy named `candidate`. With the officer off, the general follows the
+original retreat and placement rules. All arms log accepted retreat starts.
+The runner reads game content from `~/data/bar`. Use the project's Python
+environment and put the checkout on `PYTHONPATH`. Reserve two engine slots and
+18 GB in one job on orb. The smoke check needs the policy tables in `policy`
+and the demo parser under `~/data/tools`.
 
 ```sh
-python -m tools.tactical.screen engine train 2 > train.jsonl
-python -m tools.tactical.screen engine held 1 > initial.jsonl
-python -m tools.tactical.screen engine held 6 --first-seed 11 > baseline.jsonl
-python -m tools.tactical.search > search.jsonl
-python -m tools.tactical.report .
+python -m tools.tactical.search >search.jsonl
+python -m tools.tactical.report . >report.json
+bash "$PYTHONPATH/tools/tactical/smoke.sh"
+python -m tools.tactical.smoke
 ```
 
-Search samples four settings per round on the ten training fights with seeds 1
-and 2. Two rounds keep the engine budget to 160 games. The best two settings
-determine the next center and spread. A floor of half the previous spread
-prevents two similar settings from ending exploration. The score gives equal
-weight to 0.25 more trade and 15 percentage points fewer deaths during
-retreat. The best valid setting across rounds goes to `winner.json`. Both
-held-out arms use exactly those settings.
+Search reuses completed settings in the same folder. It compares two earlier
+post-hit cuts (0.65 and 0.50) against 0.80 and two short pullbacks (240 and
+420 map units) against the original trip home. The cuts test moderate and
+large changes in timing. The distances test a short and a longer first leg
+inside the 600-unit support radius. Only the best withdrawal setting goes into
+engagement training. All variants require over 98% health to return.
 
-The AI option is `tactical_officer=MODE.DISTANCE.RECOVERY.SPACING.FOCUS`. The
-default is `off`. Use `local` for retreat alone and `full` for both parts.
-Distance ranges from 100 to 600 map units to stay local. Recovery ranges from
-30% to 95% health to allow partial repairs. Spacing ranges from 50% to 110% of
-own range to allow a step outside it. Focus ranges from 0% to 100% of target
-health. The officer uses remaining hit points as a proxy for the damage needed
-to remove a visible target. It chooses at most one shared target per tick. The
-human command governor handles every gesture.
+The AI option is `tactical_officer=MODE.DISTANCE.SPACING.HEALTH.METAL.REPAIR`.
+The default is `off`. Use `local` for withdrawal alone and `full` for both
+parts. Zero distance keeps the original haven destination. Search varies
+spacing from 65% to 100% of range to keep targets within reach. Each signed
+weight (-100 to 100) multiplies the logarithm of one plus the corresponding
+target attribute. This reduces the influence of extreme values. Higher scores
+win. The officer groups orders by target and skips unchanged targets. It
+ignores small changes to a current move (under 64 map units).
 
-The report pools destroyed and lost combat metal, and counts deaths per
-accepted retreat. A unit can retreat again after recovery. Active retreats at
-cutoff contribute to starts. The 95% Student-t intervals use the change in
-pooled ratios when each of six groups is left out in turn (jackknife).
-Grouping by seed measures repeat variation on these same fights. Grouping by
-fight checks sensitivity to the selection of fights.
+Two rounds of three settings use training seeds 1 and 2. The two best scores
+set the next center and spread. A floor of half the previous spread keeps
+similar winners from ending exploration. A trade gain of 0.25, a drop of 15
+percentage points in deaths and a rise of 15 points in survival each earn one
+point. This gives each outcome gate equal weight. The best valid setting
+across rounds goes to `winner.json` before any held-out game runs.
+
+The report pools destroyed and lost combat metal. Deaths per accepted retreat
+include repeat starts and count active retreats in the denominator. The
+opening cohort includes all friendly mobile ground fighters in the loadout.
+Follow-up tracks each fighter through 20 seconds after its first accepted
+retreat, even after it rejoins. Later starts without 20 seconds left count as
+late. The cohort survival measure counts all opening fighters alive at 45
+seconds, including those that never withdrew.
+
+The 95% Student-t intervals use the change in pooled measures when each group
+is left out in turn (jackknife). Grouping by seed measures repeat variation.
+Grouping by fight checks sensitivity to fight selection. The two mid-game
+fights give only one degree of freedom. Undefined ratios or intervals appear
+as null. Check both five-minute peaks for every team in `smoke.check` because
+a successful live governor check alone cannot establish the replay limit.

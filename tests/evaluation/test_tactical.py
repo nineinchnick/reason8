@@ -29,10 +29,14 @@ def test_fights_keep_source_games_separate():
             assert set(maps.values()) == {2}
 
 
-def test_only_mode_changes_in_ablation():
-    settings = (300, 65, 90, 60)
-    assert options("local", settings) == {"tactical_officer": "local.300.65.90.60"}
-    assert options("full", settings) == {"tactical_officer": "full.300.65.90.60"}
+def test_only_one_withdrawal_dimension_changes_in_each_ablation():
+    baseline = options(80, 0)
+    assert baseline == {"tactical_officer": "off", "general_retreat_cut": "0.80"}
+    assert options(65, 0) == baseline | {"general_retreat_cut": "0.65"}
+    assert options(80, 240) == baseline | {"tactical_officer": "local.240.90.0.0.0"}
+    assert options(65, 0, (85, -20, 10, 5)) == options(65, 0) | {
+        "tactical_officer": "full.0.85.-20.10.5"
+    }
 
 
 def test_trade_and_deaths_pool_counts_including_fights_without_retreats():
@@ -43,7 +47,11 @@ def test_trade_and_deaths_pool_counts_including_fights_without_retreats():
     ]
     assert metrics(games) == (2, 0.75)
     improved = [row | {"destroyed": row["destroyed"] + row["lost"], "died": 0} for row in games]
-    trade, deaths = interval(games, improved, "seed")
+    for row in games + improved:
+        row.update(exposed=5, standing=3, followed=0, survived=0)
+    trade, deaths, survival, cohort, *_ = interval(games, improved, "seed")
+    assert survival == (None, None, None)
+    assert cohort == (0, 0, 0)
     assert trade == pytest.approx((1, 1, 1))
     assert deaths[0] == 75
     assert deaths[1] < deaths[0] < deaths[2]
@@ -58,3 +66,28 @@ def test_follow_up_ignores_return_and_second_trigger_and_censors_late_starts():
         deaths=[(1, 750), (2, 1349), (3, 800), (4, 749), (6, 100)],
     )
     assert counts == dict(exposed=5, standing=1, followed=3, late=1, survived=1)
+
+
+def test_replay_peak_can_veto_clean_live_governor():
+    from tools.tactical.smoke import audit
+
+    teams = [str(i) for i in range(8)]
+    timings = {team: {"max_ms": 50} for team in teams}
+    live = {team: {"ok": True, "windows": {"5 min": {"most": 250}}} for team in teams}
+    check = {
+        "ok": True,
+        "log": {
+            "governor_by_team": live,
+            "general_times_by_team": timings,
+            "general_retreats_by_team": timings,
+        },
+        "teams": [
+            {"team": team, "replay_budget": {"windows": {"5 min": {"most": 250}}}} for team in teams
+        ],
+    }
+    log = "\n".join(f"team {team}: officer ticks 600 max_ms 1.99" for team in teams)
+    assert audit(check, log)["passed"]
+    check["teams"][-1]["replay_budget"]["windows"]["5 min"]["most"] = 251
+    assert not audit(check, log)["passed"]
+    with pytest.raises(ValueError, match="eight teams"):
+        audit(check, log.split("\n", 1)[1])
