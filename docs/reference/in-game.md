@@ -1245,8 +1245,8 @@ What it reports
 
 ### The bot's own army control
 
-With the AI option `army_control=player` the library takes the whole army from
-BARb's military manager for the bot's own controller
+With `army_control=player` or `army_control=general` the library takes the
+whole army from BARb's military manager for the bot's own controller
 (`ai/native/ArmyControl.cpp`): every mobile unit whose BARb manager is the
 military manager, scouts and Fleas included, but not the commander, builders,
 factories or static weapons. They go into one task of BARb's player-controlled
@@ -1274,9 +1274,9 @@ answers to threats are off in this mode; the pings to the team are not.
   stockpile; they count as `foreign_settings`, not as errors.
 - **What they do.** The controller's interface (`ArmyControl`,
   `ArmyController`) gives the owned units and sends a gesture, one kind of
-  order to many units in one frame, through the governor. No controller is
-  installed yet, so the army keeps what its factory gave it and stands at the
-  factory's exit, answering what comes into range by its move state.
+  order to many units in one frame, through the governor. In `player` mode the
+  army keeps its factory orders. In `general` mode the network below decides
+  where each class should go.
 - **What is checked.** Every update the library checks that each unit taken is
   still in the task, and the governor's observer counts commands to them that
   the controller did not give: the governor marks the controller's own
@@ -1286,6 +1286,32 @@ answers to threats are off in this mode; the pings to the team are not.
   `reason8 bot check` reports a unit that left, an order from elsewhere, and
   an AI that took the army but wrote no totals (it did not end cleanly) as
   errors.
+
+### Placing the army by class
+
+With `bot build --army-general MODEL` and `army_control=general`, the network
+predicts where each of seven classes will stand in 60 seconds. Every 30
+seconds and after events such as a ping, a sighting or a loss, it divides each
+class's metal among 1024-unit cells. It reads the team's units, allies, recent
+events and visible or radar contacts. After 18:00 it keeps the time input at
+the last training minute unless `clamp_game_time=off`.
+
+The controller rounds each class's shares to whole units by largest remainder.
+It uses the Hungarian algorithm to assign units to those places with the least
+total travel. It leaves scouts, units already in place and units still
+following their order to the same cell alone. The rest get one group of
+attack-moves to cell centres through the command governor.
+
+Every half second the retreat trees rate ground and naval units hit in the
+last second. With the default `general_retreat=learned`, a risk of at least
+`general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.
+Only accepted orders take units out of matching. They rejoin above 98% health.
+If the move fails after dispatch, the controller retries once at base. If the
+engine rejects a deferred order or the retry fails, the unit rejoins matching
+immediately. It stays eligible for placement for 30 seconds before another
+retreat can start. Use `general_retreat=off` to play without retreat,
+including with a general-only export. See the
+[training commands and evidence](../research/learned-retreat.md).
 
 ### Pinging the team
 

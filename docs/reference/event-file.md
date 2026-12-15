@@ -170,7 +170,8 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_control`, `team_pings`, `share_builders`, `log_inputs`,
+  `batch_cap`, `army_control`, `clamp_game_time`, `general_retreat`,
+  `general_retreat_cut`, `team_pings`, `share_builders`, `log_inputs`,
   `event_file`).
 
 `notice`
@@ -501,10 +502,11 @@ The army's answers
   `steps`.
 
 The bot's own control of the whole army, with the AI option
-`army_control=player` ([`in-game.md`](in-game.md#the-bots-own-army-control)):
+`army_control=player` or `army_control=general`
+([`in-game.md`](in-game.md#the-bots-own-army-control)):
 
 `army_control`
-: At the start: `mode` (`player`).
+: At the start: `mode` (`player` or `general`).
 
 `control_taken_late`
 : A unit taken from a task other than BARb's idle one, or with orders the
@@ -536,3 +538,35 @@ The bot's own control of the whole army, with the AI option
 : At the end: `taken`, `left`, `gone`, `held_at_end`, `withdrawn`,
   `foreign_orders`, `foreign_settings`, `move_failed`, `gestures`,
   `orders_given`.
+
+### Army general
+
+`general_models`
+: The model folder, manifest and network hashes, opponent across the front,
+  time clamp and input logging settings. `retreat_cut` gives the effective cut
+  at startup. `retreat_cut_source` is `option`, `manifest` or `off` (cut
+  zero).
+
+`general_decision`
+: The state frame (`moment`), tick and event kinds, army totals, each present
+  class's shares (`acted`), unit and cell pairs (`orders`), counts of units
+  kept, reassigned, sent or held, and elapsed `ms`.
+
+`general_gesture_resolved`
+: How many orders the governor eventually sent, replaced or lost with their
+  units, by decision and gesture.
+
+`general_minute`, `general_times`
+: The minute includes army positions by class, idle units and event counts.
+  The final totals include decisions, gestures, orders, slow decisions and
+  timing in milliseconds. `max_ms` covers the slowest placement.
+
+`general_retreats`
+: With learned retreat, final counts of checks, units rated, retreats started,
+  returned, lost, failed at dispatch or after retry and still out,
+  unit-seconds away, trigger, cut, `mean_ms` and `max_ms`. Timing includes
+  checks with no eligible unit.
+
+`general_inputs`, `general_retreat_inputs`
+: With `log_inputs=on`, the placement grid in base64 half precision and each
+  rated unit's input row and risk. Both identify the state frame as `moment`.
