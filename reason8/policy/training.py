@@ -9,11 +9,12 @@ answer are given the player's answer, and the cell the anchor the place is label
 
 The strategy is dropped at random, as in AlphaStar's training: the opening and factories
 are kept with probability `Config.keep_opening`, the roles at minutes 10 and 20 with
-`Config.keep_counts`, so that the policy also plays without one. The weights at the end
-of the learning-rate schedule are kept; the losses on a fixed part of the validation split
-are recorded on the way. Choosing the weights by the lowest sum of the losses picked
-early ones: the facing's validation loss swings by half a nat between evaluations while
-the answer's still falls.
+`Config.keep_counts`, so that the policy also plays without one.
+
+By default training keeps the final weights. With early stopping it keeps the weights
+with the lowest answer loss on a fixed part of the validation split. Choosing the
+weights by the lowest sum of the losses picked early ones: the facing's validation
+loss swings by half a nat between evaluations while the answer's still falls.
 """
 
 from __future__ import annotations
@@ -687,9 +688,14 @@ def train(
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimiser, learning_rate)
     evaluate_every = max(1, steps_per_epoch // config.evaluations_per_epoch)
     history: list[dict[str, Any]] = []
-    best: dict[str, Any] | None = None
-    best_state: dict[str, torch.Tensor] | None = None
-    best_what: dict[str, Any] = {"loss": math.inf, "step": None, "state": None, "since": 0}
+    best_total_validation: dict[str, Any] | None = None
+    best_total_validation_state: dict[str, torch.Tensor] | None = None
+    best_answer_validation: dict[str, Any] = {
+        "loss": math.inf,
+        "step": None,
+        "state": None,
+        "since": 0,
+    }
     step = 0
     earlier_minutes = 0.0
     out.mkdir(parents=True, exist_ok=True)
@@ -700,13 +706,11 @@ def train(
         model.load_state_dict(saved["model"])
         optimiser.load_state_dict(saved["optimiser"])
         scheduler.load_state_dict(saved["scheduler"])
-        step, history, best, best_state = (
-            saved["step"],
-            saved["history"],
-            saved["best"],
-            saved["best_state"],
-        )
-        best_what = saved.get("best_what", best_what)
+        step = saved["step"]
+        history = saved["history"]
+        best_total_validation = saved["best"]
+        best_total_validation_state = saved["best_state"]
+        best_answer_validation = saved.get("best_what", best_answer_validation)
         earlier_minutes = saved["minutes"]
         # the batches after a resumption are drawn anew
         generator = np.random.default_rng([config.seed, step])
@@ -754,7 +758,7 @@ def train(
     model.train()
     for cpu in prefetched(stream(), depth=PREFETCH_DEPTH):
         if step >= total_steps or (
-            config.patience is not None and best_what["since"] >= config.patience
+            config.patience is not None and best_answer_validation["since"] >= config.patience
         ):
             break
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
@@ -800,14 +804,17 @@ def train(
                 + ", ".join(f"{head} {value:.4f}" for head, value in validation.items())
                 + f"; {record['samples_per_second']:.0f} samples/s"
             )
-            if best is None or validation["total"] < best["validation"]["total"]:
-                best = record
-                best_state = {
+            if (
+                best_total_validation is None
+                or validation["total"] < best_total_validation["validation"]["total"]
+            ):
+                best_total_validation = record
+                best_total_validation_state = {
                     name: tensor.detach().cpu().clone()
                     for name, tensor in model.state_dict().items()
                 }
-            if validation["what"] < best_what["loss"]:
-                best_what = {
+            if validation["what"] < best_answer_validation["loss"]:
+                best_answer_validation = {
                     "loss": validation["what"],
                     "step": step,
                     "state": {
@@ -817,7 +824,7 @@ def train(
                     "since": 0,
                 }
             else:
-                best_what["since"] += 1
+                best_answer_validation["since"] += 1
             torch.save(
                 {
                     "config": config.to_json(),
@@ -828,9 +835,9 @@ def train(
                     "scheduler": scheduler.state_dict(),
                     "step": step,
                     "history": history,
-                    "best": best,
-                    "best_state": best_state,
-                    "best_what": best_what,
+                    "best": best_total_validation,
+                    "best_state": best_total_validation_state,
+                    "best_what": best_answer_validation,
                     "minutes": minutes(),
                 },
                 checkpoint.with_suffix(".tmp"),
@@ -841,14 +848,14 @@ def train(
             window_started = time.monotonic()
 
     kept_step = step
-    if config.patience is not None and best_what["state"] is not None:
-        model.load_state_dict(best_what["state"])
-        kept_step = best_what["step"]
+    if config.patience is not None and best_answer_validation["state"] is not None:
+        model.load_state_dict(best_answer_validation["state"])
+        kept_step = best_answer_validation["step"]
         log(
             f"{config.name}: keeping the weights of step {kept_step} "
-            f"(answer {best_what['loss']:.4f})"
+            f"(answer {best_answer_validation['loss']:.4f})"
         )
-    assert best is not None
+    assert best_total_validation is not None
     trained_at = datetime.now(UTC).isoformat(timespec="seconds")
     code_version = _code_version()
     total_minutes = minutes()
@@ -873,7 +880,7 @@ def train(
                 "minutes": total_minutes,
                 "steps": step,
                 "kept_step": kept_step,
-                "lowest_validation_loss": best,
+                "lowest_validation_loss": best_total_validation,
                 "history": history,
                 "weights": weight_count,
                 "multiply_adds": network.multiply_adds(model.shape),
@@ -901,8 +908,10 @@ def train(
             "minutes": round(total_minutes, 3),
             "weights": weight_count,
             "final_validation": history[-1]["validation"] if history else None,
-            "best_validation_what": best_what["loss"] if best_what["step"] is not None else None,
-            "best_validation_step": best_what["step"],
+            "best_validation_what": best_answer_validation["loss"]
+            if best_answer_validation["step"] is not None
+            else None,
+            "best_validation_step": best_answer_validation["step"],
         },
     )
     log(f"{path}: {step} steps, {total_minutes:.0f} min")
