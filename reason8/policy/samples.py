@@ -686,8 +686,19 @@ def game_samples(
             previous = where
 
 
+@dataclass(kw_only=True)
+class IdleRows:
+    """These arrays hold only idle checkpoints. Entity and order arrays start with normal steps."""
+
+    numeric: np.ndarray
+    categorical: np.ndarray
+    metadata: dict[str, np.ndarray]
+    idle_offset: int
+
+
 def idle_checkpoint_samples(
     checkpoints: Sequence[IdleCheckpoint],
+    *,
     match_id: int,
     game_version: str,
     game_steps: pl.DataFrame,
@@ -698,11 +709,8 @@ def idle_checkpoint_samples(
     inputs: Inputs,
     type_moves: np.ndarray,
     arrays: dict[str, np.ndarray],
-    offset: int,
-    idle_numeric: np.ndarray,
-    idle_categorical: np.ndarray,
-    idle_meta: dict[str, np.ndarray],
-    idle_offset: int,
+    sample_offset: int,
+    idle: IdleRows,
 ) -> None:
     """Fill entity, order, vector, and metadata arrays for one game's idle-factory
     checkpoints (`STAY_IDLE`)."""
@@ -799,9 +807,9 @@ def idle_checkpoint_samples(
     skill_col = numeric_index.get("skill", -1)
 
     views: dict[tuple[int, int], Any] = {}
-    for idx, checkpoint in enumerate(checkpoints):
-        sample = offset + idx
-        idle_row = idle_offset + idx
+    for checkpoint_index, checkpoint in enumerate(checkpoints):
+        sample = sample_offset + checkpoint_index
+        idle_row = idle.idle_offset + checkpoint_index
         slot = checkpoint.team
         state_frame = max(checkpoint.frame - 1, 0)
         key = (state_frame, slot)
@@ -862,7 +870,7 @@ def idle_checkpoint_samples(
         if skill_col >= 0:
             num_row[skill_col] = float(static.get("skill", 0.0))
 
-        num_row[scalar_columns] = scalar_values[idx]
+        num_row[scalar_columns] = scalar_values[checkpoint_index]
 
         # Own unit counts and build power from view.units (exact parity with table.py / C++).
         own_mask = units["side"] == OWN
@@ -888,7 +896,7 @@ def idle_checkpoint_samples(
             if team_bp_col >= 0:
                 num_row[team_bp_col] = total_bp
 
-        idle_numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
+        idle.numeric[idle_row] = signed_log(np.nan_to_num(num_row)).astype(np.float16)
 
         cat_values = {
             "faction": static.get("faction"),
@@ -902,22 +910,22 @@ def idle_checkpoint_samples(
         }
         for col_pos, (cat_name, mapping, default_code) in enumerate(categorical_maps):
             raw_value = cat_values.get(cat_name)
-            idle_categorical[idle_row, col_pos] = (
+            idle.categorical[idle_row, col_pos] = (
                 mapping.get(str(raw_value), default_code) if raw_value is not None else default_code
             )
 
-        idle_meta["match_id"][idle_row] = match_id
-        idle_meta["player_slot"][idle_row] = slot
-        idle_meta["step_idx"][idle_row] = cur_step_idx
-        idle_meta["frame"][idle_row] = checkpoint.frame
-        idle_meta["what"][idle_row] = stay_idle_idx
-        idle_meta["mask"][idle_row] = inputs.mask_index.get(
+        idle.metadata["match_id"][idle_row] = match_id
+        idle.metadata["player_slot"][idle_row] = slot
+        idle.metadata["step_idx"][idle_row] = cur_step_idx
+        idle.metadata["frame"][idle_row] = checkpoint.frame
+        idle.metadata["what"][idle_row] = stay_idle_idx
+        idle.metadata["mask"][idle_row] = inputs.mask_index.get(
             f"{game_version}|{checkpoint.builder_unit}", 0
         )
-        idle_meta["builder_kind"][idle_row] = factory_kind_idx
-        idle_meta["map"][idle_row] = map_index.get(static.get("map"), -1)
-        idle_meta["in_opening"][idle_row] = 0
-        idle_meta["clicked"][idle_row] = 1
+        idle.metadata["builder_kind"][idle_row] = factory_kind_idx
+        idle.metadata["map"][idle_row] = map_index.get(static.get("map"), -1)
+        idle.metadata["in_opening"][idle_row] = 0
+        idle.metadata["clicked"][idle_row] = 1
 
 
 def strategy_arrays(
@@ -1270,21 +1278,23 @@ def part_samples(
         if checkpoints:
             idle_checkpoint_samples(
                 checkpoints,
-                mid,
-                game_ver,
-                raw_by_game.get(mid, game_steps),
-                factory_orders.filter(pl.col("match_id") == mid),
-                scalars.slice(game_steps.height),
-                builder_info_by_game.get(game_ver, {}),
-                game,
-                inputs,
-                type_moves,
-                arrays,
-                normal_count + idle_offset,
-                idle_numeric,
-                idle_categorical,
-                idle_meta,
-                idle_offset,
+                match_id=mid,
+                game_version=game_ver,
+                game_steps=raw_by_game.get(mid, game_steps),
+                factory_orders=factory_orders.filter(pl.col("match_id") == mid),
+                scalars=scalars.slice(game_steps.height),
+                builder_info=builder_info_by_game.get(game_ver, {}),
+                game=game,
+                inputs=inputs,
+                type_moves=type_moves,
+                arrays=arrays,
+                sample_offset=normal_count + idle_offset,
+                idle=IdleRows(
+                    numeric=idle_numeric,
+                    categorical=idle_categorical,
+                    metadata=idle_meta,
+                    idle_offset=idle_offset,
+                ),
             )
             idle_offset += len(checkpoints)
         del game
