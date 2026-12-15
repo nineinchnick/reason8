@@ -97,8 +97,12 @@ def test_save_load_and_check(tmp_path):
     assert loaded.trained_on == model.trained_on
     for test_opening in (opening(3), opening(4, AIR, "Cortex", position="P2")):
         for index in range(4):
-            assert np.allclose(
-                loaded.distribution(test_opening, index), model.distribution(test_opening, index)
+            np.testing.assert_allclose(
+                loaded.distribution(test_opening, index),
+                model.distribution(test_opening, index),
+                rtol=1e-5,
+                atol=1e-8,
+                equal_nan=False,
             )
     game_units = ["armcom", "corcom", *BOTS, *AIR]
     assert check_model(loaded, "Beyond All Reason test-31900-abcdef0", game_units).level == "ok"
@@ -106,5 +110,8 @@ def test_save_load_and_check(tmp_path):
         "refuse"
     )
     assert check_model(loaded, "Beyond All Reason test-35000-abcdef0").level == "refuse"
-    with pytest.raises(ValueError):
+
+
+def test_ngram_rejects_other_model_formats():
+    with pytest.raises(ValueError, match="not an n-gram model"):
         NgramModel.from_json({"format": "something else"})

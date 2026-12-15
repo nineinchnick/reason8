@@ -134,9 +134,9 @@ def test_select_matches_explicit_window(dumps):
 
 
 def test_select_matches_bad_threshold(dumps):
-    matches, mp = dumps
-    with pytest.raises(ValueError):
-        select_matches(matches, mp, min_avg_skill="mean")
+    matches, players = dumps
+    with pytest.raises(ValueError, match="min_avg_skill must be .*'mean'"):
+        select_matches(matches, players, min_avg_skill="mean")
 
 
 def test_replay_url():

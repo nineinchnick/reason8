@@ -38,7 +38,7 @@ line-length = 100
 "reason8/jobs/remote.py" = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "UP", "B", "PT011"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

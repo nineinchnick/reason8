@@ -100,7 +100,10 @@ def trained():
 def test_trained_on_round_trip(trained):
     assert (trained.first_build, trained.last_build) == (31400, 31900)
     assert TrainedOn.from_json(trained.to_json()) == trained
-    with pytest.raises(ValueError):
+
+
+def test_training_requires_a_released_game_version():
+    with pytest.raises(ValueError, match="no released game version"):
         TrainedOn.from_training_data([None], ["armmex"])
 
 
