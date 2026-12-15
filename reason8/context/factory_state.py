@@ -56,6 +56,11 @@ IDLE_INTERVAL = 30 * 30  # 900 frames (30 s)
 IDLE_SUBSAMPLE_MOD = 5
 IDLE_SAMPLE_WEIGHT = 5.0
 
+# The state codes read by reason8/policy/sql/sample_scalars.sql.
+_NOT_COUNTED = 0
+_BUSY = 1
+_IDLE = 2
+
 # Within-frame event ordering for factory playback.
 _RANK_LIFE = 0
 _RANK_ORDER = 1
@@ -118,17 +123,21 @@ class FactoryTimeline:
         if position < 0:
             return 0, 0
         busy, idle = self.team_counts[team][position]
-        if exclude_unit_id is not None:
-            unit_frames = self.factory_frames.get(exclude_unit_id)
-            if unit_frames:
-                unit_pos = bisect.bisect_right(unit_frames, state_frame) - 1
-                if unit_pos >= 0:
-                    owner, state = self.factory_states[exclude_unit_id][unit_pos]
-                    if owner == team:
-                        if state == 1:
-                            busy = max(0, busy - 1)
-                        elif state == 2:
-                            idle = max(0, idle - 1)
+        if exclude_unit_id is None:
+            return busy, idle
+        unit_frames = self.factory_frames.get(exclude_unit_id)
+        if not unit_frames:
+            return busy, idle
+        unit_position = bisect.bisect_right(unit_frames, state_frame) - 1
+        if unit_position < 0:
+            return busy, idle
+        owner, state = self.factory_states[exclude_unit_id][unit_position]
+        if owner != team:
+            return busy, idle
+        if state == _BUSY:
+            return max(0, busy - 1), idle
+        if state == _IDLE:
+            return busy, max(0, idle - 1)
         return busy, idle
 
     def idle_checkpoints(
@@ -308,7 +317,7 @@ def play_back_factories(
                 _remove_counts(factory, team_busy, team_idle)
                 close_idle(factory, frame)
                 record_team(factory.team, frame)
-                record_factory(factory_id, frame, -1, 0)
+                record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
             factories[factory_id] = _FactoryState(
                 unit_id=factory_id,
                 team=team,
@@ -344,7 +353,7 @@ def play_back_factories(
             _remove_counts(factory, team_busy, team_idle)
             del factories[factory_id]
             record_team(old_team, frame)
-            record_factory(factory_id, frame, -1, 0)
+            record_factory(factory_id, frame, owner=-1, state=_NOT_COUNTED)
             continue
         elif kind == "order":
             if count > 0:
@@ -378,26 +387,25 @@ def play_back_factories(
 
         now_finished = factory.finished
         now_busy = factory.is_busy()
-        if old_team != factory.team or was_finished != now_finished or was_busy != now_busy:
-            if was_finished:
-                if was_busy:
-                    team_busy[old_team] -= 1
-                else:
-                    team_idle[old_team] -= 1
-            if now_finished:
-                if now_busy:
-                    team_busy[factory.team] += 1
-                else:
-                    team_idle[factory.team] += 1
-            record_team(old_team, frame)
-            if factory.team != old_team:
-                record_team(factory.team, frame)
-            record_factory(
-                factory_id,
-                frame,
-                factory.team if now_finished else -1,
-                (1 if now_busy else 2) if now_finished else 0,
-            )
+        if old_team == factory.team and was_finished == now_finished and was_busy == now_busy:
+            continue
+        if was_finished:
+            if was_busy:
+                team_busy[old_team] -= 1
+            else:
+                team_idle[old_team] -= 1
+        if not now_finished:
+            state = _NOT_COUNTED
+        elif now_busy:
+            team_busy[factory.team] += 1
+            state = _BUSY
+        else:
+            team_idle[factory.team] += 1
+            state = _IDLE
+        record_team(old_team, frame)
+        if factory.team != old_team:
+            record_team(factory.team, frame)
+        record_factory(factory_id, frame, owner=factory.team if now_finished else -1, state=state)
 
     for factory in factories.values():
         close_idle(factory, until_frame)
