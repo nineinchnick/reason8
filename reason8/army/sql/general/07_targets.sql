@@ -14,8 +14,8 @@ placed as (
         life.class,
         life.metal,
         cell_of(
-            placed_x(position.frame, position.x, life.from_frame, life.created_x),
-            placed_x(position.frame, position.z, life.from_frame, life.created_z)
+            placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
+            placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
         ) as cell,
         life.unit_id
     from moments as moment
