@@ -52,11 +52,17 @@ def run_retry(args: argparse.Namespace) -> int:
     """Put failed jobs back in the queue, their failures forgotten."""
     queue = JobQueue(args.root or default_root())
     for _, job in matching(queue, args.jobs, ("failed",)):
-        job.failures = 0
-        job.cancel_requested = False
-        job.finished = None
-        job.reason = "retried by hand"
-        queue.move(job, "failed", "queued", "retried")
+        # A new attempt can rewrite the reports and files a collector is still reading.
+        with queue.lock(f"collect-{job.host}"), queue.lock("failed"):
+            current = queue.read("failed", job.id)
+            if current is None or current.attempt != job.attempt:
+                continue
+            current.failures = 0
+            current.cancel_requested = False
+            current.finished = None
+            current.collection = None
+            current.reason = "retried by hand"
+            queue.move(current, "failed", "queued", "retried")
         print(f"{job.id}: queued again")
     return 0
 

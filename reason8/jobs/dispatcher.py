@@ -23,7 +23,7 @@ a sleeping laptop. When it answers again, the pass above runs first, so a pause 
 while it was away is carried out before anything new starts. A job is never in the queue
 while a process of it is alive, so it never runs twice at once.
 
-A second thread per host brings done jobs' declared outputs back to Fractal
+A second thread per host brings finished jobs' declared outputs back to Fractal
 (`reason8.jobs.collection`), one job at a time, while the host is resumed and answers; it
 looks for them as often as the host's passes run.
 

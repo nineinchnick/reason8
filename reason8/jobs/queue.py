@@ -48,6 +48,7 @@ class Job:
     results: list[str] = field(default_factory=list)
     # what the dispatcher brings back to Fractal once the job is done (`reason8.jobs.collection`)
     collect: list[dict] = field(default_factory=list)
+    collect_on_failure: bool = False
     max_attempts: int = 3
     batch: str | None = None
     priority: str = DEFAULT_PRIORITY
@@ -71,6 +72,16 @@ class Job:
     @property
     def cancelled(self) -> bool:
         return self.cancel_requested or self.reason == "cancelled"
+
+    @property
+    def can_collect_after_failure(self) -> bool:
+        return (
+            self.collect_on_failure
+            and not self.cancelled
+            and self.exit_code not in (None, 0)
+            and self.directory is not None
+            and self.host is not None
+        )
 
     @property
     def rank(self) -> int:

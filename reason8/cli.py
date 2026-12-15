@@ -161,7 +161,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             (
                 "collect",
                 CommandTarget("reason8.jobs.collect"),
-                "bring done jobs' outputs to Fractal now",
+                "bring finished jobs' declared outputs to Fractal now",
             ),
             (
                 "set-collect",
@@ -171,7 +171,7 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                     run="run_set",
                     doc_attr="run_set",
                 ),
-                "declare what to collect for queued, running and done jobs by name",
+                "declare what to collect for existing jobs by name",
             ),
             ("logs", CommandTarget("reason8.jobs.logs"), "the end of a job's output"),
             (
