@@ -48,7 +48,7 @@ BOX_GRID = 200
 type Point = tuple[float, float]  # (x, z) in map units (elmos)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SpawnPoint:
     """One recommended start position."""
 
@@ -111,7 +111,12 @@ def parse_start_positions(document: Any) -> StartPositions | None:
                     continue
                 # the list calls the second map axis y; it is the engine's z
                 spawn_points.append(
-                    SpawnPoint(start["spawnPoint"], point["x"], point["y"], start.get("role"))
+                    SpawnPoint(
+                        id=start["spawnPoint"],
+                        x=point["x"],
+                        z=point["y"],
+                        role=start.get("role"),
+                    )
                 )
             sides.append(tuple(spawn_points))
         layouts.append(Layout(entry["teamCount"], entry["playersPerTeam"], tuple(sides)))

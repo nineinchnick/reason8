@@ -47,7 +47,7 @@ import math
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from itertools import batched
 from pathlib import Path
 from typing import Any
@@ -124,6 +124,7 @@ class Command:
     frame: int
     source: str
     units: Sequence[int]
+    _: KW_ONLY
     order: int
     kind: int
     structure: bool
@@ -307,7 +308,17 @@ def count_commands(
         counter = counters.get(commander)
         if counter is None:
             counter = counters[commander] = OrderCounter()
-        counter.add(Command(frame, source, units, order, kind, bool(structure), name or ""))
+        counter.add(
+            Command(
+                frame,
+                source,
+                units,
+                order=order,
+                kind=kind,
+                structure=bool(structure),
+                command=name or "",
+            )
+        )
     return {commander: counter.finish() for commander, counter in counters.items()}
 
 

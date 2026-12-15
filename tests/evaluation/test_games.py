@@ -244,7 +244,11 @@ def installed_engine(tmp_path, monkeypatch):
     package.write_bytes(b"game")
     monkeypatch.setattr(evaluation_games, "find_game_package", lambda data_dir, game: package)
     monkeypatch.setattr(evaluation_games, "game_unit_defs", lambda data_dir, game: UNIT_DEFS)
-    layout = Layout(2, 1, ((SpawnPoint("P1", 1, 2, None),), (SpawnPoint("P2", 3, 4, None),)))
+    layout = Layout(
+        2,
+        1,
+        ((SpawnPoint(id="P1", x=1, z=2, role=None),), (SpawnPoint(id="P2", x=3, z=4, role=None),)),
+    )
     monkeypatch.setattr(evaluation_games, "team_game_layout", lambda name: layout)
     return engine
 

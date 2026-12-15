@@ -6,7 +6,7 @@ import argparse
 import importlib
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 
 from reason8.paths import LayoutError
 
@@ -16,6 +16,7 @@ class CommandTarget:
     """Reference to a subcommand's module, imported only when that command is dispatched."""
 
     module: str
+    _: KW_ONLY
     add_arguments: str = "add_arguments"
     run: str = "run"
     doc_attr: str | None = None

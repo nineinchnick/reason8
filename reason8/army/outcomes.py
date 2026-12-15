@@ -89,7 +89,7 @@ def exchange(killed: np.ndarray, lost: np.ndarray) -> np.ndarray:
     return np.divide(killed - lost, total, out=np.zeros_like(total), where=total > 0)
 
 
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class Deaths:
     """A game's units destroyed by an enemy, in the order of their frames."""
 
@@ -157,7 +157,7 @@ class Deaths:
         )
 
 
-@dataclass
+@dataclass(frozen=True, kw_only=True)
 class Stretches:
     """The stretches threats are open for (`open_stretches`), by threat and start."""
 
@@ -178,7 +178,7 @@ def open_stretches(event_threat: np.ndarray, event_frame: np.ndarray) -> Stretch
     count = event_frame.size
     if count == 0:
         empty = np.zeros(0, np.int64)
-        return Stretches(empty, empty, empty, empty, empty)
+        return Stretches(threat=empty, start=empty, end=empty, first_event=empty, events_end=empty)
     index = np.arange(count)
     is_first = np.r_[True, event_threat[1:] != event_threat[:-1]]
     first = np.maximum.accumulate(np.where(is_first, index, 0))
