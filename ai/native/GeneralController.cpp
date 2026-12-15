@@ -925,8 +925,7 @@ private:
 
 	/* The diagnostic retreat, as BARb's fighters do it: a unit at or under its
 	 * type's retreat health (BARb's own threshold, set by its military manager)
-	 * moves to the factories' closest haven, or the base, with a repair asked
-	 * of the builders unless it flies; at over 98% health it is matched again. */
+	 * goes back (SendBack) until it is repaired (Retreating). */
 	void Retreat(int frame, ArmyControl& control)
 	{
 		const SSkirmishAICallback* engine = Engine();
@@ -938,39 +937,53 @@ private:
 				continue;
 			}
 			circuit::CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
-			if (unit == nullptr) {
+			if (unit == nullptr || Retreating(unitId, *unit, frame)) {
 				continue;
 			}
-			const float health = unit->GetHealthPercent();
-			if (const auto since = retreatingSince.find(unitId); since != retreatingSince.end()) {
-				if (health > 0.98f) {
-					retreatFrames += frame - since->second;
-					++retreatsReturned;
-					retreatingSince.erase(since);
-				}
+			if (unit->GetHealthPercent() > unit->GetCircuitDef()->GetRetreat()) {
 				continue;
 			}
-			circuit::CCircuitDef* type = unit->GetCircuitDef();
-			if (health > type->GetRetreat()) {
-				continue;
-			}
-			springai::AIFloat3 haven = circuit->GetFactoryManager()->GetClosestHaven(unit);
-			if (!::geom::is_valid(haven)) {
-				haven = circuit->GetSetupManager()->GetBasePos();
-			}
-			gesture.orders.push_back({unitId, haven.x, haven.z});
-			retreatingSince[unitId] = frame;
-			++retreatsStarted;
-			assigned.erase(unitId);
-			sentTo.erase(unitId);
-			Resolve(unitId, &GestureState::replaced);
-			if (!type->IsAbleToFly() && !unit->IsAttrNoRepair()) {
-				circuit->GetBuilderManager()->Enqueue(
-					circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
-			}
+			SendBack(unitId, *unit, frame, gesture);
 		}
 		if (!gesture.orders.empty()) {
 			control.Give(gesture);
+		}
+	}
+
+	/* Whether the unit is still going back: at over 98% health it is matched
+	 * again, as BARb's fighters rejoin. */
+	bool Retreating(int unitId, circuit::CCircuitUnit& unit, int frame)
+	{
+		const auto since = retreatingSince.find(unitId);
+		if (since == retreatingSince.end()) {
+			return false;
+		}
+		if (unit.GetHealthPercent() > 0.98f) {
+			retreatFrames += frame - since->second;
+			++retreatsReturned;
+			retreatingSince.erase(since);
+		}
+		return true;
+	}
+
+	/* Sends the unit to the factories' closest haven, or the base, as BARb's
+	 * fighters retreat, with a repair asked of the builders unless it flies;
+	 * it is out of the matching until it is repaired. */
+	void SendBack(int unitId, circuit::CCircuitUnit& unit, int frame, Gesture& gesture)
+	{
+		springai::AIFloat3 haven = circuit->GetFactoryManager()->GetClosestHaven(&unit);
+		if (!::geom::is_valid(haven)) {
+			haven = circuit->GetSetupManager()->GetBasePos();
+		}
+		gesture.orders.push_back({unitId, haven.x, haven.z});
+		retreatingSince[unitId] = frame;
+		++retreatsStarted;
+		assigned.erase(unitId);
+		sentTo.erase(unitId);
+		Resolve(unitId, &GestureState::replaced);
+		circuit::CCircuitDef* type = unit.GetCircuitDef();
+		if (!type->IsAbleToFly() && !unit.IsAttrNoRepair()) {
+			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, &unit));
 		}
 	}
 
