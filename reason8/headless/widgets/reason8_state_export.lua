@@ -1137,6 +1137,25 @@ local function writePositions(frame, kind, everyUnit)
 	write(format('{"t":"%s","f":%d,"units":[%s]}', kind, frame, concat(parts, ",")))
 end
 
+-- Drop as few orders as possible so the old queue ends where the new one begins.
+-- Zero drops and no additions mean the queue did not change.
+local function droppedOrders(before, orders)
+	for drop = math.max(0, #before - #orders), #before - 1 do
+		local kept = #before - drop
+		local matches = true
+		for index = 1, kept do
+			if orders[index] ~= before[index + drop] then
+				matches = false
+				break
+			end
+		end
+		if matches then
+			return drop
+		end
+	end
+	return nil
+end
+
 --   "q": a builder's queue: {"t":"q","f":frame,"u":unit,"team":team,"q":[[command id,
 --        parameters...],...]} (build orders have the negative unit type id, then x, y, z
 --        and facing), or, when the queue is the one written before without its first n
@@ -1166,25 +1185,7 @@ local function flushQueueSet(frame, changed, written, kind, eligible, skipHeads,
 				orders[j] = "[" .. concat(parts, ",") .. "]"
 			end
 			local before = written[unitID] or {}
-			-- the fewest orders taken off the front of the queue before that leave a front
-			-- of the new queue: 0 and nothing added means it did not change
-			local dropped
-			for drop = 0, #before - 1 do
-				local kept = #before - drop
-				if kept <= #orders then
-					local match = true
-					for j = 1, kept do
-						if orders[j] ~= before[j + drop] then
-							match = false
-							break
-						end
-					end
-					if match then
-						dropped = drop
-						break
-					end
-				end
-			end
+			local dropped = droppedOrders(before, orders)
 			if #orders + #before > 0 and not (dropped == 0 and #orders == #before) then
 				local body
 				local headOnly = not dropped and #orders == #before and #orders > 0
