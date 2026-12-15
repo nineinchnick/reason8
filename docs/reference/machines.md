@@ -68,9 +68,18 @@ again:
 uv run reason8 jobs resume   # after getting home: Ryzen and the VM take work
 uv run reason8 jobs pause    # before leaving: their jobs stop and go back to the queue
 uv run reason8 jobs pause fractal   # before playing on Fractal; resume it after
-uv run reason8 jobs status   # what runs where
+uv run reason8 jobs status      # host health and progress by batch
+uv run reason8 jobs status -v   # individual jobs, attempts, PIDs and full failure IDs
 uv run reason8 jobs collect orb   # before the MacBook leaves: its finished outputs come now
 ```
+
+`jobs status` puts higher priorities first. Each running batch gets one row
+with its active, queued, done and failed counts. Cancelled jobs count only in
+the totals at the top. `oldest` measures the longest running attempt. `seen`
+measures time since the host last replied. The queue head has first claim on a
+slot that fits it. Other jobs can start while it waits. Use `-v` for
+individual attempts and the last log line the dispatcher saved for each recent
+failure.
 
 A bare `pause` or `resume` acts on the hosts marked `attended = true` (Ryzen
 and the VM); a host name or `--all` acts on any host. A pause stops the jobs

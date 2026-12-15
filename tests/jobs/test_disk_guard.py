@@ -101,9 +101,10 @@ def test_hosts_toml_with_and_without_disk_floors_loads(queue, tmp_path):
     assert hosts["wsl"].disk_paths == ["/", "/mnt/c"]
 
 
-def test_status_reads_a_host_state_written_before_disks_were_checked(queue, tmp_path):
+def test_status_reads_a_host_state_written_before_disks_were_checked(queue, tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")
     queue.write_host_status("here", STATUS_WITHOUT_DISK)
     lines = status.status_lines(queue, {"here": local_host(tmp_path)}, 0, 1797234260.0)
     [row] = [line for line in lines if line.startswith("here ")]
-    assert row.split() == ["here", "resumed", "5s", "ago", "30.0/56", "-", "1.5", "-", "0", "0"]
+    assert row.split() == ["here", "resumed", "5s", "0", "30.0/56", "-", "-", "1.5"]
     assert not any("starts nothing" in line for line in lines)
