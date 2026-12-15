@@ -247,6 +247,10 @@ evaluation funnel.
 - Keep lambdas short. Give a multi-step decision a named function when the
   name makes the caller easier to read. In hot loops, avoid repeated
   allocations and defer formatting until a message will be used.
+- Prefer a standard library operation that names the intent over hand-written
+  indexing and bookkeeping. Use features supported by every runtime or
+  compiler that runs the code. Keep a plain loop when it shows the order of
+  effects or the stopping condition more clearly.
 - Follow ADR 0022 in
   @docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md for replay
   analysis and training samples, including offline experiments. Use DuckDB SQL
@@ -258,6 +262,16 @@ evaluation funnel.
 
 ### Python
 
+- Target the project's Python version. Keep the remote job helper compatible
+  with Python 3.12 and its standard library. Declare type aliases with `type`
+  and generic parameters on the function or class that uses them.
+- For records with fixed fields, prefer frozen dataclasses. Make easily
+  confused fields keyword-only. Use `match` when the shape of the data or a
+  combination of values decides which case applies.
+- Use `itertools.pairwise` for adjacent pairs and `itertools.batched` for
+  fixed-size groups. Say whether a short final batch is valid. When inputs
+  must have the same length, use `zip(..., strict=True)`. Keep array slices
+  when they preserve a view or enable a vectorized operation.
 - Prefer f-strings for interpolating values. Keep lazy formatting for log
   messages. When a method chain wraps, align the calls inside parentheses, one
   step per line. Use `_` for deliberately unused values. Keep parameter names
@@ -272,6 +286,17 @@ evaluation funnel.
 
 ### C++
 
+- Target C++20. Use `contains` for membership in maps and sets, and
+  `starts_with` and `ends_with` for string boundaries. Prefer ranges
+  algorithms for whole containers. When sorting by a field, use a projection
+  and preserve the intended tie order.
+- For borrowed inputs, use `std::span` for contiguous elements and
+  `std::string_view` for text. Keep the owner alive for the lifetime of the
+  view. Use RAII for owned resources. Respect the engine's ownership rules.
+- Use `std::optional` for a result that can be absent, scoped enums for closed
+  sets and `constexpr` for compile-time constants. Use structured bindings to
+  name parts of a result and designated initializers to label easily confused
+  fields.
 - Use `auto` when the initializer makes the type clear. Spell out types when
   width, signedness or a conversion matters. Keep references and `const`
   explicit. Omit the names of unused parameters in definitions.
