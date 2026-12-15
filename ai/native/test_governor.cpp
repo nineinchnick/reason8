@@ -514,10 +514,20 @@ void CheckObserverModes()
 	}
 }
 
+void CheckRecipients()
+{
+	assert(RecipientOf(UnitClass::DEFENCE) == OTHER);
+	assert(RecipientOf(UnitClass::STRUCTURE) == OTHER);
+	assert(RecipientOf(UnitClass::OTHER) == OTHER);
+	assert(RecipientOf(UnitClass::NAVAL) == ARMY);
+	assert(RecipientOf(UnitClass::SCOUT) == SCOUT);
+}
+
 }  // namespace
 
 int main()
 {
+	CheckRecipients();
 	CheckArmyMoveExpiry();
 	CheckMoveScope();
 	CheckBuildRecovery();

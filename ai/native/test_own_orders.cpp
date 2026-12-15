@@ -388,6 +388,10 @@ void DeferredConstructionAndRedirects()
 	const float position[] = {128, 0, 256};
 	EXPECT(reason8::RecoveryMatches(job, 40, target, 1, 32000));
 	EXPECT(!reason8::RecoveryMatches(job, 40, feature, 1, 32000));
+	OwnOrder guard = job;
+	guard.command = reason8::Command::GUARD;
+	guard.commandId = 25;
+	EXPECT(!reason8::RecoveryMatches(guard, 25, target, 1, 32000));
 	OwnOrder reclaim = job;
 	reclaim.command = reason8::Command::RECLAIM;
 	reclaim.commandId = 90;

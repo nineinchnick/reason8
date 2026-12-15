@@ -46,12 +46,18 @@ Recipient RecipientOf(UnitClass unitClass)
 		case UnitClass::BUILDER: return BUILDER;
 		case UnitClass::FACTORY: return FACTORY;
 		case UnitClass::SCOUT: return SCOUT;
-		case UnitClass::ASSAULT: case UnitClass::ANTIAIR: case UnitClass::SUPPORT: case UnitClass::AIR:
+		case UnitClass::ASSAULT:
+		case UnitClass::ANTIAIR:
+		case UnitClass::SUPPORT:
+		case UnitClass::AIR:
 		case UnitClass::NAVAL:
 			return ARMY;
-		default:
-			return OTHER;
+		case UnitClass::DEFENCE:
+		case UnitClass::STRUCTURE:
+		case UnitClass::OTHER:
+			break;
 	}
+	return OTHER;
 }
 
 /* A copy of a command struct and of the arrays it points to, so that it can
