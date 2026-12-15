@@ -483,9 +483,9 @@ private:
 	void ReadKinds(const Json::Value& classes)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		const int defs = engine->getUnitDefs(Id(), nullptr, 0);
-		std::vector<int> ids(static_cast<std::size_t>(std::max(defs, 0)));
-		engine->getUnitDefs(Id(), ids.data(), defs);
+		const int unitDefinitionCount = engine->getUnitDefs(Id(), nullptr, 0);
+		std::vector<int> ids(static_cast<std::size_t>(std::max(unitDefinitionCount, 0)));
+		engine->getUnitDefs(Id(), ids.data(), unitDefinitionCount);
 		for (const int defId : ids) {
 			const char* name = engine->UnitDef_getName(Id(), defId);
 			const Json::Value& entry = classes[name == nullptr ? "" : name];
@@ -493,17 +493,19 @@ private:
 			kind.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
 			kind.critter = name != nullptr && std::strncmp(name, "critter_", 8) == 0;
 			if (entry.isObject()) {
-				const std::string cls = entry["class"].asString();
+				const std::string className = entry["class"].asString();
 				kind.metal = entry["metal"].asFloat();
 				kind.extractor = entry["extractor"].asBool();
-				kind.scout = cls == "scout";
+				kind.scout = className == "scout";
 				for (int index = 0; index < CLASSES; ++index) {
-					kind.armyClass = cls == CLASS_NAMES[static_cast<std::size_t>(index)] ? index : kind.armyClass;
+					if (className == CLASS_NAMES[static_cast<std::size_t>(index)]) {
+						kind.armyClass = index;
+					}
 				}
 				kind.army = kind.armyClass >= 0;
-				kind.builder = cls == "builder";
-				kind.commander = cls == "commander";
-				kind.structure = cls == "factory" || cls == "structure" || cls == "defence";
+				kind.builder = className == "builder";
+				kind.commander = className == "commander";
+				kind.structure = className == "factory" || className == "structure" || className == "defence";
 			}
 			kinds[defId] = kind;
 		}
@@ -1065,9 +1067,9 @@ private:
 	void ReadRetreatTypes(const Json::Value& units)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		const int defs = engine->getUnitDefs(Id(), nullptr, 0);
-		std::vector<int> ids(static_cast<std::size_t>(std::max(defs, 0)));
-		engine->getUnitDefs(Id(), ids.data(), defs);
+		const int unitDefinitionCount = engine->getUnitDefs(Id(), nullptr, 0);
+		std::vector<int> ids(static_cast<std::size_t>(std::max(unitDefinitionCount, 0)));
+		engine->getUnitDefs(Id(), ids.data(), unitDefinitionCount);
 		for (const int defId : ids) {
 			const char* name = engine->UnitDef_getName(Id(), defId);
 			const Json::Value& entry = units["units"][name == nullptr ? "" : name];
@@ -1075,11 +1077,13 @@ private:
 				continue;
 			}
 			retreat::UnitType type;
-			const std::string cls = entry["class"].asString();
-			type.defence = cls == "defence";
+			const std::string className = entry["class"].asString();
+			type.defence = className == "defence";
 			type.army = !type.defence;
 			for (Json::ArrayIndex index = 0; index < units["classes"].size(); ++index) {
-				type.classIndex = units["classes"][index].asString() == cls ? static_cast<int>(index) + 1 : type.classIndex;
+				if (units["classes"][index].asString() == className) {
+					type.classIndex = static_cast<int>(index) + 1;
+				}
 			}
 			type.metal = entry["metal"].asFloat();
 			type.health = entry["health"].asFloat();
@@ -1108,7 +1112,7 @@ private:
 		struct Hit {
 			int unitId;
 			int defId;
-			int healthPct;
+			int healthPercent;
 			circuit::CCircuitUnit* unit;
 		};
 		std::vector<Hit> rated;
@@ -1121,9 +1125,11 @@ private:
 			if (unit == nullptr) {
 				continue;
 			}
-			const int healthPct = reason8::control::ExportHealth(engine->Unit_getHealth(Id(), unitId), engine->Unit_getMaxHealth(Id(), unitId));
+			const int healthPercent = reason8::control::ExportHealth(
+				engine->Unit_getHealth(Id(), unitId),
+				engine->Unit_getMaxHealth(Id(), unitId));
 			retreat::UnitHits& unitHits = hits[unitId];
-			unitHits.Health(stateFrame, healthPct);
+			unitHits.Health(stateFrame, healthPercent);
 			if (second) {
 				unitHits.Second(stateFrame);
 			}
@@ -1131,7 +1137,7 @@ private:
 			if (Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
 				continue;
 			}
-			rated.push_back({unitId, defId, healthPct, unit});
+			rated.push_back({unitId, defId, healthPercent, unit});
 		}
 		if (rated.empty()) {
 			retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
@@ -1148,7 +1154,7 @@ private:
 			moment.frame = stateFrame;
 			moment.x = ExportPlace(position[0]);
 			moment.z = ExportPlace(position[2]);
-			moment.healthPct = hit.healthPct;
+			moment.healthPercent = hit.healthPercent;
 			moment.healthBefore = unitHits.HealthBefore(stateFrame);
 			moment.damage1s = unitHits.DamageIn(stateFrame - retreat::SECOND_FRAMES, stateFrame);
 			moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
@@ -1388,11 +1394,11 @@ private:
 			std::array<double, CLASSES> byClass{};
 		};
 		RegionMetal own, middle, enemy;
-		const auto metalAt = [&](double way) -> RegionMetal& {
-			if (way < MIDDLE_FROM) {
+		const auto metalAt = [&](double progressToEnemy) -> RegionMetal& {
+			if (progressToEnemy < MIDDLE_FROM) {
 				return own;
 			}
-			if (way > MIDDLE_TO) {
+			if (progressToEnemy > MIDDLE_TO) {
 				return enemy;
 			}
 			return middle;

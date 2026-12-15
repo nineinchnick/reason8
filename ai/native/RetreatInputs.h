@@ -140,7 +140,7 @@ public:
 
 	/* Its health percent at a moment it was looked at: each check, so the
 	 * health 5 s before a half second is known too. */
-	void Health(int moment, int healthPct) { healths.push_back({moment, healthPct}); }
+	void Health(int moment, int healthPercent) { healths.push_back({moment, healthPercent}); }
 
 	/* At a whole second: whether it starts a fight or goes on with one. */
 	void Second(int moment)
@@ -169,7 +169,7 @@ public:
 	{
 		for (const Look& health : healths) {
 			if (health.frame == moment - RECENT_FRAMES) {
-				return static_cast<float>(health.pct);
+				return static_cast<float>(health.healthPercent);
 			}
 		}
 		return std::numeric_limits<float>::quiet_NaN();
@@ -195,7 +195,7 @@ private:
 	};
 	struct Look {
 		int frame;
-		int pct;
+		int healthPercent;
 	};
 	std::deque<Damage> damages;
 	std::deque<Look> healths;
@@ -215,7 +215,7 @@ struct Homes {
 struct Moment {
 	int frame = 0;
 	float x = 0.f, z = 0.f;
-	int healthPct = 0;
+	int healthPercent = 0;
 	float healthBefore = std::numeric_limits<float>::quiet_NaN();
 	double damage1s = 0.;
 	double damage5s = 0.;
@@ -239,7 +239,7 @@ inline Row Inputs(const Moment& moment, const UnitType& type, const Around& arou
 	const double withUnit = around.sideArmyMetal + type.metal;
 	const double seenEnemy = around.seenEnemyArmyMetal + around.enemyDefenceMetal;
 	const std::array<double, INPUTS> values = {
-		static_cast<double>(moment.healthPct),
+		static_cast<double>(moment.healthPercent),
 		moment.healthBefore,
 		maxHealth > 0. ? moment.damage1s / maxHealth : nan,
 		maxHealth > 0. ? moment.damage5s / maxHealth : nan,

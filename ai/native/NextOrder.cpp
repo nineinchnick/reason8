@@ -1184,17 +1184,17 @@ public:
 		}
 		const int frame = circuit->GetLastFrame();
 		const springai::AIFloat3& position = unit->GetPos(frame);
-		const circuit::CInfluenceMap* inflMap = circuit->GetInflMap();
-		const bool inEnemyInfluence = inflMap != nullptr && inflMap->GetEnemyInflAt(position) >= INFL_EPS;
+		const circuit::CInfluenceMap* influenceMap = circuit->GetInflMap();
+		const bool inEnemyInfluence = influenceMap != nullptr && influenceMap->GetEnemyInflAt(position) >= INFL_EPS;
 		bool atHavenWithFewWorkers = false;
-		circuit::CBuilderManager* builderMgr = circuit->GetBuilderManager();
-		circuit::CFactoryManager* factoryMgr = circuit->GetFactoryManager();
-		if (builderMgr != nullptr && builderMgr->GetWorkerCount() <= 2 && factoryMgr != nullptr) {
-			springai::AIFloat3 haven = factoryMgr->GetClosestHaven(unit);
+		circuit::CBuilderManager* builderManager = circuit->GetBuilderManager();
+		circuit::CFactoryManager* factoryManager = circuit->GetFactoryManager();
+		if (builderManager != nullptr && builderManager->GetWorkerCount() <= 2 && factoryManager != nullptr) {
+			springai::AIFloat3 haven = factoryManager->GetClosestHaven(unit);
 			if (!geom::is_valid(haven) && circuit->GetSetupManager() != nullptr) {
 				haven = circuit->GetSetupManager()->GetBasePos();
 			}
-			const float maxDistance = factoryMgr->GetAssistRange();
+			const float maxDistance = factoryManager->GetAssistRange();
 			if (geom::is_valid(haven) && position.SqDistance2D(haven) <= maxDistance * maxDistance) {
 				atHavenWithFewWorkers = true;
 			}
@@ -1397,14 +1397,14 @@ public:
 		float position[3];
 		Engine()->Unit_getPos(Id(), unitId, position);
 		const SiteCommand created{-Engine()->Unit_getDef(Id(), unitId), position[0], position[2]};
-		float params[3];
+		float commandParameters[3];
 		const bool building = created.id < 0 && Engine()->Unit_getCurrentCommands(Id(), builderId) > 0
 			&& Engine()->Unit_CurrentCommand_getId(Id(), builderId, 0) == created.id
-			&& Engine()->Unit_CurrentCommand_getParams(Id(), builderId, 0, params, 3) == 3;
+			&& Engine()->Unit_CurrentCommand_getParams(Id(), builderId, 0, commandParameters, 3) == 3;
 		SiteCommand active = created;
 		if (building) {
-			active.x = params[0];
-			active.z = params[2];
+			active.x = commandParameters[0];
+			active.z = commandParameters[2];
 		}
 		if (OwnOrder* site = StartedSite(given.order, given.batch, created, building ? &active : nullptr)) {
 			// BuilderManager marks the real structure next. Its footprint shares
@@ -1454,11 +1454,11 @@ public:
 		if (tag <= 0 || given.recovery.Covers(tag)) {
 			return true;
 		}
-		float params[3];
-		const int count = engine->Unit_CurrentCommand_getParams(Id(), unitId, 0, params, 3);
+		float commandParameters[3];
+		const int count = engine->Unit_CurrentCommand_getParams(Id(), unitId, 0, commandParameters, 3);
 		const int unitLimit = engine->Unit_getMax(Id());
 		const auto blocked = [&](const OwnOrder& order) {
-			return RecoveryMatches(order, command, params, count, unitLimit);
+			return RecoveryMatches(order, command, commandParameters, count, unitLimit);
 		};
 		if (blocked(given.order) || std::any_of(given.batch.begin(), given.batch.end(), blocked)) {
 			given.recovery = {tag, deadline, x, y, z, command};
@@ -1670,7 +1670,7 @@ private:
 				chosen = picked.chosen;
 				seen = picked.seen;
 				rank = picked.rank;
-				best = picked.bestLogP;
+				best = picked.bestLogProbability;
 			}
 			if (chosen >= 0) {
 				how = "the policy's choice " + std::to_string(rank) + ", p " + Rounded(std::exp(best)) + ", of "

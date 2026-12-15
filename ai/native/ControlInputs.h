@@ -40,14 +40,14 @@ inline int ExportHealth(float health, float maxHealth)
 	if (!(maxHealth > 0.f) || !std::isfinite(health) || !std::isfinite(maxHealth) || !(health > 0.f)) {
 		return 0;
 	}
-	const double pct = std::floor(100. * static_cast<double>(health) / static_cast<double>(maxHealth));
-	if (!std::isfinite(pct) || pct <= 0.) {
+	const double healthPercent = std::floor(100. * static_cast<double>(health) / static_cast<double>(maxHealth));
+	if (!std::isfinite(healthPercent) || healthPercent <= 0.) {
 		return 0;
 	}
-	if (pct >= static_cast<double>(std::numeric_limits<int>::max())) {
+	if (healthPercent >= static_cast<double>(std::numeric_limits<int>::max())) {
 		return std::numeric_limits<int>::max();
 	}
-	return static_cast<int>(pct);
+	return static_cast<int>(healthPercent);
 }
 
 /* The last few position lines of each unit. */

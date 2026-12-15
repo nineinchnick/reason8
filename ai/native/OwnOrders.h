@@ -315,13 +315,14 @@ struct SiteCommand {
 
 /* A construction batch can begin with a job. Match that job's target or
  * the actual unstarted site before attempting to move around a blockage. */
-inline bool RecoveryMatches(const OwnOrder& order, int command, const float* params, int count, int unitLimit)
+inline bool RecoveryMatches(const OwnOrder& order, int command, const float* commandParameters,
+	int count, int unitLimit)
 {
 	if (command != order.commandId || order.finished || order.startedUnit >= 0) {
 		return false;
 	}
 	if (command < 0) {
-		return count == 3 && SiteCommand{command, params[0], params[2]}.Matches(order);
+		return count == 3 && SiteCommand{command, commandParameters[0], commandParameters[2]}.Matches(order);
 	}
 	if (count != 1 || order.targetId < 0) {
 		return false;
@@ -329,9 +330,9 @@ inline bool RecoveryMatches(const OwnOrder& order, int command, const float* par
 	switch (order.command) {
 		case Command::HELP_BUILD:
 		case Command::REPAIR:
-		case Command::RECLAIM_UNIT: return params[0] == order.targetId;
+		case Command::RECLAIM_UNIT: return commandParameters[0] == order.targetId;
 		case Command::RECLAIM:
-		case Command::RESURRECT: return params[0] == unitLimit + order.targetId;
+		case Command::RESURRECT: return commandParameters[0] == unitLimit + order.targetId;
 		default: return false;
 	}
 }
@@ -773,10 +774,10 @@ inline bool IsCommandOf(const OwnOrder& order, const std::vector<OwnOrder>& batc
 	if (commandId == 0) {
 		return false;
 	}
-	const auto isIt = [commandId](const OwnOrder& given) {
+	const auto matchesCommand = [commandId](const OwnOrder& given) {
 		return given.commandId == commandId || (commandId == ANY_BUILD && given.commandId < 0);
 	};
-	return isIt(order) || std::any_of(batch.begin(), batch.end(), isIt);
+	return matchesCommand(order) || std::any_of(batch.begin(), batch.end(), matchesCommand);
 }
 
 /* Whether one of the commands `queued` with a unit is of `order` or its batch. */

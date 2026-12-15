@@ -125,9 +125,9 @@ std::size_t At(const char* name)
 	return INPUTS;
 }
 
-void Look(UnitHits& hits, int moment, int healthPct)
+void Look(UnitHits& hits, int moment, int healthPercent)
 {
-	hits.Health(moment, healthPct);
+	hits.Health(moment, healthPercent);
 	hits.Second(moment);
 }
 
@@ -205,7 +205,7 @@ void TestRow()
 	moment.frame = 3600;
 	moment.x = 300.f;
 	moment.z = 400.f;
-	moment.healthPct = 70;
+	moment.healthPercent = 70;
 	moment.healthBefore = 90.f;
 	moment.damage1s = 40.;
 	moment.damage5s = 80.;

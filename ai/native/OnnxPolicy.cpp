@@ -46,8 +46,8 @@ OrtRuntime* OrtRuntime::Instance(std::string& error)
 
 bool OrtRuntime::Init(std::string& error)
 {
-	using GetApiBaseFn = const OrtApiBase*(ORT_API_CALL*)(void);
-	GetApiBaseFn getApiBase = nullptr;
+	using GetApiBaseFunction = const OrtApiBase*(ORT_API_CALL*)(void);
+	GetApiBaseFunction getApiBase = nullptr;
 #ifdef _WIN32
 	std::vector<std::wstring> candidates;
 	if (const wchar_t* overridePath = _wgetenv(L"REASON8_ONNXRUNTIME_LIB");
@@ -85,7 +85,7 @@ bool OrtRuntime::Init(std::string& error)
 			library = nullptr;
 		}
 	};
-	getApiBase = reinterpret_cast<GetApiBaseFn>(
+	getApiBase = reinterpret_cast<GetApiBaseFunction>(
 		reinterpret_cast<void (*)()>(GetProcAddress(library, "OrtGetApiBase")));
 	if (getApiBase == nullptr) {
 		error = "onnxruntime.dll has no OrtGetApiBase symbol";
@@ -103,9 +103,9 @@ bool OrtRuntime::Init(std::string& error)
 		std::string folder(info.dli_fname);
 		const std::size_t slash = folder.find_last_of('/');
 		if (slash != std::string::npos) {
-			const std::string dir = folder.substr(0, slash + 1);
-			candidates.push_back(dir + "libonnxruntime.so.1");
-			candidates.push_back(dir + "libonnxruntime.so");
+			const std::string libraryDirectory = folder.substr(0, slash + 1);
+			candidates.push_back(libraryDirectory + "libonnxruntime.so.1");
+			candidates.push_back(libraryDirectory + "libonnxruntime.so");
 		}
 	}
 	candidates.emplace_back("libonnxruntime.so.1");
@@ -117,9 +117,9 @@ bool OrtRuntime::Init(std::string& error)
 		if (library != nullptr) {
 			break;
 		}
-		const char* dlError = dlerror();
-		if (dlError != nullptr) {
-			lastError = dlError;
+		const char* loaderError = dlerror();
+		if (loaderError != nullptr) {
+			lastError = loaderError;
 		}
 	}
 	if (library == nullptr) {
@@ -132,7 +132,7 @@ bool OrtRuntime::Init(std::string& error)
 			library = nullptr;
 		}
 	};
-	getApiBase = reinterpret_cast<GetApiBaseFn>(dlsym(library, "OrtGetApiBase"));
+	getApiBase = reinterpret_cast<GetApiBaseFunction>(dlsym(library, "OrtGetApiBase"));
 	if (getApiBase == nullptr) {
 		error = "libonnxruntime.so.1 has no OrtGetApiBase symbol";
 		closeLibrary();

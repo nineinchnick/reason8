@@ -291,55 +291,58 @@ inline std::map<int, int> AcrossFront(const std::string& map, const std::vector<
 	const std::size_t rows = transposed ? second.size() : first.size();
 	const std::size_t columns = transposed ? first.size() : second.size();
 	const auto at = [&](std::size_t row, std::size_t column) { return transposed ? cost[column][row] : cost[row][column]; };
-	std::vector<double> u(rows + 1, 0.), v(columns + 1, 0.);
-	std::vector<int> match(columns + 1, 0), way(columns + 1, 0);
+	std::vector<double> rowPotential(rows + 1, 0.);
+	std::vector<double> columnPotential(columns + 1, 0.);
+	std::vector<int> match(columns + 1, 0);
+	std::vector<int> previousColumnByColumn(columns + 1, 0);
 	for (std::size_t row = 1; row <= rows; ++row) {
 		match[0] = static_cast<int>(row);
-		std::size_t col0 = 0;
-		std::vector<double> minv(columns + 1, std::numeric_limits<double>::infinity());
+		std::size_t currentColumn = 0;
+		std::vector<double> minimumSlack(columns + 1, std::numeric_limits<double>::infinity());
 		std::vector<bool> used(columns + 1, false);
 		do {
-			used[col0] = true;
-			const std::size_t row0 = static_cast<std::size_t>(match[col0]);
+			used[currentColumn] = true;
+			const std::size_t currentRow = static_cast<std::size_t>(match[currentColumn]);
 			double delta = std::numeric_limits<double>::infinity();
-			std::size_t col1 = 0;
-			for (std::size_t col = 1; col <= columns; ++col) {
-				if (used[col]) {
+			std::size_t nextColumn = 0;
+			for (std::size_t column = 1; column <= columns; ++column) {
+				if (used[column]) {
 					continue;
 				}
-				const double cur = at(row0 - 1, col - 1) - u[row0] - v[col];
-				if (cur < minv[col]) {
-					minv[col] = cur;
-					way[col] = static_cast<int>(col0);
+				const double reducedCost = at(currentRow - 1, column - 1)
+					- rowPotential[currentRow] - columnPotential[column];
+				if (reducedCost < minimumSlack[column]) {
+					minimumSlack[column] = reducedCost;
+					previousColumnByColumn[column] = static_cast<int>(currentColumn);
 				}
-				if (minv[col] < delta) {
-					delta = minv[col];
-					col1 = col;
+				if (minimumSlack[column] < delta) {
+					delta = minimumSlack[column];
+					nextColumn = column;
 				}
 			}
-			if (!std::isfinite(delta) || col1 == 0) {
+			if (!std::isfinite(delta) || nextColumn == 0) {
 				return pairs;
 			}
-			for (std::size_t col = 0; col <= columns; ++col) {
-				if (used[col]) {
-					u[static_cast<std::size_t>(match[col])] += delta;
-					v[col] -= delta;
+			for (std::size_t column = 0; column <= columns; ++column) {
+				if (used[column]) {
+					rowPotential[static_cast<std::size_t>(match[column])] += delta;
+					columnPotential[column] -= delta;
 				} else {
-					minv[col] -= delta;
+					minimumSlack[column] -= delta;
 				}
 			}
-			col0 = col1;
-		} while (match[col0] != 0);
+			currentColumn = nextColumn;
+		} while (match[currentColumn] != 0);
 		do {
-			const std::size_t col1 = static_cast<std::size_t>(way[col0]);
-			match[col0] = match[col1];
-			col0 = col1;
-		} while (col0 != 0);
+			const std::size_t previousColumn = static_cast<std::size_t>(previousColumnByColumn[currentColumn]);
+			match[currentColumn] = match[previousColumn];
+			currentColumn = previousColumn;
+		} while (currentColumn != 0);
 	}
 	std::vector<int> best(rows, -1);
-	for (std::size_t col = 1; col <= columns; ++col) {
-		if (match[col] > 0) {
-			best[static_cast<std::size_t>(match[col] - 1)] = static_cast<int>(col - 1);
+	for (std::size_t column = 1; column <= columns; ++column) {
+		if (match[column] > 0) {
+			best[static_cast<std::size_t>(match[column] - 1)] = static_cast<int>(column - 1);
 		}
 	}
 	for (std::size_t row = 0; row < rows; ++row) {

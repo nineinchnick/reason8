@@ -285,19 +285,19 @@ public:
 		for (std::size_t index = 0; index < std::min(numeric.size(), inputs.numeric.size()); ++index) {
 			numeric[index] = inputs.numeric[index];
 		}
-		std::vector<std::int32_t> cats(categorical.size(), 0);
-		for (std::size_t index = 0; index < std::min(cats.size(), inputs.categorical.size()); ++index) {
-			cats[index] = static_cast<std::int32_t>(inputs.categorical[index]);
+		std::vector<std::int32_t> categoricalValues(categorical.size(), 0);
+		for (std::size_t index = 0; index < std::min(categoricalValues.size(), inputs.categorical.size()); ++index) {
+			categoricalValues[index] = static_cast<std::int32_t>(inputs.categorical[index]);
 		}
-		const std::vector<std::int64_t> numShape = {1, static_cast<std::int64_t>(numeric.size())};
-		const std::vector<std::int64_t> catShape = {1, static_cast<std::int64_t>(cats.size())};
+		const std::vector<std::int64_t> numericShape = {1, static_cast<std::int64_t>(numeric.size())};
+		const std::vector<std::int64_t> categoricalShape = {1, static_cast<std::int64_t>(categoricalValues.size())};
 		const std::vector<std::int64_t> unitShape = {1, policy::MAX_UNITS};
-		const std::vector<std::int64_t> featShape = {1, policy::MAX_FEATURES};
+		const std::vector<std::int64_t> featureShape = {1, policy::MAX_FEATURES};
 		const std::vector<std::int64_t> spotShape = {1, policy::MAX_SPOTS};
 
 		std::array<onnx_runtime::UniqueValue, 21> inputValues = {
-			onnx_runtime::WrapTensor(runtime, numeric.data(), numeric.size(), numShape),
-			onnx_runtime::WrapTensor(runtime, cats.data(), cats.size(), catShape),
+			onnx_runtime::WrapTensor(runtime, numeric.data(), numeric.size(), numericShape),
+			onnx_runtime::WrapTensor(runtime, categoricalValues.data(), categoricalValues.size(), categoricalShape),
 			onnx_runtime::WrapTensor(runtime, inputs.unitsType.data(), policy::MAX_UNITS, unitShape),
 			onnx_runtime::WrapTensor(runtime, inputs.unitsSide.data(), policy::MAX_UNITS, unitShape),
 			onnx_runtime::WrapTensor(runtime, inputs.unitsTask.data(), policy::MAX_UNITS, unitShape),
@@ -307,12 +307,12 @@ public:
 			onnx_runtime::WrapTensor(runtime, inputs.unitsBuild.data(), policy::MAX_UNITS, unitShape),
 			onnx_runtime::WrapTensor(runtime, inputs.unitsAge.data(), policy::MAX_UNITS, unitShape),
 			onnx_runtime::WrapTensor(runtime, inputs.unitsFlags.data(), policy::MAX_UNITS, unitShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresDx.data(), policy::MAX_FEATURES, featShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresDz.data(), policy::MAX_FEATURES, featShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresMetal.data(), policy::MAX_FEATURES, featShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresEnergy.data(), policy::MAX_FEATURES, featShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresWreck.data(), policy::MAX_FEATURES, featShape),
-			onnx_runtime::WrapTensor(runtime, inputs.featuresPresent.data(), policy::MAX_FEATURES, featShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresDx.data(), policy::MAX_FEATURES, featureShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresDz.data(), policy::MAX_FEATURES, featureShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresMetal.data(), policy::MAX_FEATURES, featureShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresEnergy.data(), policy::MAX_FEATURES, featureShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresWreck.data(), policy::MAX_FEATURES, featureShape),
+			onnx_runtime::WrapTensor(runtime, inputs.featuresPresent.data(), policy::MAX_FEATURES, featureShape),
 			onnx_runtime::WrapTensor(runtime, inputs.spotsDx.data(), policy::MAX_SPOTS, spotShape),
 			onnx_runtime::WrapTensor(runtime, inputs.spotsDz.data(), policy::MAX_SPOTS, spotShape),
 			onnx_runtime::WrapTensor(runtime, inputs.spotsMetal.data(), policy::MAX_SPOTS, spotShape),
@@ -369,11 +369,13 @@ public:
 		OrderEvaluation result;
 		const onnx_runtime::OrtRuntime& runtime = *onnx->runtime;
 		const OrtApi* api = runtime.Api();
-		const std::int64_t prevAnswer = previous.answer < 0 ? static_cast<std::int64_t>(answers.size()) : previous.answer;
-		const float prevDx = static_cast<float>(previous.dx);
-		const float prevDz = static_cast<float>(previous.dz);
-		const float prevHas = previous.hasPlace ? 1.f : 0.f;
-		const std::int64_t pos = std::min(position, policy::SEQUENCE - 1);
+		const std::int64_t previousAnswer = previous.answer < 0
+			? static_cast<std::int64_t>(answers.size())
+			: previous.answer;
+		const float previousDx = static_cast<float>(previous.dx);
+		const float previousDz = static_cast<float>(previous.dz);
+		const float previousHasPlace = previous.hasPlace ? 1.f : 0.f;
+		const std::int64_t sequencePosition = std::min(position, policy::SEQUENCE - 1);
 		const std::vector<std::int64_t> torsoShape = {1, onnx->torsoSize};
 		const std::vector<std::int64_t> scalarShape = {1};
 		if (encoded.torso.size() != static_cast<std::size_t>(onnx->torsoSize)) {
@@ -381,11 +383,11 @@ public:
 		}
 		std::array<onnx_runtime::UniqueValue, 6> inputValues = {
 			onnx_runtime::WrapTensor(runtime, encoded.torso.data(), encoded.torso.size(), torsoShape),
-			onnx_runtime::WrapTensor(runtime, &prevAnswer, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &prevDx, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &prevDz, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &prevHas, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &pos, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousAnswer, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousDx, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousDz, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousHasPlace, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &sequencePosition, 1, scalarShape),
 		};
 		static const char* const inputNames[6]
 			= {"torso", "previous_answer", "previous_dx", "previous_dz", "previous_has_place", "position"};
@@ -420,10 +422,10 @@ public:
 		HeadsEvaluation result;
 		const onnx_runtime::OrtRuntime& runtime = *onnx->runtime;
 		const OrtApi* api = runtime.Api();
-		const std::int64_t ans = std::max(answer, 0);
-		const float prevDx = static_cast<float>(previous.dx);
-		const float prevDz = static_cast<float>(previous.dz);
-		const float prevHas = previous.hasPlace ? 1.f : 0.f;
+		const std::int64_t selectedAnswerIndex = std::max(answer, 0);
+		const float previousDx = static_cast<float>(previous.dx);
+		const float previousDz = static_cast<float>(previous.dz);
+		const float previousHasPlace = previous.hasPlace ? 1.f : 0.f;
 		const std::vector<std::int64_t> stateShape = {1, onnx->torsoSize};
 		const std::vector<std::int64_t> scalarShape = {1};
 		const std::vector<std::int64_t> targetKeysShape = {1, policy::TARGETS, onnx->querySize};
@@ -441,7 +443,7 @@ public:
 		}
 		std::array<onnx_runtime::UniqueValue, 12> inputValues = {
 			onnx_runtime::WrapTensor(runtime, state.data(), state.size(), stateShape),
-			onnx_runtime::WrapTensor(runtime, &ans, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &selectedAnswerIndex, 1, scalarShape),
 			onnx_runtime::WrapTensor(runtime, encoded.targetKeys.data(), encoded.targetKeys.size(), targetKeysShape),
 			onnx_runtime::WrapBoolTensor(runtime, encoded.targetPresent.data(), policy::TARGETS, targetPresentShape),
 			onnx_runtime::WrapTensor(
@@ -450,9 +452,9 @@ public:
 			onnx_runtime::WrapBoolTensor(runtime, encoded.spotPresentBytes.data(), policy::MAX_SPOTS, spotPresentShape),
 			onnx_runtime::WrapTensor(runtime, encoded.anchorKeys.data(), encoded.anchorKeys.size(), anchorKeysShape),
 			onnx_runtime::WrapBoolTensor(runtime, encoded.anchorStaticValid.data(), policy::ANCHORS, anchorValidShape),
-			onnx_runtime::WrapTensor(runtime, &prevDx, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &prevDz, 1, scalarShape),
-			onnx_runtime::WrapTensor(runtime, &prevHas, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousDx, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousDz, 1, scalarShape),
+			onnx_runtime::WrapTensor(runtime, &previousHasPlace, 1, scalarShape),
 		};
 		static const char* const inputNames[12] = {
 			"state", "answer", "target_keys", "target_present", "target_offsets", "spot_keys", "spot_present",
@@ -478,9 +480,9 @@ public:
 			return result;
 		}
 		onnx_runtime::CopyFloats(api, outputValues[0].get(), result.given, onnx->torsoSize);
-		std::vector<float> stopVec;
-		onnx_runtime::CopyFloats(api, outputValues[1].get(), stopVec, 1);
-		result.stop = stopVec.empty() ? 0.f : stopVec[0];
+		std::vector<float> stopOutput;
+		onnx_runtime::CopyFloats(api, outputValues[1].get(), stopOutput, 1);
+		result.stop = stopOutput.empty() ? 0.f : stopOutput[0];
 		onnx_runtime::CopyFloats(api, outputValues[2].get(), result.facing, 4);
 		onnx_runtime::CopyFloats(api, outputValues[3].get(), result.targets, policy::TARGETS);
 		onnx_runtime::CopyFloats(api, outputValues[4].get(), result.spots, policy::MAX_SPOTS);

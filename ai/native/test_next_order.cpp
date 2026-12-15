@@ -529,11 +529,11 @@ void NearestMatchesStableSortIncludingTiesAndLargeInputs()
 
 	// Large N = 30000 with limit = 256 and frequent distance ties (quantized grid)
 	std::mt19937 rng(199);
-	std::uniform_int_distribution<int> coord(-50, 50);
+	std::uniform_int_distribution<int> coordinate(-50, 50);
 	std::vector<Point> large(30000);
 	for (Point& point : large) {
-		point.x = static_cast<float>(coord(rng) * 16);
-		point.z = static_cast<float>(coord(rng) * 16);
+		point.x = static_cast<float>(coordinate(rng) * 16);
+		point.z = static_cast<float>(coordinate(rng) * 16);
 	}
 	EXPECT(reason8::Nearest(large, 64.f, -32.f, 256) == referenceNearest(large, 64.f, -32.f, 256));
 }

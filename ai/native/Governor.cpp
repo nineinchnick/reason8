@@ -645,10 +645,10 @@ void BuildRecovery::TrySend(int skirmishAIId, int unitId)
 	// Without ALT, Recoil inserts before this exact tag, or ignores the
 	// request if the build disappeared in transit. Its 24-bit tags fit a
 	// float exactly. Never let a recovery enter the ordinary deferred list.
-	float params[] = {static_cast<float>(tag), CMD_MOVE, 0, x, y, z};
+	float commandParameters[] = {static_cast<float>(tag), CMD_MOVE, 0, x, y, z};
 	// SHIFT also prevents BuilderCAI from stopping a new project before
 	// it checks whether the tagged order still exists.
-	SCustomUnitCommand command{unitId, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, deadline, CMD_INSERT, params, 6};
+	SCustomUnitCommand command{unitId, -1, UNIT_COMMAND_OPTION_SHIFT_KEY, deadline, CMD_INSERT, commandParameters, 6};
 	if (governor.throttle && (governor.throttle->Holds(unitId)
 		|| !governor.throttle->Fits(unitId, frame, KindOf(COMMAND_UNIT_CUSTOM, &command)))) {
 		return;
@@ -670,7 +670,8 @@ void BuildRecovery::TrySend(int skirmishAIId, int unitId)
 	}
 	if (distance > reach) {
 		for (int axis = 0; axis < 3; ++axis) {
-			params[axis + 3] = position[axis] + (params[axis + 3] - position[axis]) * (reach / distance);
+			commandParameters[axis + 3] = position[axis]
+				+ (commandParameters[axis + 3] - position[axis]) * (reach / distance);
 		}
 	}
 	if (GovernedHandleCommand(skirmishAIId, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_CUSTOM, &command) == 0) {

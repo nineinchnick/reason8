@@ -263,10 +263,10 @@ void Compare(const std::string& what, const std::vector<float>& found, const Jso
 PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Encoded& encoded, int position,
 	const PreviousOrder& previous, const Json::Value& order, double tolerance, const std::string& where)
 {
-	const PolicyNetwork::OrderEvaluation orderEval = network.EvaluateOrder(encoded, position, previous);
-	Compare(where + " what", orderEval.what, order["what"], tolerance);
+	const PolicyNetwork::OrderEvaluation orderEvaluation = network.EvaluateOrder(encoded, position, previous);
+	Compare(where + " what", orderEvaluation.what, order["what"], tolerance);
 	const int answer = order["answer"].asInt();
-	const PolicyNetwork::HeadsEvaluation heads = network.EvaluateHeads(encoded, orderEval.state, answer, previous);
+	const PolicyNetwork::HeadsEvaluation heads = network.EvaluateHeads(encoded, orderEvaluation.state, answer, previous);
 	Compare(where + " stop", {heads.stop}, order["stop"], tolerance);
 	Compare(where + " facing", heads.facing, order["facing"], tolerance);
 	Compare(where + " target", heads.targets, order["target"], tolerance);
@@ -409,10 +409,11 @@ bool CheckVectors(const std::string& vectorsPath)
 	for (int round = 0; round < rounds; ++round) {
 		for (const PolicyInputs& inputs : all) {
 			const PolicyNetwork::Encoded encoded = network->Encode(inputs);
-			const PolicyNetwork::OrderEvaluation orderEval = network->EvaluateOrder(encoded, 0, PreviousOrder());
-			const PolicyNetwork::HeadsEvaluation heads = network->EvaluateHeads(encoded, orderEval.state, 0, PreviousOrder());
-			sink += orderEval.what[0] + heads.stop + heads.facing[0] + heads.targets[0] + heads.spots[0] + heads.anchors[0]
-				+ network->Cells(encoded, heads.given, 0)[0];
+			const PolicyNetwork::OrderEvaluation orderEvaluation = network->EvaluateOrder(encoded, 0, PreviousOrder());
+			const PolicyNetwork::HeadsEvaluation heads = network->EvaluateHeads(
+				encoded, orderEvaluation.state, 0, PreviousOrder());
+			sink += orderEvaluation.what[0] + heads.stop + heads.facing[0] + heads.targets[0]
+				+ heads.spots[0] + heads.anchors[0] + network->Cells(encoded, heads.given, 0)[0];
 		}
 	}
 	const double milliseconds = 1000.0 * Seconds(timeStart) / (rounds * std::max<std::size_t>(all.size(), 1));

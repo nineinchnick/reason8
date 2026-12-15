@@ -100,12 +100,12 @@ void TestMalformedTrees()
 
 	// Non-array inputs field must be rejected.
 	Json::Value objectInputs;
-	std::istringstream objStream(
+	std::istringstream objectInputsStream(
 		R"({"format": "reason8.army-trees/1", "objective": "binary:logistic", "name": "t", "inputs": {"a": "x"}, "base_margin": 0, "trees": [)"
 		+ good + "]}");
-	EXPECT(Json::parseFromStream(builder, objStream, &objectInputs, &error));
-	ArmyTrees rejectedObj;
-	EXPECT(!rejectedObj.Read(objectInputs, error));
+	EXPECT(Json::parseFromStream(builder, objectInputsStream, &objectInputs, &error));
+	ArmyTrees modelWithObjectInputs;
+	EXPECT(!modelWithObjectInputs.Read(objectInputs, error));
 
 	// default_left: false sends NaN to the right branch.
 	auto [rightLoaded, rightModel] = load(
