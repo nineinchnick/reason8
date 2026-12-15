@@ -11,6 +11,7 @@ import torch
 from reason8.army import general, general_memory
 from reason8.army.general_data import LAST_MOMENT
 from tools.export_army_general import file_sha256, tensor
+from tools.general_belief_data import load_labels
 
 
 @torch.no_grad()
@@ -20,6 +21,7 @@ def main():
     parser.add_argument("baseline", type=Path, help="shipped bundle or previous score parquet")
     parser.add_argument("candidate", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--belief-labels", type=Path)
     parser.add_argument("--memory", type=Path)
     args = parser.parse_args()
     device = torch.device("cuda")
@@ -32,6 +34,10 @@ def main():
     baseline = None if cached else load_network(args.baseline).to(device)
     candidate = load_network(args.candidate).to(device)
     distances = general.cell_distances(device)
+    if args.belief_labels:
+        labels = load_labels(args.belief_labels, packed.moments).to(device)
+        scores = score_belief(candidate, data, packed.moments, labels, distances)
+        scores.write_parquet(args.out.with_suffix(".belief.parquet"))
     scores = []
     for moments in torch.arange(data.size, device=device).split(1024):
         current, _, later, _ = data.army_targets(moments).unbind(1)
@@ -76,6 +82,42 @@ def main():
     print(summary(table).write_csv())
 
 
+def score_belief(model, data, moments, labels, distances):
+    names = general.CHANNELS + general_memory.FAMILIES["both"]
+    scores = []
+    living = torch.where(labels.sum(1) > 0)[0]
+    for indices in living.split(1024):
+        inputs = data.inputs(indices)
+        _, belief = model.predict(inputs, data.on_map(indices))
+        planes = inputs.flatten(2).float()
+        starts = planes[:, names.index("enemy_starts")]
+        all_starts = starts + planes[:, names.index("across_start")]
+        visible = planes[:, names.index("enemy_commander")].sum(1) > 0
+        if (starts.sum(1) <= 0).any():
+            raise ValueError("Missing enemy start prior")
+        predictions = {
+            "starts": starts / starts.sum(1, keepdim=True),
+            "all_starts": all_starts / all_starts.sum(1, keepdim=True),
+            "belief": belief.exp(),
+        }
+        scores.append(
+            moments[indices.cpu().numpy()]
+            .select("match_id", "team", "frame", "map")
+            .with_columns(
+                visible=pl.Series(visible.cpu().numpy()),
+                **{
+                    name: pl.Series(
+                        general.earth_movers(values, labels[indices], distances).cpu().numpy()
+                    )
+                    for name, values in predictions.items()
+                },
+            )
+        )
+        if len(scores) % 20 == 0:
+            print(len(scores), "commander batches", flush=True)
+    return pl.concat(scores)
+
+
 def load_network(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     entry = manifest["general"]
@@ -85,7 +127,10 @@ def load_network(directory):
     settings = entry["health"]["settings"]
     extras = manifest["channels"].get("memory", [])
     model = general.General(
-        settings["width"], settings["blocks"], extra_channels=len(extras)
+        settings["width"],
+        settings["blocks"],
+        extra_channels=len(extras),
+        belief=settings.get("belief", False),
     ).eval()
     weights = {
         array.name.removeprefix("model."): torch.from_numpy(
@@ -100,7 +145,10 @@ def load_network(directory):
         inputs, mask, expected = (
             torch.from_numpy(tensor(case[key])) for key in ("inputs", "on_map", "log_shares")
         )
-        actual = model(inputs, mask)
+        actual, belief = model.predict(inputs, mask)
+        if belief is not None:
+            reference = torch.from_numpy(tensor(case["enemy_commander_belief"]))
+            torch.testing.assert_close(belief[mask], reference[mask], atol=1e-4, rtol=1e-4)
         valid = mask[:, None, None, :].expand_as(actual)
         torch.testing.assert_close(actual[valid], expected[valid], atol=1e-4, rtol=1e-4)
     return model

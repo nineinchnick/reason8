@@ -15,6 +15,7 @@ import torch
 
 from reason8 import paths
 from reason8.army import general, general_memory
+from tools.general_belief_data import load_labels
 
 
 def main(argv=None):
@@ -26,6 +27,7 @@ def main(argv=None):
     fitting = commands.add_parser("fit")
     fitting.add_argument("packed", type=Path)
     fitting.add_argument("run", type=Path)
+    fitting.add_argument("--belief-labels", type=Path)
     fitting.add_argument("--memory", type=Path)
     fitting.add_argument("--family", choices=general_memory.FAMILIES)
     fitting.add_argument("--width", type=int, default=32)
@@ -76,14 +78,20 @@ def fit(arguments) -> None:
     def split(name):
         packed = general.Packed.load(arguments.packed / name)
         memory = general_memory.load(arguments.memory, packed.moments, arguments.family)
-        return general.OnDevice(packed, device, memory=memory)
+        labels = None
+        if arguments.belief_labels:
+            labels = load_labels(arguments.belief_labels, packed.moments).to(device)
+        return general.OnDevice(packed, device, memory=memory), labels
 
-    train = split("train")
-    heldout = split("heldout")
+    train, train_labels = split("train")
+    heldout, heldout_labels = split("heldout")
     extras = general_memory.FAMILIES.get(arguments.family, ())
-    model = general.General(arguments.width, arguments.blocks, extra_channels=len(extras)).to(
-        device
-    )
+    model = general.General(
+        arguments.width,
+        arguments.blocks,
+        extra_channels=len(extras),
+        belief=train_labels is not None,
+    ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     per_pass = (train.size + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
@@ -99,7 +107,7 @@ def fit(arguments) -> None:
             moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
-            loss = _loss(model, train, moments, hidden, home, arguments.emd)
+            loss = _loss(model, train, moments, hidden, home, arguments.emd, train_labels)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -124,11 +132,15 @@ def fit(arguments) -> None:
             **_sample_distances(model, heldout),
             "seconds": time.monotonic() - started,
         }
+        if train_labels is not None:
+            record["train_belief"] = _belief_loss(model, train, train_labels, heldout.size)
+            record["heldout_belief"] = _belief_loss(model, heldout, heldout_labels, heldout.size)
         history.append(record)
         print(json.dumps(record), flush=True)
     arguments.run.mkdir(parents=True, exist_ok=True)
     settings = {
         "family": arguments.family,
+        "belief": train_labels is not None,
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": arguments.epochs,
@@ -157,21 +169,34 @@ def _batches(size, batch, device):
             yield order[begin : begin + batch]
 
 
-def _loss(model, data, moments, hidden, home=None, emd=0.0):
+def _loss(model, data, moments, hidden, home=None, emd=0.0, labels=None):
     """Cross-entropy of each class's predicted shares against where its metal stood,
     summed over the horizons, averaged over the classes the player had at the moments;
     with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
     counts the same, so that the small ones are learned too."""
-    predicted = model(data.inputs(moments, hidden, home), data.on_map(moments))
+    predicted, belief = model.predict(data.inputs(moments, hidden, home), data.on_map(moments))
     present = data.class_metal[moments] > 0
     predicted = predicted[present]
     actual = data.class_targets(moments)[:, :, 1:][present]
+    placement = _distribution_loss(predicted, actual, emd)
+    if labels is None:
+        return placement
+    targets = labels[moments]
+    living = targets.sum(1) > 0
+    if not living.any():
+        return placement
+    # Give the current distribution the same weight as one placement horizon.
+    current = _distribution_loss(belief[living, None], targets[living, None], emd)
+    return placement + current
+
+
+def _distribution_loss(predicted, actual, emd):
     cross_entropy = -(actual * predicted.clamp_min(-1e4)).sum(2).sum(1).mean()
     if emd == 0:
         return cross_entropy
     shares = predicted.exp().flatten(0, 1)
     potentials = general.transport_potentials(
-        shares, actual.flatten(0, 1), _distances_on(data.device)
+        shares, actual.flatten(0, 1), _distances_on(predicted.device)
     )
     moved = (potentials * shares).sum(1).view(len(predicted), -1).sum(1).mean() / general.CELL
     return (1 - emd) * cross_entropy + emd * moved
@@ -184,6 +209,18 @@ def _distances_on(device):
     if device not in _DISTANCES:
         _DISTANCES[device] = general.cell_distances(device)
     return _DISTANCES[device]
+
+
+@torch.no_grad()
+def _belief_loss(model, data, labels, limit):
+    generator = torch.Generator(device="cpu").manual_seed(0)
+    indices = torch.randperm(data.size, generator=generator)[:limit].to(data.device)
+    living = indices[labels[indices].sum(1) > 0]
+    total = 0.0
+    for chunk in living.split(4096):
+        _, belief = model.predict(data.inputs(chunk), data.on_map(chunk))
+        total -= (labels[chunk] * belief.clamp_min(-1e4)).sum().item()
+    return total / len(living)
 
 
 @torch.no_grad()

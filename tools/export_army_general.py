@@ -8,7 +8,8 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
 
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
   row: ``inputs`` (batch x channels x 12 x 12) and ``on_map`` (batch x 144) in,
-  ``log_shares`` (batch x 7 classes x 3 horizons x 144) out;
+  ``log_shares`` (batch x 7 classes x 3 horizons x 144) out, optionally also
+  ``enemy_commander_belief`` (batch x 144 log shares at the current frame);
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
   training's SQL counted them (the army table's ``unit_classes.parquet``);
 - ``maps.json``: the metal spots of every map of the policy table, which the network
@@ -56,8 +57,9 @@ class Exported(nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        return self.model(inputs, on_map)
+    def forward(self, inputs: torch.Tensor, on_map: torch.Tensor):
+        shares, belief = self.model.predict(inputs, on_map)
+        return shares if belief is None else (shares, belief)
 
 
 def main():
@@ -77,7 +79,12 @@ def export(out: Path, run: Path, packed: Path, *, memory: Path | None = None) ->
     settings = saved["settings"]
     family = settings.get("family")
     extras = general_memory.FAMILIES.get(family, ())
-    model = general.General(settings["width"], settings["blocks"], extra_channels=len(extras))
+    model = general.General(
+        settings["width"],
+        settings["blocks"],
+        extra_channels=len(extras),
+        belief=settings.get("belief", False),
+    )
     model.load_state_dict(saved["state"])
     examples = general.Packed.load(packed / "heldout")
     planes = general_memory.load(memory, examples.moments, family)
@@ -99,6 +106,8 @@ def export(out: Path, run: Path, packed: Path, *, memory: Path | None = None) ->
             "health": health(history),
         },
     }
+    if model.belief is not None:
+        manifest["general_objective_blend"] = 0.25
     if extras:
         manifest["channels"]["memory"] = list(extras)
     write_tables(out, paths.data_dir() / "datasets")
@@ -125,31 +134,34 @@ def base_manifest() -> dict:
 
 def write_network(directory: Path, model: general.General, cases: list[dict]) -> dict:
     module = Exported(model).eval()
+    outputs = list(OUTPUTS)
+    if model.belief is not None:
+        outputs.append("enemy_commander_belief")
     sample = tuple(torch.from_numpy(cases[0][name]) for name in INPUTS)
     export_onnx(
         module,
         sample,
         directory / "general.onnx",
         list(INPUTS),
-        list(OUTPUTS),
+        outputs,
         {"inputs": {0: "batch"}, "on_map": {0: "batch"}},
     )
     vectors = []
     for case in cases:
         with torch.no_grad():
-            log_shares = module(*(torch.from_numpy(case[name]) for name in INPUTS)).numpy()
-        validate_predictions(log_shares, case["on_map"])
-        # cells off the map are -inf, which JSON cannot hold: written as missing
-        log_shares = np.where(np.isfinite(log_shares), log_shares, np.nan)
-        vectors.append(
-            {"inputs": as_tensor(case["inputs"].astype(np.float32))}
-            | {"on_map": as_tensor(case["on_map"])}
-            | {"log_shares": as_tensor(log_shares)}
-        )
+            result = module(*(torch.from_numpy(case[name]) for name in INPUTS))
+        predictions = (result,) if model.belief is None else result
+        vector = {name: as_tensor(case[name]) for name in INPUTS}
+        for name, prediction in zip(outputs, predictions, strict=True):
+            values = prediction.numpy()
+            validate_predictions(values, case["on_map"])
+            # Cells off the map are -inf, which JSON cannot hold.
+            vector[name] = as_tensor(np.where(np.isfinite(values), values, np.nan))
+        vectors.append(vector)
     (directory / "vectors.json").write_text(
         json.dumps({"general": vectors}, separators=(",", ":")) + "\n"
     )
-    return {"file": "general.onnx", "inputs": list(INPUTS), "outputs": list(OUTPUTS)}
+    return {"file": "general.onnx", "inputs": list(INPUTS), "outputs": outputs}
 
 
 def write_tables(directory: Path, datasets: Path) -> None:
@@ -201,19 +213,22 @@ def check(directory: Path) -> dict:
     network = evaluator(directory / manifest["general"]["file"])
     worst = 0.0
     for case in vectors["general"]:
-        (log_shares,) = network.run(
-            None, {"inputs": tensor(case["inputs"]), "on_map": tensor(case["on_map"])}
-        )
-        expected = tensor(case["log_shares"])
-        on_map = validate_predictions(log_shares, tensor(case["on_map"]))
-        if not np.isfinite(expected[on_map]).all() or not np.isnan(expected[~on_map]).all():
-            raise ValueError("general: invalid reference shares")
-        worst = max(worst, difference(log_shares[on_map], expected[on_map]))
+        predictions = network.run(None, {name: tensor(case[name]) for name in INPUTS})
+        for name, values in zip(manifest["general"]["outputs"], predictions, strict=True):
+            expected = tensor(case[name])
+            on_map = validate_predictions(values, tensor(case["on_map"]))
+            if not np.isfinite(expected[on_map]).all() or not np.isnan(expected[~on_map]).all():
+                raise ValueError("general: invalid reference shares")
+            worst = max(worst, difference(values[on_map], expected[on_map]))
     return {"general": require(worst, "general", TOLERANCE)}
 
 
 def validate_predictions(log_shares: np.ndarray, on_map: np.ndarray) -> np.ndarray:
-    mask = np.broadcast_to(on_map[:, None, None, :], log_shares.shape)
+    mask = (
+        on_map
+        if log_shares.ndim == 2
+        else np.broadcast_to(on_map[:, None, None, :], log_shares.shape)
+    )
     if not np.isfinite(log_shares[mask]).all():
         raise ValueError("general: non-finite share on the map")
     if not np.isneginf(log_shares[~mask]).all():
@@ -254,7 +269,14 @@ def write_synthetic(directory: Path = SYNTHETIC, seed: int = 378) -> None:
 
 def health(history: dict) -> dict:
     passes = history["history"]
+    curves = {}
+    if history["settings"].get("belief"):
+        for split in ("train", "heldout"):
+            curves[f"{split}_belief_cross_entropy_by_pass"] = [
+                round(entry[f"{split}_belief"], 4) for entry in passes
+            ]
     return {
+        **curves,
         "settings": history["settings"],
         "heldout_emd_60s_by_pass": [round(entry["heldout_emd_60s"], 1) for entry in passes],
         "heldout_stay_60s": round(passes[-1]["heldout_stay_60s"], 1),

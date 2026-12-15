@@ -507,18 +507,30 @@ class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
     class a share per cell for each later horizon."""
 
-    def __init__(self, width: int = 32, blocks: int = 4, *, extra_channels: int = 0) -> None:
+    def __init__(
+        self, width: int = 32, blocks: int = 4, *, extra_channels: int = 0, belief: bool = False
+    ) -> None:
         super().__init__()
         self.stem = nn.Conv2d(len(CHANNELS) + extra_channels, width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.head = nn.Conv2d(width, len(CLASSES) * (len(HORIZONS) - 1), 1)
 
+        self.belief = nn.Conv2d(width, 1, 1) if belief else None
+
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         """Log-shares, batch x `CLASSES` x later horizons x `CELLS`."""
-        logits = self.head(torch.relu(self.blocks(self.stem(inputs))))
+        return self.predict(inputs, on_map)[0]
+
+    def predict(self, inputs, on_map):
+        features = torch.relu(self.blocks(self.stem(inputs)))
+        belief = None
+        if self.belief is not None:
+            current = self.belief(features).flatten(1).masked_fill(~on_map, float("-inf"))
+            belief = torch.log_softmax(current, dim=1)
+        logits = self.head(features)
         logits = logits.view(len(inputs), len(CLASSES), len(HORIZONS) - 1, CELLS)
         logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))
-        return torch.log_softmax(logits, dim=3)
+        return torch.log_softmax(logits, dim=3), belief
 
 
 def cell_distances(device: torch.device) -> torch.Tensor:
