@@ -186,7 +186,7 @@ public:
 		}
 	}
 
-	bool Empty() const { return damages.empty() && lastHit < 0; }
+	bool Empty() const { return damages.empty() && healths.empty() && lastHit < 0; }
 
 private:
 	struct Damage {

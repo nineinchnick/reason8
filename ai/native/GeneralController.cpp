@@ -183,6 +183,7 @@ public:
 		learnedOn = learnedOn && ready && LoadRetreat();
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
+			subscribed = true;
 			LogModels();
 		}
 	}
@@ -314,9 +315,10 @@ public:
 
 	void Release(int frame) override
 	{
-		if (ready && --news::Of(allyTeam).subscribers == 0) {
+		if (subscribed && --news::Of(allyTeam).subscribers == 0) {
 			news::Boards().erase(allyTeam);
 		}
+		subscribed = false;
 		if (learnedOn) {
 			retreatFrames += retreats.Frames(frame);
 			double sumMs = 0., maxMs = 0.;
@@ -1435,6 +1437,7 @@ private:
 
 	CCircuitAI* circuit;
 	bool ready = false;
+	bool subscribed = false;
 	bool swept = false;
 	bool clampGameTime = true;
 	bool logInputs = false;
