@@ -221,6 +221,28 @@ def test_stop_reaches_processes_in_sessions_of_their_own(queue, tmp_path):
     assert state_of(queue, job)[0] == "queued"
 
 
+def test_unanswered_launch_keeps_the_claim_and_stops_the_pass(queue, tmp_path):
+    host = local_host(tmp_path, address="vm", ssh=UNREACHABLE_SSH)
+    first = add_job(queue, "true", name="first", priority="urgent")
+    second = add_job(queue, "true", name="second")
+
+    HostWorker(queue, host).start_jobs({"code_present": [], "cpus": 2, "memory_available_gb": 1})
+
+    assert state_of(queue, first)[0] == "running"
+    assert state_of(queue, second)[0] == "queued"
+
+
+def test_failed_launch_leaves_the_host_available_for_the_next_job(queue, tmp_path):
+    host = local_host(tmp_path, python="/missing/python")
+    first = add_job(queue, "true", name="first", priority="urgent", max_attempts=1)
+    second = add_job(queue, "true", name="second", max_attempts=1)
+
+    HostWorker(queue, host).start_jobs({"code_present": [], "cpus": 2, "memory_available_gb": 1})
+
+    assert state_of(queue, first)[0] == "failed"
+    assert state_of(queue, second)[0] == "failed"
+
+
 def test_an_unreachable_host_keeps_its_job_and_a_pause_waits_for_it(queue, tmp_path):
     reachable = local_host(tmp_path, "orb", address="vm", ssh=FAKE_SSH)
     away = replace(reachable, ssh=UNREACHABLE_SSH)

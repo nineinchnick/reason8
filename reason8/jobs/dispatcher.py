@@ -38,6 +38,7 @@ import os
 import signal
 import threading
 import time
+from enum import Enum, auto
 from pathlib import Path
 
 from reason8.jobs import placement, transport
@@ -138,6 +139,11 @@ class Dispatcher:
             except Exception as error:  # keep the other passes going; the log shows it
                 self.queue.log("error", host=collector.host.name, error=repr(error))
             self.stopping.wait(self.interval)
+
+
+class LaunchOutcome(Enum):
+    SKIPPED = auto()
+    UNANSWERED = auto()
 
 
 class HostWorker:
@@ -326,11 +332,12 @@ class HostWorker:
                     self.queue.log("code not shipped", host=self.host.name, error=str(error))
                     return
                 present.add(self.code_directory(job.commit))
-            launched = self.launch(job)
-            if launched is None:
+            result = self.launch(job)
+            if result is LaunchOutcome.UNANSWERED:
                 return  # the host stopped answering; the next pass sorts it out
-            if launched:
-                running.append(launched)
+            if result is LaunchOutcome.SKIPPED:
+                continue
+            running.append(result)
 
     def make_room(self, job: Job, to_stop: list[Job]) -> bool:
         """Stop the filler jobs and queue them again; ``False`` when one is not stopped yet."""
@@ -345,12 +352,12 @@ class HostWorker:
             job for job in self.queue.jobs("queued") if not job.hosts or self.host.name in job.hosts
         )
 
-    def launch(self, queued: Job) -> Job | None | bool:
+    def launch(self, queued: Job) -> Job | LaunchOutcome:
         """Claim and start one job. The claim is written before the launch, so a dispatcher
         that dies in between finds the job on this host and resolves it on its next pass."""
         job = self.queue.claim(queued.id)
         if job is None:
-            return False
+            return LaunchOutcome.SKIPPED
         job.attempt += 1
         job.host = self.host.name
         job.launched = round(time.time(), 3)
@@ -363,10 +370,10 @@ class HostWorker:
             identity = transport.call_helper(self.host, self.launch_request(job))
         except Unreachable as error:
             self.queue.log("launch unanswered", job=job.id, host=self.host.name, error=str(error))
-            return None
+            return LaunchOutcome.UNANSWERED
         except HelperError as error:
             self.fail(job, f"launch failed: {error}", None)
-            return False
+            return LaunchOutcome.SKIPPED
         job.pid = identity["pid"]
         job.directory = os.path.dirname(identity["prefix"])
         self.queue.write("running", job)
