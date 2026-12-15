@@ -69,9 +69,17 @@ def test_bucket_uri():
     assert Bucket("s3://name", client=object()).key("replays/a.sdfz") == "replays/a.sdfz"
     with_prefix = Bucket("s3://name/some/prefix/", client=object())
     assert (with_prefix.name, with_prefix.key("parsed/b")) == ("name", "some/prefix/parsed/b")
-    for wrong in ("name", "s3://", "https://name"):
-        with pytest.raises(ValueError):
-            Bucket(wrong, client=object())
+
+
+@pytest.mark.parametrize("uri", ["name", "https://name"])
+def test_bucket_requires_s3_scheme(uri):
+    with pytest.raises(ValueError, match="starts with s3://"):
+        Bucket(uri, client=object())
+
+
+def test_bucket_requires_a_name():
+    with pytest.raises(ValueError, match="no bucket name"):
+        Bucket("s3://", client=object())
 
 
 def test_s3_is_opt_in(monkeypatch):

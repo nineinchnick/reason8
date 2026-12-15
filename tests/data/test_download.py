@@ -107,8 +107,9 @@ def test_random_order_is_stable_and_nested():
 
 
 def test_download_order_rejects_unknown_order():
-    with pytest.raises(ValueError):
-        download_order(selection(), "oldest")
+    matches = selection()
+    with pytest.raises(ValueError, match="order must be one of .*'oldest'"):
+        download_order(matches, "oldest")
 
 
 def test_replays_are_kept_in_the_partition_of_their_day(tmp_path):

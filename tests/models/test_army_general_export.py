@@ -1,6 +1,8 @@
 import json
 
+import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from reason8.army import general
@@ -74,20 +76,24 @@ def test_only_simultaneous_triggers_set_the_first_moments_kinds():
         ).fetchall() == [(1051, ["help", "ping"])]
 
 
-def test_bad_predictions_cannot_hide_behind_the_largest_difference():
-    import numpy as np
-    import pytest
-
+@pytest.mark.parametrize("share", [np.nan, np.inf, -np.inf])
+def test_predictions_require_finite_shares_on_the_map(share):
     mask = np.array([[True, False]])
-    for pair in [[np.nan, -np.inf], [0, np.nan], [np.inf, -np.inf], [0, np.inf]]:
-        with pytest.raises(ValueError):
-            export.validate_predictions(np.array(pair).reshape(1, 1, 1, 2), mask)
+    predictions = np.array([share, -np.inf]).reshape(1, 1, 1, 2)
+    with pytest.raises(ValueError, match="non-finite share on the map"):
+        export.validate_predictions(predictions, mask)
+
+
+@pytest.mark.parametrize("share", [np.nan, np.inf, 0.0])
+def test_predictions_require_negative_infinity_off_the_map(share):
+    mask = np.array([[True, False]])
+    predictions = np.array([0.0, share]).reshape(1, 1, 1, 2)
+    with pytest.raises(ValueError, match="cell off the map has a share"):
+        export.validate_predictions(predictions, mask)
 
 
 def test_check_verifies_vectors_sha256(tmp_path):
     from pathlib import Path
-
-    import pytest
 
     exported = tmp_path / "army_general"
     exported.mkdir()

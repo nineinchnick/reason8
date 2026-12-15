@@ -132,7 +132,7 @@ def test_load_zstd(tmp_path):
 def test_rejects_other_formats(tmp_path):
     path = tmp_path / "r.json"
     path.write_text(json.dumps({"format": "something-else"}))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unsupported format 'something-else'"):
         load_replay(path)
 
 

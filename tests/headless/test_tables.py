@@ -457,7 +457,10 @@ def test_paths_and_names():
     assert tables.table_path("d/x.jsonl", "damage") == Path("d/x.damage.parquet")
     assert tables.replay_name("state/date=2026-11-21/x.jsonl.gz") == "x"
     assert tables.replay_name("eval/barb-vs-barb/001-a/state.jsonl.gz") == "barb-vs-barb/001-a"
-    with pytest.raises(ValueError):
+
+
+def test_state_stem_rejects_unrecognized_extensions():
+    with pytest.raises(ValueError, match="neither a state file nor a state table"):
         tables.state_stem("d/x.txt")
 
 

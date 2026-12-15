@@ -13,7 +13,7 @@ from reason8.replays import tables
 from reason8.replays.codes import command_name, option_names
 from reason8.replays.parse import ParseError, compact, failures_by, summarize
 from reason8.replays.replay import Replay
-from reason8.replays.sdfz import RawCommand, RawCommandPacket, read_command_packets_file
+from reason8.replays.sdfz import DemoError, RawCommand, RawCommandPacket, read_command_packets_file
 
 UNITDEFS = ["", "armcom", "armlab", "armmex", "armpw"]
 
@@ -78,7 +78,7 @@ def test_raw_reader(tmp_path):
 def test_raw_reader_rejects_other_files(tmp_path):
     path = tmp_path / "x.sdfz"
     path.write_bytes(gzip.compress(b"not a demo"))
-    with pytest.raises(ValueError):
+    with pytest.raises(DemoError, match="bad magic"):
         read_command_packets_file(path)
 
 
