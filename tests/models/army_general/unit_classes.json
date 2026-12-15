@@ -1,0 +1,12 @@
+{
+ "armpw": {
+  "class": "raider",
+  "metal": 54.0,
+  "extractor": false
+ },
+ "armmex": {
+  "class": "structure",
+  "metal": 50.0,
+  "extractor": true
+ }
+}
