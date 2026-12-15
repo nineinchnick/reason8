@@ -63,7 +63,7 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 		const char* weaponName = engine->WeaponDef_getName(skirmishAIId, weaponDef);
 		const char* weaponType = engine->WeaponDef_getType(skirmishAIId, weaponDef);
 		std::string lowered = weaponName == nullptr ? "" : weaponName;
-		std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+		std::ranges::transform(lowered, lowered.begin(), [](unsigned char c) { return std::tolower(c); });
 		armed = lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
 			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0);
 	}
@@ -79,8 +79,8 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 	}
 	const char* moveName = engine->UnitDef_isMoveDataAvailable(skirmishAIId, defId) ? engine->UnitDef_MoveData_getName(skirmishAIId, defId) : nullptr;
 	std::string movement = moveName == nullptr ? "" : moveName;
-	std::transform(movement.begin(), movement.end(), movement.begin(), [](unsigned char c) { return std::toupper(c); });
-	if (movement.rfind("BOAT", 0) == 0 || movement.rfind("UBOAT", 0) == 0) {
+	std::ranges::transform(movement, movement.begin(), [](unsigned char c) { return std::toupper(c); });
+	if (movement.starts_with("BOAT") || movement.starts_with("UBOAT")) {
 		return UnitClass::NAVAL;
 	}
 	// a category whose name has "scout" in it, read without creating one
@@ -93,7 +93,7 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 		char name[64] = {0};
 		engine->Game_getCategoryName(skirmishAIId, static_cast<int>(bit), name, sizeof(name));
 		std::string lowered = name;
-		std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
+		std::ranges::transform(lowered, lowered.begin(), [](unsigned char c) { return std::tolower(c); });
 		if (lowered.find("scout") != std::string::npos) {
 			return UnitClass::SCOUT;
 		}

@@ -17,6 +17,7 @@
 
 #include "ArmyModel.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -161,7 +162,7 @@ void CheckDecision(const ArmyNetwork& network, const Json::Value& decision, doub
 	const ArmyNetwork::Placed placed = network.Where(encoded, given, inputs, chosen, threat);
 	Compare(placed.anchorLogits, decision["anchors"], tolerance, where + ": anchors");
 	const int anchor = decision["anchor"].asInt();
-	const int best = static_cast<int>(std::max_element(placed.anchorLogits.begin(), placed.anchorLogits.end())
+	const int best = static_cast<int>(std::ranges::max_element(placed.anchorLogits)
 		- placed.anchorLogits.begin());
 	Expect(best == anchor, where + ": the most likely anchor is " + std::to_string(anchor), __LINE__);
 	Compare(network.Cells(placed, anchor), decision["cell"], tolerance, where + ": cell");
@@ -363,7 +364,7 @@ int CheckVectors(const std::string& vectorsPath)
 			const ArmyNetwork::Encoded encoded = network->Encode(inputs);
 			std::vector<float> given = network->Given(encoded, army::SEND);
 			const std::vector<float> threats = network->Threats(encoded, given, inputs);
-			const int best = static_cast<int>(std::max_element(threats.begin(), threats.end()) - threats.begin());
+			const int best = static_cast<int>(std::ranges::max_element(threats) - threats.begin());
 			given = network->GivenThreat(encoded, given, best);
 			const std::pair<float, float> threat = ArmyNetwork::ThreatPlace(inputs, best);
 			const std::vector<float> units = network->Units(encoded, given, inputs, threat);

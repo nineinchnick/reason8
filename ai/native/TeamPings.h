@@ -347,7 +347,7 @@ inline std::map<std::string, std::map<std::string, std::string>> Sections(const 
 	std::string pending;           // a name waiting for its brace
 	std::size_t at = 0;
 	const auto lower = [](std::string text) {
-		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+		std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
 		return text;
 	};
 	const auto trim = [](const std::string& text) {
@@ -397,12 +397,12 @@ inline std::vector<int> Numbered(const std::map<std::string, std::map<std::strin
 {
 	std::vector<int> found;
 	for (const auto& [name, keys] : sections) {
-		if (name.size() > prefix.size() && name.compare(0, prefix.size(), prefix) == 0
+		if (name.size() > prefix.size() && name.starts_with(prefix)
 			&& std::all_of(name.begin() + prefix.size(), name.end(), [](unsigned char c) { return std::isdigit(c); })) {
 			found.push_back(std::atoi(name.c_str() + prefix.size()));
 		}
 	}
-	std::sort(found.begin(), found.end());
+	std::ranges::sort(found);
 	return found;
 }
 
@@ -417,7 +417,7 @@ Seen Of(const std::string& script, int team, int allyTeam, AllyTeamOf allyTeamOf
 	const auto sections = Sections(script);
 	const std::vector<int> teams = Numbered(sections, "team");
 	const auto engineTeam = [&teams](const std::string& raw) {
-		const auto at = std::find(teams.begin(), teams.end(), std::atoi(raw.c_str()));
+		const auto at = std::ranges::find(teams, std::atoi(raw.c_str()));
 		return at == teams.end() ? -1 : static_cast<int>(at - teams.begin());
 	};
 	for (const int number : Numbered(sections, "ai")) {

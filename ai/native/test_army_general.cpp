@@ -451,7 +451,7 @@ void TestMatchIsLeast()
 			++filled[static_cast<std::size_t>(cell)];
 		}
 		EXPECT(filled == places);
-		std::sort(slots.begin(), slots.end());
+		std::ranges::sort(slots);
 		double least = std::numeric_limits<double>::infinity();
 		do {
 			least = std::min(least, TotalTravel(members, slots, layout));

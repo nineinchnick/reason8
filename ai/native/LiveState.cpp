@@ -208,7 +208,7 @@ void UnitDamaged(int skirmishAIId, const SUnitDamagedEvent* event)
 		return;  // no unit behind it
 	}
 	const std::string hit = UnitName(skirmishAIId, event->unit);
-	if (SCOUTS.count(hit) > 0) {
+	if (SCOUTS.contains(hit)) {
 		return;
 	}
 	contact.frame = engine->Game_getCurrentFrame(skirmishAIId);

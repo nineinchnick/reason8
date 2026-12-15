@@ -91,10 +91,10 @@ public:
 	 * an action. */
 	bool Counts(int unitId, int frame, Kind kind) const
 	{
-		if (frame == currentFrame && countedKinds.count(kind) != 0) {
+		if (frame == currentFrame && countedKinds.contains(kind)) {
 			return false;
 		}
-		if (frame == finishedFrame && finishedThisFrame.count(unitId) != 0) {
+		if (frame == finishedFrame && finishedThisFrame.contains(unitId)) {
 			return false;
 		}
 		return IgnoredUntil(unitId, frame) <= frame;
@@ -163,7 +163,7 @@ private:
 	/* The first frame a command to `unitId` counts again, as seen from `frame`. */
 	int IgnoredUntil(int unitId, int frame) const
 	{
-		if (frame != currentFrame && markedThisFrame.count(unitId) != 0) {
+		if (frame != currentFrame && markedThisFrame.contains(unitId)) {
 			return currentFrame + SPAM_FRAMES;
 		}
 		const auto ignored = ignoredUntil.find(unitId);
@@ -279,7 +279,7 @@ public:
 		if (supersedes) {
 			RemoveCollapsible(unitId, &Tally::collapsed);
 		}
-		if (heldByUnit.count(unitId) == 0 && Fits(unitId, frame, kind)) {
+		if (!heldByUnit.contains(unitId) && Fits(unitId, frame, kind)) {
 			Count([&key](Tally& tally) {
 				++tally.sentAtOnce;
 				++tally.split[key].sent;
@@ -396,7 +396,7 @@ public:
 	}
 
 	/* Whether a command to `unitId` is held. */
-	bool Holds(int unitId) const { return heldByUnit.count(unitId) != 0; }
+	bool Holds(int unitId) const { return heldByUnit.contains(unitId); }
 	const Tally& Total() const { return total; }
 
 	/* The tally since the last call (or the start), and starts a new one. */

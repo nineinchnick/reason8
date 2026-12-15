@@ -351,7 +351,7 @@ public:
 	void Join(int team) { bots[team]; }
 	void Leave(int team) { bots.erase(team); }
 	bool Empty() const { return bots.empty(); }
-	bool IsBot(int team) const { return bots.count(team) > 0; }
+	bool IsBot(int team) const { return bots.contains(team); }
 
 	void Started(int team, float x, float z)
 	{

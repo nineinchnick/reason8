@@ -87,7 +87,7 @@ void SamplesOnlyAboveTheThreshold()
 		EXPECT(choice.outcome == Outcome::CHOSEN && choice.candidates == 4);
 		++drawn[choice.chosen.name];
 	}
-	EXPECT(drawn.count("e") == 0);
+	EXPECT(!drawn.contains("e"));
 	// in proportion among the candidates: 0.50, 0.30, 0.11 and 0.05 of 0.96
 	EXPECT(std::abs(drawn["a"] - 5000) <= 1);
 	EXPECT(std::abs(drawn["b"] - 3000) <= 1);
@@ -501,7 +501,7 @@ void NearestMatchesStableSortIncludingTiesAndLargeInputs()
 		}
 		std::vector<int> order(points.size());
 		std::iota(order.begin(), order.end(), 0);
-		std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return squared[a] < squared[b]; });
+		std::ranges::stable_sort(order, [&](int a, int b) { return squared[a] < squared[b]; });
 		if (static_cast<int>(order.size()) > limit) {
 			order.resize(limit);
 		}

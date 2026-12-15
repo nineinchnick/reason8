@@ -122,7 +122,7 @@ public:
 		const Marking marking(Id());
 		for (const Gesture::Order& order : gesture.orders) {
 			CCircuitUnit* unit = circuit->GetTeamUnit(order.unitId);
-			if (unit == nullptr || unit->IsDead() || owned.count(order.unitId) == 0 || unit->GetTask() != task) {
+			if (unit == nullptr || unit->IsDead() || !owned.contains(order.unitId) || unit->GetTask() != task) {
 				continue;
 			}
 			springai::AIFloat3 place(order.x, 0.f, order.z);
@@ -225,7 +225,7 @@ public:
 	 * alone to answer. */
 	bool MoveFailed(int unitId)
 	{
-		if (owned.count(unitId) == 0) {
+		if (!owned.contains(unitId)) {
 			return false;
 		}
 		++totals.moveFailed;
@@ -370,7 +370,7 @@ private:
 	void CommandSent(int frame, int topic, const void* data, bool marked)
 	{
 		const int unitId = static_cast<const SStopUnitCommand*>(data)->unitId;
-		if (owned.count(unitId) == 0) {
+		if (!owned.contains(unitId)) {
 			return;
 		}
 		if (marked) {

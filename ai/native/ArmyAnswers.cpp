@@ -328,7 +328,7 @@ public:
 				continue;
 			}
 			openNow.insert(threatId);
-			opened = opened || wasOpen.count(threatId) == 0;
+			opened = opened || !wasOpen.contains(threatId);
 		}
 		// the gestures that waited for the reaction delay
 		for (auto planned = pending.begin(); planned != pending.end();) {
@@ -338,8 +338,8 @@ public:
 			}
 			// the joined threat is still there if any of its members is open
 			for (int member : planned->members) {
-				if (openNow.count(member) > 0) {
-					planned->threatId = openNow.count(planned->threatId) > 0 ? planned->threatId : member;
+				if (openNow.contains(member)) {
+					planned->threatId = openNow.contains(planned->threatId) ? planned->threatId : member;
 					Give(*planned, frame);
 					break;
 				}
@@ -646,7 +646,7 @@ private:
 		facts.unitClass = network ? network->ClassOf(facts.type) : static_cast<int>(EngineUnitClass(Engine(), Id(), defId));
 		facts.metal = metalId < 0 ? 0.f : engine->UnitDef_getCost(Id(), defId, metalId);
 		facts.moves = engine->UnitDef_getSpeed(Id(), defId) > 0.f;
-		facts.critter = facts.name.rfind("critter_", 0) == 0;
+		facts.critter = facts.name.starts_with("critter_");
 		return defFacts.emplace(defId, facts).first->second;
 	}
 
@@ -857,9 +857,7 @@ private:
 		if (!answering) {
 			memory.At(frame);  // forgets the mobile units gone for long, as the model's moments do
 		}
-		for (auto place = radarPlaces.begin(); place != radarPlaces.end();) {
-			place = present.count(place->first) > 0 ? std::next(place) : radarPlaces.erase(place);
-		}
+		std::erase_if(radarPlaces, [&present](const auto& place) { return !present.contains(place.first); });
 		if (!whole) {
 			return;
 		}
@@ -1335,7 +1333,7 @@ private:
 		std::vector<const Threat*> present;
 		std::vector<std::pair<float, float>> places;
 		for (const Threat& threat : threats.All()) {
-			if (open.count(threat.id) == 0) {
+			if (!open.contains(threat.id)) {
 				continue;
 			}
 			const int known = std::max(threat.KnownAt(frame), 1);
@@ -1343,7 +1341,7 @@ private:
 			places.emplace_back(threat.xs[known - 1], threat.zs[known - 1]);
 		}
 		const std::vector<int> groups = MergePlaces(places);
-		std::vector<Joined> joined(groups.empty() ? 0 : *std::max_element(groups.begin(), groups.end()) + 1);
+		std::vector<Joined> joined(groups.empty() ? 0 : std::ranges::max(groups) + 1);
 		for (std::size_t index = 0; index < present.size(); ++index) {
 			Joined& group = joined[groups[index]];
 			group.members.push_back(present[index]);
@@ -1356,7 +1354,7 @@ private:
 				group.z = places[index].second;
 			}
 		}
-		std::stable_sort(joined.begin(), joined.end(), [](const Joined& a, const Joined& b) { return a.latest > b.latest; });
+		std::ranges::stable_sort(joined, std::ranges::greater{}, &Joined::latest);
 		if (static_cast<int>(joined.size()) > army::MAX_THREATS) {
 			joined.resize(army::MAX_THREATS);
 		}
@@ -1419,13 +1417,13 @@ private:
 		for (const Planned& waiting : pending) {
 			for (int slot = 0; slot < inputs.counts[army::GROUP_ARMY]; ++slot) {
 				const int id = slots.ids[army::GROUP_ARMY][slot];
-				if (std::find(waiting.units.begin(), waiting.units.end(), id) != waiting.units.end()) {
+				if (std::ranges::find(waiting.units, id) != waiting.units.end()) {
 					inputs.armyGiven[slot] = 1;
 				}
 			}
 			for (int slot = 0; slot < threatCount; ++slot) {
 				for (const Threat* member : joined[slot].members) {
-					if (std::find(waiting.members.begin(), waiting.members.end(), member->id) != waiting.members.end()) {
+					if (std::ranges::find(waiting.members, member->id) != waiting.members.end()) {
 						inputs.threatsAnswered[slot] = 1;
 					}
 				}
@@ -1445,7 +1443,7 @@ private:
 			const ArmyNetwork::Encoded encoded = network->Encode(inputs);
 			const std::vector<float> logits = network->What(encoded);
 			std::vector<double> probabilities(logits.size());
-			const float largest = *std::max_element(logits.begin(), logits.end());
+			const float largest = std::ranges::max(logits);
 			double sum = 0.0;
 			for (std::size_t index = 0; index < logits.size(); ++index) {
 				probabilities[index] = std::exp(static_cast<double>(logits[index] - largest));
@@ -1486,9 +1484,9 @@ private:
 				} else {
 					const ArmyNetwork::Placed placed = network->Where(encoded, given, inputs, chosen, threatPlace);
 					const int anchor = static_cast<int>(
-						std::max_element(placed.anchorLogits.begin(), placed.anchorLogits.end()) - placed.anchorLogits.begin());
+						std::ranges::max_element(placed.anchorLogits) - placed.anchorLogits.begin());
 					const std::vector<float> cells = network->Cells(placed, anchor);
-					const int cell = static_cast<int>(std::max_element(cells.begin(), cells.end()) - cells.begin());
+					const int cell = static_cast<int>(std::ranges::max_element(cells) - cells.begin());
 					const std::pair<float, float> offset = army::CellOffset(cell);
 					planned.x = x + placed.anchorPlaces[anchor].first + offset.first;
 					planned.z = z + placed.anchorPlaces[anchor].second + offset.second;
@@ -1592,7 +1590,7 @@ private:
 			IUnitTask* task = unit->GetTask();
 			if (task != state.task) {
 				const auto other = unitThreat.find(unitId);
-				const bool ours = other != unitThreat.end() && states.count(other->second) > 0
+				const bool ours = other != unitThreat.end() && states.contains(other->second)
 					&& states[other->second].task == task;
 				const IUnitTask::Type type = task->GetType();
 				if (unit->GetManager() != military
@@ -1603,7 +1601,7 @@ private:
 				if (ours) {
 					states[other->second].units.erase(unitId);  // the latest answer has it
 					// a unit of another member of the joined threat stays in the same answer
-					if (std::find(planned.members.begin(), planned.members.end(), other->second) == planned.members.end()) {
+					if (std::ranges::find(planned.members, other->second) == planned.members.end()) {
 						++moved;
 						++totals.passed;
 					}
@@ -1708,7 +1706,7 @@ private:
 	void GroupEvent(int unitId, int frame, bool idle)
 	{
 		for (AnsweringGroup& group : groups) {
-			if (frame <= group.given || frame > group.given + GROUP_EVENTS_WITHIN || group.units.count(unitId) == 0) {
+			if (frame <= group.given || frame > group.given + GROUP_EVENTS_WITHIN || !group.units.contains(unitId)) {
 				continue;
 			}
 			if (idle && group.idled) {
@@ -1782,7 +1780,7 @@ private:
 		const int known = std::max(threat.KnownAt(frame), 1);
 		places.emplace_back(threat.xs[known - 1], threat.zs[known - 1]);
 		for (const Threat& other : threats.All()) {
-			if (other.id == threat.id || !other.OpenAt(frame) || states.count(other.id) == 0) {
+			if (other.id == threat.id || !other.OpenAt(frame) || !states.contains(other.id)) {
 				continue;
 			}
 			const int otherKnown = std::max(other.KnownAt(frame), 1);

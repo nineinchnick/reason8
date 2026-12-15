@@ -272,7 +272,7 @@ public:
 	}
 	int ClassIndex(const std::string& className) const
 	{
-		const auto found = std::find(classes.begin(), classes.end(), className);
+		const auto found = std::ranges::find(classes, className);
 		return found == classes.end() ? -1 : static_cast<int>(found - classes.begin());
 	}
 	/* The code of a category of the vector's input `column`: its index, or the

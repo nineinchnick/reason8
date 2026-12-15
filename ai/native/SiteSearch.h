@@ -24,7 +24,7 @@ template <typename Sectors, typename Position>
 auto NearestSector(const Sectors& sectors, int ownIndex, const Position& place, float& distance)
 	-> decltype(sectors.begin()->second)
 {
-	if (sectors.empty() || sectors.count(ownIndex) > 0) {
+	if (sectors.empty() || sectors.contains(ownIndex)) {
 		return nullptr;
 	}
 	decltype(sectors.begin()->second) nearest = nullptr;
@@ -175,8 +175,7 @@ public:
 	{
 		for (auto entry = entries.begin(); entry != entries.end();) {
 			std::vector<Failed>& failures = entry->second;
-			failures.erase(std::remove_if(failures.begin(), failures.end(),
-				[frame](const Failed& failed) { return frame >= failed.until; }), failures.end());
+			std::erase_if(failures, [frame](const Failed& failed) { return frame >= failed.until; });
 			entry = failures.empty() ? entries.erase(entry) : std::next(entry);
 		}
 	}

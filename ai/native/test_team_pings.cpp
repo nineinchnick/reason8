@@ -9,6 +9,7 @@
 
 #include "TeamPings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -252,7 +253,7 @@ void TestLabels()
 	// short enough to read at a glance, and marked as the bot's
 	for (const char* label : pings::LABELS) {
 		const std::string text = label;
-		EXPECT(text.size() <= 14 && text.rfind("Bot: ", 0) == 0 && std::count(text.begin(), text.end(), ' ') <= 2);
+		EXPECT(text.size() <= 14 && text.starts_with("Bot: ") && std::ranges::count(text, ' ') <= 2);
 	}
 }
 

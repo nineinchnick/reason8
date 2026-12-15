@@ -52,6 +52,7 @@
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
 #include "angelscript/include/angelscript.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -291,7 +292,7 @@ public:
 		if (logits.empty() || logits.size() != network->Answers().size()) {
 			return {};
 		}
-		const float largest = *std::max_element(logits.begin(), logits.end());
+		const float largest = std::ranges::max(logits);
 		Answers answers;
 		answers.reserve(logits.size());
 		double total = 0.0;
@@ -885,7 +886,7 @@ public:
 		// goes on until the rezbot is given work, so that a busy place does not wake it
 		// more often than once per target
 		for (const auto& target : now) {
-			if (waiting->second.inReach.count(target) == 0) {
+			if (!waiting->second.inReach.contains(target)) {
 				book.Release(unit->GetId(), Jobs()[target.first]);
 			}
 		}
@@ -1460,7 +1461,7 @@ public:
 		const auto blocked = [&](const OwnOrder& order) {
 			return RecoveryMatches(order, command, commandParameters, count, unitLimit);
 		};
-		if (blocked(given.order) || std::any_of(given.batch.begin(), given.batch.end(), blocked)) {
+		if (blocked(given.order) || std::ranges::any_of(given.batch, blocked)) {
 			given.recovery = {tag, deadline, x, y, z, command};
 			given.recovery.TrySend(Id(), unitId);
 		}
@@ -1503,7 +1504,7 @@ private:
 		std::set<std::tuple<Pick, int, bool>> ids;  // pick, id, isFeature
 		std::vector<std::pair<std::pair<float, float>, float>> sites;  // place, radius
 
-		bool Has(Pick pick, int id, bool isFeature = false) const { return ids.count({pick, id, isFeature}) > 0; }
+		bool Has(Pick pick, int id, bool isFeature = false) const { return ids.contains({pick, id, isFeature}); }
 		bool Overlaps(float x, float z, float radius) const
 		{
 			for (const auto& [place, other] : sites) {
@@ -1648,8 +1649,7 @@ private:
 						order.ranked.push_back(place);
 					}
 				}
-				std::stable_sort(order.ranked.begin(), order.ranked.end(),
-					[](const RankedPlace& a, const RankedPlace& b) { return a.logProbability > b.logProbability; });
+				std::ranges::stable_sort(order.ranked, std::ranges::greater{}, &RankedPlace::logProbability);
 				if (chosen >= 0) {
 					rank = 1;
 					for (float other : logProbabilities) {
@@ -1728,7 +1728,7 @@ private:
 		const std::vector<float> anchors = LogSoftmax(heads.anchors);
 		std::vector<int> order(anchors.size());
 		std::iota(order.begin(), order.end(), 0);
-		std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return anchors[a] > anchors[b]; });
+		std::ranges::stable_sort(order, [&](int a, int b) { return anchors[a] > anchors[b]; });
 		std::vector<RankedPlace> ranked;
 		for (int tried = 0; tried < ANCHORS_TRIED && tried < static_cast<int>(order.size()); ++tried) {
 			const int anchor = order[tried];
@@ -1766,8 +1766,7 @@ private:
 				ranked.push_back(place);
 			}
 		}
-		std::stable_sort(ranked.begin(), ranked.end(),
-			[](const RankedPlace& a, const RankedPlace& b) { return a.logProbability > b.logProbability; });
+		std::ranges::stable_sort(ranked, std::ranges::greater{}, &RankedPlace::logProbability);
 		if (static_cast<int>(ranked.size()) > PLACES_TRIED * ANCHORS_TRIED) {
 			ranked.resize(PLACES_TRIED * ANCHORS_TRIED);
 		}
@@ -1971,7 +1970,7 @@ private:
 			reason = "an answer the policy does not have";
 			return false;
 		}
-		order.facing = static_cast<int>(std::max_element(heads->facing.begin(), heads->facing.end()) - heads->facing.begin());
+		order.facing = static_cast<int>(std::ranges::max_element(heads->facing) - heads->facing.begin());
 		order.ranked = RankPlaces(*heads);
 		return PlaceRanked(unit, built, order, reason);
 	}
@@ -2095,7 +2094,7 @@ private:
 		if (!geom::is_valid(sector)) {
 			const auto* type = terrain->GetImmobileTypeById(built->GetImmobileId());
 			if (!searchRefused && searchedRadius < SITE_SEARCH_RADIUS
-				&& (type == nullptr || type->sector.count(terrain->GetSectorIndex(place)) > 0)) {
+				&& (type == nullptr || type->sector.contains(terrain->GetSectorIndex(place)))) {
 				what = "further from the policy's place";
 				return SiteSearch(built, mobileId, place, SITE_SEARCH_RADIUS, facing, predicate, shared,
 					std::max(SEARCH_FIRST_RING, searchedRadius * 2.f));
@@ -3001,7 +3000,7 @@ private:
 			}
 			return WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
 		};
-		return isNear(given.order) || std::any_of(given.batch.begin(), given.batch.end(), isNear);
+		return isNear(given.order) || std::ranges::any_of(given.batch, isNear);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end
@@ -3424,7 +3423,7 @@ private:
 		}
 		const std::string prefix = "own_done_";
 		for (const std::string& name : loaded->NumericNames()) {
-			if (name.compare(0, prefix.size(), prefix) == 0) {
+			if (name.starts_with(prefix)) {
 				types.insert(name.substr(prefix.size()));
 			}
 			hasSkill = hasSkill || name == "skill";
@@ -3527,7 +3526,7 @@ private:
 			}
 		}
 		const char* code = reason == SEARCH_REFUSED_REASON ? "search_refused"
-			: reason.rfind(AT_ONCE_REASON, 0) == 0         ? "ended_at_once"
+			: reason.starts_with(AT_ONCE_REASON)           ? "ended_at_once"
 			                                               : "refused";
 		UnitOf(Event(events::Kind::not_carried_out), unitId)
 			.Str("answer", order)
@@ -3706,7 +3705,7 @@ private:
 		facts.metalCost = def == nullptr ? 0.f : def->GetCostM();
 		if (policyNetwork) {
 			facts.policyType = policyNetwork->TypeIndex(facts.name);
-			facts.isExtractor = extractorNames.count(facts.name) > 0;
+			facts.isExtractor = extractorNames.contains(facts.name);
 		}
 		return unitFacts.emplace(defId, facts).first->second;
 	}
@@ -4133,7 +4132,7 @@ private:
 			worked.insert(unitId);
 			return index;
 		}
-		return worked.count(unitId) == 0 ? -1 : taskIds.none;
+		return worked.contains(unitId) ? taskIds.none : -1;
 	}
 
 	/* The features the team sees, with the metal and energy left in them. */

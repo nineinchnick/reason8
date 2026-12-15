@@ -66,10 +66,10 @@ public:
 	template <typename Set>
 	void Prune(const Set& listed, int frame)
 	{
-		for (auto unit = dying.begin(); unit != dying.end();) {
-			const bool stillListed = listed.count(unit->first) > 0 && frame - unit->second <= DYING_FRAMES;
-			unit = stillListed ? std::next(unit) : dying.erase(unit);
-		}
+		std::erase_if(dying, [&listed, frame](const auto& entry) {
+			const auto& [unitId, destroyedAt] = entry;
+			return !listed.contains(unitId) || frame - destroyedAt > DYING_FRAMES;
+		});
 	}
 
 	std::size_t Size() const { return dying.size(); }
@@ -229,7 +229,7 @@ std::vector<int> Nearest(const std::vector<Entity>& entities, float x, float z, 
 		std::nth_element(order.begin(), order.begin() + limit, order.end(), nearer);
 		order.resize(limit);
 	}
-	std::sort(order.begin(), order.end(), nearer);
+	std::ranges::sort(order, nearer);
 	return order;
 }
 
@@ -355,9 +355,7 @@ public:
 	template <typename Set>
 	void Retain(const Set& present)
 	{
-		for (auto place = places.begin(); place != places.end();) {
-			place = present.count(place->first) > 0 ? std::next(place) : places.erase(place);
-		}
+		std::erase_if(places, [&present](const auto& place) { return !present.contains(place.first); });
 	}
 
 	std::size_t Size() const { return places.size(); }
@@ -469,7 +467,7 @@ public:
 	void PresentInSight(const Set& visibleIds, int frame)
 	{
 		for (auto& [unitId, entry] : entries) {
-			if (entry.visible && visibleIds.count(unitId) == 0) {
+			if (entry.visible && !visibleIds.contains(unitId)) {
 				entry.visible = false;
 				entry.untilFrame = frame;
 			}
