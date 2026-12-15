@@ -359,7 +359,7 @@ def queues_added(stems: list[Path], tables_dir: Path | None) -> dict:
         tables_dir,
         replays=[stem.name for stem in stems],
         tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
-        log=lambda message: None,
+        log=lambda _: None,
     )
     from reason8.context import builders
 
@@ -444,7 +444,7 @@ def army_queues_added(stems: list[Path], tables_dir: Path | None) -> dict:
         tables_dir,
         replays=[stem.name for stem in stems],
         tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
-        log=lambda message: None,
+        log=lambda _: None,
     )
     found = sent = rows = drops = 0
     for stem in stems:
@@ -542,7 +542,7 @@ def flows_added(stems: list[Path], tables_dir: Path | None) -> dict:
         tables_dir,
         replays=[stem.name for stem in stems],
         tables=(replay_tables.SHARES,),
-        log=lambda message: None,
+        log=lambda _: None,
     )
     shares = (
         source.scan(replay_tables.SHARES, [stem.name for stem in stems])
@@ -698,7 +698,7 @@ def recorded_statistics(stems: list[Path], tables_dir: Path | None) -> str:
     the re-simulation's game over, which moves resources sent and wasted a little."""
     names = [stem.name for stem in stems]
     source = replay_tables.open_source(
-        tables_dir, replays=names, tables=(replay_tables.TEAM_STATISTICS,), log=lambda m: None
+        tables_dir, replays=names, tables=(replay_tables.TEAM_STATISTICS,), log=lambda _: None
     )
     recorded = source.scan(replay_tables.TEAM_STATISTICS, names).collect()
     if recorded.height == 0:

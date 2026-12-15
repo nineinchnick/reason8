@@ -1325,7 +1325,7 @@ def update_days(
     task: Callable[..., dict[str, Any]],
     *,
     jobs: int = 1,
-    on_entry: Callable[[dict[str, Any]], None] = lambda entry: None,
+    on_entry: Callable[[dict[str, Any]], None] = lambda _: None,
     log: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
 ) -> list[DayResult]:
     """Stage the replays of each plan with ``task(*arguments, staging)``, and write each day.

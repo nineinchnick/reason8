@@ -400,7 +400,7 @@ def write_tables(directory: Path, replays: Mapping[str, Replay | dict]) -> Path:
         )
         for day, documents in sorted(by_day.items())
     ]
-    tables.update_days(plans, directory, _stage, jobs=0, log=lambda message: None)
+    tables.update_days(plans, directory, _stage, jobs=0, log=lambda _: None)
     return directory
 
 
