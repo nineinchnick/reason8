@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -606,16 +607,18 @@ private:
 		return true;
 	}
 
-	static std::pair<float, float> Place(const ArmyInputs& inputs, int group, int slot)
+	static std::pair<float, float> Place(const ArmyInputs& inputs, army::Group group, int slot)
 	{
 		switch (group) {
 			case army::GROUP_ARMY: return {inputs.armyDx[slot], inputs.armyDz[slot]};
 			case army::GROUP_ENEMIES: return {inputs.enemiesDx[slot], inputs.enemiesDz[slot]};
 			case army::GROUP_HURT: return {inputs.hurtDx[slot], inputs.hurtDz[slot]};
 			case army::GROUP_REMEMBERED: return {inputs.rememberedDx[slot], inputs.rememberedDz[slot]};
+			case army::GROUP_ALLIES: return {inputs.alliesDx[slot], inputs.alliesDz[slot]};
 			case army::GROUP_THREATS: return {inputs.threatsDx[slot], inputs.threatsDz[slot]};
-			default: return {inputs.alliesDx[slot], inputs.alliesDz[slot]};
+			case army::GROUPS: break;
 		}
+		throw std::invalid_argument("Cannot place army entity in group " + std::to_string(group));
 	}
 
 	/* A unit type's embedding, its class's and its place (Encoders.typed). */
@@ -696,11 +699,14 @@ private:
 				row.push_back(inputs.rememberedAge[slot] / 30.f);
 				row.push_back(Flag(inputs.rememberedFlags[slot], army::MOVES));
 				return;
-			default:
+			case army::GROUP_ALLIES:
 				Typed(row, inputs.alliesType[slot], inputs.alliesDx[slot], inputs.alliesDz[slot], inputs);
 				AppendHealth(row, inputs.alliesHealth[slot]);
 				return;
+			case army::GROUPS:
+				break;
 		}
+		throw std::invalid_argument("Cannot encode army entity in group " + std::to_string(group));
 	}
 
 	bool Read(const std::vector<char>& data, std::string& error)
