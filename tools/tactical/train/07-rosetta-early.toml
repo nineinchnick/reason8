@@ -1,0 +1,40 @@
+# learned-retreat-full24-barb/games/cortex-first/rosetta-1-4-4/001-a
+# Within 850 of (4451, 6664). Commanders reset to starts.
+
+description = "early contact at frame 25650"
+map = "Rosetta 1.4.4"
+minutes = 0.75
+
+[bot]
+side = "Cortex"
+start = [1959, 7408]
+units = [
+    ["corcom", 1959, 7408],
+    ["corthud", 3748, 7046],
+    ["corthud", 3623, 6812],
+    ["corpyro", 4451, 6664],
+    ["corak", 4484, 6625],
+    ["cormort", 3606, 6642],
+]
+
+[enemy]
+side = "Armada"
+start = [9831, 4337]
+units = [
+    ["armcom", 9831, 4337],
+    ["armpw", 5165, 7036],
+    ["corak", 5096, 7175],
+    ["armpw", 5134, 7107],
+    ["armpw", 4885, 5944],
+    ["armpw", 5159, 7104],
+    ["armpw", 5105, 7126],
+    ["armpw", 5101, 7147],
+    ["armpw", 5188, 7028],
+    ["armpw", 5149, 7074],
+    ["armpw", 5173, 7079],
+    ["armpw", 5126, 7144],
+    ["armpw", 5180, 7055],
+    ["armpw", 5081, 7158],
+    ["armpw", 5144, 7050],
+    ["armpw", 4907, 5955],
+]

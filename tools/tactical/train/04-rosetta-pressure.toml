@@ -1,0 +1,58 @@
+# learned-retreat-full24/games/armada-first/rosetta-1-4-4/001-a
+# Within 850 of (5575, 3357). Commanders reset to starts.
+
+description = "pressure contact at frame 42900"
+map = "Rosetta 1.4.4"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [2079, 3753]
+units = [
+    ["armcom", 2079, 3753],
+    ["armfido", 5090, 3446],
+    ["armpw", 5631, 3583],
+    ["armfido", 5575, 3357],
+    ["armfido", 5151, 3170],
+    ["armfido", 5768, 3906],
+    ["armfido", 5087, 3156],
+    ["armpw", 5183, 3904],
+    ["armpw", 5717, 3473],
+    ["armzeus", 5798, 3483],
+]
+
+[enemy]
+side = "Cortex"
+start = [8339, 708]
+units = [
+    ["corcom", 8339, 708],
+    ["corstorm", 6157, 2843],
+    ["corgator", 5584, 3003],
+    ["corgator", 5569, 3217],
+    ["corstorm", 6207, 2854],
+    ["corthud", 6269, 3126],
+    ["corgator", 5498, 3039],
+    ["corthud", 6069, 3142],
+    ["corhlt", 6368, 3168],
+    ["corak", 6217, 2882],
+    ["corstorm", 6130, 2878],
+    ["corgator", 5545, 3199],
+    ["corwolv", 5760, 3114],
+    ["corak", 6200, 2896],
+    ["corthud", 5880, 3303],
+    ["correap", 6043, 2931],
+    ["correap", 5509, 3213],
+    ["corgator", 5781, 3333],
+    ["corgator", 5586, 3192],
+    ["corgator", 5605, 3171],
+    ["corgator", 5503, 3065],
+    ["corgator", 5816, 3029],
+    ["corthud", 6230, 3165],
+    ["corhrk", 6256, 2873],
+    ["corgator", 5479, 3023],
+    ["corgator", 5273, 3117],
+    ["cormort", 6041, 2993],
+    ["corstorm", 6176, 2884],
+    ["corgator", 5336, 3120],
+    ["corgator", 5264, 3166],
+]

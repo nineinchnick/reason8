@@ -1,0 +1,51 @@
+# learned-retreat-full24/games/armada-first/all-that-glitters-v2-2-3/002-a
+# Within 850 of (2569, 5886). Commanders reset to starts.
+
+description = "mid contact at frame 30300"
+map = "All That Glitters v2.2.3"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [668, 755]
+units = [
+    ["armcom", 668, 755],
+    ["armham", 2621, 5593],
+    ["armfido", 2569, 5886],
+    ["armham", 2501, 5582],
+    ["armpw", 2371, 5538],
+    ["armwar", 2471, 5611],
+    ["armllt", 2624, 5056],
+    ["armham", 2600, 5382],
+    ["armlatnk", 3062, 6075],
+    ["armpw", 2549, 5793],
+    ["armham", 2584, 5278],
+    ["armflash", 3153, 6067],
+    ["armbeamer", 2640, 5408],
+    ["armpw", 2608, 5564],
+    ["armbeamer", 2544, 5328],
+]
+
+[enemy]
+side = "Cortex"
+start = [1859, 8256]
+units = [
+    ["corcom", 1859, 8256],
+    ["corllt", 2464, 6656],
+    ["corak", 2661, 6151],
+    ["corwolv", 2252, 6164],
+    ["corthud", 2490, 5946],
+    ["corstorm", 2525, 6491],
+    ["corwolv", 1908, 5941],
+    ["corak", 2678, 6238],
+    ["corwolv", 1904, 6103],
+    ["corak", 2349, 6133],
+    ["corstorm", 2336, 6555],
+    ["corwolv", 2373, 6171],
+    ["corllt", 2592, 6624],
+    ["corthud", 2648, 6234],
+    ["corwolv", 1981, 5941],
+    ["corgator", 2642, 6130],
+    ["corwolv", 1833, 5931],
+    ["corwolv", 2265, 6100],
+]

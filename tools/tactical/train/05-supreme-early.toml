@@ -1,0 +1,53 @@
+# learned-retreat-full24-barb/games/armada-first/supreme-isthmus-v2-1/001-b
+# Within 850 of (6157, 5068). Commanders reset to starts.
+
+description = "early contact at frame 14850"
+map = "Supreme Isthmus v2.1"
+minutes = 0.75
+
+[bot]
+side = "Cortex"
+start = [7292, 3727]
+units = [
+    ["corcom", 7292, 3727],
+    ["corhllt", 6464, 4496],
+    ["corak", 6630, 4634],
+    ["corak", 6664, 5608],
+    ["corak", 5788, 5456],
+    ["cormist", 6634, 5709],
+    ["corthud", 6206, 5752],
+    ["corak", 6576, 4514],
+    ["corak", 5836, 4653],
+    ["corllt", 6448, 4288],
+    ["corhllt", 6464, 4384],
+    ["corak", 6656, 5632],
+    ["corthud", 6404, 4728],
+    ["cormist", 6720, 5678],
+    ["corstorm", 6545, 5612],
+    ["corak", 5759, 5480],
+    ["corraid", 6262, 5847],
+    ["corak", 6157, 5068],
+    ["corak", 6274, 4431],
+    ["corak", 6133, 5076],
+    ["corak", 5946, 4937],
+]
+
+[enemy]
+side = "Armada"
+start = [837, 10407]
+units = [
+    ["armcom", 837, 10407],
+    ["armstump", 6037, 5661],
+    ["corak", 6049, 5882],
+    ["armrock", 5771, 5817],
+    ["armflash", 6088, 5174],
+    ["armjanus", 5937, 5860],
+    ["armflash", 6055, 5834],
+    ["armsam", 6076, 5863],
+    ["armstump", 5969, 5787],
+    ["armpw", 5744, 5136],
+    ["armpw", 6126, 5910],
+    ["armjanus", 6085, 5672],
+    ["armjanus", 5802, 5755],
+    ["armflash", 5954, 5344],
+]

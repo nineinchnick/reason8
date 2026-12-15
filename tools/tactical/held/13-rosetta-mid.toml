@@ -1,0 +1,54 @@
+# learned-retreat-full24/games/armada-first/rosetta-1-4-4/002-a
+# Within 850 of (5378, 4517). Commanders reset to starts.
+
+description = "mid contact at frame 44400"
+map = "Rosetta 1.4.4"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [2079, 3753]
+units = [
+    ["armcom", 2079, 3753],
+    ["armsnipe", 4879, 4559],
+    ["armllt", 4576, 4368],
+    ["armfido", 4838, 4929],
+    ["armamb", 4688, 4272],
+    ["armllt", 4736, 4640],
+    ["armpw", 5378, 4517],
+    ["armzeus", 5024, 4542],
+    ["armpw", 5147, 4536],
+    ["armhlt", 4672, 4080],
+    ["armbeamer", 4800, 4128],
+    ["armbeamer", 4800, 4400],
+    ["armsnipe", 4816, 4565],
+    ["armfido", 5094, 3965],
+    ["armzeus", 4921, 3878],
+    ["armbeamer", 4880, 3904],
+]
+
+[enemy]
+side = "Cortex"
+start = [9831, 4337]
+units = [
+    ["corcom", 9831, 4337],
+    ["cormort", 5855, 4612],
+    ["corak", 6209, 4569],
+    ["corak", 6171, 4573],
+    ["corak", 6221, 4584],
+    ["cormort", 5897, 4578],
+    ["cormort", 5883, 4497],
+    ["corak", 6194, 4582],
+    ["corcan", 5755, 4544],
+    ["cormort", 5997, 4600],
+    ["cormaw", 6144, 4848],
+    ["corak", 6209, 4440],
+    ["corcan", 5884, 4400],
+    ["corak", 6208, 4673],
+    ["cormort", 6112, 4704],
+    ["corak", 6218, 4552],
+    ["corak", 6189, 4557],
+    ["corak", 6204, 4467],
+    ["cormort", 5880, 4617],
+    ["corsumo", 5878, 4752],
+]

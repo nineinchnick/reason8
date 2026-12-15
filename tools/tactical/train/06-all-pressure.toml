@@ -1,0 +1,60 @@
+# learned-retreat-full24/games/armada-first/all-that-glitters-v2-2-3/001-a
+# Within 850 of (2555, 7830). Commanders reset to starts.
+
+description = "pressure contact at frame 38400"
+map = "All That Glitters v2.2.3"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [4211, 609]
+units = [
+    ["armcom", 4211, 609],
+    ["armzeus", 2623, 7554],
+    ["armmav", 2440, 7453],
+    ["armpw", 2950, 7623],
+    ["armzeus", 2966, 7315],
+    ["armfboy", 2933, 7661],
+    ["armrock", 3261, 7667],
+    ["armpw", 2578, 7450],
+    ["armzeus", 2883, 7341],
+    ["armzeus", 2555, 7830],
+    ["armpw", 2537, 7804],
+]
+
+[enemy]
+side = "Cortex"
+start = [3212, 8249]
+units = [
+    ["corcom", 3212, 8249],
+    ["corllt", 2368, 8144],
+    ["corstorm", 2560, 8205],
+    ["corhlt", 2992, 8304],
+    ["corgator", 2535, 8554],
+    ["corak", 2145, 7727],
+    ["corak", 3183, 8317],
+    ["cormadsam", 2600, 8232],
+    ["corllt", 1760, 8096],
+    ["corhllt", 1888, 8240],
+    ["corpun", 2688, 8208],
+    ["corstorm", 2653, 8413],
+    ["cormadsam", 3192, 8264],
+    ["cormaw", 1936, 7296],
+    ["corstorm", 2452, 8236],
+    ["corstorm", 2473, 8146],
+    ["corthud", 2055, 7769],
+    ["cormist", 2636, 8168],
+    ["corllt", 2960, 8416],
+    ["corhllt", 2464, 8096],
+    ["cormadsam", 1816, 8152],
+    ["corstorm", 2463, 8168],
+    ["corstorm", 2395, 8091],
+    ["corhlt", 1936, 7504],
+    ["corstorm", 2498, 8176],
+    ["corhlt", 1840, 7584],
+    ["cormadsam", 1992, 7480],
+    ["corstorm", 1763, 7779],
+    ["corllt", 2576, 8096],
+    ["corhllt", 3040, 8192],
+    ["cormaw", 2384, 8176],
+]

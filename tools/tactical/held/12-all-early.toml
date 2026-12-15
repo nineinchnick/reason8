@@ -1,0 +1,51 @@
+# learned-retreat-full24/games/armada-first/all-that-glitters-v2-2-3/001-b
+# Within 850 of (3647, 4100). Commanders reset to starts.
+
+description = "early contact at frame 22200"
+map = "All That Glitters v2.2.3"
+minutes = 0.75
+
+[bot]
+side = "Cortex"
+start = [3212, 8249]
+units = [
+    ["corcom", 3212, 8249],
+    ["corak", 3630, 4646],
+    ["corak", 3638, 4383],
+    ["corak", 3688, 4773],
+    ["corhllt", 4160, 4624],
+    ["corak", 3543, 4624],
+    ["corak", 3604, 4645],
+    ["corlevlr", 3576, 4628],
+    ["corak", 3583, 4659],
+    ["corthud", 3616, 4675],
+    ["corak", 3643, 4610],
+    ["corak", 3621, 4599],
+    ["corstorm", 3551, 4577],
+    ["corthud", 3587, 3865],
+    ["corak", 3647, 4100],
+    ["corak", 3700, 4797],
+    ["corak", 3617, 4623],
+    ["corak", 3556, 4603],
+    ["corlevlr", 3552, 4667],
+    ["corthud", 3586, 4589],
+]
+
+[enemy]
+side = "Armada"
+start = [5762, 600]
+units = [
+    ["armcom", 5762, 600],
+    ["armpw", 3648, 3487],
+    ["armwar", 3067, 3971],
+    ["armrock", 2817, 4207],
+    ["armham", 4416, 3920],
+    ["corak", 3595, 3517],
+    ["armpw", 3628, 3503],
+    ["armsam", 3582, 3353],
+    ["armham", 4376, 3915],
+    ["armjanus", 3680, 3488],
+    ["armham", 3693, 3789],
+    ["armsam", 2950, 4053],
+    ["armwar", 4404, 3960],
+]

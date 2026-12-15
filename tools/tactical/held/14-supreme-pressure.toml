@@ -1,0 +1,53 @@
+# learned-retreat-full24/games/armada-first/supreme-isthmus-v2-1/001-b
+# Within 850 of (5951, 5344). Commanders reset to starts.
+
+description = "pressure contact at frame 26400"
+map = "Supreme Isthmus v2.1"
+minutes = 0.75
+
+[bot]
+side = "Cortex"
+start = [7292, 3727]
+units = [
+    ["corcom", 7292, 3727],
+    ["corpyro", 6249, 5401],
+    ["cormort", 6648, 5301],
+    ["corak", 6198, 5779],
+    ["cormort", 6673, 5305],
+    ["corak", 5843, 4659],
+    ["corak", 5824, 4674],
+    ["corpyro", 6231, 5294],
+    ["corak", 6483, 5694],
+    ["corak", 5951, 5344],
+    ["corak", 6691, 5620],
+    ["corak", 6522, 5688],
+]
+
+[enemy]
+side = "Armada"
+start = [4375, 9800]
+units = [
+    ["armcom", 4375, 9800],
+    ["corstorm", 5791, 6146],
+    ["armart", 5481, 5678],
+    ["armpw", 5818, 5361],
+    ["corthud", 5445, 5852],
+    ["armjanus", 5620, 6100],
+    ["armstump", 5556, 5730],
+    ["armwar", 6100, 6091],
+    ["armstump", 5837, 5388],
+    ["armart", 5659, 5773],
+    ["armllt", 5760, 6048],
+    ["armbeamer", 5648, 6048],
+    ["armwar", 5484, 5865],
+    ["armham", 5562, 6019],
+    ["armrock", 6050, 5991],
+    ["armrock", 6094, 6126],
+    ["armart", 5535, 5880],
+    ["armstump", 5831, 5553],
+    ["armstump", 5862, 5754],
+    ["armrock", 5551, 6049],
+    ["armwar", 5475, 5825],
+    ["corstorm", 5788, 6170],
+    ["corthud", 5524, 6042],
+]

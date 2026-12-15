@@ -1,0 +1,60 @@
+# learned-retreat-full24-barb/games/armada-first/all-that-glitters-v2-2-3/001-a
+# Within 850 of (2580, 4164). Commanders reset to starts.
+
+description = "early contact at frame 25350"
+map = "All That Glitters v2.2.3"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [4211, 609]
+units = [
+    ["armcom", 4211, 609],
+    ["armflash", 2551, 3993],
+    ["armjanus", 2593, 3595],
+    ["armfboy", 3269, 3997],
+    ["armflash", 2567, 3548],
+    ["armham", 2535, 3549],
+    ["armpw", 2526, 3580],
+    ["armjanus", 2582, 3636],
+    ["armflash", 2590, 4288],
+    ["armjanus", 2580, 4164],
+]
+
+[enemy]
+side = "Cortex"
+start = [408, 9640]
+units = [
+    ["corcom", 408, 9640],
+    ["corgator", 2051, 4798],
+    ["corgator", 2072, 4812],
+    ["corstorm", 2534, 4532],
+    ["corak", 2039, 4600],
+    ["corexp", 2640, 4752],
+    ["corak", 2074, 4302],
+    ["corak", 2092, 4562],
+    ["corak", 2068, 4666],
+    ["corak", 2102, 4622],
+    ["corak", 2022, 4576],
+    ["armflash", 2079, 4060],
+    ["corwolv", 2867, 4829],
+    ["corak", 2017, 4513],
+    ["corak", 2035, 4467],
+    ["corak", 2046, 4502],
+    ["corak", 2051, 4429],
+    ["corak", 2011, 4538],
+    ["corak", 2025, 4620],
+    ["corak", 2047, 4633],
+    ["corak", 2039, 4528],
+    ["corgator", 2202, 4651],
+    ["corgator", 2105, 4500],
+    ["corgator", 2095, 4430],
+    ["corstorm", 2607, 4561],
+    ["corak", 2094, 4586],
+    ["corthud", 2561, 4551],
+    ["corak", 2021, 4489],
+    ["corstorm", 2630, 4533],
+    ["corak", 2017, 4647],
+    ["corgator", 2060, 4834],
+    ["corgator", 2027, 4799],
+]

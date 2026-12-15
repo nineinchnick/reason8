@@ -1,0 +1,56 @@
+# learned-retreat-full24-barb/games/armada-first/rosetta-1-4-4/001-a
+# Within 850 of (3542, 5069). Commanders reset to starts.
+
+description = "mid contact at frame 48300"
+map = "Rosetta 1.4.4"
+minutes = 0.75
+
+[bot]
+side = "Armada"
+start = [1959, 7408]
+units = [
+    ["armcom", 1959, 7408],
+    ["armbeamer", 3328, 5264],
+    ["armbeamer", 3440, 5760],
+    ["armbeamer", 3440, 5296],
+    ["armbeamer", 3104, 5488],
+    ["armfast", 3139, 5781],
+    ["armpw", 3178, 5096],
+    ["armbeamer", 3552, 5648],
+    ["armpw", 3295, 5812],
+    ["armbeamer", 3664, 5664],
+    ["armbeamer", 3344, 5376],
+    ["armstump", 3546, 5734],
+    ["armzeus", 3667, 5608],
+    ["armpw", 3302, 4831],
+    ["armbeamer", 3328, 5776],
+    ["armpw", 3207, 5090],
+    ["armpw", 3371, 5705],
+    ["armsnipe", 3924, 5237],
+    ["armbeamer", 2928, 4656],
+    ["armbeamer", 3072, 5280],
+    ["armllt", 3440, 5456],
+    ["armfido", 3071, 5710],
+    ["armmanni", 3502, 5712],
+    ["armzeus", 3609, 5609],
+    ["armbeamer", 3312, 4976],
+    ["armpw", 3587, 5645],
+    ["armjanus", 3008, 4527],
+    ["armbeamer", 2800, 5360],
+    ["armzeus", 2875, 5329],
+    ["armstump", 3542, 5069],
+]
+
+[enemy]
+side = "Cortex"
+start = [8157, 4352]
+units = [
+    ["corcom", 8157, 4352],
+    ["corcan", 3808, 4739],
+    ["corwolv", 3989, 4511],
+    ["corsumo", 3967, 4476],
+    ["cormort", 3673, 4767],
+    ["corthud", 3997, 4624],
+    ["corsumo", 3747, 4621],
+    ["cormort", 3803, 4763],
+]

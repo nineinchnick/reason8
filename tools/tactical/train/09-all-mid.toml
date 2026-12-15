@@ -1,0 +1,79 @@
+# learned-retreat-full24-barb/games/cortex-first/all-that-glitters-v2-2-3/001-a
+# Within 850 of (3731, 5167). Commanders reset to starts.
+
+description = "mid contact at frame 38400"
+map = "All That Glitters v2.2.3"
+minutes = 0.75
+
+[bot]
+side = "Cortex"
+start = [4211, 609]
+units = [
+    ["corcom", 4211, 609],
+    ["corhllt", 3136, 4736],
+    ["corak", 3564, 4586],
+    ["corstorm", 3604, 4637],
+    ["corstorm", 3620, 4531],
+    ["corstorm", 3519, 4597],
+    ["corcan", 3606, 4604],
+    ["cormort", 3405, 4397],
+    ["corpyro", 3731, 5167],
+    ["corak", 3563, 4561],
+    ["corpun", 2976, 4816],
+    ["corhllt", 4400, 4688],
+    ["corllt", 3648, 4672],
+    ["corhrk", 3566, 4521],
+    ["cormort", 3623, 4622],
+    ["cormort", 3570, 4644],
+    ["corpyro", 3580, 4606],
+    ["corhllt", 4320, 4592],
+    ["corhrk", 3480, 4608],
+    ["corak", 3556, 4608],
+    ["cormort", 3568, 4685],
+    ["corak", 3541, 4580],
+    ["cormort", 3547, 4632],
+]
+
+[enemy]
+side = "Armada"
+start = [408, 9640]
+units = [
+    ["armcom", 408, 9640],
+    ["armjanus", 3810, 5714],
+    ["armjanus", 3999, 5208],
+    ["armjanus", 3492, 5931],
+    ["corthud", 4087, 5482],
+    ["armrock", 4356, 5246],
+    ["armrock", 4124, 5436],
+    ["armwar", 4309, 5177],
+    ["armrock", 4466, 5419],
+    ["armjanus", 4195, 5316],
+    ["corthud", 4516, 5267],
+    ["armrock", 4027, 5623],
+    ["armjanus", 3943, 5247],
+    ["armjanus", 3902, 5246],
+    ["armjanus", 3943, 5458],
+    ["armjanus", 4080, 5312],
+    ["armham", 4286, 5083],
+    ["armjanus", 3820, 5671],
+    ["armrock", 3773, 5687],
+    ["armwar", 4542, 5298],
+    ["armjanus", 4199, 5234],
+    ["corthud", 4357, 5126],
+    ["armstump", 4377, 5204],
+    ["armrock", 4308, 5462],
+    ["armrock", 4067, 5401],
+    ["armrock", 4240, 5295],
+    ["armrock", 3852, 5724],
+    ["armham", 4261, 5052],
+    ["armrock", 4078, 5431],
+    ["armham", 4076, 5537],
+    ["corthud", 3950, 5663],
+    ["armwar", 4007, 5680],
+    ["armham", 4045, 5498],
+    ["armjanus", 3824, 5816],
+    ["armstump", 3340, 5910],
+    ["armrock", 4149, 5354],
+    ["corthud", 4259, 5693],
+    ["armwar", 4421, 5228],
+]
