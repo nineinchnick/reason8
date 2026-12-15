@@ -256,15 +256,15 @@ def end_frames(replay: Replay, events: Sequence[EventRow] | None = None) -> dict
     for event_type, frame, player, _, _, _, action, param, _ in events:
         if frame is None or frame < 0:
             continue
-        if event_type == "cmd" and player is not None:
-            last_command[player] = frame
-        elif event_type == "team":
-            if action == "resign" and player in ends:
+        match event_type, action:
+            case "cmd", _ if player is not None:
+                last_command[player] = frame
+            case "team", "resign" if player in ends:
                 ends[player] = min(ends[player], frame)
-            elif action == "team_died" and param is not None:
+            case "team", "team_died" if param is not None:
                 team_died.setdefault(int(param), frame)
-        elif event_type == "playerleft" and player in ends:
-            left[player] = frame
+            case "playerleft", _ if player in ends:
+                left[player] = frame
     for player, team in team_of.items():
         if team in team_died:
             ends[player] = min(ends[player], team_died[team])
