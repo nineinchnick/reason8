@@ -8,6 +8,7 @@
 #include "ControlSetup.h"
 #include "Events.h"
 #include "GeneralInputs.h"
+#include "GeneralMemory.h"
 #include "Governor.h"
 #include "Model.h"
 #include "OnnxModel.h"
@@ -86,6 +87,8 @@ struct Kind {
 	bool builder = false;
 	bool commander = false;
 	bool structure = false;
+	bool defence = false;
+	bool factory = false;
 	bool moves = false;
 	bool critter = false;  // Gaia's animals
 };
@@ -206,6 +209,9 @@ public:
 		}
 		if (stateFrame >= 0 && stateFrame % SNAPSHOT_FRAMES == 0) {
 			FindArrivals(stateFrame);
+			if (memory.channels.Count()) {
+				SampleSight(stateFrame);
+			}
 		}
 		ReadNews(stateFrame);
 		if (frame % SECOND == 0) {
@@ -262,15 +268,21 @@ public:
 		}
 	}
 
+	void EnemyDestroyed(int enemyId) override { memory.Destroyed(enemyId); }
+
 	void EnemySight(int enemyId, bool inSight, int frame) override
 	{
 		if (!ready) {
 			return;
 		}
 		if (!inSight) {
+			memory.Lost(enemyId, frame);
 			positions.Forget(enemyId);  // a line is the enemy's only while it stays in sight
 			counted.erase(enemyId);
 			return;
+		}
+		if (memory.channels.contacts) {
+			RememberStructure(enemyId);
 		}
 		Sighted(enemyId, frame);
 	}
@@ -436,10 +448,16 @@ private:
 			return false;
 		}
 		const Json::Value& settings = manifest["settings"];
+		const Json::Value& extra = manifest["channels"]["memory"];
+		std::vector<std::string> names;
+		for (const auto& name : extra) {
+			names.push_back(name.asString());
+		}
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
 			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
 			&& SameNames(manifest["classes"], CLASS_NAMES)
+			&& (extra.isNull() || extra.isArray()) && memory.channels.Read(names)
 			&& SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES)
 			&& SameNames(manifest["channels"]["static"], STATIC_NAMES)
 			&& SameNames(manifest["channels"]["global"], GLOBAL_NAMES)
@@ -506,6 +524,8 @@ private:
 				kind.army = kind.armyClass >= 0;
 				kind.builder = className == "builder";
 				kind.commander = className == "commander";
+				kind.defence = className == "defence";
+				kind.factory = className == "factory";
 				kind.structure = className == "factory" || className == "structure" || className == "defence";
 			}
 			kinds[defId] = kind;
@@ -539,6 +559,21 @@ private:
 			Notice("general_no_front", "no opponent across the front known on " + mapName + ": every enemy start is one of the others");
 		}
 		mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots);
+		if (memory.channels.Count()) {
+			const auto* engine = Engine();
+			const int mip = engine->Mod_getLosMipLevel(Id());
+			if (mip < 0 || mip > 10) {
+				Notice("general_unknown", "invalid line of sight resolution");
+				return false;
+			}
+			losResolution = 8 << mip;
+			const int size = engine->Map_getLosMap(Id(), nullptr, 0);
+			if (size <= 0 || size != (layout.columns * CELL / losResolution) * (layout.rows * CELL / losResolution)) {
+				Notice("general_unknown", "line of sight map does not match the general's grid");
+				return false;
+			}
+			los.resize(size);
+		}
 		return true;
 	}
 
@@ -697,6 +732,48 @@ private:
 		}
 	}
 
+	void SampleSight(int stateFrame)
+	{
+		const auto* engine = Engine();
+		if (memory.channels.contacts) {
+			visible.resize(MAX_UNITS);
+			visible.resize(engine->getEnemyUnits(Id(), visible.data(), MAX_UNITS));
+			for (const int id : visible) {
+				RememberStructure(id);
+			}
+		}
+		const int size = static_cast<int>(los.size());
+		if (engine->Map_getLosMap(Id(), los.data(), size) != size) {
+			ready = false;
+			Notice("general_failed", "could not sample the team line of sight map");
+			return;
+		}
+		memory.Snapshot(stateFrame, layout, los, losResolution);
+	}
+
+	void RememberStructure(int id)
+	{
+		const auto* engine = Engine();
+		const int defId = engine->Unit_getDef(Id(), id);
+		if (defId < 0 || engine->Unit_getHealth(Id(), id) <= 0.f || IsGaia(id, defId)) {
+			return;
+		}
+		const auto& kind = KindOf(defId);
+		if (kind.moves || kind.metal <= 0.f) {
+			return;
+		}
+		float position[3];
+		engine->Unit_getPos(Id(), id, position);
+		memory.Seen(id, Structure{
+			.x = static_cast<int>(ExportPlace(position[0])),
+			.z = static_cast<int>(ExportPlace(position[2])),
+			.metal = kind.metal,
+			.defence = kind.defence,
+			.factory = kind.factory,
+			.lostAt = std::nullopt,
+		});
+	}
+
 	/* The snapshot of the player's finished army every SNAPSHOT_FRAMES, and the
 	 * cells it arrived in. */
 	void FindArrivals(int stateFrame)
@@ -795,7 +872,7 @@ private:
 	}
 
 	/* What the team knew at the moment `stateFrame`. */
-	View Look(int stateFrame, bool tick, unsigned kinds)
+	View Look(int stateFrame, bool tick, unsigned kinds, std::span<int> commanders)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		View view;
@@ -853,6 +930,9 @@ private:
 					enemy.x = line->x;
 					enemy.z = line->z;
 				}
+				if (kind.commander) {
+					++commanders[layout.CellOf(enemy.x, enemy.z)];
+				}
 				enemy.owner = engine->Unit_getTeam(Id(), enemyId);
 				enemy.metal = kind.metal;
 				enemy.mobileArmy = kind.army || kind.scout;
@@ -878,18 +958,20 @@ private:
 	{
 		const auto started = std::chrono::steady_clock::now();
 		KnowFriends(frame);
-		const View view = Look(stateFrame, tick, kinds);
+		std::array<int, CELLS> commanders{};
+		const View view = Look(stateFrame, tick, kinds, commanders);
 		if (view.armyUnits == 0) {
 			return;  // a moment needs the player's army
 		}
-		const Grid inputs = general::Inputs(view, layout, mapPlanes);
+		Grid inputs = general::Inputs(view, layout, mapPlanes);
+		memory.Append(inputs, layout, stateFrame, commanders);
 		std::vector<std::uint8_t> onMap(CELLS);
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
 		std::vector<std::vector<float>> outputs;
 		std::string error;
-		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS + memory.channels.Count(), SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
 				{"log_shares"}, outputs, error)
 			|| outputs[0].size() != static_cast<std::size_t>(CLASSES * HORIZONS * CELLS)) {
 			ready = false;
@@ -1459,6 +1541,10 @@ private:
 	bool swept = false;
 	bool clampGameTime = true;
 	bool logInputs = false;
+	SightMemory memory;
+	std::vector<int> los;
+	std::vector<int> visible;
+	int losResolution = 0;
 	int allyTeam = -1;
 	int gaiaTeam = -1;
 	float width = 0.f, depth = 0.f;

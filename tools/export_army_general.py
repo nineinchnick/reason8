@@ -36,7 +36,7 @@ import torch
 from torch import nn
 
 from reason8 import paths
-from reason8.army import general
+from reason8.army import general, general_memory
 from reason8.army.general_data import MOMENT_KINDS, SETTINGS
 
 ONNX_OPSET = 18
@@ -72,12 +72,16 @@ def main():
     print(json.dumps(check(args.out), indent=1))
 
 
-def export(out: Path, run: Path, packed: Path) -> None:
+def export(out: Path, run: Path, packed: Path, *, memory: Path | None = None) -> None:
     saved = torch.load(run / "model.pt", map_location="cpu")
     settings = saved["settings"]
-    model = general.General(settings["width"], settings["blocks"])
+    family = settings.get("family")
+    extras = general_memory.FAMILIES.get(family, ())
+    model = general.General(settings["width"], settings["blocks"], extra_channels=len(extras))
     model.load_state_dict(saved["state"])
-    heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
+    examples = general.Packed.load(packed / "heldout")
+    planes = general_memory.load(memory, examples.moments, family)
+    heldout = general.OnDevice(examples, torch.device("cpu"), memory=planes)
     moments = torch.linspace(0, heldout.size - 1, VECTOR_MOMENTS).long()
     cases = [
         {
@@ -95,6 +99,8 @@ def export(out: Path, run: Path, packed: Path) -> None:
             "health": health(history),
         },
     }
+    if extras:
+        manifest["channels"]["memory"] = list(extras)
     write_tables(out, paths.data_dir() / "datasets")
     write_manifest(out, manifest)
 

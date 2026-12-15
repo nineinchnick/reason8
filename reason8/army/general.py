@@ -369,7 +369,10 @@ def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
 class OnDevice:
     """A `Packed` split held on a device, giving dense batches of inputs."""
 
-    def __init__(self, packed: Packed, device: torch.device) -> None:
+    def __init__(
+        self, packed: Packed, device: torch.device, *, memory: torch.Tensor | None = None
+    ) -> None:
+        self.memory = memory
         self.device = device
         self.size = len(packed.moments)
         self.offsets = torch.from_numpy(packed.offsets).to(device)
@@ -428,7 +431,11 @@ class OnDevice:
                 cells[:, CELL_CHANNELS.index(name)] *= (~hidden)[:, None]
             globals_[:, GLOBAL.index("hidden")] = hidden.float()
         broadcast = globals_[:, :, None].expand(-1, -1, CELLS)
-        return torch.cat([cells, static, broadcast], dim=1).view(batch, len(CHANNELS), SIDE, SIDE)
+        planes = [cells, static, broadcast]
+        if self.memory is not None:
+            # Keep dense history in host RAM so both families fit alongside the sparse games.
+            planes.append(self.memory[moments.cpu()].to(self.device, dtype=torch.float32))
+        return torch.cat(planes, dim=1).view(batch, -1, SIDE, SIDE)
 
     def on_map(self, moments: torch.Tensor) -> torch.Tensor:
         return self.static[self.player[moments], STATIC.index("on_map")] > 0
@@ -500,9 +507,9 @@ class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
     class a share per cell for each later horizon."""
 
-    def __init__(self, width: int = 32, blocks: int = 4) -> None:
+    def __init__(self, width: int = 32, blocks: int = 4, *, extra_channels: int = 0) -> None:
         super().__init__()
-        self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
+        self.stem = nn.Conv2d(len(CHANNELS) + extra_channels, width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.head = nn.Conv2d(width, len(CLASSES) * (len(HORIZONS) - 1), 1)
 

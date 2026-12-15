@@ -14,6 +14,7 @@
  * GPL-2.0-or-later. */
 
 #include "GeneralInputs.h"
+#include "GeneralMemory.h"
 #include "OnnxModel.h"
 #include "Sha256.h"
 
@@ -135,7 +136,7 @@ void TestExport(const std::string& folder)
 		}
 		std::vector<std::vector<float>> outputs;
 		const auto started = std::chrono::steady_clock::now();
-		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS, SIDE, SIDE}),
+		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS + manifest["channels"]["memory"].size(), SIDE, SIDE}),
 										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
 			{"log_shares"}, outputs, error);
 		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
@@ -226,6 +227,45 @@ void TestStarts()
 	EXPECT(map[METAL_SPOTS * CELLS + 1 * SIDE + 1] == RoundToHalf(std::log1p(2.f)));
 	EXPECT(map[FRONT * CELLS + 0] < 0.1f && map[FRONT * CELLS + 9 * SIDE] > 0.9f);
 	EXPECT(Near(WayForward(starts, 0, 1000.f, 1000.f), 0.) && Near(WayForward(starts, 0, 900.f, 9300.f), 1.));
+}
+
+void TestMemory()
+{
+	MemoryChannels channels;
+	EXPECT(channels.Read({}));
+	EXPECT(channels.Count() == 0);
+	const std::vector<std::string> coverage(COVERAGE_NAMES.begin(), COVERAGE_NAMES.end());
+	EXPECT(channels.Read(coverage));
+	EXPECT(channels.Count() == 3);
+	EXPECT(!channels.Read(std::vector<std::string>{"never_seen"}));
+	SightMemory memory;
+	memory.channels = {.coverage = true, .contacts = true};
+	const Layout layout = Layout::Of(2048, 1024, 2048, 0);
+	std::vector<int> los(64 * 32);
+	los[0] = 1;
+	memory.Snapshot(0, layout, los, 32);
+	std::array<int, CELLS> commanders{};
+	commanders[1] = 2;
+	Grid grid;
+	memory.Append(grid, layout, 90, commanders);
+	EXPECT(grid[1] == 1.f / 1024);
+	EXPECT(grid[2 * CELLS] == 1 && grid[2 * CELLS + 1] == 0);
+	EXPECT(grid[3 * CELLS + 1] == 2);
+	memory.Seen(1, {.x = 16, .z = 16, .metal = 100, .factory = true, .lostAt = std::nullopt});
+	memory.Lost(1, 120);
+	memory.Destroyed(1);
+	los[0] = 0;
+	memory.Snapshot(150, layout, los, 32);
+	grid.clear();
+	memory.Append(grid, layout, 300, commanders);
+	EXPECT(grid[CELLS + 1] == RoundToHalf(300.f / 36000));
+	EXPECT(grid[5 * CELLS + 1] == RoundToHalf(std::log(2.f)));
+	EXPECT(grid[7 * CELLS + 1] == RoundToHalf(180.f / 36000));
+	los[0] = 1;
+	memory.Snapshot(450, layout, los, 32);
+	grid.clear();
+	memory.Append(grid, layout, 450, commanders);
+	EXPECT(grid[6 * CELLS + 1] == 0.f);
 }
 
 void TestInputs()
@@ -591,6 +631,7 @@ int main(int argc, char** argv)
 	TestLayout();
 	TestMirroredStart();
 	TestStarts();
+	TestMemory();
 	TestInputs();
 	TestMoments();
 	TestArrivals();

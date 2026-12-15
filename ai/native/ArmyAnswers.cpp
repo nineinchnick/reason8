@@ -2101,6 +2101,7 @@ void ArmyEnemyLeft(int skirmishAIId, int)
 
 void ArmyEnemyDestroyed(int skirmishAIId, int enemyId)
 {
+	ArmyControlEnemyDestroyed(skirmishAIId, enemyId);
 	ArmyControlEnemySight(skirmishAIId, enemyId, false);  // the engine tells no leaving sight for a unit that dies in it
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->EnemyDestroyed(enemyId);

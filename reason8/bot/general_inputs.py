@@ -37,7 +37,7 @@ import torch
 
 from reason8.analysis import army as analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
-from reason8.army import general
+from reason8.army import general, general_memory
 from reason8.army import general_data as training
 from reason8.bot.events import Event
 from reason8.context import army as context_army
@@ -98,6 +98,7 @@ def compare_game(
         if any(event.kind == "general_models" and event.clamp_game_time is False for event in lines)
     }
     game = GameTables(state, data or data_dir(), map_name)
+    game.memory_names = memory_names(len(decode(next(iter(logged.values()))[0].grid)))
     with TemporaryDirectory() as temporary:
         built = game.run(Path(temporary), decisions, pings, unclamped)
     return {
@@ -107,6 +108,13 @@ def compare_game(
         }
         for team in logged
     }
+
+
+def memory_names(size: int) -> tuple[str, ...]:
+    for names in ((), *general_memory.FAMILIES.values()):
+        if size == (len(general.CHANNELS) + len(names)) * general.CELLS:
+            return names
+    raise ValueError(f"Unknown general input grid size {size}")
 
 
 def live_settings(span: int) -> dict:
@@ -137,6 +145,13 @@ class GameTables:
             from reason8.headless.state import read_lines
 
             found = tables.to_tables(read_lines(state, snapshots=True), tables.replay_name(state))
+        self.memory_names = ()
+        self.entries = (
+            found["visibility"]
+            .filter((pl.col("sense") == "los") & pl.col("entered"))
+            .select("unit_id", "ally_team", "frame", "x", "z")
+            .unique()
+        )
         rows = found["game"]
         self.span = int(rows["last_frame"][0])
         self.timelines = entities.game_timelines(found, match_id=MATCH, format_8=True)
@@ -293,9 +308,17 @@ class GameTables:
                 ("starts", "select * from starts order by team"),
             ):
                 read(connection, query).write_parquet(directory / f"{name}.parquet")
-        packed = general.pack(temporary, ["game"], self.spots)
+            packed = general.pack(temporary, ["game"], self.spots)
+            names = getattr(self, "memory_names", ())
+            memory = None
+            if names:
+                views_sql.table_of(connection, "coverage", self.timelines["coverage"])
+                views_sql.table_of(connection, "entries", self.entries)
+                planes = general_memory.build(connection, packed.moments)
+                first = general_memory.FAMILIES["both"].index(names[0])
+                memory = torch.from_numpy(planes[:, first : first + len(names)])
         clamp_times(packed, unclamped)
-        on_cpu = general.OnDevice(packed, torch.device("cpu"))
+        on_cpu = general.OnDevice(packed, torch.device("cpu"), memory=memory)
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
         return {"queried": queried, "inputs": inputs, "frames": frames}
@@ -362,7 +385,7 @@ def compare_inputs(
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
-    names = general.CHANNELS
+    names = general.CHANNELS + memory_names(inputs.shape[1])
     differ = dict.fromkeys(names, 0)
     largest = dict.fromkeys(names, 0.0)
     gaps = np.zeros(len(names))
@@ -397,6 +420,15 @@ def compare_inputs(
     return {
         "logged": len(logged),
         "compared": compared,
+        "memory": {
+            name: {
+                "moments": differ[name],
+                "absolute_error": float(gaps[channel]),
+                "reference_total": float(totals[channel]),
+            }
+            for channel, name in enumerate(names)
+            if channel >= len(general.CHANNELS)
+        },
         "channels_differ": {
             name: {
                 "moments": count,

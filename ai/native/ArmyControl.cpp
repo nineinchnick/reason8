@@ -207,6 +207,13 @@ public:
 		}
 	}
 
+	void EnemyDestroyed(int enemyId)
+	{
+		if (controller) {
+			controller->EnemyDestroyed(enemyId);
+		}
+	}
+
 	void EnemySight(int enemyId, bool inSight)
 	{
 		if (controller) {
@@ -494,6 +501,13 @@ void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change)
 {
 	if (PlayerArmy* army = Find(skirmishAIId)) {
 		army->UnitChanged(unitId, change);
+	}
+}
+
+void ArmyControlEnemyDestroyed(int skirmishAIId, int enemyId)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->EnemyDestroyed(enemyId);
 	}
 }
 

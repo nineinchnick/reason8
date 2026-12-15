@@ -8,7 +8,7 @@ import onnx
 import polars as pl
 import torch
 
-from reason8.army import general
+from reason8.army import general, general_memory
 from reason8.army.general_data import LAST_MOMENT
 from tools.export_army_general import file_sha256, tensor
 
@@ -17,14 +17,19 @@ from tools.export_army_general import file_sha256, tensor
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("heldout", type=Path)
-    parser.add_argument("baseline", type=Path)
+    parser.add_argument("baseline", type=Path, help="shipped bundle or previous score parquet")
     parser.add_argument("candidate", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--memory", type=Path)
     args = parser.parse_args()
     device = torch.device("cuda")
     packed = general.Packed.load(args.heldout)
-    data = general.OnDevice(packed, device)
-    baseline = load_network(args.baseline).to(device)
+    manifest = json.loads((args.candidate / "manifest.json").read_text())
+    family = manifest["general"]["health"]["settings"].get("family")
+    memory = general_memory.load(args.memory, packed.moments, family)
+    data = general.OnDevice(packed, device, memory=memory)
+    cached = args.baseline.suffix == ".parquet"
+    baseline = None if cached else load_network(args.baseline).to(device)
     candidate = load_network(args.candidate).to(device)
     distances = general.cell_distances(device)
     scores = []
@@ -38,10 +43,14 @@ def main():
         mask = data.on_map(moments)
         metal = data.class_metal[moments]
         predicted = general.army_shares(candidate(inputs, mask).exp(), metal)[:, 1]
-        inputs[:, general.CHANNELS.index("minute")].clamp_max_(
-            float(torch.tensor(LAST_MOMENT / (20 * 60 * general.SECOND), dtype=torch.float16))
-        )
-        shipped = general.army_shares(baseline(inputs, mask).exp(), metal)[:, 1]
+        placements = {"candidate": predicted}
+        if baseline is not None:
+            inputs[:, general.CHANNELS.index("minute")].clamp_max_(
+                float(torch.tensor(LAST_MOMENT / (20 * 60 * general.SECOND), dtype=torch.float16))
+            )
+            shipped = baseline(inputs[:, : len(general.CHANNELS)], mask)
+            placements["baseline"] = general.army_shares(shipped.exp(), metal)[:, 1]
+            placements["stay"] = current[moved]
         scores.append(
             packed.moments[moments.cpu().numpy()]
             .select("match_id", "team", "frame", "map")
@@ -50,17 +59,19 @@ def main():
                     name: pl.Series(
                         general.earth_movers(placement, later[moved], distances).cpu().numpy()
                     )
-                    for name, placement in (
-                        ("stay", current[moved]),
-                        ("baseline", shipped),
-                        ("candidate", predicted),
-                    )
+                    for name, placement in placements.items()
                 }
             )
         )
         if len(scores) % 20 == 0:
             print(len(scores), "batches", flush=True)
     table = pl.concat(scores).with_columns(late=pl.col("frame") > LAST_MOMENT)
+    if cached:
+        reference = pl.read_parquet(args.baseline)
+        keys = ["match_id", "team", "frame", "map", "late"]
+        if not reference.select(keys).equals(table.select(keys)):
+            raise ValueError(f"{args.baseline} scored different moments")
+        table = table.hstack(reference.select("stay", "baseline"))
     table.write_parquet(args.out)
     print(summary(table).write_csv())
 
@@ -72,7 +83,10 @@ def load_network(directory):
     if file_sha256(network) != entry["sha256"]:
         raise ValueError(f"{network} differs from its manifest")
     settings = entry["health"]["settings"]
-    model = general.General(settings["width"], settings["blocks"]).eval()
+    extras = manifest["channels"].get("memory", [])
+    model = general.General(
+        settings["width"], settings["blocks"], extra_channels=len(extras)
+    ).eval()
     weights = {
         array.name.removeprefix("model."): torch.from_numpy(
             onnx.numpy_helper.to_array(array).copy()

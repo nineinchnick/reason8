@@ -129,6 +129,7 @@ public:
 	/* A unit of the team was created, finished, destroyed or changed hands. */
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
 	/* An enemy came into or left the team's sight, or died. */
+	virtual void EnemyDestroyed(int /*enemyId*/) {}
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
 	/* A unit of the team was hit. */
 	virtual void UnitDamaged(const UnitDamage& /*damage*/, int /*frame*/) {}
@@ -159,6 +160,7 @@ void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change);
 
 /* An enemy came into (`inSight`) or left the team's sight, for the controller. */
 void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight);
+void ArmyControlEnemyDestroyed(int skirmishAIId, int enemyId);
 
 /* A unit of the team was hit, for the controller. */
 void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage);

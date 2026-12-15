@@ -14,7 +14,7 @@ import polars as pl
 import torch
 
 from reason8 import paths
-from reason8.army import general
+from reason8.army import general, general_memory
 
 
 def main(argv=None):
@@ -26,6 +26,8 @@ def main(argv=None):
     fitting = commands.add_parser("fit")
     fitting.add_argument("packed", type=Path)
     fitting.add_argument("run", type=Path)
+    fitting.add_argument("--memory", type=Path)
+    fitting.add_argument("--family", choices=general_memory.FAMILIES)
     fitting.add_argument("--width", type=int, default=32)
     fitting.add_argument("--blocks", type=int, default=4)
     fitting.add_argument("--epochs", type=int, default=8)
@@ -70,9 +72,18 @@ def pack(games: Path, packed: Path) -> None:
 def fit(arguments) -> None:
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
-    heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
-    model = general.General(arguments.width, arguments.blocks).to(device)
+
+    def split(name):
+        packed = general.Packed.load(arguments.packed / name)
+        memory = general_memory.load(arguments.memory, packed.moments, arguments.family)
+        return general.OnDevice(packed, device, memory=memory)
+
+    train = split("train")
+    heldout = split("heldout")
+    extras = general_memory.FAMILIES.get(arguments.family, ())
+    model = general.General(arguments.width, arguments.blocks, extra_channels=len(extras)).to(
+        device
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     per_pass = (train.size + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
@@ -117,6 +128,7 @@ def fit(arguments) -> None:
         print(json.dumps(record), flush=True)
     arguments.run.mkdir(parents=True, exist_ok=True)
     settings = {
+        "family": arguments.family,
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": arguments.epochs,

@@ -19,10 +19,11 @@ def main():
     parser.add_argument("packed", type=Path)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--memory", type=Path)
     args = parser.parse_args()
     torch.set_num_threads(4)
     args.out.mkdir(parents=True)
-    export_army_general.export(args.out, args.run, args.packed)
+    export_army_general.export(args.out, args.run, args.packed, memory=args.memory)
     path = args.out / "manifest.json"
     manifest = json.loads(path.read_text())
     # The native format checks the legacy clamp setting even when the game option is off.
