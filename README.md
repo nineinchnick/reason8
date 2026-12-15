@@ -118,7 +118,8 @@ published, so a playing bot cannot be built from this repo alone:
 ## Getting started
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/); it
-installs the right Python for you.
+installs the right Python for you. Install `lua5.1` to run the widget tests
+locally. CI installs it alongside `shfmt`.
 
 ```sh
 git clone https://github.com/nineinchnick/reason8.git && cd reason8
