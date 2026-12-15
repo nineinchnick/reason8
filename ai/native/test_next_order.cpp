@@ -656,26 +656,44 @@ void NeutralMapContactsFollowOwnershipUntilDestruction()
 
 void GlobalAwarenessScalarsMatchPython()
 {
-	const std::vector<reason8::GlobalAwarenessUnit> units = {
+	using reason8::GlobalAwarenessUnit;
+	enum Side { ENEMY, ALLY };
+	const auto visibleGroundUnit = [](Side side, double metalCost) {
+		return GlobalAwarenessUnit{.isEnemy = side == ENEMY, .inSight = true, .moves = true,
+			.isArmed = true, .metalCost = metalCost};
+	};
+	const auto visibleAircraft = [](Side side, double metalCost) {
+		return GlobalAwarenessUnit{.isEnemy = side == ENEMY, .inSight = true, .moves = true,
+			.canFly = true, .isArmed = true, .metalCost = metalCost};
+	};
+	const auto visibleDefense = [](Side side, double metalCost) {
+		return GlobalAwarenessUnit{.isEnemy = side == ENEMY, .inSight = true, .isArmed = true,
+			.metalCost = metalCost};
+	};
+	const auto visibleUnarmedStructure = [](Side side, double metalCost) {
+		return GlobalAwarenessUnit{.isEnemy = side == ENEMY, .inSight = true, .metalCost = metalCost};
+	};
+
+	const std::vector<GlobalAwarenessUnit> units = {
 		// Seen enemies (in LOS)
-		{true, true, true, false, true, 499.9},    // light mobile
-		{true, true, true, false, true, 500.0},    // heavy mobile (lower bound)
-		{true, true, true, false, true, 2999.9},   // heavy mobile (upper bound)
-		{true, true, true, false, true, 3000.0},   // t3 mobile (lower bound)
-		{true, true, true, true, true, 600.0},     // air (excluded from mobile_*)
-		{true, true, false, false, true, 440.0},   // armed static defense
-		{true, true, false, false, false, 155.0},  // unarmed static (metal only)
+		visibleGroundUnit(ENEMY, 499.9),         // light mobile
+		visibleGroundUnit(ENEMY, 500.0),         // heavy mobile (lower bound)
+		visibleGroundUnit(ENEMY, 2999.9),        // heavy mobile (upper bound)
+		visibleGroundUnit(ENEMY, 3000.0),        // t3 mobile (lower bound)
+		visibleAircraft(ENEMY, 600.0),           // air (excluded from mobile_*)
+		visibleDefense(ENEMY, 440.0),            // armed static defense
+		visibleUnarmedStructure(ENEMY, 155.0),   // unarmed static (metal only)
 		// Radar-only enemies
-		{true, false, false, false, false, 0.0},
-		{true, false, true, false, true, 999.0},
+		{.isEnemy = true},
+		{.isEnemy = true, .moves = true, .isArmed = true, .metalCost = 999.0},
 		// Allies
-		{false, true, true, false, true, 499.9},   // light mobile
-		{false, true, true, false, true, 500.0},   // heavy mobile
-		{false, true, true, false, true, 3000.0},  // t3 mobile
-		{false, true, true, true, true, 600.0},    // air
-		{false, true, false, false, true, 440.0},  // armed static -> combat metal
-		{false, true, false, false, false, 155.0}, // unarmed static -> excluded from combat metal
-		{false, true, true, false, true, -10.0},   // negative cost clamps to 0, counts as light
+		visibleGroundUnit(ALLY, 499.9),          // light mobile
+		visibleGroundUnit(ALLY, 500.0),          // heavy mobile
+		visibleGroundUnit(ALLY, 3000.0),         // t3 mobile
+		visibleAircraft(ALLY, 600.0),            // air
+		visibleDefense(ALLY, 440.0),             // armed static -> combat metal
+		visibleUnarmedStructure(ALLY, 155.0),    // unarmed static -> excluded from combat metal
+		visibleGroundUnit(ALLY, -10.0),          // negative cost clamps to 0, counts as light
 	};
 	const reason8::GlobalAwarenessScalars scalars = reason8::ComputeGlobalAwarenessScalars(units);
 	EXPECT(scalars.enemySeenMobileLight == 1);
