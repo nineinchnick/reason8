@@ -189,7 +189,7 @@ class FrameCounter:
 
 #: The fields of an event that the counting reads, in the order of `event_rows`.
 EVENT_FIELDS = ("type", "frame", "player", "via", "ai", "units", "action", "param", "kind")
-EventRow = tuple[Any, ...]
+type EventRow = tuple[Any, ...]
 
 
 def order_kind(event: Mapping[str, Any]) -> str | None:

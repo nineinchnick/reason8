@@ -39,7 +39,6 @@ import json
 from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import polars as pl
 
@@ -74,7 +73,7 @@ def replays_to_play(
     return paths, counts
 
 
-def split(items: Sequence[Any], weights: Sequence[float]) -> list[list[Any]]:
+def split[T](items: Sequence[T], weights: Sequence[float]) -> list[list[T]]:
     """`items` cut into consecutive parts with sizes in proportion to `weights`.
 
     Every item is in exactly one part; the sizes are rounded by the largest remainder.

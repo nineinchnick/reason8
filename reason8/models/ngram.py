@@ -86,7 +86,7 @@ def load_openings(
 
 
 # A level of a model is the game features it is told and how many previous steps it sees.
-Level = tuple[tuple[str, ...], int]
+type Level = tuple[tuple[str, ...], int]
 
 
 def chain(
@@ -303,7 +303,7 @@ def candidate_models() -> list[NgramModel | RepeatModel]:
     ]
 
 
-Model = NgramModel | RepeatModel
+type Model = NgramModel | RepeatModel
 
 
 # --- the saved model
