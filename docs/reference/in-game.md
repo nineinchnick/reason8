@@ -219,17 +219,23 @@ In CI
   g++, and again under the address and undefined behaviour sanitizers
   ([`ci.yml`](../../.github/workflows/ci.yml)). When a file under `ai/` or
   `.github/` changed, it also builds the whole library with `build.sh`, for
-  Linux and for Windows; otherwise the two builds are skipped, which does not
-  hold a pull request back; a run started by hand builds both. The tests take
-  under 3 minutes, each build 6 to 10 on the runner's four cores, nearly all
-  of it compiling BARb. BARb's jsoncpp for the tests comes with the engine's
-  sources, which are kept in a cache from `build.sh --sources-only`, before
-  any file of ours goes into them, and fetched again when `build.sh` changes;
-  the toolchain and the Windows image download in 10 s and are not cached. The
-  vectors are the committed ones, which the Python tests hold to what the
-  exports write. On the runner the Windows tests are compiled but not run. CI
-  plays no game: a library that builds and passes its tests can still play
-  badly, which only games show ([`evaluation.md`](evaluation.md)).
+  Linux and for Windows. Otherwise CI skips both builds. A run started by hand
+  builds both.
+
+  On a cold build the runner spends most of its time compiling BARb. Each
+  native job keeps a separate `ccache` of compiler outputs. When files in
+  `ai/native` change, CI restores the latest cache for that job and toolchain
+  when available. `ccache` checks the compiler, flags, source and headers
+  before reusing an object. CI still links the programs and runs the tests.
+  The Windows build shares the cache through its mounted work directory. The
+  runner compiles the Windows tests but cannot run them.
+
+  CI caches the engine sources separately, including BARb's jsoncpp for the
+  tests. It saves them after `build.sh --sources-only`, before adding our
+  files, and fetches them again when `build.sh` changes. CI downloads the
+  toolchain and Windows image on each build. The Python tests check that the
+  committed vectors match the exports. CI plays no games, so it cannot check
+  how well the library plays ([`evaluation.md`](evaluation.md)).
 
 The command governor
 

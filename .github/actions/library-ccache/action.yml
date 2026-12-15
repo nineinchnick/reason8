@@ -1,0 +1,31 @@
+name: Cache native compilations
+description: Reuse unchanged objects across clean builds with the same toolchain.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up ccache
+      id: setup
+      shell: bash
+      run: |
+        sudo apt-get install -y ccache
+        {
+          echo "CCACHE_DIR=$HOME/native/ccache"
+          echo "CCACHE_MAXSIZE=256M"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+
+        toolchain=${{ hashFiles('ai/native/build.sh', 'ai/native/toolchain.lock') }}
+        if [ "${{ github.job }}" = library-tests ]; then
+          toolchain=$(sha256sum "$(command -v g++)" | cut -d' ' -f1)
+        fi
+        echo "prefix=ccache-${{ github.job }}-$toolchain-" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        path: ~/native/ccache
+        key: ${{ steps.setup.outputs.prefix }}${{ hashFiles('ai/native/**') }}
+        restore-keys: ${{ steps.setup.outputs.prefix }}
+    - shell: bash
+      run: ccache --zero-stats
