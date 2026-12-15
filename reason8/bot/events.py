@@ -39,6 +39,21 @@ SUFFIX = ".jsonl"
 #: The library's own list (``REASON8_EVENT_KINDS``), which a test checks this one against.
 NATIVE_HEADER = Path(__file__).resolve().parents[2] / "ai" / "native" / "Events.h"
 
+GOVERNOR_COUNTERS = (
+    "seen",
+    "sent_at_once",
+    "sent_later",
+    "deferred",
+    "collapsed",
+    "withdrawn",
+    "expired",
+    "dropped",
+    "failed",
+    "actions",
+    "worst_delay",
+    "held",
+)
+
 #: Every kind of line and its fields, as the library writes them.
 KINDS: dict[str, tuple[str, ...]] = {
     "file": ("schema", "short_name", "engine", "built_for", "started", "pid", "cap_bytes"),
@@ -70,34 +85,12 @@ KINDS: dict[str, tuple[str, ...]] = {
     "governor_minute": (
         "minute",
         "part",
-        "seen",
-        "sent_at_once",
-        "sent_later",
-        "deferred",
-        "collapsed",
-        "withdrawn",
-        "expired",
-        "dropped",
-        "failed",
-        "actions",
-        "worst_delay",
-        "held",
+        *GOVERNOR_COUNTERS,
         "action_frames",
         "by_recipient",
     ),
     "governor_total": (
-        "seen",
-        "sent_at_once",
-        "sent_later",
-        "deferred",
-        "collapsed",
-        "withdrawn",
-        "expired",
-        "dropped",
-        "failed",
-        "actions",
-        "worst_delay",
-        "held",
+        *GOVERNOR_COUNTERS,
         "by_topic",
         "not_governed",
     ),
