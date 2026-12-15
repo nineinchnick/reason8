@@ -37,6 +37,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -110,7 +111,7 @@ struct GestureState {
 	int gone = 0;
 };
 
-std::string Base64(const std::vector<std::uint8_t>& bytes)
+std::string Base64(std::span<const std::uint8_t> bytes)
 {
 	static const char* const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	std::string text;
@@ -631,7 +632,7 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<int> enemies(MAX_UNITS);
 		enemies.resize(std::min(engine->getEnemyUnitsInRadarAndLos(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
-		for (const std::vector<int>& units : {friends, enemies}) {
+		for (const auto units : {std::span<const int>(friends), std::span<const int>(enemies)}) {
 			for (const int unitId : units) {
 				const float health = engine->Unit_getHealth(Id(), unitId);
 				const int defId = engine->Unit_getDef(Id(), unitId);
@@ -1321,9 +1322,9 @@ private:
 		if (found == held.end()) {
 			return;
 		}
-		const std::pair<int, int> key{found->second.decided, found->second.gesture};
+		const auto [decision, gesture] = found->second;
 		held.erase(found);
-		const auto state = gestureStates.find(key);
+		const auto state = gestureStates.find({decision, gesture});
 		if (state == gestureStates.end()) {
 			return;
 		}
@@ -1340,8 +1341,8 @@ private:
 			return;
 		}
 		Event(events::Kind::general_gesture_resolved)
-			.Int("decision", key.first)
-			.Int("gesture", key.second)
+			.Int("decision", decision)
+			.Int("gesture", gesture)
 			.Int("held", counts.held)
 			.Int("sent_later", counts.sentLater)
 			.Int("replaced", counts.replaced)

@@ -2472,7 +2472,7 @@ private:
 				|| (mobile && !terrain->CanReachAtSafe2(unit, at, buildDistance))) {
 				continue;
 			}
-			springai::FeatureDef* featureDef = feature->GetDef();
+			const std::unique_ptr<springai::FeatureDef> featureDef(feature->GetDef());
 			if (featureDef == nullptr) {
 				continue;
 			}
@@ -2481,7 +2481,6 @@ private:
 				: featureDef->IsReclaimable()
 					&& (featureDef->GetContainedResource(metalResource) >= 1.f
 						|| featureDef->GetContainedResource(energyResource) >= 1.f);
-			delete featureDef;
 			if (fits) {
 				add(id, at, name, resurrect ? Command::RESURRECT : Command::RECLAIM);
 			}
