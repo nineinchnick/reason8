@@ -1,0 +1,145 @@
+{
+ "format": "reason8.army-general/2",
+ "cell": 1024,
+ "side": 12,
+ "classes": [
+  "raider",
+  "assault",
+  "artillery",
+  "antiair",
+  "support",
+  "air",
+  "naval"
+ ],
+ "horizons": [
+  900,
+  1800,
+  3600
+ ],
+ "played_horizon": 1800,
+ "settings": {
+  "cell": 1024,
+  "tick_frames": 900,
+  "last_frame": 32400,
+  "end_frame": 36000,
+  "horizon_frames": 3600,
+  "debounce_frames": 150,
+  "snapshot_frames": 150,
+  "arrival_frames": 450,
+  "arrival_share": 0.15,
+  "arrival_metal": 300,
+  "big_metal": 2000,
+  "loss_frames": 1800,
+  "damage_frames": 900,
+  "event_frames": 2700,
+  "event_half_life_frames": 900
+ },
+ "moment_kinds": [
+  "ping",
+  "help",
+  "threat",
+  "big",
+  "loss",
+  "sighting",
+  "arrival"
+ ],
+ "channels": {
+  "cells": [
+   "own_army",
+   "own_scouts",
+   "ally_army",
+   "ally_structures",
+   "enemy_army",
+   "enemy_structures",
+   "lost_metal",
+   "own_structures",
+   "ally_extractors",
+   "damaged",
+   "enemy_radar",
+   "enemy_players",
+   "own_builders",
+   "own_commander",
+   "own_extractors",
+   "own_share",
+   "event_ping",
+   "event_help",
+   "event_threat",
+   "event_ally_threat",
+   "event_big",
+   "event_loss",
+   "event_sighting",
+   "event_arrival",
+   "own_raider",
+   "own_assault",
+   "own_artillery",
+   "own_antiair",
+   "own_support",
+   "own_air",
+   "own_naval",
+   "ally_raider",
+   "ally_assault",
+   "ally_artillery",
+   "ally_antiair",
+   "ally_support",
+   "ally_air",
+   "ally_naval",
+   "enemy_raider",
+   "enemy_assault",
+   "enemy_artillery",
+   "enemy_antiair",
+   "enemy_support",
+   "enemy_air",
+   "enemy_naval"
+  ],
+  "static": [
+   "on_map",
+   "x",
+   "z",
+   "front",
+   "own_start",
+   "ally_starts",
+   "across_start",
+   "enemy_starts",
+   "metal_spots"
+  ],
+  "global": [
+   "minute",
+   "army_metal",
+   "army_units",
+   "scout_metal",
+   "tick",
+   "ping",
+   "help",
+   "threat",
+   "big",
+   "loss",
+   "sighting",
+   "arrival",
+   "hidden"
+  ]
+ },
+ "general": {
+  "file": "general.onnx",
+  "inputs": [
+   "inputs",
+   "on_map"
+  ],
+  "outputs": [
+   "log_shares"
+  ],
+  "sha256": "4b7b6542a69351bb067fd808741707d57971c559be2f57459361c9906db3e05b"
+ },
+ "unit_classes": {
+  "file": "unit_classes.json",
+  "sha256": "06148cf9c011768339b50f85732e70e11a7c663c085aa7e24b922bcf6c44877b"
+ },
+ "maps": {
+  "file": "maps.json",
+  "sha256": "2a74b6e497445080e1dcebc81cfc63c55d8a4f9863f3d632fc38a3bf58c316d3"
+ },
+ "vectors": {
+  "file": "vectors.json",
+  "sha256": "4134ad404e019d9ab92b6aa116a43e92f61cac0dbc4d23c3e9ad2d5fe85d28e7",
+  "tolerance": 0.0001
+ }
+}

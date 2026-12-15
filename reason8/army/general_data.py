@@ -1,0 +1,48 @@
+"""Queries shared by general training and live input checks."""
+
+from pathlib import Path
+
+from reason8.context import views_sql
+from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
+from reason8.replays.replay import GAME_SPEED
+
+SQL = Path(__file__).parent / "sql" / "general"
+SECOND = GAME_SPEED
+#: Map units per cell: divides all three maps of the games (6144, 8192, 10240, 12288),
+#: about one fight's area (threats within 800 units are one threat).
+CELL = 1024
+HORIZONS = (0, 30 * SECOND, 60 * SECOND, 120 * SECOND)
+TICK = 30 * SECOND
+LAST_MOMENT = 18 * 60 * SECOND
+END = LAST_MOMENT + HORIZONS[-1]
+MOMENT_KINDS = ("ping", "help", "threat", "big", "loss", "sighting", "arrival")
+SETTINGS = {
+    "cell": CELL,
+    "tick_frames": TICK,
+    "last_frame": LAST_MOMENT,
+    "end_frame": END,
+    "horizon_frames": HORIZONS[-1],
+    "debounce_frames": 5 * SECOND,
+    "snapshot_frames": 5 * SECOND,
+    "arrival_frames": 15 * SECOND,
+    "arrival_share": 0.15,
+    "arrival_metal": 300,
+    "big_metal": 2000,
+    "loss_frames": 60 * SECOND,
+    "damage_frames": 30 * SECOND,
+    "event_frames": 90 * SECOND,
+    "event_half_life_frames": 30 * SECOND,
+}
+FILES = (
+    "01_timelines.sql",
+    views_sql.SHARED_SQL / "lives.sql",
+    "02_army.sql",
+    "03_snapshots.sql",
+    "04_events.sql",
+    "05_moments.sql",
+    views_sql.SHARED_SQL / "lives.sql",
+    views_sql.SHARED_SQL / "enemy_sightings.sql",
+    ARMY_VIEWS / "radar_error.sql",
+    "06_cells.sql",
+    "07_targets.sql",
+)
