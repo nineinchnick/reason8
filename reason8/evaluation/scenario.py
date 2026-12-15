@@ -64,7 +64,7 @@ from pathlib import Path
 
 from reason8.bot import events as bot_events
 from reason8.bot.game import FRAMES_PER_MINUTE, SIDES, ai_fields, ai_options, parse_options
-from reason8.evaluation.games import parse_seeds
+from reason8.evaluation.games import available_gigabytes, parse_seeds
 from reason8.game.maps import encode_option
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
@@ -614,18 +614,6 @@ def spread_text(table: Mapping[str, Mapping]) -> str:
 def scenario_names() -> list[str]:
     """The scenarios of the repo, by name."""
     return sorted(path.stem for path in SCENARIO_DIR.glob("*.toml"))
-
-
-def available_gigabytes() -> float | None:
-    """The memory the system says is available, or None where it does not say (not Linux)."""
-    try:
-        text = Path("/proc/meminfo").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) / 1024**2
-    return None
 
 
 def wait_for_memory(gigabytes: float, log=print, sleep=time.sleep) -> None:
