@@ -562,6 +562,32 @@ def test_features_reclaim_and_work(tmp_path):
     )
 
 
+@pytest.mark.parametrize("made_frame", [10, 20])
+def test_resurrection_only_ends_the_matching_feature_life(made_frame):
+    created = {"t": "fcreated", "id": 6, "d": WRECK, "x": 1, "z": 2, "metal": 30, "energy": 10}
+    destroyed = {"t": "fdestroyed", "id": 6, "metal": 15, "energy": 5, "reclaim_left": 0.5}
+    records = [
+        header(6),
+        {**created, "f": 0},
+        {**destroyed, "f": 5},
+        {**created, "f": 10},
+        event("created", made_frame, 12, BOT, 1, 1, 2, rez=6),
+        {**destroyed, "f": 20},
+        {**created, "f": 25},
+        {**destroyed, "f": 30, "metal": 0, "energy": 0, "reclaim_left": 0},
+        {**created, "f": 35},
+    ]
+    features = tables.to_tables(records, "game")["features"]
+    assert features.select(
+        "created_frame", "destroyed_frame", "metal_left", "energy_left", "reclaim_left", "end"
+    ).rows() == [
+        (0, 5, 15, 5, 0.5, "destroyed"),
+        (10, 20, 15, 5, 0.5, "resurrected"),
+        (25, 30, 0, 0, 0, "reclaimed"),
+        (35, None, None, None, None, None),
+    ]
+
+
 def test_format_5_tables_read_with_format_6(tmp_path):
     """Tables written before format 6 have no feature, reclaim and work files and fewer
     event columns; they read with the tables of format 6 games as empty ones."""
