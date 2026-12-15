@@ -47,7 +47,7 @@ def test_earth_movers_distance_is_how_far_the_metal_moves():
     there[1, 0] = 0.5
     there[1, 2] = 0.5
     result = general.earth_movers(here, there, distances)
-    assert torch.allclose(result, torch.tensor([0.0, 1024.0]), atol=5)
+    torch.testing.assert_close(result, torch.tensor([0.0, 1024.0]), rtol=1e-5, atol=5)
 
 
 def test_only_simultaneous_triggers_set_the_first_moments_kinds():

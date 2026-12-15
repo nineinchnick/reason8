@@ -45,7 +45,7 @@ def test_attention_keeps_the_outputs_shapes(directory):  # noqa: F811
 
 
 @pytest.mark.parametrize(("nearest", "spots"), [(0, 0), (8, 0), (8, 3)])
-def test_an_entity_that_is_not_there_changes_nothing(directory, nearest, spots):  # noqa: F811
+def test_an_entity_that_is_not_there_changes_nothing(directory, nearest, spots, subtests):  # noqa: F811
     model, batch, _ = model_and_batch(directory, 2, nearest=nearest, spots=spots)
     with torch.no_grad():
         before = model(batch)
@@ -67,12 +67,14 @@ def test_an_entity_that_is_not_there_changes_nothing(directory, nearest, spots):
     with torch.no_grad():
         after = model(changed)
     for name in ("what", "stop", "facing", "target", "spot", "anchor", "given"):
-        assert torch.allclose(before[name], after[name], atol=1e-5), name
+        with subtests.test(output=name):
+            torch.testing.assert_close(after[name], before[name], rtol=1e-5, atol=1e-5)
     present = ~absent_units
     units = slice(2, 2 + samples.MAX_UNITS)
-    assert torch.allclose(
+    torch.testing.assert_close(
         before["anchor_entities"][:, units][present],
         after["anchor_entities"][:, units][present],
+        rtol=1e-5,
         atol=1e-5,
     )
 
@@ -87,7 +89,12 @@ def test_entities_see_each_other_only_with_attention(directory):  # noqa: F811
             torso, entities = model.encode(changed)
             _, unchanged = model.encode(batch)
         first_after, first_before = entities["units"][:, 0], unchanged["units"][:, 0]
-        assert torch.allclose(model.entities(changed)["units"][:, 0], before)
+        torch.testing.assert_close(
+            model.entities(changed)["units"][:, 0],
+            before,
+            rtol=1e-5,
+            atol=1e-8,
+        )
         assert (not torch.allclose(first_after, first_before)) == sees
 
 
@@ -130,7 +137,7 @@ def test_entity_size_must_split_into_heads():
         network.Policy(shape)
 
 
-def test_the_nearest_entities_attend_as_all_would(directory):  # noqa: F811
+def test_the_nearest_entities_attend_as_all_would(directory, subtests):  # noqa: F811
     # the synthetic samples have 20 units, 30 features and 10 spots: 60 entities
     every, batch, _ = model_and_batch(directory, 2)
     nearest, _, _ = model_and_batch(directory, 2, nearest=60)
@@ -138,7 +145,8 @@ def test_the_nearest_entities_attend_as_all_would(directory):  # noqa: F811
     with torch.no_grad():
         expected, found = every(batch), nearest(batch)
     for name in ("what", "target", "spot", "anchor", "given"):
-        assert torch.allclose(expected[name], found[name], atol=1e-5), name
+        with subtests.test(output=name):
+            torch.testing.assert_close(found[name], expected[name], rtol=1e-5, atol=1e-5)
 
 
 def test_an_entity_beyond_the_nearest_is_not_attended_to(directory):  # noqa: F811
@@ -152,8 +160,13 @@ def test_an_entity_beyond_the_nearest_is_not_attended_to(directory):  # noqa: F8
         _, after = model.encode(changed)
     others = torch.ones_like(before["units_present"])
     others[rows, farthest] = False
-    assert torch.allclose(before["units"][others], after["units"][others], atol=1e-6)
-    assert torch.allclose(before["spots"], after["spots"], atol=1e-6)
+    torch.testing.assert_close(
+        before["units"][others],
+        after["units"][others],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    torch.testing.assert_close(before["spots"], after["spots"], rtol=1e-5, atol=1e-6)
     assert not torch.allclose(before["units"][rows, farthest], after["units"][rows, farthest])
 
 

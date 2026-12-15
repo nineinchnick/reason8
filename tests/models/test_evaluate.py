@@ -22,7 +22,13 @@ def test_trivial_models():
     training = [opening(1), opening(2, ("armmex", "armmex", "armmex", "armlab"))]
     uniform = NgramModel("uniform", ()).fit(training)
     scores = score(uniform, [opening(3)])
-    assert np.allclose(scores.log_loss, math.log(len(uniform.vocabulary)))
+    np.testing.assert_allclose(
+        scores.log_loss,
+        math.log(len(uniform.vocabulary)),
+        rtol=1e-5,
+        atol=1e-8,
+        equal_nan=False,
+    )
     assert not scores.top1.any()  # every unit ties, and ties count against the model
 
     repeat = RepeatModel().fit(training)
@@ -80,8 +86,15 @@ def test_score_probabilities_scores_like_score():
         expected.step_indices,
         expected.groups,
     )
-    for name in ("top1", "top3", "log_loss"):
-        assert np.allclose(getattr(scores, name), getattr(expected, name))
+    np.testing.assert_array_equal(scores.top1, expected.top1)
+    np.testing.assert_array_equal(scores.top3, expected.top3)
+    np.testing.assert_allclose(
+        scores.log_loss,
+        expected.log_loss,
+        rtol=1e-5,
+        atol=1e-8,
+        equal_nan=False,
+    )
     assert paired_difference(scores, expected, np.ones(len(rows), dtype=bool), 20) == (0.0, 0.0)
     low, high = paired_difference(
         scores, expected, np.ones(len(rows), dtype=bool), 20, metric="log_loss"

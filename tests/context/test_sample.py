@@ -4,6 +4,7 @@ import json
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from reason8 import cli
 from reason8.context import sample
@@ -42,7 +43,7 @@ def test_draw_takes_the_counts_of_ok_games_per_map():
 def test_draw_depends_on_the_seed_not_on_the_order_of_the_rows():
     counts = {"Map A": 10, "Map B": 5}
     first = sample.draw(games(), counts, seed=1)
-    assert first.equals(sample.draw(games().reverse(), counts, seed=1))
+    assert_frame_equal(first, sample.draw(games().reverse(), counts, seed=1), check_exact=True)
     assert not first.equals(sample.draw(games(), counts, seed=2))
 
 
@@ -107,7 +108,7 @@ def test_the_command_writes_the_sample_and_how_it_was_drawn(tmp_path, capsys):
         excluded={excluded_name},
         clean_match_ids=clean_ids,
     )
-    assert drawn.equals(expected)
+    assert_frame_equal(drawn, expected, check_exact=True)
     assert unclean not in drawn["match_id"].to_list()
     description = json.loads((tmp_path / "logs" / "sample.json").read_text())
     assert description["format"] == sample.FORMAT

@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import onnx
+import pytest
 
 from reason8.policy import export
 
@@ -10,10 +11,15 @@ def test_vectors_hold_for_their_file():
     assert export.check_vectors(export.VECTORS)
 
 
-def test_file_evaluates_to_the_same_logits(tmp_path):
-    model, inputs = export.synthetic_model(seed=3)
+@pytest.mark.parametrize(
+    ("attention", "skill_quantiles"),
+    [(False, {"0.9": 45.5}), (True, {})],
+    ids=["plain", "attention"],
+)
+def test_file_evaluates_to_the_same_logits(tmp_path, attention, skill_quantiles):
+    model, inputs = export.synthetic_model(seed=3, attention=attention)
     path = tmp_path / "policy.r8onnx"
-    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {"0.9": 45.5}})
+    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": skill_quantiles})
     policy = export.OnnxPolicy.load(path)
     batch = export.synthetic_batch(inputs, 3, seed=4)
     expected = export.decision_vectors(model, batch, orders=2)
@@ -22,9 +28,16 @@ def test_file_evaluates_to_the_same_logits(tmp_path):
             {name: batch[name][sample : sample + 1] for name in export.SAMPLE_ARRAYS},
             written["orders"],
         )
-        for first, second in zip(written["orders"], got, strict=True):
+        for expected_order, actual_order in zip(written["orders"], got, strict=True):
             for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
-                assert np.allclose(first[head], second[head], rtol=1e-3, atol=1e-3), head
+                np.testing.assert_allclose(
+                    actual_order[head],
+                    expected_order[head],
+                    rtol=1e-3,
+                    atol=1e-3,
+                    equal_nan=False,
+                    err_msg=head,
+                )
 
 
 def test_header_names_the_inputs(tmp_path):
@@ -71,20 +84,3 @@ def test_attention_vectors_hold_for_their_file():
         "attention_layers"
     ]
     assert export.check_vectors(export.ATTENTION_VECTORS)
-
-
-def test_a_file_with_attention_evaluates_to_the_same_logits(tmp_path):
-    model, inputs = export.synthetic_model(seed=3, attention=True)
-    path = tmp_path / "policy.r8onnx"
-    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
-    policy = export.OnnxPolicy.load(path)
-    batch = export.synthetic_batch(inputs, 3, seed=4)
-    expected = export.decision_vectors(model, batch, orders=2)
-    for sample, written in enumerate(expected):
-        got = policy.evaluate_decision(
-            {name: batch[name][sample : sample + 1] for name in export.SAMPLE_ARRAYS},
-            written["orders"],
-        )
-        for first, second in zip(written["orders"], got, strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
-                assert np.allclose(first[head], second[head], rtol=1e-3, atol=1e-3), head

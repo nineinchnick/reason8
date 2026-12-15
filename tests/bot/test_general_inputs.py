@@ -21,7 +21,7 @@ def logged_grid(moment: int, values: np.ndarray) -> events.Event:
 def test_a_logged_grid_decodes_to_its_half_precision_values():
     values = np.linspace(-2, 2, len(general.CHANNELS) * general.CELLS).astype(np.float32)
     decoded = general_inputs.decode(logged_grid(900, values).grid)
-    assert np.allclose(decoded, values, atol=2e-3)
+    np.testing.assert_allclose(decoded, values, rtol=1e-5, atol=2e-3, equal_nan=False)
 
 
 def test_moments_are_matched_by_tick_and_by_stretch():
@@ -128,6 +128,12 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     result = general_inputs.GameTables.run(game, tmp_path, decisions, [], {4})
     assert result["queried"]["frame"].max() == span
     grids = result["inputs"].reshape(2, len(general.CHANNELS), general.CELLS)
-    assert np.allclose(grids[:, general.CHANNELS.index("minute"), 0], [0.90, 1.05], atol=0.001)
+    np.testing.assert_allclose(
+        grids[:, general.CHANNELS.index("minute"), 0],
+        [0.90, 1.05],
+        rtol=1e-5,
+        atol=0.001,
+        equal_nan=False,
+    )
     army = grids[:, general.CHANNELS.index("own_army")]
     assert (army[:, 0] == 0).all() and (army[:, 1] > 0).all()

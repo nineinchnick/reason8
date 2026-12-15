@@ -4,6 +4,7 @@ import numpy as np
 import polars as pl
 import torch
 from polars import col
+from polars.testing import assert_series_equal
 
 from reason8.context import views_sql
 from tools.army_clock import windows
@@ -67,7 +68,7 @@ def test_switch_ranking_is_conditional_on_proposed_moves():
     a, cuts = evaluate(train, probabilities, train, probabilities)
     b, other = evaluate(train, probabilities, changed, probabilities)
     assert cuts == other
-    assert a["calibrated"].equals(b["calibrated"])
+    assert_series_equal(a["calibrated"], b["calibrated"], check_exact=True)
     assert b["ranked"].to_list() == [2, 0, 0]
 
 

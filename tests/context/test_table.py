@@ -5,6 +5,7 @@ import json
 import polars as pl
 import pyarrow.parquet as pq
 import pytest
+from polars.testing import assert_frame_equal
 
 from reason8.context import builders, check, table
 from reason8.game.maps import parse_map_list
@@ -211,7 +212,7 @@ def test_with_spawn_positions_take_the_start_from_the_commander():
         (900.0, 9100.0, "P2", "air", 1, True),
         (3000.0, 7000.0, "P1", "front", 0, True),
     ]
-    assert table.with_spawn_positions(orders, spawns, {}).equals(orders)
+    assert_frame_equal(table.with_spawn_positions(orders, spawns, {}), orders, check_exact=True)
 
 
 def test_with_times():
@@ -514,10 +515,10 @@ def test_load_builder_steps(tmp_path):
     assert set(steps.groups) == {"history", *table.GROUPS}
     assert builder_measure.load_builder_steps(out, match_ids={8}).frame.is_empty()
     kept = builder_measure.load_builder_steps(out, match_ids={7})
-    assert kept.frame.equals(steps.frame)
+    assert_frame_equal(kept.frame, steps.frame, check_exact=True)
     assert steps.frame["player_slot"].n_unique() > 1
     selected = builder_measure.load_builder_steps(out, player_keys={(7, 0), (8, 1)})
-    assert selected.frame.equals(first)
+    assert_frame_equal(selected.frame, first, check_exact=True)
     assert builder_measure.load_builder_steps(out, player_keys=set()).frame.is_empty()
     mask = builder_measure.mask_matrix(
         first, ["armlab", "armmex", "armpw", "reclaim", "<unknown>"], steps.answers
@@ -640,13 +641,15 @@ def test_kept_roles_get_columns_before_the_tables_own(tmp_path):
     assert "own_done_zzz" in check.load_rows(out).columns
 
 
-def test_worker_processes_build_the_same_table(tmp_path):
+def test_worker_processes_build_the_same_table(tmp_path, subtests):
     here, _ = build(tmp_path / "here", SAMPLE)
     there, manifest = build(tmp_path / "there", SAMPLE, workers=2)
     assert manifest["counts"]["jobs_to_army_units_only"] == 1
     for name in ("train", "validation", "test", "games", "builder_types"):
-        rows = pl.read_parquet(there / f"{name}.parquet")
-        assert rows.equals(pl.read_parquet(here / f"{name}.parquet"), null_equal=True), name
+        with subtests.test(table=name):
+            rows = pl.read_parquet(there / f"{name}.parquet")
+            expected = pl.read_parquet(here / f"{name}.parquet")
+            assert_frame_equal(rows, expected, check_exact=True)
 
 
 def test_split_parts_reads_each_part_once_into_every_target(tmp_path):

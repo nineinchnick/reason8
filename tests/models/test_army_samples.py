@@ -102,14 +102,16 @@ def test_scaled_pointers_scales_army_dot_products_and_preserves_legacy_shapes():
         out_unscaled = unscaled(batch)
         out_scaled = scaled(batch)
     factor = scaled.shape.query**-0.5
-    assert torch.allclose(
+    torch.testing.assert_close(
         out_scaled["threat"][batch["threats_mask"]],
         out_unscaled["threat"][batch["threats_mask"]] * factor,
+        rtol=1e-5,
         atol=1e-5,
     )
-    assert torch.allclose(
+    torch.testing.assert_close(
         out_scaled["anchor"][out_unscaled["anchor_valid"]],
         out_unscaled["anchor"][out_unscaled["anchor_valid"]] * factor,
+        rtol=1e-5,
         atol=1e-5,
     )
     legacy_json = unscaled.shape.to_json()

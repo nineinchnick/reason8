@@ -301,17 +301,17 @@ def test_weighted_cross_entropy_and_bce_match_reference():
     per_item = torch.nn.functional.cross_entropy(logits[where], labels[where], reduction="none")
     w_valid = weights[where]
     ref = (per_item * w_valid).sum() / w_valid.sum()
-    assert torch.allclose(loss, ref)
+    torch.testing.assert_close(loss, ref, rtol=1e-5, atol=1e-8)
 
     (grad,) = torch.autograd.grad(loss, logits, retain_graph=True)
     (ref_grad,) = torch.autograd.grad(ref, logits)
-    assert torch.allclose(grad, ref_grad)
+    torch.testing.assert_close(grad, ref_grad, rtol=1e-5, atol=1e-8)
 
     # Constant weight 1.0 matches unweighted path identically.
     ones = torch.ones_like(weights)
     unweighted, _ = training._cross_entropy(logits, labels, where)
     ones_loss, _ = training._cross_entropy(logits, labels, where, ones)
-    assert torch.allclose(ones_loss, unweighted)
+    torch.testing.assert_close(ones_loss, unweighted, rtol=1e-5, atol=1e-8)
 
     # Empty mask yields 0 loss and 0 gradient.
     empty = torch.zeros_like(where)
@@ -329,7 +329,7 @@ def test_weighted_cross_entropy_and_bce_match_reference():
         stop_logits[where], stop_labels[where], reduction="none"
     )
     ref_bce = (per_bce * w_valid).sum() / w_valid.sum()
-    assert torch.allclose(bce, ref_bce)
+    torch.testing.assert_close(bce, ref_bce, rtol=1e-5, atol=1e-8)
 
 
 def test_kl_divergence_and_combine_losses():

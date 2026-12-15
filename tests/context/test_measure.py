@@ -46,7 +46,13 @@ def test_tree_model_learns_from_context(monkeypatch):
     assert windy.classes == ["armmex", "armsolar", "armwin"]
     assert windy.vocabulary == ["armmex", "armrare", "armsolar", "armwin", UNKNOWN]
     probabilities = windy.probabilities(held_out)
-    assert np.allclose(probabilities.sum(axis=1), 1.0)
+    np.testing.assert_allclose(
+        probabilities.sum(axis=1),
+        1.0,
+        rtol=1e-5,
+        atol=1e-8,
+        equal_nan=False,
+    )
     assert (probabilities > 0).all()  # the rare unit and unknown units share the last class
     plain_scores, wind_scores = plain.score(held_out), windy.score(held_out)
     second = held_out["step_idx"].to_numpy() == 1
@@ -79,8 +85,14 @@ def test_mask_rescales_what_a_builder_can_give():
     probabilities = np.array([[0.5, 0.3, 0.2], [0.5, 0.3, 0.2]])
     mask = np.array([[True, False, True], [True, True, True]])
     masked, removed = builder_measure.apply_mask(probabilities, mask)
-    assert np.allclose(masked, [[0.5 / 0.7, 0.0, 0.2 / 0.7], [0.5, 0.3, 0.2]])
-    assert np.allclose(removed, [0.3, 0.0])
+    np.testing.assert_allclose(
+        masked,
+        [[0.5 / 0.7, 0.0, 0.2 / 0.7], [0.5, 0.3, 0.2]],
+        rtol=1e-5,
+        atol=1e-8,
+        equal_nan=False,
+    )
+    np.testing.assert_allclose(removed, [0.3, 0.0], rtol=1e-5, atol=1e-8, equal_nan=False)
 
 
 def test_builder_variants():
