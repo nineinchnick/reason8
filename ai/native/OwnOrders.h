@@ -59,8 +59,8 @@ inline int FeatureCommandTarget(Command command, int featureId, int unitLimit)
 	if (command == Command::RECLAIM) {
 		return featureId;
 	}
-	if (command != Command::RESURRECT || unitLimit <= 0 ||
-			featureId > std::numeric_limits<int>::max() - unitLimit) {
+	if (command != Command::RESURRECT || unitLimit <= 0
+			|| featureId > std::numeric_limits<int>::max() - unitLimit) {
 		return -1;
 	}
 	return unitLimit + featureId;
@@ -333,8 +333,13 @@ inline bool RecoveryMatches(const OwnOrder& order, int command, const float* com
 		case Command::RECLAIM_UNIT: return commandParameters[0] == order.targetId;
 		case Command::RECLAIM:
 		case Command::RESURRECT: return commandParameters[0] == unitLimit + order.targetId;
-		default: return false;
+		case Command::BUILD:
+		case Command::GUARD:
+		case Command::FIGHT:
+		case Command::WAIT:
+			break;
 	}
+	return false;
 }
 
 inline OwnOrder* StartedSite(OwnOrder& first, std::vector<OwnOrder>& batch, SiteCommand created,

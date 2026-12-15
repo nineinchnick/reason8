@@ -244,9 +244,7 @@ public:
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), "team_pings");
 		const bool wanted = option == nullptr || *option == '\0' ? PINGS_DEFAULT_ON : std::strcmp(option, "off") != 0;
 		if (!wanted) {
-			PingLog("off (the AI option team_pings)");
-			Event(events::Kind::pings_state).Bool("on", false).Str("text", "off (the AI option team_pings)");
-			return false;
+			return ReportPingState(false, "off (the AI option team_pings)");
 		}
 		const char* script = engine->Game_getSetupScript(Id());
 		allyTeam = engine->Game_getMyAllyTeam(Id());
@@ -257,22 +255,19 @@ public:
 			});
 		switch (seen) {
 			case PingHost::ALLIES:
-				PingLog("on: the markers are the AI's host's, a player of this ally team, and its allies see them");
-				Event(events::Kind::pings_state).Bool("on", true).Str("text", "on: the markers are the AI's host's, a player of this ally team, and its allies see them");
-				return true;
+				return ReportPingState(true,
+					"on: the markers are the AI's host's, a player of this ally team, and its allies see them");
 			case PingHost::SPECTATORS:
-				PingLog("on: the markers are the AI's host's, a spectator, and only spectators see them");
-				Event(events::Kind::pings_state).Bool("on", true).Str("text", "on: the markers are the AI's host's, a spectator, and only spectators see them");
-				return true;
+				return ReportPingState(true,
+					"on: the markers are the AI's host's, a spectator, and only spectators see them");
 			case PingHost::ENEMIES:
-				PingLog("off: the AI's host plays in another ally team, which would see the markers");
-				Event(events::Kind::pings_state).Bool("on", false).Str("text", "off: the AI's host plays in another ally team, which would see the markers");
-				return false;
-			default:
-				PingLog("off: the start script does not say who hosts the AI, so who would see the markers is not known");
-				Event(events::Kind::pings_state).Bool("on", false).Str("text", "off: the start script does not say who hosts the AI, so who would see the markers is not known");
-				return false;
+				return ReportPingState(false,
+					"off: the AI's host plays in another ally team, which would see the markers");
+			case PingHost::UNKNOWN:
+				break;
 		}
+		return ReportPingState(false,
+			"off: the start script does not say who hosts the AI, so who would see the markers is not known");
 	}
 
 	/* Whether it follows the threats to the team, and whether the army model
@@ -1059,6 +1054,13 @@ private:
 			.Int("structures_lost", tally.structuresLost)
 			.Num("enemy_lost", tally.enemyLost)
 			.End();
+	}
+
+	bool ReportPingState(bool enabled, const std::string& reason) const
+	{
+		PingLog(reason);
+		Event(events::Kind::pings_state).Bool("on", enabled).Str("text", reason);
+		return enabled;
 	}
 
 	void PingLog(const std::string& text) const
