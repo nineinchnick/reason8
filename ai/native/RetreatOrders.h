@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace reason8::retreat {
 
@@ -35,9 +36,19 @@ class Orders {
 public:
 	std::vector<Gesture::Order> Start(ArmyControl& control, const Gesture& gesture, int frame)
 	{
-		auto accepted = control.Give(gesture);
-		for (const auto& order : accepted) {
+		for (const auto& order : gesture.orders) {
 			active.emplace(order.unitId, Entry{frame});
+		}
+		auto accepted = control.Give(gesture);
+		std::unordered_set<int> given;
+		given.reserve(accepted.size());
+		for (const auto& order : accepted) {
+			given.insert(order.unitId);
+		}
+		for (const auto& order : gesture.orders) {
+			if (given.count(order.unitId) == 0) {
+				Failed(order.unitId, frame);
+			}
 		}
 		return accepted;
 	}

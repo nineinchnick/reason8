@@ -51,6 +51,9 @@ void TestDispatch()
 	const reason8::Gesture::Order base{1, 50.f, 70.f};
 	EXPECT(orders.Start(control, move, 30).empty());
 	EXPECT(!orders.Contains(1));
+	EXPECT(orders.CoolingDown(1, 30) && orders.CoolingDown(1, 929) && !orders.CoolingDown(1, 930));
+	orders.Forget(1);
+	EXPECT(!orders.CoolingDown(1, 30));
 	control.accept = true;
 	orders.Start(control, move, 45);
 	EXPECT(orders.MoveFailed(control, base, true, 46) < 0);
@@ -78,6 +81,24 @@ void TestDispatch()
 	EXPECT(orders.Failed(1, 1010) == 990);
 	EXPECT(!orders.Contains(1) && orders.CoolingDown(1, 1020));
 	EXPECT(orders.Failed(1, 1021) < 0);
+
+	// Synchronous rejection inside Give must enter active first so OrderRejected
+	// sees the retreat, records the failure once, and starts the 30 s cooldown.
+	struct RejectingControl final : reason8::ArmyControl {
+		std::set<int> units{1};
+		Orders* target = nullptr;
+		int failedSince = -1;
+		const std::set<int>& Units() const override { return units; }
+		std::vector<reason8::Gesture::Order> Give(const reason8::Gesture& gesture) override
+		{
+			failedSince = target->Failed(gesture.orders[0].unitId, 1100);
+			return {};
+		}
+	} rejecting;
+	rejecting.target = &orders;
+	EXPECT(orders.Start(rejecting, move, 1100).empty());
+	EXPECT(rejecting.failedSince == 1100);
+	EXPECT(!orders.Contains(1) && orders.CoolingDown(1, 1100) && !orders.CoolingDown(1, 2000));
 }
 
 void TestCut()
@@ -112,6 +133,13 @@ void Look(UnitHits& hits, int moment, int healthPct)
 
 void TestDamageAndEpisodes()
 {
+	UnitHits onlyHealth;
+	EXPECT(onlyHealth.Empty());
+	onlyHealth.Health(30, 100);
+	EXPECT(!onlyHealth.Empty());
+	onlyHealth.Forget(30 + RECENT_FRAMES + 1);
+	EXPECT(onlyHealth.Empty());
+
 	UnitHits hits;
 	Look(hits, 0, 100);
 	EXPECT(!hits.Hit(0));
