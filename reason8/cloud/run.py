@@ -30,6 +30,7 @@ import json
 import math
 import sys
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -52,10 +53,10 @@ SEND_BATCH_SIZE = 10
 
 def send_messages(sqs: Any, queue_url: str, messages: list[GameMessage]) -> None:
     """Put the messages on the queue, ten per request; raises if any of them was refused."""
-    for start in range(0, len(messages), SEND_BATCH_SIZE):
+    for batch in batched(messages, SEND_BATCH_SIZE, strict=False):
         entries = [
             {"Id": str(index), "MessageBody": message.to_json()}
-            for index, message in enumerate(messages[start : start + SEND_BATCH_SIZE])
+            for index, message in enumerate(batch)
         ]
         response = sqs.send_message_batch(QueueUrl=queue_url, Entries=entries)
         if response.get("Failed"):

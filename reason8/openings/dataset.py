@@ -50,6 +50,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -661,9 +662,9 @@ def build_dataset(
     games: list[dict[str, Any]] = []
     player_parts: list[pl.DataFrame] = []
     part_files: list[Path] = []
-    for start in range(0, len(tasks), _GAMES_PER_PART):
+    for batch in batched(tasks, _GAMES_PER_PART, strict=False):
         players: list[dict[str, Any]] = []
-        for match_id, name in tasks[start : start + _GAMES_PER_PART]:
+        for match_id, name in batch:
             extract = game_and_players(
                 headers[name],
                 match_id,
@@ -683,7 +684,7 @@ def build_dataset(
             if not orders.is_empty():
                 part_files.append(work_dir / "parts" / f"part-{len(part_files):05d}.parquet")
                 orders.write_parquet(part_files[-1])
-        done = min(start + _GAMES_PER_PART, len(tasks))
+        done = len(games)
         if done % 500 < _GAMES_PER_PART or done == len(tasks):
             print(f"{done} of {len(tasks)} replays read", file=sys.stderr)
 

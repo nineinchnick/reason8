@@ -15,6 +15,7 @@ import argparse
 import os
 import threading
 from collections.abc import Callable, Iterable
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -230,8 +231,7 @@ class Bucket:
 
     def delete(self, relative_paths: list[str]) -> None:
         """Delete objects, a thousand per request; raises if any of them could not be deleted."""
-        for start in range(0, len(relative_paths), DELETE_BATCH_SIZE):
-            batch = relative_paths[start : start + DELETE_BATCH_SIZE]
+        for batch in batched(relative_paths, DELETE_BATCH_SIZE, strict=False):
             response = self.client.delete_objects(
                 Bucket=self.name,
                 Delete={"Objects": [{"Key": self.key(path)} for path in batch], "Quiet": True},

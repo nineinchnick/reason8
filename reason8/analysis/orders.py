@@ -48,6 +48,7 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -407,8 +408,7 @@ def day_orders(
     included = sorted(name for name, header in headers.items() if game_exclusion(header) is None)
     frames: list[pl.DataFrame] = []
     spans: list[pl.DataFrame] = []
-    for start in range(0, len(included), chunk):
-        replays = included[start : start + chunk]
+    for replays in batched(included, chunk, strict=False):
         commands = source.scan(tables.COMMANDS, replays).filter(
             pl.col("ai").is_null() | (pl.col("ai") == WIDGET_AI)
         )

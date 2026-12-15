@@ -62,6 +62,7 @@ from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -923,7 +924,7 @@ def chunks(
             : max(1, round(len(match_ids) * share))
         ]
         match_ids = sorted(match_ids[index] for index in kept.tolist())
-    return [match_ids[k : k + games_per_chunk] for k in range(0, len(match_ids), games_per_chunk)]
+    return [list(chunk) for chunk in batched(match_ids, games_per_chunk, strict=False)]
 
 
 def prepare(

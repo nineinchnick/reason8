@@ -12,6 +12,7 @@ import argparse
 import json
 import time
 from collections import Counter
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -125,8 +126,7 @@ def main() -> None:
                     army_samples.SECOND,
                     army_samples.SECOND * army_samples.REMEMBERED_AGE_UNIT,
                 )
-            for offset in range(0, len(games), samples.GAMES_PER_RUN):
-                together = games[offset : offset + samples.GAMES_PER_RUN]
+            for together in batched(games, samples.GAMES_PER_RUN, strict=False):
                 begin = time.monotonic()
                 if is_policy:
                     team_views_sql.load_games(

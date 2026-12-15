@@ -64,6 +64,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -495,8 +496,8 @@ def day_apm(source: tables.Source, chunk: int = REPLAYS_PER_READ) -> dict[str, G
         if game_exclusion(header) is not None
     }
     included = sorted(set(headers) - set(results))
-    for start in range(0, len(included), chunk):
-        stream = event_stream(source, included[start : start + chunk]).collect()
+    for replays in batched(included, chunk, strict=False):
+        stream = event_stream(source, replays).collect()
         for (name,), rows in stream.group_by("replay", maintain_order=True):
             events = list(zip(*(rows[field].to_list() for field in EVENT_FIELDS), strict=True))
             results[name] = game_apm(headers[name], name, events)
