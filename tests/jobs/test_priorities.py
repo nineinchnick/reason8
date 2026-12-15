@@ -143,5 +143,5 @@ def test_a_change_to_a_claimed_job_is_dropped(queue):
     job = Job(id="claimed", name="claimed", command="true")
     queue.add([job])
     queue.claim(job.id)
-    assert queue.update_queued(job.id, lambda queued: None) is None
+    assert queue.update_queued(job.id, lambda _: None) is None
     assert queue.find(job.id)[0] == "running"

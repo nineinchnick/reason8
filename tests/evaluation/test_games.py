@@ -261,7 +261,7 @@ def launches(installed_engine, monkeypatch):
         return {"exit_code": 0, "timed_out": False, "desyncs": 0}
 
     monkeypatch.setattr(evaluation_games.headless_run, "play", launch)
-    monkeypatch.setattr(evaluation_games.tables, "convert", lambda state: None)
+    monkeypatch.setattr(evaluation_games.tables, "convert", lambda _: None)
     return played
 
 

@@ -275,7 +275,7 @@ def test_write_scan_and_read_build_orders(tmp_path):
     plans = [plan(out, DAY, {NAME: replay.doc}), plan(out, "2026-11-02", {other_day: fixture.doc})]
     entries = []
     results = tables.update_days(
-        plans, out, stage_document, jobs=1, on_entry=entries.append, log=lambda message: None
+        plans, out, stage_document, jobs=1, on_entry=entries.append, log=lambda _: None
     )
     assert [result.converted for result in results] == [1, 1]
     assert sorted(entry["file"] for entry in entries) == [NAME, other_day]
@@ -300,7 +300,7 @@ def test_write_scan_and_read_build_orders(tmp_path):
     # and a replay staged again whose staging fails keeps its rows
     other = f"{DAY}_12-00-00-000_x"
     day_plan = plan(out, DAY, {other: fixture.doc, f"{DAY}_13-00-00-000_x": None, NAME: None})
-    result = tables.update_days([day_plan], out, stage_document, jobs=0, log=lambda m: None)[0]
+    result = tables.update_days([day_plan], out, stage_document, jobs=0, log=lambda _: None)[0]
     assert (result.converted, result.replays, len(result.errors)) == (1, 2, 2)
     assert set(tables.build_orders(out, until=date(2026, 11, 2))) == {NAME, other}
     assert tables.build_orders(out, replays=[NAME])[NAME] == replay.build_orders()

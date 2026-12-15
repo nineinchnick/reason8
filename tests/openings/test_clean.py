@@ -241,7 +241,7 @@ def test_build_gives_each_game_its_reasons(setup):
         widgets_dir=directory / "widgets",
         states=[directory / "state"],
         unit_classes=directory / "unit_classes.parquet",
-        log=lambda message: None,
+        log=lambda _: None,
     )
     verdicts = clean.clean_games(directory / "clean_games")
     found = dict(verdicts.select(clean.replay_stem(), pl.col("reasons")).iter_rows())
@@ -269,7 +269,7 @@ def test_clean_match_ids_for_resimulated_games_need_a_state_check(setup):
         games,
         tables_dir=directory / "tables",
         widgets_dir=directory / "widgets",
-        log=lambda message: None,
+        log=lambda _: None,
     )
     every_clean = {index for index, name in enumerate(NAMES) if not EXPECTED[name]} | {14}
     assert clean.clean_match_ids(directory=directory / "clean_games") == every_clean

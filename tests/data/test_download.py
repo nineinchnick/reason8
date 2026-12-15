@@ -69,7 +69,7 @@ def run_download(tmp_path, server, queue, limit, **options):
             dest=tmp_path,
             client=client,
             limiter=RateLimiter(0),
-            log=lambda line: None,
+            log=lambda _: None,
             **options,
         )
 
@@ -282,7 +282,7 @@ def test_replays_in_the_bucket_are_copied_without_asking_bar(tmp_path, bucket):
             client=client,
             limiter=limiter,
             bucket=bucket,
-            log=lambda line: None,
+            log=lambda _: None,
         )
 
     assert (summary.on_disk, summary.from_bucket, summary.requests, summary.uploaded) == (

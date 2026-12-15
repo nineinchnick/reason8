@@ -60,7 +60,7 @@ def sync(bucket, data_directory, area_name, direction, **options):
         area_name,
         direction,
         data_directory=data_directory,
-        log=lambda line: None,
+        log=lambda _: None,
         **options,
     )
 

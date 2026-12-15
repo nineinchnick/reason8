@@ -11,9 +11,9 @@ def test_verify_checks_each_game_once_and_prunes(tmp_path):
     trial = tmp_path / "trial"
     path = write_state(trial / "state" / "date=2026-11-21" / "2026-11-21_game.jsonl.gz", lines_v8())
     tables.convert(path)
-    assert state_trial.verify(trial, prune=True, log=lambda message: None) == 1
+    assert state_trial.verify(trial, prune=True, log=lambda _: None) == 1
     assert not path.exists() and tables.converted(path)
-    assert state_trial.verify(trial, prune=True, log=lambda message: None) == 0
+    assert state_trial.verify(trial, prune=True, log=lambda _: None) == 0
     (row,) = state_trial.read_json_lines(trial / "checks.jsonl")
     assert row["replay"] == "2026-11-21_game"
     assert row["checks"]["army"]["queues"]["rows"] == 4

@@ -88,7 +88,7 @@ def test_can_build_for_windows_with_a_container_runtime():
         return "/usr/bin/podman" if name == "podman" else None
 
     assert library.can_build("Linux", "x86_64", library.WINDOWS, podman_only)
-    assert not library.can_build("Linux", "x86_64", library.WINDOWS, lambda name: None)
+    assert not library.can_build("Linux", "x86_64", library.WINDOWS, lambda _: None)
     assert not library.can_build("Windows", "AMD64", library.WINDOWS, podman_only)
 
 
@@ -295,7 +295,7 @@ def test_build_for_windows_needs_a_container_runtime(tmp_path):
             cache_dir=tmp_path,
             system="Linux",
             machine="x86_64",
-            which=lambda name: None,
+            which=lambda _: None,
         )
 
 

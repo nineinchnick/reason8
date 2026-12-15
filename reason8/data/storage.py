@@ -115,7 +115,7 @@ class Bucket:
         self,
         files: Iterable[tuple[Path, str]],
         jobs: int,
-        done: Callable[[str], None] = lambda relative_path: None,
+        done: Callable[[str], None] = lambda _: None,
     ) -> None:
         """Upload ``(path, relative_path)`` pairs with ``jobs`` threads in all.
 
@@ -138,7 +138,7 @@ class Bucket:
         self,
         files: Iterable[tuple[str, Path]],
         jobs: int,
-        done: Callable[[str], None] = lambda relative_path: None,
+        done: Callable[[str], None] = lambda _: None,
     ) -> None:
         """Download ``(relative_path, path)`` pairs with ``jobs`` threads in all, each to a
         temporary file next to its path renamed when complete. See `transfer_files`."""
