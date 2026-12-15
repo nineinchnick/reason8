@@ -1,13 +1,14 @@
 import numpy as np
 import polars as pl
 import xgboost
+from polars.testing import assert_frame_equal
 
 from tools import learned_retreat_train as retreat
 
 
 def test_only_units_that_neither_left_nor_received_a_retreat_order_train_the_trees():
     rows = pl.DataFrame({"position_10s": [False, True, False], "order_10s": [False, False, True]})
-    assert retreat.stayed(rows).equals(rows.head(1))
+    assert_frame_equal(retreat.stayed(rows), rows.head(1), check_exact=True)
 
 
 def test_export_preserves_the_predictions_for_missing_and_observed_health():

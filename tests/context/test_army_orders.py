@@ -2,6 +2,7 @@
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from reason8.army import orders
 from reason8.context import builders
@@ -207,7 +208,9 @@ def test_six_parameter_move_requires_the_whole_selection_to_be_one_unit():
         (6, 4, 120, 300),
         (6, 5, 120, 300),
     ]
-    assert orders.move_targets(found.drop("selection_size")).equals(result.slice(1))
+    assert_frame_equal(
+        orders.move_targets(found.drop("selection_size")), result.slice(1), check_exact=True
+    )
 
 
 def test_move_targets_reject_the_whole_ambiguous_gesture_and_keep_update_identity():

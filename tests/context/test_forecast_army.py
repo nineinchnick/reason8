@@ -2,6 +2,7 @@
 
 import polars as pl
 from polars import col
+from polars.testing import assert_frame_equal
 
 from reason8.context import views_sql
 from tools.army_selection import HISTORY, STATE, examples
@@ -71,8 +72,10 @@ def test_same_frame_orders_and_future_finish_do_not_reveal_a_selection():
     assert steps["previous"].to_list() == [None, [1], [1], [1]]
     assert steps["disjoint"].to_list() == [False, True, False, False]
     at_move = rows.filter(col("step_index") == 1)
-    assert at_move.select(HISTORY + STATE).equals(
-        different.filter(col("step_index") == 1).select(HISTORY + STATE)
+    assert_frame_equal(
+        at_move.select(HISTORY + STATE),
+        different.filter(col("step_index") == 1).select(HISTORY + STATE),
+        check_exact=True,
     )
     assert at_move["x"].to_list() == [50, 35]
     assert at_move["finished_age"].to_list() == [19, 0]
@@ -123,7 +126,7 @@ def test_forecast_does_not_route_on_the_known_validation_switch():
         held_out[1].with_columns(~col("selected")),
     )
     assert result.height == 120
-    assert result.equals(predict(train, flipped))
+    assert_frame_equal(result, predict(train, flipped), check_exact=True)
 
 
 def test_last_move_in_previous_frame_breaks_ties_for_group_and_unit():

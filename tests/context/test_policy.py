@@ -4,6 +4,7 @@ the made-up game of the decision table's tests."""
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from reason8.context import entities, policy, strategy
 from reason8.context.policy_loader import PolicyDataset, pad
@@ -174,7 +175,9 @@ def test_rows_have_the_decision_tables_keys(built):
     tmp_path, manifest = built
     rows = pl.read_parquet(tmp_path / "policy" / "train.parquet")
     context = pl.read_parquet(tmp_path / "context" / "train.parquet")
-    assert rows.select(policy.ROW_KEY).equals(context.select(policy.ROW_KEY))
+    assert_frame_equal(
+        rows.select(policy.ROW_KEY), context.select(policy.ROW_KEY), check_exact=True
+    )
     assert rows["answer"].to_list() == context["answer"].to_list()
     assert manifest["counts"]["decisions"] == {"train": rows.height, "validation": 0, "test": 0}
 

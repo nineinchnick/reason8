@@ -169,10 +169,10 @@ def test_masked_losses_match_indexed_reference_and_handle_empty():
     loss, count = training._cross_entropy(logits, labels, where)
     assert isinstance(count, torch.Tensor) and int(count.item()) == int(where.sum())
     ref = torch.nn.functional.cross_entropy(logits[where], labels[where])
-    assert torch.allclose(loss, ref)
+    torch.testing.assert_close(loss, ref, rtol=1e-5, atol=1e-8)
     (grad,) = torch.autograd.grad(loss, logits, retain_graph=True)
     (ref_grad,) = torch.autograd.grad(ref, logits)
-    assert torch.allclose(grad, ref_grad)
+    torch.testing.assert_close(grad, ref_grad, rtol=1e-5, atol=1e-8)
 
     empty = torch.zeros_like(where)
     empty_loss, empty_count = training._cross_entropy(logits, labels, empty)
@@ -187,7 +187,7 @@ def test_masked_losses_match_indexed_reference_and_handle_empty():
     ref_bce = torch.nn.functional.binary_cross_entropy_with_logits(
         stop_logits[where], stop_labels[where]
     )
-    assert torch.allclose(bce, ref_bce)
+    torch.testing.assert_close(bce, ref_bce, rtol=1e-5, atol=1e-8)
     empty_bce, empty_bce_count = training._binary_cross_entropy(stop_logits, stop_labels, empty)
     assert empty_bce.item() == 0.0 and int(empty_bce_count.item()) == 0
 
@@ -264,14 +264,16 @@ def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shap
         out_scaled = scaled(batch)
     factor = scaled.shape.query**-0.5
     spot_valid = batch["spots_state"] >= 0
-    assert torch.allclose(
+    torch.testing.assert_close(
         out_scaled["spot"][:, 0][spot_valid],
         out_unscaled["spot"][:, 0][spot_valid] * factor,
+        rtol=1e-5,
         atol=1e-5,
     )
-    assert torch.allclose(
+    torch.testing.assert_close(
         out_scaled["anchor"][:, 0, 0],
         out_unscaled["anchor"][:, 0, 0] * factor,
+        rtol=1e-5,
         atol=1e-5,
     )
     # legacy shape json without scaled_pointers defaults to False

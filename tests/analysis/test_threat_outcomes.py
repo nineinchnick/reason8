@@ -85,6 +85,6 @@ def test_near_any_of_many_points_is_what_comparing_all_gives():
 
     places = np.unique(np.stack([xs, zs], axis=1), axis=0)
     expected = threat_outcomes._compared(x, z, places, radius)
-    assert np.array_equal(found, expected)
+    np.testing.assert_array_equal(found, expected)
     assert expected[:500:2].all() and 0 < expected[1000:].sum() < 3000
     assert not found[-2:].any()
