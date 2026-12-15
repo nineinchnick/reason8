@@ -146,7 +146,11 @@ The AI lives in [`ai/Reason8`](../../ai/Reason8):
    it the build stops; only `--limits-only` builds BARbLimited without one;
 6. an optional experimental army model (`--army-model`), copied to
    `reason8/army.r8army`. The AI option `army_control=threats` enables it in a
-   game.
+   game;
+7. an optional army general (`--army-general`), copied to
+   `reason8/army_general/` with its manifest, unit-class and map tables, and
+   optional learned retreat trees. The AI option `army_control=general`
+   enables it in a game.
 
 The generated tables are rows of strings that the scripts split on read.
 
