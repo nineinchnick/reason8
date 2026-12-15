@@ -229,6 +229,37 @@ def test_compact():
     assert insert["inner"] == {"cmd": "BUILD", "cmd_id": -4, "unit": "armpw", "params": []}
 
 
+@pytest.mark.parametrize(
+    ("pairwise", "recipients"), [(True, [[11], [12]]), (False, [[11, 12], [11, 12]])]
+)
+def test_compact_preserves_ai_command_recipients(pairwise, recipients):
+    parsed = parsed_doc()
+    parsed["info"]["ais"] = [{"aiId": 3, "teamId": 7}]
+    data = {
+        "playerNum": 0,
+        "aiId": 3,
+        "pairwise": pairwise,
+        "unitIds": [11, 12],
+        "commands": [{"params": [1, 2, 3]}, {"params": []}],
+    }
+    parsed["packets"] = [
+        packet("AICOMMANDS", 1.0, data),
+        packet(
+            "AICOMMAND",
+            2.0,
+            {"playerNum": 0, "aiId": 3, "aiTeamId": 8, "command": {"unitId": 13, "params": []}},
+        ),
+    ]
+    raw = [
+        RawCommandPacket(15, (RawCommand(10, 0, (1, 2, 3)), RawCommand(0, 0, ()))),
+        RawCommandPacket(14, (RawCommand(0, 0, ()),)),
+    ]
+    events = compact(parsed, raw, {})["events"]
+    assert [event["units"] for event in events] == [*recipients, [13]]
+    assert [event["team"] for event in events] == [7, 7, 8]
+    assert [event["cmd_id"] for event in events] == [10, 0, 0]
+
+
 def test_compact_feeds_the_reader():
     replay = Replay(compact(parsed_doc(), raw_for_doc(), {"file": "x.sdfz"}))
     orders = replay.build_orders()
