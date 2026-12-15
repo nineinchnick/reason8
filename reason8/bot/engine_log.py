@@ -133,11 +133,13 @@ ARMY_DECIDED = re.compile(
     r"(?: for threat (\d+))? in (\S+) ms"
 )
 ARMY_GIVEN = re.compile(
-    r"frame (\d+): threat (\d+) (\w+)(?: \(with ([\d,]+)\))?: (sends|pulls back|moves in place) "
-    r"(\d+) units \(([\d,]*)\) to (\S+) (\S+) by (move|attack-move), decided at frame (\d+), "
-    r"(\d+) frames after the threat began"
-    r"(?:; (\d+) to the nearest place they reach)?(?:; (\d+) not taken)?"
-    r"(?:; (\d+) from another answer)?"
+    r"frame (?P<frame>\d+): threat (?P<threat>\d+) (?P<threat_kind>\w+)"
+    r"(?: \(with (?P<joined>[\d,]+)\))?: (?P<verb>sends|pulls back|moves in place) "
+    r"\d+ units \((?P<units>[\d,]*)\) to (?P<x>\S+) (?P<z>\S+) by (?P<command>move|attack-move), "
+    r"decided at frame (?P<decided_frame>\d+), (?P<after_frames>\d+) frames after the threat began"
+    r"(?:; (?P<unreachable>\d+) to the nearest place they reach)?"
+    r"(?:; (?P<skipped>\d+) not taken)?"
+    r"(?:; (?P<moved>\d+) from another answer)?"
 )
 ARMY_WAITS = re.compile(
     r"frame (\d+): threat (\d+): (\w+) waits for the reaction until frame (\d+)"
@@ -627,23 +629,23 @@ def army(team: int, text: str) -> Event | None:
             ms=float(match.group(8)),
         )
     if match := ARMY_GIVEN.match(text):
-        lead = int(match.group(2))
+        lead = int(match["threat"])
         return event(
             "answer_given",
-            match.group(1),
+            match["frame"],
             threat=lead,
-            threat_kind=match.group(3),
-            members=[lead] + [int(item) for item in (match.group(4) or "").split(",") if item],
-            answer=VERBS[match.group(5)],
-            units=[int(item) for item in match.group(7).split(",") if item],
-            x=float(match.group(8)),
-            z=float(match.group(9)),
-            command=_code(match.group(10).replace("-", " ")),
-            decided_frame=int(match.group(11)),
-            after_frames=int(match.group(12)),
-            unreachable=int(match.group(13) or 0),
-            skipped=int(match.group(14) or 0),
-            moved=int(match.group(15) or 0),
+            threat_kind=match["threat_kind"],
+            members=[lead] + [int(item) for item in (match["joined"] or "").split(",") if item],
+            answer=VERBS[match["verb"]],
+            units=[int(item) for item in match["units"].split(",") if item],
+            x=float(match["x"]),
+            z=float(match["z"]),
+            command=_code(match["command"].replace("-", " ")),
+            decided_frame=int(match["decided_frame"]),
+            after_frames=int(match["after_frames"]),
+            unreachable=int(match["unreachable"] or 0),
+            skipped=int(match["skipped"] or 0),
+            moved=int(match["moved"] or 0),
         )
     if match := ARMY_WAITS.match(text):
         return event(
