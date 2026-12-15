@@ -26,6 +26,19 @@ def native_kinds() -> dict[str, tuple[str, ...]]:
     }
 
 
+def test_army_log_keeps_optional_counters_distinct():
+    order = (
+        "frame 3610: threat 6 sighted (with 4): sends 2 units (7,8) to 2400 4100 by attack-move,"
+        " decided at frame 3600, 10 frames after the threat began"
+    )
+    given = engine_log.army(3, order + "; 2 to the nearest place they reach; 3 from another answer")
+    assert given.members == [6, 4]
+    assert given.units == [7, 8]
+    assert given.command == "attack_move"
+    assert (given.frame, given.decided_frame, given.after_frames) == (3610, 3600, 10)
+    assert (given.unreachable, given.skipped, given.moved) == (2, 0, 3)
+
+
 def test_the_reader_knows_the_librarys_kinds_and_fields():
     native = native_kinds()
     assert len(native) > 40
