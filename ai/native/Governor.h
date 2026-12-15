@@ -79,8 +79,10 @@ using CommandObserver = std::function<void(int frame, int topic, const void* dat
  * that the observer can tell them from the others when they are sent. */
 void MarkCommands(int skirmishAIId, bool on);
 
-/* Sets the observer of an AI's commands, in every mode of the governor. */
-void SetCommandObserver(int skirmishAIId, CommandObserver observer);
+/* A marked order can fail after its caller has returned. When supplied,
+ * this callback receives those rejections instead of the send observer. */
+using CommandRejected = std::function<void(int frame, int topic, const void* data)>;
+void SetCommandObserver(int skirmishAIId, CommandObserver observer, CommandRejected rejected = {});
 
 /* The engine's own callback of an AI, without the governor; nullptr before
  * InstallGovernor. */

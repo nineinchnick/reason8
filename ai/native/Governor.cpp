@@ -238,17 +238,24 @@ struct Governor {
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	std::function<void(int)> retryTransfer;
 	CommandObserver observer;                  // told of every unit command sent to the engine
+	CommandRejected rejected;
 	bool marking = false;                      // the commands given now are marked (MarkCommands)
 	bool checkEmptyWait = false;
 	std::unordered_set<int> possibleWait;
 };
 
 /* Tells the observer of a unit command that goes to the engine now. */
-void Observe(Governor& governor, int topic, const void* data, bool marked)
+void Observe(Governor& governor, int topic, const void* data, bool marked, int result)
 {
-	if (governor.observer && data != nullptr) {
-		governor.observer(governor.inner->Game_getCurrentFrame(governor.skirmishAIId), topic, data, marked);
+	if (!governor.observer || data == nullptr) {
+		return;
 	}
+	const int frame = governor.inner->Game_getCurrentFrame(governor.skirmishAIId);
+	if (marked && result != 0 && governor.rejected) {
+		governor.rejected(frame, topic, data);
+		return;
+	}
+	governor.observer(frame, topic, data, marked);
 }
 
 std::unordered_map<int, Governor*> governors;
@@ -468,7 +475,7 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	if (governor.mode == Mode::OFF) {
 		const int result = governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
 		if (static_cast<const SStopUnitCommand*>(data)->unitId >= 0) {  // as in the other modes, not a group's
-			Observe(governor, topic, data, governor.marking);
+			Observe(governor, topic, data, governor.marking, result);
 		}
 		return result;
 	}
@@ -538,7 +545,8 @@ void OpenEvents(const Governor& governor, const std::string& running, const std:
 			start.directory = located;
 		}
 	}
-	for (const char* key : {"command_budget", "reaction_delays", "skill", "batch_cap", "army_control", "team_pings", "share_builders",
+	for (const char* key : {"command_budget", "reaction_delays", "skill", "batch_cap", "army_control", "clamp_game_time",
+			"general_retreat", "general_retreat_cut", "team_pings", "share_builders",
 			"log_inputs", "event_file"}) {
 		const char* value = inner->SkirmishAI_OptionValues_getValueByKey(id, key);
 		if (value != nullptr) {
@@ -600,7 +608,7 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
-			Observe(*governor, held.topic, data, held.marked);
+			Observe(*governor, held.topic, data, held.marked, result);
 			return result;
 		});
 	return &governor->governed;
@@ -714,7 +722,7 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 		counted = governor.throttle->RecordTransferStop(
 			unitId, frame, KindOf(COMMAND_UNIT_STOP, &stop), unitClass, highPriority);
 	}
-	Observe(governor, COMMAND_UNIT_STOP, &stop, false);
+	Observe(governor, COMMAND_UNIT_STOP, &stop, false, 0);
 	Log(governor, "transfer STOP for unit " + std::to_string(unitId) + " to team " + std::to_string(recipient)
 		+ " at frame " + std::to_string(frame) + (counted ? " counted" : " uncharged"));
 	return true;
@@ -827,11 +835,12 @@ void MarkCommands(int skirmishAIId, bool on)
 	}
 }
 
-void SetCommandObserver(int skirmishAIId, CommandObserver observer)
+void SetCommandObserver(int skirmishAIId, CommandObserver observer, CommandRejected rejected)
 {
 	const auto found = governors.find(skirmishAIId);
 	if (found != governors.end()) {
 		found->second->observer = std::move(observer);
+		found->second->rejected = std::move(rejected);
 	}
 }
 

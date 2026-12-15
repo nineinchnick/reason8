@@ -152,6 +152,18 @@ def test_a_game_is_found_among_the_files_of_several(tmp_path):
     assert events.find(tmp_path) == []  # several games and no replay to tell them apart
 
 
+def test_the_libraries_of_one_game_may_start_in_different_seconds(tmp_path):
+    directory = tmp_path / events.DIRECTORY
+    directory.mkdir(parents=True)
+    names = ["2026-12-01_12-00-59_11_Reason8.jsonl", "2026-12-01_12-01-00_11_Reason8B.jsonl"]
+    for name in names:
+        (directory / name).write_text("", encoding="utf-8")
+    assert [path.name for path in events.find(tmp_path)] == names
+    (directory / "2026-12-01_13-00-00_11_Reason8.jsonl").write_text("", encoding="utf-8")
+    replay = tmp_path / "2026-12-01_12-01-20-512_Test Map v1_2026.09.03.sdfz"
+    assert [path.name for path in events.find(tmp_path, replay)] == names
+
+
 @pytest.mark.parametrize(
     ("line", "kind", "fields"),
     [

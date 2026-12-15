@@ -1,0 +1,533 @@
+/* Tests of the army's general (tools/export_army_general.py,
+ * docs/reference/in-game.md): its network against the test vectors
+ * through ONNX Runtime (OnnxModel.h), and its inputs, moments and
+ * matching (GeneralInputs.h). ai/native/test.sh compiles and runs it on
+ * tests/models/army_general, a small random network; give it the folder of a
+ * real export to check that one too:
+ *
+ *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v2
+ *
+ * ONNX Runtime must give PyTorch's log-shares within the manifest's
+ * tolerance, relative to values above one. It reports what one decision of
+ * the network takes.
+ *
+ * GPL-2.0-or-later. */
+
+#include "GeneralInputs.h"
+#include "OnnxModel.h"
+#include "Sha256.h"
+
+#include "json/json.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using reason8::OnnxModel;
+using namespace reason8::general;
+
+namespace {
+
+int failures = 0;
+
+void Fail(const std::string& what)
+{
+	if (failures < 20) {
+		std::fprintf(stderr, "test_army_general: %s\n", what.c_str());
+	}
+	++failures;
+}
+
+void Expect(bool condition, const std::string& what, int line)
+{
+	if (!condition) {
+		Fail("test_army_general.cpp:" + std::to_string(line) + ": " + what);
+	}
+}
+
+#define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+bool Near(double actual, double expected, double tolerance = 1e-6)
+{
+	return std::fabs(actual - expected) <= tolerance;
+}
+
+bool ReadJson(const std::string& path, Json::Value& document)
+{
+	std::ifstream file(path, std::ios::binary);
+	std::stringstream text;
+	text << file.rdbuf();
+	Json::CharReaderBuilder builder;
+	std::string errors;
+	if (!file || !Json::parseFromStream(builder, text, &document, &errors)) {
+		Fail("cannot read " + path + " " + errors);
+		return false;
+	}
+	return true;
+}
+
+/* A tensor of vectors.json as floats, NaN for null. */
+std::vector<float> Values(const Json::Value& tensor)
+{
+	std::vector<float> values;
+	for (const Json::Value& value : tensor["values"]) {
+		values.push_back(value.isNull() ? std::nanf("") : value.asFloat());
+	}
+	return values;
+}
+
+template <std::size_t N>
+bool SameNames(const Json::Value& given, const std::array<const char*, N>& expected)
+{
+	if (!given.isArray() || given.size() != N) {
+		return false;
+	}
+	for (std::size_t index = 0; index < N; ++index) {
+		if (given[static_cast<Json::ArrayIndex>(index)].asString() != expected[index]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void TestExport(const std::string& folder)
+{
+	Json::Value manifest, vectors;
+	if (!ReadJson(folder + "/manifest.json", manifest) || !ReadJson(folder + "/vectors.json", vectors)) {
+		return;
+	}
+	EXPECT(manifest["format"].asString() == "reason8.army-general/2");
+	EXPECT(SameNames(manifest["classes"], CLASS_NAMES));
+	EXPECT(SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES));
+	EXPECT(SameNames(manifest["channels"]["static"], STATIC_NAMES));
+	EXPECT(SameNames(manifest["channels"]["global"], GLOBAL_NAMES));
+	EXPECT(SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES));
+	EXPECT(manifest["settings"]["tick_frames"].asInt() == TICK_FRAMES);
+	EXPECT(manifest["settings"]["event_half_life_frames"].asInt() == EVENT_HALF_LIFE_FRAMES);
+	for (const char* key : {"general", "unit_classes", "maps"}) {
+		const std::string file = manifest[key]["file"].asString();
+		EXPECT(reason8::HashOf(folder + "/" + file).sha256 == manifest[key]["sha256"].asString());
+	}
+	OnnxModel network;
+	std::string error;
+	if (!network.Load(folder + "/" + manifest["general"]["file"].asString(), error)) {
+		Fail("cannot load the general: " + error);
+		return;
+	}
+	const double tolerance = manifest["vectors"]["tolerance"].asDouble();
+	double worst = 0.;
+	double slowest = 0.;
+	for (const Json::Value& item : vectors["general"]) {
+		const std::vector<float> inputs = Values(item["inputs"]);
+		const std::vector<float> expected = Values(item["log_shares"]);
+		const auto batch = item["inputs"]["shape"][0].asInt64();
+		std::vector<std::uint8_t> onMap;
+		for (const Json::Value& value : item["on_map"]["values"]) {
+			onMap.push_back(static_cast<std::uint8_t>(value.asInt()));
+		}
+		std::vector<std::vector<float>> outputs;
+		const auto started = std::chrono::steady_clock::now();
+		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS, SIDE, SIDE}),
+										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
+			{"log_shares"}, outputs, error);
+		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		if (!ran || outputs[0].size() != expected.size()) {
+			Fail("the general did not run: " + error);
+			continue;
+		}
+		for (std::size_t index = 0; index < expected.size(); ++index) {
+			const auto row = index / (expected.size() / batch);
+			if (!onMap[row * CELLS + index % CELLS]) {
+				EXPECT(std::isnan(expected[index]));
+				EXPECT(std::isinf(outputs[0][index]) && outputs[0][index] < 0.f);  // off the map
+				continue;
+			}
+			EXPECT(std::isfinite(expected[index]) && std::isfinite(outputs[0][index]));
+			const double difference = std::fabs(outputs[0][index] - expected[index]) / std::max(1., std::fabs(double(expected[index])));
+			worst = std::max(worst, difference);
+		}
+	}
+	if (!(worst <= tolerance)) {
+		Fail(folder + ": ONNX Runtime differs from PyTorch by " + std::to_string(worst));
+	}
+	std::printf("test_army_general: %s: largest difference %.2g, slowest run %.2f ms\n", folder.c_str(), worst, slowest);
+}
+
+void TestHalf()
+{
+	EXPECT(RoundToHalf(1.f) == 1.f);
+	EXPECT(RoundToHalf(0.1f) == 0.0999755859375f);
+	EXPECT(RoundToHalf(1.f + 1.f / 2048.f) == 1.f);  // a tie goes to even
+	EXPECT(RoundToHalf(1.f + 3.f / 2048.f) == 1.f + 2.f / 1024.f);
+	EXPECT(RoundToHalf(70000.f) == std::numeric_limits<float>::infinity());
+	EXPECT(RoundToHalf(1e-6f) == std::nearbyint(1e-6f * 16777216.f) / 16777216.f);
+	EXPECT(HalfBits(1.f) == 0x3c00);
+	EXPECT(HalfBits(-2.f) == 0xc000);
+	EXPECT(HalfBits(RoundToHalf(0.1f)) == 0x2e66);
+	EXPECT(HalfBits(0.f) == 0);
+}
+
+void TestLayout()
+{
+	// a 6 x 10 map (All That Glitters) with the player in the high corner
+	const Layout layout = Layout::Of(6144.f, 10240.f, 5000.f, 9000.f);
+	EXPECT(layout.columns == 6 && layout.rows == 10 && layout.flipX && layout.flipZ);
+	EXPECT(layout.CellOf(5000.f, 9000.f) == 1 * SIDE + 1);
+	EXPECT(layout.CellOf(100.f, 100.f) == 9 * SIDE + 5);
+	EXPECT(layout.CellOf(-5.f, 99999.f) == 0 * SIDE + 5);
+	float x = 0.f, z = 0.f;
+	layout.Centre(1 * SIDE + 1, x, z);
+	EXPECT(x == 4608.f && z == 8704.f);
+	EXPECT(layout.OnMap(9 * SIDE + 5) && !layout.OnMap(10 * SIDE) && !layout.OnMap(6));
+}
+
+void TestStarts()
+{
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 0, 5000.f, 1000.f}, {2, 1, 5100.f, 9100.f}, {3, 1, 900.f, 9300.f}};
+	const std::map<int, int> across = AcrossFront("All That Glitters v2.2.3", starts, 6144.f, 10240.f);
+	EXPECT(across.at(0) == 3 && across.at(3) == 0 && across.at(1) == 2 && across.at(2) == 1);
+	EXPECT(AcrossFront("Some Other Map", starts, 6144.f, 10240.f).empty());
+	// uneven sides, either one first: the smaller side is matched in full
+	for (const int largerAllyTeam : {0, 1}) {
+		const int smaller = 1 - largerAllyTeam;
+		const std::vector<Start> uneven = {{0, largerAllyTeam, 1000.f, 1000.f}, {1, largerAllyTeam, 5000.f, 1000.f},
+			{4, largerAllyTeam, 3000.f, 1000.f}, {2, smaller, 5100.f, 9100.f}, {3, smaller, 900.f, 9300.f}};
+		const std::map<int, int> pairs = AcrossFront("All That Glitters v2.2.3", uneven, 6144.f, 10240.f);
+		EXPECT(pairs.size() == 4 && pairs.at(0) == 3 && pairs.at(3) == 0 && pairs.at(1) == 2 && pairs.at(2) == 1);
+	}
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 3, {{1500.f, 1500.f}, {1600.f, 1400.f}});
+	EXPECT(map[ON_MAP * CELLS + 0] == 1.f && map[ON_MAP * CELLS + 6] == 0.f);
+	EXPECT(map[X * CELLS + 5] == RoundToHalf(5.f / 12.f));
+	EXPECT(map[OWN_START * CELLS + 0] == 1.f);
+	EXPECT(map[ALLY_STARTS * CELLS + 4] == 1.f);
+	EXPECT(map[ACROSS_START * CELLS + 9 * SIDE + 0] == 1.f);
+	EXPECT(map[ENEMY_STARTS * CELLS + 8 * SIDE + 4] == 1.f);
+	EXPECT(map[METAL_SPOTS * CELLS + 1 * SIDE + 1] == RoundToHalf(std::log1p(2.f)));
+	EXPECT(map[FRONT * CELLS + 0] < 0.1f && map[FRONT * CELLS + 9 * SIDE] > 0.9f);
+	EXPECT(Near(WayForward(starts, 0, 1000.f, 1000.f), 0.) && Near(WayForward(starts, 0, 900.f, 9300.f), 1.));
+}
+
+void TestInputs()
+{
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
+	View view;
+	view.frame = 3000;
+	view.timeFrame = 3000;
+	view.tick = false;
+	view.kinds = 1u << 2;  // threat
+	view.armyMetal = 300.f;
+	view.armyUnits = 3;
+	const int artillery = 2, antiair = 3;
+	EXPECT(std::string(CLASS_NAMES[artillery]) == "artillery" && std::string(CLASS_NAMES[antiair]) == "antiair");
+	view.friends.push_back({500.f, 500.f, true, 100.f, true});
+	view.friends.back().armyClass = artillery;
+	view.friends.push_back({1500.f, 500.f, true, 200.f, true});
+	view.friends.back().armyClass = antiair;
+	view.friends.push_back({1500.f, 500.f, false, 50.f, false, true});  // an ally's scout: no class
+	view.friends.push_back({1500.f, 500.f, false, 300.f, true});
+	view.friends.back().armyClass = antiair;
+	Friendly extractor;
+	extractor.x = 300.f;
+	extractor.z = 300.f;
+	extractor.own = true;
+	extractor.metal = 50.f;
+	extractor.extractor = true;
+	extractor.structure = true;
+	view.friends.push_back(extractor);
+	view.enemies.push_back({5000.f, 9000.f, true, 1, 120.f, true, true, artillery});
+	view.enemies.push_back({5000.f, 9000.f, true, 2, 80.f, true, true});
+	view.enemies.push_back({5000.f, 9000.f, false});
+	view.hurt.push_back({2900, 500.f, 500.f, true, 100.f});
+	view.hurt.push_back({2900, 500.f, 500.f, false, 0.f});
+	view.hurt.push_back({1000, 500.f, 500.f, false, 0.f});  // too old to count
+	view.happenings.push_back({3000 - EVENT_HALF_LIFE_FRAMES, THREAT, 500.f, 500.f});
+	view.happenings.push_back({3000 - EVENT_FRAMES, PING, 500.f, 500.f});  // too old
+	const Grid grid = Inputs(view, layout, map);
+	const auto at = [&grid](int channel, int cell) { return grid[static_cast<std::size_t>(channel) * CELLS + cell]; };
+	EXPECT(at(OWN_ARMY, 0) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(OWN_ARMY, 1) == RoundToHalf(std::log1p(2.f)));
+	EXPECT(at(OWN_SHARE, 1) == RoundToHalf(200.f / 300.f));
+	EXPECT(at(ALLY_ARMY, 1) == RoundToHalf(std::log1p(3.5f)));
+	EXPECT(at(OWN_CLASS_CHANNEL + artillery, 0) == RoundToHalf(std::log1p(1.f)) && at(OWN_CLASS_CHANNEL + artillery, 1) == 0.f);
+	EXPECT(at(OWN_CLASS_CHANNEL + antiair, 1) == RoundToHalf(std::log1p(2.f)));
+	EXPECT(at(ALLY_CLASS_CHANNEL + antiair, 1) == RoundToHalf(std::log1p(3.f)));
+	EXPECT(at(OWN_EXTRACTORS, 0) == RoundToHalf(std::log1p(1.f)) && at(OWN_STRUCTURES, 0) == 0.f);
+	const int enemyCell = layout.CellOf(5000.f, 9000.f);
+	EXPECT(at(ENEMY_ARMY, enemyCell) == RoundToHalf(std::log1p(2.f)));
+	EXPECT(at(ENEMY_PLAYERS, enemyCell) == RoundToHalf(std::log1p(2.f)));
+	EXPECT(at(ENEMY_CLASS_CHANNEL + artillery, enemyCell) == RoundToHalf(std::log1p(1.2f)));
+	EXPECT(at(ENEMY_RADAR, enemyCell) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(LOST_METAL, 0) == RoundToHalf(std::log1p(1.f)) && at(DAMAGED, 0) == RoundToHalf(std::log1p(1.f)));
+	const int events = FIRST_EVENT_CHANNEL;
+	EXPECT(at(events + THREAT, 0) == 0.5f && at(events + PING, 0) == 0.f);
+	const int globals = CELL_CHANNELS + STATIC_CHANNELS;
+	EXPECT(at(globals + 0, 77) == RoundToHalf(3000.f / 36000.f));
+	EXPECT(at(globals + 1, 0) == RoundToHalf(std::log1p(0.3f)));
+	EXPECT(at(globals + 4, 0) == 0.f && at(globals + 7, 0) == 1.f && at(globals + 5, 0) == 0.f);
+	EXPECT(at(CELL_CHANNELS + OWN_START, 0) == 1.f);
+}
+
+void TestMoments()
+{
+	MomentClock clock;
+	bool tick = false;
+	unsigned kinds = 0;
+	EXPECT(!clock.Due(899, tick, kinds));
+	EXPECT(clock.Due(900, tick, kinds) && tick && kinds == 0);
+	clock.Heard(2, 905, 905);  // in the tick's stretch: joins the tick
+	EXPECT(!clock.Due(906, tick, kinds));
+	clock.Heard(2, 1060, 1060);
+	clock.Heard(5, 1070, 1075);
+	EXPECT(clock.Due(1060, tick, kinds) && !tick && kinds == (1u << 2));
+	EXPECT(!clock.Due(1075, tick, kinds));  // the stretch had its moment
+	clock.Heard(4, 1210, 1212);
+	EXPECT(!clock.Due(1211, tick, kinds));
+	EXPECT(clock.Due(1212, tick, kinds) && kinds == (1u << 4));
+	clock.Heard(-1, 1400, 1400);
+	EXPECT(!clock.Due(1400, tick, kinds));
+}
+
+void TestArrivals()
+{
+	Arrivals arrivals;
+	EXPECT(arrivals.Snapshot(0, {{0, 0, 500.f, 0}}).empty());
+	EXPECT(arrivals.Snapshot(150, {{0, 0, 500.f, 0}}).empty());
+	EXPECT(arrivals.Snapshot(300, {{0, 0, 500.f, 0}}).empty());
+	// 400 metal finished long before moves in: gains over 300 and 15%
+	const std::vector<Arrivals::Placed> moved = {{0, 0, 100.f, 0}, {1, 0, 400.f, 0}};
+	const auto found = arrivals.Snapshot(450, moved);
+	EXPECT(found.size() == 1 && found[0].x == 1536.f && found[0].z == 512.f);
+	EXPECT(arrivals.Snapshot(600, moved).empty());  // the run goes on
+	// units just finished do not arrive
+	Arrivals fresh;
+	fresh.Snapshot(0, {});
+	EXPECT(fresh.Snapshot(450, {{2, 2, 900.f, 400}}).empty());
+}
+
+void TestShares()
+{
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
+	std::vector<float> logShares(CELLS, std::log(1.f / 60.f));
+	const auto plain = Shares(logShares.data(), map);
+	double sum = 0.;
+	for (int cell = 0; cell < CELLS; ++cell) {
+		sum += plain[cell];
+		EXPECT(layout.OnMap(cell) || plain[cell] == 0.f);
+	}
+	EXPECT(Near(sum, 1., 1e-5));
+}
+
+void TestPlaces()
+{
+	std::array<float, CELLS> shares{};
+	shares[0] = 0.5f;
+	shares[1] = 0.3f;
+	shares[2] = 0.2f;
+	Places none{};
+	// 0.5, 0.3, 0.2 of three units: one each to the largest remainders, none off the map
+	Places places = PlacesOf(shares, 3, none);
+	EXPECT(places[0] == 1 && places[1] == 1 && places[2] == 1);
+	places = PlacesOf(shares, 10, none);
+	EXPECT(places[0] == 5 && places[1] == 3 && places[2] == 2);
+	// equal remainders: the cell that held the units before keeps them
+	shares = {};
+	shares[4] = 0.5f;
+	shares[7] = 0.5f;
+	Places before{};
+	before[7] = 1;
+	places = PlacesOf(shares, 1, before);
+	EXPECT(places[7] == 1 && places[4] == 0);
+	EXPECT(PlacesOf(std::array<float, CELLS>{}, 2, none) == none);
+}
+
+void TestMatch()
+{
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	// two units, one in cell 0 and one in cell 2, places in cells 0 and 2: each stays
+	const std::vector<ArmyUnit> units = {{1, 500.f, 500.f, 100.f, 1}, {2, 2500.f, 500.f, 100.f, 1}};
+	Places places{};
+	places[0] = 1;
+	places[2] = 1;
+	std::vector<const ArmyUnit*> members = {&units[0], &units[1]};
+	EXPECT((Match(members, places, {}, layout) == std::vector<int>{0, 2}));
+	// least total travel, not the nearest unit first: the far place takes the unit that
+	// loses least by going there
+	const std::vector<ArmyUnit> line = {{1, 500.f, 500.f, 100.f, 1}, {2, 1500.f, 500.f, 100.f, 1}};
+	members = {&line[0], &line[1]};
+	places = {};
+	places[1] = 1;
+	places[3] = 1;
+	EXPECT((Match(members, places, {}, layout) == std::vector<int>{1, 3}));
+	// two units in one cell as far from the next one, and one place in each: the one
+	// placed there before stays
+	const std::vector<ArmyUnit> pair = {{1, 500.f, 500.f, 100.f, 1}, {2, 500.f, 600.f, 100.f, 1}};
+	members = {&pair[0], &pair[1]};
+	places = {};
+	places[0] = 1;
+	places[1] = 1;
+	EXPECT((Match(members, places, {{2, 0}}, layout)[1] == 0));
+	EXPECT((Match(members, places, {{1, 0}}, layout)[0] == 0));
+	EXPECT(Match(members, Places{}, {}, layout).empty());  // places for none of them
+	EXPECT(Near(TravelInto(layout, 0, 500.f, 500.f), 0.) && Near(TravelInto(layout, 2, 1000.f, 500.f), 1048.));
+
+	// each class to its own map
+	std::array<std::array<float, CELLS>, CLASSES> shares{};
+	shares[1][0] = 1.f;  // assault at home
+	shares[2][5 * SIDE] = 1.f;  // artillery forward
+	const std::vector<ArmyUnit> army = {{1, 500.f, 500.f, 100.f, 1}, {2, 600.f, 500.f, 300.f, 2}, {3, 700.f, 500.f, 20.f, -1}};
+	const std::unordered_map<int, int> assigned = Assign(army, shares, {}, layout);
+	EXPECT(assigned.size() == 2 && assigned.at(1) == 0 && assigned.at(2) == 5 * SIDE);
+
+	// the time a large army of one class takes, spread over the map or all in one cell
+	for (const bool bunched : {false, true}) {
+		for (const int size : {300, 1000}) {
+			std::vector<ArmyUnit> large;
+			for (int id = 0; id < size; ++id) {
+				const float x = bunched ? 100.f + 0.5f * id : 100.f + 6000.f * (id % 61) / 61.f;
+				const float z = bunched ? 300.f : 300.f + 9000.f * (id % 37) / 37.f;
+				large.push_back({id, x, z, 100.f, 1});
+			}
+			shares = {};
+			for (int cell = 0; cell < 10 * SIDE; ++cell) {
+				shares[1][static_cast<std::size_t>(cell)] = cell % SIDE < 6 ? 1.f / 60.f : 0.f;
+			}
+			const auto started = std::chrono::steady_clock::now();
+			EXPECT(Assign(large, shares, {}, layout).size() == large.size());
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+			std::printf("test_army_general: %d units of one class %s matched in %.1f ms\n", size,
+				bunched ? "in one cell" : "spread out", ms);
+		}
+	}
+}
+
+double TotalTravel(const std::vector<const ArmyUnit*>& units, const std::vector<int>& cells, const Layout& layout)
+{
+	double total = 0.;
+	for (std::size_t index = 0; index < units.size(); ++index) {
+		total += TravelInto(layout, cells[index], units[index]->x, units[index]->z);
+	}
+	return total;
+}
+
+/* The matching against every way to fill the places, on small random armies. */
+void TestMatchIsLeast()
+{
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	std::mt19937 stream(7);
+	std::uniform_real_distribution<float> along(0.f, 6000.f);
+	for (int round = 0; round < 500; ++round) {
+		const int count = 1 + static_cast<int>(stream() % 6);
+		std::vector<ArmyUnit> units;
+		for (int id = 0; id < count; ++id) {
+			units.push_back({id, along(stream), along(stream), 100.f, 1});
+		}
+		std::vector<const ArmyUnit*> members;
+		for (const ArmyUnit& unit : units) {
+			members.push_back(&unit);
+		}
+		Places places{};
+		std::vector<int> slots;
+		for (int unit = 0; unit < count; ++unit) {
+			const int cell = static_cast<int>(stream() % 4) * 7 + static_cast<int>(stream() % 3);
+			++places[static_cast<std::size_t>(cell)];
+			slots.push_back(cell);
+		}
+		const std::vector<int> matched = Match(members, places, {}, layout);
+		Places filled{};
+		for (int cell : matched) {
+			++filled[static_cast<std::size_t>(cell)];
+		}
+		EXPECT(filled == places);
+		std::sort(slots.begin(), slots.end());
+		double least = std::numeric_limits<double>::infinity();
+		do {
+			least = std::min(least, TotalTravel(members, slots, layout));
+		} while (std::next_permutation(slots.begin(), slots.end()));
+		EXPECT(TotalTravel(members, matched, layout) <= least + 1e-3);
+	}
+}
+
+/* Whatever the map, a class's places add up to its units, all on the map. */
+void TestPlacesAddUp()
+{
+	std::mt19937 stream(11);
+	std::uniform_real_distribution<float> logit(-8.f, 8.f);
+	for (int round = 0; round < 500; ++round) {
+		std::array<float, CELLS> shares{};
+		double sum = 0.;
+		for (int cell = 0; cell < CELLS; ++cell) {
+			const bool onMap = cell % SIDE < 6;
+			shares[static_cast<std::size_t>(cell)] = onMap ? std::exp(logit(stream)) : 0.f;
+			sum += shares[static_cast<std::size_t>(cell)];
+		}
+		for (float& share : shares) {
+			share = static_cast<float>(share / sum);
+		}
+		const int count = 1 + static_cast<int>(stream() % 700);
+		const Places places = PlacesOf(shares, count, Places{});
+		int given = 0;
+		for (int cell = 0; cell < CELLS; ++cell) {
+			given += places[static_cast<std::size_t>(cell)];
+			EXPECT(places[static_cast<std::size_t>(cell)] == 0 || shares[static_cast<std::size_t>(cell)] > 0.f);
+		}
+		EXPECT(given == count);
+	}
+}
+
+void TestPlacing()
+{
+	const SentTo here{3, 3};
+	const SentTo elsewhere{5, 5};
+	const SentTo shortOfIt{3, 4};  // the centre of cell 3 out of reach, the nearest point in cell 4
+	EXPECT(PlacingOf(3, 3, true, nullptr) == Placing::KEPT);
+	EXPECT(PlacingOf(3, 3, false, &here) == Placing::KEPT);
+	// crossing its new cell on the way to its old one: sent back
+	EXPECT(PlacingOf(3, 3, false, &elsewhere) == Placing::ORDER);
+	EXPECT(PlacingOf(3, 3, false, nullptr) == Placing::ORDER);
+	EXPECT(PlacingOf(3, 2, false, &here) == Placing::ON_THE_WAY);
+	// stopped short of the cell, by a fight say: sent again
+	EXPECT(PlacingOf(3, 2, true, &here) == Placing::ORDER);
+	// stopped as near as it can get: left there
+	EXPECT(PlacingOf(3, 4, true, &shortOfIt) == Placing::KEPT);
+	EXPECT(PlacingOf(3, 2, true, &elsewhere) == Placing::ORDER);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+	TestHalf();
+	TestLayout();
+	TestStarts();
+	TestInputs();
+	TestMoments();
+	TestArrivals();
+	TestShares();
+	TestPlaces();
+	TestMatch();
+	TestMatchIsLeast();
+	TestPlacesAddUp();
+	TestPlacing();
+	for (int index = 1; index < argc; ++index) {
+		TestExport(argv[index]);
+	}
+	if (failures > 0) {
+		std::fprintf(stderr, "test_army_general: %d failures\n", failures);
+		return 1;
+	}
+	std::printf("test_army_general: ok\n");
+	return 0;
+}

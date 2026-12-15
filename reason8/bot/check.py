@@ -49,6 +49,14 @@ Army: with an army model (ADR 0006), per team and in all, the threats seen by ki
   table built from the state export and the replay of the same game
   (`reason8.bot.army_inputs`).
 
+Army general: --max-decision-ms limits both placement and retreat checks per team.
+  With army_control=general and --state, the moments the general decided at
+  and the inputs it logged are compared with the ones its training's queries build from
+  the state export (`reason8.bot.general_inputs`): per channel, the moments where a cell
+  differs and the share of the channel's values that differ. They are reported, not
+  errors: sightings, hurt units and threats are found by the library as the game goes and
+  by the queries from the export's samples, and radar blips stand off by different errors.
+
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
   the limits held back, and the fights that were over and big
@@ -337,10 +345,26 @@ RECORD_CHECKS = (
     "pings_by_team",
     "pings",
     "control_by_team",
+    "general_times_by_team",
+    "general_retreats_by_team",
 )
 
 #: The fields of the bot's own army control at the end of a game (``control_totals``).
 CONTROL_TOTALS = events.KINDS["control_totals"]
+#: Notices that leave the army without its controller (or without its answers) for the
+#: rest of the game.
+FAILED_ARMY_NOTICES = frozenset(
+    {
+        "army_unreadable",
+        "general_missing",
+        "general_unknown",
+        "general_unreadable",
+        "general_no_start",
+        "general_failed",
+        "general_retreat_unreadable",
+        "general_retreat_unknown",
+    }
+)
 
 
 def control_problems(team: int, totals: Mapping) -> list[str]:
@@ -369,6 +393,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     waits: dict[int, dict] = {}
     control: dict[int, dict] = {}
     control_teams: set[int] = set()
+    timings = {"general_times": {}, "general_retreats": {}}
     for event in game.events:
         if event.team < 0:
             continue
@@ -379,16 +404,27 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
             army_answers.count_event(army_teams, event)
         if event.kind in events.PING_KINDS:
             team_pings.count_event(ping_teams, event)
-        if event.kind == "notice" and event.code == "army_unreadable":
+        if event.kind == "notice" and event.code in FAILED_ARMY_NOTICES:
             errors.append(f"army of team {event.team}: {event.text}"[:300])
         if event.kind == "state":
             state_lines.setdefault(event.team, []).append(live_state.from_event(event))
         if event.kind == "reaction_wait":
             count_wait(waits, event)
-        if event.kind == "army_control" and event.mode == "player":
-            control_teams.add(event.team)
         if event.kind == "control_totals":
             control[event.team] = {name: getattr(event, name) for name in CONTROL_TOTALS}
+        if event.kind == "army_control" and event.mode in ("player", "general"):
+            control_teams.add(event.team)
+        if event.kind in timings:
+            timings[event.kind][event.team] = event.fields()
+            if (
+                max_decision_ms is not None
+                and event.max_ms is not None
+                and event.max_ms > max_decision_ms
+            ):
+                errors.append(
+                    f"{event.kind} of team {event.team}: slowest decision took "
+                    f"{event.max_ms:.1f} ms (limit {max_decision_ms:.1f} ms)"
+                )
     army = {team: army_answers.summary(counts) for team, counts in sorted(army_teams.items())}
     for team, found in army.items():
         if found["never_returned"]:
@@ -429,6 +465,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
         "pings_by_team": pings,
         "pings": team_pings.total(pings) if pings else None,
         "control_by_team": dict(sorted(control.items())),
+        **{f"{kind}_by_team": dict(sorted(teams.items())) for kind, teams in timings.items()},
         # teams whose AI said it logs no inputs (the AI option log_inputs off)
         "inputs_off_teams": sorted(
             {
@@ -486,8 +523,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--max-decision-ms",
         type=float,
         default=None,
-        help="fail when any slow_decision event (emitted at >= 50 ms) exceeds this "
-        "duration in milliseconds",
+        help="fail when a builder slow_decision (logged at >= 50 ms), army placement "
+        "or retreat check exceeds this many milliseconds",
     )
 
 
@@ -509,6 +546,7 @@ def run(args: argparse.Namespace) -> int:
     if reason:
         requested = {
             "army_inputs_by_team": args.state,
+            "general_inputs_by_team": args.state,
             "model_inputs_by_team": args.state,
             "policy_stops_by_team": args.policy,
             "policy_inputs_by_team": args.state,
@@ -519,6 +557,12 @@ def run(args: argparse.Namespace) -> int:
 
         log["army_inputs_by_team"] = army_inputs.compare_game(
             by_team, args.state, args.replay, policy_dir=args.policy_table
+        )
+    if args.state and not reason and any(event.kind == "general_inputs" for event in game.events):
+        from reason8.bot import general_inputs
+
+        log["general_inputs_by_team"] = general_inputs.compare_game(
+            by_team, args.state, Replay(document).meta.get("map")
         )
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():

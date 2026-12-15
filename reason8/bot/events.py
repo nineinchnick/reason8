@@ -296,6 +296,112 @@ KINDS: dict[str, tuple[str, ...]] = {
         "gestures",
         "orders_given",
     ),
+    "general_models": (
+        "folder",
+        "manifest_sha256",
+        "general_sha256",
+        "across_team",
+        "clamp_game_time",
+        "retreat_cut",
+        "retreat_cut_source",
+        "log_inputs",
+    ),
+    "general_decision": (
+        "moment",
+        "tick",
+        "kinds",
+        "clamped",
+        "army_metal",
+        "army_units",
+        "classes",
+        "orders",
+        "kept",
+        "on_the_way",
+        "reassigned",
+        "first_orders",
+        "sent_elsewhere",
+        "sent_again",
+        "sent",
+        "held",
+        "ms",
+    ),
+    "general_inputs": (
+        "moment",
+        "grid",
+    ),
+    "general_gesture_resolved": (
+        "decision",
+        "gesture",
+        "held",
+        "sent_later",
+        "replaced",
+        "gone",
+    ),
+    "general_minute": (
+        "minute",
+        "units",
+        "metal_own_half",
+        "metal_middle",
+        "metal_enemy_half",
+        "class_units",
+        "class_metal_own_half",
+        "class_metal_middle",
+        "class_metal_enemy_half",
+        "never_ordered",
+        "never_placed",
+        "idle_60s",
+        "decisions",
+        "ticks",
+        "events",
+        "gestures",
+        "orders",
+        "sent_at_once",
+        "held",
+        "sent_later",
+        "replaced",
+        "reassigned",
+        "first_orders",
+        "sent_elsewhere",
+        "sent_again",
+        "clamped",
+        "mean_ms",
+        "max_ms",
+        "slow",
+    ),
+    "general_times": (
+        "decisions",
+        "mean_ms",
+        "median_ms",
+        "p99_ms",
+        "max_ms",
+        "slow",
+        "gestures",
+        "orders",
+        "sent_at_once",
+        "held",
+        "sent_later",
+        "replaced",
+        "reassigned",
+        "first_orders",
+        "sent_elsewhere",
+        "sent_again",
+        "clamped",
+    ),
+    "general_retreats": (
+        "started",
+        "returned",
+        "lost",
+        "failed",
+        "at_end",
+        "unit_seconds",
+        "trigger",
+        "cut",
+        "checks",
+        "rated",
+        "mean_ms",
+        "max_ms",
+    ),
+    "general_retreat_inputs": ("moment", "unit", "risk", "inputs"),
     "pings_state": ("on", "text"),
     "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
     "ping_held_back": (
@@ -510,6 +616,8 @@ START_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})")
 TIME_FORMAT = "%Y-%m-%d_%H-%M-%S"
 #: A game's event file starts within this many seconds of its replay.
 MATCH_SECONDS = 600
+#: The libraries of one game start within this many seconds of each other.
+LIBRARY_START_SECONDS = 60
 
 
 def started(path: Path) -> datetime | None:
@@ -527,17 +635,19 @@ def event_files(write_dir: Path) -> list[Path]:
 
 
 def process_of(path: Path) -> str:
-    """The start time and process id a file's name begins with: the files of one game."""
-    return "_".join(path.name.split("_")[:3])
+    """The process id a file's name holds after its start time."""
+    parts = path.name.split("_", 3)
+    return parts[2] if len(parts) == 4 else path.name
 
 
 def find(write_dir: Path, replay: Path | None = None) -> list[Path]:
-    """The event files of the game in `write_dir`: all of them when they are of one process
+    """The event files of the game in `write_dir`: all of them when they are of one game
     (a headless run's folder; one file per library, so two builds in one game give two),
-    else those of the process whose files started nearest the replay's start, within
-    `MATCH_SECONDS`."""
+    else those of the game whose files started nearest the replay's start, within
+    `MATCH_SECONDS`. The files of one game share a process and start within
+    `LIBRARY_START_SECONDS` of each other: each library names its file when it starts."""
     files = event_files(write_dir)
-    if len({process_of(path) for path in files}) <= 1:
+    if len(_games(files)) <= 1:
         return files
     replay_time = started(replay) if replay is not None else None
     if replay_time is None:
@@ -548,7 +658,29 @@ def find(write_dir: Path, replay: Path | None = None) -> list[Path]:
     nearest, start = min(timed, key=lambda item: abs((item[1] - replay_time).total_seconds()))
     if abs((start - replay_time).total_seconds()) > MATCH_SECONDS:
         return []
-    return [path for path in files if process_of(path) == process_of(nearest)]
+    return next(game for game in _games(files) if nearest in game)
+
+
+def _games(files: list[Path]) -> list[list[Path]]:
+    """`files` (oldest first) parted into games: a file joins the last game of its process
+    when it started within `LIBRARY_START_SECONDS` of that game's first file."""
+    games: list[list[Path]] = []
+    last_of_process: dict[str, list[Path]] = {}
+    for path in files:
+        start = started(path)
+        game = last_of_process.get(process_of(path))
+        first = started(game[0]) if game else None
+        if (
+            game is None
+            or start is None
+            or first is None
+            or ((start - first).total_seconds() > LIBRARY_START_SECONDS)
+        ):
+            game = []
+            games.append(game)
+            last_of_process[process_of(path)] = game
+        game.append(path)
+    return games
 
 
 @dataclass
