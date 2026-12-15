@@ -1416,7 +1416,7 @@ def prepare(
     content_dir: Path | None = None,
     clean_games: Path | None = None,
 ) -> dict[str, Any]:
-    """Write the samples of the clean games (by the clean-games table `clean_games`, by
+    """Write the samples of the clean players (by the clean-games table `clean_games`, by
     default `reason8.openings.clean.dataset_dir`) of every split of the decision table
     `table_dir` and the policy table `policy_dir` to `out`, with the inputs of
     `inputs_file` (by default the definition the models share), using `workers`
@@ -1437,9 +1437,11 @@ def prepare(
     groups = sorted({entry.group for entry in definition.inputs} - {HISTORY_GROUP})
     type_moves = type_moves_of(policy_dir, inputs.unit_types)
     scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"
-    table_games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id"])["match_id"]
-    kept_games = clean.clean_match_ids(table_games, resimulated=True, directory=clean_games)
-    log(f"{len(kept_games)} of {table_games.len()} games of the tables are clean")
+    kept_players = check_player_selection(
+        policy_dir, out, steps_dir=scratch, clean_games=clean_games
+    )
+    kept_games = {match_id for match_id, _ in kept_players}
+    log(f"{len(kept_players)} clean players in {len(kept_games)} games")
     if not any(scratch.glob("part-*.parquet")):
         log(f"writing the steps to {scratch}")
         load_builder_steps(
@@ -1449,6 +1451,7 @@ def prepare(
             order_view=True,
             parts_dir=scratch,
             match_ids=kept_games,
+            player_keys=kept_players,
         )
     parts = sorted(scratch.glob("part-*.parquet"))
     log(f"{len(parts)} steps files in {time.monotonic() - started:.0f} s")
@@ -1490,8 +1493,14 @@ def prepare(
             )
     for part in parts:
         part.unlink()
+    (scratch / "selection.sha256").unlink()
     scratch.rmdir()
     shutil.rmtree(out / SQL_TEMPORARY, ignore_errors=True)
+    sampled_players = set()
+    for part in parts:
+        directory = out / part.stem.split("-")[1] / part.stem
+        keys = pl.DataFrame({name: np.load(directory / f"{name}.npy") for name in PLAYER})
+        sampled_players.update(keys.unique().iter_rows())
     manifest = {
         "format": FORMAT,
         "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -1499,7 +1508,11 @@ def prepare(
         "decision_table": str(table_dir.name),
         "policy_table": str(policy_dir.name),
         "state": str((states or state_dir()).name),
-        "clean_games": {"table": str(clean_games or clean.dataset_dir()), "games": len(kept_games)},
+        "clean_games": {
+            "table": str(clean_games or clean.dataset_dir()),
+            "games": len({match_id for match_id, _ in sampled_players}),
+            "players": len(sampled_players),
+        },
         "inputs_and_answers": definition.name,
         "inputs": inputs.to_json(),
         "settings": {
@@ -1535,3 +1548,35 @@ def prepare(
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
+
+
+def check_player_selection(
+    policy_dir: Path,
+    out: Path,
+    *,
+    steps_dir: Path | None = None,
+    clean_games: Path | None = None,
+) -> set[tuple[int, int]]:
+    table_games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id"])["match_id"]
+    players = clean.clean_player_keys(table_games, resimulated=True, directory=clean_games)
+    selection = hashlib.sha256(json.dumps(sorted(players)).encode()).hexdigest()
+    _check_selection(out, selection)
+    if steps_dir is not None:
+        _check_selection(steps_dir, selection)
+    return players
+
+
+def _check_selection(directory: Path, selection: str) -> None:
+    marker = directory / "selection.sha256"
+    if marker.is_file() and marker.read_text().strip() == selection:
+        return
+    if (
+        (directory / "manifest.json").is_file()
+        or any(directory.glob("part-*.parquet"))
+        or any(directory.glob("*/part-*"))
+    ):
+        raise ValueError(
+            f"{directory}: unknown or changed players. Use fresh steps and output directories."
+        )
+    directory.mkdir(parents=True, exist_ok=True)
+    marker.write_text(selection + "\n")

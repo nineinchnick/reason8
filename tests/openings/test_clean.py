@@ -249,7 +249,15 @@ def test_build_gives_each_game_its_reasons(setup):
     assert verdicts["clean"].to_list() == [not reasons for reasons in EXPECTED.values()]
     assert verdicts.filter("state_checked")["match_id"].to_list() == [14]
     assert manifest["clean"] == sum(not reasons for reasons in EXPECTED.values())
-    players = pl.read_parquet(directory / "clean_games" / clean.PLAYERS_FILE)
+    players = clean.clean_players(directory / "clean_games")
+    assert players.schema == clean.PLAYER_SCHEMA
+    assert manifest["players"] == players.height == 13 * len(TEAMS)
+    assert manifest["clean_players"] == players.filter("clean").height
+    assert players.filter(~pl.col("clean")).select("match_id", "reasons").rows() == [
+        (index, EXPECTED[name])
+        for index, name in enumerate(NAMES)
+        if EXPECTED[name] and index not in (12, 13)
+    ]
     takeover = players.filter(pl.col("match_id") == 14, pl.col("team_id") == PLAYER)
     assert takeover["army_metal_from_stopped"].to_list() == [1200.0]
 
@@ -269,6 +277,14 @@ def test_clean_match_ids_for_resimulated_games_need_a_state_check(setup):
     with pytest.raises(ValueError, match="no state check"):
         clean.clean_match_ids([0], resimulated=True, directory=directory / "clean_games")
 
+    path = directory / "clean_games"
+    with pytest.raises(ValueError, match="no state check"):
+        clean.clean_player_keys([1], resimulated=True, directory=path)
+    assert (14, PLAYER) in clean.clean_player_keys(directory=path)
+    clean.clean_players(path).drop("clean", "reasons").write_parquet(path / clean.PLAYERS_FILE)
+    with pytest.raises(ValueError, match="--state-only"):
+        clean.clean_player_keys(directory=path)
+
     recheck = ["clean-games", "--out", str(directory / "clean_games"), "--state-only"]
     recheck += ["--state", str(directory / "state")]
     recheck += ["--unit-classes", str(directory / "unit_classes.parquet")]
@@ -278,6 +294,21 @@ def test_clean_match_ids_for_resimulated_games_need_a_state_check(setup):
         clean.clean_match_ids([0], resimulated=True, directory=directory / "clean_games")
     manifest = json.loads((directory / "clean_games" / "manifest.json").read_text())
     assert manifest["state_checked"] == 1
+    assert clean.clean_player_keys([12, 13, 14], resimulated=True, directory=path) == {
+        (14, team) for team in TEAMS if team != PLAYER
+    }
+    assert manifest["clean_players"] == clean.clean_players(path).filter("clean").height
+
+
+def test_missing_game_verdict_cannot_supply_builder_samples(setup):
+    directory, games = setup
+    path = synthetic.write_clean_games(directory / "clean_games", games)
+    clean.clean_games(path).filter(pl.col("match_id") != 1).write_parquet(path / clean.GAMES_FILE)
+    with pytest.raises(ValueError, match="no state check.*match 1"):
+        clean.clean_player_keys([0, 1], resimulated=True, directory=path)
+    assert clean.clean_player_keys([0], resimulated=True, directory=path) == {
+        (0, team) for team in TEAMS
+    }
 
 
 def test_register_clean_games_gives_sql_the_verdicts(setup):
@@ -289,3 +320,7 @@ def test_register_clean_games_gives_sql_the_verdicts(setup):
     clean.register_clean_games(connection, directory / "clean_games")
     kept = connection.sql("select match_id from clean_games where clean order by 1").fetchall()
     assert [row[0] for row in kept] == [index for index in range(len(NAMES)) if index not in (1, 2)]
+    clean.register_clean_players(connection, directory / "clean_games")
+    assert connection.sql(
+        "select match_id, team_id from clean_players where not clean order by 1"
+    ).fetchall() == [(1, 0), (2, 0)]

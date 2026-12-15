@@ -413,12 +413,23 @@ def write_clean_games(directory: Path, games: pl.DataFrame, unclean: Iterable = 
     in `unclean`, and all checked in their state. Returns `directory`."""
     unclean = list(unclean)
     directory.mkdir(parents=True, exist_ok=True)
-    games.select("match_id", "replay_file_name", "map", "split").with_columns(
+    verdicts = games.select("match_id", "replay_file_name", "map", "split").with_columns(
         (~pl.col("match_id").is_in(unclean)).alias("clean"),
         pl.when(pl.col("match_id").is_in(unclean))
         .then(pl.lit(["a player was idle 3 minutes in a row"]))
         .otherwise(pl.lit([], pl.List(pl.String)))
         .alias("reasons"),
         pl.lit(True).alias("state_checked"),
-    ).write_parquet(directory / "games.parquet")
+    )
+    verdicts.write_parquet(directory / "games.parquet")
+    teams = pl.DataFrame({"team_id": range(16)}, schema={"team_id": pl.Int16})
+    verdicts.join(teams, how="cross").select(
+        "match_id",
+        "team_id",
+        (pl.col("clean") | (pl.col("team_id") != 0)).alias("clean"),
+        pl.when(pl.col("team_id") == 0)
+        .then(pl.col("reasons"))
+        .otherwise(pl.lit([]))
+        .alias("reasons"),
+    ).write_parquet(directory / "players.parquet")
     return directory

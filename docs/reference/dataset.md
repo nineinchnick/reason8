@@ -181,14 +181,17 @@ window, across balance patches
 
 ### Clean games
 
-Models learn from the clean games of the slice only
+`reason8 clean-games` writes two verdicts under `datasets/clean_games/`
 ([ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md),
-[`clean-games.md`](../research/clean-games.md)). `reason8 clean-games` writes
-the verdict of every game of the opening dataset, with its reasons, to
-`datasets/clean_games/games.parquet`; the context sample, the re-simulation
-lists and the samples of the models read it (`reason8.openings.clean`). The
-rules that need only the replay are checked for every game; the takeover of a
-stopped teammate's army only for the re-simulated games (`state_checked`).
+[measurements](../research/clean-games.md)).
+
+- `games.parquet` records `clean`, `reasons` and `state_checked` for every
+  game. Context draws, re-simulation lists and army samples use this verdict.
+- `players.parquet` records signals, `clean` and `reasons` per
+  `(match_id, team_id)` only for games that pass the header. Builder samples
+  require the game to have a state check for takeovers and keep each clean
+  player. The manifest counts clean games and clean player-games separately,
+  including provisional verdicts before re-simulation.
 
 Funnel after the slice: 42,913 games → 42,904 parsed → 42,095 pass the header
 rules of the opening dataset → 41,676 without a mode that changes play or an
@@ -294,7 +297,7 @@ of each dataset in `datasets/` and each sample cache in `cache/` when named
   and the neural policies ([`policy-file.md`](policy-file.md)).
 
 `cache/`, `scratch/`
-: Samples for the policy (`cache/policy_samples_v4`) and the army model
+: Samples for the policy (`cache/policy_samples_v5`) and the army model
   (`cache/army_samples_v6`), and intermediate files from preparing them
   (`scratch/`, not synced).
 

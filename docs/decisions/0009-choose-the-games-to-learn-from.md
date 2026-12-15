@@ -1,7 +1,7 @@
 # 0009. Learn from recent ranked 8v8 games on three maps, across patches
 
 - **Status:** Accepted
-- **Date:** 2026-12-14
+- **Date:** 2026-12-15
 
 ## Context
 
@@ -33,7 +33,7 @@ Many games of the slice are poor examples of play for part of the game. In the
 ended before 10:00 of game time. In 38% a player resigned or left before 20:00
 while the game went on, in 11% a player sat 3 minutes or more without a
 command, in 21% a player took over a stopped teammate's army, and in 7% a
-player was 20 or more skill points below the lobby
+player was more than 20 skill points below the lobby
 ([`clean-games.md`](../research/clean-games.md)). Units given between
 teammates are in two thirds of the games and are normal team play.
 
@@ -53,30 +53,33 @@ teammates are in two thirds of the games and are normal team play.
 Strong players are picked out per player, by rating, for weighting or an
 evaluation set, rather than by filtering whole lobbies.
 
-**Clean games.** Models learn from clean games only, and a game that is not
-clean is left out whole, not cut per player. A game is clean when, besides
-passing the header rules below:
+**Choose builder examples per player.** A replay must pass the header checks
+before any player can contribute. Reject games with bots, a non-release
+version, custom unit tweaks or stat multipliers, a changed water level,
+anything other than two teams of eight, or less than 10 minutes of game time.
+Reject modes that change play (`PLAY_CHANGING_MODES` in
+`reason8.game.versions`), such as evolving commanders or zombies. Ordinary
+balance options can differ between games.
 
-- no mode that changes play is on (`PLAY_CHANGING_MODES` in
-  `reason8.game.versions`: evolving commanders, zombies, a death mode other
-  than commanders, water is lava, the Extra Units Pack, proposed unit reworks,
-  a faction limiter), kept apart from the balance options that games may
-  differ in;
-- the game time reaches 10:00;
-- before 20:00 of game time no player resigned or left while the game went on
-  for 2 or more minutes, sat 3 or more minutes in a row without a command,
-  used a widget that decides what to build, was 20 or more skill points below
-  the lobby's average, or sent widget orders at a fixed rhythm;
-- no player took over 1,000 metal or more of army from a teammate who had
-  stopped.
+Within those games, exclude a player's builder orders for the whole game when
+any of these holds before 20:00 of game time:
 
-Units given between teammates do not make a game unclean, nor does one side
-being far ahead; results are reported with and without lopsided games. The
-rules that need only the replay are checked before a game is re-simulated, so
-no engine time goes to games that will be left out; the takeover is checked in
-the re-simulated state. One table, `reason8 clean-games`
-(`reason8.openings.clean`), holds the verdict and its reasons for every game,
-and every sample and re-simulation list reads it.
+- the player resigned or left and play continued for more than two minutes;
+- the player went at least three consecutive minutes without a command;
+- a widget decided builds or sent orders at a fixed rhythm;
+- the player's skill was more than 20 points below the lobby average;
+- the player took over at least 1,000 metal of a stopped teammate's army.
+
+Keep the other players' orders and the game state they saw. Ordinary gifts and
+a large lead are part of team play. Report results with and without lopsided
+games.
+
+`reason8 clean-games` records reasons per player and per game. The replay
+supplies all checks except takeovers. Before preparing builder samples,
+require a state check for each header-valid game in the policy table. Use the
+whole-game verdict for re-simulation lists and context draws to prioritize
+games usable by every model. Army tables and samples require all 16 players to
+pass because they depend on play across the team.
 
 **Across balance patches.** The data keeps the whole window: no cutoff at a
 patch, no recency weights and no version input. Each game records what would
@@ -97,8 +100,7 @@ points or more lower
 enabled user widgets, those that automate build orders
 (`reason8.replays.widgets.AUTOMATION_WIDGETS`) and whether the player sent a
 widget list at all, and each game whether the lobby let user widgets give
-orders. A game with a widget that decides what to build is not clean; a widget
-that only copies a constructor's queue to its guards is kept.
+orders. Keep a widget that only copies a constructor's queue to its guards.
 
 ## Consequences
 
@@ -108,7 +110,13 @@ that only copies a constructor's queue to its guards is kept.
   Rosetta, with about 1.1k games, tests how far models carry.
 - About half of them are clean: 22,203 of 42,095 before re-simulation, and
   2,174 of the 4,498 re-simulated ones. Rosetta keeps about a quarter, about
-  300 games, which caps what can be learned on that map.
+  300 games, for team-wide analysis.
+- Dropping whole games also removes good examples when one lane collapses. In
+  the later scan it cost 36,344 eligible player-games. At equal game counts
+  the model trained on whole clean games built less by 20:00
+  ([comparison](../research/clean-games.md#builder-training-at-equal-game-counts)).
+  Keep mixed games already re-simulated and rebuild builder samples from
+  tables that include them.
 - Selections are reproducible only with explicit `since` and `until`; the
   default window moves with each dump rebuild.
 - `BALANCE_PATCHES` and the list of automation widgets are kept by hand.

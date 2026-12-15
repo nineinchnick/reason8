@@ -80,12 +80,13 @@ order and what each one talks to.
   [workflow](workflows.md#building-the-opening-dataset)).
 
 `clean-games`
-: Say which games of the opening dataset are clean, with the reasons of those
-  that are not: header rules, stops, idle players, widgets, far-below-lobby
-  players and periodic orders from the parsed-replay tables, and takeovers
-  from the state in `--state DIR` (repeatable, default `data/state-v8`);
-  `--state-only` keeps the replays' signals and checks the state again, after
-  a re-simulation batch ([research](../research/clean-games.md),
+: Write game and player verdicts and reasons to `games.parquet` and
+  `players.parquet`. Check header rules, stops, idle players, widgets,
+  far-below-lobby players and periodic orders from the parsed-replay tables,
+  and takeovers from the state in `--state DIR` (repeatable, default
+  `data/state-v8`); `--state-only` keeps the replays' signals and checks the
+  state again, after a re-simulation batch
+  ([research](../research/clean-games.md),
   [ADR 0009](../decisions/0009-choose-the-games-to-learn-from.md)).
 
 `baseline`
@@ -133,15 +134,16 @@ order and what each one talks to.
   [research](../research/army-baselines.md)).
 
 `policy prepare|train|score|export|vectors|rollout|draws`
-: Write the samples the neural policy learns from (every step of the decision
-  table's clean games, `--clean-games DIR`, with its entities, its strategy
-  and the orders of its batch, into `data/cache/policy_samples_v4`, with the
-  build progress of structures from the state tables, `--state-dir`); train
-  the policy by imitation on the GPU (`--no-entities`, `--no-strategy` for the
-  ablations, `--epochs`, `--training-games`, `--width` for a network with
-  every hidden size multiplied, `--entity-size` for the size of an entity's
-  encoding, `--attention-layers` and `--attention-heads` for attention between
-  the entities, `--attention-nearest` to let only the entities nearest to the
+: Prepare builder steps and idle factory checks for clean players in
+  header-valid games checked in state (`--clean-games DIR`). Write each sample
+  with its entities, strategy and batch orders to
+  `data/cache/policy_samples_v5`. Read structure progress from the state
+  tables (`--state-dir`). Train the policy by imitation on the GPU
+  (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
+  `--training-games`, `--width` for a network with every hidden size
+  multiplied, `--entity-size` for the size of an entity's encoding,
+  `--attention-layers` and `--attention-heads` for attention between the
+  entities, `--attention-nearest` to let only the entities nearest to the
   builder attend, `--attention-spots` for how many of them are the nearest
   metal spots); score saved policies on a split against the first of them and
   the nearest-candidate baselines

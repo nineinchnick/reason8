@@ -318,7 +318,12 @@ Sample
 Clean game
 : A game whose players all played it as a normal game: nobody stopped, idled
   for minutes, let a widget decide the builds or took over a stopped
-  teammate's army. Models learn from clean games only.
+  teammate's army. Army samples require a clean game.
+
+Clean player
+: A player who passed the individual checks in a game that passed the replay
+  header checks. Builder samples keep that player's orders even when another
+  player failed.
 
 Decision tree
 : A series of questions about the inputs, such as how long a queue has been

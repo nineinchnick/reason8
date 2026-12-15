@@ -684,3 +684,18 @@ def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
         samples.check_map_inputs(tmp_path)
     samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
     samples.check_map_inputs(tmp_path)
+
+
+@pytest.mark.parametrize("part", ["part-train-000000.parquet", "train/part-train-000000"])
+def test_resume_requires_the_same_clean_players(tmp_path, part):
+    path = tmp_path / part
+    path.parent.mkdir(exist_ok=True)
+    path.touch()
+    with pytest.raises(ValueError, match="fresh steps"):
+        samples._check_selection(tmp_path, "first")
+    path.unlink()
+    samples._check_selection(tmp_path, "first")
+    path.touch()
+    samples._check_selection(tmp_path, "first")
+    with pytest.raises(ValueError, match="fresh steps"):
+        samples._check_selection(tmp_path, "second")
