@@ -230,7 +230,7 @@ local options = {
 	{
 		key = 'tactical_officer',
 		name = 'Tactical officer',
-		desc = 'With the learned retreat, off or mode.distance.recovery.spacing.focus. Mode local changes retreat only. Full adds engagement. Distance in map units, remaining values in percent.',
+		desc = 'With the learned retreat, off or mode.distance.spacing.health.metal.repair. Use local for staged retreat or full for engagement too. Distance in map units (0 for haven), spacing in percent, signed target weights.',
 		type = 'string',
 		def = 'off',
 	},

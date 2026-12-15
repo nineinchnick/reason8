@@ -37,33 +37,48 @@ void TestOfficer()
 {
 	using namespace reason8;
 	tactical::Policy policy;
-	EXPECT(policy.Read(nullptr) && !policy.enabled);
-	EXPECT(!policy.Read("full.300.65.90.60x"));
-	EXPECT(!policy.Read("local.0.65.90.60"));
-	EXPECT(policy.Read("local.300.65.90.60") && !policy.engage);
-	tactical::Contact contact;
-	Gesture::Order order{1, 200.f, 100.f};
-	EXPECT(!contact.PullBack(policy, order));
-	contact.distance = 100.f;
-	contact.x = 300.f;
-	contact.z = 100.f;
-	contact.clearance = -100.f;
-	contact.enemyRange = 200.f;
-	contact.friendly = 100.f;
-	contact.supportX = -10000.f;
-	contact.supportZ = 10000.f;
-	EXPECT(contact.PullBack(policy, order));
-	EXPECT(order.x < 200.f && order.z > 100.f);
-	EXPECT(std::abs(std::hypot(order.x - 200.f, order.z - 100.f) - 300.f) < 0.001f);
-	EXPECT(policy.Read("full.300.65.90.60") && policy.engage);
-	order = {1, 200.f, 100.f};
-	EXPECT(contact.Choose(policy, 300.f, 1.f, true, order) == Gesture::Command::MOVE);
-	EXPECT(order.x == 30.f && order.z == 100.f);
-	contact.target = 3;
-	contact.targetFraction = 0.5f;
-	EXPECT(contact.Choose(policy, 100.f, 1.f, true, order) == Gesture::Command::ATTACK);
-	EXPECT(contact.Choose(policy, 100.f, 1.f, false, order) == Gesture::Command::ATTACK_MOVE);
 	EXPECT(policy.Read("off") && !policy.enabled);
+	EXPECT(!policy.Read("full.300.90.-30.60.10x"));
+	EXPECT(!policy.Read("local.300.90.10.101.0"));
+	EXPECT(policy.Read("local.300.90.0.0.0") && !policy.engage);
+	EXPECT(policy.Read("full.300.90.-30.60.10") && policy.engage);
+	const Gesture::Order own{1, 200.f, 100.f};
+	const Gesture::Order haven{1, 0.f, 0.f};
+	const auto empty = tactical::Observe(own, 300.f, {});
+	EXPECT(!empty.PullBack(own, haven, 300.f, {}));
+	EXPECT(!empty.Spacing(own, policy, 300.f, 1.f, true));
+	EXPECT(empty.target == -1);
+
+	std::vector<tactical::Neighbour> units{
+		{1, 200, 100, 300, 500, true},
+		{2, 100, 200, 200, 100, true},
+		{3, 300, 100, 200, 100},
+		{4, 200, 0, 200, 100},
+		{5, 400, 100, 0, 100, false, tactical::TargetScore(policy, 100, 100, 50)},
+	};
+	const auto contact = tactical::Observe(own, 300.f, units);
+	EXPECT(contact.friendly == 100 && contact.enemy == 200);
+	EXPECT(contact.target == 5);
+	units.back().score = tactical::TargetScore(policy, 100, 1, 0);
+	EXPECT(tactical::Observe(own, 300.f, units).target == 3);
+	const auto pullback = contact.PullBack(own, haven, 300.f, units);
+	EXPECT(pullback && pullback->x < own.x && pullback->z > own.z);
+	const auto spacing = contact.Spacing(own, policy, 300.f, 1.f, true);
+	EXPECT(spacing && spacing->x == 30.f && spacing->z == 100.f);
+	tactical::Orders orders;
+	orders.Space(own, Gesture::Order{1, 263, 100});
+	EXPECT(orders.move.orders.empty());
+	orders.Space(own, Gesture::Order{1, 264, 100});
+	orders.Space(haven, std::nullopt);
+	EXPECT(orders.move.orders.size() == 2);
+	orders.Focus(own, 5, 5);
+	orders.Focus(own, -1, 5);
+	EXPECT(orders.focus.empty());
+	orders.Focus(own, 3, 5);
+	orders.Focus({2, 0, 0}, 3, -1);
+	orders.Focus({6, 0, 0}, 4, -1);
+	EXPECT(orders.focus.size() == 2 && orders.focus.at(3).orders.size() == 2);
+	EXPECT(orders.focus.at(4).target == 4);
 }
 
 void TestDispatch()

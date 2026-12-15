@@ -46,6 +46,7 @@ struct Ping {
 
 struct Board {
 	int subscribers = 0;
+	std::map<int, int> withdrawing;  // unit to owning team, shared by allied generals
 	std::deque<Threat> threats;
 	std::deque<Hurt> hurt;
 	std::deque<Ping> pings;
