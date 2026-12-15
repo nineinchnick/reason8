@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ from reason8.replays.replay import FORMAT
 from reason8.replays.sdfz import GAME_SPEED, RawCommandPacket, read_command_packets_file
 
 PARSER_VERSION = "5.15.1"
+COMMAND_PACKET_NAMES = ("COMMAND", "AICOMMAND", "AICOMMANDS")
 
 # Packet types we ask the parser for. Everything else (frame/sync/ping noise,
 # system/log messages, setup text containing names) is dropped at the source.
@@ -117,65 +119,32 @@ def compact(parsed: dict[str, Any], raw: list[RawCommandPacket], source: dict[st
     player_team = {player["playerId"]: player["teamId"] for player in info.get("players", [])}
     ai_team = {ai["aiId"]: ai["teamId"] for ai in info.get("ais", [])}
 
-    command_packets = [
-        packet for packet in packets if packet["name"] in ("COMMAND", "AICOMMAND", "AICOMMANDS")
-    ]
-    if len(command_packets) != len(raw):
+    command_packet_count = sum(packet["name"] in COMMAND_PACKET_NAMES for packet in packets)
+    if command_packet_count != len(raw):
         raise ParseError(
-            f"command packet count mismatch: parser {len(command_packets)}, raw reader {len(raw)}"
+            f"command packet count mismatch: parser {command_packet_count}, raw reader {len(raw)}"
         )
     raw_packets = iter(raw)
 
     events: list[dict[str, Any]] = []
     for packet in packets:
         name = packet["name"]
-        packet_data = packet.get("data") or {}
         frame = packet_frame(packet)
-        if name in ("COMMAND", "AICOMMAND", "AICOMMANDS"):
+        if name in COMMAND_PACKET_NAMES:
             raw_packet = next(raw_packets)
-            parsed_commands = (
-                packet_data["commands"] if name == "AICOMMANDS" else [packet_data["command"]]
+            events.extend(
+                _command_events(
+                    packet,
+                    raw_packet,
+                    frame,
+                    player_team=player_team,
+                    ai_team=ai_team,
+                    unitdefs=unitdefs,
+                )
             )
-            if len(parsed_commands) != len(raw_packet.commands) or any(
-                round_numbers(parsed_command["params"]) != round_numbers(raw_command.params)
-                for parsed_command, raw_command in zip(
-                    parsed_commands, raw_packet.commands, strict=True
-                )
-            ):
-                raise ParseError(f"command packet mismatch at t={packet['fullGameTime']}")
-            player = packet_data["playerNum"]
-            base: dict[str, Any] = {"frame": frame, "type": "cmd", "player": player, "via": name}
-            if name == "COMMAND":
-                team = player_team.get(player)
-            else:
-                ai_id = packet_data["aiId"]
-                base["ai"] = ai_id
-                if ai_id == LUAUI_AI_ID:
-                    team = player_team.get(player)
-                else:
-                    team = packet_data.get("aiTeamId", ai_team.get(ai_id))
-            base["team"] = team
-            if name == "AICOMMAND":
-                unit_lists = [[packet_data["command"]["unitId"]]]
-            elif name == "AICOMMANDS":
-                unit_ids = packet_data["unitIds"]
-                if packet_data["pairwise"]:
-                    unit_lists = [unit_ids[i : i + 1] for i in range(len(parsed_commands))]
-                else:
-                    unit_lists = [unit_ids] * len(parsed_commands)
-            else:
-                unit_lists = [None]  # current selection, see "select" events
-            for raw_command, units in zip(raw_packet.commands, unit_lists, strict=True):
-                event = dict(base)
-                if units is not None:
-                    event["units"] = units
-                event.update(
-                    command_record(
-                        raw_command.cmd_id, raw_command.options, list(raw_command.params), unitdefs
-                    )
-                )
-                events.append(event)
-        elif name == "SELECT":
+            continue
+        packet_data = packet.get("data") or {}
+        if name == "SELECT":
             events.append(
                 {
                     "frame": frame,
@@ -359,6 +328,63 @@ def compact(parsed: dict[str, Any], raw: list[RawCommandPacket], source: dict[st
         "statistics": parsed.get("statistics"),
         "events": events,
     }
+
+
+def _command_events(
+    packet: dict[str, Any],
+    raw_packet: RawCommandPacket,
+    frame: int | None,
+    *,
+    player_team: dict[int, int],
+    ai_team: dict[int, int],
+    unitdefs: list[str],
+) -> Iterator[dict[str, Any]]:
+    name = packet["name"]
+    data = packet.get("data") or {}
+    parsed_commands = data["commands"] if name == "AICOMMANDS" else [data["command"]]
+    if len(parsed_commands) != len(raw_packet.commands) or any(
+        round_numbers(parsed_command["params"]) != round_numbers(raw_command.params)
+        for parsed_command, raw_command in zip(parsed_commands, raw_packet.commands, strict=True)
+    ):
+        raise ParseError(f"command packet mismatch at t={packet['fullGameTime']}")
+
+    player = data["playerNum"]
+    base: dict[str, Any] = {"frame": frame, "type": "cmd", "player": player, "via": name}
+    if name == "COMMAND":
+        team = player_team.get(player)
+    else:
+        ai_id = data["aiId"]
+        base["ai"] = ai_id
+        if ai_id == LUAUI_AI_ID:
+            team = player_team.get(player)
+        else:
+            team = data.get("aiTeamId", ai_team.get(ai_id))
+    base["team"] = team
+
+    recipients = _command_recipients(name, data, len(parsed_commands))
+    for raw_command, units in zip(raw_packet.commands, recipients, strict=True):
+        event = dict(base)
+        if units is not None:
+            event["units"] = units
+        event.update(
+            command_record(
+                raw_command.cmd_id, raw_command.options, list(raw_command.params), unitdefs
+            )
+        )
+        yield event
+
+
+def _command_recipients(
+    name: str, data: dict[str, Any], command_count: int
+) -> list[list[int] | None]:
+    if name == "COMMAND":
+        return [None]  # current selection, see "select" events
+    if name == "AICOMMAND":
+        return [[data["command"]["unitId"]]]
+    unit_ids = data["unitIds"]
+    if data["pairwise"]:
+        return [unit_ids[index : index + 1] for index in range(command_count)]
+    return [unit_ids] * command_count
 
 
 def default_jobs() -> int:
