@@ -12,8 +12,8 @@ select
     life.is_army,
     life.is_scout,
     cell_of(
-        placed_x(position.frame, position.x, life.from_frame, life.created_x),
-        placed_x(position.frame, position.z, life.from_frame, life.created_z)
+        placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
+        placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
     ) as cell
 from moments as moment
 join general_lives as life
@@ -56,9 +56,9 @@ select
     life.is_army or life.is_scout as mobile_army,
     life.moves,
     cell_of(
-        placed_x(position.frame, position.x, life.from_frame, life.created_x)
+        placed_coordinate(position.frame, position.x, life.from_frame, life.created_x)
             + if(enemy.in_sight, 0, radar_error(enemy.unit_id, enemy.frame).x),
-        placed_x(position.frame, position.z, life.from_frame, life.created_z)
+        placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
             + if(enemy.in_sight, 0, radar_error(enemy.unit_id, enemy.frame).z)
     ) as cell
 from enemies_in_view as enemy

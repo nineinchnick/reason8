@@ -31,8 +31,8 @@ with seen as (
         sighting.ally_team,
         greatest(sighting.from_frame, life.finished_frame) as frame,
         cell_of(
-            placed_x(position.frame, position.x, life.from_frame, life.created_x),
-            placed_x(position.frame, position.z, life.from_frame, life.created_z)
+            placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
+            placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
         ) as cell
     from sight_lines as sighting
     join general_lives as life

@@ -36,5 +36,7 @@ group by team, ally_team;
 
 -- Where a moving unit is at a frame: its last position up to the frame in the life,
 -- else where it was created.
-create or replace temp macro placed_x(position_frame, position_x, from_frame, created_x) as
-    if(position_frame >= from_frame, position_x, created_x)::float;
+create or replace temp macro placed_coordinate(
+    position_frame, position_coordinate, from_frame, created_coordinate
+) as
+    if(position_frame >= from_frame, position_coordinate, created_coordinate)::float;
