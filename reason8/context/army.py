@@ -80,7 +80,7 @@ import sys
 import time
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +91,8 @@ from reason8.analysis import army as analysis
 from reason8.analysis import threat_outcomes
 from reason8.analysis import unit_classes as classes
 from reason8.analysis.player_objectives import _lives
-from reason8.context import builders, policy
+from reason8.context import policy
 from reason8.context import table as decision_table
-from reason8.context.entities import read_timelines
 from reason8.evaluation import breakdown
 from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
@@ -1540,71 +1539,30 @@ STEP_COLUMNS = (
 
 def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     """The tables of one game (module docs)."""
-    match_id, replay, split = game_row["match_id"], game_row["replay"], game_row["split"]
+    match_id, split = game_row["match_id"], game_row["split"]
     # the policy table's span of the game: the whole game, or where its state ends
     span = int(game_row["until_frame"])
-    timelines = read_timelines(settings["policy"], split, match_id)
-    teams = settings["teams"].get(match_id, {})
-    game = analysis.Game(
-        timelines,
-        teams,
-        settings["unit_class"],
-        settings["vocabulary"],
-        settings["extractors"],
-        settings["spots"].filter(pl.col("map") == game_row["map"]),
+    inputs = analysis.GameInputs(game_row, settings, until_frame=span)
+    game, hurt, events = inputs.game, inputs.hurt, inputs.events
+    gestures = resolve_targets(
+        game, gesture_table(game, inputs.commands, span), settings["class_of"]
     )
-    stem = decision_table.state_stem(settings["states"], replay)
-
-    def state(table: str) -> pl.DataFrame:
-        path = state_tables.table_path(stem, table)
-        return pl.read_parquet(path) if path.is_file() else pl.DataFrame()
-
-    hits, events, damage, visibility = (
-        state(name) for name in ("hits", "events", "damage", "visibility")
-    )
-    hurt = analysis.hurt_events(game, hits, events, damage, span)
-    day = date.fromisoformat(replay[:10])
-    source = replay_tables.open_source(
-        settings["tables"],
-        since=day,
-        until=day + timedelta(days=1),
-        replays=[replay],
-        tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
-        log=lambda _: None,
-    )
-    in_span = pl.col("frame").is_null() | (pl.col("frame") <= span)
-    commands = builders.command_units(
-        source.scan(replay_tables.COMMANDS, [replay])
-        .filter(in_span)
-        .select(builders.COMMAND_COLUMNS),
-        source.scan(replay_tables.SELECTIONS, [replay]).filter(in_span),
-    ).collect()
-    players_info = settings["players"].filter(pl.col("match_id") == match_id)
-    players = sorted(t for t in teams if t in set(commands["team"].unique().to_list()))
-    starts = {
-        int(t): (float(x), float(z))
-        for t, x, z in players_info.select("player_slot", "start_x", "start_z").iter_rows()
-        if x is not None
-    }
-    by_ally: dict[int, list] = {}
-    for team, place in starts.items():
-        by_ally.setdefault(teams.get(team, -1), []).append(place)
-    side = {a: tuple(np.mean(points, axis=0)) for a, points in by_ally.items()}
-    enemy_side = {a: side[b] for a in side for b in side if a != b}
-
-    gestures = resolve_targets(game, gesture_table(game, commands, span), settings["class_of"])
     steps = army_steps(gestures)
-    steps = Surroundings(game, hurt, starts, enemy_side).step_columns(steps)
+    steps = Surroundings(game, hurt, inputs.starts, inputs.enemy_side).step_columns(steps)
     steps = with_groups(with_batches(steps))
     events_found = analysis.threat_events(
-        game, hurt, visibility, players, span, sighted_senses=SIGHTED_SENSES
+        game, hurt, inputs.visibility, inputs.players, span, sighted_senses=SIGHTED_SENSES
     )
     threats = threat_rows(game, events_found, settings["class_of"])
     threats = with_outcomes(
         threats,
         game,
         events_found,
-        {"events": events, "hits": hits, **{name: state(name) for name in OUTCOME_TABLES}},
+        {
+            "events": events,
+            "hits": inputs.hits,
+            **{name: inputs.read_state_table(name) for name in OUTCOME_TABLES},
+        },
         game_row["game"],
         settings,
         span,

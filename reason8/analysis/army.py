@@ -1345,69 +1345,94 @@ def player_rows(game: Game, players: list[int], until: dict[int, int]) -> pl.Dat
     return pl.DataFrame(rows, schema_overrides={"team": pl.Int32})
 
 
-def analyse_game(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
-    """The four tables of one game (module docs)."""
-    match_id, replay, split = game_row["match_id"], game_row["replay"], game_row["split"]
-    span = min(int(game_row["until_frame"] or SPAN_FRAMES), SPAN_FRAMES)
-    policy = settings["policy"]
-    timelines = read_timelines(policy, split, match_id)
-    teams = settings["teams"].get(match_id, {})
-    spots = settings["spots"].filter(pl.col("map") == game_row["map"])
-    game = Game(
-        timelines,
-        teams,
-        settings["unit_class"],
-        settings["vocabulary"],
-        settings["extractors"],
-        spots,
-    )
-    stem = decision_table.state_stem(settings["states"], replay)
+class GameInputs:
+    def __init__(self, game_row: dict, settings: dict, *, until_frame: int) -> None:
+        match_id = game_row["match_id"]
+        replay = game_row["replay"]
+        teams = settings["teams"].get(match_id, {})
+        self.game = Game(
+            timelines=read_timelines(settings["policy"], game_row["split"], match_id),
+            teams=teams,
+            unit_class=settings["unit_class"],
+            vocabulary=settings["vocabulary"],
+            extractors=settings["extractors"],
+            spots=settings["spots"].filter(pl.col("map") == game_row["map"]),
+        )
+        self._state_stem = decision_table.state_stem(settings["states"], replay)
+        self.hits = self.read_state_table("hits")
+        self.events = self.read_state_table("events")
+        damage = self.read_state_table("damage")
+        self.visibility = self.read_state_table("visibility")
+        self.hurt = hurt_events(self.game, self.hits, self.events, damage, until_frame)
 
-    def state(table: str) -> pl.DataFrame:
-        path = state_tables.table_path(stem, table)
+        self.commands = _read_commands(settings["tables"], replay, until_frame=until_frame)
+        self.players_info = settings["players"].filter(pl.col("match_id") == match_id)
+        commanding_teams = set(self.commands["team"].unique().to_list())
+        self.players = sorted(team for team in teams if team in commanding_teams)
+        self.starts = {
+            int(team): (float(x), float(z))
+            for team, x, z in self.players_info.select(
+                "player_slot", "start_x", "start_z"
+            ).iter_rows()
+            if x is not None
+        }
+        by_ally: dict[int, list[tuple[float, float]]] = {}
+        for team, place in self.starts.items():
+            by_ally.setdefault(teams.get(team, -1), []).append(place)
+        self.starts_by_ally = {
+            ally: tuple(np.mean(points, axis=0)) for ally, points in by_ally.items()
+        }
+        self.enemy_side = {
+            ally: place
+            for ally in self.starts_by_ally
+            for opponent, place in self.starts_by_ally.items()
+            if ally != opponent
+        }
+
+    def read_state_table(self, table: str) -> pl.DataFrame:
+        path = state_tables.table_path(self._state_stem, table)
         return pl.read_parquet(path) if path.is_file() else pl.DataFrame()
 
-    hits, events, damage, visibility = (
-        state(name) for name in ("hits", "events", "damage", "visibility")
-    )
-    hurt = hurt_events(game, hits, events, damage, span)
+
+def _read_commands(tables: Path, replay: str, *, until_frame: int) -> pl.DataFrame:
     day = date.fromisoformat(replay[:10])
     source = replay_tables.open_source(
-        settings["tables"],
+        tables,
         since=day,
         until=day + timedelta(days=1),
         replays=[replay],
         tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
         log=lambda _: None,
     )
-    in_span = pl.col("frame").is_null() | (pl.col("frame") <= span)
-    commands = builders.command_units(
+    in_span = pl.col("frame").is_null() | (pl.col("frame") <= until_frame)
+    return builders.command_units(
         source.scan(replay_tables.COMMANDS, [replay])
         .filter(in_span)
         .select(builders.COMMAND_COLUMNS),
         source.scan(replay_tables.SELECTIONS, [replay]).filter(in_span),
     ).collect()
-    players_info = settings["players"].filter(pl.col("match_id") == match_id)
-    players = sorted(t for t in teams if t in set(commands["team"].unique().to_list()))
-    starts = {
-        int(t): (float(x), float(z))
-        for t, x, z in players_info.select("player_slot", "start_x", "start_z").iter_rows()
-        if x is not None
-    }
-    by_ally: dict[int, list] = {}
-    for team, (x, z) in starts.items():
-        by_ally.setdefault(teams.get(team, -1), []).append((x, z))
-    side = {a: tuple(np.mean(points, axis=0)) for a, points in by_ally.items()}
-    enemy_side = {a: side[b] for a in side for b in side if a != b}
-    until = {team: span for team in players}
-    found = gestures(game, commands, span)
-    found = resolve_gestures(game, found, hurt, starts, enemy_side, settings["class_of"])
-    episodes = episode_events(game, hurt, visibility, players, span)
+
+
+def analyse_game(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
+    """The four tables of one game (module docs)."""
+    match_id, split = game_row["match_id"], game_row["split"]
+    span = min(int(game_row["until_frame"] or SPAN_FRAMES), SPAN_FRAMES)
+    inputs = GameInputs(game_row, settings, until_frame=span)
+    game, hurt = inputs.game, inputs.hurt
+    until = {team: span for team in inputs.players}
+    found = gestures(game, inputs.commands, span)
+    found = resolve_gestures(
+        game, found, hurt, inputs.starts, inputs.enemy_side, settings["class_of"]
+    )
+    episodes = episode_events(game, hurt, inputs.visibility, inputs.players, span)
     responses = episode_responses(game, episodes, found, until, settings["aa_defs"])
-    skill = {int(t): s for t, s in players_info.select("player_slot", "skill").iter_rows()}
-    fights = fight_rows(game, hurt, found, side, skill)
-    people = player_rows(game, players, until).join(
-        players_info.select(
+    skill = {
+        int(team): value
+        for team, value in inputs.players_info.select("player_slot", "skill").iter_rows()
+    }
+    fights = fight_rows(game, hurt, found, inputs.starts_by_ally, skill)
+    people = player_rows(game, inputs.players, until).join(
+        inputs.players_info.select(
             pl.col("player_slot").cast(pl.Int32).alias("team"),
             "role",
             "position",
