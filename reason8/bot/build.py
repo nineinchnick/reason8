@@ -475,17 +475,24 @@ def army_general_files(directory: Path) -> tuple[dict[str, bytes], dict]:
     manifest = json.loads(manifest_bytes)
     if manifest.get("format") != ARMY_GENERAL_FORMAT:
         raise SystemExit(f"{manifest_path}: not {ARMY_GENERAL_FORMAT}")
+    for required in ("general", "unit_classes", "maps"):
+        entry = manifest.get(required)
+        if not isinstance(entry, Mapping) or "file" not in entry or "sha256" not in entry:
+            raise SystemExit(f"{manifest_path}: missing required section {required}")
     files = {f"{ARMY_GENERAL}/{ARMY_GENERAL_MANIFEST}": manifest_bytes}
     listed = {
         ARMY_GENERAL_MANIFEST: {"bytes": len(manifest_bytes), "sha256": sha256(manifest_bytes)}
     }
     for entry in model_files(manifest):
         name = entry["file"]
-        if Path(name).name != name or name in listed:
+        if not isinstance(name, str) or not name or Path(name).name != name or name in listed:
             raise SystemExit(f"{manifest_path}: invalid or duplicate model file {name}")
-        content = (directory / name).read_bytes()
+        target = directory / name
+        if not target.is_file():
+            raise SystemExit(f"{manifest_path}: missing model file {name}")
+        content = target.read_bytes()
         if sha256(content) != entry["sha256"]:
-            raise SystemExit(f"{directory / name}: SHA-256 differs from the manifest")
+            raise SystemExit(f"{target}: SHA-256 differs from the manifest")
         files[f"{ARMY_GENERAL}/{name}"] = content
         listed[name] = {"bytes": len(content), "sha256": entry["sha256"]}
     return files, {"name": directory.name, "format": ARMY_GENERAL_FORMAT, "files": listed}
