@@ -1383,17 +1383,29 @@ private:
 	void LogMinute(int frame, ArmyControl& control)
 	{
 		++minuteIndex;
-		double ownMetal = 0., middleMetal = 0., enemyMetal = 0.;
-		std::array<double, CLASSES> classOwn{}, classMiddle{}, classEnemy{};
+		struct RegionMetal {
+			double total = 0.;
+			std::array<double, CLASSES> byClass{};
+		};
+		RegionMetal own, middle, enemy;
+		const auto metalAt = [&](double way) -> RegionMetal& {
+			if (way < MIDDLE_FROM) {
+				return own;
+			}
+			if (way > MIDDLE_TO) {
+				return enemy;
+			}
+			return middle;
+		};
 		std::array<long, CLASSES> classUnits{};
 		long units = 0, neverOrdered = 0, neverPlaced = 0, idle = 0;
 		for (const ArmyUnit& unit : Army(control)) {
 			++units;
-			const double way = WayForward(starts, allyTeam, unit.x, unit.z);
-			(way < MIDDLE_FROM ? ownMetal : way > MIDDLE_TO ? enemyMetal : middleMetal) += unit.metal;
+			RegionMetal& region = metalAt(WayForward(starts, allyTeam, unit.x, unit.z));
+			region.total += unit.metal;
 			if (unit.armyClass >= 0) {
 				const auto index = static_cast<std::size_t>(unit.armyClass);
-				(way < MIDDLE_FROM ? classOwn : way > MIDDLE_TO ? classEnemy : classMiddle)[index] += unit.metal;
+				region.byClass[index] += unit.metal;
 				++classUnits[index];
 			}
 			neverOrdered += lastOrder.count(unit.id) == 0;
@@ -1404,13 +1416,13 @@ private:
 		events::Event line = Event(events::Kind::general_minute, frame);
 		line.Int("minute", minuteIndex)
 			.Int("units", units)
-			.Num("metal_own_half", ownMetal)
-			.Num("metal_middle", middleMetal)
-			.Num("metal_enemy_half", enemyMetal)
+			.Num("metal_own_half", own.total)
+			.Num("metal_middle", middle.total)
+			.Num("metal_enemy_half", enemy.total)
 			.Items("class_units", classUnits)
-			.Items("class_metal_own_half", classOwn)
-			.Items("class_metal_middle", classMiddle)
-			.Items("class_metal_enemy_half", classEnemy)
+			.Items("class_metal_own_half", own.byClass)
+			.Items("class_metal_middle", middle.byClass)
+			.Items("class_metal_enemy_half", enemy.byClass)
 			.Int("never_ordered", neverOrdered)
 			.Int("never_placed", neverPlaced)
 			.Int("idle_60s", idle)
