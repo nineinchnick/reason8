@@ -72,10 +72,9 @@ The maintainer is not a machine-learning specialist and relies on the agent to
 bring up what a specialist would check or question, without being asked.
 
 - Explain a machine-learning term in plain words the first time it comes up in
-  a conversation, an issue or a pull request, and keep the terms at the end of
-  [`architecture.md`](docs/reference/architecture.md#the-terms) current. Name
-  a thing by what it does ("the network that decides builders' orders") before
-  using its short name.
+  a conversation, an issue or a pull request. Keep the section "The terms" in
+  @docs/reference/architecture.md current. Name a thing by what it does ("the
+  network that decides builders' orders") before using its short name.
 - Before diagnosing how a model behaves, report its health as a specialist
   would: whether it is still improving when training ends, how far training
   and held-out losses are apart, whether its size and training length were
@@ -97,9 +96,9 @@ bring up what a specialist would check or question, without being asked.
 
 ## Compute, experiments and two-host discipline
 
-Follow [`docs/reference/machines.md`](docs/reference/machines.md) for host
-resource budgets, job routing across the RTX 4090 and RTX 5080 machines, and
-the four-tier fast-fail evaluation funnel.
+Follow @docs/reference/machines.md for host resource budgets, job routing
+across the RTX 4090 and RTX 5080 machines, and the four-tier fast-fail
+evaluation funnel.
 
 - **Budget before running.** Before launching > 15 minutes of GPU training, a
   dataset/sample rebuild or > 5 headless games, state five lines in the issue
@@ -120,10 +119,10 @@ the four-tier fast-fail evaluation funnel.
   evaluation noise floor (×1.10 at 10:00 or ×1.38 at 20:00 in 20 games) as a
   win, and do not chase small (< 2 point) offline replay-accuracy gains
   without a concrete in-game failure mechanism.
-- **Stay in the active roadmap phase.** Do not build a later phase's polish
-  (extra team rules, lobby etiquette) or bulk re-simulate thousands more
-  replays while the current phase's exit gate is unmet
-  ([`README.md`](README.md#roadmap)).
+- **Stay in the active roadmap phase.** See the Roadmap section of @README.md
+  for the exit gates. Do not build a later phase's polish (extra team rules,
+  lobby etiquette) or bulk re-simulate thousands more replays while the
+  current phase's exit gate is unmet.
 - **Use both hosts cleanly.** Check running jobs (`nvidia-smi`, `free -h`)
   first, leave at least 8 GB RAM free, run 2-seed trainings in parallel across
   the two GPUs, size headless concurrency to available RAM
@@ -177,12 +176,10 @@ the four-tier fast-fail evaluation funnel.
   Never renumber existing decision records. When a decision changes, rewrite
   its record so it states what holds now. Research docs keep the evidence and
   link to the record instead of restating the decision.
-- Keep current headline numbers in one place
-  ([`docs/reference/evaluation.md`](docs/reference/evaluation.md)) and the
-  plain-English player summary in [`docs/README.md`](docs/README.md). Detailed
-  game-by-game bug diagnoses still belong on the issue they serve; update
-  [`docs/README.md`](docs/README.md) only when a roadmap phase or major
-  bottleneck changes.
+- Keep current headline numbers only in @docs/reference/evaluation.md and use
+  @docs/README.md for the plain-English player summary. Detailed game-by-game
+  bug diagnoses still belong on the issue they serve. Update @docs/README.md
+  only when a roadmap phase or major bottleneck changes.
 - Start every research doc with a concise summary: first the verdict in plain
   words, including when the result is negative or the numbers are low, then
   what can be used from it. A reader should know the conclusion and what to do
@@ -243,14 +240,14 @@ the four-tier fast-fail evaluation funnel.
 - Report the failed operation and the affected resource. Preserve distinctions
   that change recovery. Share duplicated logic only when callers follow the
   same rule.
-- Follow
-  [ADR 0022](docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md)
-  for replay analysis and training samples, including offline experiments. Use
-  DuckDB SQL for ownership, history and observations across many frames. Reuse
-  existing views and keep queries in plain `.sql` files. Keep ordered
-  gestures, sample layout, model training and single-moment checks in Python.
-  When replacing an existing calculation, compare rows on saved games and
-  explain any differences.
+- Follow ADR 0022 in
+  @docs/decisions/0022-compute-what-teams-knew-with-duckdb-sql.md for replay
+  analysis and training samples, including offline experiments. Use DuckDB SQL
+  for ownership, history and observations across many frames. Reuse existing
+  views and keep queries in plain `.sql` files. Keep ordered gestures, sample
+  layout, model training and single-moment checks in Python. When replacing an
+  existing calculation, compare rows on saved games and explain any
+  differences.
 
 ## Dependencies
 
