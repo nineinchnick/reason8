@@ -4,7 +4,8 @@
     uv run reason8 jobs status -v   # individual attempts, process IDs and full failure IDs
 
 The summary shows queue totals, host resources, and running work in priority order. Each
-running batch has one row with its job counts and the age of its oldest running attempt.
+running batch has one row with its job counts, oldest running attempt, jobs per hour
+over the last two hours and estimated finish in local time.
 The queue head can wait while another job fits. Holds, collections and recent failures
 include the reason when known. Host readings come from the dispatcher's last pass on
 each host (``<data>/jobs/hosts/``). The "seen" column gives the age of the last reply.
@@ -18,11 +19,15 @@ import shutil
 import textwrap
 import time
 from collections import Counter
+from collections.abc import Iterable
+from itertools import chain
 
 from reason8.jobs.collection import needs_collection
 from reason8.jobs.dispatcher import add_root_argument, queued_since
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import PRIORITIES, Job, JobQueue, default_root, start_order
+
+RATE_WINDOW_HOURS = 2
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -147,13 +152,23 @@ def running_lines(
         Counter((job.batch, job.submitted) for job in jobs if job.batch)
         for jobs in (queued, done, failed)
     ]
-    rows = [("running work", "host", "priority", "active", "queued", "done", "failed", "oldest")]
+    starts = batch_starts(chain(running, queued, done, failed))
+    window_start = now - RATE_WINDOW_HOURS * 3600
+    recent = Counter(
+        (job.batch, job.submitted)
+        for job in chain(done, failed)
+        if job.batch and job.finished is not None and window_start < job.finished <= now
+    )
+    columns = ("running work", "host", "priority")
+    timing = ("oldest", f"{RATE_WINDOW_HOURS}h rate", "ETA")
+    rows = [(*columns, "active", "queued", "done", "failed", *timing)]
     for key, jobs in groups.items():
         first = jobs[0]
         hosts = ",".join(sorted({job.host or "-" for job in jobs}))
         priorities = ",".join(dict.fromkeys(job.priority for job in jobs))
         oldest = min((job.launched for job in jobs if job.launched), default=None)
-        progress = [count[key] for count in counts] if first.batch else ["-"] * 3
+        waiting, successes, failures = (count[key] for count in counts)
+        progress = (waiting, successes, failures) if first.batch else ("-", "-", "-")
         rows.append(
             (
                 first.batch or first.name,
@@ -162,9 +177,14 @@ def running_lines(
                 len(jobs),
                 *progress,
                 duration(now - oldest) if oldest else "-",
+                *batch_estimate(starts.get(key), recent[key], len(jobs) + waiting, now),
             )
         )
-    lines = table(rows, right={3, 4, 5, 6, 7})
+    lines = table(
+        rows,
+        right={3, 4, 5, 6, 7, 8, 9},
+        compact_header=(*columns, "run", "wait", "done", "fail", "oldest", "rate", "ETA"),
+    )
     for job in running:
         if job.cancel_requested:
             lines.append(f"  {job.name}: cancellation requested")
@@ -173,6 +193,31 @@ def running_lines(
         elif not job.pid:
             lines.append(f"  {job.name}: launching")
     return lines
+
+
+def batch_starts(jobs: Iterable[Job]) -> dict[tuple[str, float], float]:
+    starts = {}
+    for job in jobs:
+        if not job.batch:
+            continue
+        key = (job.batch, job.submitted)
+        launched = job.history[0].get("launched", job.launched) if job.history else job.launched
+        if launched is not None:
+            starts[key] = min(starts.get(key, launched), launched)
+    return starts
+
+
+def batch_estimate(
+    started: float | None, finished: int, remaining: int, now: float
+) -> tuple[str, str]:
+    if started is None or started >= now:
+        return "-", "-"
+    hours = min((now - started) / 3600, RATE_WINDOW_HOURS)
+    if not finished:
+        return ("0.0/h" if hours == RATE_WINDOW_HOURS else "-"), "-"
+    per_hour = finished / hours
+    eta = time.localtime(now + remaining * 3600 / per_hour)
+    return f"{per_hour:.1f}/h", time.strftime("%m-%d %H:%M", eta)
 
 
 def attempt_lines(running: list[Job], now: float) -> list[str]:
@@ -325,11 +370,13 @@ def disk_cell(disk: dict) -> str:
     )
 
 
-def table(rows: list[tuple], *, right: set[int]) -> list[str]:
+def table(rows: list[tuple], *, right: set[int], compact_header: tuple | None = None) -> list[str]:
     widths = [max(len(str(row[column])) for row in rows) for column in range(len(rows[0]))]
     width = shutil.get_terminal_size().columns
     gaps = len(widths) - 1
     if sum(widths) + gaps > width:
+        if compact_header:
+            return table([compact_header, *rows[1:]], right=right)
         return labelled_rows(rows, width)
     gap = "  " if sum(widths) + 2 * gaps <= width else " "
     return [

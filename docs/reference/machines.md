@@ -75,11 +75,20 @@ uv run reason8 jobs collect orb   # before the MacBook leaves: its finished outp
 
 `jobs status` puts higher priorities first. Each running batch gets one row
 with its active, queued, done and failed counts. Cancelled jobs count only in
-the totals at the top. `oldest` measures the longest running attempt. `seen`
-measures time since the host last replied. The queue head has first claim on a
-slot that fits it. Other jobs can start while it waits. Use `-v` for
-individual attempts and the last log line the dispatcher saved for each recent
-failure.
+the totals at the top.
+
+`rate` counts jobs per hour over the last two hours. For younger batches it
+uses the time since the first launch. Final failures count once. Retries and
+pauses take time but add no completions. `ETA` gives the local date and time
+(`MM-DD HH:MM`) when the active and queued jobs would finish at that pace.
+After two hours without a completion, the rate reads `0.0/h` and the ETA reads
+`-`. Standalone jobs and younger batches without a completion show `-` for
+both.
+
+`oldest` measures the longest running attempt. `seen` measures time since the
+host last replied. The queue head has first claim on a slot that fits it.
+Other jobs can start while it waits. Use `-v` for individual attempts and the
+last log line the dispatcher saved for each recent failure.
 
 A bare `pause` or `resume` acts on the hosts marked `attended = true` (Ryzen
 and the VM); a host name or `--all` acts on any host. A pause stops the jobs
