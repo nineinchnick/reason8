@@ -269,7 +269,8 @@ Model
 
 Neural network
 : A model made of layers of numbers (weights) that are adjusted during
-  training. The policy and the experimental army model are neural networks.
+  training. The policy, the experimental army model and the army general are
+  neural networks.
 
 Policy
 : The usual name for a model that picks actions. Here "the policy" is the
@@ -279,6 +280,16 @@ Policy
 Army model
 : The neural network that answers threats: which army units go where, and when
   they pull back. It can be enabled for experiments.
+
+Army general
+: The neural network that predicts what share of each army unit class's metal
+  belongs in each map cell sixty seconds ahead; a matching assigns units to
+  those cells when `army_control=general`.
+
+Boosted decision trees
+: A sequence of small yes/no decision trees whose leaf scores add up to a
+  probability; used for the learned retreat trigger that estimates whether a
+  hit unit will die within twenty seconds if it stays.
 
 Entity, encoding, pooling
 : An entity is an individual thing in the game, such as a unit, wreck or metal

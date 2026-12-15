@@ -178,11 +178,15 @@ The file and the AIs:
 : A message with `code` and `text`. The codes include `no_model`,
   `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
   `army_unreadable`, `army_control_unknown`, `no_reaction_delays`,
-  `engine_mismatch`, `inputs_on`, `inputs_off` (the AI option `log_inputs`).
-  For `construction_interrupted`, the text gives the builder, the source of
-  the move (`player` or `unknown`) and how many queued sites it replaced.
-  Older runs can also report `barb_recovery` when a movement failure cleared a
-  construction queue.
+  `engine_mismatch`, `inputs_on`, `inputs_off` (the AI option `log_inputs`),
+  and the army general's `general_missing`, `general_unknown`,
+  `general_unreadable`, `general_no_spots`, `general_no_start`,
+  `general_no_front`, `general_failed`, `general_retreat_unreadable` and
+  `general_retreat_unknown` (all but `general_no_spots` and `general_no_front`
+  fail `reason8 bot check`). For `construction_interrupted`, the text gives
+  the builder, the source of the move (`player` or `unknown`) and how many
+  queued sites it replaced. Older runs can also report `barb_recovery` when a
+  movement failure cleared a construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -549,8 +553,9 @@ The bot's own control of the whole army, with the AI option
 
 `general_decision`
 : The state frame (`moment`), tick and event kinds, army totals, each present
-  class's shares (`acted`), unit and cell pairs (`orders`), counts of units
-  kept, reassigned, sent or held, and elapsed `ms`.
+  class's counts, metal and shares (`classes[].acted`), unit and cell pairs
+  (`orders`), counts of units kept, reassigned, sent or held, and elapsed
+  `ms`.
 
 `general_gesture_resolved`
 : How many orders the governor eventually sent, replaced or lost with their
