@@ -41,9 +41,19 @@ def test_header_names_the_inputs(tmp_path):
     assert set(header["models"]) == {"encode", "order", "heads", "cell"}
     payload = data[12 + length :]
     assert len(payload) == header["model_bytes"]
+    native_example = export.VECTORS.with_suffix(export.SUFFIX).read_bytes()
+    assert _encoder_inputs(data) == _encoder_inputs(native_example)
     for meta in header["models"].values():
         proto = onnx.load_from_string(payload[meta["offset"] : meta["offset"] + meta["size"]])
         onnx.checker.check_model(proto)
+
+
+def _encoder_inputs(data):
+    header_end = 12 + int.from_bytes(data[8:12], "little")
+    encoder = json.loads(data[12:header_end])["models"]["encode"]
+    start = header_end + encoder["offset"]
+    model = onnx.load_from_string(data[start : start + encoder["size"]])
+    return [(value.name, value.type.tensor_type) for value in model.graph.input]
 
 
 def test_header_names_the_state_format_of_the_entities(tmp_path):

@@ -39,29 +39,9 @@ from torch.nn import functional
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
 
-VECTOR = ["numeric", "categorical", "mask"]
+VECTOR = [*samples.VECTOR_ARRAYS, "mask"]
 STRATEGY = ["strategy_opening", "strategy_factories", "strategy_roles", "strategy_known"]
-ENTITIES = [
-    "units_type",
-    "units_side",
-    "units_task",
-    "units_dx",
-    "units_dz",
-    "units_health",
-    "units_build",
-    "units_age",
-    "units_flags",
-    "features_dx",
-    "features_dz",
-    "features_metal",
-    "features_energy",
-    "features_wreck",
-    "features_present",
-    "spots_dx",
-    "spots_dz",
-    "spots_metal",
-    "spots_state",
-]
+ENTITIES = list(samples.ENTITY_ARRAYS)
 ORDERS = [
     "orders_what",
     "orders_kind",

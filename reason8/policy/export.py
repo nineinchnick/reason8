@@ -49,6 +49,7 @@ FORMAT = "reason8.neural-policy-onnx/1"
 MAGIC = b"R8ONNX01"
 SUFFIX = ".r8onnx"
 ONNX_OPSET = 18
+SAMPLE_ARRAYS = samples.ENCODER_INPUTS
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "models" / "policy_vectors.json"
 #: The same for a small network whose entities attend to each other.
 ATTENTION_VECTORS = VECTORS.with_name("policy_attention_vectors.json")
@@ -283,29 +284,12 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
         raise ValueError("ONNX export supports policies with entities and without strategy only")
     model = model.cpu().eval()
     empty = samples._empty(1)
-    encode_args = (
-        torch.zeros((1, shape.numeric), dtype=torch.float32),
-        torch.zeros((1, len(shape.categories)), dtype=torch.int32),
-        torch.from_numpy(empty["units_type"].copy()),
-        torch.from_numpy(empty["units_side"].copy()),
-        torch.from_numpy(empty["units_task"].copy()),
-        torch.from_numpy(empty["units_dx"].copy()),
-        torch.from_numpy(empty["units_dz"].copy()),
-        torch.from_numpy(empty["units_health"].copy()),
-        torch.from_numpy(empty["units_build"].copy()),
-        torch.from_numpy(empty["units_age"].copy()),
-        torch.from_numpy(empty["units_flags"].copy()),
-        torch.from_numpy(empty["features_dx"].copy()),
-        torch.from_numpy(empty["features_dz"].copy()),
-        torch.zeros((1, samples.MAX_FEATURES), dtype=torch.float32),
-        torch.zeros((1, samples.MAX_FEATURES), dtype=torch.float32),
-        torch.from_numpy(empty["features_wreck"].copy()),
-        torch.from_numpy(empty["features_present"].copy()),
-        torch.from_numpy(empty["spots_dx"].copy()),
-        torch.from_numpy(empty["spots_dz"].copy()),
-        torch.zeros((1, samples.MAX_SPOTS), dtype=torch.float32),
-        torch.from_numpy(empty["spots_state"].copy()),
-    )
+    example = {name: torch.from_numpy(empty[name].copy()) for name in samples.ENTITY_ARRAYS}
+    example["numeric"] = torch.zeros((1, shape.numeric), dtype=torch.float32)
+    example["categorical"] = torch.zeros((1, len(shape.categories)), dtype=torch.int32)
+    for name in ("features_metal", "features_energy", "spots_metal"):
+        example[name] = example[name].float()
+    encode_args = tuple(example[name] for name in SAMPLE_ARRAYS)
     encode_outputs = (
         "torso",
         "anchor_entities",
@@ -551,31 +535,6 @@ def export(
 # --- test vectors
 
 
-SAMPLE_ARRAYS = (
-    "numeric",
-    "categorical",
-    "units_type",
-    "units_side",
-    "units_task",
-    "units_dx",
-    "units_dz",
-    "units_health",
-    "units_build",
-    "units_age",
-    "units_flags",
-    "features_dx",
-    "features_dz",
-    "features_metal",
-    "features_energy",
-    "features_wreck",
-    "features_present",
-    "spots_dx",
-    "spots_dz",
-    "spots_metal",
-    "spots_state",
-)
-
-
 def _rounded(values: np.ndarray) -> list[float]:
     return [float(f"{value:.{DIGITS}g}") for value in values.astype(np.float64).ravel()]
 
@@ -607,7 +566,7 @@ def decision_vectors(
             "numeric": _rounded(row["numeric"].astype(np.float32)),
             "categorical": row["categorical"].tolist(),
         }
-        for name in SAMPLE_ARRAYS[2:]:
+        for name in samples.ENTITY_ARRAYS:
             count = {"units": units, "features": features, "spots": spots}[name.split("_")[0]]
             values = row[name][:count]
             inputs[name] = (
@@ -743,7 +702,7 @@ def synthetic_edge_batch(inputs: Mapping[str, Any], seed: int = 5) -> dict[str, 
     arrays = synthetic_batch(inputs, 3, seed)
     empty = samples._empty(1)
     random = np.random.default_rng(seed)
-    for name in SAMPLE_ARRAYS[2:]:
+    for name in samples.ENTITY_ARRAYS:
         group = name.split("_")[0]
         if group in ("units", "features", "spots"):
             keep = {"units": 3, "features": 3, "spots": 2}[group]
@@ -1016,7 +975,7 @@ def batch_of(decisions: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
     arrays["numeric"] = np.array([d["inputs"]["numeric"] for d in decisions], np.float16)
     arrays["categorical"] = np.array([d["inputs"]["categorical"] for d in decisions], np.int16)
     for sample, decision in enumerate(decisions):
-        for name in SAMPLE_ARRAYS[2:]:
+        for name in samples.ENTITY_ARRAYS:
             values = decision["inputs"][name]
             arrays[name][sample, : len(values)] = values
         for order, given in enumerate(decision["orders"]):

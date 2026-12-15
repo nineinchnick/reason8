@@ -212,6 +212,31 @@ STEP_COLUMNS = [
     "map",
 ]
 
+VECTOR_ARRAYS = ("numeric", "categorical")
+ENTITY_ARRAYS = (
+    "units_type",
+    "units_side",
+    "units_task",
+    "units_dx",
+    "units_dz",
+    "units_health",
+    "units_build",
+    "units_age",
+    "units_flags",
+    "features_dx",
+    "features_dz",
+    "features_metal",
+    "features_energy",
+    "features_wreck",
+    "features_present",
+    "spots_dx",
+    "spots_dz",
+    "spots_metal",
+    "spots_state",
+)
+#: Input order of the policy encoder in the native library (``ai/native/Policy.h``).
+ENCODER_INPUTS = (*VECTOR_ARRAYS, *ENTITY_ARRAYS)
+
 
 def cache_dir(name: str = NAME) -> Path:
     return data_dir() / "cache" / name
