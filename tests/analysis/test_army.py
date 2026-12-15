@@ -4,8 +4,32 @@ import numpy as np
 import polars as pl
 
 from reason8.analysis import army
+from tests import synthetic
 
 SECOND = army.SECOND
+
+
+def test_commands_keep_unframed_orders_and_include_the_requested_last_frame(tmp_path):
+    replay = "2026-11-01_00-00-00-000_Test Valley 1.0_2026.09.03"
+    command = {"type": "cmd", "player": 0, "team": 0, "via": "COMMAND", "cmd": "STOP", "cmd_id": 0}
+    selection = {"type": "select", "player": 0}
+    last = army.SPAN_FRAMES
+    document = synthetic.command_replay().doc
+    document["meta"]["endFrame"] = last + 1
+    document["events"] = [
+        {**selection, "frame": None, "units": [1]},
+        {**command, "frame": None},
+        {**selection, "frame": last, "units": [2]},
+        {**command, "frame": last},
+        {**selection, "frame": last + 1, "units": [3]},
+        {**command, "frame": last + 1},
+    ]
+    synthetic.write_tables(tmp_path, {replay: document})
+
+    capped = army._read_commands(tmp_path, replay, until_frame=last)
+    whole = army._read_commands(tmp_path, replay, until_frame=last + 1)
+    assert capped.select("frame", "targets").rows() == [(None, [1]), (last, [2])]
+    assert whole.select("frame", "targets").rows() == [(None, [1]), (last, [2]), (last + 1, [3])]
 
 
 def orders(rows: list[dict]) -> dict[str, np.ndarray]:
