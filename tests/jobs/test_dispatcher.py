@@ -99,14 +99,11 @@ def test_status_counts_old_and_new_cancellations_separately_and_limits_failures(
                 cancel_requested=index == 3,
             ),
         )
-    lines = status.status_lines(queue, {}, 1, time.time())
+    lines = status.status_lines(queue, {}, 1, 61)
     assert "queued 0, done 0, failed 2, cancelled 2" in lines
-    assert [line for line in lines if line.startswith("  failed")] == [
-        "  failed second (1): second"
-    ]
-    assert not any(
-        line.startswith("  failed") for line in status.status_lines(queue, {}, 0, time.time())
-    )
+    assert lines[-1].split() == ["1m00s", "ago", "-", "second:", "second"]
+    assert not any("first" in line for line in lines)
+    assert not any("Recent failures" in line for line in status.status_lines(queue, {}, 0, 61))
 
 
 def test_status_shows_failures_against_the_limit_even_in_old_records_with_pauses(queue):
@@ -120,9 +117,9 @@ def test_status_shows_failures_against_the_limit_even_in_old_records_with_pauses
         reason="exit code 1, attempt 3 of 2",
     )
     queue.write("failed", job)
-    assert "  failed resim (paused): exit code 1, 2 of 2 failures" in status.status_lines(
-        queue, {}, 1, time.time()
-    )
+    lines = status.status_lines(queue, {}, 1, time.time(), verbose=True)
+    assert lines[-2].endswith("resim: exit code 1, 2 of 2 failures")
+    assert lines[-1].strip() == job.id
 
 
 def test_a_failing_job_is_retried_then_failed_with_its_output(queue, tmp_path):

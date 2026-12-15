@@ -1,98 +1,227 @@
 """What runs where: one screen for the hosts, the running jobs and the queue.
 
     uv run reason8 jobs status
+    uv run reason8 jobs status -v   # individual attempts, process IDs and full failure IDs
 
-Per host: paused or resumed, whether it answered the dispatcher's last pass and when, its
-free memory and disk space, load, GPU memory and engines of others; who paused a host, when
-and why, or why a resumed host starts nothing (a low disk); then each running job with its
-host, priority, age and attempt; then how many jobs are queued, per priority, done and
-failed or cancelled, with the newest failures; then per host the jobs whose outputs are not
-on Fractal yet, their size when the host has listed them, the copy that runs and why
-collection is held, and jobs whose collection failed or found a conflict. The host lines come
-from the dispatcher's last pass of each host (``<data>/jobs/hosts/``), so they are as old as
-the age they show; when no dispatcher runs, the command says so.
+The summary shows queue totals, host resources, and running work in priority order. Each
+running batch has one row with its job counts and the age of its oldest running attempt.
+The queue head can wait while another job fits. Holds, collections and recent failures
+include the reason when known. Host readings come from the dispatcher's last pass on
+each host (``<data>/jobs/hosts/``). The "seen" column gives the age of the last reply.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import textwrap
 import time
 from collections import Counter
 
 from reason8.jobs.collection import needs_collection
-from reason8.jobs.dispatcher import add_root_argument
+from reason8.jobs.dispatcher import add_root_argument, queued_since
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import PRIORITIES, Job, JobQueue, default_root, start_order
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_root_argument(parser)
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="show individual jobs, PIDs and failure IDs"
+    )
     parser.add_argument("--failed", type=int, default=3, help="newest failures to list")
 
 
 def run(args: argparse.Namespace) -> int:
     queue = JobQueue(args.root or default_root())
     hosts = load_hosts(queue.root / "hosts.toml")
-    print("\n".join(status_lines(queue, hosts, args.failed, time.time())))
+    lines = status_lines(queue, hosts, args.failed, time.time(), verbose=args.verbose)
+    width = shutil.get_terminal_size().columns
+    for line in lines:
+        if len(line) > width:
+            line = textwrap.fill(
+                line,
+                width=width,
+                subsequent_indent="    ",
+                break_on_hyphens=False,
+                break_long_words=False,
+            )
+        print(line)
     return 0
 
 
-def status_lines(queue: JobQueue, hosts: dict, failures_shown: int, now: float) -> list[str]:
-    pid = queue.dispatcher_pid()
-    lines = [f"dispatcher: {'runs, pid ' + str(pid) if pid else 'NOT RUNNING'}", ""]
-    running = queue.jobs("running")
-    paused = queue.paused_hosts(hosts.values())
-    header = ("host", "state", "answered", "free GB", "disk GB", "load", "GPU MiB", "other eng")
-    rows = [(*header, "jobs")]
-    for name in hosts:
-        rows.append(host_row(name, name in paused, queue.host_status(name), running, now))
-    lines += table(rows)
-    lines += hold_lines(queue, hosts, paused, now)
-    lines.append("")
-    job_rows = [("running job", "host", "priority", "age", "attempt", "pid")]
-    for job in running:
-        age = duration(now - job.launched) if job.launched else "-"
-        state = "copying results" if job.exit_code == 0 else str(job.pid or "launching")
-        job_rows.append((job.name, job.host or "-", job.priority, age, f"{job.attempt}", state))
-    lines += table(job_rows) if running else ["no job runs"]
+def status_lines(
+    queue: JobQueue, hosts: dict, failures_shown: int, now: float, *, verbose: bool = False
+) -> list[str]:
+    running = start_order(queue.jobs("running"))
     queued = start_order(queue.jobs("queued"))
     finished = queue.jobs("failed")
     failed = [job for job in finished if not job.cancelled]
     done = queue.jobs("done")
-    lines.append("")
-    lines.append(
+    paused = queue.paused_hosts(hosts.values())
+    statuses = {name: queue.host_status(name) or {} for name in hosts}
+    answered = sum(bool(status.get("reachable")) for status in statuses.values())
+    pid = queue.dispatcher_pid()
+    dispatcher = "running" if pid else "NOT RUNNING"
+    if verbose and pid:
+        dispatcher += f" (PID {pid})"
+    replies = f"{answered}/{len(hosts)} hosts replied"
+    lines = [
+        f"Dispatcher {dispatcher}  |  {len(running)} active  |  {replies}",
         f"queued {len(queued)}{priority_counts(queued)}, done {len(done)},"
-        f" failed {len(failed)}, cancelled {len(finished) - len(failed)}"
-        + (f"; next: {', '.join(job.name for job in queued[:3])}" if queued else "")
-    )
+        f" failed {len(failed)}, cancelled {len(finished) - len(failed)}",
+    ]
+    lines += host_lines(queue, statuses, paused, running, now, verbose)
+    if running:
+        lines += ["", *running_lines(running, queued, done, failed, now)]
+        if verbose:
+            lines += ["", *attempt_lines(running, now)]
+    if queued:
+        head = queued[0]
+        since = queued_since(head)
+        wait = f", waiting {duration(now - since)}" if since else ""
+        lines.append("")
+        lines.append(f"Queue head: {head.name} ({head.priority}{wait})")
+        if verbose and len(queued) > 1:
+            lines.append("  followed by " + ", ".join(job.name for job in queued[1:3]))
     recoverable = [job for job in failed if job.can_collect_after_failure]
+    lines += collection_lines(queue, done + recoverable, paused, max(0, failures_shown), now)
+    lines += recent_failures(failed, recoverable, failures_shown, now, verbose)
+    return lines
+
+
+def host_lines(
+    queue: JobQueue, statuses: dict, paused: set[str], running: list[Job], now: float, verbose: bool
+) -> list[str]:
+    rows = [("host", "state", "seen", "jobs", "RAM free GB", "disk free GB", "GPU MiB", "load")]
+    notes = []
+    recorded = queue.read_host_state()
+    for name, status in statuses.items():
+        jobs = sum(job.host == name for job in running)
+        rows.append(host_row(name, name in paused, status, jobs, now))
+        if name in paused:
+            notes.append(f"  {name} {pause_note(recorded.get(name), now)}")
+        elif status.get("hold") and status.get("reachable"):
+            notes.append(f"  {name} starts nothing: {status['hold']}")
+        if status and not status.get("reachable"):
+            since = status.get("unreachable_since") or status["checked"]
+            note = f"  {name} unreachable for {duration(now - since)}"
+            if verbose and status.get("error"):
+                note += f": {status['error']}"
+            notes.append(note)
+        outside = (status.get("probe") or {}).get("engines_outside")
+        if status.get("reachable") and outside:
+            notes.append(f"  {name} engines outside the queue: {outside}")
+    return ["", *table(rows, right={2, 3, 4, 6, 7}), *notes]
+
+
+def host_row(name: str, paused: bool, status: dict, jobs: int, now: float):
+    state = "paused" if paused else "resumed"
+    seen = status.get("last_seen")
+    if not status.get("reachable"):
+        return (name, state, duration(now - seen) if seen else "never", jobs, "-", "-", "-", "-")
+    probe = status.get("probe") or {}
+    gpu = probe.get("gpu") or {}
+    return (
+        name,
+        state,
+        duration(now - status["checked"]),
+        jobs,
+        f"{probe['memory_available_gb']:.1f}/{probe['memory_total_gb']:.0f}" if probe else "-",
+        disk_cell(probe.get("disk") or {}),
+        f"{gpu['used_mb']}/{gpu['total_mb']}" if "used_mb" in gpu else "-",
+        f"{probe['load']:.1f}" if probe else "-",
+    )
+
+
+def running_lines(
+    running: list[Job], queued: list[Job], done: list[Job], failed: list[Job], now: float
+) -> list[str]:
+    # Batch names can be reused. All jobs from one add command share a submission time.
+    groups = {}
+    for job in running:
+        key = (job.batch, job.submitted) if job.batch else job.id
+        groups.setdefault(key, []).append(job)
+    counts = [
+        Counter((job.batch, job.submitted) for job in jobs if job.batch)
+        for jobs in (queued, done, failed)
+    ]
+    rows = [("running work", "host", "priority", "active", "queued", "done", "failed", "oldest")]
+    for key, jobs in groups.items():
+        first = jobs[0]
+        hosts = ",".join(sorted({job.host or "-" for job in jobs}))
+        priorities = ",".join(dict.fromkeys(job.priority for job in jobs))
+        oldest = min((job.launched for job in jobs if job.launched), default=None)
+        progress = [count[key] for count in counts] if first.batch else ["-"] * 3
+        rows.append(
+            (
+                first.batch or first.name,
+                hosts,
+                priorities,
+                len(jobs),
+                *progress,
+                duration(now - oldest) if oldest else "-",
+            )
+        )
+    lines = table(rows, right={3, 4, 5, 6, 7})
+    for job in running:
+        if job.cancel_requested:
+            lines.append(f"  {job.name}: cancellation requested")
+        elif job.exit_code == 0:
+            lines.append(f"  {job.name}: copying results")
+        elif not job.pid:
+            lines.append(f"  {job.name}: launching")
+    return lines
+
+
+def attempt_lines(running: list[Job], now: float) -> list[str]:
+    rows = [("running job", "host", "priority", "age", "attempt", "PID")]
+    for job in running:
+        age = duration(now - job.launched) if job.launched else "-"
+        rows.append((job.name, job.host or "-", job.priority, age, job.attempt, job.pid or "-"))
+    return table(rows, right={3, 4, 5})
+
+
+def recent_failures(
+    failed: list[Job], recoverable: list[Job], failures_shown: int, now: float, verbose: bool
+) -> list[str]:
+    lines = []
     recovered = [
         job.collection["files"]
         for job in recoverable
         if not needs_collection(job) and job.collection and job.collection.get("files")
     ]
     if recovered:
+        lines.append("")
         files = sum(recovered)
         lines.append(
             f"collected {files} file{'s' if files != 1 else ''} from "
             f"{len(recovered)} failed job{'s' if len(recovered) != 1 else ''}"
         )
-    newest_failures = sorted(failed, key=lambda job: job.finished or 0, reverse=True)
-    for job in newest_failures[: max(0, failures_shown)]:
-        lines.extend(failure_lines(job))
-    lines += collection_lines(queue, done + recoverable, paused, failures_shown, now)
+    if failed and failures_shown > 0:
+        lines += ["", "Recent failures" + ("" if verbose else "  (-v for IDs)")]
+        newest = sorted(failed, key=lambda job: job.finished or 0, reverse=True)[:failures_shown]
+        host_width = max(len(job.host or "-") for job in newest)
+        for job in newest:
+            lines.extend(failure_lines(job, now, verbose, host_width))
     return lines
 
 
-def failure_lines(job: Job) -> list[str]:
+def failure_lines(job: Job, now: float, verbose: bool, host_width: int) -> list[str]:
     reason = job.reason
     # Older records count pauses and preemptions towards the attempt number.
     suffix = f", attempt {job.attempt} of {job.max_attempts}"
     if job.failures and reason and reason.endswith(suffix):
         reason = f"{reason.removesuffix(suffix)}, {job.failures} of {job.max_attempts} failures"
-    line = f"  failed {job.name} ({job.id}): {reason}"
+    age = f"{duration(now - job.finished)} ago" if job.finished else "-"
+    line = f"  {age:>10}  {job.host or '-':<{host_width}}  {job.name}: {reason}"
     details = []
+    if verbose:
+        details.append(f"    {job.id}")
+        log = (job.history[-1].get("log") or "").strip() if job.history else ""
+        if log:
+            details.append(f"    {log.splitlines()[-1]}")
     if job.can_collect_after_failure and job.collection and not needs_collection(job):
         files = job.collection["files"]
         details.append(f"    collected {files} file{'s' if files != 1 else ''}")
@@ -174,45 +303,6 @@ def priority_counts(jobs: list[Job]) -> str:
     return " (" + ", ".join(f"{priority} {counts[priority]}" for priority in known + others) + ")"
 
 
-def host_row(name: str, paused: bool, status: dict | None, running: list[Job], now: float):
-    jobs = str(sum(1 for job in running if job.host == name))
-    state = "paused" if paused else "resumed"
-    if status is None:
-        return (name, state, "never", "-", "-", "-", "-", "-", jobs)
-    if not status.get("reachable"):
-        since = status.get("unreachable_since") or status["checked"]
-        return (name, state, f"NO, for {duration(now - since)}", "-", "-", "-", "-", "-", jobs)
-    answered = f"{duration(now - status['checked'])} ago"
-    probe = status.get("probe") or {}
-    gpu = probe.get("gpu") or {}
-    return (
-        name,
-        state,
-        answered,
-        f"{probe['memory_available_gb']:.1f}/{probe['memory_total_gb']:.0f}" if probe else "-",
-        disk_cell(probe.get("disk") or {}),
-        f"{probe['load']:.1f}" if probe else "-",
-        f"{gpu['used_mb']}/{gpu['total_mb']}" if "used_mb" in gpu else "-",
-        str(probe.get("engines_outside", "-")),
-        jobs,
-    )
-
-
-def hold_lines(queue: JobQueue, hosts: dict, paused: set[str], now: float) -> list[str]:
-    """Why a host starts nothing, in plain words, one line a host: who paused it, when and
-    why, or why a resumed host is held."""
-    recorded = queue.read_host_state()
-    lines = []
-    for name in hosts:
-        if name in paused:
-            lines.append(f"  {name} {pause_note(recorded.get(name), now)}")
-            continue
-        status = queue.host_status(name) or {}
-        if status.get("hold"):
-            lines.append(f"  {name} starts nothing: {status['hold']}")
-    return lines
-
-
 def pause_note(record: dict | None, now: float) -> str:
     """``paused 2026-12-14 03:35 (5h10m ago) by jwas as resim-agent: C: under 30 GB``."""
     if record is None:
@@ -235,12 +325,36 @@ def disk_cell(disk: dict) -> str:
     )
 
 
-def table(rows: list[tuple]) -> list[str]:
+def table(rows: list[tuple], *, right: set[int]) -> list[str]:
     widths = [max(len(str(row[column])) for row in rows) for column in range(len(rows[0]))]
+    width = shutil.get_terminal_size().columns
+    gaps = len(widths) - 1
+    if sum(widths) + gaps > width:
+        return labelled_rows(rows, width)
+    gap = "  " if sum(widths) + 2 * gaps <= width else " "
     return [
-        "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        gap.join(
+            str(cell).rjust(widths[index]) if index in right else str(cell).ljust(widths[index])
+            for index, cell in enumerate(row)
+        ).rstrip()
         for row in rows
     ]
+
+
+def labelled_rows(rows: list[tuple], width: int) -> list[str]:
+    """When the columns cannot fit, wrap between fields so each value keeps its label."""
+    lines = [rows[0][0]]
+    for row in rows[1:]:
+        line = str(row[0])
+        for label, value in zip(rows[0][1:], row[1:], strict=True):
+            field = f"{label} {value}"
+            if len(line) + 2 + len(field) > width:
+                lines.append(line)
+                line = f"    {field}"
+                continue
+            line += f"  {field}"
+        lines.append(line)
+    return lines
 
 
 def duration(seconds: float) -> str:
