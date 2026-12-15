@@ -201,6 +201,13 @@ public:
 		}
 	}
 
+	void UnitDamaged(const UnitDamage& damage)
+	{
+		if (controller) {
+			controller->UnitDamaged(damage, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
+
 	/* Whether a unit that failed to move is the task's, for the controller
 	 * alone to answer. */
 	bool MoveFailed(int unitId)
@@ -487,6 +494,13 @@ void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight)
 {
 	if (PlayerArmy* army = Find(skirmishAIId)) {
 		army->EnemySight(enemyId, inSight);
+	}
+}
+
+void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->UnitDamaged(damage);
 	}
 }
 

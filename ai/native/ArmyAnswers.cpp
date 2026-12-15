@@ -2067,6 +2067,8 @@ void ArmyUpdate(int skirmishAIId, int frame)
 
 void ArmyUnitDamaged(int skirmishAIId, const SUnitDamagedEvent* event)
 {
+	ArmyControlUnitDamaged(skirmishAIId,
+		{event->unit, event->attacker, event->damage, event->weaponDefId, event->paralyzer});
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->UnitDamaged(event);
 	}

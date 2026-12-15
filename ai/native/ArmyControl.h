@@ -105,6 +105,16 @@ public:
 /* What happened to a unit of the team, for the controller's roster. */
 enum class UnitChange { CREATED, FINISHED, DESTROYED, GIVEN_AWAY, RECEIVED };
 
+/* A hit on a unit of the team: the engine's EVENT_UNIT_DAMAGED. `attackerId` is
+ * -1 when no unit did it or the attacker is out of the team's sight. */
+struct UnitDamage {
+	int unitId = -1;
+	int attackerId = -1;
+	float damage = 0.f;
+	int weaponDefId = -1;
+	bool paralyzer = false;
+};
+
 /* What decides the army's orders in `player` mode, consulted on every frame
  * after new units are taken. */
 class ArmyController {
@@ -120,6 +130,8 @@ public:
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
 	/* An enemy came into or left the team's sight, or died. */
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
+	/* A unit of the team was hit. */
+	virtual void UnitDamaged(const UnitDamage& /*damage*/, int /*frame*/) {}
 	/* The AI ends: the controller's totals, before the control task's. */
 	virtual void Release(int /*frame*/) {}
 };
@@ -147,6 +159,9 @@ void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change);
 
 /* An enemy came into (`inSight`) or left the team's sight, for the controller. */
 void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight);
+
+/* A unit of the team was hit, for the controller. */
+void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage);
 
 /* A unit failed to move, before BARb is told: true when it is a unit of the
  * control task, which BARb must then not be told about. */
