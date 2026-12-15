@@ -1,0 +1,136 @@
+"""Compare the learned retreat's inputs as the library built them in a game with the ones
+its training's queries build from the same game's state export.
+
+    uv run python -m tools.learned_retreat_data bot EXTRACT --barb-config CONFIG \\
+        --results RESULTS
+    uv run python -m tools.learned_retreat_parity EXTRACT --trees MODEL/retreat_trees.json
+
+RESULTS is a folder whose `games` holds games of `reason8 eval games` played with
+`general_retreat=learned` and `log_inputs=on`: the general then logs the row and risk of
+every unit it rated (`general_retreat_inputs`). The rows at whole seconds are matched
+with the queries' hit seconds of the same unit; for each input, the matched rows that
+differ and the largest difference are reported, and the rows either side has alone. The
+library rates no unit that is going back and does rate one that dies within 2 s, which
+the training leaves out; the queries see a hit a moment late or early when the engine's
+event and the export's sum fall on different frames.
+
+The risks are checked twice: the library's against the trees evaluated here on the
+library's own rows (the evaluator), and against the trees on the queries' rows (the
+inputs' differences as the risk feels them).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from reason8.bot import events
+from tools.learned_retreat_train import INPUTS, moments, tree_margins
+
+#: Differences smaller than this, relative to values above one, count as the same.
+TOLERANCE = 1e-4
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("extract", type=Path, help="the bot extract of the games")
+    parser.add_argument("--trees", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args(argv)
+    document = json.loads(args.trees.read_text())
+    queried = moments(args.extract, role="Reason8", alive_2s=False)
+    logged = library_rows(args.extract)
+    report = compare(logged, queried, document)
+    text = json.dumps(report, indent=1)
+    print(text)
+    if args.out:
+        args.out.write_text(text + "\n")
+
+
+def library_rows(extract: Path) -> pl.DataFrame:
+    """Every row the Reason8 teams' generals logged, by game of the extract."""
+    games = pl.read_parquet(extract / "games.parquet")
+    teams = pl.read_parquet(extract / "teams.parquet").filter(pl.col("role") == "Reason8")
+    rows = []
+    for game in games.iter_rows(named=True):
+        folder = Path(game["prefix"]).parent
+        own = set(teams.filter(pl.col("game") == game["game"])["team"].to_list())
+        for path in sorted((folder / "run" / "reason8" / "events").glob("*_Reason8.jsonl")):
+            for event in events.read_file(path).events:
+                if event.kind != "general_retreat_inputs" or event.team not in own:
+                    continue
+                rows.append(
+                    {
+                        "game": game["game"],
+                        "frame": int(event.moment),
+                        "unit_id": int(event.unit),
+                        "risk": np.nan if event.risk is None else float(event.risk),
+                        **{
+                            name: np.nan if value is None else float(value)
+                            for name, value in zip(INPUTS, event.inputs, strict=True)
+                        },
+                    }
+                )
+    return pl.DataFrame(rows).with_columns(pl.col(INPUTS).cast(pl.Float32))
+
+
+def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict:
+    risks = logged["risk"].to_numpy()
+    evaluated = 1 / (1 + np.exp(-tree_margins(document, logged.select(INPUTS).to_numpy())))
+    seconds = logged.filter(pl.col("frame") % 30 == 0)
+    joined = seconds.join(
+        queried.select("game", "frame", "unit_id", *INPUTS),
+        on=("game", "frame", "unit_id"),
+        how="inner",
+        suffix="_queried",
+    )
+    queried_risk = 1 / (
+        1
+        + np.exp(
+            -tree_margins(document, joined.select(f"{name}_queried" for name in INPUTS).to_numpy())
+        )
+    )
+    library_risk = joined["risk"].to_numpy()
+    report = {
+        "library_rows": len(logged),
+        "library_rows_at_whole_seconds": len(seconds),
+        "queried_rows": len(queried),
+        "matched": len(joined),
+        "library_only": len(seconds) - len(joined),
+        "queried_only": len(queried) - len(joined),
+        "evaluator_worst_risk_difference": float(np.nanmax(np.abs(risks - evaluated))),
+        "risk_from_queried_inputs": {
+            "worst_difference": float(np.nanmax(np.abs(library_risk - queried_risk))),
+            "mean_difference": float(np.nanmean(np.abs(library_risk - queried_risk))),
+            "share_over_0.01": round(float((np.abs(library_risk - queried_risk) > 0.01).mean()), 4),
+            "cut_disagreements_at_0.85": int(
+                ((library_risk >= 0.85) != (queried_risk >= 0.85)).sum()
+            ),
+            "cut_disagreements_at_0.8": int(((library_risk >= 0.8) != (queried_risk >= 0.8)).sum()),
+        },
+        "inputs": {},
+    }
+    for name in INPUTS:
+        library = joined[name].to_numpy().astype(np.float64)
+        built = joined[f"{name}_queried"].to_numpy().astype(np.float64)
+        both_missing = np.isnan(library) & np.isnan(built)
+        difference = np.where(both_missing, 0.0, np.abs(library - built))
+        difference = np.where(np.isnan(difference), np.inf, difference)
+        differs = difference > TOLERANCE * np.maximum(1.0, np.abs(built))
+        worst = int(np.argmax(difference)) if len(difference) else 0
+        report["inputs"][name] = {
+            "differ": int(differs.sum()),
+            "share_differ": round(float(differs.mean()), 4) if len(differs) else 0.0,
+            "worst": float(difference[worst]) if len(difference) else 0.0,
+            "worst_library": float(library[worst]) if len(difference) else None,
+            "worst_queried": float(built[worst]) if len(difference) else None,
+        }
+    return report
+
+
+if __name__ == "__main__":
+    main()
