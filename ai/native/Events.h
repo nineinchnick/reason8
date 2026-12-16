@@ -56,7 +56,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(not_carried_out, "unit unit_def builder_kind answer reason code then") \
 	KIND(not_tried, "unit answer draws") \
 	KIND(fell_back, "unit unit_def builder_kind answer p tried possible") \
-	KIND(order, "unit unit_def builder_kind answer position command built units x z target spot place") \
+	KIND(order, "unit unit_def builder_kind answer position command built units x z target spot radius place") \
 	KIND(order_wait, "unit unit_def builder_kind frames") \
 	KIND(tower_on_fight, "unit unit_def builder_kind") \
 	KIND(rezbot_woken, "unit unit_def builder_kind") \

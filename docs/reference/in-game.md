@@ -580,9 +580,23 @@ Carrying it out
     by one order at a time. When the player orders a specific wreck revived,
     the bot adds the game's unit limit to the wreck ID as it sends the order.
     Recoil adds that offset itself for reclaim. Target selection, reservations
-    and logs all use the original wreck ID. A T1 factory (`cost < 1500` metal)
-    may also choose `stay_idle` under the neural policy, waiting 30 s before
-    deciding again without recording an order in history.
+    and logs all use the original wreck ID. The first order of a decision that
+    reclaims or resurrects, for a builder that can move, is given as players
+    give theirs: the chosen wreck, then with shift an area order around it,
+    which the engine carries out wreck after wreck, so that the builder is not
+    decided for after each wreck. The wreck comes first because the area takes
+    only features in sight that reclaim by area, the one nearest the builder
+    first. The radius is the median of players' area orders of the kind (540
+    to reclaim, 450 to resurrect; 290 for a commander), and the order ends
+    after as long as nine in ten of theirs last (240 s and 72 s; 34 s for a
+    commander). An area reclaim takes features only. A repair keeps its one
+    unit: given as an area, it ended within seconds, when nothing near was
+    damaged, and the builder was decided for as often as before. Nothing is
+    queued after an area order, as after a guard: its time ends what the
+    builder is on. The two commands count as two actions for the governor, as
+    a player's click on a wreck and shift-drag of an area do. A T1 factory
+    (`cost < 1500` metal) may also choose `stay_idle` under the neural policy,
+    waiting 30 s before deciding again without recording an order in history.
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
@@ -695,36 +709,38 @@ Batches
   decision. A later order that cannot be given ends the batch, and one does
   not take a spot, target or site an earlier one took. A guard ends it too: it
   never finishes by itself, so nothing is queued after one, and one is not
-  queued after another order, where its minute could not be followed. The
-  batch's orders are sent in one frame, the later ones queued with shift (a
-  factory queues without it), so the governor counts one action per kind of
-  order, as for a drag. The order ends when the builder is idle after the
-  last; it is stuck only when it is far from every place of the batch. All
-  orders of a batch that were sent enter the order history when the first is
-  carried out; one left out because its target went, or a batch dropped
-  because the builder had nothing queued when its first build started nothing,
-  does not.
+  queued after another order, where its minute could not be followed. So does
+  an area order, whose time would stop the orders queued after it. The batch's
+  orders are sent in one frame, the later ones queued with shift (a factory
+  queues without it), so the governor counts one action per kind of order, as
+  for a drag. The order ends when the builder is idle after the last; it is
+  stuck only when it is far from every place of the batch. All orders of a
+  batch that were sent enter the order history when the first is carried out;
+  one left out because its target went, or a batch dropped because the builder
+  had nothing queued when its first build started nothing, does not.
 
 Following it
 
 : The order's task is of BARb's player-controlled type: BARb's managers leave
   the unit alone until the order ends. It ends when the builder is idle again
   (built, the target repaired, reclaimed, resurrected or gone), when a guard
-  has lasted a minute or its factory is no longer the bottleneck, or when the
-  builder has neither moved 32 nor been within reach of its place or target
-  for 20 s: stuck, it is stopped. A build that started nothing (a site or spot
-  the engine refused, or an order it dropped) is placed again without that
-  place, up to three times. An order's command reaches its builder some frames
-  after it is given: the governor may hold it for seconds, and the engine
-  applies an AI's command some frames after it gets it, 25 to 34 in the
-  evaluation's games, which run as fast as the machine plays them. So the
-  library follows the command: an idle event ends the order only once its
-  command was seen in the builder's queue, or the engine said it finished it;
-  before that the event is from before the command. A command the game denies
-  never shows (the game's Lua denies an extractor on a spot where another
-  stands elsewhere): a builder with no command 3 s after the governor let its
-  commands go is idle all the same. An idle event between deferred commands
-  does not end a batch.
+  has lasted a minute or its factory is no longer the bottleneck, when an area
+  order has lasted its time, or when the builder has neither moved 32 nor been
+  within reach of its place or target for 20 s: stuck, it is stopped. An area
+  order's target is the wreck the engine works on in it at the time, so a
+  builder that cannot get to the wreck the engine chose ends stuck. A build
+  that started nothing (a site or spot the engine refused, or an order it
+  dropped) is placed again without that place, up to three times. An order's
+  command reaches its builder some frames after it is given: the governor may
+  hold it for seconds, and the engine applies an AI's command some frames
+  after it gets it, 25 to 34 in the evaluation's games, which run as fast as
+  the machine plays them. So the library follows the command: an idle event
+  ends the order only once its command was seen in the builder's queue, or the
+  engine said it finished it; before that the event is from before the
+  command. A command the game denies never shows (the game's Lua denies an
+  extractor on a spot where another stands elsewhere): a builder with no
+  command 3 s after the governor let its commands go is idle all the same. An
+  idle event between deferred commands does not end a batch.
 
 Movement recovery during construction
 
@@ -933,14 +949,14 @@ Events
 
   An order ends `done`, `unfinished` (the builder is idle and what it started
   is still under construction), `nothing_started`, `stuck`, `timed_out` (a
-  guard of a minute), `not_needed` (a guard of a factory that is no longer the
-  bottleneck), `destroyed` or `given` (the builder went to a teammate)
-  (`order_ended`). A wait has its length (`order_wait`); when something enters
-  a waiting rezbot's reach, a `rezbot_woken` follows. A construction turret
-  put on fight next to its own place is a `tower_on_fight`, which
-  `reason8 bot check` counts as `towers_on_fight`, the end of that order not
-  among the own orders' ends; a turret takes no decisions, so `by_kind` has
-  none for `tower`.
+  guard of a minute, or an area order that lasted its time), `not_needed` (a
+  guard of a factory that is no longer the bottleneck), `destroyed` or `given`
+  (the builder went to a teammate) (`order_ended`). A wait has its length
+  (`order_wait`); when something enters a waiting rezbot's reach, a
+  `rezbot_woken` follows. A construction turret put on fight next to its own
+  place is a `tower_on_fight`, which `reason8 bot check` counts as
+  `towers_on_fight`, the end of that order not among the own orders' ends; a
+  turret takes no decisions, so `by_kind` has none for `tower`.
 
   `reason8 bot check` counts them per team (`next_order_by_team`): how often
   an idle builder needed an order, what came of each, the orders the model

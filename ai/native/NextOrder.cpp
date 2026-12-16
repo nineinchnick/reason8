@@ -835,6 +835,7 @@ public:
 		} else {
 			rezbotWaits.erase(unit->GetId());  // given work
 		}
+		GiveAsArea(unit, *order);
 		std::vector<OwnOrder> batch;
 		if (policyModel != nullptr && order->command != Command::WAIT) {
 			batch = Batch(unit, *order);
@@ -842,6 +843,24 @@ public:
 		phases.batched = Since(phases);
 		batchTaken = BatchTaken();
 		return Give(unit, *order, batch);
+	}
+
+	/* A reclaim or resurrect for a builder that can move becomes an area order
+	 * around its wreck (AreaOf): the wreck first, then the area. Only
+	 * the first order of a decision, and nothing is queued after it (EndsBatch):
+	 * its time ends what the builder is on. */
+	void GiveAsArea(CCircuitUnit* unit, OwnOrder& order) const
+	{
+		CCircuitDef* def = unit->GetCircuitDef();
+		if (!def->IsMobile()) {
+			return;
+		}
+		const std::optional<Area> area = AreaOf(order.command, def->IsRoleComm());
+		if (!area) {
+			return;
+		}
+		order.areaRadius = area->radius;
+		order.untilFrame = order.givenFrame + area->frames;
 	}
 
 	/* The targets of every job a rezbot can do that are in its reach now, as
@@ -2541,6 +2560,9 @@ private:
 		if (order.spot >= 0) {
 			event.Int("spot", order.spot);
 		}
+		if (order.areaRadius > 0.f) {
+			event.Num("radius", order.areaRadius);
+		}
 		Place(event, order.placed, order.pick);
 	}
 
@@ -2698,6 +2720,15 @@ private:
 					engineUnit->ReclaimFeature(feature.get(), options, INT_MAX);
 				} else {
 					engineUnit->Resurrect(feature.get(), options, INT_MAX);
+				}
+				// the chosen target first: the area takes only features in sight that
+				// reclaim by area, the one nearest the builder first
+				const short areaOptions = static_cast<short>(options | SHIFT_OPTION);
+				if (order.areaRadius > 0.f && order.command == Command::RECLAIM) {
+					// without keys: features only, never units, and storage full or not
+					engineUnit->ReclaimInArea(at, order.areaRadius, areaOptions, INT_MAX);
+				} else if (order.areaRadius > 0.f) {
+					engineUnit->ResurrectInArea(at, order.areaRadius, areaOptions, INT_MAX);
 				}
 				return true;
 			}
@@ -2999,7 +3030,39 @@ private:
 			}
 			return WithinWorkReach(x, z, targetX, targetZ, buildDistance, targetRadius, REACH_MARGIN);
 		};
+		if (given.order.areaRadius > 0.f) {
+			// not its own place: the engine may have moved on to a target it cannot get to
+			return AreaTargetInReach(given.order.unitId, x, z, buildDistance);
+		}
 		return isNear(given.order) || std::ranges::any_of(given.batch, isNear);
+	}
+
+	/* Whether the builder of an area order, at (x, z), is within working reach of
+	 * the wreck it works on now: the first command of its queue, the chosen wreck
+	 * or then one the engine chose in the area (the area command itself names
+	 * none while the engine looks for the next). A wreck it cannot get to keeps
+	 * it out of reach, and the order ends as stuck. */
+	bool AreaTargetInReach(int unitId, float x, float z, float buildDistance) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		if (engine->Unit_getCurrentCommands(Id(), unitId) <= 0) {
+			return false;
+		}
+		const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
+		float parameters[5];
+		const int count = engine->Unit_CurrentCommand_getParams(Id(), unitId, 0, parameters, 5);
+		if ((command != CMD_RECLAIM_ID && command != CMD_RESURRECT_ID) || (count != 1 && count != 5)) {
+			return false;
+		}
+		// both name a wreck as the unit limit plus its id; an area reclaim without
+		// keys takes no units
+		const int featureId = static_cast<int>(parameters[0]) - engine->Unit_getMax(Id());
+		if (featureId < 0 || engine->Feature_getDef(Id(), featureId) < 0) {
+			return false;
+		}
+		float position[3] = {0.f, 0.f, 0.f};
+		engine->Feature_getPosition(Id(), featureId, position);
+		return WithinWorkReach(x, z, position[0], position[2], buildDistance, FeatureRadius(featureId), REACH_MARGIN);
 	}
 
 	/* The order of `unit` ended: logged, its place or target free again, the end
@@ -3022,8 +3085,7 @@ private:
 		FreeClaims(order.unitId);
 		const int frame = circuit->GetLastFrame();
 		const int lasted = frame - order.givenFrame;
-		const bool done = end == End::DONE
-			|| ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && order.command == Command::GUARD);
+		const bool done = end == End::DONE || ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && EndsByTime(order));
 		if (order.command != Command::WAIT) {
 			UnitOf(Event(events::Kind::order_ended), order.unitId)
 				.Str("answer", order.answer)

@@ -181,6 +181,39 @@ constexpr float STUCK_DISTANCE = 32.f;
 /* A guard ends after a minute, as BARb's did, so that the bot decides again
  * for the builder instead of leaving it on one factory for the game. */
 constexpr int GUARD_FRAMES = 60 * 30;
+/* The area of a reclaim or resurrect order given as players give theirs,
+ * around the wreck the model chose: its radius, and how long it may last. The
+ * engine goes from wreck to wreck inside it by itself, so the builder is not
+ * decided for after each wreck, as a player's builder is not. The radius is
+ * the median of players' area orders of that kind, and the order ends after
+ * as long as nine in ten of theirs last. From 30 clean games on All That
+ * Glitters, Rosetta and Supreme Isthmus; a commander's are smaller. */
+struct Area {
+	float radius = 0.f;
+	int frames = 0;
+};
+
+/* The area of a first order of `command` for a builder that can move, a
+ * commander or another; none for any other command. */
+inline std::optional<Area> AreaOf(Command command, bool commander)
+{
+	switch (command) {
+		case Command::RECLAIM: return commander ? Area{290.f, 34 * 30} : Area{540.f, 240 * 30};
+		case Command::RESURRECT: return Area{450.f, 72 * 30};  // players' commanders resurrect nothing
+		case Command::BUILD:
+		case Command::HELP_BUILD:
+		// an area repair ends within seconds, when nothing near is damaged, and the
+		// builder is then decided for as often as after one unit
+		case Command::REPAIR:
+		case Command::RECLAIM_UNIT:
+		case Command::GUARD:
+		case Command::FIGHT:
+		case Command::WAIT:
+			break;
+	}
+	return std::nullopt;
+}
+
 /* A builder for which the model chose nothing waits this long and is decided
  * for again: 5 s of game time. */
 constexpr int NOTHING_WAIT_FRAMES = 5 * 30;
@@ -279,7 +312,8 @@ struct OwnOrder {
 	int letGoFrame = -1;   // when the governor held none of the commands last given any more
 	bool arrived = false;  // its command, or one of its batch, was seen with its unit since
 	bool olderCommand = false;  // a command like its own was with the unit before: not its own
-	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
+	int untilFrame = -1;   // GUARD, WAIT and an area order: when it ends by itself
+	float areaRadius = 0.f;  // RECLAIM, RESURRECT: the area around the wreck, 0 for the wreck alone
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused
 	int startedUnit = -1;  // BUILD: what it started, once the engine created it
@@ -329,6 +363,8 @@ inline bool RecoveryMatches(const OwnOrder& order, int command, const float* com
 	}
 	switch (order.command) {
 		case Command::HELP_BUILD:
+		// an area repair ends within seconds, when nothing near is damaged, and the
+		// builder is then decided for as often as after one unit
 		case Command::REPAIR:
 		case Command::RECLAIM_UNIT: return commandParameters[0] == order.targetId;
 		case Command::RECLAIM:
@@ -463,16 +499,24 @@ struct ConstructionQueue {
 	}
 };
 
+/* Whether `order` ends by its time (untilFrame) having done its work: a guard
+ * or an area order, which have no last target to finish. */
+inline bool EndsByTime(const OwnOrder& order)
+{
+	return order.command == Command::GUARD || order.areaRadius > 0.f;
+}
+
 /* Whether no order of a batch may come after `order`: a guard never finishes
  * by itself, so an order queued after it would never be carried out, and it
  * only ends by its time (GUARD_FRAMES), which the library follows for the
  * order the builder is on first. A guard is therefore the first and only
  * order of its batch, never a later one (BatchTakes); so is a turret's fight
- * (TurretFightPlace), which never ends. */
+ * (TurretFightPlace), which never ends, and an area order: its time would
+ * stop the orders queued after it. */
 inline bool EndsBatch(const OwnOrder& order)
 {
 	return order.command == Command::GUARD || order.command == Command::FIGHT
-		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT;
+		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT || order.areaRadius > 0.f;
 }
 
 /* A construction turret's fight goes to a place this far from it on each
@@ -523,7 +567,7 @@ inline int ReactionUnits(const OwnOrder& first, const std::vector<OwnOrder>& bat
 	if (end == End::INTERRUPTED || end == End::UNFINISHED || end == End::STUCK) {
 		return finishedSites;
 	}
-	if (end == End::DONE || ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && first.command == Command::GUARD)) {
+	if (end == End::DONE || ((end == End::TIMED_OUT || end == End::NOT_NEEDED) && EndsByTime(first))) {
 		return UnitsStarted(first, batch);
 	}
 	return 0;

@@ -143,6 +143,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "z",
         "target",
         "spot",
+        "radius",
         "place",
     ),
     "order_wait": ("unit", "unit_def", "builder_kind", "frames"),

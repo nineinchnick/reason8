@@ -1103,6 +1103,34 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	EXPECT(reason8::EngineCommandId(stayIdle.command, 0) == 0);
 }
 
+void AReclaimOrResurrectIsAnAreaAsLongAsPlayersAreasLast()
+{
+	using reason8::Command;
+	using reason8::End;
+	const auto reclaim = reason8::AreaOf(Command::RECLAIM, false);
+	EXPECT(reclaim && reclaim->radius == 540.f && reclaim->frames == 240 * 30);
+	const auto commanderReclaim = reason8::AreaOf(Command::RECLAIM, true);
+	EXPECT(commanderReclaim && commanderReclaim->radius < reclaim->radius);
+	EXPECT(!reason8::AreaOf(Command::REPAIR, false));  // a repair keeps its one unit
+	EXPECT(reason8::AreaOf(Command::RESURRECT, true).has_value());
+	EXPECT(!reason8::AreaOf(Command::HELP_BUILD, false));  // the assist job keeps its unit
+	EXPECT(!reason8::AreaOf(Command::RECLAIM_UNIT, false));
+	EXPECT(!reason8::AreaOf(Command::GUARD, false));
+	OwnOrder single;
+	single.command = Command::RECLAIM;
+	OwnOrder area = single;
+	area.areaRadius = reclaim->radius;
+	EXPECT(!reason8::EndsByTime(single) && reason8::EndsByTime(area));
+	// an area that lasted its time did its work, as a guard of a minute did: the
+	// builder draws its reaction delay; a single target that timed out did not
+	EXPECT(reason8::ReactionUnits(area, {}, End::TIMED_OUT, 0) == 1);
+	EXPECT(reason8::ReactionUnits(single, {}, End::TIMED_OUT, 0) == 0);
+	EXPECT(reason8::ReactionUnits(area, {}, End::STUCK, 0) == 0);
+	// its time ends what the builder is on, so nothing is queued after it, as after a guard
+	EXPECT(reason8::EndsBatch(area) && !reason8::EndsBatch(single));
+	EXPECT(reason8::ReactionUnits(area, {}, End::DONE, 0) == 1);
+}
+
 }  // namespace
 
 int main()
@@ -1146,6 +1174,7 @@ int main()
 	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
+	AReclaimOrResurrectIsAnAreaAsLongAsPlayersAreasLast();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;
