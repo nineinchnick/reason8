@@ -77,6 +77,11 @@ def main(argv=None):
         "of the examples",
     )
     fitting.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="save the training here after every check and go on from it when it exists",
+    )
+    fitting.add_argument(
         "--train-games", type=int, help="train on the first this many games of the packing"
     )
     fitting.add_argument(
@@ -160,6 +165,16 @@ def pack(
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
 
+def training_arguments(arguments) -> dict:
+    """The arguments of `fit` that decide what it trains: all but where it keeps its
+    checkpoint, which a resumed job can find in another folder."""
+    return {
+        name: str(value) if isinstance(value, Path) else value
+        for name, value in sorted(vars(arguments).items())
+        if name not in ("checkpoint", "command")
+    }
+
+
 def fit(arguments) -> None:
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -198,12 +213,29 @@ def fit(arguments) -> None:
     checks = arguments.checks if arguments.steps else arguments.epochs
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, arguments.rate, total_steps=steps)
     history = []
+    first_check = 0
+    resumed = []
+    training = training_arguments(arguments)
+    if arguments.checkpoint is not None and arguments.checkpoint.exists():
+        saved = torch.load(arguments.checkpoint, map_location=device)
+        if saved.get("arguments") != training:
+            raise ValueError(
+                f"{arguments.checkpoint} is of a training with other arguments: "
+                f"{saved.get('arguments')}, not {training}"
+            )
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        schedule.load_state_dict(saved["schedule"])
+        history, first_check = saved["history"], saved["checks"]
+        resumed = [*saved.get("resumed", []), first_check]
+        # the batches after a resume are drawn anew: same distribution, not the same order
+        torch.manual_seed(arguments.seed * 1000 + first_check)
     batches = (
         _batches(train_pool, arguments.batch)
         if late_pool is None
         else _mixed_batches(train_pool, late_pool, arguments.late_share, arguments.batch)
     )
-    for check in range(checks):
+    for check in range(first_check, checks):
         started = time.monotonic()
         model.train()
         total, count = 0.0, 0
@@ -238,6 +270,18 @@ def fit(arguments) -> None:
         }
         history.append(record)
         print(json.dumps(record), flush=True)
+        if arguments.checkpoint is not None:
+            state = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "schedule": schedule.state_dict(),
+                "history": history,
+                "checks": check + 1,
+                "resumed": resumed,
+                "arguments": training,
+            }
+            torch.save(state, arguments.checkpoint.with_suffix(".tmp"))
+            arguments.checkpoint.with_suffix(".tmp").replace(arguments.checkpoint)
     arguments.run.mkdir(parents=True, exist_ok=True)
     settings = {
         "placed_classes": placed_classes,
@@ -260,6 +304,7 @@ def fit(arguments) -> None:
         "late_share": arguments.late_share,
         "late_moments": 0 if late_pool is None else len(late_pool),
         "parameters": sum(p.numel() for p in model.parameters()),
+        "resumed_at_checks": resumed,
         "train_moments": len(train_pool),
         "heldout_moments": len(heldout_pool),
     }
