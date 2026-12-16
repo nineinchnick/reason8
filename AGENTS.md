@@ -66,6 +66,20 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - Before opening a pull request, ask the open questions it raises first. Don't
   leave them in the PR description to be found later.
 
+## The bot is the player
+
+- Reason8 plays as a player does: it picks units, places, targets and areas
+  and gives commands. Units and factories carry them out; they do not ask,
+  choose or decide. Write it that way ("the player orders an area reclaim",
+  not "the builder asks for the next wreck"), and design samples and answers
+  the same way.
+- Add no hand-written rules for how to play: no caps, timers, fixed radii or
+  "send the army there". When the bot plays badly, find the input the model
+  lacks or the answer it cannot give, and train it. Only limits that keep the
+  bot human-like and what the engine does not allow stay in code.
+- A throwaway rule may prove a cause and set the result a learned version has
+  to reach. It is never merged.
+
 ## Surfacing what the maintainer needs to know
 
 The maintainer is not a machine-learning specialist and relies on the agent to
