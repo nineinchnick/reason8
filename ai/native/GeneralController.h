@@ -19,16 +19,21 @@
  *      the cell's centre, all in one gesture: one action of the budget
  *      through the governor (ArmyControl::Give). Only eight-class
  *      models place scouts.
+ *   3. with `factory_rally` on, each factory's rally point: the cell the
+ *      matching would give one more unit of the class the factory makes,
+ *      standing at the factory (ArmyControl::Rally). A unit leaving with it
+ *      counts as on its way to that cell.
  *
  * A second labelled stopgap, `clamp_game_time` (on unless turned off), reads
  * any time after 18:00, the last moment of the training, as 18:00.
  *
  * The events (docs/reference/event-file.md): `general_models`, a
  * `general_decision` for each moment, `general_gesture_resolved` when the
- * governor sends or replaces an order it held, `general_minute`,
- * `general_times`, and with the AI option log_inputs the inputs
- * (`general_inputs`) that `reason8 bot check --state` compares with the ones
- * its training builds from the replay and the state export. Lines go to the
+ * governor sends or replaces an order it held, `general_rally` for each rally
+ * point set or cleared, `general_minute`, `general_times`, `general_rallies`,
+ * and with the AI option log_inputs the inputs (`general_inputs`) that
+ * `reason8 bot check --state` compares with the ones its training builds from
+ * the replay and the state export. Lines go to the
  * engine log with the prefix "Reason8 army general: team <id>: ". */
 
 #ifndef REASON8_GENERAL_CONTROLLER_H
@@ -47,6 +52,11 @@ constexpr const char* CLAMP_GAME_TIME_OPTION = "clamp_game_time";
 constexpr const char* GENERAL_RETREAT_OPTION = "general_retreat";
 /* The learned retreat's cut: empty takes the manifest's. */
 constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
+/* `on` (the default) gives each factory of the team a rally point by the
+ * general's maps, the place the matching would give one more unit of the
+ * class it makes, so that every unit leaves with a destination, as players'
+ * do; `off` leaves the factories without one, as before. */
+constexpr const char* FACTORY_RALLY_OPTION = "factory_rally";
 
 /* Hands the army of an AI in `general` mode to the general; does nothing in
  * the other modes. */

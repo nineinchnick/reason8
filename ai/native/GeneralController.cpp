@@ -24,8 +24,10 @@
 #include "unit/CircuitUnit.h"
 #include "util/math/Geometry.h"
 
+#include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 #include "ExternalAI/Interface/SSkirmishAILibrary.h"
+#include "Sim/Units/CommandAI/Command.h"
 
 #include "json/json.h"
 
@@ -36,11 +38,13 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace reason8 {
@@ -75,6 +79,13 @@ constexpr float THREAT_REACH = 1200.f;
 constexpr double MIDDLE_FROM = 0.4;
 constexpr double MIDDLE_TO = 0.6;
 constexpr int MAX_UNITS = 32000;
+/* A unit begun this near a factory of the team is the factory's: it is built
+ * inside the factory's footprint. */
+constexpr float FACTORY_REACH = 160.f;
+/* A MOVE in a new unit's queue this near a rally point is the rally point's:
+ * the engine moves each copy it gives a new unit by up to 2 pi map units on
+ * each axis. */
+constexpr float RALLY_REACH = 12.f;
 
 /* What the general counts a unit def as (the manifest's unit_classes.json). */
 struct Kind {
@@ -87,6 +98,7 @@ struct Kind {
 	bool builder = false;
 	bool commander = false;
 	bool structure = false;
+	bool factory = false;
 	bool moves = false;
 	bool critter = false;  // Gaia's animals
 };
@@ -110,6 +122,14 @@ struct GestureState {
 	int sentLater = 0;
 	int replaced = 0;
 	int gone = 0;
+};
+
+/* A rally point given to a factory: the grid cell it is for and the place
+ * sent, the nearest to the cell's centre a unit leaving the factory reaches. */
+struct RallyPoint {
+	int cell = -1;
+	int placedClass = -1;  // the class it is for
+	float x = 0.f, z = 0.f;
 };
 
 std::string Base64(std::span<const std::uint8_t> bytes)
@@ -165,6 +185,7 @@ public:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		clampGameTime = OptionOn(engine, Id(), CLAMP_GAME_TIME_OPTION);
+		rallyOn = OptionOn(engine, Id(), FACTORY_RALLY_OPTION);
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
 		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
@@ -183,11 +204,42 @@ public:
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
 		learnedOn = learnedOn && ready && LoadRetreat();
+		if (ready && rallyOn) {
+			KeepArmyQueues();
+		}
 		if (ready) {
 			++news::Of(allyTeam).subscribers;
 			subscribed = true;
 			LogModels();
 		}
+	}
+
+	/* BARb sets the repair level of every unit it finishes without shift,
+	 * which for a unit that cannot fly (it has no such state) clears its queue
+	 * and with it the rally order the unit left the factory with. The governor
+	 * drops that command to the army units the general places that cannot fly;
+	 * the level only matters to aircraft. */
+	void KeepArmyQueues()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::unordered_set<int> grounded;
+		for (const auto& [defId, kind] : kinds) {
+			if (kind.placedClass >= 0 && !engine->UnitDef_isAbleToFly(Id(), defId)) {
+				grounded.insert(defId);
+			}
+		}
+		const int skirmishAIId = Id();
+		SetCommandDrop(skirmishAIId, [engine, skirmishAIId, grounded = std::move(grounded), dropped = repairLevelsDropped](int topic, const void* data) {
+			if (topic != COMMAND_UNIT_SET_AUTO_REPAIR_LEVEL) {
+				return false;
+			}
+			const int unitId = static_cast<const SSetAutoRepairLevelUnitCommand*>(data)->unitId;
+			if (unitId < 0 || !grounded.contains(engine->Unit_getDef(skirmishAIId, unitId))) {
+				return false;
+			}
+			++*dropped;
+			return true;
+		});
 	}
 
 	void Update(int frame, ArmyControl& control) override
@@ -216,6 +268,9 @@ public:
 		if (learnedOn && stateFrame >= 0 && stateFrame % RETREAT_CHECK_FRAMES == 0) {
 			RateHits(frame, stateFrame, control);
 		}
+		if (rallyOn && !begun.empty()) {
+			RallyBegun(frame, stateFrame, control);
+		}
 		bool tick = false;
 		unsigned kinds = 0;
 		if (stateFrame > 0 && moments.Due(stateFrame, tick, kinds)) {
@@ -237,12 +292,17 @@ public:
 				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
 				positions.Forget(unitId);
 				if (change == UnitChange::RECEIVED && !engine->Unit_isBeingBuilt(Id(), unitId)) {
-					finishedAt[unitId] = frame;
+					Finished(unitId, frame);
+				}
+				const int defId = engine->Unit_getDef(Id(), unitId);
+				if (change == UnitChange::CREATED && rallyOn && defId >= 0 && KindOf(defId).moves
+					&& engine->Unit_isBeingBuilt(Id(), unitId)) {
+					begun.push_back(unitId);
 				}
 				break;
 			}
 			case UnitChange::FINISHED:
-				finishedAt[unitId] = frame;
+				Finished(unitId, frame);
 				break;
 			case UnitChange::DESTROYED:
 			case UnitChange::GIVEN_AWAY:
@@ -255,6 +315,10 @@ public:
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
+				factories.erase(unitId);
+				rallies.erase(unitId);
+				making.erase(unitId);
+				adopted.erase(unitId);
 				if (const int since = retreats.Forget(unitId); since >= 0) {
 					retreatFrames += frame - since;
 					++retreatsLost;
@@ -340,6 +404,23 @@ public:
 				.Int("checks", static_cast<long>(retreatMs.size()))
 				.Int("rated", ratedHits)
 				.Num("mean_ms", retreatMs.empty() ? 0. : sumMs / static_cast<double>(retreatMs.size()))
+				.Num("max_ms", maxMs);
+		}
+		if (rallyOn) {
+			double sumMs = 0., maxMs = 0.;
+			for (const double ms : rallyMs) {
+				sumMs += ms;
+				maxMs = std::max(maxMs, ms);
+			}
+			Event(events::Kind::general_rallies, frame)
+				.Int("set", rallyTotals.set)
+				.Int("cleared", rallyTotals.cleared)
+				.Int("adopted", rallyTotals.adopted)
+				.Int("kept", rallyTotals.kept)
+				.Int("moved", rallyTotals.moved)
+				.Int("repair_levels_dropped", *repairLevelsDropped)
+				.Int("runs", static_cast<long>(rallyMs.size()))
+				.Num("mean_ms", rallyMs.empty() ? 0. : sumMs / static_cast<double>(rallyMs.size()))
 				.Num("max_ms", maxMs);
 		}
 		if (decisionMs.empty()) {
@@ -510,6 +591,7 @@ private:
 				kind.builder = className == "builder";
 				kind.commander = className == "commander";
 				kind.structure = className == "factory" || className == "structure" || className == "defence";
+				kind.factory = className == "factory";
 			}
 			kinds[defId] = kind;
 		}
@@ -554,6 +636,7 @@ private:
 			.Str("general_sha256", manifest["general"]["sha256"].asString())
 			.Int("across_team", acrossTeam)
 			.Bool("clamp_game_time", clampGameTime)
+			.Bool("factory_rally", rallyOn)
 			.Num("retreat_cut", learnedOn ? retreatCut.value : 0.f)
 			.Str("retreat_cut_source", learnedOn ? retreatCut.source : "off")
 			.Bool("log_inputs", logInputs);
@@ -570,7 +653,7 @@ private:
 			if (!known.contains(unitId) && engine->Unit_getHealth(Id(), unitId) > 0.f) {
 				UnitChanged(unitId, UnitChange::CREATED, frame);
 				if (!engine->Unit_isBeingBuilt(Id(), unitId)) {
-					finishedAt[unitId] = frame;
+					Finished(unitId, frame);
 				}
 			}
 		}
@@ -883,15 +966,22 @@ private:
 		KnowFriends(frame);
 		const View view = Look(stateFrame, tick, kinds);
 		if (view.armyUnits == 0) {
-			return;  // a moment needs the player's army
+			// a moment needs the player's army; its factories' rally points do not
+			if (rallyOn && !factories.empty()) {
+				RallyWithoutArmy(frame, view, started, control);
+			}
+			return;
 		}
 		const Grid inputs = general::Inputs(view, layout, mapPlanes);
 		std::vector<std::array<float, CELLS>> acted;
 		if (!Maps(inputs, acted)) {
 			return;
 		}
-		std::vector<ArmyUnit> army = Army(control);
-		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
+		const std::vector<ArmyUnit> army = PlacedArmy(control);
+		if (rallyOn) {
+			AdoptRallies(frame, army);
+			headingTo.clear();  // matched from now on, or adopted
+		}
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
 		events::Event decision = Event(events::Kind::general_decision, frame);
 		decision.Int("moment", stateFrame).Bool("tick", tick).Array("kinds");
@@ -923,6 +1013,10 @@ private:
 		}
 		decision.End();
 		Order(frame, ++decisions, army, cells, control, decision);
+		if (rallyOn) {
+			maps = std::move(acted);
+			RallyAll(frame, army, control);
+		}
 		const double ms = Timed(started);
 		decision.Num("ms", ms);
 		++minute.decisions;
@@ -1259,6 +1353,14 @@ private:
 		return army;
 	}
 
+	/* The army the matching places now: Army's, those going back left out. */
+	std::vector<ArmyUnit> PlacedArmy(const ArmyControl& control) const
+	{
+		std::vector<ArmyUnit> army = Army(control);
+		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
+		return army;
+	}
+
 	/* Every unit to the middle of its cell (`cells`), as attack-moves in one
 	 * gesture: one action through the governor. A unit in its cell gets none,
 	 * nor one with the order to its cell still going. */
@@ -1269,6 +1371,7 @@ private:
 		gesture.command = Gesture::Command::ATTACK_MOVE;
 		long kept = 0, onTheWay = 0, reassigned = 0;
 		for (const ArmyUnit& unit : army) {
+			const bool adoptedNow = adopted.erase(unit.id) > 0;
 			const auto found = cells.find(unit.id);
 			if (found == cells.end()) {
 				assigned.erase(unit.id);  // its class has no places: it stays out of the next ties
@@ -1283,6 +1386,9 @@ private:
 				last == sentTo.end() ? nullptr : &last->second);
 			kept += placing == Placing::KEPT;
 			onTheWay += placing == Placing::ON_THE_WAY;
+			if (adoptedNow) {
+				++(placing == Placing::ORDER ? rallyTotals.moved : rallyTotals.kept);
+			}
 			if (placing != Placing::ORDER) {
 				continue;
 			}
@@ -1334,6 +1440,243 @@ private:
 			counts->sentElsewhere += elsewhere;
 			counts->sentAgain += again;
 		}
+	}
+
+	/* A unit of the team is finished: from now on a factory of the team, if it
+	 * is one. */
+	void Finished(int unitId, int frame)
+	{
+		finishedAt[unitId] = frame;
+		const int defId = Engine()->Unit_getDef(Id(), unitId);
+		const auto life = known.find(unitId);
+		if (defId >= 0 && KindOf(defId).factory && life != known.end() && life->second.team == Team()) {
+			factories.insert(unitId);
+		}
+	}
+
+	/* The factories' rally points (the AI option factory_rally), as a player
+	 * sets one near the front so that every unit leaves with a destination:
+	 * each factory gets the cell the matching would give one more unit of the
+	 * class it makes, standing at the factory (NewcomerCell), by the general's
+	 * last maps. A factory that makes units of several classes gets the place of
+	 * the class of the unit it began last; one that makes a unit the general
+	 * does not place (a builder) loses its rally point until that unit is out.
+	 * The order goes again only when the maps leave no free place for the unit
+	 * in the cell of the factory's rally point. */
+	void RallyAll(int frame, const std::vector<ArmyUnit>& army, ArmyControl& control)
+	{
+		for (const int factoryId : factories) {
+			const int defId = MakingOf(factoryId);
+			if (defId >= 0 && KindOf(defId).placedClass >= 0) {
+				SetRally(frame, factoryId, defId, army, control);
+			}
+		}
+	}
+
+	/* A moment with no army of the player: the maps for its factories' rally
+	 * points alone. The network was never trained on an empty army; offline, on
+	 * held-out replays, the place it gives a player's first unit then lies about
+	 * where players' first units go. */
+	void RallyWithoutArmy(int frame, const View& view, std::chrono::steady_clock::time_point started, ArmyControl& control)
+	{
+		if (!Maps(general::Inputs(view, layout, mapPlanes), maps)) {
+			return;
+		}
+		RallyAll(frame, PlacedArmy(control), control);
+		rallyMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+	}
+
+	/* The units the team began since the last update: the factory each comes
+	 * out of gets the rally point of the unit's class, or loses its rally point
+	 * for a unit the general does not place. */
+	void RallyBegun(int frame, int stateFrame, ArmyControl& control)
+	{
+		const std::vector<int> units = std::exchange(begun, {});
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<ArmyUnit> army;
+		bool armyRead = false;
+		for (const int unitId : units) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || engine->Unit_getHealth(Id(), unitId) <= 0.f) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			const int factoryId = FactoryAt(position[0], position[2]);
+			if (factoryId < 0) {
+				continue;
+			}
+			making[factoryId] = defId;
+			if (KindOf(defId).placedClass < 0) {
+				ClearRally(frame, factoryId, control);
+				continue;
+			}
+			if (maps.empty() && !FirstMaps(frame, stateFrame)) {
+				continue;
+			}
+			if (!armyRead) {
+				army = PlacedArmy(control);
+				armyRead = true;
+			}
+			SetRally(frame, factoryId, defId, army, control);
+			const RallyPoint& rally = rallies[factoryId];
+			if (rally.cell >= 0) {
+				++headingTo[{rally.placedClass, rally.cell}];
+			}
+		}
+	}
+
+	/* The maps before the general's first moment with a factory: asked now. */
+	bool FirstMaps(int frame, int stateFrame)
+	{
+		const auto started = std::chrono::steady_clock::now();
+		KnowFriends(frame);
+		if (!Maps(general::Inputs(Look(std::max(stateFrame, 0), false, 0), layout, mapPlanes), maps)) {
+			return false;
+		}
+		rallyMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		return true;
+	}
+
+	/* The team's factory a unit begun at (x, z) comes out of: the nearest within
+	 * FACTORY_REACH; -1 for none. */
+	int FactoryAt(float x, float z) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		int nearest = -1;
+		float nearestDistance = FACTORY_REACH;
+		for (const int factoryId : factories) {
+			float position[3];
+			engine->Unit_getPos(Id(), factoryId, position);
+			const float distance = std::hypot(position[0] - x, position[2] - z);
+			if (distance <= nearestDistance) {
+				nearest = factoryId;
+				nearestDistance = distance;
+			}
+		}
+		return nearest;
+	}
+
+	/* The unit def a factory makes: the unit it began last, else the first
+	 * build in its queue; -1 for none. */
+	int MakingOf(int factoryId) const
+	{
+		const auto found = making.find(factoryId);
+		if (found != making.end()) {
+			return found->second;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		if (engine->Unit_getCurrentCommands(Id(), factoryId) <= 0) {
+			return -1;
+		}
+		const int command = engine->Unit_CurrentCommand_getId(Id(), factoryId, 0);
+		return command < 0 ? -command : -1;  // a build order's id is the unit def's, negated
+	}
+
+	void SetRally(int frame, int factoryId, int defId, const std::vector<ArmyUnit>& army, ArmyControl& control)
+	{
+		const Kind& kind = KindOf(defId);
+		if (kind.placedClass >= static_cast<int>(maps.size())) {
+			return;
+		}
+		float position[3];
+		Engine()->Unit_getPos(Id(), factoryId, position);
+		std::vector<ArmyUnit> members;
+		for (const ArmyUnit& unit : army) {
+			if (unit.armyClass == kind.placedClass) {
+				members.push_back(unit);
+			}
+		}
+		const ArmyUnit newcomer{-1, position[0], position[2], kind.metal, kind.placedClass, false};
+		RallyPoint& rally = rallies[factoryId];
+		const bool sameClass = rally.placedClass == kind.placedClass;
+		const int kept = sameClass ? rally.cell : -1;
+		const auto heading = headingTo.find({kind.placedClass, kept});
+		const int cell = NewcomerCell(members, maps[static_cast<std::size_t>(kind.placedClass)], newcomer, assigned,
+			layout, kept, heading == headingTo.end() ? 0 : heading->second);
+		if (cell < 0 || rally.cell == cell) {
+			return;
+		}
+		float x = 0.f, z = 0.f;
+		layout.Centre(cell, x, z);
+		x = std::clamp(x, 0.f, width);
+		z = std::clamp(z, 0.f, depth);
+		if (!control.Rally(factoryId, defId, x, z)) {
+			return;
+		}
+		rally = {.cell = cell, .placedClass = kind.placedClass, .x = x, .z = z};
+		rallyPoints.push_back(rally);
+		++rallyTotals.set;
+		RallyEvent(frame, factoryId, defId, rally);
+	}
+
+	void ClearRally(int frame, int factoryId, ArmyControl& control)
+	{
+		const auto found = rallies.find(factoryId);
+		if (found == rallies.end() || found->second.cell < 0 || !control.ClearRally(factoryId, making[factoryId])) {
+			return;
+		}
+		found->second = RallyPoint();
+		++rallyTotals.cleared;
+		RallyEvent(frame, factoryId, making[factoryId], found->second);
+	}
+
+	void RallyEvent(int frame, int factoryId, int defId, const RallyPoint& rally) const
+	{
+		const char* name = Engine()->UnitDef_getName(Id(), defId);
+		const int placedClass = KindOf(defId).placedClass;
+		Event(events::Kind::general_rally, frame)
+			.Int("factory", factoryId)
+			.Str("unit_def", name == nullptr ? "" : name)
+			.Str("army_class", placedClass < 0 ? "" : PLACED_CLASS_NAMES[static_cast<std::size_t>(placedClass)])
+			.Int("cell", rally.cell)
+			.Num("x", rally.x)
+			.Num("z", rally.z);
+	}
+
+	/* A unit that left its factory with a rally order the general gave is on
+	 * its way: the general takes the order as its own, to the rally point's
+	 * cell, so that the matching neither sends it there again nor, on equal
+	 * travel, elsewhere. */
+	void AdoptRallies(int frame, const std::vector<ArmyUnit>& army)
+	{
+		if (rallyPoints.empty()) {
+			return;
+		}
+		for (const ArmyUnit& unit : army) {
+			if (sentTo.contains(unit.id) || lastOrder.contains(unit.id)) {
+				continue;
+			}
+			const RallyPoint* rally = RallyOrderOf(unit.id);
+			if (rally == nullptr) {
+				continue;
+			}
+			sentTo[unit.id] = {rally->cell, layout.CellOf(ExportPlace(rally->x), ExportPlace(rally->z))};
+			assigned.try_emplace(unit.id, rally->cell);
+			lastOrder[unit.id] = frame;
+			adopted.insert(unit.id);
+			++rallyTotals.adopted;
+		}
+	}
+
+	/* The rally point a MOVE in the unit's queue goes to; null for none. */
+	const RallyPoint* RallyOrderOf(int unitId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int count = engine->Unit_getCurrentCommands(Id(), unitId);
+		for (int index = 0; index < count; ++index) {
+			float params[3] = {0.f, 0.f, 0.f};
+			if (engine->Unit_CurrentCommand_getId(Id(), unitId, index) != CMD_MOVE
+				|| engine->Unit_CurrentCommand_getParams(Id(), unitId, index, params, 3) < 3) {
+				continue;
+			}
+			for (auto rally = rallyPoints.rbegin(); rally != rallyPoints.rend(); ++rally) {
+				if (std::hypot(params[0] - rally->x, params[2] - rally->z) <= RALLY_REACH) {
+					return &*rally;
+				}
+			}
+		}
+		return nullptr;
 	}
 
 	/* A held order to `unitId` is over: sent, replaced or its unit gone. */
@@ -1526,6 +1869,24 @@ private:
 	std::array<long, EVENT_KINDS> eventCounts{};
 	int decisions = 0;
 	std::vector<double> decisionMs;
+	bool rallyOn = true;
+	std::unordered_set<int> factories;            // the team's finished factories
+	std::vector<int> begun;                       // units begun since the last update, for their factories
+	std::unordered_map<int, int> making;          // each factory's last unit begun, its unit def
+	std::unordered_map<int, RallyPoint> rallies;  // each factory's rally point now
+	std::vector<RallyPoint> rallyPoints;          // every rally point given, to know a unit leaving with one
+	std::map<std::pair<int, int>, int> headingTo; // units begun since the last decision, by class and rally cell
+	std::unordered_set<int> adopted;              // units on a rally order, before their first matching
+	std::vector<std::array<float, CELLS>> maps;   // the general's last maps, per placed class
+	std::vector<double> rallyMs;                  // each network run for rally points alone
+	std::shared_ptr<long> repairLevelsDropped = std::make_shared<long>(0);
+	struct {
+		long set = 0;
+		long cleared = 0;
+		long adopted = 0;
+		long kept = 0;
+		long moved = 0;
+	} rallyTotals;
 	int minuteIndex = 0;
 	Minute minute;
 	Minute totals;

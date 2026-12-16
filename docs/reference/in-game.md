@@ -1324,6 +1324,29 @@ total travel. It leaves units already in place and units still following their
 order to the same cell alone. The rest get one group of attack-moves to cell
 centres through the command governor.
 
+With `factory_rally=on` (the default), each factory also gets a rally point,
+as players set one near the front: a MOVE to the factory, which the engine
+copies to every unit the factory finishes. The point is the cell the matching
+would give one more unit of the class the factory began last, standing at the
+factory, by the general's last maps. It is sent through the governor after
+each decision and when a factory begins a unit. It moves only when the maps
+leave no free place in its cell for one more unit of the same class, counting
+the units already on their way there. While a factory makes a unit the general
+does not place, such as a builder, its rally point is cleared. The clearing
+STOP waits in the governor like any order, so a builder finished before it is
+sent still gets the old point, but BARb's repair-level command clears the
+builder's queue a frame later, as before. Before the player has an army, the
+network is asked with an empty army for these points alone. A unit leaving
+with such an order counts as on its way to that cell. On equal travel the
+matching keeps it there.
+
+Two of BARb's settings would undo the rally point. BARb sets the repair level
+of every unit it finishes without shift, which empties the queue of a unit
+that cannot fly. With rally points on, the governor drops that command to
+ground army units, since the level only matters to aircraft. BARb also gives
+each factory idle mode 0 for the aircraft it makes, which a rally order
+replaces. A factory whose units fly gets it again after each rally order.
+
 Every half second the retreat trees rate ground and naval units hit in the
 last second. With the default `general_retreat=learned`, a risk of at least
 `general_retreat_cut=0.80` sends the unit to BARb's closest haven or the base.

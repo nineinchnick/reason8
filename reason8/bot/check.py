@@ -49,7 +49,8 @@ Army: with an army model (ADR 0006), per team and in all, the threats seen by ki
   table built from the state export and the replay of the same game
   (`reason8.bot.army_inputs`).
 
-Army general: --max-decision-ms limits both placement and retreat checks per team.
+Army general: --max-decision-ms limits placement, retreat checks and the network runs for
+  factory rally points alone, per team.
   With army_control=general and --state, the moments the general decided at
   and the inputs it logged are compared with the ones its training's queries build from
   the state export (`reason8.bot.general_inputs`): per channel, the moments where a cell
@@ -393,7 +394,7 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
     waits: dict[int, dict] = {}
     control: dict[int, dict] = {}
     control_teams: set[int] = set()
-    timings = {"general_times": {}, "general_retreats": {}}
+    timings = {"general_times": {}, "general_retreats": {}, "general_rallies": {}}
     for event in game.events:
         if event.team < 0:
             continue

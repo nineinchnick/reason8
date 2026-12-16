@@ -32,9 +32,15 @@ void Expect(bool condition, const std::string& what, int line)
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
 
+/* A control without factories: the retreat gives no rally points. */
+struct NoFactories : reason8::ArmyControl {
+	bool Rally(int /*factoryId*/, int /*unitDefId*/, float& /*x*/, float& /*z*/) override { return false; }
+	bool ClearRally(int /*factoryId*/, int /*unitDefId*/) override { return false; }
+};
+
 void TestDispatch()
 {
-	struct Control final : reason8::ArmyControl {
+	struct Control final : NoFactories {
 		std::set<int> units{1, 2};
 		bool accept = false;
 		int calls = 0;
@@ -84,7 +90,7 @@ void TestDispatch()
 
 	// Synchronous rejection inside Give must enter active first so OrderRejected
 	// sees the retreat, records the failure once, and starts the 30 s cooldown.
-	struct RejectingControl final : reason8::ArmyControl {
+	struct RejectingControl final : NoFactories {
 		std::set<int> units{1};
 		Orders* target = nullptr;
 		int failedSince = -1;

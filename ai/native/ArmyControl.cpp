@@ -160,6 +160,44 @@ public:
 		return given;
 	}
 
+	bool Rally(int factoryId, int unitDefId, float& x, float& z) override
+	{
+		CCircuitUnit* factory = circuit->GetTeamUnit(factoryId);
+		circuit::CCircuitDef* leaving = circuit->GetCircuitDef(unitDefId);
+		if (factory == nullptr || factory->IsDead() || leaving == nullptr) {
+			return false;
+		}
+		springai::AIFloat3 place(x, 0.f, z);
+		circuit::CTerrainManager::CorrectPosition(place);
+		place.y = circuit->GetMap()->GetElevationAt(place.x, place.z);
+		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
+		terrain::SArea* area = terrain->GetCurrentMapArea(leaving, factory->GetPos(circuit->GetLastFrame())).first;
+		if (area != nullptr && !terrain->CanMoveToPos(area, place)) {
+			place = terrain->GetMovePosition(area, place);
+			circuit::CTerrainManager::CorrectPosition(place);
+		}
+		if (!SendToFactory(factory, [&place](CCircuitUnit* unit) { unit->CmdMoveTo(place, 0, INT_MAX); })) {
+			return false;
+		}
+		KeepIdleMode(factory, leaving);
+		x = place.x;
+		z = place.z;
+		return true;
+	}
+
+	bool ClearRally(int factoryId, int unitDefId) override
+	{
+		CCircuitUnit* factory = circuit->GetTeamUnit(factoryId);
+		if (factory == nullptr || factory->IsDead()) {
+			return false;
+		}
+		if (!SendToFactory(factory, [](CCircuitUnit* unit) { unit->CmdStop(0, INT_MAX); })) {
+			return false;
+		}
+		KeepIdleMode(factory, circuit->GetCircuitDef(unitDefId));
+		return true;
+	}
+
 	void SetController(std::unique_ptr<ArmyController> next) { controller = std::move(next); }
 
 	bool Ready() const { return circuit->IsInitialized() && circuit->GetMilitaryManager() != nullptr; }
@@ -300,6 +338,33 @@ private:
 	events::Event Event(events::Kind kind, int frame = -1) const
 	{
 		return events::Event(Id(), circuit->GetTeamId(), frame < 0 ? Engine()->Game_getCurrentFrame(Id()) : frame, kind);
+	}
+
+	/* BARb gives a new factory idle mode 0 (aircraft fly when idle), which the
+	 * factory hands to every unit it makes; a rally order without shift
+	 * replaces it, so a factory of units that fly gets it again, after. */
+	void KeepIdleMode(CCircuitUnit* factory, const circuit::CCircuitDef* leaving)
+	{
+		if (leaving == nullptr || !leaving->IsAbleToFly()) {
+			return;
+		}
+		SendToFactory(factory, [](CCircuitUnit* unit) { unit->GetUnit()->SetIdleMode(0, UNIT_COMMAND_OPTION_SHIFT_KEY); });
+	}
+
+	/* Sends one command to a factory as the controller's own (marked); false
+	 * when the engine refused it. */
+	template <typename Send>
+	bool SendToFactory(CCircuitUnit* factory, Send send)
+	{
+		const Marking marking(Id());
+		rejectedUnit = -1;
+		try {
+			send(factory);
+		} catch (const std::exception& e) {
+			circuit->Garbage(factory, e.what());  // as BARb's TRY_UNIT
+			return false;
+		}
+		return rejectedUnit != factory->GetId();
 	}
 
 	/* Takes a mobile unit of BARb's military manager that has a task (it is

@@ -516,6 +516,35 @@ void TestPlacesAddUp()
 	}
 }
 
+void TestNewcomer()
+{
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	std::array<float, CELLS> shares{};
+	shares[5 * SIDE] = 0.75f;  // three units of four forward
+	shares[0] = 0.25f;         // one at home
+	const ArmyUnit atFactory{-1, 600.f, 600.f, 100.f, 1};
+	// the first unit of the class goes where most of its metal is to be
+	EXPECT(NewcomerCell({}, shares, atFactory, {}, layout) == 5 * SIDE);
+	// three already forward: the fourth stays home, and none of them is moved
+	const std::vector<ArmyUnit> forward = {{1, 500.f, 5500.f, 100.f, 1}, {2, 600.f, 5500.f, 100.f, 1},
+		{3, 700.f, 5500.f, 100.f, 1}};
+	EXPECT(NewcomerCell(forward, shares, atFactory, {}, layout) == 0);
+	// one forward and one home already: the newcomer, a little nearer to the
+	// front than the unit at home, goes forward
+	const std::vector<ArmyUnit> split = {{1, 500.f, 5500.f, 100.f, 1}, {2, 500.f, 500.f, 100.f, 1}};
+	EXPECT(NewcomerCell(split, shares, atFactory, {}, layout) == 5 * SIDE);
+	EXPECT(NewcomerCell({}, std::array<float, CELLS>{}, atFactory, {}, layout) == -1);  // a map with no place
+	// a rally point at home stays while the map leaves a free place there,
+	// and moves when the unit matched there before holds it, or the map leaves
+	// none
+	EXPECT(NewcomerCell(split, shares, atFactory, {}, layout, 0) == 0);
+	EXPECT(NewcomerCell(split, shares, atFactory, {{2, 0}}, layout, 0) == 5 * SIDE);
+	EXPECT(NewcomerCell(split, shares, atFactory, {}, layout, 0, 1) == 5 * SIDE);  // one on its way there
+	shares[0] = 0.f;
+	shares[5 * SIDE] = 1.f;
+	EXPECT(NewcomerCell(split, shares, atFactory, {}, layout, 0) == 5 * SIDE);
+}
+
 void TestPlacing()
 {
 	const SentTo here{3, 3};
@@ -616,6 +645,7 @@ int main(int argc, char** argv)
 	TestMatch();
 	TestMatchIsLeast();
 	TestPlacesAddUp();
+	TestNewcomer();
 	TestPlacing();
 	TestGuards();
 	for (int index = 1; index < argc; ++index) {

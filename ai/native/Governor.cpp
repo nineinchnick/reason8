@@ -243,6 +243,7 @@ struct Governor {
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	std::function<void(int)> retryTransfer;
+	CommandDrop drop;                          // commands the AI gives that never reach the engine
 	CommandObserver observer;                  // told of every unit command sent to the engine
 	CommandRejected rejected;
 	bool marking = false;                      // the commands given now are marked (MarkCommands)
@@ -474,6 +475,9 @@ bool EmptyWaitCleanup(Governor& governor, int toId, int commandId, int topic, co
 int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId, int topic, void* data)
 {
 	Governor& governor = *governors.at(skirmishAIId);
+	if (governor.drop && data != nullptr && governor.drop(topic, data)) {
+		return 0;
+	}
 	HeldCommand held;
 	if (data == nullptr || !Copy(topic, data, held)) {
 		return governor.inner->Engine_handleCommand(skirmishAIId, toId, commandId, topic, data);
@@ -552,7 +556,7 @@ void OpenEvents(const Governor& governor, const std::string& running, const std:
 		}
 	}
 	for (const char* key : {"command_budget", "reaction_delays", "skill", "batch_cap", "army_control", "clamp_game_time",
-			"general_retreat", "general_retreat_cut", "team_pings", "share_builders",
+			"factory_rally", "general_retreat", "general_retreat_cut", "team_pings", "share_builders",
 			"log_inputs", "event_file"}) {
 		const char* value = inner->SkirmishAI_OptionValues_getValueByKey(id, key);
 		if (value != nullptr) {
@@ -690,6 +694,14 @@ void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry)
 	const auto found = governors.find(skirmishAIId);
 	if (found != governors.end()) {
 		found->second->retryTransfer = std::move(retry);
+	}
+}
+
+void SetCommandDrop(int skirmishAIId, CommandDrop drop)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		found->second->drop = std::move(drop);
 	}
 }
 

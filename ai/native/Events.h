@@ -97,7 +97,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(control_minute, "minute part units taken left gone withdrawn foreign_orders foreign_settings move_failed") \
 	KIND(control_totals, "taken left gone held_at_end withdrawn foreign_orders foreign_settings move_failed gestures " \
 		"orders_given") \
-	KIND(general_models, "folder manifest_sha256 general_sha256 across_team clamp_game_time " \
+	KIND(general_models, "folder manifest_sha256 general_sha256 across_team clamp_game_time factory_rally " \
 		"retreat_cut retreat_cut_source log_inputs") \
 	KIND(general_decision, "moment tick kinds clamped army_metal army_units classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
@@ -111,6 +111,8 @@ constexpr int SCHEMA_VERSION = 1;
 		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
+	KIND(general_rally, "factory unit_def army_class cell x z") \
+	KIND(general_rallies, "set cleared adopted kept moved repair_levels_dropped runs mean_ms max_ms") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

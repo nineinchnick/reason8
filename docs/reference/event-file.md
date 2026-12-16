@@ -170,9 +170,9 @@ The file and the AIs:
 `start`
 : An AI starts: `short_name`, `engine`, `built_for`, `options` (the AI's own
   options that were set: `command_budget`, `reaction_delays`, `skill`,
-  `batch_cap`, `army_control`, `clamp_game_time`, `general_retreat`,
-  `general_retreat_cut`, `team_pings`, `share_builders`, `log_inputs`,
-  `event_file`).
+  `batch_cap`, `army_control`, `clamp_game_time`, `factory_rally`,
+  `general_retreat`, `general_retreat_cut`, `team_pings`, `share_builders`,
+  `log_inputs`, `event_file`).
 
 `notice`
 : A message with `code` and `text`. The codes include `no_model`,
@@ -547,9 +547,9 @@ The bot's own control of the whole army, with the AI option
 
 `general_models`
 : The model folder, manifest and network hashes, opponent across the front,
-  time clamp and input logging settings. `retreat_cut` gives the effective cut
-  at startup. `retreat_cut_source` is `option`, `manifest` or `off` (cut
-  zero).
+  time clamp, factory rally and input logging settings. `retreat_cut` gives
+  the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
+  or `off` (cut zero).
 
 `general_decision`
 : The state frame (`moment`), tick and event kinds, army totals, each present
@@ -573,6 +573,24 @@ The bot's own control of the whole army, with the AI option
   returned, lost, failed at dispatch or after retry and still out,
   unit-seconds away, trigger, cut, `mean_ms` and `max_ms`. Timing includes
   checks with no eligible unit.
+
+`general_rally`
+: With `factory_rally=on`, a factory's rally point changed: the `factory`, the
+  `unit_def` and `army_class` it is for, the grid `cell` and the place sent
+  (`x`, `z`); a cleared one, for a unit the general does not place, has `cell`
+  -1.
+
+`general_rallies`
+: With `factory_rally=on`, at the end: rally points `set` and `cleared`, units
+  `adopted` as on their way when they left with one, of them `kept` on their
+  rally cell or `moved` elsewhere by their first matching,
+  `repair_levels_dropped`, the repair-level commands BARb gave ground army
+  units that the governor dropped so that a rally order stays in their queue,
+  network `runs` for rally points alone (no army yet), and their `mean_ms` and
+  `max_ms`. An adopted unit counts as ordered in `general_decision` and
+  `general_minute`, so `first_orders` and `never_ordered` are lower and
+  `reassigned` and `sent_elsewhere` higher than with the option off. A unit
+  lost before its first matching is adopted but neither kept nor moved.
 
 `general_inputs`, `general_retreat_inputs`
 : With `log_inputs=on`, the placement grid in base64 half precision and each

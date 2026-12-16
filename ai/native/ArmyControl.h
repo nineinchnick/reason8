@@ -99,6 +99,15 @@ public:
 	 * any command); returns the orders given. A place the unit cannot reach
 	 * becomes the nearest one it can, and the order returned has that place. */
 	virtual std::vector<Gesture::Order> Give(const Gesture& gesture) = 0;
+	/* Gives a factory of the team a rally point, through the governor: a MOVE
+	 * to the factory, which the engine copies into the queue of every unit the
+	 * factory finishes from then on. The place becomes the nearest one a unit
+	 * of `unitDefId` leaving the factory can reach. False when the factory is
+	 * gone or the engine refused the order. */
+	virtual bool Rally(int factoryId, int unitDefId, float& x, float& z) = 0;
+	/* Takes a factory's rally point away (a STOP to it, which leaves its builds
+	 * alone): its units leave as the engine sends them out without one. */
+	virtual bool ClearRally(int factoryId, int unitDefId) = 0;
 };
 
 /* What happened to a unit of the team, for the controller's roster. */

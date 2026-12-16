@@ -45,6 +45,13 @@ struct BuildRecovery {
  * sharing first use of the next action before sending held orders. */
 void SetTransferRetry(int skirmishAIId, std::function<void(int)> retry);
 
+/* Says whether a command the AI gives is dropped before it is counted or
+ * sent: true for a command the engine must not get. */
+using CommandDrop = std::function<bool(int topic, const void* data)>;
+
+/* Drops the commands `drop` picks from now on; an empty one drops none. */
+void SetCommandDrop(int skirmishAIId, CommandDrop drop);
+
 /* Recoil sends a STOP inside a one-unit transfer. Check before reserving
  * the recipient. SendTransfer returns true only for an accepted request. */
 bool TransferFits(int skirmishAIId, int unitId, int frame);

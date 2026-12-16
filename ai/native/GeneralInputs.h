@@ -1001,6 +1001,37 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 	return assigned;
 }
 
+/* The cell the matching gives one more unit of a class, standing at `newcomer`'s
+ * place: the class's units (`members`) and it shared out over the cells by the
+ * class's map (PlacesOf) and matched to those places (Match), as Assign would at
+ * the next decision. -1 when the map has no place. A factory's rally point:
+ * `kept`, its cell now, stays while the map leaves a place there that neither a
+ * unit of the class matched before holds nor one of the `heading` units on
+ * their way there since, so that the point does not move for a change the
+ * matching alone would make. */
+inline int NewcomerCell(std::span<const ArmyUnit> members, const std::array<float, CELLS>& shares,
+	const ArmyUnit& newcomer, const std::unordered_map<int, int>& previous, const Layout& layout, int kept = -1,
+	int heading = 0)
+{
+	std::vector<const ArmyUnit*> units;
+	units.reserve(members.size() + 1);
+	Places before{};
+	for (const ArmyUnit& unit : members) {
+		units.push_back(&unit);
+		const auto found = previous.find(unit.id);
+		if (found != previous.end() && found->second >= 0 && found->second < CELLS) {
+			++before[static_cast<std::size_t>(found->second)];
+		}
+	}
+	units.push_back(&newcomer);
+	const Places places = PlacesOf(shares, static_cast<int>(units.size()), before);
+	if (kept >= 0 && kept < CELLS && places[static_cast<std::size_t>(kept)] > before[static_cast<std::size_t>(kept)] + heading) {
+		return kept;
+	}
+	const std::vector<int> cells = Match(units, places, previous, layout);
+	return cells.empty() ? -1 : cells.back();
+}
+
 /* Where a place lies between the two sides: its distance to the nearest own-side start
  * over that to it and to the nearest enemy start (0 at home, 1 at the enemy's start). */
 inline double WayForward(const std::vector<Start>& starts, int allyTeam, float x, float z)

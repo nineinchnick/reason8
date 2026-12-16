@@ -17,6 +17,8 @@
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or our controller.
 --   clamp_game_time      Cap the general's time input at 18:00.
+--   factory_rally        Whether the general gives each factory a rally
+--                        point by its maps; on unless turned off.
 --   general_retreat      off or learned (the default): a hit unit whose risk
 --                        of dying, by the trees of the general's folder, is
 --                        at or above the cut goes back to a haven until
@@ -217,6 +219,25 @@ local options = {
 				key = 'off',
 				name = 'Off',
 				desc = 'The game time as it is',
+			},
+		},
+	},
+	{
+		key = 'factory_rally',
+		name = 'Factory rally points',
+		desc = 'With army control by the general: whether each factory gets as rally point the place the general\'s map gives one more unit of the class it makes, so that new units leave with a destination, as players set one near the front.\nkey: factory_rally',
+		type = 'list',
+		def = 'on',
+		items = {
+			{
+				key = 'on',
+				name = 'On',
+				desc = 'Every factory sends its units towards the general\'s place for their class',
+			},
+			{
+				key = 'off',
+				name = 'Off',
+				desc = 'Units leave their factory without a destination until the general\'s next decision',
 			},
 		},
 	},
