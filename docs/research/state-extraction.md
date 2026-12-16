@@ -117,6 +117,19 @@ took 402 s with 1 thread (1.0 core) and 325 s with 4 threads (2.0 cores).
 Loading is not affected by the speed setting: 16 to 21 s per run with 1 thread
 (10 s with 16 threads).
 
+The engine hashes every archive its archive cache (`cache/ArchiveCache22.lua`)
+lacks or lists with another modification time, at every start. A shared cache
+written before the maps were downloaded made an 8v8 on Supreme Isthmus load in
+42 to 48 s instead of 28 to 32 s. `reason8 headless run` now writes the cache
+of a successful run back to the shared one. What remains of an 8v8's load is
+mostly the map (3 to 5 s) and the path finder's layers (3.5 to 8.6 s on the
+one worker thread).
+
+A replay then waits up to 18 s more. Its server starts the game 30 s after the
+server started and counts down 4 s more, because a player of the replay's
+script never connects. BAR's replay buttons skip the wait with `skip 1`, but
+the server ignored that command from our widget when sent every second.
+
 ## 2. Playing back human replays
 
 All with 1 thread, speed 100, snapshots every 5 s. Players are not named here
@@ -893,7 +906,10 @@ Glitters, 24 on Supreme Isthmus, 4 on Rosetta). Commands:
   slow, so the 11 games of more than 35 minutes cost 28 minutes of an engine
   each. The per-game ratio has a median of 1.48 and quartiles of 1.12 and
   2.62. The CPU time is the wall time (1.02 cores), and the widget's own time
-  1.3% of the simulation.
+  1.3% of the simulation. Played to 10:00 with the widget writing everything
+  and with it writing nothing, one 8v8 replay took 0.2% and 7.2% longer to
+  simulate in two pairs. Two runs that wrote nothing differed by 5%, so the
+  widget's whole cost is within that noise.
 - **Memory** grows a little with the late game: a median peak of 5.4 GB, as in
   the 20-minute runs, and 6.8 GB at most (three games above 6.2 GB), against
   5.8 GB.
@@ -1199,9 +1215,42 @@ longest tenth of games.
 | 8v8 replay, 26 min, 4 threads  | 5.8 GB   | 2.0        | 4.7x                         | 347 s           |
 
 The RAM figure agrees with Apex's 5 to 6 GB. All of it is the engine's private
-memory (4.6 GB is already there when the game starts: map, models and textures
-are loaded even without a screen), so engines do not share it. **This machine
-fits 5 engines by RAM, not 32 by cores.**
+memory, so engines do not share it. **This machine fits 5 engines by RAM, not
+32 by cores.**
+
+### What fills an engine's memory
+
+**Two thirds of an engine's memory repeats other pages.** The kernel can merge
+identical pages (KSM, kernel same-page merging), which frees about 4 GB per
+engine, but only after root turns it on for each host. It is not turned on.
+
+Two 8v8 games between Reason8 and BARb on Supreme Isthmus (engine 2026.07.04)
+were hashed page by page from 0:17 to 5:24. A parent process may read its
+children's memory without root. The figures held at every point:
+
+| per engine, 4 KB pages                 |     MB |
+| -------------------------------------- | -----: |
+| resident                               | ~5,800 |
+| only zeros                             | ~2,050 |
+| copies of another page of the engine   | ~1,660 |
+| left when both engines merge all pages | ~1,560 |
+
+- **The zeros are object pools the engine clears and never fills.** Its static
+  memory (`.bss`) is 1,178 MB of fixed-size pools. 1,087 MB of it is resident
+  and 1,074 MB of that is zeros. Another 520 MB of zeros sits in one heap
+  area. The copies sit mostly in five heap areas of up to 1 GB.
+- **KSM gave what the hashes promised.** With `prctl(PR_SET_MEMORY_MERGE)` set
+  for two 10-minute games, merged pages reached 8.0 GB for the two (4.0 GB
+  each) about 2.5 minutes after the start and stayed there. An engine still
+  takes its full 5.8 GB while it loads, before the merging catches up.
+- **Cost.** The game with merging took 168 s of simulation and 250 s of CPU.
+  The same game without it took 164 s and 244 s. That is within the noise of
+  one pair. The kernel thread that scans the pages does not show under WSL, so
+  its own CPU time is not counted. It scanned 400 MB a second
+  (`pages_to_scan = 2000`, `sleep_millisecs = 20`).
+- **Not known:** how many merged engines a host runs before CPU or memory
+  bandwidth limits them. Four engines at once already slow each other down
+  (below).
 
 Engines also slow each other down. Four at once, 1 thread each:
 
@@ -1354,7 +1403,8 @@ What the pipeline must do, all of it in `reason8/headless/`:
   is not known, nor whether a server CPU behaves better.
 - Engines before 2025.03 use another download name and are untested. Engines
   older than 2025.06.24 are untested for playback.
-- RAM: 4.6 GB per engine is mostly rendering data a headless run does not
-  need. Engine settings that skip it would let more engines fit.
+- RAM: about 3.7 GB of an engine's 5.8 GB are zeros and copies, which only KSM
+  frees (see [what fills it](#what-fills-an-engines-memory)). The rest is not
+  broken down.
 - Replays that end without a game over (host left) stop at the header's last
   frame; this path is only tested with `--max-frame`.
