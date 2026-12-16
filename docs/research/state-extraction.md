@@ -1222,7 +1222,9 @@ memory, so engines do not share it. **This machine fits 5 engines by RAM, not
 
 **Two thirds of an engine's memory repeats other pages.** The kernel can merge
 identical pages (KSM, kernel same-page merging), which frees about 4 GB per
-engine, but only after root turns it on for each host. It is not turned on.
+engine once root turns it on for the host. `reason8 headless run` opts its
+engines in, and `tools/enable-ksm.sh` turns it on at boot. The MacBook VM's
+kernel has no KSM.
 
 Two 8v8 games between Reason8 and BARb on Supreme Isthmus (engine 2026.07.04)
 were hashed page by page from 0:17 to 5:24. A parent process may read its

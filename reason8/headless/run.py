@@ -27,6 +27,7 @@ correctly (wrong engine or game version), so the exit code is then non-zero.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import filecmp
 import json
 import os
@@ -56,6 +57,8 @@ BASE_SETTINGS = {
 
 #: The headless engine's file name: on Linux, and on Windows.
 HEADLESS_NAMES = ("spring-headless", "spring-headless.exe")
+#: prctl option that opts a process and its children into KSM (Linux 6.4 and later).
+PR_SET_MEMORY_MERGE = 67
 ISOLATED_CPUS_PATH = Path("/sys/devices/system/cpu/isolated")
 
 
@@ -277,9 +280,10 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
     )
     target_cpus = None if windows else resolve_cpu_affinity(requested_affinity)
 
-    def apply_affinity() -> None:
-        assert target_cpus is not None
-        os.sched_setaffinity(0, target_cpus)
+    def prepare_engine() -> None:
+        if target_cpus:
+            os.sched_setaffinity(0, target_cpus)
+        offer_pages_for_merging()
 
     start_time = time.monotonic()
     timed_out = False
@@ -291,7 +295,7 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
             stderr=subprocess.STDOUT,
             env=environment,
             start_new_session=True,
-            preexec_fn=apply_affinity if target_cpus else None,
+            preexec_fn=None if windows else prepare_engine,
         )
         peak_threads = 0
         deadline = start_time + args.timeout
@@ -394,6 +398,18 @@ def share_archive_cache(run_cache: Path, shared_cache: Path) -> None:
         partial = target.with_name(f".{target.name}.{os.getpid()}")
         shutil.copy2(updated, partial)
         os.replace(partial, target)
+
+
+def offer_pages_for_merging() -> None:
+    """Let the kernel merge this process's identical pages (KSM), and its children's.
+
+    About 3.7 GB of an engine's 5.8 GB are zeros and copies of other pages, and merging
+    frees about 4 GB per engine (docs/research/state-extraction.md). The flag is inherited
+    across exec. Without KSM in the kernel, or with it switched off, nothing changes; the
+    hosts switch it on at boot with tools/enable-ksm.sh.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(PR_SET_MEMORY_MERGE, 1, 0, 0, 0)
 
 
 def windows_path(path: Path) -> str:
