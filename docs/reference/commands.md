@@ -175,7 +175,7 @@ order and what each one talks to.
 : Prepare builder steps and idle factory checks for clean players in
   header-valid games checked in state (`--clean-games DIR`). Write each sample
   with its entities, strategy and batch orders to
-  `data/cache/policy_samples_v5`. Read structure progress from the state
+  `data/cache/policy_samples_v6`. Read structure progress from the state
   tables (`--state-dir`). Train the policy by imitation on the GPU
   (`--no-entities`, `--no-strategy` for the ablations, `--epochs`,
   `--training-games`, `--width` for a network with every hidden size

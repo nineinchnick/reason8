@@ -8,7 +8,7 @@ from reason8.context import factory_state, global_awareness, team_views_sql, vie
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
-from reason8.policy import sample_scalars_sql, samples
+from reason8.policy import memory_views_sql, sample_scalars_sql, samples
 
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
@@ -114,7 +114,7 @@ def test_builds_are_the_structures_snapshots_seen_with_health(tmp_path):
     assert found.rows() == [(7, 1, 150, 5), (7, 1, 450, 0)]
 
 
-def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
+def test_make_inputs_adds_v6_scalars_and_stay_idle_for_builders_that_can_wait(tmp_path):
     import json
 
     from reason8.context import builders, inputs_and_answers
@@ -218,6 +218,8 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
         "metal_income",
         *samples.V5_NUMERIC,
         *samples.GLOBAL_AWARENESS_NUMERIC,
+        *memory_views_sql.IDLE_SCALARS,
+        *samples.WRECK_NUMERIC,
     ]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)
@@ -228,13 +230,30 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
     com_mask = built.masks[built.mask_index["g1|armcom"]]
     rez_mask = built.masks[built.mask_index["g1|armrectr"]]
     assert stay_idle_idx in lab_mask
-    assert stay_idle_idx not in ck_mask
-    assert stay_idle_idx not in com_mask
-    assert stay_idle_idx not in rez_mask
+    assert stay_idle_idx in ck_mask
+    assert stay_idle_idx in com_mask
+    assert stay_idle_idx in rez_mask
     assert reclaim_unit_idx not in lab_mask
     assert reclaim_idx in ck_mask and reclaim_unit_idx in ck_mask
     assert reclaim_idx in com_mask and reclaim_unit_idx in com_mask
     assert reclaim_idx in rez_mask and reclaim_unit_idx not in rez_mask
+
+
+def test_builder_answers_follow_the_steps_order_within_a_frame():
+    # two players order builder 7 in one frame; the later player's order comes last, as
+    # it does in the steps' builder_previous, whatever the order of the rows
+    orders = pl.DataFrame(
+        {
+            "player_slot": [1, 0, 0, 1],
+            "decision_index": [0, 4, 3, 1],
+            "frame": [300, 300, 300, 100],
+            "builder_id": [7, 7, 7, 7],
+            "answer": ["armpw", "armmex", "armsolar", "armwin"],
+        }
+    )
+    assert samples.builder_answers(orders) == {
+        7: ([100, 300, 300, 300], ["armwin", "armsolar", "armmex", "armpw"])
+    }
 
 
 def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
@@ -494,6 +513,7 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
         "target_z": 150.0,
         "place_x": None,
         "place_z": None,
+        "area_radius": None,
         "facing": None,
         "spot": None,
         "builder_id": 10,
@@ -527,6 +547,7 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
                 "target_z": None,
                 "place_x": 200.0,
                 "place_z": 200.0,
+                "area_radius": 450.0,
             },
             # Enemy, ally, mobile-unit, and other-builder reclaims must not be reclaim_unit.
             base_job | {"decision_index": 3, "batch_index": 3, "target_unit": 30},
@@ -591,6 +612,14 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
     assert arrays["orders_target"][1, 0] == samples.MAX_UNITS  # feature slot 0 for feature_id 99
     assert arrays["orders_kind"][2, 0] == samples.AREA_JOB
     assert arrays["orders_what"][2, 0] == reclaim_idx
+    np.testing.assert_array_equal(arrays["orders_area"][:3, 0], [0, 0, 1])
+    np.testing.assert_array_equal(
+        arrays["orders_radius"][:3, 0], [-1, -1, samples.radius_bin(450.0)]
+    )
+    edges = samples.RADIUS_EDGES
+    assert edges[samples.radius_bin(450.0) - 1] <= 450.0 < edges[samples.radius_bin(450.0)]
+    assert samples.radius_bin(50.0) == 0
+    assert samples.radius_bin(5000.0) == samples.RADIUS_BINS - 1
     for sample_idx in (3, 4, 5, 6):
         assert arrays["orders_kind"][sample_idx, 0] == samples.UNRESOLVED_JOB
         assert arrays["orders_what"][sample_idx, 0] == reclaim_idx

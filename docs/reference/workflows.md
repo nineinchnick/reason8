@@ -401,7 +401,7 @@ If the command reports changed inputs, an incomplete chunk or an older build
 without a record, use a fresh `--suffix` to keep the old data intact. To keep
 the same names, move the affected outputs and their dependent outputs aside
 first. Include unfinished `.building` directories and the policy's saved steps
-(`data/scratch/policy_samples_v5-steps`). Policy samples also require the
+(`data/scratch/policy_samples_v6-steps`). Policy samples also require the
 current eligible players in `selection.sha256`. If only the saved steps are
 incomplete, move just the steps directory aside and rerun.
 
@@ -737,7 +737,7 @@ flowchart LR
     definition[("whole_game/inputs_and_answers_v2")]
     policy_table[("policy_v2")]
     state[("state-v8")]
-    samples[("cache/policy_samples_v5")]
+    samples[("cache/policy_samples_v6")]
     model[("neural_policy_v2*.pt")]
     file[(".r8onnx")]
     bot["Reason8 AI"]
@@ -750,7 +750,7 @@ flowchart LR
 
 ```sh
 uv run reason8 context policy    # context_v4 + data/state-v8 -> data/datasets/policy_v2/
-uv run reason8 policy prepare    # -> data/cache/policy_samples_v5/
+uv run reason8 policy prepare    # -> data/cache/policy_samples_v6/
 uv run reason8 policy train --epochs 10 --no-strategy --seed 1 \
     --attention-layers 2 --attention-nearest 96 --attention-spots 24 \
     --name neural_policy_v4_attention_seed1

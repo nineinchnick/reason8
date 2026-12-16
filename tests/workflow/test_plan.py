@@ -69,7 +69,7 @@ def test_the_plan_writes_nothing_but_its_cache(data, tmp_path, capsys):
     [
         ("state-v8/date=unknown/game.events.parquet", "decisions", "policy"),
         ("state-v8/date=unknown/game.visibility.parquet", "policy", "army"),
-        ("state-v8/date=unknown/game.hits.parquet", "army", "army samples"),
+        ("state-v8/date=unknown/game.damage.parquet", "army", "army samples"),
     ],
 )
 def test_a_changed_input_builds_its_step_and_what_follows_apart_from_the_old_ones(
@@ -187,6 +187,24 @@ def test_a_rerun_refuses_an_output_without_a_record(built, tmp_path):
     made = plan.make_plan(args)
     assert made.decisions["army"].action is Action.RUN
     assert made.decisions["army samples"].action is Action.REFUSE
+
+
+def test_a_changed_queue_table_refuses_only_the_policy_samples(built, tmp_path):
+    args, paths, _ = built
+    os.utime(tmp_path / "state-v8/date=unknown/game.queues.parquet", ns=(1, 1))
+    made = plan.make_plan(args)
+    assert "changed rebuild inputs (state)" in made.decisions["policy samples"].reason
+    assert actions(made) == {
+        "decisions": Action.REUSE,
+        "policy": Action.REUSE,
+        "policy samples": Action.REFUSE,
+        "army": Action.REUSE,
+        "army samples": Action.REUSE,
+    }
+    with pytest.raises(
+        ValueError, match=rf"{paths['policy samples'].name}.*changed rebuild inputs"
+    ):
+        rebuild.run(args)
 
 
 def test_a_moved_step_runs_again_with_everything_after_it(built, tmp_path):

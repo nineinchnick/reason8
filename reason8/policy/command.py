@@ -2,7 +2,7 @@
 
 Usage::
 
-    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v5/
+    uv run reason8 policy prepare                 # tables -> data/cache/policy_samples_v6/
     uv run reason8 policy train                   # -> data/models/neural_policy_v2.pt
     uv run reason8 policy train --no-entities --name neural_policy_v2_no_entities
     uv run reason8 policy score data/models/neural_policy_v2.pt ... --split validation
@@ -68,6 +68,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="prepare clean players from header-valid, state-checked games "
         "(default: <data dir>/datasets/clean_games)",
+    )
+    preparer.add_argument(
+        "--games",
+        type=Path,
+        default=None,
+        help="a file of the match ids to prepare, one a line (default: every game)",
     )
     preparer.add_argument("--workers", type=int, default=6)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
@@ -182,6 +188,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="directory holding players.parquet, minutes.parquet and unit_types.parquet",
     )
     trainer.add_argument("--seed", type=int, default=None)
+    trainer.add_argument(
+        "--arm",
+        choices=("shipped", "new"),
+        default=None,
+        help="the inputs and answers of the samples to learn from: those the shipped policy "
+        "had, or those and what the newest samples add (default: everything in the samples)",
+    )
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
     scorer.add_argument("models", type=Path, nargs="+")
@@ -257,6 +270,11 @@ def run(args: argparse.Namespace) -> int:
             sql_memory=args.sql_memory,
             states=args.state_dir,
             clean_games=args.clean_games,
+            games=(
+                {int(line) for line in args.games.read_text().split()}
+                if args.games is not None
+                else None
+            ),
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
@@ -279,6 +297,7 @@ def run(args: argparse.Namespace) -> int:
             ("loss_weighting", "loss_weighting"),
             ("kl_weight", "kl_weight"),
             ("seed", "seed"),
+            ("arm", "arm"),
         ):
             value = getattr(args, option)
             if value is not None:

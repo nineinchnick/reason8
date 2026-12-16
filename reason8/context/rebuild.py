@@ -187,7 +187,7 @@ def build_policy_table(
 def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) -> None:
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     decisions, tables, cache = paths["decisions"], paths["policy"], paths["policy samples"]
-    inputs = sample_inputs("policy samples", tables)
+    inputs = policy_sample_inputs(tables, args.state_dir)
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
     built = built_in(cache, inputs, replace=args.replace)
     if complete(built, inputs, table=False):
@@ -208,7 +208,7 @@ def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) 
             log=log,
             states=args.state_dir,
         )
-        finish(built, sample_inputs("policy samples", tables))
+        finish(built, policy_sample_inputs(tables, args.state_dir))
     swap_in(built, cache)
 
 
@@ -339,6 +339,16 @@ def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
     }
 
 
+def policy_sample_inputs(tables: Path, states: Path) -> dict[str, str]:
+    """`sample_inputs` of the policy samples, with the state tables they read first: the
+    builders' queues for their idle stretches."""
+    games = pl.read_parquet(tables / "games.parquet", columns=["replay"])
+    return {
+        **sample_inputs("policy samples", tables),
+        "state": _state(states, games["replay"], ("queues",)),
+    }
+
+
 def sample_inputs(step: str, table: Path) -> dict[str, str]:
     files = [clean.dataset_dir() / clean.GAMES_FILE]
     if step == "policy samples":
@@ -390,7 +400,12 @@ _CODE = {
     "policy samples": (
         "policy/samples.py",
         "policy/sample_scalars_sql.py",
+        "policy/memory_views_sql.py",
         "policy/sql/*.sql",
+        "analysis/unit_classes.py",
+        "context/army_loader.py",
+        "context/army_views_sql.py",
+        "context/sql/army_views/*.sql",
         "context/builder_measure.py",
         "context/measure.py",
         "context/factory_state.py",
