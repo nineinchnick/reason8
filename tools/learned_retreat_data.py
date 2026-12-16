@@ -1,4 +1,4 @@
-"""Hit seconds of army units, for the study of when players pull a unit out of a fight.
+"""Hit and exposed seconds of army units, for the study of when players pull a unit out of a fight.
 
     uv run python -m tools.learned_retreat_data players OUT --games 600
     uv run python -m tools.learned_retreat_data bot OUT \
@@ -21,7 +21,7 @@ import polars as pl
 from reason8 import paths
 
 SQL = Path(__file__).parent / "sql" / "learned_retreat"
-FILES = ("01_state.sql", "02_seconds.sql")
+FILES = ("01_state.sql", "01_exposure.sql", "02_seconds.sql")
 TABLES = ("units", "positions", "unit_damage", "events", "army_queues", "visibility")
 SETTINGS = {
     "radius": 600.0,

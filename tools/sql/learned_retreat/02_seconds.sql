@@ -1,4 +1,4 @@
--- Every second in which an army unit took enemy damage, a moment a retreat could be
+-- Every exposed second or second in which an army unit took enemy damage, a moment a retreat could be
 -- decided ("a hit second"), with what its team could know then and what happened
 -- after. Follow-up columns read the full state and are
 -- for analysis and labels only, never inputs.
@@ -8,7 +8,7 @@
 -- Variables: `radius` (elmos around the unit for the local balance), `episode_gap`,
 -- `order_away`, `order_home` (elmos, see below).
 
-create or replace temp table hits as
+create or replace temp table hit_history as
 with army_hits as (
     select hurt.game, hurt.frame, hurt.unit_id, hurt.damage, hurt.attacker, hurt.from_frame, unit.until_frame, unit.died,
         unit.team, unit.ally_team, unit.unit_def, unit.class, unit.metal,
@@ -16,7 +16,7 @@ with army_hits as (
         unit.z::double as z, unit.health_pct
     from enemy_damage as hurt
     join track as unit using (game, frame, unit_id, from_frame)
-    where unit.is_army
+    where unit.is_army and unit.class <> 'air'
 ),
 
 gaps as (
@@ -38,6 +38,22 @@ select *,
         as frames_into_episode
 from episodes;
 
+create or replace temp table hits as
+select * from hit_history
+union all
+select unit.game, unit.frame, unit.unit_id, 0, null, unit.from_frame, unit.until_frame,
+    unit.died, unit.team, unit.ally_team, unit.unit_def, unit.class, unit.metal,
+    unit.max_health, unit.speed, unit.range, unit.x::double, unit.z::double, unit.health_pct,
+    null, history.episode,
+    if(unit.frame - history.frame <= getvariable('episode_gap'),
+        history.frames_into_episode + unit.frame - history.frame, 0)
+from track as unit
+join threats using (game, frame, unit_id)
+asof left join hit_history as history
+    on unit.game = history.game and unit.unit_id = history.unit_id
+    and unit.from_frame = history.from_frame and unit.frame >= history.frame
+where threats.nearest_enemy_clearance is not null and unit.frame is distinct from history.frame;
+
 -- Where the main attacker stood: a mobile unit's place that second, else a structure's.
 create or replace temp table attacker_places as
 select hit.game, hit.frame, hit.unit_id,
@@ -54,59 +70,30 @@ left join structures as standing
 -- unit's ally team had in sight.
 create or replace temp table neighbours as
 with pairs as (
-    select hit.game, hit.frame, hit.unit_id, hit.team as hit_team,
-        hit.ally_team as hit_ally, other.unit_id as other_id, other.team, other.ally_team,
-        other.metal, other.class,
-        sqrt((other.x - hit.x) ^ 2 + (other.z - hit.z) ^ 2) as distance
+    select hit.game, hit.frame, hit.unit_id, hit.team as own_team, other.unit_id as other_id,
+        other.team, other.metal, other.is_army, other.class, other.heading_back,
+        sqrt((other.x - hit.x)^2 + (other.z - hit.z)^2) as distance
     from hits as hit
-    join track as other on other.game = hit.game and other.frame = hit.frame
-    where other.is_army and other.unit_id <> hit.unit_id
-        and abs(other.x - hit.x) <= getvariable('radius')
-        and abs(other.z - hit.z) <= getvariable('radius')
-),
-
-near as (
-    select * from pairs where distance <= getvariable('radius')
-),
-
-marked as (
-    select near.*,
-        exists (
-            select 1 from seen
-            where seen.game = near.game and seen.unit_id = near.other_id
-                and seen.ally_team = near.hit_ally and seen.sense = 'los'
-                and near.frame >= seen.from_frame and near.frame < seen.until_frame
-        ) as in_sight
-    from near
+    join (
+        select track.*, withdrawing.unit_id is not null as heading_back
+        from track left join withdrawing using (game, frame, unit_id)
+        where is_army or class = 'commander'
+    ) as other using (game, frame, ally_team)
 )
-
 select game, frame, unit_id,
-    coalesce(sum(metal) filter (where ally_team = hit_ally), 0) as side_army_metal,
-    coalesce(sum(metal) filter (where team = hit_team), 0) as own_army_metal,
-    count(*) filter (where ally_team = hit_ally) as side_army_units,
-    coalesce(sum(metal) filter (where ally_team <> hit_ally and in_sight), 0)
-        as seen_enemy_army_metal,
-    count(*) filter (where ally_team <> hit_ally and in_sight) as seen_enemy_army_units
-from marked
-group by game, frame, unit_id;
+    sum(metal) filter (is_army and other_id <> unit_id
+        and distance <= getvariable('radius') and not heading_back) as side_army_metal,
+    sum(metal) filter (is_army and other_id <> unit_id
+        and distance <= getvariable('radius') and team = own_team) as own_army_metal,
+    count(*) filter (is_army and other_id <> unit_id
+        and distance <= getvariable('radius') and not heading_back) as side_army_units,
+    min(distance) filter (class = 'commander' and team = own_team)
+        as own_commander_distance
+from pairs
+group by all;
 
 -- Enemy defences near each hit unit in the unit's ally team's sight that second.
-create or replace temp table near_defences as
-select hit.game, hit.frame, hit.unit_id, sum(defence.metal) as enemy_defence_metal
-from hits as hit
-join structures as defence
-    on defence.game = hit.game and defence.ally_team <> hit.ally_team
-    and hit.frame >= defence.from_frame and hit.frame < defence.until_frame
-where abs(defence.x - hit.x) <= getvariable('radius')
-    and abs(defence.z - hit.z) <= getvariable('radius')
-    and sqrt((defence.x - hit.x) ^ 2 + (defence.z - hit.z) ^ 2) <= getvariable('radius')
-    and exists (
-        select 1 from seen
-        where seen.game = hit.game and seen.unit_id = defence.unit_id
-            and seen.ally_team = hit.ally_team and seen.sense = 'los'
-            and hit.frame >= seen.from_frame and hit.frame < seen.until_frame
-    )
-group by all;
+-- These are included in threats alongside the visible mobile units.
 
 -- The enemy's starts, averaged: where the front points to.
 create or replace temp table enemy_starts as
@@ -131,17 +118,15 @@ with recent as (
 ),
 
 later_places as (
-    select hit.game, hit.frame, hit.unit_id,
-        any_value(place.x) filter (where place.frame = hit.frame + 300) as x_10s,
-        any_value(place.z) filter (where place.frame = hit.frame + 300) as z_10s,
-        any_value(place.health_pct) filter (where place.frame = hit.frame - 150)
-            as health_pct_5s_before
+    select hit.game, hit.frame, hit.unit_id, later.x as x_10s, later.z as z_10s,
+        earlier.health_pct as health_pct_5s_before
     from hits as hit
-    join track as place
-        on place.game = hit.game and place.unit_id = hit.unit_id
-        and place.from_frame = hit.from_frame
-        and place.frame in (hit.frame - 150, hit.frame + 300)
-    group by hit.game, hit.frame, hit.unit_id
+    left join track as later
+        on later.game = hit.game and later.unit_id = hit.unit_id
+        and later.from_frame = hit.from_frame and later.frame = hit.frame + 300
+    left join track as earlier
+        on earlier.game = hit.game and earlier.unit_id = hit.unit_id
+        and earlier.from_frame = hit.from_frame and earlier.frame = hit.frame - 150
 ),
 
 orders as (
@@ -181,11 +166,16 @@ select
     coalesce(near.side_army_metal, 0) as side_army_metal,
     coalesce(near.own_army_metal, 0) as own_army_metal,
     coalesce(near.side_army_units, 0) as side_army_units,
-    coalesce(near.seen_enemy_army_metal, 0) as seen_enemy_army_metal,
-    coalesce(near.seen_enemy_army_units, 0) as seen_enemy_army_units,
-    coalesce(defence.enemy_defence_metal, 0) as enemy_defence_metal,
+    coalesce(threat.seen_enemy_army_metal, 0) as seen_enemy_army_metal,
+    coalesce(threat.seen_enemy_army_units, 0) as seen_enemy_army_units,
+    coalesce(threat.enemy_defence_metal, 0) as enemy_defence_metal,
     sqrt((hit.x - own_start.x) ^ 2 + (hit.z - own_start.z) ^ 2) as home_distance,
     sqrt((hit.x - enemy_start.x) ^ 2 + (hit.z - enemy_start.z) ^ 2) as enemy_home_distance,
+    coalesce(threat.enemy_in_range_metal, 0) as enemy_in_range_metal,
+    coalesce(threat.enemy_near_range_metal, 0) as enemy_near_range_metal,
+    coalesce(threat.outranged_enemy_metal, 0) as outranged_enemy_metal,
+    coalesce(threat.nearest_enemy_clearance, 720) as nearest_enemy_clearance,
+    coalesce(near.own_commander_distance, 9999) as own_commander_distance,
     recent.death_frame,
     -- How far the unit got from where its attacker stood, and toward its own start.
     sqrt(
@@ -204,7 +194,7 @@ join recent using (game, frame, unit_id)
 join attacker_places as attacker using (game, frame, unit_id)
 left join later_places as later using (game, frame, unit_id)
 left join neighbours as near using (game, frame, unit_id)
-left join near_defences as defence using (game, frame, unit_id)
+left join threats as threat using (game, frame, unit_id)
 left join orders using (game, frame, unit_id)
 left join starts as own_start on own_start.game = hit.game and own_start.team = hit.team
 left join enemy_starts as enemy_start

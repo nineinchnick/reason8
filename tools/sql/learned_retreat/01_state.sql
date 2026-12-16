@@ -60,7 +60,7 @@ where second.frame >= life.from_frame and second.frame < life.until_frame;
 
 create or replace temp table structures as
 select life.game, life.unit_id, life.team, team.ally_team, life.x::double as x,
-    life.z::double as z, kind.metal, life.from_frame, life.until_frame
+    life.z::double as z, kind.metal, kind.range, life.from_frame, life.until_frame
 from lives as life
 join batch_teams as team using (game, team)
 join kinds as kind using (unit_def)
