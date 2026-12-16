@@ -43,12 +43,17 @@ SETTINGS = {
     "event_frames": 90 * SECOND,
     "event_half_life_frames": 30 * SECOND,
 }
-#: The settings of the queries of `KNOWLEDGE_FILES`.
+#: The settings of the queries of `KNOWLEDGE_FILES` and `BIRTH_FILES`.
 KNOWLEDGE_SETTINGS = {
     # a cell unseen this long or never is as unknown as it gets
     "unseen_frames": 5 * 60 * SECOND,
     # the enemy army "a moment ago": inside the 15-30 s it takes an army to cross a cell
     "past_frames": 20 * SECOND,
+    "birth_frames": 60 * SECOND,
+    # players' widgets and factory rally points set the queue within a second of birth
+    "sent_frames": SECOND,
+    # a point closer than this is the step out of the factory, not a destination
+    "exit_distance": 500,
     # an enemy start is cleared as the throwaway finishing rule of the bot cleared it
     "clear_frames": 60 * SECOND,
     "clear_coverage": 0.9,
@@ -76,6 +81,8 @@ KNOWLEDGE_FILES = (
     TEAM_VIEWS / "features.sql",
     "08_knowledge.sql",
 )
+#: Where new units are sent at birth (`09_births.sql`), over ``queue_ends``.
+BIRTH_FILES = ("09_births.sql",)
 #: The kinds of buildings told apart (`building_kind`).
 BUILDING_KINDS = ("energy", "extractors", "production", "towers", "antiair")
 #: A unit's class in the general: an aircraft that only fights aircraft is a fighter.
@@ -201,19 +208,21 @@ def unit_classes_sha256(kinds: pl.DataFrame) -> str:
     return hashlib.sha256(unit_classes_json(kinds).encode()).hexdigest()
 
 
-#: Orders that put a place at the end of a unit's queue (MOVE, PATROL, FIGHT; ATTACK and
-#: AREA_ATTACK on the ground).
+#: Orders that put a place at the end of a unit's queue, and those that send a new unit
+#: somewhere (MOVE, PATROL, FIGHT; ATTACK and AREA_ATTACK on the ground).
 PLACE_COMMANDS = frozenset((10, 15, 16, 20, 21))
+SEND_COMMANDS = frozenset((10, 15, 16))
 
 
 def queue_ends(army_queues: pl.DataFrame) -> pl.DataFrame:
     """Each unit's order queue after every change of the state table ``army_queues``
     (``set`` replaces it, ``head`` replaces its first order, ``drop`` takes ``dropped``
     from its front and adds ``orders``), as the last place in it (``end_x``,
-    ``end_z``): null where the queue has none. One row per unit and frame, the last change of it."""
+    ``end_z``) and the last place of a MOVE, PATROL or FIGHT (``sent_x``, ``sent_z``):
+    null where the queue has none. One row per unit and frame, the last change of it."""
     rows = army_queues.with_row_index("row").sort("unit_id", "frame", "row")
     queues: dict[int, list] = {}
-    found = {name: [] for name in ("end_x", "end_z")}
+    found = {name: [] for name in ("end_x", "end_z", "sent_x", "sent_z")}
     for unit_id, change, dropped, orders in rows.select(
         "unit_id", pl.col("change").cast(pl.String), "dropped", "orders"
     ).iter_rows():
@@ -226,8 +235,11 @@ def queue_ends(army_queues: pl.DataFrame) -> pl.DataFrame:
             queue = before[dropped or 0 :] + list(orders)
         queues[unit_id] = queue
         end = _last_place(queue, PLACE_COMMANDS)
+        sent = _last_place(queue, SEND_COMMANDS)
         found["end_x"].append(end[0])
         found["end_z"].append(end[1])
+        found["sent_x"].append(sent[0])
+        found["sent_z"].append(sent[1])
     return (
         rows.select("unit_id", "frame")
         .with_columns(pl.Series(name, values, pl.Float32) for name, values in found.items())

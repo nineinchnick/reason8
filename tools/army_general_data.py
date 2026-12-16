@@ -28,6 +28,7 @@ from reason8.analysis import army as army_analysis
 from reason8.analysis import pings as ping_analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army.general_data import (
+    BIRTH_FILES,
     CELL,
     FIGHTER,
     FILES,
@@ -385,7 +386,7 @@ def build_game(sources, game, threads=4, whole_games=False):
             army_queues=pl.read_parquet(sources.state_file(game["replay"], "army_queues")),
             resources=pl.read_parquet(sources.state_file(game["replay"], "resources")),
         )
-        run_files(connection, KNOWLEDGE_FILES)
+        run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES)
 
         def read(query):
             return pl.from_arrow(connection.sql(query).to_arrow_table())
@@ -415,6 +416,7 @@ def build_game(sources, game, threads=4, whole_games=False):
             "events": read("select * from events order by team, frame"),
             "knowledge": read("select * from knowledge_cells order by team, frame"),
             "globals": read("select * from knowledge_globals order by team, frame"),
+            "births": read("select * from births order by team, frame, finished_frame"),
         }
 
 

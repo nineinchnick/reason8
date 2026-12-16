@@ -9,6 +9,7 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
   row: ``inputs`` (batch x channels x 12 x 12, the channels the manifest names) and
   ``on_map`` (batch x 144) in, ``log_shares`` (batch x classes x 3 horizons x 144) out;
+  a births head the network may have is not exported;
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
   training's SQL counted them, with its kind of building, tech level and weapons' reach
   when the training's kinds have them (``--unit-classes``, the kinds the examples were
@@ -71,7 +72,7 @@ class Exported(nn.Module):
         self.model = model
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        return self.model.forward_read(inputs, on_map)
+        return self.model.forward_read(inputs, on_map)[0]
 
 
 def main():
@@ -118,6 +119,7 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
         settings["blocks"],
         placed_classes=settings.get("placed_classes", len(general.CLASSES)),
         channels=channels,
+        births=settings.get("births", 0) > 0,
     )
     model.load_state_dict(saved["state"])
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))

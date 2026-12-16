@@ -39,6 +39,9 @@
  "knowledge": {
   "unseen_frames": 9000,
   "past_frames": 600,
+  "birth_frames": 1800,
+  "sent_frames": 30,
+  "exit_distance": 500,
   "clear_frames": 1800,
   "clear_coverage": 0.9,
   "clear_reach": 350,
