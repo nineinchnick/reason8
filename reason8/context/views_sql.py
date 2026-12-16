@@ -12,10 +12,12 @@ game's rows a moment at a time.
 ``enemy_sightings.sql``
     the stretches an ally team has each enemy in sight or on radar, and the enemies in
     every moment's view (``enemies_in_view``).
+``moving_states.sql``
+    the observations of moving units (``moving_states``), from ``places`` and
+    ``positions``.
 ``unit_states.sql``
-    the observations of moving units (``moving_states``), then where each unit of
-    ``units_in_view`` is at its moment and how healthy, from
-    ``places``, ``positions`` and ``health``. A view's own query makes ``units_in_view``
+    where each unit of ``units_in_view`` is at its moment and how healthy, from
+    ``moving_states`` and ``health``. A view's own query makes ``units_in_view``
     before it: the units it shows at each moment.
 """
 
