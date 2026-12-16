@@ -50,6 +50,7 @@ QUERY_FILES = (
     SHARED_SQL / "lives.sql",
     SHARED_SQL / "enemy_sightings.sql",
     SQL_DIRECTORY / "units_in_view.sql",
+    SHARED_SQL / "moving_states.sql",
     SHARED_SQL / "unit_states.sql",
     SQL_DIRECTORY / "units.sql",
     SQL_DIRECTORY / "features.sql",

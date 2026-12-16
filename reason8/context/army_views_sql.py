@@ -64,6 +64,7 @@ QUERY_FILES = (
     SHARED_SQL / "enemy_sightings.sql",
     SQL_DIRECTORY / "radar_error.sql",
     SQL_DIRECTORY / "units_in_view.sql",
+    SHARED_SQL / "moving_states.sql",
     SHARED_SQL / "unit_states.sql",
     SQL_DIRECTORY / "army_allies_enemies.sql",
     SQL_DIRECTORY / "hurt.sql",
