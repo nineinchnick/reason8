@@ -101,6 +101,41 @@ void TestDispatch()
 	EXPECT(!orders.Contains(1) && orders.CoolingDown(1, 1100) && !orders.CoolingDown(1, 2000));
 }
 
+void TestStandoffs()
+{
+	EXPECT(ReadMode(nullptr) == Mode::LEARNED && ReadMode("") == Mode::LEARNED);
+	EXPECT(ReadMode("learned") == Mode::LEARNED && ReadMode("off") == Mode::OFF);
+	EXPECT(ReadMode("standoff") == Mode::STANDOFF && ReadMode("posthit") == Mode::POSTHIT);
+	EXPECT(ReadMode("other") == Mode::UNKNOWN);
+
+	Standoffs steps;
+	reason8::Gesture moves;
+	Moment unit;
+	unit.x = 300.f;
+	unit.z = 400.f;
+	steps.Add(moves, 1, 15, unit, {}, 1000.f, 1000.f);
+	EXPECT(moves.orders.size() == 1 && steps.Count() == 0);
+	EXPECT(moves.orders[0].x == 156.f && moves.orders[0].z == 208.f);
+	steps.Accepted(1, 15);
+	EXPECT(steps.Stepped(1, 15) && !steps.Stepped(1, 16));
+	steps.Add(moves, 1, 314, unit, {}, 1000.f, 1000.f);
+	EXPECT(moves.orders.size() == 1 && steps.Count() == 1);
+	steps.Add(moves, 2, 314, unit, {}, 1000.f, 1000.f);
+	steps.Add(moves, 1, 315, unit, {}, 1000.f, 1000.f);
+	EXPECT(moves.orders.size() == 3);
+	steps.Accepted(1, 315);
+	steps.Forget(1);
+	unit.x = 50.f;
+	unit.z = 0.f;
+	steps.Add(moves, 1, 316, unit, {}, 1000.f, 1000.f);
+	EXPECT(moves.orders.size() == 4 && moves.orders.back().x == 0.f);
+	unit.x = 0.f;
+	steps.Add(moves, 3, 316, unit, {}, 1000.f, 1000.f);
+	EXPECT(moves.orders.size() == 4);
+	steps.Add(moves, 4, 316, unit, Homes{500.f, 0.f}, 100.f, 100.f);
+	EXPECT(moves.orders.back().x == 100.f && steps.Count() == 2);
+}
+
 void TestCut()
 {
 	Cut cut;
@@ -292,6 +327,7 @@ void TestNames()
 int main()
 {
 	TestDispatch();
+	TestStandoffs();
 	TestCut();
 	TestDamageAndEpisodes();
 	TestAround();

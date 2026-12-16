@@ -1323,6 +1323,18 @@ retreat can start. Use `general_retreat=off` to play without retreat,
 including with a general-only export. See the
 [training commands and evidence](../research/learned-retreat.md).
 
+With 25-input trees, `learned` also rates units exposed to visible enemies
+within 720 elmos each second. It waits for the unit to leave exposure before
+rejoining. Two experimental settings use the same trees and let repaired units
+rejoin above 98% health even while exposed.
+
+- `general_retreat=standoff` sends damaged units to a haven. Above 98% health,
+  the controller instead moves a high-risk unit up to 240 elmos toward home
+  once per 10 seconds. These steps keep the unit in the formation matching.
+  The `standoffs` count records accepted steps separately from haven retreats.
+- `general_retreat=posthit` only rates units at or below 98% health that took
+  enemy damage in the last second.
+
 ### Pinging the team
 
 Each bot marks its big fights on the map for its allies

@@ -166,9 +166,8 @@ public:
 		clampGameTime = OptionOn(engine, Id(), CLAMP_GAME_TIME_OPTION);
 		const char* inputs = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
 		logInputs = inputs != nullptr && std::strcmp(inputs, "on") == 0;
-		const char* retreatMode = engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION);
-		learnedOn = retreatMode == nullptr || *retreatMode == '\0' || std::strcmp(retreatMode, "learned") == 0;
-		unknownRetreat = retreatMode != nullptr && *retreatMode != '\0' && !learnedOn && std::strcmp(retreatMode, "off") != 0;
+		retreatMode = retreat::ReadMode(engine->SkirmishAI_OptionValues_getValueByKey(Id(), GENERAL_RETREAT_OPTION));
+		learnedOn = retreatMode != retreat::Mode::OFF && retreatMode != retreat::Mode::UNKNOWN;
 		const char* script = engine->Game_getSetupScript(Id());
 		allyTeam = engine->Game_getMyAllyTeam(Id());
 		gaiaTeam = engine->Game_getTeams(Id()) - 1;  // BAR appends Gaia after the playing teams
@@ -178,7 +177,7 @@ public:
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
 		ready = LoadModel() && SetUpMap();
-		if (unknownRetreat) {
+		if (retreatMode == retreat::Mode::UNKNOWN) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
 		learnedOn = learnedOn && ready && LoadRetreat();
@@ -254,6 +253,7 @@ public:
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
+				standoffs.Forget(unitId);
 				if (const int since = retreats.Forget(unitId); since >= 0) {
 					retreatFrames += frame - since;
 					++retreatsLost;
@@ -329,12 +329,14 @@ public:
 			}
 			Event(events::Kind::general_retreats, frame)
 				.Int("started", retreatsStarted)
+				.Int("standoffs", standoffs.Count())
 				.Int("returned", retreatsReturned)
 				.Int("lost", retreatsLost)
 				.Int("failed", retreatsFailed)
 				.Int("at_end", retreats.Count())
 				.Num("unit_seconds", static_cast<double>(retreatFrames) / SECOND)
-				.Str("trigger", "learned")
+				.Str("trigger", retreatMode == retreat::Mode::STANDOFF ? "standoff"
+					: retreatMode == retreat::Mode::POSTHIT ? "posthit" : "learned")
 				.Num("cut", retreatCut.value)
 				.Int("checks", static_cast<long>(retreatMs.size()))
 				.Int("rated", ratedHits)
@@ -995,7 +997,7 @@ private:
 		sentTo.erase(unitId);
 		Resolve(unitId, &GestureState::replaced);
 		auto* unit = circuit->GetTeamUnit(unitId);
-		if (unit != nullptr && (!rateExposure || unit->GetHealthPercent() <= RETURN_HEALTH)
+		if (unit != nullptr && (!expandedInputs || unit->GetHealthPercent() <= RETURN_HEALTH)
 			&& !unit->GetCircuitDef()->IsAbleToFly() && !unit->IsAttrNoRepair()) {
 			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
 		}
@@ -1037,7 +1039,11 @@ private:
 			Notice("general_retreat_unknown", "invalid retreat cut: no unit goes back");
 			return false;
 		}
-		rateExposure = retreatTrees.Inputs().size() == retreat::INPUTS;
+		expandedInputs = retreatTrees.Inputs().size() == retreat::INPUTS;
+		if (!expandedInputs && retreatMode != retreat::Mode::LEARNED) {
+			Notice("general_retreat_unknown", "standoff and posthit require the expanded retreat trees");
+			return false;
+		}
 		ReadRetreatTypes(units);
 		int enemies = 0;
 		float enemyX = 0.f, enemyZ = 0.f;
@@ -1111,6 +1117,8 @@ private:
 		const auto started = std::chrono::steady_clock::now();
 		const SSkirmishAICallback* engine = Engine();
 		const bool second = stateFrame % retreat::SECOND_FRAMES == 0;
+		const bool rateExposure = expandedInputs && retreatMode != retreat::Mode::POSTHIT;
+		const bool waitForClearance = rateExposure && retreatMode == retreat::Mode::LEARNED;
 		struct Hit {
 			int unitId;
 			int defId;
@@ -1136,7 +1144,10 @@ private:
 				unitHits.Second(stateFrame);
 			}
 			unitHits.Forget(stateFrame);
-			if (!rateExposure && Retreating(unitId, *unit, frame)) {
+			if (!waitForClearance && Retreating(unitId, *unit, frame)) {
+				continue;
+			}
+			if (retreatMode == retreat::Mode::POSTHIT && unit->GetHealthPercent() > RETURN_HEALTH) {
 				continue;
 			}
 			if (retreats.CoolingDown(unitId, frame) || (!unitHits.Hit(stateFrame) && !(rateExposure && second))) {
@@ -1151,6 +1162,8 @@ private:
 		const std::vector<retreat::Neighbour> neighbours = RetreatNeighbours();
 		Gesture gesture;
 		gesture.command = Gesture::Command::MOVE;
+		Gesture steps;
+		steps.command = Gesture::Command::MOVE;
 		for (const Hit& hit : rated) {
 			const retreat::UnitHits& unitHits = hits[hit.unitId];
 			float position[3];
@@ -1166,7 +1179,7 @@ private:
 			moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
 			const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours,
 				RetreatTypeOf(hit.defId).range);
-			if (rateExposure && Retreating(hit.unitId, *hit.unit, frame, around.exposed)) {
+			if (waitForClearance && Retreating(hit.unitId, *hit.unit, frame, around.exposed)) {
 				continue;
 			}
 			if (moment.damage1s <= 0. && !around.exposed) {
@@ -1183,16 +1196,29 @@ private:
 					.Num("risk", risk)
 					.Items("inputs", inputs);
 			}
-			// NaN stays; so does a unit at the return's health, which would be
-			// matched again at the next check
-			if (!(risk >= retreatCut.value) || (!around.exposed && hit.unit->GetHealthPercent() > RETURN_HEALTH)) {
+			// NaN stays. A healthy unit would immediately rejoin matching
+			// unless the original exposure mode waits for clearance.
+			if (!(risk >= retreatCut.value)) {
 				continue;
 			}
-			SendBack(hit.unitId, *hit.unit, gesture);
+			if (hit.unit->GetHealthPercent() <= RETURN_HEALTH || (waitForClearance && around.exposed)) {
+				SendBack(hit.unitId, *hit.unit, gesture);
+				continue;
+			}
+			if (retreatMode == retreat::Mode::STANDOFF && !GovernorHolds(Id(), hit.unitId)) {
+				standoffs.Add(steps, hit.unitId, frame, moment, homes, width, depth);
+			}
 		}
 		if (!gesture.orders.empty()) {
 			for (const auto& order : retreats.Start(control, gesture, frame)) {
 				StartRetreat(order.unitId, frame);
+			}
+		}
+		if (!steps.orders.empty()) {
+			for (const auto& order : control.Give(steps)) {
+				standoffs.Accepted(order.unitId, frame);
+				lastOrder[order.unitId] = frame;
+				sentTo.erase(order.unitId);
 			}
 		}
 		retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
@@ -1208,7 +1234,7 @@ private:
 		const auto add = [&](int unitId, bool side) {
 			const int defId = engine->Unit_getDef(Id(), unitId);
 			const retreat::UnitType& type = RetreatTypeOf(defId);
-			const bool commander = rateExposure && side && defId >= 0 && KindOf(defId).commander;
+			const bool commander = expandedInputs && side && defId >= 0 && KindOf(defId).commander;
 			if (defId < 0 || (!commander && !type.army && !(type.defence && !side))) {
 				return;
 			}
@@ -1218,7 +1244,7 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
 			neighbours.push_back({unitId, engine->Unit_getTeam(Id(), unitId), side, type.army, ExportPlace(position[0]),
-				ExportPlace(position[2]), type.metal, rateExposure ? type.range : 0.f, commander});
+				ExportPlace(position[2]), type.metal, expandedInputs ? type.range : 0.f, commander});
 		};
 		for (const int unitId : FriendlyUnits()) {
 			add(unitId, true);
@@ -1271,6 +1297,10 @@ private:
 			const auto before = assigned.find(unit.id);
 			reassigned += before != assigned.end() && before->second != cell;
 			assigned[unit.id] = cell;
+			// A placement decision on the same frame must not overwrite the short move.
+			if (standoffs.Stepped(unit.id, frame)) {
+				continue;
+			}
 			const auto last = sentTo.find(unit.id);
 			const Placing placing = PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
 				last == sentTo.end() ? nullptr : &last->second);
@@ -1500,8 +1530,9 @@ private:
 	long retreatsStarted = 0, retreatsReturned = 0, retreatsLost = 0, retreatsFailed = 0;
 	long long retreatFrames = 0;
 	bool learnedOn = false;
-	bool unknownRetreat = false;
-	bool rateExposure = false;
+	retreat::Mode retreatMode = retreat::Mode::LEARNED;
+	retreat::Standoffs standoffs;
+	bool expandedInputs = false;
 	ArmyTrees retreatTrees;
 	retreat::Cut retreatCut;
 	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def

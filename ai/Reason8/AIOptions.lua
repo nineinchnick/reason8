@@ -17,7 +17,7 @@
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or our controller.
 --   clamp_game_time      Cap the general's time input at 18:00.
---   general_retreat      off or learned (the default): a hit unit whose risk
+--   general_retreat      off, standoff, posthit or learned (default). A unit whose risk
 --                        of dying, by the trees of the general's folder, is
 --                        at or above the cut goes back to a haven until
 --                        repaired.
@@ -223,7 +223,7 @@ local options = {
 	{
 		key = 'general_retreat',
 		name = 'General\'s retreat',
-		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired.\nkey: general_retreat',
+		desc = 'With army control by the general: off leaves hit units in the matching, learned sends a hit ground or naval unit whose risk of dying in the next 20 s, by the trees in the general\'s folder, is at or above the cut back to a haven, out of the matching until it is repaired. With expanded trees, standoff moves healthy units 240 elmos toward home and posthit rates only damaged units hit in the last second.\nkey: general_retreat',
 		type = 'string',
 		def = 'learned',
 	},

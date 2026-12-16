@@ -4,13 +4,71 @@
 
 #include "ArmyControl.h"
 #include "GeneralInputs.h"
+#include "RetreatInputs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace reason8::retreat {
+
+enum class Mode { OFF, LEARNED, STANDOFF, POSTHIT, UNKNOWN };
+
+inline Mode ReadMode(const char* option)
+{
+	const std::string_view value = option == nullptr ? "" : option;
+	if (value.empty() || value == "learned") {
+		return Mode::LEARNED;
+	}
+	if (value == "standoff") {
+		return Mode::STANDOFF;
+	}
+	if (value == "posthit") {
+		return Mode::POSTHIT;
+	}
+	return value == "off" ? Mode::OFF : Mode::UNKNOWN;
+}
+
+class Standoffs {
+public:
+	void Add(Gesture& moves, int unitId, int frame, const Moment& unit, const Homes& homes, float width, float depth) const
+	{
+		const auto found = lastStep.find(unitId);
+		if (found != lastStep.end() && frame - found->second < 10 * SECOND_FRAMES) {
+			return;
+		}
+		const float dx = homes.ownX - unit.x, dz = homes.ownZ - unit.z;
+		const float distance = std::hypot(dx, dz);
+		if (!(distance > 0.f)) {
+			return;
+		}
+		const float scale = std::min(1.f, 240.f / distance);
+		moves.orders.push_back({unitId, std::clamp(unit.x + scale * dx, 0.f, width),
+			std::clamp(unit.z + scale * dz, 0.f, depth)});
+	}
+
+	void Accepted(int unitId, int frame)
+	{
+		lastStep[unitId] = frame;
+		++count;
+	}
+
+	bool Stepped(int unitId, int frame) const
+	{
+		const auto found = lastStep.find(unitId);
+		return found != lastStep.end() && found->second == frame;
+	}
+
+	void Forget(int unitId) { lastStep.erase(unitId); }
+	long Count() const { return count; }
+
+private:
+	std::unordered_map<int, int> lastStep;
+	long count = 0;
+};
 
 struct Cut {
 	float value = 0.80f;

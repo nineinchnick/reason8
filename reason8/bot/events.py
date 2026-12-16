@@ -382,6 +382,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     ),
     "general_retreats": (
         "started",
+        "standoffs",
         "returned",
         "lost",
         "failed",
