@@ -40,18 +40,19 @@ def main(argv=None):
     parser.add_argument("extract", type=Path, help="the bot extract of the games")
     parser.add_argument("--trees", type=Path, required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--cut", type=float, default=DEFAULT_CUT)
     args = parser.parse_args(argv)
     document = json.loads(args.trees.read_text())
     queried = moments(args.extract, role="Reason8", alive_2s=False)
-    logged = library_rows(args.extract)
-    report = compare(logged, queried, document)
+    logged = library_rows(args.extract, document["inputs"])
+    report = compare(logged, queried, document, args.cut)
     text = json.dumps(report, indent=1)
     print(text)
     if args.out:
         args.out.write_text(text + "\n")
 
 
-def library_rows(extract: Path) -> pl.DataFrame:
+def library_rows(extract: Path, inputs=INPUTS) -> pl.DataFrame:
     """Every row the Reason8 teams' generals logged, by game of the extract."""
     games = pl.read_parquet(extract / "games.parquet")
     teams = pl.read_parquet(extract / "teams.parquet").filter(pl.col("role") == "Reason8")
@@ -71,19 +72,20 @@ def library_rows(extract: Path) -> pl.DataFrame:
                         "risk": np.nan if event.risk is None else float(event.risk),
                         **{
                             name: np.nan if value is None else float(value)
-                            for name, value in zip(INPUTS, event.inputs, strict=True)
+                            for name, value in zip(inputs, event.inputs, strict=True)
                         },
                     }
                 )
     if not rows:
         raise SystemExit("No general_retreat_inputs logged for Reason8 teams")
-    return pl.DataFrame(rows).with_columns(pl.col(INPUTS).cast(pl.Float32))
+    return pl.DataFrame(rows).with_columns(pl.col(inputs).cast(pl.Float32))
 
 
-def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict:
+def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict, cut=DEFAULT_CUT) -> dict:
+    inputs = document.get("inputs", INPUTS)
     seconds = logged.filter(pl.col("frame") % 30 == 0)
     joined = seconds.join(
-        queried.select("game", "frame", "unit_id", *INPUTS),
+        queried.select("game", "frame", "unit_id", *inputs),
         on=("game", "frame", "unit_id"),
         how="inner",
         suffix="_queried",
@@ -91,11 +93,11 @@ def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict
     if joined.is_empty():
         raise SystemExit("No whole-second retreat inputs matched the extracted games")
     risks = logged["risk"].to_numpy()
-    evaluated = 1 / (1 + np.exp(-tree_margins(document, logged.select(INPUTS).to_numpy())))
+    evaluated = 1 / (1 + np.exp(-tree_margins(document, logged.select(inputs).to_numpy())))
     queried_risk = 1 / (
         1
         + np.exp(
-            -tree_margins(document, joined.select(f"{name}_queried" for name in INPUTS).to_numpy())
+            -tree_margins(document, joined.select(f"{name}_queried" for name in inputs).to_numpy())
         )
     )
     library_risk = joined["risk"].to_numpy()
@@ -117,19 +119,21 @@ def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict
             "mean_difference": float(np.mean(risk_diff)),
             "nan_risks": nan_risks,
             "share_over_0.01": round(float((risk_diff > 0.01).mean()), 4),
-            f"cut_disagreements_at_{DEFAULT_CUT:.2f}": int(
-                ((library_risk >= DEFAULT_CUT) != (queried_risk >= DEFAULT_CUT)).sum()
+            f"cut_disagreements_at_{cut:.2f}": int(
+                ((library_risk >= cut) != (queried_risk >= cut)).sum()
             ),
         },
         "inputs": {},
     }
-    for name in INPUTS:
+    mismatches = np.zeros(len(joined), dtype=np.int32)
+    for name in inputs:
         library = joined[name].to_numpy().astype(np.float64)
         built = joined[f"{name}_queried"].to_numpy().astype(np.float64)
         both_missing = np.isnan(library) & np.isnan(built)
         difference = np.where(both_missing, 0.0, np.abs(library - built))
         difference = np.where(np.isnan(difference), np.inf, difference)
         differs = np.isinf(difference) | (difference > TOLERANCE * np.maximum(1.0, np.abs(built)))
+        mismatches += differs
         worst = int(np.argmax(difference))
         report["inputs"][name] = {
             "differ": int(differs.sum()),
@@ -138,6 +142,10 @@ def compare(logged: pl.DataFrame, queried: pl.DataFrame, document: dict) -> dict
             "worst_library": float(library[worst]) if len(difference) else None,
             "worst_queried": float(built[worst]) if len(difference) else None,
         }
+    report["input_values_mismatched"] = int(mismatches.sum())
+    report["input_mismatch_rate"] = float(mismatches.mean() / len(inputs))
+    report["rows_with_input_mismatch"] = int((mismatches > 0).sum())
+    report["row_mismatch_rate"] = float((mismatches > 0).mean())
     return report
 
 

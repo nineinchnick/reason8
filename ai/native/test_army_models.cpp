@@ -1,6 +1,7 @@
 /* Retreat tree evaluation and malformed exports. GPL-2.0-or-later. */
 #include "ArmyTrees.h"
 #include "ControlInputs.h"
+#include "RetreatInputs.h"
 #include <limits>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +30,33 @@ void Expect(bool condition, const std::string& what, int line)
 }
 
 #define EXPECT(condition) Expect((condition), #condition, __LINE__)
+
+void TestRetreatBundles()
+{
+	using namespace reason8::retreat;
+	for (const std::size_t width : {LEGACY_INPUTS, INPUTS}) {
+		Json::Value document;
+		Json::CharReaderBuilder builder;
+		std::string error;
+		std::istringstream stream(R"({"format": "reason8.army-trees/1", "name": "retreat_risk",
+			"objective": "binary:logistic", "base_margin": 0.5,
+			"trees": [{"feature": [0, -1, -1], "threshold": [2, 0, 0], "left": [1, -1, -1],
+			"right": [2, -1, -1], "default_left": [true, false, false], "leaf": [0, -1.5, 2]}]})");
+		EXPECT(Json::parseFromStream(builder, stream, &document, &error));
+		for (std::size_t index = 0; index < width; ++index) {
+			document["inputs"].append(INPUT_NAMES[index]);
+		}
+		document["trees"][0]["feature"][0] = static_cast<int>(width - 1);
+		ArmyTrees model;
+		EXPECT(model.Read(document, error));
+		EXPECT(SameInputs(model.Inputs()));
+		Row row{};
+		const auto inputs = std::span<const float>(row).first(model.Inputs().size());
+		EXPECT(model.Margin(inputs) == -1.f);
+		row[width - 1] = 2.f;
+		EXPECT(model.Margin(inputs) == 2.5f);
+	}
+}
 
 void TestMalformedTrees()
 {
@@ -127,6 +155,7 @@ void TestMalformedTrees()
 
 int main()
 {
+	TestRetreatBundles();
 	TestMalformedTrees();
 	return failures == 0 ? 0 : 1;
 }

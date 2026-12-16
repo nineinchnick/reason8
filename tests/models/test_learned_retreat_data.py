@@ -149,3 +149,49 @@ def write_game(connection, folder, damage, *, capture_into_ally=False, attacker=
         """select frame, 2 as unit_id, 1 as ally_team, 'los' as sense,
         true as entered from (values (0)) t(frame)""",
     )
+
+
+def test_unhit_exposure_requires_sight_and_preserves_the_last_hit_episode(tmp_path):
+    folder = tmp_path / "games" / "map" / "001-a"
+    folder.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        pl.DataFrame(
+            {"map": ["Map"], "seed": [1], "game": ["a"], "team": [1], "ai": ["Reason8"]}
+        ).write_parquet(folder.parents[1] / "teams.parquet")
+        write_game(connection, folder, 10)
+    path = folder / "state.positions.parquet"
+    positions = pl.read_parquet(path)
+    positions.vstack(
+        pl.DataFrame(
+            {
+                "frame": [15, 45, 75, 150],
+                "unit_id": [1] * 4,
+                "x": [1221, 1220, 100, 100],
+                "z": [0] * 4,
+                "health_pct": [100] * 4,
+            },
+            schema=positions.schema,
+        )
+    ).write_parquet(path)
+    args = Namespace(results=str(tmp_path), threads=1, memory="512MB")
+    games, teams = data.bot_games(args)
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["tank", "tower", "com"],
+            "class": ["assault", "defence", "commander"],
+            "health": [100] * 3,
+            "metal": [30, 40, 50],
+            "speed": [1, 0, 1],
+            "range": [300, 600, 0],
+        }
+    )
+    rows = data.run_batch(games, teams, kinds, args).sort("frame")
+    exposed = rows.filter(pl.col("damage_1s_share") == 0)
+    assert exposed["frame"].to_list() == [45, 75]
+    assert exposed["frames_into_episode"].to_list() == [15, 0]
+    assert exposed["enemy_in_range_metal"].to_list() == [0, 40]
+    assert exposed["enemy_near_range_metal"].to_list() == [40, 40]
+    assert exposed["outranged_enemy_metal"].to_list() == [0, 40]
+    assert exposed["nearest_enemy_clearance"].to_list() == [120, -200]
+    assert exposed["own_commander_distance"].to_list() == [9999, 9999]
+    assert rows["nearest_enemy_clearance"][-1] == 720

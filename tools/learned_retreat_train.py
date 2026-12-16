@@ -4,12 +4,11 @@
         --players players-all --general data/models/army_general_v2_clean \\
         --out data/models/army_general_v2_clean_retreat
 
-The trees predict death 2-20 s after a hit. They train on units that stayed (neither
+The trees predict death 2-20 s after damage or exposure. They train on units that stayed (neither
 moved back nor received an order to move back within 10 s), split by game (the clean games'
-`train` split
-against `validation` and `test`). The inputs are only what the library rebuilds in the
-game (`ai/native/RetreatInputs.h`): see INPUTS.
-We fit depths 3 and 6. The one with the lower held-out
+`train` split for fitting, `validation` for selection and `test` for final scoring).
+The inputs are only what the library rebuilds in the game (`ai/native/RetreatInputs.h`): see INPUTS.
+We fit depths 3 and 6. The one with the lower validation
 loss is exported, depth 3 when they are within `SAME_LOSS`.
 
 The export is the general's folder with the trees (`retreat_trees.json`, the
@@ -64,7 +63,13 @@ INPUTS = (
     "front",
     "seen_balance",
     "class_index",
+    "enemy_in_range_metal",
+    "enemy_near_range_metal",
+    "outranged_enemy_metal",
+    "nearest_enemy_clearance",
+    "own_commander_distance",
 )
+LEGACY_INPUTS = INPUTS[:20]
 #: Unit classes counted around a hit unit (02_seconds.sql's `is_army`) and defences.
 COUNTED_CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "naval")
 DEPTHS = (3, 6)
@@ -91,47 +96,92 @@ def main(argv=None):
     parser.add_argument("--players", default="players-all")
     parser.add_argument("--general", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--device", default="cuda")
-    parser.add_argument("--cut", type=float, default=DEFAULT_CUT)
+    parser.add_argument("--device", default="cpu")
     args = parser.parse_args(argv)
-
-    players = moments(args.folder / args.players)
-    train = players.filter(pl.col("split") == "train")
-    validation = players.filter(pl.col("split") == "validation")
-    test = players.filter(pl.col("split") == "test")
-    report = {"games": games_by_map(players)}
-    print(json.dumps(report["games"], indent=1))
-    fit_train, fit_val, fit_test = stayed(train), stayed(validation), stayed(test)
-    report["rows"] = {
-        "train_moments": len(train),
-        "train_stayed": len(fit_train),
-        "validation_stayed": len(fit_val),
-        "test_stayed": len(fit_test),
-        "validation_rate": round(float(fit_val["risk"].mean()), 4),
-        "test_rate": round(float(fit_test["risk"].mean()), 4),
+    folder = args.folder / args.players
+    games = pl.read_parquet(folder / "games.parquet")
+    if games["match_id"].n_unique() != len(games) or set(games["split"]) != {
+        "train",
+        "validation",
+        "test",
+    }:
+        raise ValueError("Expected distinct games in three splits")
+    train = moments(folder, split="train")
+    validation = moments(folder, split="validation")
+    report = {
+        "games": games_by_map(games),
+        "training_rows": len(train),
+        "validation_rows": len(validation),
     }
     models = {}
+    for name, inputs in (("baseline", LEGACY_INPUTS), ("candidate", INPUTS)):
+        models[name], report[name] = select_model(train, validation, inputs, args.device)
+    del train
+    report["cuts"] = validation_cuts(models["candidate"], validation)
+    args.cut = report["cuts"]["overall"]["chosen"]
+    report["export"] = export(models["candidate"], validation, args)
+    del validation
+    test = moments(folder, split="test")
+    for name, model in models.items():
+        report[name]["test"] = scores(model, test)
+    (args.out / "retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
+def select_model(train, validation, inputs, device):
+    models = {}
+    report = {}
+    losses = {}
+    training = matrix(train, inputs, weighted=True)
+    held = matrix(validation, inputs, reference=training)
     for depth in DEPTHS:
         started = time.time()
-        model, curve = fit(fit_train, fit_val, depth, args.device)
-        models[depth] = model
+        model, curve = fit(training, held, depth, device)
+        summary = health(model, curve, train)
+        models[depth] = model[: summary["best_round"]]
+        losses[depth] = min(curve["held_out"]["logloss"])
         report[f"depth {depth}"] = {
             "seconds": round(time.time() - started),
-            **health(model, curve, fit_train),
-            "validation": scores(model, fit_val),
-            **scores(model, fit_test),
+            **summary,
+            "best_loss": losses[depth],
+            "train_loss_at_best": curve["train"]["logloss"][summary["best_round"] - 1],
         }
-        print(depth, json.dumps(report[f"depth {depth}"], indent=1))
-    losses = {depth: report[f"depth {depth}"]["validation"]["held_out_logloss"] for depth in DEPTHS}
+        print(len(inputs), depth, report[f"depth {depth}"], flush=True)
     chosen = DEPTHS[-1] if losses[DEPTHS[0]] - losses[DEPTHS[-1]] > SAME_LOSS else DEPTHS[0]
     report["chosen_depth"] = chosen
-    report["export"] = export(models[chosen], fit_test, args)
-    (args.out / "retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"chosen_depth": chosen, "export": report["export"]}, indent=1))
+    return models[chosen], report
 
 
-def moments(folder: Path, role: str | None = None, alive_2s: bool = True) -> pl.DataFrame:
-    """The ground and naval hit seconds the trees are fitted and read on, with only the
+def validation_cuts(model, validation):
+    predicted = model.inplace_predict(validation.select(INPUTS).to_numpy())
+    actual = validation["risk"].to_numpy()
+    near = validation["own_commander_distance"].to_numpy() <= 350
+    report = {}
+    for name, mask in (("overall", np.ones(len(actual), dtype=bool)), ("screen", near)):
+        results = {}
+        for cut in (0.50, 0.65, DEFAULT_CUT):
+            flagged = mask & (predicted >= cut)
+            correct = int((flagged & actual).sum())
+            total = int(flagged.sum())
+            deaths = int((mask & actual).sum())
+            results[cut] = {
+                "flagged": total,
+                "deaths": deaths,
+                "correct": correct,
+                "f1": 2 * correct / max(1, total + deaths),
+            }
+        report[name] = {
+            "rows": int(mask.sum()),
+            "results": results,
+            "chosen": max(results, key=lambda cut: results[cut]["f1"]),
+        }
+    return report
+
+
+def moments(
+    folder: Path, role: str | None = None, alive_2s: bool = True, *, split=None
+) -> pl.DataFrame:
+    """The ground and naval seconds the trees are fitted and read on, with only the
     columns they need: the full table does not fit in memory for every game. Units that
     die within 2 s are left out unless `alive_2s` is off."""
     connection = duckdb.connect(config={"memory_limit": "6GB", "threads": 4})
@@ -144,10 +194,11 @@ def moments(folder: Path, role: str | None = None, alive_2s: bool = True) -> pl.
     connection.execute("set variable risk_frames = ?", [RISK_SECONDS * 30])
     connection.execute("set variable require_survival = ?", [alive_2s])
     connection.execute("set variable team_role = ?", [role])
+    connection.execute("set variable fit_split = ?", [split])
     connection.execute((SQL / "03_moments.sql").read_text())
     inputs = ", ".join(f"{name}::float as {name}" for name in INPUTS)
     return pl.from_arrow(
-        connection.sql(f"select {', '.join(KEPT)}, {inputs} from moments").to_arrow_table()
+        connection.sql(f"select {', '.join(KEPT)}, {inputs} from fit_moments").to_arrow_table()
     )
 
 
@@ -164,17 +215,22 @@ def stayed(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.filter(~pl.col("position_10s") & ~pl.col("order_10s"))
 
 
-def matrix(frame: pl.DataFrame) -> xgboost.DMatrix:
-    return xgboost.DMatrix(
-        frame.select(INPUTS).to_numpy(),
+def matrix(frame, inputs, *, weighted=False, reference=None):
+    weights = None
+    if weighted:
+        weights = np.where(frame["damage_1s_share"].to_numpy() > 0, 1, 8).astype(np.float32)
+    return xgboost.QuantileDMatrix(
+        frame.select(inputs).to_numpy(),
         label=frame["risk"].cast(pl.Float32).to_numpy(),
-        feature_names=list(INPUTS),
+        weight=weights,
+        feature_names=list(inputs),
+        ref=reference,
+        nthread=4,
     )
 
 
-def fit(train: pl.DataFrame, test: pl.DataFrame, depth: int, device: str):
+def fit(training, held, depth: int, device: str):
     curve = {}
-    training, held = matrix(train), matrix(test)
     model = xgboost.train(
         {
             "objective": "binary:logistic",
@@ -185,33 +241,33 @@ def fit(train: pl.DataFrame, test: pl.DataFrame, depth: int, device: str):
             "min_child_weight": 50,
             "tree_method": "hist",
             "device": device,
+            "nthread": 4,
         },
         training,
         num_boost_round=600,
         evals=[(training, "train"), (held, "held_out")],
         evals_result=curve,
-        verbose_eval=False,
+        verbose_eval=50,
     )
     return model, curve
 
 
 def scores(model, test: pl.DataFrame) -> dict:
-    predicted = model.predict(matrix(test))
+    predicted = model.inplace_predict(test.select(model.feature_names).to_numpy())
     actual = test["risk"].to_numpy()
-    rate = actual.mean()
-    by_map = {}
-    for (map_name,), part in test.with_columns(pl.Series("predicted", predicted)).group_by("map"):
-        by_map[map_name] = {
-            "rows": len(part),
-            "auc": round(roc_auc_score(part["risk"].to_numpy(), part["predicted"].to_numpy()), 4),
-        }
+    hit = test["damage_1s_share"].to_numpy() > 0
+    groups = {"overall": np.ones(len(test), dtype=bool), "pre_hit": ~hit, "post_hit": hit}
+    for name in test["map"].unique().sort():
+        groups[name] = (test["map"] == name).to_numpy()
     return {
-        "held_out_logloss": round(log_loss(actual, predicted), 4),
-        "held_out_auc": round(roc_auc_score(actual, predicted), 4),
-        "held_out_mean_prediction": round(float(predicted.mean()), 4),
-        "base_rate_logloss": round(log_loss(actual, np.full(len(actual), rate)), 4),
-        "health_auc": round(roc_auc_score(actual, -test["health_pct"].to_numpy()), 4),
-        "held_out_auc_by_map": dict(sorted(by_map.items())),
+        name: {
+            "rows": int(mask.sum()),
+            "logloss": float(log_loss(actual[mask], predicted[mask], labels=[False, True])),
+            "auc": float(roc_auc_score(actual[mask], predicted[mask])),
+            "observed": float(actual[mask].mean()),
+            "predicted": float(predicted[mask].mean()),
+        }
+        for name, mask in groups.items()
     }
 
 
@@ -282,7 +338,8 @@ def tree_document(model: xgboost.Booster) -> dict:
         or learner["gradient_booster"]["model"]["gbtree_model_param"]["num_parallel_tree"] != "1"
     ):
         raise ValueError("Only single binary logistic tree ensembles are exported")
-    if int(parameters["num_feature"]) != len(INPUTS):
+    width = int(parameters["num_feature"])
+    if width not in (len(LEGACY_INPUTS), len(INPUTS)):
         raise ValueError("Unexpected input width")
     trees = []
     for tree in learner["gradient_booster"]["model"]["trees"]:
@@ -310,7 +367,7 @@ def tree_document(model: xgboost.Booster) -> dict:
     return {
         "format": TREES_FORMAT,
         "name": "retreat_risk",
-        "inputs": list(INPUTS),
+        "inputs": list(INPUTS[:width]),
         "objective": "binary:logistic",
         "base_margin": single(base_margin(saved)),
         "trees": trees,
@@ -328,7 +385,7 @@ def base_margin(saved: dict) -> np.float32:
     model = xgboost.Booster()
     model.load_model(bytearray(json.dumps(zeroed).encode()))
     (margin,) = model.inplace_predict(
-        np.full((1, len(INPUTS)), np.nan, dtype=np.float32), predict_type="margin"
+        np.full((1, model.num_features()), np.nan, dtype=np.float32), predict_type="margin"
     )
     return np.float32(margin)
 

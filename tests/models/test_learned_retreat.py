@@ -1,5 +1,6 @@
 import numpy as np
 import polars as pl
+import pytest
 import xgboost
 from polars.testing import assert_frame_equal
 
@@ -11,12 +12,14 @@ def test_only_units_that_neither_left_nor_received_a_retreat_order_train_the_tre
     assert_frame_equal(retreat.stayed(rows), rows.head(1), check_exact=True)
 
 
-def test_export_preserves_the_predictions_for_missing_and_observed_health():
-    rows = np.zeros((90, len(retreat.INPUTS)), dtype=np.float32)
-    rows[:, 0] = np.tile([np.nan, 10, 90], 30)
-    training = xgboost.DMatrix(rows, label=rows[:, 0] < 50, nthread=1)
+@pytest.mark.parametrize("inputs", [retreat.LEGACY_INPUTS, retreat.INPUTS])
+def test_export_preserves_the_predictions_for_missing_and_observed_health(inputs):
+    rows = np.zeros((90, len(inputs)), dtype=np.float32)
+    rows[:, -1] = np.tile([np.nan, 10, 90], 30)
+    training = xgboost.DMatrix(rows, label=rows[:, -1] < 50, nthread=1)
     model = xgboost.train({"objective": "binary:logistic", "nthread": 1}, training, 3)
     exported = retreat.tree_document(model)
+    assert exported["inputs"] == list(inputs)
     np.testing.assert_allclose(
         retreat.tree_margins(exported, rows),
         model.inplace_predict(rows, predict_type="margin"),

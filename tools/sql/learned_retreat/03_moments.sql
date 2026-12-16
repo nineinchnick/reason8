@@ -36,3 +36,11 @@ from hit_seconds
 where list_contains(getvariable('classes'), class)
     and (not getvariable('require_survival') or not died_2s)
     and (getvariable('team_role') is null or role = getvariable('team_role'));
+
+-- Parity reads every moment. Only the training split thins the much
+-- more common exposed seconds. The trainer restores their weight.
+create or replace view fit_moments as
+select * from moments
+where getvariable('fit_split') is null
+    or (split = getvariable('fit_split') and not position_10s and not order_10s
+        and (split <> 'train' or damage_1s_share > 0 or hash(game, frame, unit_id) % 8 = 0));
