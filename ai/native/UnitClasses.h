@@ -51,8 +51,8 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 		return UnitClass::COMMANDER;
 	}
 	const bool moves = engine->UnitDef_getSpeed(skirmishAIId, defId) > 0.f;
-	// the weapons that fight: not those some units carry to aim or to show a
-	// range, nor melee ones (unit_classes._weapons)
+	// Match unit_classes._weapons: exclude aiming and range dummies,
+	// melee weapons and missile interceptors.
 	bool armed = false;
 	const int mounts = engine->UnitDef_getWeaponMounts(skirmishAIId, defId);
 	for (int mount = 0; mount < mounts && !armed; ++mount) {
@@ -65,7 +65,8 @@ inline UnitClass EngineUnitClass(const SSkirmishAICallback* engine, int skirmish
 		std::string lowered = weaponName == nullptr ? "" : weaponName;
 		std::ranges::transform(lowered, lowered.begin(), [](unsigned char c) { return std::tolower(c); });
 		armed = lowered.find("bogus") == std::string::npos && lowered.find("dummy") == std::string::npos
-			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0);
+			&& (weaponType == nullptr || std::strcmp(weaponType, "Melee") != 0)
+			&& (engine->WeaponDef_getInterceptor == nullptr || engine->WeaponDef_getInterceptor(skirmishAIId, weaponDef) == 0);
 	}
 	const bool antiAir = customParameter("unitgroup") == "aa";
 	if (engine->UnitDef_getBuildSpeed(skirmishAIId, defId) > 0.f) {

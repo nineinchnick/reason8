@@ -514,6 +514,35 @@ void CheckObserverModes()
 	}
 }
 
+void CheckInterceptorClasses()
+{
+	constexpr int mobile = 1;
+	constexpr int stationary = 2;
+	constexpr int interceptor = 10;
+	constexpr int cannon = 11;
+	auto engine = Engine();
+	engine.UnitDef_getSpeed = [](int, int def) { return def == mobile ? 51.f : 0.f; };
+	engine.UnitDef_getWeaponMounts = [](int, int) { return 1; };
+	engine.UnitDef_WeaponMount_getWeaponDef = [](int, int, int mount) { return mount == 0 ? interceptor : cannon; };
+	engine.WeaponDef_getName = [](int, int weapon) { return weapon == interceptor ? "antimissile" : "cannon"; };
+	engine.WeaponDef_getType = [](int, int weapon) { return weapon == interceptor ? "StarburstLauncher" : "Cannon"; };
+	engine.WeaponDef_getInterceptor = [](int, int weapon) { return weapon == interceptor ? 1 : 0; };
+	assert(EngineUnitClass(&engine, AI, mobile) == UnitClass::SUPPORT);
+	assert(EngineUnitClass(&engine, AI, stationary) == UnitClass::STRUCTURE);
+
+	engine.WeaponDef_getInterceptor = [](int, int weapon) { return weapon == interceptor ? 2 : 0; };
+	assert(EngineUnitClass(&engine, AI, mobile) == UnitClass::SUPPORT);
+
+	engine.UnitDef_getWeaponMounts = [](int, int) { return 2; };
+	assert(EngineUnitClass(&engine, AI, mobile) == UnitClass::ASSAULT);
+	assert(EngineUnitClass(&engine, AI, stationary) == UnitClass::DEFENCE);
+
+	engine.WeaponDef_getInterceptor = nullptr;
+	engine.UnitDef_getWeaponMounts = [](int, int) { return 1; };
+	engine.UnitDef_WeaponMount_getWeaponDef = [](int, int, int) { return cannon; };
+	assert(EngineUnitClass(&engine, AI, mobile) == UnitClass::ASSAULT);
+}
+
 void CheckRecipients()
 {
 	assert(RecipientOf(UnitClass::DEFENCE) == OTHER);
@@ -527,6 +556,7 @@ void CheckRecipients()
 
 int main()
 {
+	CheckInterceptorClasses();
 	CheckRecipients();
 	CheckArmyMoveExpiry();
 	CheckMoveScope();

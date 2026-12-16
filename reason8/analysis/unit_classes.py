@@ -32,6 +32,8 @@ unit files say enough to tell them apart (`unit_class`):
 ``assault``
     Every other ground unit with a weapon: the main army.
 
+Weapon counts and ranges exclude dummy weapons, melee weapons and missile interceptors.
+
 The classes are taken from the newest game version of the games, and from older ones for
 the types it no longer has; names are today's (`reason8.game.versions.current_unit_name`).
 """
@@ -103,7 +105,7 @@ SCHEMA = {
 
 
 def _weapons(unit: UnitDef) -> list[Mapping]:
-    """The unit's weapons, without the dummies some units carry to aim or to show a range."""
+    """Exclude aiming and range dummies, melee weapons and missile interceptors."""
     defs = unit.fields.get("weapondefs")
     if not isinstance(defs, Mapping):
         return []
@@ -115,8 +117,24 @@ def _weapons(unit: UnitDef) -> list[Mapping]:
             continue
         if weapon.get("weapontype") == "Melee":
             continue
+        if _is_interceptor(weapon):
+            continue
         found.append(weapon)
     return found
+
+
+def _is_interceptor(weapon: Mapping) -> bool:
+    interceptor = weapon.get("interceptor")
+    if isinstance(interceptor, bool):
+        return interceptor
+    if isinstance(interceptor, int | float):
+        return int(interceptor) != 0
+    if isinstance(interceptor, str):
+        try:
+            return int(interceptor, 0) != 0
+        except ValueError:
+            return False
+    return False
 
 
 def _range(weapons: Iterable[Mapping]) -> float:
