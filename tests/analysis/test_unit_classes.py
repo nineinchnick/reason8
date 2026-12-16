@@ -2,7 +2,7 @@
 
 import pytest
 
-from reason8.analysis.unit_classes import unit_class
+from reason8.analysis.unit_classes import class_rows, unit_class
 from reason8.game.unitdefs import UnitDef
 
 
@@ -43,6 +43,26 @@ def test_dummy_weapons_do_not_count():
     assert unit_class(unit(speed=40, weapondefs=dummy))[0] == "support"
     long_dummy = {**weapon(300), "bogus_missile": {"range": 900, "weapontype": "Cannon"}}
     assert unit_class(unit(speed=40, weapondefs=long_dummy))[0] == "assault"
+
+
+@pytest.mark.parametrize(
+    ("interceptor", "speed", "other_weapons", "expected_class", "expected_range"),
+    [
+        (1, 51, {}, "support", 0.0),
+        (2, 51, {}, "support", 0.0),
+        (1, 0, {}, "structure", 0.0),
+        (1, 0, weapon(1600), "defence", 1600.0),
+        (0, 51, {}, "artillery", 72000.0),
+        ("0", 51, {}, "artillery", 72000.0),
+    ],
+)
+def test_interceptors_do_not_count(
+    interceptor, speed, other_weapons, expected_class, expected_range
+):
+    weapons = {"antimissile": {"interceptor": interceptor, "range": 72000}, **other_weapons}
+    definition = unit(speed=speed, weapondefs=weapons)
+    assert unit_class(definition) == (expected_class, None)
+    assert class_rows({"test": definition})[0]["range"] == expected_range
 
 
 @pytest.mark.parametrize(
