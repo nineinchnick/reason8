@@ -8,7 +8,7 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
 
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
   row: ``inputs`` (batch x channels x 12 x 12) and ``on_map`` (batch x 144) in,
-  ``log_shares`` (batch x 7 classes x 3 horizons x 144) out;
+  ``log_shares`` (batch x 7 or 8 classes x 3 horizons x 144) out;
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
   training's SQL counted them (the army table's ``unit_classes.parquet``);
 - ``maps.json``: the metal spots of every map of the policy table, which the network
@@ -37,7 +37,7 @@ from torch import nn
 
 from reason8 import paths
 from reason8.army import general
-from reason8.army.general_data import MOMENT_KINDS, SETTINGS
+from reason8.army.general_data import MOMENT_KINDS, SETTINGS, unit_classes_json
 
 ONNX_OPSET = 18
 FORMAT = "reason8.army-general/2"
@@ -65,19 +65,29 @@ def main():
     parser.add_argument("out", type=Path, help="a new directory for the files")
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--packed", type=Path, required=True)
+    parser.add_argument(
+        "--unit-classes", type=Path, help="unit_classes.parquet used to build the training examples"
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
-    export(args.out, args.run, args.packed)
+    export(args.out, args.run, args.packed, unit_classes=args.unit_classes)
     print(json.dumps(check(args.out), indent=1))
 
 
-def export(out: Path, run: Path, packed: Path) -> None:
+def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = None) -> None:
     saved = torch.load(run / "model.pt", map_location="cpu")
     settings = saved["settings"]
-    model = general.General(settings["width"], settings["blocks"])
+    model = general.General(
+        settings["width"],
+        settings["blocks"],
+        placed_classes=settings.get("placed_classes", len(general.CLASSES)),
+    )
     model.load_state_dict(saved["state"])
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
+    if heldout.unit_classes_sha256 != settings.get("unit_classes_sha256", ""):
+        raise ValueError("Held-out unit classes differ from training")
+    write_tables(out, paths.data_dir() / "datasets", settings, unit_classes=unit_classes)
     moments = torch.linspace(0, heldout.size - 1, VECTOR_MOMENTS).long()
     cases = [
         {
@@ -88,23 +98,22 @@ def export(out: Path, run: Path, packed: Path) -> None:
     ]
     history = json.loads((run / "history.json").read_text())
     manifest = {
-        **base_manifest(),
+        **base_manifest(model.placed_classes),
         "general": {
             **write_network(out, model, cases),
             "source": {"name": f"{run.name}/model.pt", "sha256": file_sha256(run / "model.pt")},
             "health": health(history),
         },
     }
-    write_tables(out, paths.data_dir() / "datasets")
     write_manifest(out, manifest)
 
 
-def base_manifest() -> dict:
+def base_manifest(placed_classes: int = len(general.CLASSES)) -> dict:
     return {
         "format": FORMAT,
         "cell": general.CELL,
         "side": general.SIDE,
-        "classes": list(general.CLASSES),
+        "classes": list(general.PLACED_CLASSES[:placed_classes]),
         "horizons": list(general.HORIZONS[1:]),
         "played_horizon": general.HORIZONS[PLAYED_HORIZON],
         "settings": SETTINGS,
@@ -146,17 +155,19 @@ def write_network(directory: Path, model: general.General, cases: list[dict]) ->
     return {"file": "general.onnx", "inputs": list(INPUTS), "outputs": list(OUTPUTS)}
 
 
-def write_tables(directory: Path, datasets: Path) -> None:
-    kinds = pl.read_parquet(datasets / "army_v5" / "unit_classes.parquet")
-    classes = {
-        row["unit_def"]: {
-            "class": row["class"],
-            "metal": float(row["metal"] or 0.0),
-            "extractor": bool(row["extractor"]),
-        }
-        for row in kinds.sort("unit_def").iter_rows(named=True)
-    }
-    (directory / "unit_classes.json").write_text(json.dumps(classes, indent=1) + "\n")
+def write_tables(
+    directory: Path, datasets: Path, settings: dict, *, unit_classes: Path | None = None
+) -> None:
+    expected = settings.get("unit_classes_sha256")
+    if not expected and (
+        unit_classes is not None or settings.get("placed_classes") == len(general.PLACED_CLASSES)
+    ):
+        raise ValueError("Training did not record unit classes, cannot verify this export")
+    table = unit_classes or datasets / "army_v5" / "unit_classes.parquet"
+    classes = unit_classes_json(pl.read_parquet(table)).encode()
+    if expected and hashlib.sha256(classes).hexdigest() != expected:
+        raise ValueError(f"{table}: unit classes differ from training")
+    (directory / "unit_classes.json").write_bytes(classes)
     spots = pl.read_parquet(datasets / "policy_v2" / "metal_spots.parquet").sort("map", "spot")
     maps = {
         name: [[float(x), float(z)] for x, z in part.select("x", "z").iter_rows()]
@@ -199,6 +210,11 @@ def check(directory: Path) -> dict:
             None, {"inputs": tensor(case["inputs"]), "on_map": tensor(case["on_map"])}
         )
         expected = tensor(case["log_shares"])
+        classes = tuple(manifest["classes"])
+        if classes not in (general.CLASSES, general.PLACED_CLASSES) or log_shares.shape[1] != len(
+            classes
+        ):
+            raise ValueError("general: classes do not match the output")
         on_map = validate_predictions(log_shares, tensor(case["on_map"]))
         if not np.isfinite(expected[on_map]).all() or not np.isnan(expected[~on_map]).all():
             raise ValueError("general: invalid reference shares")
@@ -215,12 +231,14 @@ def validate_predictions(log_shares: np.ndarray, on_map: np.ndarray) -> np.ndarr
     return mask
 
 
-def write_synthetic(directory: Path = SYNTHETIC, seed: int = 378) -> None:
+def write_synthetic(
+    directory: Path = SYNTHETIC, seed: int = 378, *, placed_classes: int = len(general.CLASSES)
+) -> None:
     """A small random network with random inputs, for the library's tests."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     directory.mkdir(parents=True, exist_ok=True)
-    model = general.General(width=4, blocks=1).eval()
+    model = general.General(width=4, blocks=1, placed_classes=placed_classes).eval()
     for parameter in model.parameters():
         nn.init.normal_(parameter, std=0.2)
     cases = []
@@ -229,7 +247,10 @@ def write_synthetic(directory: Path = SYNTHETIC, seed: int = 378) -> None:
         on_map = np.zeros((batch, general.CELLS), bool)
         on_map.reshape(batch, general.SIDE, general.SIDE)[:, :8, :10] = True
         cases.append({"inputs": inputs.astype(np.float32), "on_map": on_map})
-    manifest = {**base_manifest(), "general": write_network(directory, model, cases)}
+    manifest = {
+        **base_manifest(model.placed_classes),
+        "general": write_network(directory, model, cases),
+    }
     (directory / "unit_classes.json").write_text(
         json.dumps(
             {

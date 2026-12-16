@@ -105,7 +105,7 @@ void TestExport(const std::string& folder)
 		return;
 	}
 	EXPECT(manifest["format"].asString() == "reason8.army-general/2");
-	EXPECT(SameNames(manifest["classes"], CLASS_NAMES));
+	EXPECT(SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES));
 	EXPECT(SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES));
 	EXPECT(SameNames(manifest["channels"]["static"], STATIC_NAMES));
 	EXPECT(SameNames(manifest["channels"]["global"], GLOBAL_NAMES));
@@ -129,17 +129,21 @@ void TestExport(const std::string& folder)
 		const std::vector<float> inputs = Values(item["inputs"]);
 		const std::vector<float> expected = Values(item["log_shares"]);
 		const auto batch = item["inputs"]["shape"][0].asInt64();
+		EXPECT(expected.size() == static_cast<std::size_t>(batch) * manifest["classes"].size() * manifest["horizons"].size() * CELLS);
 		std::vector<std::uint8_t> onMap;
 		for (const Json::Value& value : item["on_map"]["values"]) {
 			onMap.push_back(static_cast<std::uint8_t>(value.asInt()));
 		}
 		std::vector<std::vector<float>> outputs;
+		std::vector<std::vector<std::int64_t>> outputShapes;
+		const std::vector<std::int64_t> expectedShape = {
+			batch, static_cast<std::int64_t>(manifest["classes"].size()), static_cast<std::int64_t>(manifest["horizons"].size()), CELLS};
 		const auto started = std::chrono::steady_clock::now();
 		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS, SIDE, SIDE}),
 										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
-			{"log_shares"}, outputs, error);
+			{"log_shares"}, outputs, error, &outputShapes);
 		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-		if (!ran || outputs[0].size() != expected.size()) {
+		if (!ran || outputShapes[0] != expectedShape || outputs[0].size() != expected.size()) {
 			Fail("the general did not run: " + error);
 			continue;
 		}
@@ -265,7 +269,13 @@ void TestInputs()
 	view.hurt.push_back({1000, 500.f, 500.f, false, 0.f});  // too old to count
 	view.happenings.push_back({3000 - EVENT_HALF_LIFE_FRAMES, THREAT, 500.f, 500.f});
 	view.happenings.push_back({3000 - EVENT_FRAMES, PING, 500.f, 500.f});  // too old
+	view.friends.push_back({500.f, 500.f, true, 20.f, false, true});
+	view.scoutMetal = 20.f;
 	const Grid grid = Inputs(view, layout, map);
+	view.friends.back().armyClass = CLASSES;
+	const Grid withScoutPlacement = Inputs(view, layout, map);
+	EXPECT(std::memcmp(grid.data(), withScoutPlacement.data(), grid.size() * sizeof(float)) == 0);
+	EXPECT(grid[OWN_SCOUTS * CELLS] == RoundToHalf(std::log1p(0.2f)));
 	const auto at = [&grid](int channel, int cell) { return grid[static_cast<std::size_t>(channel) * CELLS + cell]; };
 	EXPECT(at(OWN_ARMY, 0) == RoundToHalf(std::log1p(1.f)));
 	EXPECT(at(OWN_ARMY, 1) == RoundToHalf(std::log1p(2.f)));
@@ -286,6 +296,7 @@ void TestInputs()
 	const int globals = CELL_CHANNELS + STATIC_CHANNELS;
 	EXPECT(at(globals + 0, 77) == RoundToHalf(3000.f / 36000.f));
 	EXPECT(at(globals + 1, 0) == RoundToHalf(std::log1p(0.3f)));
+	EXPECT(at(globals + 3, 0) == RoundToHalf(std::log1p(0.2f)));
 	EXPECT(at(globals + 4, 0) == 0.f && at(globals + 7, 0) == 1.f && at(globals + 5, 0) == 0.f);
 	EXPECT(at(CELL_CHANNELS + OWN_START, 0) == 1.f);
 }
@@ -402,6 +413,12 @@ void TestMatch()
 	const std::vector<ArmyUnit> army = {{1, 500.f, 500.f, 100.f, 1}, {2, 600.f, 500.f, 300.f, 2}, {3, 700.f, 500.f, 20.f, -1}};
 	const std::unordered_map<int, int> assigned = Assign(army, shares, {}, layout);
 	EXPECT(assigned.size() == 2 && assigned.at(1) == 0 && assigned.at(2) == 5 * SIDE);
+
+	std::array<std::array<float, CELLS>, PLACED_CLASS_NAMES.size()> withScouts{};
+	withScouts[CLASSES][4 * SIDE] = 1.f;
+	const std::vector<ArmyUnit> scouts = {{3, 700.f, 500.f, 20.f, CLASSES}};
+	EXPECT(Assign(scouts, shares, {}, layout).empty());
+	EXPECT(Assign(scouts, withScouts, {}, layout).at(3) == 4 * SIDE);
 
 	// the time a large army of one class takes, spread over the map or all in one cell
 	for (const bool bunched : {false, true}) {

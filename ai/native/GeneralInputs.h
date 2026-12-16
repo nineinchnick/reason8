@@ -12,7 +12,7 @@
  * army size, scouts, tick or event and which events), every value rounded to
  * half precision as the packed examples hold it.
  *
- * The general gives a map for each class of the army (CLASS_NAMES). The
+ * The general gives a map for each class it places (PLACED_CLASS_NAMES). The
  * matching is a stopgap standing in for the officer, the model that is to
  * place the army's units from the general's maps (ADR 0006): each class's units are shared out over the
  * cells by the class's map and matched to those places with the least total
@@ -64,9 +64,16 @@ constexpr int EVENT_HALF_LIFE_FRAMES = 30 * SECOND;
 /* The game minute the moment's input reads, divided by (reason8.army.general). */
 constexpr double MINUTE_SCALE = 20. * 60. * SECOND;
 
-/* The classes of the army the general places, each on its own map
+/* The classes of the army an eight-class general places, each on its own map
+ * (reason8.army.general.PLACED_CLASSES). */
+inline constexpr std::array<const char*, 8> PLACED_CLASS_NAMES = {"raider", "assault", "artillery", "antiair", "support", "air", "naval", "scout"};
+/* The seven combat and support classes in the inputs and seven-class models
  * (reason8.army.general.CLASSES), excluding scouts. */
-inline const std::array<const char*, 7> CLASS_NAMES = {"raider", "assault", "artillery", "antiair", "support", "air", "naval"};
+inline constexpr auto CLASS_NAMES = [] {
+	std::array<const char*, PLACED_CLASS_NAMES.size() - 1> names{};
+	std::copy_n(PLACED_CLASS_NAMES.begin(), names.size(), names.begin());
+	return names;
+}();
 constexpr int CLASSES = static_cast<int>(CLASS_NAMES.size());
 inline const std::array<const char*, 45> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
 	"ally_structures", "enemy_army", "enemy_structures", "lost_metal", "own_structures", "ally_extractors", "damaged",
@@ -727,7 +734,7 @@ struct ArmyUnit {
 	int id = -1;
 	float x = 0.f, z = 0.f;
 	float metal = 0.f;
-	int armyClass = -1;  // among CLASS_NAMES
+	int armyClass = -1;  // among PLACED_CLASS_NAMES
 	bool idle = false;
 };
 
@@ -966,13 +973,13 @@ inline std::vector<int> Match(const std::vector<const ArmyUnit*>& units, const P
  * (`shares`, one per class; PlacesOf) and matched to those places (Match).
  * `previous` holds the units' cells at the last decision. */
 inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
-	const std::array<std::array<float, CELLS>, CLASSES>& shares, const std::unordered_map<int, int>& previous,
+	std::span<const std::array<float, CELLS>> shares, const std::unordered_map<int, int>& previous,
 	const Layout& layout)
 {
-	std::array<std::vector<const ArmyUnit*>, CLASSES> byClass;
-	std::array<Places, CLASSES> before{};
+	std::vector<std::vector<const ArmyUnit*>> byClass(shares.size());
+	std::vector<Places> before(shares.size());
 	for (const ArmyUnit& unit : units) {
-		if (unit.armyClass < 0 || unit.armyClass >= CLASSES) {
+		if (unit.armyClass < 0 || unit.armyClass >= std::ssize(shares)) {
 			continue;
 		}
 		byClass[static_cast<std::size_t>(unit.armyClass)].push_back(&unit);
@@ -982,7 +989,7 @@ inline std::unordered_map<int, int> Assign(const std::vector<ArmyUnit>& units,
 		}
 	}
 	std::unordered_map<int, int> assigned;
-	for (int armyClass = 0; armyClass < CLASSES; ++armyClass) {
+	for (int armyClass = 0; armyClass < std::ssize(shares); ++armyClass) {
 		const std::vector<const ArmyUnit*>& members = byClass[static_cast<std::size_t>(armyClass)];
 		const Places places = PlacesOf(shares[static_cast<std::size_t>(armyClass)], static_cast<int>(members.size()),
 			before[static_cast<std::size_t>(armyClass)]);

@@ -1,6 +1,10 @@
 """Queries shared by general training and live input checks."""
 
+import hashlib
+import json
 from pathlib import Path
+
+import polars as pl
 
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
@@ -46,3 +50,19 @@ FILES = (
     "06_cells.sql",
     "07_targets.sql",
 )
+
+
+def unit_classes_json(kinds: pl.DataFrame) -> str:
+    classes = {
+        row["unit_def"]: {
+            "class": row["class"],
+            "metal": float(row["metal"] or 0.0),
+            "extractor": bool(row["extractor"]),
+        }
+        for row in kinds.sort("unit_def").iter_rows(named=True)
+    }
+    return json.dumps(classes, indent=1) + "\n"
+
+
+def unit_classes_sha256(kinds: pl.DataFrame) -> str:
+    return hashlib.sha256(unit_classes_json(kinds).encode()).hexdigest()
