@@ -25,6 +25,11 @@ def main(argv=None):
     packing.add_argument("packed", type=Path)
     packing.add_argument("--placed-classes", type=int, choices=(7, 8), default=7)
     packing.add_argument("--first", type=Path)
+    packing.add_argument(
+        "--last-losing-minute",
+        type=float,
+        help="train on the moments of sides that did not win only up to this game minute",
+    )
     fitting = commands.add_parser("fit")
     fitting.add_argument("packed", type=Path)
     fitting.add_argument("run", type=Path)
@@ -45,6 +50,21 @@ def main(argv=None):
         "--home", type=float, default=0.0, help="share of examples shown with the army at home"
     )
     fitting.add_argument("--seed", type=int, default=0)
+    fitting.add_argument(
+        "--late-share",
+        type=float,
+        help="also train on the winning side's moments after --last-minute, as this share "
+        "of the examples",
+    )
+    fitting.add_argument(
+        "--train-games", type=int, help="train on the first this many games of the packing"
+    )
+    fitting.add_argument(
+        "--last-minute",
+        type=float,
+        default=18,
+        help="train and check on moments up to this game minute; 0: all of them",
+    )
     scoring = commands.add_parser("score")
     scoring.add_argument("packed", type=Path)
     scoring.add_argument("run", type=Path)
@@ -56,6 +76,7 @@ def main(argv=None):
             arguments.packed,
             placed_classes=arguments.placed_classes,
             first=arguments.first,
+            last_losing_minute=arguments.last_losing_minute,
         )
     elif arguments.command == "fit":
         fit(arguments)
@@ -63,7 +84,14 @@ def main(argv=None):
         score(arguments.packed, arguments.run, arguments.splits)
 
 
-def pack(games: Path, packed: Path, *, placed_classes: int, first: Path | None) -> None:
+def pack(
+    games: Path,
+    packed: Path,
+    *,
+    placed_classes: int,
+    first: Path | None,
+    last_losing_minute: float | None = None,
+) -> None:
     hashes = set()
 
     def completed(split: str) -> list[int]:
@@ -106,6 +134,8 @@ def pack(games: Path, packed: Path, *, placed_classes: int, first: Path | None) 
             spots,
             placed_classes=placed_classes,
             unit_classes_sha256=classes_hash,
+            # held-out moments stay whole: the scores after the minute judge both sides
+            last_losing_minute=last_losing_minute if name == "train" else None,
         )
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
@@ -126,12 +156,28 @@ def fit(arguments) -> None:
         device
     )
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
-    per_pass = (train.size + arguments.batch - 1) // arguments.batch
+    train_pool = train.within(arguments.last_minute)
+    late_pool = None
+    if arguments.late_share:
+        late_pool = train.within(0, first_minute=arguments.last_minute)
+        late_pool = late_pool[train.won[late_pool]]
+        if not len(late_pool):
+            raise ValueError("No winning side's moments after --last-minute to train on")
+    if arguments.train_games:
+        first = train.of_first_games(arguments.train_games)
+        train_pool = train_pool[first[train_pool]]
+        late_pool = late_pool[first[late_pool]] if late_pool is not None else None
+    heldout_pool = heldout.within(arguments.last_minute)
+    per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
     checks = arguments.checks if arguments.steps else arguments.epochs
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, arguments.rate, total_steps=steps)
     history = []
-    batches = _batches(train.size, arguments.batch, device)
+    batches = (
+        _batches(train_pool, arguments.batch)
+        if late_pool is None
+        else _mixed_batches(train_pool, late_pool, arguments.late_share, arguments.batch)
+    )
     for check in range(checks):
         started = time.monotonic()
         model.train()
@@ -155,14 +201,14 @@ def fit(arguments) -> None:
             "passes": steps * (check + 1) / checks / per_pass,
             "train": total / count,
             **{
-                f"heldout_{name}": _mean_loss(model, heldout, hide)
+                f"heldout_{name}": _mean_loss(model, heldout, hide, heldout_pool)
                 for name, hide in (("visible", False), ("hidden", True))
             },
             **{
-                f"train_{name}": _mean_loss(model, train, hide, limit=heldout.size)
+                f"train_{name}": _mean_loss(model, train, hide, train_pool, limit=len(heldout_pool))
                 for name, hide in (("visible", False), ("hidden", True))
             },
-            **_sample_distances(model, heldout),
+            **_sample_distances(model, heldout, heldout_pool),
             "seconds": time.monotonic() - started,
         }
         history.append(record)
@@ -181,9 +227,13 @@ def fit(arguments) -> None:
         "home": arguments.home,
         "emd": arguments.emd,
         "seed": arguments.seed,
+        "last_minute": arguments.last_minute,
+        "train_games": arguments.train_games,
+        "late_share": arguments.late_share,
+        "late_moments": 0 if late_pool is None else len(late_pool),
         "parameters": sum(p.numel() for p in model.parameters()),
-        "train_moments": train.size,
-        "heldout_moments": heldout.size,
+        "train_moments": len(train_pool),
+        "heldout_moments": len(heldout_pool),
     }
     torch.save({"settings": settings, "state": model.state_dict()}, arguments.run / "model.pt")
     (arguments.run / "history.json").write_text(
@@ -191,11 +241,11 @@ def fit(arguments) -> None:
     )
 
 
-def _batches(size, batch, device):
-    """Batches of moments, pass after pass, each pass in a new order."""
+def _batches(pool, batch):
+    """Batches of the moments `pool`, pass after pass, each pass in a new order."""
     while True:
-        order = torch.randperm(size, device=device)
-        for begin in range(0, size, batch):
+        order = pool[torch.randperm(len(pool), device=pool.device)]
+        for begin in range(0, len(pool), batch):
             yield order[begin : begin + batch]
 
 
@@ -228,12 +278,22 @@ def _distances_on(device):
     return _DISTANCES[device]
 
 
+def _mixed_batches(pool, late_pool, late_share, batch):
+    """Batches of `pool` and `late_pool`, the late moments as `late_share` of each batch,
+    each drawn at random."""
+    late = round(batch * late_share)
+    while True:
+        early = pool[torch.randint(len(pool), (batch - late,), device=pool.device)]
+        chosen = late_pool[torch.randint(len(late_pool), (late,), device=pool.device)]
+        yield torch.cat([early, chosen])
+
+
 @torch.no_grad()
-def _mean_loss(model, data, hide, limit=None, batch=4096):
-    moments = torch.arange(data.size, device=data.device)
-    if limit is not None and limit < data.size:
+def _mean_loss(model, data, hide, pool, limit=None, batch=4096):
+    moments = pool
+    if limit is not None and limit < len(pool):
         generator = torch.Generator(device="cpu").manual_seed(0)
-        moments = torch.randperm(data.size, generator=generator)[:limit].to(data.device)
+        moments = pool[torch.randperm(len(pool), generator=generator)[:limit].to(data.device)]
     total, count = 0.0, 0
     for begin in range(0, len(moments), batch):
         chunk = moments[begin : begin + batch]
@@ -266,13 +326,15 @@ def score(packed: Path, run: Path, splits: list[str]) -> None:
     (run / "scores.json").write_text(json.dumps(scores, indent=2) + "\n")
 
 
-def _score_split(model, data):
+def _score_split(model, data, pool=None):
     if data.class_metal.shape[1] != model.placed_classes:
         raise ValueError("Packed classes differ from the network")
+    if pool is None:
+        pool = torch.arange(data.size, device=data.device)
     distances = _distances_on(data.device)
     names = ("army", *general.PLACED_CLASSES[: model.placed_classes])
     totals = {name: torch.zeros(3, dtype=torch.float64, device=data.device) for name in names}
-    for moments in torch.arange(data.size, device=data.device).split(1024):
+    for moments in pool.split(1024):
         metal = data.class_metal[moments]
         targets = data.class_targets(moments)
         predicted = model(data.inputs(moments), data.on_map(moments))[:, :, 1].exp()
@@ -305,12 +367,12 @@ def _moved_distances(targets, predicted, distances):
 
 
 @torch.no_grad()
-def _sample_distances(model, data, size=4096):
+def _sample_distances(model, data, pool, size=4096):
     """The 60 s earth mover's distance of the network and of "stay" on a fixed sample
     of held-out moments where the army moved: of the whole army, and of each class on
     those of the sample where it moved."""
     generator = torch.Generator(device="cpu").manual_seed(0)
-    moments = torch.randperm(data.size, generator=generator)[: size * 2].to(data.device)
+    moments = pool[torch.randperm(len(pool), generator=generator)[: size * 2].to(data.device)]
     targets = data.army_targets(moments)
     moved = 0.5 * (targets[:, 2] - targets[:, 0]).abs().sum(1) > general.MOVED
     moments = moments[moved][:size]

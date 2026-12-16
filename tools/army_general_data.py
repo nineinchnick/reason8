@@ -65,6 +65,11 @@ def main(argv=None):
         help="games without policy and army tables: the clean ones of the clean-games "
         "table in this directory, from their state tables",
     )
+    parser.add_argument(
+        "--whole-games",
+        action="store_true",
+        help="moments until the end of each game, not only up to minute 18",
+    )
     arguments = parser.parse_args(argv)
     if arguments.from_state:
         sources = StateSources(
@@ -89,7 +94,7 @@ def main(argv=None):
             continue
         started = time.monotonic()
         sources.prepare(game)
-        tables = build_game(sources, game, arguments.threads)
+        tables = build_game(sources, game, arguments.threads, arguments.whole_games)
         target.mkdir(parents=True, exist_ok=True)
         for name, frame in tables.items():
             frame.write_parquet(target / f"{name}.parquet")
@@ -313,7 +318,7 @@ def team_pings(sources, replay):
     )
 
 
-def build_game(sources, game, threads=4):
+def build_game(sources, game, threads=4, whole_games=False):
     with views_sql.temporary_database(threads=threads, memory_limit="6GB") as connection:
         vocabulary = sources.kinds["unit_def"].to_list()
         type_class = [
@@ -331,6 +336,9 @@ def build_game(sources, game, threads=4):
             "army_classes": [name for name in ARMY if name != SCOUT],
             "moment_kinds": list(MOMENT_KINDS),
         }
+        if whole_games:
+            variables["last_frame"] = variables["end_frame"] = game["until_frame"]
+        variables["winners"] = winners(sources, game)
         map_size = connection.execute(
             "select max(map_x), max(map_z) from read_parquet(?) where match_id = ?",
             [variables["teams_file"], game["match_id"]],
@@ -350,9 +358,11 @@ def build_game(sources, game, threads=4):
             return pl.from_arrow(connection.sql(query).to_arrow_table())
 
         moments = read(
-            "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, army.units "
+            "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, army.units, "
+            "list_contains(getvariable('winners')::integer[], side.ally_team) as won "
             "from candidate_moments as moment "
             "join moment_army as army using (team, frame) "
+            "join teams as side using (team) "
             "semi join game_moments as kept "
             "on kept.team = moment.team and kept.state_frame = moment.frame "
             "order by team, frame"
@@ -362,6 +372,7 @@ def build_game(sources, game, threads=4):
             pl.lit(game["map"]).alias("map"),
             pl.lit(variables["columns"], pl.Int16).alias("columns"),
             pl.lit(variables["rows"], pl.Int16).alias("rows"),
+            pl.lit(game["until_frame"], pl.Int32).alias("game_end_frame"),
         ]
         return {
             "moments": moments.with_columns(game_columns),
@@ -370,6 +381,12 @@ def build_game(sources, game, threads=4):
             "starts": read("select * from starts order by team"),
             "events": read("select * from events order by team, frame"),
         }
+
+
+def winners(sources, game):
+    """The ally teams that won the game, by its state tables (none for a draw)."""
+    found = pl.read_parquet(sources.state_file(game["replay"], "game"), columns=["winners"])
+    return [int(team) for team in found["winners"].to_list()[0] or []]
 
 
 if __name__ == "__main__":
