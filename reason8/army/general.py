@@ -193,14 +193,21 @@ def pack(
     *,
     placed_classes: int = len(CLASSES),
     unit_classes_sha256: str = "",
+    last_losing_minute: float | None = None,
 ) -> Packed:
-    """The games `matches` of a split's directory of examples as one `Packed`."""
+    """The games `matches` of a split's directory of examples as one `Packed`. With
+    `last_losing_minute`, the moments of sides that did not win end at that minute."""
     if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
         raise ValueError("Expected seven or eight placed classes")
     parts = [
         part
         for match in matches
-        if (part := _pack_game(directory / str(match), metal_spots, placed_classes)) is not None
+        if (
+            part := _pack_game(
+                directory / str(match), metal_spots, placed_classes, last_losing_minute
+            )
+        )
+        is not None
     ]
     moments = pl.concat([part.pop("moments") for part in parts])
     player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
@@ -243,6 +250,7 @@ def pack_to(
     *,
     placed_classes: int = len(CLASSES),
     unit_classes_sha256: str = "",
+    last_losing_minute: float | None = None,
 ) -> int:
     """`pack` written straight to `path` as `Packed.save` writes it, holding one game at
     a time in memory: each game is packed into a file of its own, then the games' files
@@ -253,7 +261,7 @@ def pack_to(
     pieces.mkdir(parents=True, exist_ok=True)
     moments, lengths = [], []
     for match in matches:
-        part = _pack_game(directory / str(match), metal_spots, placed_classes)
+        part = _pack_game(directory / str(match), metal_spots, placed_classes, last_losing_minute)
         if part is None:
             continue
         moments.append(part.pop("moments"))
@@ -310,8 +318,15 @@ def _offsets(counts: np.ndarray) -> np.ndarray:
     return offsets
 
 
-def _pack_game(directory: Path, metal_spots: pl.DataFrame, placed_classes: int) -> dict | None:
+def _pack_game(
+    directory: Path,
+    metal_spots: pl.DataFrame,
+    placed_classes: int,
+    last_losing_minute: float | None = None,
+) -> dict | None:
     moments = pl.read_parquet(directory / "moments.parquet").sort("team", "frame")
+    if last_losing_minute is not None:
+        moments = moments.filter(col("won") | (col("frame") <= last_losing_minute * 60 * SECOND))
     if moments.is_empty():
         return None
     starts = pl.read_parquet(directory / "starts.parquet")
@@ -492,6 +507,27 @@ class OnDevice:
         self.target_horizon = torch.from_numpy(packed.target_horizon).to(device)
         self.target_cell = torch.from_numpy(packed.target_cell).to(device)
         self.target_value = torch.from_numpy(packed.target_value).to(device)
+        self.frame = torch.from_numpy(packed.moments["frame"].to_numpy().copy()).to(device)
+        self.match_id = packed.moments["match_id"].to_numpy()
+        won = packed.moments["won"] if "won" in packed.moments.columns else None
+        self.won = torch.from_numpy(
+            won.to_numpy() if won is not None else np.zeros(self.size, bool)
+        ).to(device)
+
+    def of_first_games(self, count: int) -> torch.Tensor:
+        """Whether each moment is of the first `count` games in the packing's order."""
+        first = pl.Series(self.match_id).unique(maintain_order=True).head(count)
+        chosen = np.isin(self.match_id, first.to_numpy())
+        return torch.from_numpy(chosen).to(self.device)
+
+    def within(self, last_minute: float, first_minute: float = 0) -> torch.Tensor:
+        """The moments after `first_minute` and up to `last_minute` of their games (0:
+        to the end)."""
+        frames = self.frame
+        chosen = frames > first_minute * 60 * SECOND if first_minute else frames >= 0
+        if last_minute:
+            chosen &= frames <= last_minute * 60 * SECOND
+        return torch.nonzero(chosen).flatten()
 
     def class_targets(self, moments: torch.Tensor) -> torch.Tensor:
         """The shares of each class's metal per cell at `moments` (moments x classes x
