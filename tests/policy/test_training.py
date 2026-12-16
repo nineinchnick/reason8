@@ -1,10 +1,12 @@
 """Tests for training and scoring the neural policy, on synthetic samples."""
 
+import dataclasses
 import json
 
 import numpy as np
 import pytest
 import torch
+from torch import nn
 
 from reason8.policy import network, samples, scoring, training
 
@@ -89,6 +91,27 @@ def test_the_network_stays_small():
     )
     assert network.weights(network.Policy(shape)) < 700_000
     assert network.multiply_adds(shape) < 4_000_000
+
+
+def test_multiply_adds_count_every_remembered_and_lost_structure_the_samples_keep():
+    shape = network.Shape(
+        answers=561, unit_types=598, roles=161, numeric=502, categories=(4, 4, 17, 6, 561)
+    )
+    with_memories = dataclasses.replace(shape, memories=True)
+    encoders = network.Policy(with_memories).entities
+
+    def linear(module):
+        return sum(
+            m.in_features * m.out_features for m in module.modules() if isinstance(m, nn.Linear)
+        )
+
+    pooled = 2 * len(network.MEMORY_GROUPS) * shape.entity * shape.torso
+    expected = (
+        linear(encoders.remembered) * samples.MAX_REMEMBERED
+        + linear(encoders.lost) * samples.MAX_LOST
+        + pooled
+    )
+    assert network.multiply_adds(with_memories) - network.multiply_adds(shape) == expected
 
 
 def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
@@ -424,3 +447,119 @@ def test_export_validates_and_writes_v5_507_numeric_and_563_answers(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
+
+
+@pytest.fixture
+def v6_directory(tmp_path):
+    answers = [*ANSWERS[:-1], samples.RECLAIM_UNIT_ANSWER, samples.STAY_IDLE, "<unknown>"]
+    stay = answers.index(samples.STAY_IDLE)
+    reclaim_unit = answers.index(samples.RECLAIM_UNIT_ANSWER)
+    generator = np.random.default_rng(0)
+    for split, games in (("train", 2), ("validation", 1)):
+        for game in range(games):
+            out = tmp_path / split / f"part-{split}-{game:06d}"
+            out.mkdir(parents=True)
+            arrays = synthetic_part(40, 100 + game, generator)
+            arrays["orders_what"][:10, 0] = stay
+            arrays["orders_kind"][:10, 0] = samples.MOBILE_STAY
+            arrays["orders_what"][10:20, 2] = reclaim_unit
+            arrays["remembered_type"][:, :5] = generator.integers(0, 3, (40, 5))
+            arrays["remembered_age"][:, :5] = 120
+            arrays["lost_type"][:, :2] = 1
+            arrays["spots_level"][:, :10] = generator.integers(0, 3, (40, 10))
+            arrays["orders_area"][:, 2] = generator.integers(0, 2, 40)
+            arrays["orders_radius"][:, 2] = np.where(
+                arrays["orders_area"][:, 2] == 1, generator.integers(0, samples.RADIUS_BINS, 40), -1
+            )
+            for name, array in arrays.items():
+                np.save(out / f"{name}.npy", array)
+    built = inputs()
+    built.answers = answers
+    built.masks = [list(range(len(answers))), list(range(1, len(answers)))]
+    manifest = {
+        "built_at": "now",
+        "inputs": built.to_json(),
+        "settings": {"v5_numeric": [], "idle_numeric": ["metal"], "wreck_numeric": []},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    return tmp_path
+
+
+def test_arm_rows_leave_out_stays_and_answer_reclaim_unit_as_reclaim(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    answers = manifest["inputs"]["answers"]
+    group = {
+        "orders_what": np.array(
+            [
+                [answers.index(samples.STAY_IDLE), -1],
+                [answers.index(samples.RECLAIM_UNIT_ANSWER), 0],
+            ]
+        ),
+        "frame": np.array([1, 2]),
+    }
+    shipped = training.ArmRows(training.arm_settings(training.SHIPPED, manifest), manifest)
+    kept = shipped({name: array.copy() for name, array in group.items()})
+    np.testing.assert_array_equal(kept["frame"], [2])
+    np.testing.assert_array_equal(kept["orders_what"], [[answers.index("reclaim"), 0]])
+    new = training.ArmRows(training.arm_settings(training.NEW, manifest), manifest)
+    np.testing.assert_array_equal(new(group.copy())["orders_what"], group["orders_what"])
+
+
+def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="shipped", arm=training.SHIPPED, use_strategy=False)
+    model = training.make_model(manifest, config)
+    arm = training.arm_settings(training.SHIPPED, manifest)
+    arm_rows = training.ArmRows(arm, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    parts = training.parts_of(v6_directory, "validation")
+    names = training.array_names(True, False, arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    assert any((np.load(part / "orders_what.npy")[:, 0] == stay).any() for part in parts)
+    cached = list(
+        training.batches(
+            parts, names, 4096, np.random.default_rng(0), len(parts), False, arm_rows=arm_rows
+        )
+    )
+    device = torch.device("cpu")
+    read = training.evaluate_losses(model, parts, names, masks, device, arm_rows=arm_rows)
+    from_cache = training.evaluate_losses(
+        model, parts, names, masks, device, cached_batches=cached, arm_rows=arm_rows
+    )
+    assert read == pytest.approx(from_cache)
+    # the arm leaves out the stay_idle checkpoints, which the plain samples score
+    assert training.evaluate_losses(model, parts, names, masks, device) != pytest.approx(read)
+
+
+@pytest.mark.parametrize("arm", training.ARMS)
+def test_each_arm_trains_and_keeps_its_inputs(v6_directory, tmp_path, arm):
+    config = training.Config(name=arm, epochs=1, batch=16, warmup_steps=2, arm=arm)
+    path = training.train(v6_directory, tmp_path / "models", config, log=lambda _: None)
+    document = torch.load(path, weights_only=False)
+    shape = network.Shape.from_json(document["shape"])
+    assert shape.memories == shape.area_heads == (arm == training.NEW)
+    assert shape.numeric_dropped == ((1,) if arm == training.SHIPPED else ())
+    network.Policy(shape).load_state_dict(document["state"])
+
+
+def test_scoring_reads_each_checkpoint_as_its_arm_on_the_steps_every_arm_reads(
+    v6_directory, tmp_path
+):
+    paths = [
+        training.train(
+            v6_directory,
+            tmp_path / "models",
+            training.Config(name=arm, epochs=1, batch=16, warmup_steps=2, arm=arm),
+            log=lambda _: None,
+        )
+        for arm in training.ARMS
+    ]
+    # the validation game has 40 steps, of which 10 are idle checkpoints the shipped arm
+    # does not read
+    text = scoring.score(v6_directory, paths, "validation", rounds=20)
+    assert "1 games, 30 steps" in text
+    assert "10 idle checkpoints are left out" in text
+    for arm in training.ARMS:
+        assert f"| {arm} " in text
+    without_shipped = scoring.score(v6_directory, paths[1:], "validation", rounds=20)
+    assert "1 games, 40 steps" in without_shipped

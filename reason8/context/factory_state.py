@@ -95,6 +95,9 @@ class IdleCheckpoint:
     frame: int
     x: float
     z: float
+    #: the kind of builder (`reason8.context.builders.BUILDER_KINDS`): factories here,
+    #: mobile builders' checkpoints are made by `reason8.policy.samples`
+    builder_kind: str = "factory"
 
 
 @dataclass

@@ -51,16 +51,17 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import polars as pl
+from scipy.spatial import cKDTree
 
 from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
-from reason8.context.entities import ALLY, BUILD_SCHEMA, FREE, OWN, TAKEN_OWN, build_rows
+from reason8.context.entities import ALLY, BUILD_SCHEMA, ENEMY, FREE, OWN, TAKEN_OWN, build_rows
 from reason8.context.factory_state import (
     IDLE_SAMPLE_WEIGHT,
     STAY_IDLE,
@@ -91,17 +92,19 @@ from reason8.models.ngram import START, UNKNOWN
 from reason8.openings import clean
 from reason8.openings.dataset import _code_version
 from reason8.openings.extract import unit_role
-from reason8.paths import data_dir
-from reason8.policy import sample_scalars_sql
+from reason8.paths import data_dir, file_date
+from reason8.policy import memory_views_sql, sample_scalars_sql
+from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
-#: The folder `prepare` writes the samples to under the data directory's cache. Its
-#: samples add the five compact unfinished-build and factory-busyness scalars,
-#: factory-only ``stay_idle`` checkpoints, and the split ``reclaim_unit`` answer on top
-#: of v4.
-NAME = "policy_samples_v5"
+#: The folder `prepare` writes the samples to under the data directory's cache. On top of
+#: v5 its samples add what a team remembers (enemy structures it does not see now, its own
+#: structures it lost, the level of the extractors on each spot), its idle builders without
+#: the one a sample is for, the wreck metal it knows of, ``stay_idle`` checkpoints of idle
+#: mobile builders, and whether a job is given on an area and its radius.
+NAME = "policy_samples_v6"
 RECLAIM_UNIT_ANSWER = "reclaim_unit"
-FORMAT = "reason8.policy-samples/4"
+FORMAT = "reason8.policy-samples/5"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold
 #: 65% (8 validation games): most features are trees and rocks, and reclaims are often
@@ -114,6 +117,29 @@ SEQUENCE = 16  # orders of a batch kept, as docs/research/replay-learning.md cap
 GRID = 24
 CELL = 32
 HALF_GRID = GRID * CELL // 2
+#: Of the enemy structures the team remembers and its own it lost, the nearest to the
+#: builder: a team remembers a few hundred enemy structures late in a game, most of them
+#: wind turbines and walls, and loses a few dozen structures in five minutes of a raid.
+MAX_REMEMBERED = 64
+MAX_LOST = 32
+#: Wrecks this near to one of the team's units, or to an enemy it sees or remembers, count
+#: as near it: about the median radius of the areas players reclaim (604 map units on the
+#: validation games).
+WRECK_NEAR = 600.0
+WRECK_NUMERIC = ("wreck_metal", "wreck_metal_near_own", "wreck_metal_near_enemy")
+#: The radius of a job on an area as one of these bins, in map units: steps of about a
+#: third, from the 10th percentile of repairs (96) to the 90th of resurrections (1,872).
+RADIUS_EDGES = (100, 150, 200, 300, 400, 500, 650, 800, 1000, 1300, 1700, 2200)
+RADIUS_BINS = len(RADIUS_EDGES) + 1
+AREA_JOBS = ("reclaim", "repair", "resurrect")
+#: An idle mobile builder's ``stay_idle`` checkpoints: the first a second after it goes
+#: idle, then every 10 s while the player gives it no command in the next 10 s. Players
+#: give their rezbots the next order about 6 s after a repair, so 10 s keeps a check from
+#: leaving a builder much longer than a player's usual pause. One in `MOBILE_STAY_MOD` is
+#: kept, by a hash, with that weight.
+MOBILE_STAY_START = 30
+MOBILE_STAY_INTERVAL = 10 * 30
+MOBILE_STAY_MOD = 8
 OPENING = 10
 FACTORIES = 4
 STRATEGY_MINUTES = (10, 20)
@@ -150,7 +176,8 @@ LATE_SHARE = 1.0
     RESURRECT,
     AREA_JOB,
     UNRESOLVED_JOB,
-) = range(12)
+    MOBILE_STAY,
+) = range(13)
 ORDER_KINDS = (
     "none",
     "extractor",
@@ -164,6 +191,7 @@ ORDER_KINDS = (
     "resurrect",
     "job on an area",
     "job, target not found",
+    "leave a mobile builder idle",
 )
 #: Extractors that upgrade one already on the spot: their baseline is the nearest spot with
 #: the team's own extractor, not the nearest free one.
@@ -204,6 +232,7 @@ POLICY_COLUMNS = [
     "batch_index",
     "batch_size",
     "in_batch",
+    "area_radius",
 ]
 STEP_COLUMNS = [
     *PLAYER,
@@ -244,6 +273,17 @@ ENTITY_ARRAYS = (
 )
 #: Input order of the policy encoder in the native library (``ai/native/Policy.h``).
 ENCODER_INPUTS = (*VECTOR_ARRAYS, *ENTITY_ARRAYS)
+MEMORY_ARRAYS = (
+    "remembered_type",
+    "remembered_dx",
+    "remembered_dz",
+    "remembered_age",
+    "lost_type",
+    "lost_dx",
+    "lost_dz",
+    "lost_age",
+    "spots_level",
+)
 
 
 def cache_dir(name: str = NAME) -> Path:
@@ -322,7 +362,12 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
             categorical[entry.name] = list(entry.categories)
         else:
             numeric.append(entry.name)
-    for name in (*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC):
+    for name in (
+        *V5_NUMERIC,
+        *GLOBAL_AWARENESS_NUMERIC,
+        *memory_views_sql.IDLE_SCALARS,
+        *WRECK_NUMERIC,
+    ):
         if name not in numeric:
             numeric.append(name)
     manifest = json.loads((policy_dir / "manifest.json").read_text())
@@ -343,15 +388,23 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         .select("game", "builder_unit")
         .iter_rows()
     )
+    stay_keys = set(
+        builder_types.filter(
+            pl.col("builder_kind").is_in([builders.COMMANDER, builders.CONSTRUCTION])
+            | ((pl.col("builder_kind") == builders.OTHER_BUILDER) & pl.col("can_resurrect"))
+        )
+        .select("game", "builder_unit")
+        .iter_rows()
+    )
     reclaim_idx = index.get("reclaim")
     reclaim_unit_idx = index[RECLAIM_UNIT_ANSWER]
     table = builders.answers_of(builder_types).sort("game", "builder_unit")
     rows: dict[tuple[int, ...], int] = {}
     for game, unit, options in table.iter_rows():
         allowed_set = {index[option] for option in options if option in index}
-        if (game, unit) in factory_keys:
+        if (game, unit) in factory_keys or (game, unit) in stay_keys:
             allowed_set.add(index[STAY_IDLE])
-        elif (
+        if (
             (game, unit) in reclaim_unit_keys
             and reclaim_idx is not None
             and reclaim_idx in allowed_set
@@ -373,6 +426,18 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         mask_index=mask_index,
         extractors=list(manifest["extractors"]),
         maps=maps,
+    )
+
+
+def whole_queue_emptied(path: Path) -> pl.DataFrame:
+    """Each row of the ``queues`` table at `path` (``frame``, ``unit_id``) with whether
+    the unit's whole queue is empty after it. A row is a change, and one that drops a
+    finished order adds none while others may still wait."""
+    queues = pl.read_parquet(
+        path, columns=["replay", "frame", "unit_id", "change", "dropped", "orders"]
+    )
+    return queues.select(
+        "frame", "unit_id", (state_tables.queue_lengths(queues) == 0).alias("empty")
     )
 
 
@@ -467,6 +532,15 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "spots_dz": np.zeros((count, MAX_SPOTS), np.int16),
         "spots_metal": np.zeros((count, MAX_SPOTS), np.float16),
         "spots_state": np.full((count, MAX_SPOTS), -1, np.int8),
+        "spots_level": np.zeros((count, MAX_SPOTS), np.int8),
+        "remembered_type": np.full((count, MAX_REMEMBERED), -1, np.int16),
+        "remembered_dx": np.zeros((count, MAX_REMEMBERED), np.int16),
+        "remembered_dz": np.zeros((count, MAX_REMEMBERED), np.int16),
+        "remembered_age": np.zeros((count, MAX_REMEMBERED), np.uint16),
+        "lost_type": np.full((count, MAX_LOST), -1, np.int16),
+        "lost_dx": np.zeros((count, MAX_LOST), np.int16),
+        "lost_dz": np.zeros((count, MAX_LOST), np.int16),
+        "lost_age": np.zeros((count, MAX_LOST), np.uint16),
         "orders_what": np.full(sequence, -1, np.int16),
         "orders_kind": np.zeros(sequence, np.int8),
         "orders_target": np.full(sequence, -1, np.int16),
@@ -479,6 +553,8 @@ def _empty(count: int) -> dict[str, np.ndarray]:
         "orders_has_place": np.zeros(sequence, np.uint8),
         "orders_stop": np.full(sequence, -1, np.int8),
         "orders_baseline": np.full(sequence, -1, np.int8),
+        "orders_area": np.full(sequence, -1, np.int8),
+        "orders_radius": np.full(sequence, -1, np.int8),
         "batch_size": np.zeros(count, np.int16),
         "sample_weight": np.ones(count, np.float32),
     }
@@ -561,6 +637,69 @@ def entity_arrays(
     return EntitySlots(chosen_units, unit_slot, feature_slot, spot_slot, count)
 
 
+def memory_arrays(
+    memories: memory_views_sql.Memories,
+    centre: tuple[float, float],
+    arrays: dict[str, np.ndarray],
+    sample: int,
+) -> None:
+    """Fill the memory arrays of row `sample` of `arrays`: the `MAX_REMEMBERED` remembered
+    enemy structures and the `MAX_LOST` lost own ones nearest to `centre`, and every metal
+    spot's extractor level (in the order of the spots of `entity_arrays`)."""
+    for group, rows, limit in (
+        ("remembered", memories.remembered, MAX_REMEMBERED),
+        ("lost", memories.lost, MAX_LOST),
+    ):
+        chosen = _nearest(rows["x"].astype(np.float32), rows["z"].astype(np.float32), centre, limit)
+        count = chosen.size
+        arrays[f"{group}_type"][sample, :count] = rows["type"][chosen]
+        arrays[f"{group}_dx"][sample, :count] = _clip16(rows["x"][chosen] - centre[0])
+        arrays[f"{group}_dz"][sample, :count] = _clip16(rows["z"][chosen] - centre[1])
+        arrays[f"{group}_age"][sample, :count] = np.minimum(
+            rows["age"][chosen] // GAME_SPEED, np.iinfo(np.uint16).max
+        )
+    count = min(memories.spot_levels.size, MAX_SPOTS)
+    arrays["spots_level"][sample, :count] = memories.spot_levels[:count]
+
+
+def wreck_metal(view, memories: memory_views_sql.Memories) -> tuple[float, float, float]:
+    """The metal in the wrecks of `view` (`WRECK_NUMERIC`): all of it, in those within
+    `WRECK_NEAR` of one of the team's own units, and in those within it of an enemy the
+    team sees, has on radar or remembers. Every team sees every feature (BAR's
+    ``featureVisibility``), so every wreck is one the team knows of."""
+    features, units = view.features, view.units
+    wreck = features["wreck_of"] >= 0
+    metal = features["metal"][wreck].astype(np.float64)
+    if metal.size == 0:
+        return 0.0, 0.0, 0.0
+    places = np.column_stack([features["x"][wreck], features["z"][wreck]]).astype(np.float64)
+    own = units["side"] == OWN
+    enemy = units["side"] == ENEMY
+    enemies = np.concatenate(
+        [
+            np.column_stack([units["x"][enemy], units["z"][enemy]]),
+            np.column_stack([memories.remembered["x"], memories.remembered["z"]]),
+        ]
+    ).astype(np.float64)
+    return (
+        float(metal.sum()),
+        float(metal[_within(places, np.column_stack([units["x"][own], units["z"][own]]))].sum()),
+        float(metal[_within(places, enemies)].sum()),
+    )
+
+
+def _within(places: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Whether each of `places` is within `WRECK_NEAR` of one of `others`."""
+    if others.shape[0] == 0:
+        return np.zeros(places.shape[0], bool)
+    distance, _ = cKDTree(others.astype(np.float64)).query(places, k=1)
+    return distance <= WRECK_NEAR
+
+
+def radius_bin(radius: float) -> int:
+    return bisect.bisect_right(RADIUS_EDGES, radius)
+
+
 def game_samples(
     steps: pl.DataFrame,
     orders: pl.DataFrame,
@@ -569,9 +708,11 @@ def game_samples(
     type_moves: np.ndarray,
     arrays: dict[str, np.ndarray],
     offset: int,
+    memories: memory_views_sql.MemoryViews | None = None,
 ) -> None:
     """Fill the rows `offset` onwards of `arrays` with the samples of one game's `steps`
-    (sorted as stored), from its policy-table `orders` (order view) and its entities."""
+    (sorted as stored), from its policy-table `orders` (order view), its entities and what
+    its teams remember (`memories`; none without)."""
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
     unknown = answer_index[UNKNOWN]
     extractors = set(inputs.extractors)
@@ -606,6 +747,8 @@ def game_samples(
             )
 
         slots = entity_arrays(view, centre, type_moves, arrays, sample)
+        if memories is not None:
+            memory_arrays(memories.at(*key), centre, arrays, sample)
         chosen_units, count = slots.units, slots.spots
         unit_slot, feature_slot, spot_slot = slots.unit_slot, slots.feature_slot, slots.spot_slot
 
@@ -661,6 +804,11 @@ def game_samples(
             arrays["orders_what"][sample, step] = answer_index.get(answer_name, unknown)
             arrays["orders_kind"][sample, step] = kind
             arrays["orders_stop"][sample, step] = int(row["in_batch"] >= row["batch_size"] - 1)
+            if row["kind"] == "job" and row["job"] in AREA_JOBS:
+                on_area = row["job_target"] == "area"
+                arrays["orders_area"][sample, step] = int(on_area)
+                if on_area and row["area_radius"] is not None:
+                    arrays["orders_radius"][sample, step] = radius_bin(float(row["area_radius"]))
             where: tuple[float, float] | None = None
             if row["kind"] == "structure" and row["place_x"] is not None:
                 where = (float(row["place_x"]), float(row["place_z"]))
@@ -685,7 +833,7 @@ def game_samples(
                 baseline = int(
                     row["spot"] is not None and found >= 0 and spots["spot"][found] == row["spot"]
                 )
-            elif kind == STRUCTURE and where is not None:
+            elif kind in (STRUCTURE, AREA_JOB) and where is not None:
                 valid[ANCHOR_PREVIOUS] = previous is not None
                 if previous is not None:
                     anchors_x[ANCHOR_PREVIOUS], anchors_z[ANCHOR_PREVIOUS] = previous
@@ -744,9 +892,12 @@ def idle_checkpoint_samples(
     arrays: dict[str, np.ndarray],
     sample_offset: int,
     idle: IdleRows,
+    builder_orders: pl.DataFrame | None = None,
+    memories: memory_views_sql.MemoryViews | None = None,
 ) -> None:
-    """Fill entity, order, vector, and metadata arrays for one game's idle-factory
-    checkpoints (`STAY_IDLE`)."""
+    """Fill entity, order, vector, and metadata arrays for one game's checkpoints of idle
+    factories and idle mobile builders (`STAY_IDLE`). A mobile builder's previous answer
+    comes from `builder_orders` (`builder_answers`), a factory's from `factory_orders`."""
     if not checkpoints:
         return
     answer_index = {answer: position for position, answer in enumerate(inputs.answers)}
@@ -757,7 +908,11 @@ def idle_checkpoint_samples(
         for name, values in inputs.categorical.items()
     ]
     kind_index = {kind: position for position, kind in enumerate(BUILDER_KINDS)}
-    factory_kind_idx = kind_index[builders.FACTORY]
+    mobile_kinds = {
+        memory_views_sql.RESURRECTOR: builders.OTHER_BUILDER,
+        builders.COMMANDER: builders.COMMANDER,
+        builders.CONSTRUCTION: builders.CONSTRUCTION,
+    }
     map_index = {name: position for position, name in enumerate(inputs.maps)}
 
     # Precompute unit_type index -> (role_done_col, role_building_col, builder_kind, build_power).
@@ -829,6 +984,10 @@ def idle_checkpoint_samples(
         ):
             factory_prev_frames.setdefault(int(fid), []).append(int(frame))
             factory_prev_answers.setdefault(int(fid), []).append(str(unit))
+    if builder_orders is not None and builder_orders.height > 0:
+        for unit_id, (frames, answers) in builder_answers(builder_orders).items():
+            factory_prev_frames[unit_id] = frames
+            factory_prev_answers[unit_id] = answers
 
     scalar_names = [name for name in scalars.columns if name in numeric_index]
     scalar_columns = [numeric_index[name] for name in scalar_names]
@@ -850,13 +1009,22 @@ def idle_checkpoint_samples(
             views = {key: game.at(*key)}
         view = views[key]
         units = view.units
+        factory = checkpoint.builder_kind == builders.FACTORY
+        builder_kind = builders.FACTORY if factory else mobile_kinds[checkpoint.builder_kind]
+        centre = (checkpoint.x, checkpoint.z)
+        if not factory:
+            here = np.flatnonzero(units["unit_id"] == checkpoint.unit_id)
+            if here.size:
+                centre = (float(units["x"][here[0]]), float(units["z"][here[0]]))
 
-        entity_arrays(view, (checkpoint.x, checkpoint.z), type_moves, arrays, sample)
+        entity_arrays(view, centre, type_moves, arrays, sample)
+        if memories is not None:
+            memory_arrays(memories.at(*key), centre, arrays, sample)
         arrays["orders_what"][sample, 0] = stay_idle_idx
-        arrays["orders_kind"][sample, 0] = FACTORY
+        arrays["orders_kind"][sample, 0] = FACTORY if factory else MOBILE_STAY
         arrays["orders_stop"][sample, 0] = 1
         arrays["batch_size"][sample] = 1
-        arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT
+        arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT if factory else MOBILE_STAY_MOD
 
         # Order history strictly before checkpoint.frame without polluting normal steps.
         frames_list = player_frames.get(slot, [])
@@ -896,7 +1064,7 @@ def idle_checkpoint_samples(
         if time_s_col >= 0:
             num_row[time_s_col] = checkpoint.frame / GAME_SPEED
         if builder_moves_col >= 0:
-            num_row[builder_moves_col] = 0.0
+            num_row[builder_moves_col] = 0.0 if factory else 1.0
         if builder_bp_col >= 0:
             num_row[builder_bp_col] = builder_info.get(checkpoint.builder_unit, ("factory", 0.0))[1]
         static = player_static.get(slot, {})
@@ -937,7 +1105,7 @@ def idle_checkpoint_samples(
             "position": static.get("position"),
             "role": static.get("role"),
             "previous_1": prev_1,
-            "builder_kind": builders.FACTORY,
+            "builder_kind": builder_kind,
             "builder_role": unit_role(checkpoint.builder_unit),
             "builder_previous": builder_prev,
         }
@@ -955,10 +1123,28 @@ def idle_checkpoint_samples(
         idle.metadata["mask"][idle_row] = inputs.mask_index.get(
             f"{game_version}|{checkpoint.builder_unit}", 0
         )
-        idle.metadata["builder_kind"][idle_row] = factory_kind_idx
+        idle.metadata["builder_kind"][idle_row] = kind_index[builder_kind]
         idle.metadata["map"][idle_row] = map_index.get(static.get("map"), -1)
         idle.metadata["in_opening"][idle_row] = 0
         idle.metadata["clicked"][idle_row] = 1
+
+
+def builder_answers(builder_orders: pl.DataFrame) -> dict[int, tuple[list[int], list[str]]]:
+    """The frames and answers of the orders each mobile builder of `builder_orders`
+    (``player_slot``, ``decision_index``, ``frame``, ``builder_id``, ``answer``) got, in
+    the order `reason8.context.builders.with_builder_history` gives the steps their
+    builder's previous answer: by frame, then player and decision."""
+    found: dict[int, tuple[list[int], list[str]]] = {}
+    for unit_id, frame, answer in (
+        builder_orders.filter(pl.col("builder_id").is_not_null(), pl.col("answer").is_not_null())
+        .sort("frame", "player_slot", "decision_index")
+        .select("builder_id", "frame", "answer")
+        .iter_rows()
+    ):
+        frames, answers = found.setdefault(int(unit_id), ([], []))
+        frames.append(int(frame))
+        answers.append(str(answer))
+    return found
 
 
 def strategy_arrays(
@@ -1082,6 +1268,37 @@ def _keep_late_idle(match_id: int, team: int, unit_id: int, frame: int, late_sha
     return (int.from_bytes(digest, "little") % 1_000_000) < int(late_share * 1_000_000)
 
 
+def moment_scalars(
+    rows: pl.DataFrame,
+    game,
+    memories: memory_views_sql.MemoryViews,
+    type_moves: np.ndarray,
+    metal_costs: np.ndarray,
+    armed: np.ndarray,
+) -> pl.DataFrame:
+    """For each of a game's sample `rows` (``state_frame``, ``team``), the numbers of its
+    team's view that do not depend on the builder: `WRECK_NUMERIC`, and the metal value of
+    its finished armed mobile units (``army_metal``), which only the reports read. A row
+    without a state frame has zeros."""
+    found: dict[tuple[int, int] | None, tuple[float, ...]] = {None: (0.0,) * 4}
+    keys = [
+        None if frame is None else (int(frame), int(team))
+        for frame, team in rows.select("state_frame", "team").iter_rows()
+    ]
+    for key in keys:
+        if key in found:
+            continue
+        view = game.at(*key)
+        units = view.units
+        types = np.clip(units["type"], 0, type_moves.size - 1)
+        army = (units["side"] == OWN) & units["finished"] & type_moves[types] & armed[types]
+        army_metal = float(metal_costs[types[army]].sum())
+        found[key] = (*wreck_metal(view, memories.at(*key)), army_metal)
+    return pl.DataFrame(
+        [found[key] for key in keys], schema=[*WRECK_NUMERIC, "army_metal"], orient="row"
+    ).cast(pl.Float64)
+
+
 def part_samples(
     part: Path,
     policy_dir: Path,
@@ -1093,14 +1310,18 @@ def part_samples(
     sql_memory: str = SQL_MEMORY,
     states: Path | None = None,
     content_dir: Path | None = None,
+    replay_tables_dir: Path | None = None,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
     directory `out` as one NumPy file per array; their count and how long it took. The
     training split keeps the steps after `LATE_FRAME` at `late_share` (`kept_steps`). What
     a team had at each step comes from DuckDB, `GAMES_PER_RUN` games at a time, with
-    `sql_threads` threads and `sql_memory` of memory, and the build progress of its
-    structures from the state tables in `states` (by default `state_dir`)."""
+    `sql_threads` threads and `sql_memory` of memory, the build progress of its
+    structures from the state tables in `states` (by default `state_dir`), and the
+    commands that end its builders' idle stretches from the replay tables in
+    `replay_tables_dir` (by default `reason8.replays.tables.tables_dir`)."""
     states = states or state_dir()
+    replay_tables_dir = replay_tables_dir or replay_tables.tables_dir()
     content = content_dir or (data_dir() / "bar")
     started = time.monotonic()
     part_schema = pl.scan_parquet(part).collect_schema().names()
@@ -1127,6 +1348,11 @@ def part_samples(
     factory_orders = (
         policy_scan.filter(pl.col("kind") == "factory")
         .select("match_id", "player_slot", "frame", "builder_id", "unit", "count")
+        .collect()
+    )
+    mobile_orders = (
+        policy_scan.filter(pl.col("kind") != "factory")
+        .select("match_id", "player_slot", "decision_index", "frame", "builder_id", "answer")
         .collect()
     )
     game_meta = {
@@ -1157,6 +1383,23 @@ def part_samples(
         for (match_id,), group in steps.group_by("match_id")
     }
     idle_moment_rows: list[tuple[int, int, int, int]] = []
+    stretches_by_game: dict[int, pl.DataFrame] = {}
+    destroyed_by_game: list[pl.DataFrame] = []
+    # a directory of this chunk's own: the workers' databases must not share one
+    temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
+    temporary.mkdir(parents=True, exist_ok=True)
+    connection = views_sql.connect(sql_threads, sql_memory, temporary)
+    replays = [str(game_meta[match_id]["replay"]) for match_id in games]
+    days = [file_date(name) for name in replays]
+    dated = bool(days) and None not in days
+    replay_source = replay_tables.open_source(
+        replay_tables_dir,
+        since=min(days) if dated else None,
+        until=max(days) + timedelta(days=1) if dated else None,
+        replays=replays,
+        tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
+        log=lambda _: None,
+    )
     for match_id in games:
         meta = game_meta[match_id]
         replay = str(meta["replay"])
@@ -1185,15 +1428,46 @@ def part_samples(
         )
         timelines[match_id] = timeline
         human_players = players_by_game.get(match_id, set())
+        destroyed_by_game.append(
+            events_df.filter(pl.col("kind") == "destroyed").select(
+                pl.lit(match_id, pl.Int64).alias("match_id"), "unit_id", "frame", "reclaimed"
+            )
+        )
+        game_types = builder_types_table.filter(pl.col("game") == game_ver)
+        idle_kinds = memory_views_sql.idle_builder_kinds(builder_types_table, game_ver)
+        stretches = memory_views_sql.idle_builders(
+            connection,
+            events_df,
+            whole_queue_emptied(state_tables.table_path(stem, "queues")),
+            memory_views_sql.builder_commands(
+                replay_source,
+                replay,
+                events_df.filter(
+                    pl.col("unit_def").cast(pl.String).is_in(idle_kinds["unit_def"].implode())
+                )["unit_id"].unique(),
+            ),
+            idle_kinds,
+            until_frame,
+        )
+        stretches_by_game[match_id] = stretches
+        mobile = memory_views_sql.stay_checkpoints(
+            stretches,
+            replay,
+            dict(game_types.select("unit_def", "builder_unit").iter_rows()),
+            start=MOBILE_STAY_START,
+            interval=MOBILE_STAY_INTERVAL,
+            keep_one_in=MOBILE_STAY_MOD,
+        )
         checkpoints = [
             cp
-            for cp in timeline.idle_checkpoints(replay, subsample=True)
+            for cp in [*timeline.idle_checkpoints(replay, subsample=True), *mobile]
             if cp.team in human_players
             and (
                 split != "train"
                 or _keep_late_idle(match_id, cp.team, cp.unit_id, cp.frame, late_share)
             )
         ]
+        checkpoints.sort(key=lambda item: (item.team, item.frame, item.unit_id))
         idle_by_game[match_id] = checkpoints
         if checkpoints:
             resources_by_game[match_id] = pl.read_parquet(
@@ -1238,11 +1512,9 @@ def part_samples(
     normal_count = steps.height
     idle_count = sum(len(cps) for cps in idle_by_game.values())
     total_count = normal_count + idle_count
-    # a directory of this chunk's own: the workers' databases must not share one
-    temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
-    temporary.mkdir(parents=True, exist_ok=True)
-    connection = views_sql.connect(sql_threads, sql_memory, temporary)
+    destroyed = pl.concat(destroyed_by_game)
     arrays = _empty(total_count)
+    arrays["army_metal"] = np.zeros(total_count, np.float32)
     step_scalars: list[pl.DataFrame] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
@@ -1280,22 +1552,53 @@ def part_samples(
                 dataset.extractors,
                 game_builds(policy_dir, states, split, together),
             )
-            team_views_sql.run_queries(connection)
+            memory_views_sql.load_memory_tables(
+                connection,
+                policy_dir,
+                split,
+                together,
+                destroyed.filter(pl.col("match_id").is_in(together)),
+                dataset.vocabulary,
+                dataset.extractors,
+            )
+            team_views_sql.run_queries(connection, observed=memory_views_sql.OBSERVED_QUERIES)
+            memory_views_sql.run_memory_queries(connection)
         game = team_views_sql.GameViews(connection, mid)
+        memories = memory_views_sql.MemoryViews(connection, mid, game.spots["spot"].size)
         game_ver = str(game_meta[mid]["game"])
         costs = unit_metal_costs(content, game_ver, inputs.unit_types)
         can_fly, armed = unit_awareness_traits(content, game_ver, inputs.unit_types)
         enemy_types_by_id = visible_enemy_types(content, game_ver, inputs.unit_types)
+        game_rows = sample_rows.filter(pl.col("match_id") == mid)
         scalars = sample_scalars_sql.game_scalars(
             connection,
             mid,
-            sample_rows.filter(pl.col("match_id") == mid),
+            game_rows,
             sample_scalars_sql.unit_traits(type_moves, costs, can_fly, armed, enemy_types_by_id),
             timelines[mid],
             resources_by_game.get(mid),
         )
+        idle_now = memory_views_sql.idle_scalars(connection, stretches_by_game[mid])
+        moment_numbers = moment_scalars(game_rows, game, memories, type_moves, costs, armed)
+        scalars = scalars.with_columns(
+            [
+                *idle_now.select(*memory_views_sql.IDLE_SCALARS).get_columns(),
+                *moment_numbers.select(*WRECK_NUMERIC, "army_metal").get_columns(),
+            ]
+        )
+        arrays["army_metal"][offset : offset + game_steps.height] = (
+            moment_numbers["army_metal"].head(game_steps.height).to_numpy()
+        )
+        arrays["army_metal"][normal_count + idle_offset :][: len(idle_by_game[mid])] = (
+            moment_numbers["army_metal"].slice(game_steps.height).to_numpy()
+        )
         step_scalars.append(
-            scalars.head(game_steps.height).select(*V5_NUMERIC, *GLOBAL_AWARENESS_NUMERIC)
+            scalars.head(game_steps.height).select(
+                *V5_NUMERIC,
+                *GLOBAL_AWARENESS_NUMERIC,
+                *memory_views_sql.IDLE_SCALARS,
+                *WRECK_NUMERIC,
+            )
         )
         game_samples(
             game_steps,
@@ -1305,6 +1608,7 @@ def part_samples(
             type_moves,
             arrays,
             offset,
+            memories,
         )
         offset += game_steps.height
         checkpoints = idle_by_game[mid]
@@ -1328,9 +1632,11 @@ def part_samples(
                     metadata=idle_meta,
                     idle_offset=idle_offset,
                 ),
+                builder_orders=mobile_orders.filter(pl.col("match_id") == mid),
+                memories=memories,
             )
             idle_offset += len(checkpoints)
-        del game
+        del game, memories
     connection.close()
     shutil.rmtree(temporary, ignore_errors=True)
 
@@ -1459,18 +1765,21 @@ def prepare(
     states: Path | None = None,
     content_dir: Path | None = None,
     clean_games: Path | None = None,
+    games: set[int] | None = None,
     *,
     verified_chunks: bool = False,
+    replay_tables_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Write the samples of the clean players (by the clean-games table `clean_games`, by
     default `reason8.openings.clean.dataset_dir`) of every split of the decision table
     `table_dir` and the policy table `policy_dir` to `out`, with the inputs of
     `inputs_file` (by default the definition the models share), using `workers`
-    processes; the manifest written next to them. The
+    processes; the manifest written next to them; with `games`, only those games. The
     training split keeps its steps after `LATE_FRAME` at `late_share`. Each process has
     `sql_threads` threads and `sql_memory` of memory for DuckDB besides. The build progress
     of structures comes from the state tables in `states` (by default `state_dir`), those
-    the policy table was built from.
+    the policy table was built from, and the replays' commands from the replay tables in
+    `replay_tables_dir`.
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
@@ -1484,7 +1793,7 @@ def prepare(
     type_moves = type_moves_of(policy_dir, inputs.unit_types)
     scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"
     kept_players = check_player_selection(
-        policy_dir, out, steps_dir=scratch, clean_games=clean_games
+        policy_dir, out, steps_dir=scratch, clean_games=clean_games, games=games
     )
     kept_games = {match_id for match_id, _ in kept_players}
     log(f"{len(kept_players)} clean players in {len(kept_games)} games")
@@ -1533,6 +1842,7 @@ def prepare(
                     sql_memory,
                     states,
                     content_dir,
+                    replay_tables_dir,
                 )
             )
         for future in futures:
@@ -1580,6 +1890,19 @@ def prepare(
             "v5_numeric": list(V5_NUMERIC),
             "enemy_disguises": True,
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
+            "idle_numeric": list(memory_views_sql.IDLE_SCALARS),
+            "wreck_numeric": list(WRECK_NUMERIC),
+            "wreck_near": WRECK_NEAR,
+            "max_remembered": MAX_REMEMBERED,
+            "max_lost": MAX_LOST,
+            "lost_frames": memory_views_sql.LOST_FRAMES,
+            "radius_edges": list(RADIUS_EDGES),
+            "mobile_stay": {
+                "start_offset_frames": MOBILE_STAY_START,
+                "interval_frames": MOBILE_STAY_INTERVAL,
+                "subsample_mod": MOBILE_STAY_MOD,
+                "sample_weight": MOBILE_STAY_MOD,
+            },
             "stay_idle": {
                 "start_offset_frames": factory_state.IDLE_START_OFFSET,
                 "interval_frames": factory_state.IDLE_INTERVAL,
@@ -1626,8 +1949,11 @@ def check_player_selection(
     *,
     steps_dir: Path | None = None,
     clean_games: Path | None = None,
+    games: set[int] | None = None,
 ) -> set[tuple[int, int]]:
     table_games = pl.read_parquet(policy_dir / "games.parquet", columns=["match_id"])["match_id"]
+    if games is not None:
+        table_games = table_games.filter(table_games.is_in(list(games)))
     players = clean.clean_player_keys(table_games, resimulated=True, directory=clean_games)
     selection = hashlib.sha256(json.dumps(sorted(players)).encode()).hexdigest()
     _check_selection(out, selection)

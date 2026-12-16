@@ -23,6 +23,7 @@ Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -83,11 +84,22 @@ def predict(
     keep_strategy: float = 1.0,
     batch: int = 4096,
     strategies: Mapping[str, np.ndarray] | None = None,
+    arm: training.ArmSettings | None = None,
+    manifest: Mapping[str, Any] | None = None,
+    read: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """What `model` gives on every sample of `parts`, in their order; with `strategies`
     (arrays of the strategy for every sample, `drawn_strategies`) in place of the
-    samples' own."""
-    names = training.array_names(model.shape.use_entities, model.shape.use_strategy)
+    samples' own. With the `arm` the model was trained with (and the samples'
+    `manifest`), it reads the inputs and answers that arm reads, of every sample, and
+    returns those of the samples `read` (`read_by_every_arm`)."""
+    arm = arm or training.ArmSettings()
+    names = training.array_names(model.shape.use_entities, model.shape.use_strategy, arm)
+    arm_rows = (
+        training.ArmRows(dataclasses.replace(arm, stay=True), manifest)
+        if manifest is not None
+        else None
+    )
     names = list(dict.fromkeys([*names, "what"]))
     found: dict[str, list[np.ndarray]] = {}
 
@@ -97,7 +109,9 @@ def predict(
     generator = np.random.default_rng(0)
     first = 0
     with torch.no_grad(), training.autocast(device):
-        for cpu in training.batches(parts, names, batch, generator, 1, shuffle=False):
+        for cpu in training.batches(
+            parts, names, batch, generator, 1, shuffle=False, arm_rows=arm_rows
+        ):
             count = cpu["what"].shape[0]
             if strategies is not None:
                 for name, array in strategies.items():
@@ -169,11 +183,26 @@ def predict(
             keep("place_x", point[..., 0])
             keep("place_z", point[..., 1])
             keep("anchor_top", anchor)
-    return {name: np.concatenate(values) for name, values in found.items()}
+    joined = {name: np.concatenate(values) for name, values in found.items()}
+    if read is None:
+        return joined
+    return {name: values[read] for name, values in joined.items()}
 
 
 def held_out_meta(parts: Sequence[Path]) -> dict[str, np.ndarray]:
     return training.load_parts(parts, META)
+
+
+def read_by_every_arm(
+    parts: Sequence[Path], arms: Sequence[training.ArmSettings], manifest: Mapping[str, Any]
+) -> np.ndarray:
+    """Which samples of `parts` every one of `arms` reads, so that the models are
+    scored on the same steps: an arm without ``stay_idle`` leaves out the checkpoints."""
+    orders_what = training.load_parts(parts, ["orders_what"])["orders_what"]
+    read = np.ones(len(orders_what), bool)
+    for arm in arms:
+        read &= training.ArmRows(arm, manifest).kept(orders_what)
+    return read
 
 
 def drawn_strategies(
@@ -243,9 +272,13 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     manifest = json.loads((directory / "manifest.json").read_text())
     unknown = manifest["inputs"]["answers"].index("<unknown>")
-    masks = training.mask_table(manifest, device)
     parts = training.parts_of(directory, split)
-    meta = held_out_meta(parts)
+    arms = [
+        training.checkpoint_arm(torch.load(path, map_location="cpu", weights_only=False), manifest)
+        for path in paths
+    ]
+    read = read_by_every_arm(parts, arms, manifest)
+    meta = {name: values[read] for name, values in held_out_meta(parts).items()}
     match_ids = meta["match_id"]
     known = meta["what"] != unknown
     every = np.ones(len(match_ids), bool)
@@ -257,19 +290,21 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
     models: dict[str, dict[str, Any]] = {}
     drawn: dict[str, np.ndarray] | None = None
     what: dict[str, Scores] = {}
-    for path in paths:
+    for path, arm in zip(paths, arms, strict=True):
         model, document = training.load(path, device)
-        found = predict(model, parts, masks, device)
+        masks = training.mask_table(manifest, device, arm)
+        read_as_arm = {"arm": arm, "manifest": manifest, "read": read}
+        found = predict(model, parts, masks, device, **read_as_arm)
         found["what_rank"] = np.where(known, found["what_rank"], 10**6)
         what[path.stem] = what_scores(meta, found)
         if model.shape.use_strategy:
-            dropped = predict(model, parts, masks, device, keep_strategy=0.0)
+            dropped = predict(model, parts, masks, device, keep_strategy=0.0, **read_as_arm)
             dropped["what_rank"] = np.where(known, dropped["what_rank"], 10**6)
             what[f"{path.stem}, strategy not shown"] = what_scores(meta, dropped)
             if drawn is None:
                 position = list(manifest["inputs"]["categorical"]).index("position")
                 drawn = drawn_strategies(parts, position)
-            other = predict(model, parts, masks, device, strategies=drawn)
+            other = predict(model, parts, masks, device, strategies=drawn, **read_as_arm)
             other["what_rank"] = np.where(known, other["what_rank"], 10**6)
             what[f"{path.stem}, strategy of another player"] = what_scores(meta, other)
         models[path.stem] = {"document": document, "found": found, "model": model.shape}
@@ -280,7 +315,13 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
         f"Samples `{directory.name}` built {manifest['built_at']}; scored on the {split} "
         f"split: {len(np.unique(match_ids))} games, {len(match_ids)} steps (order view). "
         f"Intervals are 95%, from {rounds} draws of whole games; differences are paired. "
-        "The answer is masked to what the builder can give (ADR 0007).",
+        "The answer is masked to what the builder can give (ADR 0007)."
+        + (
+            f" {int((~read).sum())} idle checkpoints are left out: a model's training did "
+            "not read them."
+            if not read.all()
+            else ""
+        ),
         "",
         "## The answer of the step",
         "",

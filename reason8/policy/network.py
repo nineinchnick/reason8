@@ -33,7 +33,18 @@ with the previous order of the batch (its answer and where it was) and gives:
     for any other structure, a pointer at an anchor (the builder, the previous order, a
     unit of the team or its allies, a spot), a cell of the grid around it and a facing;
 ``stop``
-    whether this is the last order of the batch.
+    whether this is the last order of the batch;
+``area``, ``radius``
+    with `Shape.area_heads`, for a reclaim, repair or resurrection whether it is given on
+    an area rather than one target, and the area's radius as one of
+    `samples.RADIUS_BINS`; its middle is a place, as a structure's.
+
+With `Shape.memories` the enemy structures the team remembers and its own structures it
+lost recently are encoded one by one as well and pooled as two more groups; they do not
+attend and cannot be pointed at. With `Shape.spot_levels` a metal spot's encoding knows
+the level of the extractor on it. The numbers of the vector listed in
+`Shape.numeric_dropped` are set to their mean, so that a network can be trained without
+some of the inputs of the samples.
 
 The heads after ``what`` are given the answer (in training the player's, in the game the
 one drawn), and ``cell`` the anchor.
@@ -53,6 +64,8 @@ from reason8.policy import samples
 DISTANCE_SCALE = 1000.0  # map units: offsets are given in thousands
 TASKS = 8  # `WORK_TASKS` and none
 SPOT_STATES = 4
+SPOT_LEVELS = 3  # none, an extractor, an upgraded one
+MEMORY_GROUPS = ("remembered", "lost")
 FACINGS = 4
 NEGATIVE = -1e9
 #: The squared distance of an entity that is not there, beyond every one that is.
@@ -94,10 +107,21 @@ class Shape:
     attention_nearest: int = 0  # entities nearest to the builder that attend (0: all)
     attention_spots: int = 0  # of those, the metal spots nearest to the builder at least
     scaled_pointers: bool = False
+    memories: bool = False
+    spot_levels: bool = False
+    area_heads: bool = False
+    numeric_dropped: tuple[int, ...] = ()
 
     def to_json(self) -> dict:
         document = asdict(self)
         # files of policies without these stay as they were
+        for name in ("memories", "spot_levels", "area_heads"):
+            if not document[name]:
+                del document[name]
+        if not self.numeric_dropped:
+            del document["numeric_dropped"]
+        else:
+            document["numeric_dropped"] = list(self.numeric_dropped)
         if self.attention_layers == 0:
             del document["attention_layers"], document["attention_heads"]
         if self.attention_nearest == 0:
@@ -129,6 +153,7 @@ class Shape:
     def from_json(cls, document: Mapping) -> Shape:
         values = dict(document)
         values["categories"] = tuple(values["categories"])
+        values["numeric_dropped"] = tuple(values.get("numeric_dropped", ()))
         return cls(**values)
 
 
@@ -191,10 +216,15 @@ class EntityEncoders(nn.Module):
         self.spot_state = nn.Embedding(SPOT_STATES, 4)
         unit_inputs = shape.type_embedding + 8 + 4 + 7
         feature_inputs = shape.type_embedding + 4 + 3
-        spot_inputs = 4 + 4 + 1
+        spot_inputs = 4 + 4 + 1 + (SPOT_LEVELS if shape.spot_levels else 0)
         self.units = _mlp(unit_inputs, shape.entity_hidden, shape.entity)
         self.features = _mlp(feature_inputs, shape.entity_hidden, shape.entity)
         self.spots = _mlp(spot_inputs, shape.entity_hidden, shape.entity)
+        self.shape = shape
+        if shape.memories:
+            memory_inputs = shape.type_embedding + 4 + 1
+            self.remembered = _mlp(memory_inputs, shape.entity_hidden, shape.entity)
+            self.lost = _mlp(memory_inputs, shape.entity_hidden, shape.entity)
 
     def forward(self, batch: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         flags = batch["units_flags"].int()
@@ -237,22 +267,41 @@ class EntityEncoders(nn.Module):
         )
         spot_state = batch["spots_state"].long()
         spot_present = spot_state >= 0
-        spots = torch.cat(
-            [
-                self.spot_state(spot_state.clamp(min=0)),
-                _offsets(batch["spots_dx"], batch["spots_dz"]),
-                (batch["spots_metal"].float() * 0.5).unsqueeze(-1),
-            ],
-            dim=-1,
-        )
-        return {
+        spot_parts = [
+            self.spot_state(spot_state.clamp(min=0)),
+            _offsets(batch["spots_dx"], batch["spots_dz"]),
+            (batch["spots_metal"].float() * 0.5).unsqueeze(-1),
+        ]
+        if self.shape.spot_levels:
+            spot_parts.append(
+                functional.one_hot(
+                    batch["spots_level"].long().clamp(0, SPOT_LEVELS - 1), SPOT_LEVELS
+                ).to(spot_parts[1].dtype)
+            )
+        encoded = {
             "units": self.units(units),
             "units_present": present,
             "features": self.features(features),
             "features_present": feature_present,
-            "spots": self.spots(spots),
+            "spots": self.spots(torch.cat(spot_parts, dim=-1)),
             "spots_present": spot_present,
         }
+        if self.shape.memories:
+            for group in MEMORY_GROUPS:
+                kind = batch[f"{group}_type"].long()
+                there = kind >= 0
+                age = batch[f"{group}_age"].float() / 60
+                rows = torch.cat(
+                    [
+                        self.unit_type(kind.clamp(min=0)),
+                        _offsets(batch[f"{group}_dx"], batch[f"{group}_dz"]),
+                        torch.log1p(age).unsqueeze(-1),
+                    ],
+                    dim=-1,
+                )
+                encoded[group] = getattr(self, group)(rows)
+                encoded[f"{group}_present"] = there
+        return encoded
 
 
 class Policy(nn.Module):
@@ -261,6 +310,9 @@ class Policy(nn.Module):
         self.shape = shape
         self.register_buffer("numeric_mean", torch.zeros(shape.numeric))
         self.register_buffer("numeric_scale", torch.ones(shape.numeric))
+        kept = torch.ones(shape.numeric)
+        kept[list(shape.numeric_dropped)] = 0.0
+        self.register_buffer("numeric_kept", kept, persistent=False)
         self.categorical = nn.ModuleList(
             [nn.Embedding(count + 1, min(16, max(4, count // 4))) for count in shape.categories]
         )
@@ -283,6 +335,8 @@ class Policy(nn.Module):
                 )
                 self.attention_norm = nn.LayerNorm(shape.entity)
             torso_inputs += 6 * shape.entity
+            if shape.memories:
+                torso_inputs += 2 * len(MEMORY_GROUPS) * shape.entity
         self.torso = nn.Sequential(
             nn.Linear(torso_inputs, shape.torso),
             nn.ReLU(),
@@ -298,6 +352,9 @@ class Policy(nn.Module):
         self.given = nn.Linear(shape.torso + shape.answer_embedding, shape.torso)
         self.stop = nn.Linear(shape.torso, 1)
         self.facing = nn.Linear(shape.torso, FACINGS)
+        if shape.area_heads:
+            self.area = nn.Linear(shape.torso, 1)
+            self.radius = nn.Linear(shape.torso, samples.RADIUS_BINS)
         if shape.use_entities:
             self.target_query = nn.Linear(shape.torso, shape.query)
             self.spot_query = nn.Linear(shape.torso, shape.query)
@@ -321,6 +378,8 @@ class Policy(nn.Module):
     def encode(self, batch: Mapping[str, torch.Tensor]) -> tuple[torch.Tensor, dict]:
         """The torso of each sample, and the encoded entities."""
         numeric = (batch["numeric"].float() - self.numeric_mean) / self.numeric_scale
+        if self.shape.numeric_dropped:
+            numeric = numeric * self.numeric_kept
         parts = [self.vector(numeric)]
         categorical = batch["categorical"].long()
         for column, embedding in enumerate(self.categorical):
@@ -352,7 +411,10 @@ class Policy(nn.Module):
             entities = self.entities(batch)
             if self.shape.attention_layers > 0:
                 entities = self.attend(entities, torch.cat(parts, dim=-1), batch)
-            for group in ("units", "features", "spots"):
+            groups = ("units", "features", "spots")
+            if self.shape.memories:
+                groups = (*groups, *MEMORY_GROUPS)
+            for group in groups:
                 parts.append(_pool(entities[group], entities[f"{group}_present"]))
         return self.torso(torch.cat(parts, dim=-1)), entities
 
@@ -448,6 +510,9 @@ class Policy(nn.Module):
             "stop": self.stop(given).squeeze(-1),
             "facing": self.facing(given),
         }
+        if self.shape.area_heads:
+            out["area"] = self.area(given).squeeze(-1)
+            out["radius"] = self.radius(given)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])
@@ -545,16 +610,21 @@ def multiply_adds(shape: Shape) -> int:
             "features": samples.MAX_FEATURES,
             "spots": samples.MAX_SPOTS,
         }
+        if shape.memories:
+            # encoded each, read only by their summaries: no attention, no pointer
+            per_entity |= {"remembered": encoders.remembered, "lost": encoders.lost}
+            counts |= {"remembered": samples.MAX_REMEMBERED, "lost": samples.MAX_LOST}
         for group, network in per_entity.items():
             once = sum(m.in_features * m.out_features for m in network if isinstance(m, nn.Linear))
             total += once * (counts[group] - 1)
         keys = (model.unit_key, model.feature_key, model.spot_key)
-        for key, group in zip(keys, counts, strict=True):
+        pointed = ("units", "features", "spots")
+        for key, group in zip(keys, pointed, strict=True):
             total += key.in_features * key.out_features * (counts[group] - 1)
         # the dot products of the three pointers
         total += 3 * shape.query * (samples.MAX_UNITS + samples.MAX_FEATURES + samples.ANCHORS)
         if shape.attention_layers > 0:
-            tokens = 1 + sum(counts.values())
+            tokens = 1 + sum(counts[group] for group in pointed)
             if shape.attention_nearest > 0:
                 tokens = 1 + min(shape.attention_nearest, tokens - 1)
             for layer in model.attention:
