@@ -50,3 +50,19 @@ def test_current_belief_is_normalized_only_over_map_cells():
     torch.testing.assert_close(belief.exp().sum(1), torch.ones(2))
     assert torch.isneginf(belief[~mask]).all()
     assert general.General(4, 1).predict(inputs, mask)[1] is None
+
+
+def test_freezing_commander_predictions_preserves_their_inputs_as_the_army_learns():
+    model = general.General(4, 1, belief=True)
+    inputs = torch.randn(2, len(general.CHANNELS), general.SIDE, general.SIDE)
+    mask = torch.ones(2, general.CELLS, dtype=torch.bool)
+    previous, expected = model.predict(inputs, mask)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
+    model.freeze_belief()
+    optimizer.zero_grad()
+    model(inputs, mask)[:, :, :, 0].sum().backward()
+    optimizer.step()
+    placements, belief = model.predict(inputs, mask)
+    assert not torch.equal(previous, placements)
+    assert not belief.requires_grad
+    torch.testing.assert_close(belief, expected, rtol=0, atol=0)

@@ -85,6 +85,8 @@ def export(out: Path, run: Path, packed: Path, *, memory: Path | None = None) ->
         extra_channels=len(extras),
         belief=settings.get("belief", False),
     )
+    if settings.get("freeze_belief_at") is not None:
+        model.freeze_belief()
     model.load_state_dict(saved["state"])
     examples = general.Packed.load(packed / "heldout")
     planes = general_memory.load(memory, examples.moments, family)

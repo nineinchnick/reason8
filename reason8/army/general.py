@@ -18,6 +18,7 @@ the whole army's shares are the classes' weighed by their metal (`army_shares`).
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -516,16 +517,27 @@ class General(nn.Module):
         self.head = nn.Conv2d(width, len(CLASSES) * (len(HORIZONS) - 1), 1)
 
         self.belief = nn.Conv2d(width, 1, 1) if belief else None
+        self.belief_features = None
+
+    def freeze_belief(self):
+        if self.belief is None or self.belief_features is not None:
+            raise ValueError("Expected a trainable commander predictor")
+        # A frozen final layer alone would still read changing army features.
+        self.belief_features = deepcopy(nn.Sequential(self.stem, self.blocks)).requires_grad_(False)
+        self.belief.requires_grad_(False)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         """Log-shares, batch x `CLASSES` x later horizons x `CELLS`."""
-        return self.predict(inputs, on_map)[0]
+        return self.predict(inputs, on_map, include_belief=False)[0]
 
-    def predict(self, inputs, on_map):
+    def predict(self, inputs, on_map, *, include_belief=True):
         features = torch.relu(self.blocks(self.stem(inputs)))
         belief = None
-        if self.belief is not None:
-            current = self.belief(features).flatten(1).masked_fill(~on_map, float("-inf"))
+        if include_belief and self.belief is not None:
+            source = features
+            if self.belief_features is not None:
+                source = torch.relu(self.belief_features(inputs))
+            current = self.belief(source).flatten(1).masked_fill(~on_map, float("-inf"))
             belief = torch.log_softmax(current, dim=1)
         logits = self.head(features)
         logits = logits.view(len(inputs), len(CLASSES), len(HORIZONS) - 1, CELLS)

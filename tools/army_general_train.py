@@ -28,6 +28,11 @@ def main(argv=None):
     fitting.add_argument("packed", type=Path)
     fitting.add_argument("run", type=Path)
     fitting.add_argument("--belief-labels", type=Path)
+    fitting.add_argument(
+        "--freeze-belief-at",
+        type=int,
+        help="copy the commander predictor after this many updates, then train only placement",
+    )
     fitting.add_argument("--memory", type=Path)
     fitting.add_argument("--family", choices=general_memory.FAMILIES)
     fitting.add_argument("--width", type=int, default=32)
@@ -96,6 +101,9 @@ def fit(arguments) -> None:
     per_pass = (train.size + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
     checks = arguments.checks if arguments.steps else arguments.epochs
+    freeze_at = arguments.freeze_belief_at
+    if freeze_at is not None and (train_labels is None or not 0 < freeze_at < steps):
+        raise ValueError("Freezing needs commander labels and a step inside the training run")
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, arguments.rate, total_steps=steps)
     history = []
     batches = _batches(train.size, arguments.batch, device)
@@ -103,11 +111,14 @@ def fit(arguments) -> None:
         started = time.monotonic()
         model.train()
         total, count = 0.0, 0
-        for _ in range(steps * (check + 1) // checks - steps * check // checks):
+        for step in range(steps * check // checks, steps * (check + 1) // checks):
+            if step == freeze_at:
+                model.freeze_belief()
             moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
-            loss = _loss(model, train, moments, hidden, home, arguments.emd, train_labels)
+            labels = train_labels if model.belief_features is None else None
+            loss = _loss(model, train, moments, hidden, home, arguments.emd, labels)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -141,6 +152,8 @@ def fit(arguments) -> None:
     settings = {
         "family": arguments.family,
         "belief": train_labels is not None,
+        "freeze_belief_at": freeze_at,
+        "trainable_at_end": sum(p.numel() for p in model.parameters() if p.requires_grad),
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": arguments.epochs,
@@ -174,7 +187,9 @@ def _loss(model, data, moments, hidden, home=None, emd=0.0, labels=None):
     summed over the horizons, averaged over the classes the player had at the moments;
     with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
     counts the same, so that the small ones are learned too."""
-    predicted, belief = model.predict(data.inputs(moments, hidden, home), data.on_map(moments))
+    predicted, belief = model.predict(
+        data.inputs(moments, hidden, home), data.on_map(moments), include_belief=labels is not None
+    )
     present = data.class_metal[moments] > 0
     predicted = predicted[present]
     actual = data.class_targets(moments)[:, :, 1:][present]

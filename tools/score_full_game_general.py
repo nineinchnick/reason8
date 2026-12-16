@@ -139,6 +139,8 @@ def load_network(directory):
         for array in onnx.load(network).graph.initializer
         if array.name.startswith("model.")
     }
+    if settings.get("freeze_belief_at") is not None:
+        model.freeze_belief()
     model.load_state_dict(weights)
     vectors = json.loads((directory / "vectors.json").read_text())
     for case in vectors["general"]:
