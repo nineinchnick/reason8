@@ -268,6 +268,55 @@ as well. `jobs status` shows each host's free disk space and, under the hosts,
 why a resumed host starts nothing:
 `fractal starts nothing: disk low: /mnt/c 23 GB < 25 GB`.
 
+### Moving queued jobs
+
+`jobs rebalance` moves waiting jobs to a resumed host. By default it selects
+only jobs whose allowed hosts are all paused. To take work from a busy host,
+use `--from`. That selects jobs pinned to that host alone. Names, batches and
+IDs accept shell patterns. Quote them so the shell leaves them intact.
+
+```sh
+uv run reason8 jobs rebalance --to orb 'resim-clean-*' --dry-run
+uv run reason8 jobs rebalance --to orb 'resim-clean-*'
+uv run reason8 jobs rebalance --from fractal --to orb --limit 4 'resim-clean-*'
+```
+
+`--limit` counts jobs in dispatch order. Without a limit, all matches move.
+The dispatcher still decides how many can run at once. Each job keeps its ID,
+batch name, priority and attempt history. Even when the name mentions the old
+host, the host column in `jobs status` shows where it runs. The command skips
+jobs the dispatcher claimed during the move. It leaves running jobs and host
+pause settings alone.
+
+For ordinary jobs, check that the command, inputs and collection paths work on
+the destination before moving them. For bulk replay jobs that run
+`bash resim-job.sh LIST BAR STATE` with a collection file list, the command
+copies replays from Fractal and rewrites the lists, command and collection
+source. If the copy fails, the jobs keep their assignments. The destination
+needs the same runner, output helper, engines, games and maps. Partial work
+stays on the old host, so a stopped job may repeat some replays.
+
+Keep the original lists in the folders named by `lists` relative to
+`<data>/scratch/resim-bulk/`. Each list name must be unique across these
+folders. Set the destination paths in
+`<data>/scratch/resim-bulk/rebalance.toml` on Fractal. Use absolute paths on
+each host. For example, a VM with a data folder at `/home/user/data` uses
+
+```toml
+lists = ["fractal/jobs-lists", "jobs/lists-ryzen", "jobs/lists-orb"]
+
+[hosts.orb]
+script = "/home/user/data/resim-bulk/resim-job.sh"
+replays = "/home/user/data/replays"
+bar = "/home/user/data/bar-resim"
+state = "/home/user/data/state-v8"
+```
+
+`--dry-run` checks the local lists and replay files without contacting the
+destination. On a move, `rsync` copies the selected files from
+`<data>/replays/date=.../` and puts the new lists in `rebalanced-lists/`
+beside the script. The paused host can stay offline.
+
 ### Which job starts first
 
 A job has a priority, `--priority filler`, `normal` (the default) or `urgent`.
