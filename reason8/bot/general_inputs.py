@@ -153,6 +153,8 @@ class GameTables:
             .unique()
         )
         rows = found["game"]
+        self.content = data / "bar"
+        self.version = rows["game"][0]
         self.span = int(rows["last_frame"][0])
         self.timelines = entities.game_timelines(found, match_id=MATCH, format_8=True)
         teams = [row for row in rows["teams"][0] if not row.get("gaia")]
@@ -314,6 +316,8 @@ class GameTables:
             if names:
                 views_sql.table_of(connection, "coverage", self.timelines["coverage"])
                 views_sql.table_of(connection, "entries", self.entries)
+                visible = general_memory.visible_kinds(self.kinds, self.content, self.version)
+                views_sql.table_of(connection, "kinds", visible)
                 planes = general_memory.build(connection, packed.moments)
                 first = general_memory.FAMILIES["both"].index(names[0])
                 memory = torch.from_numpy(planes[:, first : first + len(names)])

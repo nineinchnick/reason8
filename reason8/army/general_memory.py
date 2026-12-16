@@ -8,7 +8,7 @@ import torch
 
 from reason8.army import general
 from reason8.army.general_data import SQL
-from reason8.context import views_sql
+from reason8.context import global_awareness, views_sql
 
 COVERAGE = ("recent_sight_share", "sight_age", "never_seen")
 CONTACTS = (
@@ -19,6 +19,20 @@ CONTACTS = (
     "known_structure_age",
 )
 FAMILIES = {"coverage": COVERAGE, "contacts": CONTACTS, "both": COVERAGE + CONTACTS}
+
+
+def visible_kinds(kinds: pl.DataFrame, content: Path, version: str) -> pl.DataFrame:
+    # Preserve the replay name as the join key, but use the disguise's class and cost.
+    disguises = global_awareness.enemy_disguises(content, version)
+    # Some historic disguises are absent from the army vocabulary. Treat them
+    # like other unknown contacts instead of exposing the real unit.
+    names = kinds.select("unit_def", apparent=pl.col("unit_def").cast(pl.String).replace(disguises))
+    return names.join(
+        kinds.with_columns(unit_def=pl.col("unit_def").cast(pl.String)),
+        left_on="apparent",
+        right_on="unit_def",
+        maintain_order="left",
+    ).drop("apparent")
 
 
 def build(connection, moments: pl.DataFrame) -> np.ndarray:

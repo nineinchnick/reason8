@@ -58,3 +58,22 @@ def test_logged_grid_sizes_distinguish_legacy_and_each_memory_family():
         assert memory_names((len(general.CHANNELS) + len(names)) * general.CELLS) == names
     with pytest.raises(ValueError, match="grid size"):
         memory_names(68 * general.CELLS)
+
+
+def test_visible_kinds_keep_replay_names_but_use_the_disguise(monkeypatch, tmp_path):
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["cormaw", "cordrag", "armdecom", "armcom"],
+            "class": ["defence", "structure", "builder", "commander"],
+            "metal": [290, 8, 770, 2700],
+        }
+    )
+    monkeypatch.setattr(
+        general_memory.global_awareness,
+        "enemy_disguises",
+        lambda content, version: {"cormaw": "cordrag", "armdecom": "armcom"},
+    )
+    visible = general_memory.visible_kinds(kinds, tmp_path, "test")
+    assert visible["unit_def"].equals(kinds["unit_def"])
+    assert visible["class"].to_list() == ["structure", "structure", "commander", "commander"]
+    assert visible["metal"].to_list() == [8, 8, 2700, 2700]

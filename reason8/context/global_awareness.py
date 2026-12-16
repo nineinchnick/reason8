@@ -172,11 +172,16 @@ def unit_awareness_traits(
     return can_fly, armed
 
 
+def enemy_disguises(content_dir: Path, game_version: str) -> dict[str, str]:
+    _, _, disguises = _cached_awareness_traits(str(content_dir), game_version)
+    return disguises.copy()
+
+
 def visible_enemy_types(
     content_dir: Path, game_version: str, unit_types: Sequence[str]
 ) -> np.ndarray:
     """Recoil reports the disguise to opponents, even in sight. Allies see the real unit."""
-    _, _, disguises = _cached_awareness_traits(str(content_dir), game_version)
+    disguises = enemy_disguises(content_dir, game_version)
     indices = {name: index for index, name in enumerate(unit_types)}
     apparent = np.arange(len(unit_types), dtype=np.int32)
     for name, disguise in disguises.items():
