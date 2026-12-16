@@ -886,30 +886,9 @@ private:
 			return;  // a moment needs the player's army
 		}
 		const Grid inputs = general::Inputs(view, layout, mapPlanes);
-		std::vector<std::uint8_t> onMap(CELLS);
-		for (int cell = 0; cell < CELLS; ++cell) {
-			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
-		}
-		std::vector<std::vector<float>> outputs;
-		std::vector<std::vector<std::int64_t>> outputShapes;
-		std::string error;
-		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
-		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				{"log_shares"}, outputs, error, &outputShapes)
-			|| outputShapes[0] != expectedShape
-			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
-			ready = false;
-			if (error.empty()) {
-				error = "unexpected log_shares output shape";
-			}
-			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
+		std::vector<std::array<float, CELLS>> acted;
+		if (!Maps(inputs, acted)) {
 			return;
-		}
-		std::vector<std::array<float, CELLS>> acted(placedClasses);
-		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
-			// the class's second horizon: 60 s
-			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
-			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
@@ -960,6 +939,39 @@ private:
 			}
 			Event(events::Kind::general_inputs, frame).Int("moment", stateFrame).Str("grid", Base64(bytes));
 		}
+	}
+
+	/* The general's map of each class it places, the share of the class's
+	 * metal per cell 60 s later; false, with a notice, when the network fails:
+	 * the general then gives no more orders. */
+	bool Maps(const Grid& inputs, std::vector<std::array<float, CELLS>>& acted)
+	{
+		std::vector<std::uint8_t> onMap(CELLS);
+		for (int cell = 0; cell < CELLS; ++cell) {
+			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
+		}
+		std::vector<std::vector<float>> outputs;
+		std::vector<std::vector<std::int64_t>> outputShapes;
+		std::string error;
+		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
+		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+				{"log_shares"}, outputs, error, &outputShapes)
+			|| outputShapes[0] != expectedShape
+			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
+			ready = false;
+			if (error.empty()) {
+				error = "unexpected log_shares output shape";
+			}
+			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
+			return false;
+		}
+		acted.assign(placedClasses, {});
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
+			// the class's second horizon: 60 s
+			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
+			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
+		}
+		return true;
 	}
 
 	void RecordFailure(int since, int frame)
