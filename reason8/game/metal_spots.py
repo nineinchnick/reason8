@@ -122,7 +122,7 @@ def archive_name(map_name: str) -> str:
     return map_name.lower().replace(" ", "_") + ".sd7"
 
 
-def _archive_files(archive: Path, pattern: str) -> bytes:
+def archive_files(archive: Path, pattern: str) -> bytes:
     """The content of the files of a 7z archive whose path matches `pattern`."""
     return subprocess.run(
         ["7z", "e", "-so", "-r", "-i!" + pattern, str(archive)],
@@ -173,11 +173,11 @@ def map_metal_spots(map_name: str, maps_dir: Path) -> pl.DataFrame:
     spots: list[dict] = []
     for layout in LAYOUT_FILES:
         spots = spots or layout_spots(
-            _archive_files(archive, layout).decode("utf-8", errors="replace")
+            archive_files(archive, layout).decode("utf-8", errors="replace")
         )
     if not spots:
-        metal_map = read_smf_metal_map(_archive_files(archive, "maps/*.smf"))
-        mapinfo = _archive_files(archive, "mapinfo.lua").decode("utf-8", errors="replace")
+        metal_map = read_smf_metal_map(archive_files(archive, "maps/*.smf"))
+        mapinfo = archive_files(archive, "mapinfo.lua").decode("utf-8", errors="replace")
         spots = metal_spots(metal_map, max_metal_of(mapinfo))
     return pl.DataFrame(
         [{"map": map_name, "spot": index, **spot} for index, spot in enumerate(spots)],
