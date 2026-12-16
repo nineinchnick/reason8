@@ -22,6 +22,9 @@
 --                        at or above the cut goes back to a haven until
 --                        repaired.
 --   general_retreat_cut  The learned retreat's cut; empty: the manifest's.
+--   finish_starts        A throwaway diagnostic: from 20:00 this share of the
+--                        raider, assault, artillery and antiair maps goes to
+--                        the nearest enemy start not cleared; empty is off.
 --   team_pings           Whether the bot marks big fights on the map for its
 --                        team; on unless turned off.
 --   share_builders       Whether the bot gives second-tier builders to its
@@ -233,6 +236,13 @@ local options = {
 		desc = 'With the learned retreat: the risk of dying at or above which a hit unit goes back; empty takes the general\'s manifest\'s.\nkey: general_retreat_cut',
 		type = 'string',
 		def = '0.80',
+	},
+	{
+		key = 'finish_starts',
+		name = 'Finish enemy starts (diagnostic)',
+		desc = 'A throwaway diagnostic: from 20:00 the share (0 to 1) of the raider, assault, artillery and antiair maps sent to the nearest enemy start the team has not cleared; empty is off.\nkey: finish_starts',
+		type = 'string',
+		def = '',
 	},
 	{
 		key = 'team_pings',

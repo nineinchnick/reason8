@@ -34,11 +34,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -75,6 +77,19 @@ constexpr float THREAT_REACH = 1200.f;
 constexpr double MIDDLE_FROM = 0.4;
 constexpr double MIDDLE_TO = 0.6;
 constexpr int MAX_UNITS = 32000;
+/* The diagnostic of finishing the enemy's starts (FINISH_STARTS_OPTION): when
+ * it starts, how near a start a ground unit of the team clears it (well
+ * within any ground unit's sight), and how near the start an enemy commander
+ * in sight keeps it uncleared. */
+constexpr int FINISH_FROM_FRAME = 20 * 60 * SECOND;
+constexpr float CLEAR_REACH = 350.f;
+constexpr float COMMANDER_REACH = 1000.f;
+/* What the team saw of a start counts this long, and it must have seen this
+ * share of the ground within COMMANDER_REACH: a commander standing a few
+ * hundred map units off its start is out of sight of a unit at the start. */
+constexpr int CLEAR_WINDOW = 60 * SECOND;
+constexpr double CLEAR_COVERAGE = 0.9;
+constexpr int NEVER = std::numeric_limits<int>::min() / 2;
 
 /* What the general counts a unit def as (the manifest's unit_classes.json). */
 struct Kind {
@@ -89,6 +104,16 @@ struct Kind {
 	bool structure = false;
 	bool moves = false;
 	bool critter = false;  // Gaia's animals
+};
+
+/* What the team saw around an enemy start, for FINISH_STARTS_OPTION: the
+ * engine's sight-map cells near it, when each was last in sight, and when a
+ * ground unit of the team and an enemy commander were last near it. */
+struct Watch {
+	std::vector<int> cells;
+	std::vector<int> seenAt;
+	int groundAt = NEVER;
+	int commanderAt = NEVER;
 };
 
 /* What the controller learned of a friendly unit: where its life began. */
@@ -179,6 +204,7 @@ public:
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
 		ready = LoadModel() && SetUpMap();
+		ReadFinishShare();
 		if (unknownRetreat) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
@@ -211,6 +237,7 @@ public:
 		ReadNews(stateFrame);
 		if (frame % SECOND == 0) {
 			FollowIdle(frame, control);
+			ClearStarts(frame);
 		}
 		CloseMinutes(frame, control);
 		if (learnedOn && stateFrame >= 0 && stateFrame % RETREAT_CHECK_FRAMES == 0) {
@@ -252,6 +279,7 @@ public:
 				idleSince.erase(unitId);
 				assigned.erase(unitId);
 				sentTo.erase(unitId);
+				sentToStart.erase(unitId);
 				lastOrder.erase(unitId);
 				Resolve(unitId, &GestureState::gone);
 				hits.erase(unitId);
@@ -911,6 +939,7 @@ private:
 			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
+		MoveOntoStart(stateFrame, acted);
 		std::vector<ArmyUnit> army = Army(control);
 		std::erase_if(army, [this](const ArmyUnit& unit) { return retreats.Contains(unit.id); });
 		const std::unordered_map<int, int> cells = Assign(army, acted, assigned, layout);
@@ -959,6 +988,215 @@ private:
 				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
 			}
 			Event(events::Kind::general_inputs, frame).Int("moment", stateFrame).Str("grid", Base64(bytes));
+		}
+	}
+
+	void ReadFinishShare()
+	{
+		const char* value = Engine()->SkirmishAI_OptionValues_getValueByKey(Id(), FINISH_STARTS_OPTION);
+		if (value == nullptr || *value == '\0') {
+			return;
+		}
+		char* end = nullptr;
+		const float share = std::strtof(value, &end);
+		if (end == value || *end != '\0' || !std::isfinite(share) || share < 0.f || share > 1.f) {
+			Log(std::string("finish_starts: not a share from 0 to 1: ") + value + "; off");
+			return;
+		}
+		finishShare = share;
+		cleared.assign(starts.size(), false);
+		WatchStarts();
+		if (finishShare > 0.f) {
+			Log("finish_starts: from 20:00, " + std::to_string(finishShare)
+				+ " of the raider, assault, artillery and antiair maps goes to the nearest enemy start not cleared (a throwaway diagnostic)");
+		}
+	}
+
+	/* Each enemy start is cleared, from the start of the game, once within
+	 * CLEAR_WINDOW the team had a ground unit within CLEAR_REACH of it, saw
+	 * at least CLEAR_COVERAGE of the ground within COMMANDER_REACH of it, and
+	 * saw no enemy commander there: only what the team sees counts. */
+	void ClearStarts(int frame)
+	{
+		if (!(finishShare > 0.f) || !ready || !AnyStartLeft()) {
+			return;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<std::array<float, 2>> ground;
+		for (const int unitId : friends) {
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (defId < 0 || !KindOf(defId).army || !IsGroundClass(KindOf(defId).armyClass)
+				|| engine->Unit_getHealth(Id(), unitId) <= 0.f || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), unitId, position);
+			ground.push_back({position[0], position[2]});
+		}
+		std::vector<std::array<float, 2>> commanders;
+		std::vector<int> ids(MAX_UNITS);
+		const int listed = std::min(engine->getEnemyUnits(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
+		for (int index = 0; index < listed; ++index) {
+			const int defId = engine->Unit_getDef(Id(), ids[index]);
+			if (defId < 0 || !KindOf(defId).commander || engine->Unit_getHealth(Id(), ids[index]) <= 0.f) {
+				continue;
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), ids[index], position);
+			commanders.push_back({position[0], position[2]});
+		}
+		std::vector<int> sight(static_cast<std::size_t>(losColumns) * static_cast<std::size_t>(losRows));
+		engine->Map_getLosMap(Id(), sight.data(), static_cast<int>(sight.size()));
+		for (std::size_t index = 0; index < starts.size(); ++index) {
+			const Start& start = starts[index];
+			if (cleared[index] || start.allyTeam == allyTeam) {
+				continue;
+			}
+			Watch& watch = watches[index];
+			const auto within = [&start](const std::array<float, 2>& at, float reach) {
+				return std::hypot(at[0] - start.x, at[1] - start.z) <= reach;
+			};
+			if (std::ranges::any_of(ground, [&](const auto& at) { return within(at, CLEAR_REACH); })) {
+				watch.groundAt = frame;
+			}
+			if (std::ranges::any_of(commanders, [&](const auto& at) { return within(at, COMMANDER_REACH); })) {
+				watch.commanderAt = frame;
+			}
+			for (std::size_t cell = 0; cell < watch.cells.size(); ++cell) {
+				if (sight[static_cast<std::size_t>(watch.cells[cell])] > 0) {
+					watch.seenAt[cell] = frame;
+				}
+			}
+			const double coverage = Coverage(watch, frame);
+			if (frame % FRAMES_PER_MINUTE == 0 && static_cast<int>(index) == finishTarget) {
+				Log("finish_starts: the start of team " + std::to_string(start.team) + ": ground unit near "
+					+ std::to_string(frame - watch.groundAt <= CLEAR_WINDOW) + ", commander seen "
+					+ std::to_string(frame - watch.commanderAt <= CLEAR_WINDOW) + ", coverage " + std::to_string(coverage)
+					+ " at frame " + std::to_string(frame));
+			}
+			if (frame - watch.groundAt > CLEAR_WINDOW || frame - watch.commanderAt <= CLEAR_WINDOW || coverage < CLEAR_COVERAGE) {
+				continue;
+			}
+			cleared[index] = true;
+			Log("finish_starts: cleared the start of team " + std::to_string(start.team) + " at frame " + std::to_string(frame));
+		}
+	}
+
+	/* The share of a start's ground the team saw within CLEAR_WINDOW. */
+	static double Coverage(const Watch& watch, int frame)
+	{
+		if (watch.seenAt.empty()) {
+			return 0.;
+		}
+		const auto seen = std::ranges::count_if(watch.seenAt, [frame](int at) { return frame - at <= CLEAR_WINDOW; });
+		return static_cast<double>(seen) / static_cast<double>(watch.seenAt.size());
+	}
+
+	/* The cells of the engine's sight map within COMMANDER_REACH of each start. */
+	void WatchStarts()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int mip = engine->Mod_getLosMipLevel(Id());
+		losColumns = engine->Map_getWidth(Id()) >> mip;
+		losRows = engine->Map_getHeight(Id()) >> mip;
+		const float size = static_cast<float>(8 << mip);
+		watches.assign(starts.size(), Watch());
+		for (std::size_t index = 0; index < starts.size(); ++index) {
+			Watch& watch = watches[index];
+			for (int row = 0; row < losRows; ++row) {
+				for (int column = 0; column < losColumns; ++column) {
+					const float x = (static_cast<float>(column) + 0.5f) * size, z = (static_cast<float>(row) + 0.5f) * size;
+					if (std::hypot(x - starts[index].x, z - starts[index].z) <= COMMANDER_REACH) {
+						watch.cells.push_back(row * losColumns + column);
+					}
+				}
+			}
+			watch.seenAt.assign(watch.cells.size(), NEVER);
+		}
+	}
+
+	bool AnyStartLeft() const
+	{
+		for (std::size_t index = 0; index < starts.size(); ++index) {
+			if (starts[index].allyTeam != allyTeam && !cleared[index]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool IsGroundClass(int armyClass) const
+	{
+		if (armyClass < 0 || armyClass >= static_cast<int>(CLASS_NAMES.size())) {
+			return false;
+		}
+		const std::string_view name = CLASS_NAMES[static_cast<std::size_t>(armyClass)];
+		return name != "air" && name != "naval";
+	}
+
+	bool IsPushedClass(int placedClass) const
+	{
+		if (placedClass < 0 || placedClass >= static_cast<int>(PLACED_CLASS_NAMES.size())) {
+			return false;
+		}
+		const std::string_view name = PLACED_CLASS_NAMES[static_cast<std::size_t>(placedClass)];
+		return name == "raider" || name == "assault" || name == "artillery" || name == "antiair";
+	}
+
+	/* A pushed unit placed in the start's cell stays only at the start, or on
+	 * its way there: the cell is wider than its weapons reach. */
+	Placing PlacingAtStart(const ArmyUnit& unit) const
+	{
+		const Start& start = starts[static_cast<std::size_t>(finishTarget)];
+		if (std::hypot(unit.x - start.x, unit.z - start.z) <= CLEAR_REACH) {
+			return Placing::KEPT;
+		}
+		const auto sent = sentToStart.find(unit.id);
+		if (sent != sentToStart.end() && sent->second == finishTarget && !unit.idle) {
+			return Placing::ON_THE_WAY;
+		}
+		return Placing::ORDER;
+	}
+
+	/* From FINISH_FROM_FRAME on, the finishing share of the pushing classes'
+	 * maps onto the nearest enemy start not cleared (FINISH_STARTS_OPTION). */
+	void MoveOntoStart(int stateFrame, std::vector<std::array<float, CELLS>>& acted)
+	{
+		if (!(finishShare > 0.f) || stateFrame < FINISH_FROM_FRAME) {
+			return;
+		}
+		const Start* own = nullptr;
+		for (const Start& start : starts) {
+			own = start.team == Team() ? &start : own;
+		}
+		int target = -1;
+		float nearest = std::numeric_limits<float>::infinity();
+		for (std::size_t index = 0; index < starts.size(); ++index) {
+			const Start& start = starts[index];
+			if (cleared[index] || start.allyTeam == allyTeam || own == nullptr) {
+				continue;
+			}
+			const float distance = std::hypot(start.x - own->x, start.z - own->z);
+			if (distance < nearest) {
+				nearest = distance;
+				target = static_cast<int>(index);
+			}
+		}
+		if (target != finishTarget) {
+			Log("finish_starts: pushing to " + (target < 0 ? std::string("no start") : "the start of team "
+				+ std::to_string(starts[static_cast<std::size_t>(target)].team)) + " at frame " + std::to_string(stateFrame));
+		}
+		finishTarget = target;
+		finishCell = -1;
+		if (target < 0) {
+			return;
+		}
+		const Start& start = starts[static_cast<std::size_t>(target)];
+		finishCell = layout.CellOf(start.x, start.z);
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
+			if (IsPushedClass(armyClass)) {
+				acted[static_cast<std::size_t>(armyClass)] = MovedOnto(acted[static_cast<std::size_t>(armyClass)], finishCell, finishShare);
+			}
 		}
 	}
 
@@ -1255,6 +1493,7 @@ private:
 	{
 		Gesture gesture;
 		gesture.command = Gesture::Command::ATTACK_MOVE;
+		std::unordered_set<int> toStartNow;
 		long kept = 0, onTheWay = 0, reassigned = 0;
 		for (const ArmyUnit& unit : army) {
 			const auto found = cells.find(unit.id);
@@ -1267,8 +1506,10 @@ private:
 			reassigned += before != assigned.end() && before->second != cell;
 			assigned[unit.id] = cell;
 			const auto last = sentTo.find(unit.id);
-			const Placing placing = PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
-				last == sentTo.end() ? nullptr : &last->second);
+			const bool toStart = finishTarget >= 0 && cell == finishCell && IsPushedClass(unit.armyClass);
+			const Placing placing = toStart ? PlacingAtStart(unit)
+				: PlacingOf(cell, layout.CellOf(ExportPlace(unit.x), ExportPlace(unit.z)), unit.idle,
+					last == sentTo.end() ? nullptr : &last->second);
 			kept += placing == Placing::KEPT;
 			onTheWay += placing == Placing::ON_THE_WAY;
 			if (placing != Placing::ORDER) {
@@ -1276,6 +1517,11 @@ private:
 			}
 			float x = 0.f, z = 0.f;
 			layout.Centre(cell, x, z);
+			if (toStart) {
+				x = starts[static_cast<std::size_t>(finishTarget)].x;
+				z = starts[static_cast<std::size_t>(finishTarget)].z;
+				toStartNow.insert(unit.id);
+			}
 			gesture.orders.push_back({unit.id, std::clamp(x, 0.f, width), std::clamp(z, 0.f, depth)});
 			Resolve(unit.id, &GestureState::replaced);  // a held order to it gives way to this one
 		}
@@ -1290,6 +1536,11 @@ private:
 			elsewhere += last != sentTo.end() && last->second.cell != cell;
 			again += last != sentTo.end() && last->second.cell == cell;
 			sentTo[order.unitId] = {cell, layout.CellOf(ExportPlace(order.x), ExportPlace(order.z))};
+			if (toStartNow.contains(order.unitId)) {
+				sentToStart[order.unitId] = finishTarget;
+			} else {
+				sentToStart.erase(order.unitId);
+			}
 			lastOrder[order.unitId] = frame;
 			decision.Items(nullptr, std::array<long, 2>{order.unitId, cell});
 			if (GovernorHolds(Id(), order.unitId)) {
@@ -1469,6 +1720,13 @@ private:
 	bool swept = false;
 	bool clampGameTime = true;
 	bool logInputs = false;
+	float finishShare = 0.f;
+	std::vector<bool> cleared;  // each of `starts`, for FINISH_STARTS_OPTION
+	std::vector<Watch> watches;  // each of `starts`
+	int losColumns = 0, losRows = 0;
+	int finishTarget = -1;      // the start pushed to, among `starts`
+	int finishCell = -1;
+	std::unordered_map<int, int> sentToStart;  // the target each unit was last sent to the start of
 	int allyTeam = -1;
 	int gaiaTeam = -1;
 	float width = 0.f, depth = 0.f;

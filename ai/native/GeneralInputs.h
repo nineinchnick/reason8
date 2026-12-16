@@ -729,6 +729,25 @@ inline std::array<float, CELLS> Shares(const float* logShares, const StaticPlane
 	return shares;
 }
 
+/* A class's map with `share` of it moved onto `cell` and the rest scaled down,
+ * for the throwaway diagnostic of finishing the enemy's starts
+ * (GeneralController.h's FINISH_STARTS_OPTION). A map with nothing on it
+ * stays empty. */
+inline std::array<float, CELLS> MovedOnto(const std::array<float, CELLS>& shares, int cell, float share)
+{
+	const float total = std::accumulate(shares.begin(), shares.end(), 0.f);
+	if (!(total > 0.f) || cell < 0 || cell >= CELLS || !(share > 0.f)) {
+		return shares;
+	}
+	const float moved = std::min(share, 1.f);
+	std::array<float, CELLS> result{};
+	for (int index = 0; index < CELLS; ++index) {
+		result[static_cast<std::size_t>(index)] = shares[static_cast<std::size_t>(index)] / total * (1.f - moved);
+	}
+	result[static_cast<std::size_t>(cell)] += moved;
+	return result;
+}
+
 /* The matching (a stopgap standing in for the officer; module docs). */
 struct ArmyUnit {
 	int id = -1;

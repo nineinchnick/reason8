@@ -376,6 +376,23 @@ void TestPlaces()
 	EXPECT(PlacesOf(std::array<float, CELLS>{}, 2, none) == none);
 }
 
+void TestMovedOnto()
+{
+	std::array<float, CELLS> shares{};
+	shares[0] = 0.6f;
+	shares[1] = 0.4f;
+	// half moves onto cell 9, the rest keeps its proportions
+	const std::array<float, CELLS> moved = MovedOnto(shares, 9, 0.5f);
+	EXPECT(Near(moved[0], 0.3, 1e-6) && Near(moved[1], 0.2, 1e-6) && Near(moved[9], 0.5, 1e-6));
+	// onto a cell that already has some
+	EXPECT(Near(MovedOnto(shares, 1, 0.5f)[1], 0.7, 1e-6));
+	// an empty map, no share or no cell: unchanged
+	const std::array<float, CELLS> empty{};
+	EXPECT(MovedOnto(empty, 9, 0.5f) == empty);
+	EXPECT(MovedOnto(shares, 9, 0.f) == shares);
+	EXPECT(MovedOnto(shares, -1, 0.5f) == shares);
+}
+
 void TestMatch()
 {
 	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
@@ -613,6 +630,7 @@ int main(int argc, char** argv)
 	TestArrivals();
 	TestShares();
 	TestPlaces();
+	TestMovedOnto();
 	TestMatch();
 	TestMatchIsLeast();
 	TestPlacesAddUp();

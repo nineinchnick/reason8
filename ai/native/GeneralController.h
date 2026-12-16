@@ -44,6 +44,13 @@ constexpr const char* CLAMP_GAME_TIME_OPTION = "clamp_game_time";
  * general's folder, is at or above the cut back to a haven, out of the
  * matching until it is repaired; on by default. */
 constexpr const char* GENERAL_RETREAT_OPTION = "general_retreat";
+/* A throwaway diagnostic, never to be merged: from 20:00 on, this share (0 to
+ * 1; empty or 0 is off) of the raider, assault, artillery and antiair maps
+ * moves onto the enemy start nearest the player's that the team has not
+ * cleared, and the units placed there go to the start itself. A start is
+ * cleared once a ground unit of the team stood near it while no enemy
+ * commander was in sight near it. */
+constexpr const char* FINISH_STARTS_OPTION = "finish_starts";
 /* The learned retreat's cut: empty takes the manifest's. */
 constexpr const char* GENERAL_RETREAT_CUT_OPTION = "general_retreat_cut";
 
