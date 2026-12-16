@@ -31,7 +31,7 @@ def main():
     parser.add_argument("engine", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--blend", choices=("0.25", "0.50"))
+    parser.add_argument("--blend", choices=("0.0", "0.25", "0.50"))
     args = parser.parse_args()
     script, count = start_script(args.draw, args.seed, args.blend)
     args.out.mkdir(parents=True)

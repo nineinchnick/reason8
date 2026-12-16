@@ -192,6 +192,8 @@ void TestObjective()
 	Distribution belief{};
 	belief[0] = .25f;
 	belief[1] = .75f;
+	placements[6][0] = .5f;
+	placements[6][1] = .5f;
 	const auto original = placements;
 	BlendObjective(placements, belief, 0.f);
 	EXPECT(placements == original);

@@ -1311,10 +1311,10 @@ now. Its extra output, `enemy_commander_belief`, contains log shares over the
 map. Training labels use all commanders. The inputs use only team knowledge.
 With this output, `general_objective_blend` sets the maximum fraction of the
 raider, assault, artillery and air distributions taken from this prediction.
-The fraction rises linearly from zero at 15:00 to the maximum at 35:00. Naval
-units use only cells with at least 1/144 of the predicted naval share, with
-commander shares rescaled to sum to one there. With no such mass, their
-placement stays unchanged.
+The fraction rises linearly from zero at 15:00 to the maximum at 35:00. Naval,
+support and anti-air units keep their own placement distributions. This keeps
+commander estimates from redirecting ships away from their existing
+assignments.
 
 An empty option uses the bundle's maximum. Set it to `0` to disable blending.
 Short scenarios can use `fixed:0.25` for a constant fraction from the start.
