@@ -473,6 +473,40 @@ that applying the human-like limits to BARb itself cost about 12% of its built
 metal at 4:00 (4,280 versus 4,876). That is the reason for the matched
 comparison in [ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 
+### Phase 3 against BARbLimited
+
+**The eight-class general failed the first milestone.** It won 24 of 48
+starts. The lower end of the 95% Wilson interval was 36.4%. The
+[roadmap](../../README.md#roadmap) requires more than 40%, which takes 26 wins
+in 48 starts. All 16 Supreme Isthmus games ended in draws.
+
+| Map               | W-L-D   | Wins  | 95% Wilson interval |
+| ----------------- | ------- | ----- | ------------------- |
+| All maps          | 24-0-24 | 50.0% | 36.4% - 63.6%       |
+| All That Glitters | 14-0-2  | 87.5% | 64.0% - 96.5%       |
+| Rosetta           | 10-0-6  | 62.5% | 38.6% - 81.5%       |
+| Supreme Isthmus   | 0-0-16  | 0.0%  | 0.0% - 19.4%        |
+
+The 12 starts on seed 1 helped select the model (7 wins, 5 draws). The 36
+fresh starts on seeds 2-4 used the reviewed native library with the same model
+files (17 wins, 19 draws, 47.2%, 95% Wilson interval 32.0%-63.0%). On the 24
+starts shared with the seven-class general, wins rose from 9 to 15. Five draws
+and one loss became wins. The seven-class games ran on a different host. The
+eight-class bundle also classified some units differently from its training
+examples and the seven-class bundle. These starts cannot isolate the effect of
+scout orders.
+
+Each seed covered both slots and both faction orders on all three maps. Both
+sides played under default human limits with commander victory. Every draw at
+45:00 counts as a non-win. Reason8 used `army_control=general`,
+`army_general_v3_scouts`, learned retreat at 0.80, zero tilt and the
+`neural_policy_v4_attention_stage2_opt1_v4` builder policy.
+
+The governor peaked at 249 actions in five minutes. Reason8 issued no foreign
+orders. Four builder decisions exceeded 50 ms in three fresh games, and two
+exceeded it in two seed 1 games. All placement and retreat decisions stayed
+under 50 ms.
+
 ## Scripted scenarios
 
 **Summary.** Short games from fixed situations show what the army does there.
