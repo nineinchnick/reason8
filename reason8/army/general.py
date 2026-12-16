@@ -4,7 +4,7 @@ the map should hold, above the networks that give single orders.
 Its examples come from ``tools/army_general_data.py`` (one directory per game: moments,
 cells, targets, starts). `pack` turns a split's games into arrays: every moment's cells
 as a sparse list of (channel, cell, value), the player's map (`STATIC`) once per player,
-and for each class of the army (`CLASSES`) its metal and the shares of that metal per
+and for each placed class its metal and the shares of that metal per
 cell then (`HORIZONS` 0) and later, as a sparse list too. Maps are placed on a `SIDE` x
 `SIDE` grid of cells, flipped so that the player's start is in the low corner; cells off
 the map are masked.
@@ -39,9 +39,10 @@ EVENT_CHANNELS = tuple(
     f"event_{kind}"
     for kind in ("ping", "help", "threat", "ally_threat", "big", "loss", "sighting", "arrival")
 )
-#: The classes of the army the general places, each on its own map: every class of
+#: The classes counted in army inputs and aggregate scores: every class of
 #: `reason8.analysis.unit_classes.ARMY` but scouts, which are kept apart.
 CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "naval")
+PLACED_CLASSES = (*CLASSES, "scout")
 #: The player's, its allies' and the enemy's army per class (the enemy's in sight).
 OWN_CLASSES = tuple(f"own_{name}" for name in CLASSES)
 ALLY_CLASSES = tuple(f"ally_{name}" for name in CLASSES)
@@ -124,6 +125,8 @@ def across_front(map_name: str, starts: pl.DataFrame, size: tuple[int, int]) -> 
 def army_shares(class_shares: torch.Tensor, class_metal: torch.Tensor) -> torch.Tensor:
     """The whole army's shares per cell from its classes' (batch x classes x ... x cells),
     each weighed by the class's metal (batch x classes)."""
+    class_metal = class_metal[:, : len(CLASSES)]
+    class_shares = class_shares[:, : len(CLASSES)]
     weights = class_metal / class_metal.sum(1, keepdim=True).clamp_min(1e-6)
     return (class_shares * weights.view(*weights.shape, *([1] * (class_shares.dim() - 2)))).sum(1)
 
@@ -150,6 +153,7 @@ class Packed:
     target_horizon: np.ndarray
     target_cell: np.ndarray
     target_value: np.ndarray
+    unit_classes_sha256: str = ""
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
@@ -161,16 +165,30 @@ class Packed:
     @classmethod
     def load(cls, path: Path) -> Packed:
         with np.load(path / "arrays.npz") as arrays:
-            loaded = {name: arrays[name] for name in cls.__dataclass_fields__ if name != "moments"}
+            loaded = {
+                name: arrays[name]
+                for name in cls.__dataclass_fields__
+                if name not in ("moments", "unit_classes_sha256")
+            }
+            loaded["unit_classes_sha256"] = str(arrays.get("unit_classes_sha256", ""))
         return cls(moments=pl.read_parquet(path / "moments.parquet"), **loaded)
 
 
-def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Packed:
+def pack(
+    directory: Path,
+    matches: list[int],
+    metal_spots: pl.DataFrame,
+    *,
+    placed_classes: int = len(CLASSES),
+    unit_classes_sha256: str = "",
+) -> Packed:
     """The games `matches` of a split's directory of examples as one `Packed`."""
+    if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
+        raise ValueError("Expected seven or eight placed classes")
     parts = [
         part
         for match in matches
-        if (part := _pack_game(directory / str(match), metal_spots)) is not None
+        if (part := _pack_game(directory / str(match), metal_spots, placed_classes)) is not None
     ]
     moments = pl.concat([part.pop("moments") for part in parts])
     player_base = np.cumsum([0] + [len(part["static"]) for part in parts])[:-1]
@@ -182,6 +200,7 @@ def pack(directory: Path, matches: list[int], metal_spots: pl.DataFrame) -> Pack
 
     return Packed(
         moments=moments,
+        unit_classes_sha256=unit_classes_sha256,
         offsets=_offsets(joined("counts")),
         channel=joined("channel"),
         cell=joined("cell"),
@@ -206,7 +225,7 @@ def _offsets(counts: np.ndarray) -> np.ndarray:
     return offsets
 
 
-def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict | None:
+def _pack_game(directory: Path, metal_spots: pl.DataFrame, placed_classes: int) -> dict | None:
     moments = pl.read_parquet(directory / "moments.parquet").sort("team", "frame")
     if moments.is_empty():
         return None
@@ -261,8 +280,8 @@ def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict | None:
 
     placed = pl.read_parquet(directory / "targets.parquet").join(index, on=["team", "frame"])
     horizon_of = {frame: index for index, frame in enumerate(HORIZONS)}
-    class_of = {name: index for index, name in enumerate(CLASSES)}
-    soldiers = placed.filter(~col("is_scout"))
+    class_of = {name: index for index, name in enumerate(PLACED_CLASSES[:placed_classes])}
+    soldiers = placed if placed_classes == len(PLACED_CLASSES) else placed.filter(~col("is_scout"))
     army = (
         soldiers.with_columns(
             cell=pl.Series(canonical(soldiers)),
@@ -276,7 +295,7 @@ def _pack_game(directory: Path, metal_spots: pl.DataFrame) -> dict | None:
         )
         .sort("moment", "class_index", "horizon_index", "cell")
     )
-    class_metal = np.zeros((len(moments), len(CLASSES)), np.float32)
+    class_metal = np.zeros((len(moments), placed_classes), np.float32)
     now = army.filter(col("horizon_index") == 0)
     np.add.at(
         class_metal,
@@ -372,6 +391,7 @@ class OnDevice:
     def __init__(self, packed: Packed, device: torch.device) -> None:
         self.device = device
         self.size = len(packed.moments)
+        self.unit_classes_sha256 = packed.unit_classes_sha256
         self.offsets = torch.from_numpy(packed.offsets).to(device)
         # kept small on the device and widened a batch at a time
         self.channel = torch.from_numpy(packed.channel.astype(np.int16)).to(device)
@@ -391,7 +411,9 @@ class OnDevice:
         """The shares of each class's metal per cell at `moments` (moments x classes x
         horizons x cells)."""
         rows, entries = _entries(self.target_offsets, moments)
-        dense = torch.zeros(len(moments), len(CLASSES), len(HORIZONS), CELLS, device=self.device)
+        dense = torch.zeros(
+            len(moments), self.class_metal.shape[1], len(HORIZONS), CELLS, device=self.device
+        )
         dense[
             rows,
             self.target_class[entries].long(),
@@ -500,16 +522,21 @@ class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
     class a share per cell for each later horizon."""
 
-    def __init__(self, width: int = 32, blocks: int = 4) -> None:
+    def __init__(
+        self, width: int = 32, blocks: int = 4, *, placed_classes: int = len(CLASSES)
+    ) -> None:
         super().__init__()
+        if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
+            raise ValueError("Expected seven or eight placed classes")
+        self.placed_classes = placed_classes
         self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
-        self.head = nn.Conv2d(width, len(CLASSES) * (len(HORIZONS) - 1), 1)
+        self.head = nn.Conv2d(width, placed_classes * (len(HORIZONS) - 1), 1)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        """Log-shares, batch x `CLASSES` x later horizons x `CELLS`."""
+        """Log-shares, batch x placed classes x later horizons x `CELLS`."""
         logits = self.head(torch.relu(self.blocks(self.stem(inputs))))
-        logits = logits.view(len(inputs), len(CLASSES), len(HORIZONS) - 1, CELLS)
+        logits = logits.view(len(inputs), self.placed_classes, len(HORIZONS) - 1, CELLS)
         logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))
         return torch.log_softmax(logits, dim=3)
 

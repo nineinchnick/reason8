@@ -563,8 +563,10 @@ The bot's own control of the whole army, with the AI option
 
 `general_minute`, `general_times`
 : The minute includes army positions by class, idle units and event counts.
-  The final totals include decisions, gestures, orders, slow decisions and
-  timing in milliseconds. `max_ms` covers the slowest placement.
+  With eight classes, the last entry in each per-class array tracks scouts.
+  The aggregate unit, metal, idle and unplaced counts exclude scouts. The
+  final totals include decisions, gestures, orders, slow decisions and timing
+  in milliseconds. `max_ms` covers the slowest placement.
 
 `general_retreats`
 : With learned retreat, final counts of checks, units rated, retreats started,

@@ -24,7 +24,15 @@ from polars import col
 from reason8 import paths
 from reason8.analysis import pings as ping_analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
-from reason8.army.general_data import CELL, FILES, HORIZONS, MOMENT_KINDS, SETTINGS, SQL
+from reason8.army.general_data import (
+    CELL,
+    FILES,
+    HORIZONS,
+    MOMENT_KINDS,
+    SETTINGS,
+    SQL,
+    unit_classes_sha256,
+)
 from reason8.context import views_sql
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
@@ -43,9 +51,15 @@ def main(argv=None):
     parser.add_argument("--army", type=Path, help="the army table (default: army_v5)")
     arguments = parser.parse_args(argv)
     sources = Sources(arguments.split, arguments.policy, arguments.army)
+    classes_hash = unit_classes_sha256(sources.kinds)
     for game in sources.chosen(arguments.matches, arguments.games):
         target = arguments.out / arguments.split / str(game["match_id"])
-        if (target / "done.json").exists():
+        done = target / "done.json"
+        if done.exists():
+            if json.loads(done.read_text()).get("unit_classes_sha256") != classes_hash:
+                raise ValueError(
+                    f"{target}: unit classes changed or unknown, rebuild in a new directory"
+                )
             continue
         started = time.monotonic()
         tables = build_game(sources, game, arguments.threads)
@@ -54,7 +68,8 @@ def main(argv=None):
             frame.write_parquet(target / f"{name}.parquet")
         seconds = time.monotonic() - started
         summary = {"map": game["map"], "moments": len(tables["moments"]), "seconds": seconds}
-        (target / "done.json").write_text(json.dumps(summary) + "\n")
+        summary["unit_classes_sha256"] = classes_hash
+        done.write_text(json.dumps(summary) + "\n")
         print(game["match_id"], json.dumps(summary), flush=True)
 
 

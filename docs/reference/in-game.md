@@ -1300,17 +1300,29 @@ answers to threats are off in this mode; the pings to the team are not.
 ### Placing the army by class
 
 With `bot build --army-general MODEL` and `army_control=general`, the network
-predicts where each of seven classes will stand in 60 seconds. Every 30
-seconds and after events such as a ping, a sighting or a loss, it divides each
-class's metal among 1024-unit cells. It reads the team's units, allies, recent
-events and visible or radar contacts. After 18:00 it keeps the time input at
-the last training minute unless `clamp_game_time=off`.
+predicts where each class will stand in 60 seconds. Seven-class models leave
+scouts alone. With `pack --placed-classes 8`, the network also places scouts
+once the player holds at least one non-scout army unit. Both layouts count
+scouts separately from the player's army in the inputs and the combined army
+score. The retreat trees do not rate scouts. Every 30 seconds and after events
+such as a ping, a sighting or a loss, it divides each class's metal among
+1024-unit cells. It reads the team's units, allies, recent events and visible
+or radar contacts. After 18:00 it keeps the time input at the last training
+minute unless `clamp_game_time=off`.
+
+For a new scout model, use `tools.army_general_data` to build examples in a
+fresh directory. Each game records a hash of the unit classes, metal costs and
+extractor flags used by the training queries. Packing checks that all games
+agree. Export checks the same values against the trained model. If the army
+table lives outside `army_v5`, pass its `unit_classes.parquet` to
+`tools.export_army_general --unit-classes`. Older seven-class checkpoints
+without a hash still use the default table.
 
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least
-total travel. It leaves scouts, units already in place and units still
-following their order to the same cell alone. The rest get one group of
-attack-moves to cell centres through the command governor.
+total travel. It leaves units already in place and units still following their
+order to the same cell alone. The rest get one group of attack-moves to cell
+centres through the command governor.
 
 Every half second the retreat trees rate ground and naval units hit in the
 last second. With the default `general_retreat=learned`, a risk of at least

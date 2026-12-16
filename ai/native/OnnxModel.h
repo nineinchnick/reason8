@@ -84,9 +84,11 @@ public:
 		return true;
 	}
 
-	/* Runs the graph and copies each named float output, flattened, into `outputs`. */
+	/* Runs the graph and copies each named float output, flattened, into `outputs`,
+	 * and its dimensions into `*outputShapes` when provided. */
 	bool Run(const std::vector<Input>& inputs, const std::vector<std::string>& outputNames,
-		std::vector<std::vector<float>>& outputs, std::string& error) const
+		std::vector<std::vector<float>>& outputs, std::string& error,
+		std::vector<std::vector<std::int64_t>>* outputShapes = nullptr) const
 	{
 		if (session == nullptr) {
 			error = "no model loaded";
@@ -123,19 +125,27 @@ public:
 			return false;
 		}
 		outputs.assign(names.size(), {});
+		if (outputShapes != nullptr) {
+			outputShapes->assign(names.size(), {});
+		}
 		for (std::size_t index = 0; index < names.size(); ++index) {
-			const std::size_t count = ElementCount(api, results[index].get());
+			std::vector<std::int64_t> shape;
+			const std::size_t count = ShapeAndCount(api, results[index].get(), shape);
 			if (!onnx_runtime::CopyFloats(api, results[index].get(), outputs[index], count)) {
 				error = std::string("output ") + names[index] + " is not a float tensor";
 				return false;
+			}
+			if (outputShapes != nullptr) {
+				(*outputShapes)[index] = std::move(shape);
 			}
 		}
 		return true;
 	}
 
 private:
-	static std::size_t ElementCount(const OrtApi* api, OrtValue* value)
+	static std::size_t ShapeAndCount(const OrtApi* api, OrtValue* value, std::vector<std::int64_t>& shape)
 	{
+		shape.clear();
 		OrtTensorTypeAndShapeInfo* info = nullptr;
 		if (value == nullptr) {
 			return 0;
@@ -145,6 +155,16 @@ private:
 				api->ReleaseStatus(status);
 			}
 			return 0;
+		}
+		std::size_t rank = 0;
+		if (OrtStatus* status = api->GetDimensionsCount(info, &rank); status != nullptr) {
+			api->ReleaseStatus(status);
+		} else {
+			shape.resize(rank);
+			if (OrtStatus* dimStatus = api->GetDimensions(info, shape.data(), rank); dimStatus != nullptr) {
+				api->ReleaseStatus(dimStatus);
+				shape.clear();
+			}
 		}
 		std::size_t count = 0;
 		if (OrtStatus* status = api->GetTensorShapeElementCount(info, &count); status != nullptr) {

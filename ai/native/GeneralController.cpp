@@ -81,6 +81,7 @@ struct Kind {
 	float metal = 0.f;
 	bool army = false;
 	int armyClass = -1;  // among CLASS_NAMES, for the army
+	int placedClass = -1;
 	bool scout = false;
 	bool extractor = false;
 	bool builder = false;
@@ -439,7 +440,7 @@ private:
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
 			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
-			&& SameNames(manifest["classes"], CLASS_NAMES)
+			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
 			&& SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES)
 			&& SameNames(manifest["channels"]["static"], STATIC_NAMES)
 			&& SameNames(manifest["channels"]["global"], GLOBAL_NAMES)
@@ -468,6 +469,7 @@ private:
 			Notice("general_unreadable", "cannot read the army general: " + error);
 			return false;
 		}
+		placedClasses = manifest["classes"].size();
 		ReadKinds(classes);
 		for (const Json::Value& spot : maps["metal_spots"][mapName]) {
 			spots.push_back({spot[0].asFloat(), spot[1].asFloat()});
@@ -504,6 +506,7 @@ private:
 					}
 				}
 				kind.army = kind.armyClass >= 0;
+				kind.placedClass = kind.scout && placedClasses > CLASSES ? CLASSES : kind.armyClass;
 				kind.builder = className == "builder";
 				kind.commander = className == "commander";
 				kind.structure = className == "factory" || className == "structure" || className == "defence";
@@ -888,16 +891,22 @@ private:
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
 		std::vector<std::vector<float>> outputs;
+		std::vector<std::vector<std::int64_t>> outputShapes;
 		std::string error;
+		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
 		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				{"log_shares"}, outputs, error)
-			|| outputs[0].size() != static_cast<std::size_t>(CLASSES * HORIZONS * CELLS)) {
+				{"log_shares"}, outputs, error, &outputShapes)
+			|| outputShapes[0] != expectedShape
+			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
 			ready = false;
+			if (error.empty()) {
+				error = "unexpected log_shares output shape";
+			}
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
 		}
-		std::array<std::array<float, CELLS>, CLASSES> acted{};
-		for (int armyClass = 0; armyClass < CLASSES; ++armyClass) {
+		std::vector<std::array<float, CELLS>> acted(placedClasses);
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			// the class's second horizon: 60 s
 			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
@@ -917,7 +926,7 @@ private:
 			.Num("army_metal", view.armyMetal)
 			.Int("army_units", view.armyUnits)
 			.Array("classes");
-		for (int armyClass = 0; armyClass < CLASSES; ++armyClass) {
+		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			long units = 0;
 			double metal = 0.;
 			for (const ArmyUnit& unit : army) {
@@ -926,7 +935,7 @@ private:
 			}
 			if (units > 0) {
 				decision.Object(nullptr)
-					.Str("class", CLASS_NAMES[static_cast<std::size_t>(armyClass)])
+					.Str("class", PLACED_CLASS_NAMES[static_cast<std::size_t>(armyClass)])
 					.Int("units", units)
 					.Num("metal", metal)
 					.Items("acted", acted[static_cast<std::size_t>(armyClass)])
@@ -1220,19 +1229,19 @@ private:
 	}
 
 	/* The army the matching places: the finished army units of the control
-	 * task, scouts left out. */
+	 * task, scouts left out for seven-class models. */
 	std::vector<ArmyUnit> Army(const ArmyControl& control) const
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<ArmyUnit> army;
 		for (const int unitId : control.Units()) {
 			const int defId = engine->Unit_getDef(Id(), unitId);
-			if (defId < 0 || !KindOf(defId).army || engine->Unit_isBeingBuilt(Id(), unitId)) {
+			if (defId < 0 || KindOf(defId).placedClass < 0 || engine->Unit_isBeingBuilt(Id(), unitId)) {
 				continue;
 			}
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
-			army.push_back({unitId, position[0], position[2], KindOf(defId).metal, KindOf(defId).armyClass,
+			army.push_back({unitId, position[0], position[2], KindOf(defId).metal, KindOf(defId).placedClass,
 				engine->Unit_getCurrentCommands(Id(), unitId) == 0});
 		}
 		return army;
@@ -1391,9 +1400,10 @@ private:
 		++minuteIndex;
 		struct RegionMetal {
 			double total = 0.;
-			std::array<double, CLASSES> byClass{};
+			std::vector<double> byClass;
+			explicit RegionMetal(int count) : byClass(count) {}
 		};
-		RegionMetal own, middle, enemy;
+		RegionMetal own(placedClasses), middle(placedClasses), enemy(placedClasses);
 		const auto metalAt = [&](double progressToEnemy) -> RegionMetal& {
 			if (progressToEnemy < MIDDLE_FROM) {
 				return own;
@@ -1403,17 +1413,18 @@ private:
 			}
 			return middle;
 		};
-		std::array<long, CLASSES> classUnits{};
+		std::vector<long> classUnits(placedClasses);
 		long units = 0, neverOrdered = 0, neverPlaced = 0, idle = 0;
 		for (const ArmyUnit& unit : Army(control)) {
-			++units;
 			RegionMetal& region = metalAt(WayForward(starts, allyTeam, unit.x, unit.z));
-			region.total += unit.metal;
-			if (unit.armyClass >= 0) {
-				const auto index = static_cast<std::size_t>(unit.armyClass);
-				region.byClass[index] += unit.metal;
-				++classUnits[index];
+			const auto index = static_cast<std::size_t>(unit.armyClass);
+			region.byClass[index] += unit.metal;
+			++classUnits[index];
+			if (unit.armyClass >= CLASSES) {
+				continue;  // Keep the army totals comparable across model layouts.
 			}
+			++units;
+			region.total += unit.metal;
 			neverOrdered += !lastOrder.contains(unit.id);
 			neverPlaced += !assigned.contains(unit.id);
 			const auto since = idleSince.find(unit.id);
@@ -1464,6 +1475,7 @@ private:
 	float width = 0.f, depth = 0.f;
 	std::string mapName;
 	Json::Value manifest;
+	int placedClasses = CLASSES;
 	OnnxModel network;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;

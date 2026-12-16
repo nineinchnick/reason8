@@ -6,7 +6,8 @@ import pytest
 import torch
 
 from reason8.army import general
-from reason8.army.general_data import MOMENT_KINDS, SETTINGS
+from reason8.army.general_data import MOMENT_KINDS, SETTINGS, unit_classes_sha256
+from tools import army_general_train as train
 from tools import export_army_general as export
 
 
@@ -102,3 +103,155 @@ def test_check_verifies_vectors_sha256(tmp_path):
     (exported / "vectors.json").write_text("{}\n")
     with pytest.raises(ValueError, match="vectors.json: SHA-256"):
         export.check(exported)
+
+
+def test_scout_outputs_preserve_the_input_layout_and_army_score(tmp_path):
+    export.write_synthetic(tmp_path, placed_classes=8)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert tuple(manifest["classes"]) == (*general.CLASSES, "scout")
+    assert manifest["channels"] == export.base_manifest()["channels"]
+    assert export.check(tmp_path)["general"] < export.TOLERANCE
+    metal = torch.tensor([[10, 0, 0, 0, 0, 0, 0, 100]])
+    shares = torch.zeros(1, 8, 2)
+    shares[0, 0, 0] = shares[0, 7, 1] = 1
+    assert torch.equal(general.army_shares(shares, metal), shares[:, 0])
+
+
+def test_packing_scout_destinations_does_not_change_any_input(tmp_path):
+    _write_game(tmp_path / "1")
+    spots = pl.DataFrame({"map": ["All That Glitters"], "x": [400], "z": [400]})
+    old, new = (
+        general.OnDevice(
+            general.pack(tmp_path, [1], spots, placed_classes=count), torch.device("cpu")
+        )
+        for count in (7, 8)
+    )
+    moments = torch.tensor([0])
+    assert torch.equal(old.inputs(moments), new.inputs(moments))
+    assert torch.equal(old.class_targets(moments), new.class_targets(moments)[:, :7])
+    assert new.class_metal[0, 7] == 20
+    assert new.class_targets(moments)[0, 7, 2, 2 * general.SIDE + 1] == 1
+
+
+def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    _write_spots(tmp_path)
+    games = tmp_path / "games"
+    packed = tmp_path / "packed"
+    first = tmp_path / "first"
+    (first / "validation").mkdir(parents=True)
+    (first / "validation/2.steps").touch()
+    for name in ("train/1", "validation/2", "validation/3"):
+        _write_game(games / name)
+        (games / name / "done.json").write_text(json.dumps({"unit_classes_sha256": "abc"}))
+
+    train.pack(games, packed, placed_classes=8, first=first)
+    with pytest.raises(ValueError, match="already has a validation split"):
+        train.pack(games, packed, placed_classes=8, first=None)
+
+    for name, match in (("train", 1), ("heldout", 2), ("validation", 3)):
+        split = general.Packed.load(packed / name)
+        assert split.moments["match_id"].to_list() == [match]
+        assert split.unit_classes_sha256 == "abc"
+
+
+@pytest.mark.parametrize("validation_hash", ["different", ""])
+def test_pack_rejects_mixed_unit_classes_before_writing(tmp_path, validation_hash):
+    for name, digest in (("train/1", "abc"), ("validation/2", validation_hash)):
+        game = tmp_path / name
+        game.mkdir(parents=True)
+        (game / "done.json").write_text(json.dumps({"unit_classes_sha256": digest}))
+    with pytest.raises(ValueError, match="unit classes differ between games"):
+        train.pack(tmp_path, tmp_path / "packed", placed_classes=8, first=None)
+    assert not (tmp_path / "packed").exists()
+
+
+def test_export_requires_the_training_unit_classes_even_with_an_override(tmp_path):
+    _write_spots(tmp_path)
+    table = tmp_path / "classes.parquet"
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["armscab", "armflea"],
+            "class": ["support", "scout"],
+            "metal": [1150, 21],
+            "extractor": [False, False],
+        }
+    )
+    settings = {"placed_classes": 8, "unit_classes_sha256": unit_classes_sha256(kinds)}
+    kinds.with_columns(pl.col("class").replace("support", "artillery")).write_parquet(table)
+    with pytest.raises(ValueError, match="unit classes differ from training"):
+        export.write_tables(tmp_path, tmp_path / "datasets", settings, unit_classes=table)
+    assert not (tmp_path / "unit_classes.json").exists()
+
+    kinds.reverse().write_parquet(table)
+    export.write_tables(tmp_path, tmp_path / "datasets", settings, unit_classes=table)
+    assert export.file_sha256(tmp_path / "unit_classes.json") == settings["unit_classes_sha256"]
+
+
+def test_only_legacy_default_export_can_omit_the_training_hash(tmp_path):
+    _write_spots(tmp_path)
+    datasets = tmp_path / "datasets"
+    table = datasets / "army_v5/unit_classes.parquet"
+    table.parent.mkdir()
+    pl.DataFrame(
+        {"unit_def": ["armflea"], "class": ["scout"], "metal": [21], "extractor": [False]}
+    ).write_parquet(table)
+    with pytest.raises(ValueError, match="did not record unit classes"):
+        export.write_tables(tmp_path, datasets, {}, unit_classes=table)
+    with pytest.raises(ValueError, match="did not record unit classes"):
+        export.write_tables(tmp_path, datasets, {"placed_classes": 8})
+    export.write_tables(tmp_path, datasets, {})
+    assert json.loads((tmp_path / "unit_classes.json").read_text())["armflea"]["class"] == "scout"
+
+
+def _write_spots(directory):
+    policy = directory / "datasets/policy_v2"
+    policy.mkdir(parents=True)
+    pl.DataFrame({"map": ["All That Glitters"], "spot": [0], "x": [400], "z": [400]}).write_parquet(
+        policy / "metal_spots.parquet"
+    )
+
+
+def _write_game(game):
+    game.mkdir(parents=True)
+    moment = {"team": 0, "frame": 900}
+    pl.DataFrame(
+        [
+            {
+                **moment,
+                "match_id": int(game.name),
+                "columns": 6,
+                "rows": 10,
+                "map": "All That Glitters",
+                "tick": True,
+                "kinds": [],
+                "metal": 100.0,
+                "units": 1,
+            }
+        ]
+    ).write_parquet(game / "moments.parquet")
+    pl.DataFrame([{"team": 0, "ally_team": 0, "x": 400, "z": 400}]).write_parquet(
+        game / "starts.parquet"
+    )
+    pl.DataFrame(
+        [
+            {**moment, "cx": 0, "cz": 0, "name": "own_army", "value": 100.0},
+            {**moment, "cx": 1, "cz": 0, "name": "own_scouts", "value": 20.0},
+        ],
+        schema_overrides={"value": pl.Float32},
+    ).write_parquet(game / "cells.parquet")
+    pl.DataFrame(
+        [
+            {
+                **moment,
+                "cx": int(scout),
+                "cz": index,
+                "class": "scout" if scout else "raider",
+                "is_scout": scout,
+                "metal": 20.0 if scout else 100.0,
+                "horizon": horizon,
+            }
+            for scout in (False, True)
+            for index, horizon in enumerate(general.HORIZONS)
+        ]
+    ).write_parquet(game / "targets.parquet")

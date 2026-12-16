@@ -23,6 +23,8 @@ def main(argv=None):
     packing = commands.add_parser("pack")
     packing.add_argument("games", type=Path)
     packing.add_argument("packed", type=Path)
+    packing.add_argument("--placed-classes", type=int, choices=(7, 8), default=7)
+    packing.add_argument("--first", type=Path)
     fitting = commands.add_parser("fit")
     fitting.add_argument("packed", type=Path)
     fitting.add_argument("run", type=Path)
@@ -43,27 +45,67 @@ def main(argv=None):
         "--home", type=float, default=0.0, help="share of examples shown with the army at home"
     )
     fitting.add_argument("--seed", type=int, default=0)
+    scoring = commands.add_parser("score")
+    scoring.add_argument("packed", type=Path)
+    scoring.add_argument("run", type=Path)
+    scoring.add_argument("--splits", nargs="+", default=["heldout"])
     arguments = parser.parse_args(argv)
     if arguments.command == "pack":
-        pack(arguments.games, arguments.packed)
+        pack(
+            arguments.games,
+            arguments.packed,
+            placed_classes=arguments.placed_classes,
+            first=arguments.first,
+        )
     elif arguments.command == "fit":
         fit(arguments)
+    elif arguments.command == "score":
+        score(arguments.packed, arguments.run, arguments.splits)
 
 
-def pack(games: Path, packed: Path) -> None:
-    spots = pl.read_parquet(paths.data_dir() / "datasets" / "policy_v2" / "metal_spots.parquet")
+def pack(games: Path, packed: Path, *, placed_classes: int, first: Path | None) -> None:
+    hashes = set()
 
-    def done(split: str) -> list[int]:
-        return sorted(
-            int(path.name) for path in (games / split).iterdir() if (path / "done.json").exists()
+    def completed(split: str) -> list[int]:
+        matches = []
+        for marker in (games / split).glob("*/done.json"):
+            matches.append(int(marker.parent.name))
+            hashes.add(json.loads(marker.read_text()).get("unit_classes_sha256", ""))
+        return sorted(matches)
+
+    validation = completed("validation")
+    splits = {"train": completed("train"), "heldout": validation}
+    if first is not None:
+        heldout = {int(path.stem) for path in (first / "validation").glob("*.steps")}
+        if not heldout.issubset(validation):
+            raise ValueError("Missing held-out games")
+        splits["heldout"] = sorted(heldout)
+        splits["validation"] = sorted(set(validation) - heldout)
+    elif (packed / "validation").exists():
+        raise ValueError(f"{packed} already has a validation split, use --first or a new directory")
+
+    for name, matches in splits.items():
+        if not matches:
+            raise ValueError(f"No games for {name} in {games}")
+    if len(hashes) != 1:
+        raise ValueError(f"{games}: unit classes differ between games")
+    classes_hash = hashes.pop()
+    if not classes_hash and placed_classes == len(general.PLACED_CLASSES):
+        raise ValueError(
+            f"{games}: rebuild examples with recorded unit classes before placing scouts"
         )
 
-    for name, source in (("train", "train"), ("heldout", "validation")):
-        matches = done(source)
-        if not matches:
-            raise ValueError(f"No completed games in {games / source}")
+    spots = pl.read_parquet(paths.data_dir() / "datasets" / "policy_v2" / "metal_spots.parquet")
+    for name, matches in splits.items():
+        source = "train" if name == "train" else "validation"
         started = time.monotonic()
-        general.pack(games / source, matches, spots).save(packed / name)
+        general.pack(
+            games / source,
+            matches,
+            spots,
+            placed_classes=placed_classes,
+            unit_classes_sha256=classes_hash,
+        ).save(packed / name)
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
 
@@ -72,7 +114,16 @@ def fit(arguments) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
     heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
-    model = general.General(arguments.width, arguments.blocks).to(device)
+    placed_classes = train.class_metal.shape[1]
+    if heldout.class_metal.shape[1] != placed_classes:
+        raise ValueError("Training and held-out classes differ")
+    if train.unit_classes_sha256 != heldout.unit_classes_sha256:
+        raise ValueError("Training and held-out unit classes differ")
+    if not train.unit_classes_sha256 and placed_classes == len(general.PLACED_CLASSES):
+        raise ValueError("Repack scout training data with recorded unit classes")
+    model = general.General(arguments.width, arguments.blocks, placed_classes=placed_classes).to(
+        device
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     per_pass = (train.size + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
@@ -117,6 +168,8 @@ def fit(arguments) -> None:
         print(json.dumps(record), flush=True)
     arguments.run.mkdir(parents=True, exist_ok=True)
     settings = {
+        "placed_classes": placed_classes,
+        "unit_classes_sha256": train.unit_classes_sha256,
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": arguments.epochs,
@@ -191,6 +244,66 @@ def _mean_loss(model, data, hide, limit=None, batch=4096):
 
 
 @torch.no_grad()
+def score(packed: Path, run: Path, splits: list[str]) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    saved = torch.load(run / "model.pt", map_location="cpu")
+    settings = saved["settings"]
+    model = general.General(
+        settings["width"],
+        settings["blocks"],
+        placed_classes=settings.get("placed_classes", len(general.CLASSES)),
+    )
+    model.load_state_dict(saved["state"])
+    model.to(device).eval()
+    scores = {}
+    for split in splits:
+        data = general.OnDevice(general.Packed.load(packed / split), device)
+        if data.unit_classes_sha256 != settings.get("unit_classes_sha256", ""):
+            raise ValueError(f"{split}: unit classes differ from training")
+        scores[split] = _score_split(model, data)
+        print(json.dumps({split: scores[split]}), flush=True)
+    (run / "scores.json").write_text(json.dumps(scores, indent=2) + "\n")
+
+
+def _score_split(model, data):
+    if data.class_metal.shape[1] != model.placed_classes:
+        raise ValueError("Packed classes differ from the network")
+    distances = _distances_on(data.device)
+    names = ("army", *general.PLACED_CLASSES[: model.placed_classes])
+    totals = {name: torch.zeros(3, dtype=torch.float64, device=data.device) for name in names}
+    for moments in torch.arange(data.size, device=data.device).split(1024):
+        metal = data.class_metal[moments]
+        targets = data.class_targets(moments)
+        predicted = model(data.inputs(moments), data.on_map(moments))[:, :, 1].exp()
+        army = general.army_shares(targets, metal)
+        forecast = general.army_shares(predicted, metal)
+        totals["army"] += _moved_distances(army, forecast, distances)
+        for index, name in enumerate(names[1:]):
+            totals[name] += _moved_distances(targets[:, index], predicted[:, index], distances)
+    scores = {}
+    for name, total in totals.items():
+        count, stay, visible = total.tolist()
+        if count:
+            scores[name] = {
+                "moments": int(count),
+                "stay": stay / count,
+                "visible": visible / count,
+                "visible_vs_stay": 1 - visible / stay,
+            }
+    return scores
+
+
+def _moved_distances(targets, predicted, distances):
+    current, later = targets[:, 0], targets[:, 2]
+    moved = 0.5 * (later - current).abs().sum(1) > general.MOVED
+    if not moved.any():
+        return torch.zeros(3, device=targets.device)
+    stay = general.earth_movers(current[moved], later[moved], distances)
+    visible = general.earth_movers(predicted[moved], later[moved], distances)
+    return torch.stack((moved.sum(), stay.double().sum(), visible.double().sum()))
+
+
+@torch.no_grad()
 def _sample_distances(model, data, size=4096):
     """The 60 s earth mover's distance of the network and of "stay" on a fixed sample
     of held-out moments where the army moved: of the whole army, and of each class on
@@ -214,7 +327,7 @@ def _sample_distances(model, data, size=4096):
         .item(),
         "heldout_stay_60s": general.earth_movers(army[:, 0], army[:, 2], distances).mean().item(),
     }
-    for index, name in enumerate(general.CLASSES):
+    for index, name in enumerate(general.PLACED_CLASSES[: model.placed_classes]):
         current, later = targets[:, index, 0], targets[:, index, 2]
         chosen = (class_metal[:, index] > 0) & (
             0.5 * (later - current).abs().sum(1) > general.MOVED
