@@ -160,17 +160,29 @@ class Packed:
         self.moments.write_parquet(path / "moments.parquet")
         arrays = {name: getattr(self, name) for name in self.__dataclass_fields__}
         del arrays["moments"]
-        np.savez(path / "arrays.npz", **arrays)
+        # one file an array, which `load` maps instead of reading: a split of a few
+        # thousand whole games is larger than the memory left beside other jobs
+        (path / "arrays").mkdir(exist_ok=True)
+        for name, values in arrays.items():
+            np.save(path / "arrays" / f"{name}.npy", values)
 
     @classmethod
     def load(cls, path: Path) -> Packed:
-        with np.load(path / "arrays.npz") as arrays:
+        """A packed split; its arrays mapped from their files (read-only) where it has one
+        file an array, read whole from ``arrays.npz`` where it was packed before."""
+        names = [name for name in cls.__dataclass_fields__ if name != "moments"]
+        if (path / "arrays").is_dir():
+            files = {name: path / "arrays" / f"{name}.npy" for name in names}
             loaded = {
-                name: arrays[name]
-                for name in cls.__dataclass_fields__
-                if name not in ("moments", "unit_classes_sha256")
+                name: np.load(file, mmap_mode="r") for name, file in files.items() if file.exists()
             }
-            loaded["unit_classes_sha256"] = str(arrays.get("unit_classes_sha256", ""))
+        else:
+            with np.load(path / "arrays.npz") as found:
+                loaded = {name: found[name] for name in names if name in found}
+        found_hash = loaded.get("unit_classes_sha256")
+        loaded["unit_classes_sha256"] = (
+            "" if found_hash is None else str(np.asarray(found_hash).item())
+        )
         return cls(moments=pl.read_parquet(path / "moments.parquet"), **loaded)
 
 
@@ -217,6 +229,79 @@ def pack(
         target_cell=joined("target_cell"),
         target_value=joined("target_value"),
     )
+
+
+#: The arrays of `Packed` made from each game's counts of entries.
+_COUNTED = {"offsets": "counts", "target_offsets": "target_counts"}
+
+
+def pack_to(
+    path: Path,
+    directory: Path,
+    matches: list[int],
+    metal_spots: pl.DataFrame,
+    *,
+    placed_classes: int = len(CLASSES),
+    unit_classes_sha256: str = "",
+) -> int:
+    """`pack` written straight to `path` as `Packed.save` writes it, holding one game at
+    a time in memory: each game is packed into a file of its own, then the games' files
+    fill each array in turn. Returns the number of games packed."""
+    if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
+        raise ValueError("Expected seven or eight placed classes")
+    pieces = path / "pieces"
+    pieces.mkdir(parents=True, exist_ok=True)
+    moments, lengths = [], []
+    for match in matches:
+        part = _pack_game(directory / str(match), metal_spots, placed_classes)
+        if part is None:
+            continue
+        moments.append(part.pop("moments"))
+        lengths.append({name: len(values) for name, values in part.items()})
+        np.savez_compressed(pieces / f"{len(lengths) - 1}.npz", **part)
+    if not lengths:
+        raise ValueError(f"No moments in the games of {directory}")
+    pl.concat(moments).write_parquet(path / "moments.parquet")
+    (path / "arrays").mkdir(exist_ok=True)
+    np.save(path / "arrays" / "unit_classes_sha256.npy", np.array(unit_classes_sha256))
+    with np.load(pieces / "0.npz") as first:
+        kinds = {name: (first[name].dtype, first[name].shape[1:]) for name in first.files}
+    player_base = np.cumsum([0] + [length["static"] for length in lengths])[:-1]
+    for field in Packed.__dataclass_fields__:
+        if field in ("moments", "unit_classes_sha256"):
+            continue
+        name = _COUNTED.get(field, field)
+        if field in _COUNTED:
+            counts = np.concatenate(
+                [_piece(pieces / f"{index}.npz", name) for index in range(len(lengths))]
+            )
+            np.save(path / "arrays" / f"{field}.npy", _offsets(counts))
+            continue
+        dtype, shape = kinds[name]
+        if field == "player":
+            dtype = np.dtype(np.int64)
+        total = sum(length[name] for length in lengths)
+        filled = np.lib.format.open_memmap(
+            path / "arrays" / f"{field}.npy", mode="w+", dtype=dtype, shape=(total, *shape)
+        )
+        start = 0
+        for index, length in enumerate(lengths):
+            values = _piece(pieces / f"{index}.npz", name)
+            if field == "player":
+                values = values.astype(np.int64) + player_base[index]
+            filled[start : start + length[name]] = values
+            start += length[name]
+        filled.flush()
+        del filled
+    for piece in pieces.glob("*.npz"):
+        piece.unlink()
+    pieces.rmdir()
+    return len(lengths)
+
+
+def _piece(path: Path, name: str) -> np.ndarray:
+    with np.load(path) as piece:
+        return piece[name]
 
 
 def _offsets(counts: np.ndarray) -> np.ndarray:
@@ -393,10 +478,11 @@ class OnDevice:
         self.size = len(packed.moments)
         self.unit_classes_sha256 = packed.unit_classes_sha256
         self.offsets = torch.from_numpy(packed.offsets).to(device)
-        # kept small on the device and widened a batch at a time
-        self.channel = torch.from_numpy(packed.channel.astype(np.int16)).to(device)
-        self.cell = torch.from_numpy(packed.cell).to(device)
-        self.value = torch.from_numpy(packed.value).to(device)
+        # kept small on the device and widened a batch at a time: an entry's channel and
+        # cell as one place in a moment's cells, made a piece at a time on the device so
+        # that a large split is never held whole in memory
+        self.slot = _slots(packed.channel, packed.cell, device)
+        self.value = _on_device(packed.value, device)
         self.static = torch.from_numpy(packed.static).to(device)
         self.player = torch.from_numpy(packed.player.astype(np.int64)).to(device)
         self.globals = torch.from_numpy(packed.globals).to(device)
@@ -439,8 +525,7 @@ class OnDevice:
         batch = len(moments)
         rows, entries = _entries(self.offsets, moments)
         cells = torch.zeros(batch, len(CELL_CHANNELS), CELLS, device=self.device)
-        channels = self.channel[entries].long()
-        cells[rows, channels, self.cell[entries].long()] = self.value[entries].float()
+        cells.view(batch, -1)[rows, self.slot[entries].long()] = self.value[entries].float()
         globals_ = self.globals[moments].float().clone()
         static = self.static[self.player[moments]].float()
         if home is not None:
@@ -454,6 +539,37 @@ class OnDevice:
 
     def on_map(self, moments: torch.Tensor) -> torch.Tensor:
         return self.static[self.player[moments], STATIC.index("on_map")] > 0
+
+
+#: Entries moved to the device at once when a split is put there.
+PIECE = 1 << 26
+
+
+def _on_device(values: np.ndarray, device: torch.device) -> torch.Tensor:
+    """`values` on `device`, copied a piece at a time from an array that may be mapped
+    from its file."""
+    placed = torch.empty(
+        len(values), dtype=torch.from_numpy(values[:0].copy()).dtype, device=device
+    )
+    for start in range(0, len(values), PIECE):
+        placed[start : start + PIECE] = torch.from_numpy(
+            np.ascontiguousarray(values[start : start + PIECE])
+        ).to(device)
+    return placed
+
+
+def _slots(channels: np.ndarray, cells: np.ndarray, device: torch.device) -> torch.Tensor:
+    """Each entry's place among a moment's `CELL_CHANNELS` x `CELLS` cells, as 16 bits."""
+    if len(CELL_CHANNELS) * CELLS > torch.iinfo(torch.int16).max:
+        raise ValueError(f"{len(CELL_CHANNELS)} channels of {CELLS} cells do not fit 16 bits")
+    slots = torch.empty(len(channels), dtype=torch.int16, device=device)
+    for start in range(0, len(channels), PIECE):
+        channel = torch.from_numpy(np.ascontiguousarray(channels[start : start + PIECE]))
+        cell = torch.from_numpy(np.ascontiguousarray(cells[start : start + PIECE]))
+        slots[start : start + PIECE] = (
+            channel.to(device).to(torch.int32) * CELLS + cell.to(device).to(torch.int32)
+        ).to(torch.int16)
+    return slots
 
 
 def _entries(offsets: torch.Tensor, moments: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

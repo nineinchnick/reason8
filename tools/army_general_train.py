@@ -99,13 +99,14 @@ def pack(games: Path, packed: Path, *, placed_classes: int, first: Path | None) 
     for name, matches in splits.items():
         source = "train" if name == "train" else "validation"
         started = time.monotonic()
-        general.pack(
+        general.pack_to(
+            packed / name,
             games / source,
             matches,
             spots,
             placed_classes=placed_classes,
             unit_classes_sha256=classes_hash,
-        ).save(packed / name)
+        )
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
 
