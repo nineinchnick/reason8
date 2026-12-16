@@ -165,3 +165,42 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
     run.play(make_args(run_dir=str(tmp_path / "run3")))
     assert captured_preexec == [None]
     assert applied == []
+
+
+def test_share_archive_cache_replaces_a_stale_shared_cache(tmp_path):
+    run_cache = tmp_path / "run" / "cache"
+    shared_cache = tmp_path / "bar" / "cache"
+    run_cache.mkdir(parents=True)
+    shared_cache.mkdir(parents=True)
+    (run_cache / "ArchiveCache22.lua").write_text("maps = 8\n", encoding="utf-8")
+    (run_cache / "CACHEDIR.TAG").write_text("run's tag\n", encoding="utf-8")
+    (shared_cache / "ArchiveCache22.lua").write_text("maps = 1\n", encoding="utf-8")
+
+    run.share_archive_cache(run_cache, shared_cache)
+
+    assert (shared_cache / "ArchiveCache22.lua").read_text(encoding="utf-8") == "maps = 8\n"
+    assert not (shared_cache / "CACHEDIR.TAG").exists()
+    assert sorted(path.name for path in shared_cache.iterdir()) == ["ArchiveCache22.lua"]
+
+
+def test_share_archive_cache_creates_the_shared_cache_and_keeps_an_equal_one(tmp_path):
+    run_cache = tmp_path / "run" / "cache"
+    run_cache.mkdir(parents=True)
+    (run_cache / "ArchiveCache22.lua").write_text("maps = 8\n", encoding="utf-8")
+    shared_cache = tmp_path / "bar" / "cache"
+
+    run.share_archive_cache(run_cache, shared_cache)
+    written = (shared_cache / "ArchiveCache22.lua").stat().st_mtime_ns
+    os.utime(shared_cache / "ArchiveCache22.lua", ns=(written - 10**9, written - 10**9))
+    run.share_archive_cache(run_cache, shared_cache)
+
+    assert (shared_cache / "ArchiveCache22.lua").read_text(encoding="utf-8") == "maps = 8\n"
+    assert (shared_cache / "ArchiveCache22.lua").stat().st_mtime_ns == written - 10**9
+
+
+def test_share_archive_cache_without_a_run_cache_changes_nothing(tmp_path):
+    shared_cache = tmp_path / "bar" / "cache"
+
+    run.share_archive_cache(tmp_path / "run" / "cache", shared_cache)
+
+    assert not shared_cache.exists()

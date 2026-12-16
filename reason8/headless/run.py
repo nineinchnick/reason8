@@ -27,6 +27,7 @@ correctly (wrong engine or game version), so the exit code is then non-zero.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -369,10 +370,30 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
         out_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(state, out_path)
         result["state_file"] = str(out_path.resolve())
+    if process.returncode == 0 and not timed_out:
+        share_archive_cache(run_dir / "cache", cache)
     if not args.keep and not args.run_dir:
         shutil.rmtree(run_dir, ignore_errors=True)
         result["run_dir"] = None
     return result
+
+
+def share_archive_cache(run_cache: Path, shared_cache: Path) -> None:
+    """Copy the archive cache a run brought up to date back to the shared one.
+
+    The engine hashes every archive its cache lacks or lists with another modification
+    time, at every start: a shared cache written before the maps were downloaded cost each
+    run on Supreme Isthmus 16 s of a 48 s load. Runs write the same content, so the last
+    one wins; the rename keeps a run starting meanwhile from copying half a file.
+    """
+    for updated in sorted(run_cache.glob("ArchiveCache*.lua")):
+        target = shared_cache / updated.name
+        if target.is_file() and filecmp.cmp(updated, target, shallow=False):
+            continue
+        shared_cache.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{target.name}.{os.getpid()}")
+        shutil.copy2(updated, partial)
+        os.replace(partial, target)
 
 
 def windows_path(path: Path) -> str:
