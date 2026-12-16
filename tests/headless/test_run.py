@@ -128,6 +128,8 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     monkeypatch.setattr(os, "wait4", lambda pid, opts: (pid, 0, None))
+    merges: list[bool] = []
+    monkeypatch.setattr(run, "offer_pages_for_merging", lambda: merges.append(True))
 
     def make_args(**overrides):
         base = {
@@ -158,13 +160,14 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
     run.play(make_args(run_dir=str(tmp_path / "run2")), cpu_affinity={1, 3})
     assert applied == [(0, {1, 3})]
 
-    # No isolated CPUs and no explicit affinity: no preexec_fn needed.
+    # No isolated CPUs and no explicit affinity: the engine keeps its CPUs, and every
+    # engine is offered for page merging.
     applied.clear()
-    captured_preexec.clear()
+    merges.clear()
     isolated.write_text("", encoding="utf-8")
     run.play(make_args(run_dir=str(tmp_path / "run3")))
-    assert captured_preexec == [None]
     assert applied == []
+    assert merges == [True]
 
 
 def test_share_archive_cache_replaces_a_stale_shared_cache(tmp_path):
@@ -204,3 +207,18 @@ def test_share_archive_cache_without_a_run_cache_changes_nothing(tmp_path):
     run.share_archive_cache(tmp_path / "run" / "cache", shared_cache)
 
     assert not shared_cache.exists()
+
+
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/ksm_stat"), reason="kernel without KSM process stats"
+)
+def test_offer_pages_for_merging_reaches_the_child_process():
+    result = subprocess.run(
+        ["cat", "/proc/self/ksm_stat"],
+        preexec_fn=run.offer_pages_for_merging,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "ksm_merge_any: yes" in result.stdout

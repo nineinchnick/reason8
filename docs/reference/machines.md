@@ -24,10 +24,11 @@ Notes on common traps:
 
 - **Size headless `--jobs` to available RAM.** Each headless engine uses
   5.4–6.8 GB of RAM, so use `floor((MemAvailable_GB - 8) / 6.5)`: 6–7 jobs on
-  the 56 GB host and 3–4 jobs on the 32 GB host. About 4 GB of each engine are
-  zeros and copies that kernel page merging (KSM) would free. It is not turned
-  on
+  the 56 GB host and 3–4 jobs on the 32 GB host. With kernel page merging
+  (KSM) on, an engine holds about 1.8 GB once it has played two minutes, but
+  still its full size while it loads
   ([what fills an engine's memory](../research/state-extraction.md#what-fills-an-engines-memory)).
+  Keep the formula until a run with more engines shows what else limits them.
 - **Avoid CPU affinity contention.** The Recoil engine can pin itself onto
   isolated or overlapping cores; assign each engine to dedicated physical
   cores when running concurrent batches.
@@ -378,6 +379,12 @@ every setting. The dispatcher runs on Fractal as a systemd user service,
 [`tools/reason8-jobs.service`](../../tools/reason8-jobs.service), which leaves
 the jobs running when it stops; `uv run reason8 jobs dispatch` runs it in the
 foreground. Restart it after changing `hosts.toml`.
+
+On every host whose kernel has KSM (`/sys/kernel/mm/ksm` exists; the MacBook
+VM's OrbStack kernel lacks it), `sudo tools/enable-ksm.sh` installs a system
+service that turns it on at each boot; `--remove` turns it off again. Only
+processes that opt in are scanned, and `reason8 headless run` opts in its
+engines.
 
 ### Re-simulation and evaluation games as jobs
 
