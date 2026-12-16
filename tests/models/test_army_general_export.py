@@ -102,3 +102,72 @@ def test_check_verifies_vectors_sha256(tmp_path):
     (exported / "vectors.json").write_text("{}\n")
     with pytest.raises(ValueError, match="vectors.json: SHA-256"):
         export.check(exported)
+
+
+def test_scout_outputs_preserve_the_input_layout_and_army_score(tmp_path):
+    export.write_synthetic(tmp_path, placed_classes=8)
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert tuple(manifest["classes"]) == (*general.CLASSES, "scout")
+    assert manifest["channels"] == export.base_manifest()["channels"]
+    assert export.check(tmp_path)["general"] < export.TOLERANCE
+    metal = torch.tensor([[10, 0, 0, 0, 0, 0, 0, 100]])
+    shares = torch.zeros(1, 8, 2)
+    shares[0, 0, 0] = shares[0, 7, 1] = 1
+    assert torch.equal(general.army_shares(shares, metal), shares[:, 0])
+
+
+def test_packing_scout_destinations_does_not_change_any_input(tmp_path):
+    game = tmp_path / "1"
+    game.mkdir()
+    moment = {"team": 0, "frame": 900}
+    pl.DataFrame(
+        [
+            {
+                **moment,
+                "columns": 6,
+                "rows": 10,
+                "map": "All That Glitters",
+                "tick": True,
+                "kinds": [],
+                "metal": 100.0,
+                "units": 1,
+            }
+        ]
+    ).write_parquet(game / "moments.parquet")
+    pl.DataFrame([{"team": 0, "ally_team": 0, "x": 400, "z": 400}]).write_parquet(
+        game / "starts.parquet"
+    )
+    pl.DataFrame(
+        [
+            {**moment, "cx": 0, "cz": 0, "name": "own_army", "value": 100.0},
+            {**moment, "cx": 1, "cz": 0, "name": "own_scouts", "value": 20.0},
+        ],
+        schema_overrides={"value": pl.Float32},
+    ).write_parquet(game / "cells.parquet")
+    pl.DataFrame(
+        [
+            {
+                **moment,
+                "cx": int(scout),
+                "cz": index,
+                "class": "scout" if scout else "raider",
+                "is_scout": scout,
+                "metal": 20.0 if scout else 100.0,
+                "horizon": horizon,
+            }
+            for scout in (False, True)
+            for index, horizon in enumerate(general.HORIZONS)
+        ]
+    ).write_parquet(game / "targets.parquet")
+    spots = pl.DataFrame({"map": ["All That Glitters"], "x": [400], "z": [400]})
+    old, new = (
+        general.OnDevice(
+            general.pack(tmp_path, [1], spots, placed_classes=count), torch.device("cpu")
+        )
+        for count in (7, 8)
+    )
+    moments = torch.tensor([0])
+    assert torch.equal(old.inputs(moments), new.inputs(moments))
+    assert torch.equal(old.class_targets(moments), new.class_targets(moments)[:, :7])
+    assert new.class_metal[0, 7] == 20
+    assert new.class_targets(moments)[0, 7, 2, 2 * general.SIDE + 1] == 1
