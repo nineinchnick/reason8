@@ -84,6 +84,7 @@ KEPT = (
     "unit_id",
     "map",
     "split",
+    "commander_screen",
     "position_10s",
     "order_10s",
     "risk",
@@ -155,7 +156,7 @@ def select_model(train, validation, inputs, device):
 def validation_cuts(model, validation):
     predicted = model.inplace_predict(validation.select(INPUTS).to_numpy())
     actual = validation["risk"].to_numpy()
-    near = validation["own_commander_distance"].to_numpy() <= 350
+    near = validation["commander_screen"].to_numpy()
     report = {}
     for name, mask in (("overall", np.ones(len(actual), dtype=bool)), ("screen", near)):
         results = {}

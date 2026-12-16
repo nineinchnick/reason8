@@ -192,6 +192,6 @@ def test_unhit_exposure_requires_sight_and_preserves_the_last_hit_episode(tmp_pa
     assert exposed["enemy_in_range_metal"].to_list() == [0, 40]
     assert exposed["enemy_near_range_metal"].to_list() == [40, 40]
     assert exposed["outranged_enemy_metal"].to_list() == [0, 40]
-    assert exposed["nearest_enemy_clearance"].to_list() == [120, -200]
+    assert exposed["nearest_enemy_clearance"].to_list() == [600, -240]
     assert exposed["own_commander_distance"].to_list() == [9999, 9999]
-    assert rows["nearest_enemy_clearance"][-1] == 720
+    assert rows["nearest_enemy_clearance"][-1] == 600

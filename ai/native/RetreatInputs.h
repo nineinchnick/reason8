@@ -87,7 +87,6 @@ struct Neighbour {
 	float metal = 0.f;
 	float range = 0.f;
 	bool commander = false;
-	bool withdrawing = false;
 };
 
 /* What the hit unit had around it within RADIUS (02_seconds.sql's neighbours
@@ -102,7 +101,7 @@ struct Around {
 	double enemyInRangeMetal = 0.;
 	double enemyNearRangeMetal = 0.;
 	double outrangedEnemyMetal = 0.;
-	double nearestEnemyClearance = EXPOSURE_RADIUS;
+	double nearestEnemyClearance = RADIUS;
 	double ownCommanderDistance = 9999.;
 	bool exposed = false;
 	bool hasCommander = false;
@@ -133,6 +132,8 @@ inline Around CountAround(int unitId, int team, float x, float z, const std::vec
 			around.outrangedEnemyMetal += distance <= RADIUS && other.range > ownRange ? other.metal : 0.;
 			if (distance <= EXPOSURE_RADIUS) {
 				around.exposed = true;
+			}
+			if (distance <= RADIUS) {
 				around.nearestEnemyClearance = std::min(around.nearestEnemyClearance, clearance);
 			}
 		}
@@ -148,10 +149,8 @@ inline Around CountAround(int unitId, int team, float x, float z, const std::vec
 			++around.seenEnemyArmyUnits;
 			continue;
 		}
-		if (!other.withdrawing) {
-			around.sideArmyMetal += other.metal;
-			++around.sideArmyUnits;
-		}
+		around.sideArmyMetal += other.metal;
+		++around.sideArmyUnits;
 		around.ownArmyMetal += other.team == team ? other.metal : 0.f;
 	}
 	return around;
@@ -298,8 +297,10 @@ inline Row Inputs(const Moment& moment, const UnitType& type, const Around& arou
 		around.enemyInRangeMetal,
 		around.enemyNearRangeMetal,
 		around.outrangedEnemyMetal,
-		around.nearestEnemyClearance,
-		around.ownCommanderDistance,
+		// Recoil reports midPos while Spring.GetUnitPosition exports the base.
+		// Match the bands in 02_seconds.sql to limit the effect of this offset.
+		120. * std::floor(around.nearestEnemyClearance / 120.),
+		around.hasCommander ? 350. * std::floor(around.ownCommanderDistance / 350.) : 9999.,
 	};
 	Row row{};
 	for (std::size_t index = 0; index < INPUTS; ++index) {

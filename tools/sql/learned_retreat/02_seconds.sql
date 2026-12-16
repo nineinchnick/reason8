@@ -52,7 +52,7 @@ join threats using (game, frame, unit_id)
 asof left join hit_history as history
     on unit.game = history.game and unit.unit_id = history.unit_id
     and unit.from_frame = history.from_frame and unit.frame >= history.frame
-where threats.nearest_enemy_clearance is not null and unit.frame is distinct from history.frame;
+where threats.exposed and unit.frame is distinct from history.frame;
 
 -- Where the main attacker stood: a mobile unit's place that second, else a structure's.
 create or replace temp table attacker_places as
@@ -71,22 +71,19 @@ left join structures as standing
 create or replace temp table neighbours as
 with pairs as (
     select hit.game, hit.frame, hit.unit_id, hit.team as own_team, other.unit_id as other_id,
-        other.team, other.metal, other.is_army, other.class, other.heading_back,
+        other.team, other.metal, other.is_army, other.class,
         sqrt((other.x - hit.x)^2 + (other.z - hit.z)^2) as distance
     from hits as hit
-    join (
-        select track.*, withdrawing.unit_id is not null as heading_back
-        from track left join withdrawing using (game, frame, unit_id)
-        where is_army or class = 'commander'
-    ) as other using (game, frame, ally_team)
+    join track as other using (game, frame, ally_team)
+    where other.is_army or other.class = 'commander'
 )
 select game, frame, unit_id,
     sum(metal) filter (is_army and other_id <> unit_id
-        and distance <= getvariable('radius') and not heading_back) as side_army_metal,
+        and distance <= getvariable('radius')) as side_army_metal,
     sum(metal) filter (is_army and other_id <> unit_id
         and distance <= getvariable('radius') and team = own_team) as own_army_metal,
     count(*) filter (is_army and other_id <> unit_id
-        and distance <= getvariable('radius') and not heading_back) as side_army_units,
+        and distance <= getvariable('radius')) as side_army_units,
     min(distance) filter (class = 'commander' and team = own_team)
         as own_commander_distance
 from pairs
@@ -174,8 +171,12 @@ select
     coalesce(threat.enemy_in_range_metal, 0) as enemy_in_range_metal,
     coalesce(threat.enemy_near_range_metal, 0) as enemy_near_range_metal,
     coalesce(threat.outranged_enemy_metal, 0) as outranged_enemy_metal,
-    coalesce(threat.nearest_enemy_clearance, 720) as nearest_enemy_clearance,
-    coalesce(near.own_commander_distance, 9999) as own_commander_distance,
+    -- Recoil's AI reads midPos but Spring.GetUnitPosition exports the base.
+    -- Use the same distance bands as RetreatInputs.h to limit that offset.
+    coalesce(120 * floor(threat.nearest_enemy_clearance / 120), getvariable('radius'))
+        as nearest_enemy_clearance,
+    coalesce(350 * floor(near.own_commander_distance / 350), 9999) as own_commander_distance,
+    coalesce(near.own_commander_distance <= 350, false) as commander_screen,
     recent.death_frame,
     -- How far the unit got from where its attacker stood, and toward its own start.
     sqrt(

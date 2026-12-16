@@ -195,7 +195,7 @@ void TestAround()
 void TestExposure()
 {
 	const std::vector<Neighbour> neighbours = {
-		{2, 0, true, true, 50.f, 0.f, 60.f, 300.f, false, true},
+		{2, 0, true, true, 50.f, 0.f, 60.f, 300.f},
 		{3, 0, true, false, 300.f, 400.f, 1000.f, 0.f, true},
 		{4, 1, true, false, 10.f, 0.f, 1000.f, 0.f, true},
 		{5, 2, false, true, 600.f, 0.f, 80.f, 600.f},
@@ -204,15 +204,23 @@ void TestExposure()
 	};
 	const Around around = CountAround(1, 0, 0.f, 0.f, neighbours, 400.f);
 	EXPECT(around.exposed);
-	EXPECT(around.sideArmyUnits == 0 && around.sideArmyMetal == 0.);
+	EXPECT(around.sideArmyUnits == 1 && around.sideArmyMetal == 60.);
 	EXPECT(around.ownArmyMetal == 60.);
 	EXPECT(around.enemyInRangeMetal == 180.);
 	EXPECT(around.enemyNearRangeMetal == 270.);
 	EXPECT(around.outrangedEnemyMetal == 80.);
 	EXPECT(around.nearestEnemyClearance == 0.);
 	EXPECT(around.ownCommanderDistance == 500.);
+	const Row row = Inputs({}, {}, around, {});
+	EXPECT(row[At("own_commander_distance")] == 350.f);
+	const Around inside = CountAround(1, 0, 1.f, 0.f, {neighbours[3]});
+	const Row missing = Inputs({}, {}, inside, {});
+	EXPECT(missing[At("own_commander_distance")] == 9999.f);
+	EXPECT(missing[At("nearest_enemy_clearance")] == -120.f);
+	const Around approaching = CountAround(1, 0, 0.f, 0.f, {neighbours[4]});
+	EXPECT(approaching.exposed && approaching.nearestEnemyClearance == 600.);
 	const Around empty = CountAround(1, 0, 0.f, 0.f, {});
-	EXPECT(!empty.exposed && empty.nearestEnemyClearance == 720. && empty.ownCommanderDistance == 9999.);
+	EXPECT(!empty.exposed && empty.nearestEnemyClearance == 600. && empty.ownCommanderDistance == 9999.);
 }
 
 void TestRow()

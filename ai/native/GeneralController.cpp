@@ -1218,8 +1218,7 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
 			neighbours.push_back({unitId, engine->Unit_getTeam(Id(), unitId), side, type.army, ExportPlace(position[0]),
-				ExportPlace(position[2]), type.metal, rateExposure ? type.range : 0.f, commander,
-				rateExposure && side && retreats.Contains(unitId)});
+				ExportPlace(position[2]), type.metal, rateExposure ? type.range : 0.f, commander});
 		};
 		for (const int unitId : FriendlyUnits()) {
 			add(unitId, true);
