@@ -26,8 +26,8 @@ def test_commands_keep_unframed_orders_and_include_the_requested_last_frame(tmp_
     ]
     synthetic.write_tables(tmp_path, {replay: document})
 
-    capped = army._read_commands(tmp_path, replay, until_frame=last)
-    whole = army._read_commands(tmp_path, replay, until_frame=last + 1)
+    capped = army.read_commands(tmp_path, replay, until_frame=last)
+    whole = army.read_commands(tmp_path, replay, until_frame=last + 1)
     assert capped.select("frame", "targets").rows() == [(None, [1]), (last, [2])]
     assert whole.select("frame", "targets").rows() == [(None, [1]), (last, [2]), (last + 1, [3])]
 

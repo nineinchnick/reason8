@@ -1367,7 +1367,7 @@ class GameInputs:
         self.visibility = self.read_state_table("visibility")
         self.hurt = hurt_events(self.game, self.hits, self.events, damage, until_frame)
 
-        self.commands = _read_commands(settings["tables"], replay, until_frame=until_frame)
+        self.commands = read_commands(settings["tables"], replay, until_frame=until_frame)
         self.players_info = settings["players"].filter(pl.col("match_id") == match_id)
         commanding_teams = set(self.commands["team"].unique().to_list())
         self.players = sorted(team for team in teams if team in commanding_teams)
@@ -1396,7 +1396,7 @@ class GameInputs:
         return pl.read_parquet(path) if path.is_file() else pl.DataFrame()
 
 
-def _read_commands(tables: Path, replay: str, *, until_frame: int) -> pl.DataFrame:
+def read_commands(tables: Path, replay: str, *, until_frame: int) -> pl.DataFrame:
     day = date.fromisoformat(replay[:10])
     source = replay_tables.open_source(
         tables,
