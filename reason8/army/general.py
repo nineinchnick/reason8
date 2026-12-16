@@ -188,6 +188,8 @@ CHANNELS = (*CELL_CHANNELS, *STATIC, *GLOBAL)
 BASE_CHANNELS = tuple(
     name for name in CHANNELS if not any(name in group for group in INPUT_GROUPS.values())
 )
+#: The slot of a class's births that have no destination, after the cells.
+UNSENT = CELLS
 #: A player's army moved when this share of its metal stands elsewhere later.
 MOVED = 0.10
 
@@ -240,7 +242,10 @@ class Packed:
     moment; `player` gives each moment's row of `static`. `class_metal` holds each
     class's metal at the moment and `target_offsets` index the sparse shares of it per
     class, horizon and cell (`target_class`, `target_horizon`, `target_cell`,
-    `target_value`)."""
+    `target_value`). `birth_metal` holds each class's metal born in the minute after the
+    moment, and `birth_offsets` index the sparse shares of it per class and cell where
+    it was sent at birth (`UNSENT` for none: `birth_class`, `birth_cell`,
+    `birth_value`)."""
 
     moments: pl.DataFrame
     offsets: np.ndarray
@@ -256,6 +261,11 @@ class Packed:
     target_horizon: np.ndarray
     target_cell: np.ndarray
     target_value: np.ndarray
+    birth_metal: np.ndarray
+    birth_offsets: np.ndarray
+    birth_class: np.ndarray
+    birth_cell: np.ndarray
+    birth_value: np.ndarray
     unit_classes_sha256: str = ""
 
     def save(self, path: Path) -> None:
@@ -286,6 +296,13 @@ class Packed:
         loaded["unit_classes_sha256"] = (
             "" if found_hash is None else str(np.asarray(found_hash).item())
         )
+        if "birth_metal" not in loaded:
+            # packed before births were kept
+            loaded["birth_metal"] = np.zeros_like(loaded["class_metal"])
+            loaded["birth_offsets"] = np.zeros(len(loaded["offsets"]), np.int64)
+            loaded["birth_class"] = np.zeros(0, np.int8)
+            loaded["birth_cell"] = np.zeros(0, np.int16)
+            loaded["birth_value"] = np.zeros(0, np.float16)
         return cls(moments=pl.read_parquet(path / "moments.parquet"), **loaded)
 
 
@@ -338,11 +355,16 @@ def pack(
         target_horizon=joined("target_horizon"),
         target_cell=joined("target_cell"),
         target_value=joined("target_value"),
+        birth_metal=joined("birth_metal"),
+        birth_offsets=_offsets(joined("birth_counts")),
+        birth_class=joined("birth_class"),
+        birth_cell=joined("birth_cell"),
+        birth_value=joined("birth_value"),
     )
 
 
 #: The arrays of `Packed` made from each game's counts of entries.
-_COUNTED = {"offsets": "counts", "target_offsets": "target_counts"}
+_COUNTED = {"offsets": "counts", "target_offsets": "target_counts", "birth_offsets": "birth_counts"}
 
 
 def pack_to(
@@ -537,6 +559,7 @@ def _pack_game(
         for name in ECONOMY:
             found = economy.filter(col("name") == name)
             globals_[found["moment"].to_numpy(), GLOBAL.index(name)] = found["value"].to_numpy()
+    births = _births(directory, index, canonical, placed_classes, len(moments), columns, rows)
     flipped = moments["team"].map_elements(
         lambda team: flips[team][0] * 1 + flips[team][1] * 2, pl.Int8
     )
@@ -555,6 +578,55 @@ def _pack_game(
         "target_horizon": army["horizon_index"].to_numpy(),
         "target_cell": army["cell"].to_numpy().astype(np.int16),
         "target_value": army["share"].to_numpy().astype(np.float16),
+        **births,
+    }
+
+
+def _births(directory, index, canonical, placed_classes, moments, columns, rows) -> dict:
+    """The births of the minute after each moment (`Packed`): each class's metal, and its
+    shares per cell where it was sent, `UNSENT` for the share sent nowhere."""
+    class_of = {name: index for index, name in enumerate(PLACED_CLASSES[:placed_classes])}
+    path = directory / "births.parquet"
+    births = pl.read_parquet(path) if path.exists() else None
+    if births is None or births.is_empty():
+        return {
+            "birth_metal": np.zeros((moments, placed_classes), np.float32),
+            "birth_counts": np.zeros(moments, np.int64),
+            "birth_class": np.zeros(0, np.int8),
+            "birth_cell": np.zeros(0, np.int16),
+            "birth_value": np.zeros(0, np.float16),
+        }
+    births = (
+        births.filter(col("class").is_in(list(class_of)))
+        .join(index, on=["team", "frame"])
+        .with_columns(
+            cx=(col("x") // CELL).fill_null(0).clip(0, columns - 1).cast(pl.Int32),
+            cz=(col("z") // CELL).fill_null(0).clip(0, rows - 1).cast(pl.Int32),
+        )
+    )
+    cells = np.where(births["sent"].to_numpy(), canonical(births), UNSENT)
+    placed = births.with_columns(
+        cell=pl.Series(cells, dtype=pl.Int16),
+        class_index=col("class").replace_strict(class_of, return_dtype=pl.Int8),
+    )
+    shares = (
+        placed.group_by("moment", "class_index", "cell")
+        .agg(col("metal").sum())
+        .with_columns(share=col("metal") / col("metal").sum().over("moment", "class_index"))
+        .sort("moment", "class_index", "cell")
+    )
+    metal = np.zeros((moments, placed_classes), np.float32)
+    np.add.at(
+        metal,
+        (shares["moment"].to_numpy(), shares["class_index"].to_numpy()),
+        shares["metal"].to_numpy(),
+    )
+    return {
+        "birth_metal": metal,
+        "birth_counts": np.bincount(shares["moment"].to_numpy(), minlength=moments),
+        "birth_class": shares["class_index"].to_numpy(),
+        "birth_cell": shares["cell"].to_numpy(),
+        "birth_value": shares["share"].to_numpy().astype(np.float16),
     }
 
 
@@ -637,6 +709,11 @@ class OnDevice:
         self.won = torch.from_numpy(
             won.to_numpy() if won is not None else np.zeros(self.size, bool)
         ).to(device)
+        self.birth_metal = torch.from_numpy(packed.birth_metal).to(device)
+        self.birth_offsets = torch.from_numpy(packed.birth_offsets).to(device)
+        self.birth_class = torch.from_numpy(packed.birth_class).to(device)
+        self.birth_cell = torch.from_numpy(packed.birth_cell).to(device)
+        self.birth_value = torch.from_numpy(packed.birth_value).to(device)
 
     def of_first_games(self, count: int) -> torch.Tensor:
         """Whether each moment is of the first `count` games in the packing's order."""
@@ -652,6 +729,16 @@ class OnDevice:
         if last_minute:
             chosen &= frames <= last_minute * 60 * SECOND
         return torch.nonzero(chosen).flatten()
+
+    def birth_targets(self, moments: torch.Tensor) -> torch.Tensor:
+        """The shares of each class's metal born in the minute after `moments` per cell
+        it was sent to, and `UNSENT` (moments x classes x cells and one)."""
+        rows, entries = _entries(self.birth_offsets, moments)
+        dense = torch.zeros(len(moments), self.birth_metal.shape[1], CELLS + 1, device=self.device)
+        dense[rows, self.birth_class[entries].long(), self.birth_cell[entries].long()] = (
+            self.birth_value[entries].float()
+        )
+        return dense
 
     def class_targets(self, moments: torch.Tensor) -> torch.Tensor:
         """The shares of each class's metal per cell at `moments` (moments x classes x
@@ -801,7 +888,8 @@ class Block(nn.Module):
 class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
     class a share per cell for each later horizon. It reads the `channels` of the
-    inputs (`CHANNELS`) it is given."""
+    inputs (`CHANNELS`) it is given. With `births`, it also answers where each class's
+    new units are sent at birth (`forward_births`)."""
 
     def __init__(
         self,
@@ -810,6 +898,7 @@ class General(nn.Module):
         *,
         placed_classes: int = len(CLASSES),
         channels: tuple[str, ...] = CHANNELS,
+        births: bool = False,
     ) -> None:
         super().__init__()
         if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
@@ -827,20 +916,40 @@ class General(nn.Module):
         self.stem = nn.Conv2d(len(channels), width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.head = nn.Conv2d(width, placed_classes * (len(HORIZONS) - 1), 1)
+        self.births = births
+        if births:
+            self.birth_head = nn.Conv2d(width, placed_classes, 1)
+            self.unsent = nn.Linear(width, placed_classes)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         """Log-shares, batch x placed classes x later horizons x `CELLS`."""
+        return self.forward_births(inputs, on_map)[0]
+
+    def forward_births(
+        self, inputs: torch.Tensor, on_map: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """The log-shares of `forward` and, with `births`, those of where each class's
+        new units are sent: batch x placed classes x `CELLS` and `UNSENT`."""
         if len(self.channels) != len(CHANNELS):
             inputs = inputs.index_select(1, self.channel_index)
         return self.forward_read(inputs, on_map)
 
-    def forward_read(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        """`forward` of inputs that hold only the network's `channels`, in their order, as
-        the library gives them."""
-        logits = self.head(torch.relu(self.blocks(self.stem(inputs))))
+    def forward_read(
+        self, inputs: torch.Tensor, on_map: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """`forward_births` of inputs that hold only the network's `channels`, in their
+        order, as the library gives them."""
+        features = torch.relu(self.blocks(self.stem(inputs)))
+        logits = self.head(features)
         logits = logits.view(len(inputs), self.placed_classes, len(HORIZONS) - 1, CELLS)
         logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))
-        return torch.log_softmax(logits, dim=3)
+        placed = torch.log_softmax(logits, dim=3)
+        if not self.births:
+            return placed, None
+        cells = self.birth_head(features).view(len(inputs), self.placed_classes, CELLS)
+        cells = cells.masked_fill(~on_map[:, None, :], float("-inf"))
+        unsent = self.unsent(features.mean(dim=(2, 3)))[:, :, None]
+        return placed, torch.log_softmax(torch.cat([cells, unsent], dim=2), dim=2)
 
 
 def cell_distances(device: torch.device) -> torch.Tensor:

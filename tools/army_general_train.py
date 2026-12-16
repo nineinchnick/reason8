@@ -2,10 +2,11 @@
 
 uv run python -m tools.army_general_train pack GAMES PACKED
 uv run python -m tools.army_general_train fit PACKED RUN --width 32 --blocks 4 --epochs 8
-uv run python -m tools.army_general_train fit PACKED RUN --without heading
+uv run python -m tools.army_general_train fit PACKED RUN --without heading --births 0.5
 
 ``--without`` leaves groups of inputs out (`general.INPUT_GROUPS`, ``base`` for all of
-them), so that one packing serves every comparison.
+them), so that one packing serves every comparison. ``--births`` trains the answer of
+where new units are sent at birth too, with that weight in the loss.
 
 """
 
@@ -65,6 +66,9 @@ def main(argv=None):
         default=[],
         choices=(*general.INPUT_GROUPS, "base"),
         help="groups of inputs to leave out; base: all of them",
+    )
+    fitting.add_argument(
+        "--births", type=float, default=0.0, help="weight of where units are sent at birth"
     )
     fitting.add_argument(
         "--late-share",
@@ -174,6 +178,7 @@ def fit(arguments) -> None:
         arguments.blocks,
         placed_classes=placed_classes,
         channels=channels,
+        births=arguments.births > 0,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.within(arguments.last_minute)
@@ -206,7 +211,7 @@ def fit(arguments) -> None:
             moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
-            loss = _loss(model, train, moments, hidden, home, arguments.emd)
+            loss = _loss(model, train, moments, hidden, home, arguments.emd, arguments.births)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -249,6 +254,7 @@ def fit(arguments) -> None:
         "seed": arguments.seed,
         "without": arguments.without,
         "channels": list(channels),
+        "births": arguments.births,
         "last_minute": arguments.last_minute,
         "train_games": arguments.train_games,
         "late_share": arguments.late_share,
@@ -279,6 +285,7 @@ def load_model(run, device):
         settings["blocks"],
         placed_classes=settings.get("placed_classes", len(general.CLASSES)),
         channels=tuple(settings.get("channels", general.CHANNELS)),
+        births=settings.get("births", 0) > 0,
     )
     model.load_state_dict(saved["state"])
     return model.to(device).eval(), settings
@@ -292,12 +299,25 @@ def _batches(pool, batch):
             yield order[begin : begin + batch]
 
 
-def _loss(model, data, moments, hidden, home=None, emd=0.0):
+def _loss(model, data, moments, hidden, home=None, emd=0.0, births=0.0):
     """Cross-entropy of each class's predicted shares against where its metal stood,
     summed over the horizons, averaged over the classes the player had at the moments;
     with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
-    counts the same, so that the small ones are learned too."""
-    predicted = model(data.inputs(moments, hidden, home), data.on_map(moments))
+    counts the same, so that the small ones are learned too. With `births`, that weight
+    of the cross-entropy of where each class's new units are sent, averaged over the
+    classes born in the minute after the moments."""
+    predicted, sent = model.forward_births(data.inputs(moments, hidden, home), data.on_map(moments))
+    placement = _placement_loss(data, moments, predicted, emd)
+    if not births:
+        return placement
+    born = data.birth_metal[moments] > 0
+    if not born.any():
+        return placement
+    actual = data.birth_targets(moments)[born]
+    return placement + births * -(actual * sent[born].clamp_min(-1e4)).sum(1).mean()
+
+
+def _placement_loss(data, moments, predicted, emd):
     present = data.class_metal[moments] > 0
     predicted = predicted[present]
     actual = data.class_targets(moments)[:, :, 1:][present]

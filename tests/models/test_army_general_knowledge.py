@@ -319,6 +319,13 @@ def test_income_is_the_players_and_its_teams(game):
     assert found["team_metal_income"] == pytest.approx(2.0)
 
 
+def test_a_new_unit_is_sent_only_beyond_the_factory_exit(game):
+    births = game["births"].filter(pl.col("frame") == 900).sort("unit_id")
+    assert births["unit_id"].to_list() == [20, 21]
+    assert births["sent"].to_list() == [True, False]
+    assert births.row(0, named=True)["x"] == 2500
+
+
 def test_an_enemy_start_is_uncleared_until_the_team_has_seen_it_empty(game):
     assert cells_named(game, "enemy_starts_uncleared", 2700) == [(1, 3, 1.0), (3, 3, 1.0)]
     assert cells_named(game, "enemy_starts_uncleared", 3600) == [(3, 3, 1.0)]
@@ -356,6 +363,8 @@ def test_queue_ends_follow_set_head_and_drop():
     )
     ends = general_data.queue_ends(queues)
     assert ends["end_x"].to_list() == [200, 200, 200, 400, None]
+    # an ATTACK on the ground is a place in the queue but does not send the unit
+    assert ends["sent_x"].to_list() == [200, 200, 200, None, None]
 
 
 def test_buildings_are_told_apart_by_what_builds_them():
