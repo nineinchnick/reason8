@@ -13,6 +13,7 @@
 #ifndef REASON8_RETREAT_INPUTS_H
 #define REASON8_RETREAT_INPUTS_H
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -33,7 +34,9 @@ constexpr int RECENT_FRAMES = 5 * SECOND_FRAMES;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND_FRAMES;
 
 /* The trees' inputs, in the order of tools/learned_retreat_train.py's INPUTS. */
-inline const std::array<const char*, 20> INPUT_NAMES = {
+constexpr std::size_t LEGACY_INPUTS = 20;
+constexpr double EXPOSURE_RADIUS = 720.;
+inline const std::array<const char*, 25> INPUT_NAMES = {
 	"health_pct",
 	"health_pct_5s_before",
 	"damage_1s_share",
@@ -54,6 +57,11 @@ inline const std::array<const char*, 20> INPUT_NAMES = {
 	"front",
 	"seen_balance",
 	"class_index",
+	"enemy_in_range_metal",
+	"enemy_near_range_metal",
+	"outranged_enemy_metal",
+	"nearest_enemy_clearance",
+	"own_commander_distance",
 };
 constexpr std::size_t INPUTS = INPUT_NAMES.size();
 using Row = std::array<float, INPUTS>;
@@ -77,6 +85,9 @@ struct Neighbour {
 	bool army = false;
 	float x = 0.f, z = 0.f;
 	float metal = 0.f;
+	float range = 0.f;
+	bool commander = false;
+	bool withdrawing = false;
 };
 
 /* What the hit unit had around it within RADIUS (02_seconds.sql's neighbours
@@ -88,21 +99,44 @@ struct Around {
 	double seenEnemyArmyMetal = 0.;
 	long seenEnemyArmyUnits = 0;
 	double enemyDefenceMetal = 0.;
+	double enemyInRangeMetal = 0.;
+	double enemyNearRangeMetal = 0.;
+	double outrangedEnemyMetal = 0.;
+	double nearestEnemyClearance = EXPOSURE_RADIUS;
+	double ownCommanderDistance = 9999.;
+	bool exposed = false;
+	bool hasCommander = false;
 };
-
-inline bool Within(float x, float z, float otherX, float otherZ)
-{
-	const double dx = static_cast<double>(otherX) - x, dz = static_cast<double>(otherZ) - z;
-	return std::abs(dx) <= RADIUS && std::abs(dz) <= RADIUS && std::sqrt(dx * dx + dz * dz) <= RADIUS;
-}
 
 /* `neighbours` holds the side's army, the enemy's army in sight and the
  * enemy's defences in sight. */
-inline Around CountAround(int unitId, int team, float x, float z, const std::vector<Neighbour>& neighbours)
+inline Around CountAround(int unitId, int team, float x, float z, const std::vector<Neighbour>& neighbours, float ownRange = 0.f)
 {
 	Around around;
 	for (const Neighbour& other : neighbours) {
-		if (other.unitId == unitId || !Within(x, z, other.x, other.z)) {
+		if (other.unitId == unitId) {
+			continue;
+		}
+		const double dx = static_cast<double>(other.x) - x, dz = static_cast<double>(other.z) - z;
+		const double distance = std::sqrt(dx * dx + dz * dz);
+		if (other.commander) {
+			if (other.side && other.team == team && (!around.hasCommander || distance < around.ownCommanderDistance)) {
+				around.ownCommanderDistance = distance;
+				around.hasCommander = true;
+			}
+			continue;
+		}
+		if (!other.side && other.range > 0.f) {
+			const double clearance = distance - other.range;
+			around.enemyInRangeMetal += clearance <= 0. ? other.metal : 0.;
+			around.enemyNearRangeMetal += clearance <= 120. ? other.metal : 0.;
+			around.outrangedEnemyMetal += distance <= RADIUS && other.range > ownRange ? other.metal : 0.;
+			if (distance <= EXPOSURE_RADIUS) {
+				around.exposed = true;
+				around.nearestEnemyClearance = std::min(around.nearestEnemyClearance, clearance);
+			}
+		}
+		if (distance > RADIUS) {
 			continue;
 		}
 		if (!other.army) {
@@ -114,8 +148,10 @@ inline Around CountAround(int unitId, int team, float x, float z, const std::vec
 			++around.seenEnemyArmyUnits;
 			continue;
 		}
-		around.sideArmyMetal += other.metal;
-		++around.sideArmyUnits;
+		if (!other.withdrawing) {
+			around.sideArmyMetal += other.metal;
+			++around.sideArmyUnits;
+		}
 		around.ownArmyMetal += other.team == team ? other.metal : 0.f;
 	}
 	return around;
@@ -259,6 +295,11 @@ inline Row Inputs(const Moment& moment, const UnitType& type, const Around& arou
 		home + enemyHome > 0. ? home / (home + enemyHome) : nan,
 		withUnit + seenEnemy > 0. ? withUnit / (withUnit + seenEnemy) : nan,
 		static_cast<double>(type.classIndex),
+		around.enemyInRangeMetal,
+		around.enemyNearRangeMetal,
+		around.outrangedEnemyMetal,
+		around.nearestEnemyClearance,
+		around.ownCommanderDistance,
 	};
 	Row row{};
 	for (std::size_t index = 0; index < INPUTS; ++index) {
@@ -271,10 +312,10 @@ inline Row Inputs(const Moment& moment, const UnitType& type, const Around& arou
  * library builds. */
 inline bool SameInputs(const std::vector<std::string>& names)
 {
-	if (names.size() != INPUTS) {
+	if (names.size() != INPUTS && names.size() != LEGACY_INPUTS) {
 		return false;
 	}
-	for (std::size_t index = 0; index < INPUTS; ++index) {
+	for (std::size_t index = 0; index < names.size(); ++index) {
 		if (names[index] != INPUT_NAMES[index]) {
 			return false;
 		}

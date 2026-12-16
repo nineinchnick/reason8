@@ -963,12 +963,12 @@ private:
 
 	/* Whether the unit is still going back: at over 98% health it is matched
 	 * again, as BARb's fighters rejoin. */
-	bool Retreating(int unitId, circuit::CCircuitUnit& unit, int frame)
+	bool Retreating(int unitId, circuit::CCircuitUnit& unit, int frame, bool exposed = false)
 	{
 		if (!retreats.Contains(unitId)) {
 			return false;
 		}
-		if (unit.GetHealthPercent() > RETURN_HEALTH) {
+		if (!exposed && unit.GetHealthPercent() > RETURN_HEALTH) {
 			retreatFrames += frame - retreats.End(unitId);
 			++retreatsReturned;
 		}
@@ -995,7 +995,8 @@ private:
 		sentTo.erase(unitId);
 		Resolve(unitId, &GestureState::replaced);
 		auto* unit = circuit->GetTeamUnit(unitId);
-		if (unit != nullptr && !unit->GetCircuitDef()->IsAbleToFly() && !unit->IsAttrNoRepair()) {
+		if (unit != nullptr && (!rateExposure || unit->GetHealthPercent() <= RETURN_HEALTH)
+			&& !unit->GetCircuitDef()->IsAbleToFly() && !unit->IsAttrNoRepair()) {
 			circuit->GetBuilderManager()->Enqueue(circuit::TaskB::Repair(circuit::IBuilderTask::Priority::HIGH, unit));
 		}
 	}
@@ -1036,6 +1037,7 @@ private:
 			Notice("general_retreat_unknown", "invalid retreat cut: no unit goes back");
 			return false;
 		}
+		rateExposure = retreatTrees.Inputs().size() == retreat::INPUTS;
 		ReadRetreatTypes(units);
 		int enemies = 0;
 		float enemyX = 0.f, enemyZ = 0.f;
@@ -1134,7 +1136,10 @@ private:
 				unitHits.Second(stateFrame);
 			}
 			unitHits.Forget(stateFrame);
-			if (Retreating(unitId, *unit, frame) || retreats.CoolingDown(unitId, frame) || !unitHits.Hit(stateFrame)) {
+			if (!rateExposure && Retreating(unitId, *unit, frame)) {
+				continue;
+			}
+			if (retreats.CoolingDown(unitId, frame) || (!unitHits.Hit(stateFrame) && !(rateExposure && second))) {
 				continue;
 			}
 			rated.push_back({unitId, defId, healthPercent, unit});
@@ -1159,20 +1164,28 @@ private:
 			moment.damage1s = unitHits.DamageIn(stateFrame - retreat::SECOND_FRAMES, stateFrame);
 			moment.damage5s = unitHits.DamageIn(stateFrame - retreat::RECENT_FRAMES, stateFrame);
 			moment.framesIntoEpisode = unitHits.FramesIntoEpisode(stateFrame);
-			const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours);
+			const retreat::Around around = retreat::CountAround(hit.unitId, Team(), moment.x, moment.z, neighbours,
+				RetreatTypeOf(hit.defId).range);
+			if (rateExposure && Retreating(hit.unitId, *hit.unit, frame, around.exposed)) {
+				continue;
+			}
+			if (moment.damage1s <= 0. && !around.exposed) {
+				continue;
+			}
 			const retreat::Row row = retreat::Inputs(moment, RetreatTypeOf(hit.defId), around, homes);
-			const float risk = retreatTrees.Probability(row);
+			const auto inputs = std::span<const float>(row).first(retreatTrees.Inputs().size());
+			const float risk = retreatTrees.Probability(inputs);
 			++ratedHits;
 			if (logInputs) {
 				Event(events::Kind::general_retreat_inputs, frame)
 					.Int("moment", stateFrame)
 					.Int("unit", hit.unitId)
 					.Num("risk", risk)
-					.Items("inputs", row);
+					.Items("inputs", inputs);
 			}
 			// NaN stays; so does a unit at the return's health, which would be
 			// matched again at the next check
-			if (!(risk >= retreatCut.value) || hit.unit->GetHealthPercent() > RETURN_HEALTH) {
+			if (!(risk >= retreatCut.value) || (!around.exposed && hit.unit->GetHealthPercent() > RETURN_HEALTH)) {
 				continue;
 			}
 			SendBack(hit.unitId, *hit.unit, gesture);
@@ -1195,7 +1208,8 @@ private:
 		const auto add = [&](int unitId, bool side) {
 			const int defId = engine->Unit_getDef(Id(), unitId);
 			const retreat::UnitType& type = RetreatTypeOf(defId);
-			if (defId < 0 || (!type.army && !(type.defence && !side))) {
+			const bool commander = rateExposure && side && defId >= 0 && KindOf(defId).commander;
+			if (defId < 0 || (!commander && !type.army && !(type.defence && !side))) {
 				return;
 			}
 			if (engine->Unit_getHealth(Id(), unitId) <= 0.f || engine->Unit_isBeingBuilt(Id(), unitId)) {
@@ -1204,7 +1218,8 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), unitId, position);
 			neighbours.push_back({unitId, engine->Unit_getTeam(Id(), unitId), side, type.army, ExportPlace(position[0]),
-				ExportPlace(position[2]), type.metal});
+				ExportPlace(position[2]), type.metal, rateExposure ? type.range : 0.f, commander,
+				rateExposure && side && retreats.Contains(unitId)});
 		};
 		for (const int unitId : FriendlyUnits()) {
 			add(unitId, true);
@@ -1487,6 +1502,7 @@ private:
 	long long retreatFrames = 0;
 	bool learnedOn = false;
 	bool unknownRetreat = false;
+	bool rateExposure = false;
 	ArmyTrees retreatTrees;
 	retreat::Cut retreatCut;
 	std::unordered_map<int, retreat::UnitType> retreatTypes;  // by unit def

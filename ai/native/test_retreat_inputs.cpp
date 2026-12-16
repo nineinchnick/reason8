@@ -192,6 +192,29 @@ void TestAround()
 	EXPECT(Near(around.enemyDefenceMetal, 300.));
 }
 
+void TestExposure()
+{
+	const std::vector<Neighbour> neighbours = {
+		{2, 0, true, true, 50.f, 0.f, 60.f, 300.f, false, true},
+		{3, 0, true, false, 300.f, 400.f, 1000.f, 0.f, true},
+		{4, 1, true, false, 10.f, 0.f, 1000.f, 0.f, true},
+		{5, 2, false, true, 600.f, 0.f, 80.f, 600.f},
+		{6, 2, false, false, 720.f, 0.f, 90.f, 600.f},
+		{7, 2, false, false, 900.f, 0.f, 100.f, 1200.f},
+	};
+	const Around around = CountAround(1, 0, 0.f, 0.f, neighbours, 400.f);
+	EXPECT(around.exposed);
+	EXPECT(around.sideArmyUnits == 0 && around.sideArmyMetal == 0.);
+	EXPECT(around.ownArmyMetal == 60.);
+	EXPECT(around.enemyInRangeMetal == 180.);
+	EXPECT(around.enemyNearRangeMetal == 270.);
+	EXPECT(around.outrangedEnemyMetal == 80.);
+	EXPECT(around.nearestEnemyClearance == 0.);
+	EXPECT(around.ownCommanderDistance == 500.);
+	const Around empty = CountAround(1, 0, 0.f, 0.f, {});
+	EXPECT(!empty.exposed && empty.nearestEnemyClearance == 720. && empty.ownCommanderDistance == 9999.);
+}
+
 void TestRow()
 {
 	UnitType type;
@@ -248,6 +271,8 @@ void TestNames()
 {
 	std::vector<std::string> names(INPUT_NAMES.begin(), INPUT_NAMES.end());
 	EXPECT(SameInputs(names));
+	names.resize(LEGACY_INPUTS);
+	EXPECT(SameInputs(names));
 	std::swap(names[0], names[1]);
 	EXPECT(!SameInputs(names));
 	names.pop_back();
@@ -262,6 +287,7 @@ int main()
 	TestCut();
 	TestDamageAndEpisodes();
 	TestAround();
+	TestExposure();
 	TestRow();
 	TestNames();
 	if (failures > 0) {
