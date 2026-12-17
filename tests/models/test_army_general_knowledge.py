@@ -52,7 +52,11 @@ def game(tmp_path, monkeypatch):
         (MATCH, 10, "mex", 1, 2600, 2600, 0, 0, 2000, False),
         (MATCH, 11, "mex", 1, 3600, 600, 0, 0, 2000, False),
         (MATCH, 12, "tower", 1, 600, 3600, 0, 0, NEVER, False),
-        (MATCH, 20, "tank", 0, 500, 500, 1000, 1500, NEVER, True),
+        (MATCH, 20, "tank", 0, 500, 500, 1000, 1500, 1520, True),
+        (MATCH, 20, "tank", 1, 500, 500, 1520, 1500, NEVER, True),
+        (MATCH, 22, "tank", 1, 500, 500, 0, 0, NEVER, True),
+        (MATCH, 23, "mex", 1, 1500, 500, 0, 100, 1200, False),
+        (MATCH, 23, "mex", 0, 1500, 500, 1200, 100, NEVER, False),
         (MATCH, 21, "tank", 0, 500, 500, 1100, 1600, NEVER, True),
     ]
     sight = [
@@ -68,6 +72,7 @@ def game(tmp_path, monkeypatch):
     queues = [
         (100, 1, 0, "set", None, orders((3000, 500))),
         (1510, 20, 0, "set", None, orders((2500, 2500))),
+        (1520, 20, 1, "set", None, orders((3000, 3000))),
         (1610, 21, 0, "set", None, orders((700, 500))),
     ]
     files = {
@@ -319,6 +324,15 @@ def test_income_is_the_players_and_its_teams(game):
     assert found["team_metal_income"] == pytest.approx(2.0)
 
 
+def test_transfers_do_not_count_as_births_or_early_ownership(game):
+    assert cells_named(game, "own_buildings_extractors", 900) == []
+    assert cells_named(game, "own_buildings_extractors", 1800) == [(1, 0, 50.0)]
+    births = game["births"].filter(pl.col("frame") == 900, pl.col("unit_id") == 20)
+    assert births.select("team", "x").rows() == [(0, 2500.0)]
+    before = game["moments"].filter(pl.col("team") == 1, pl.col("frame") == 900)
+    assert before["units"].to_list() == [1]
+
+
 def test_a_new_unit_is_sent_only_beyond_the_factory_exit(game):
     births = game["births"].filter(pl.col("frame") == 900).sort("unit_id")
     assert births["unit_id"].to_list() == [20, 21]
@@ -332,7 +346,10 @@ def test_an_enemy_start_is_uncleared_until_the_team_has_seen_it_empty(game):
 
 
 def test_moments_know_whether_the_side_won(game):
-    assert game["moments"]["won"].all()
+    assert game["moments"].select("team", "won").unique().sort("team").rows() == [
+        (0, True),
+        (1, False),
+    ]
     assert (game["moments"]["game_end_frame"] == END).all()
 
 

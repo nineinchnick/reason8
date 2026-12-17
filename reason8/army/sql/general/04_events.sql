@@ -29,7 +29,7 @@ create or replace temp table first_sightings as
 with seen as (
     select
         sighting.ally_team,
-        greatest(sighting.from_frame, life.finished_frame) as frame,
+        greatest(sighting.from_frame, life.available_frame) as frame,
         cell_of(
             placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
             placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
@@ -37,12 +37,12 @@ with seen as (
     from sight_lines as sighting
     join general_lives as life
         on life.unit_id = sighting.unit_id
-        and life.finished_frame < sighting.until_frame
+        and life.available_frame < sighting.until_frame
         and life.until_frame > sighting.from_frame
         and life.ally_team <> sighting.ally_team and life.ally_team >= 0
     asof left join positions as position
         on position.unit_id = life.unit_id
-        and position.frame <= greatest(sighting.from_frame, life.finished_frame)
+        and position.frame <= greatest(sighting.from_frame, life.available_frame)
     where sighting.in_sight and life.is_army
 )
 

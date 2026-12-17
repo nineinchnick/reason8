@@ -22,7 +22,7 @@ placed as (
     cross join horizons as horizon
     join general_lives as life
         on life.team = moment.team and (life.is_army or life.is_scout)
-        and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+        and life.available_frame <= moment.frame and life.until_frame > moment.frame
     asof left join positions as position
         on position.unit_id = life.unit_id
         and position.frame <= least(moment.frame + horizon.horizon, life.until_frame - 1)

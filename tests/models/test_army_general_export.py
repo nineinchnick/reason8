@@ -75,7 +75,7 @@ def test_only_simultaneous_triggers_set_the_first_moments_kinds():
             create table events as select * from (values
                 (1,1051,'help'), (1,1051,'ping'), (1,1052,'loss')) t(team,frame,kind);
             create table general_lives as select 1 as team, true as is_army, 10 as metal,
-                0 as finished_frame, 5000 as until_frame;
+                0 as available_frame, 5000 as until_frame;
         """)
         connection.execute((SQL / "05_moments.sql").read_text())
         assert connection.sql(

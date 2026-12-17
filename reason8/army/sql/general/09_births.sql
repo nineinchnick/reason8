@@ -11,6 +11,7 @@ with born as (
         moment.frame,
         life.unit_id,
         life.from_frame,
+        life.until_frame,
         life.finished_frame,
         life.class,
         life.metal,
@@ -19,6 +20,7 @@ with born as (
     from moments as moment
     join general_lives as life
         on life.team = moment.team and (life.is_army or life.is_scout)
+        and life.from_frame <= life.finished_frame and life.finished_frame < life.until_frame
         and life.finished_frame > moment.frame
         and life.finished_frame <= moment.frame + getvariable('birth_frames')
 ),
@@ -30,7 +32,7 @@ sent as (
     from born
     asof left join queue_ends as queue
         on queue.unit_id = born.unit_id
-        and queue.frame <= born.finished_frame + getvariable('sent_frames')
+        and queue.frame <= least(born.finished_frame + getvariable('sent_frames'), born.until_frame - 1)
 )
 
 select
