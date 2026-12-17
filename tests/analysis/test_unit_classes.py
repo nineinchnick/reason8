@@ -84,3 +84,33 @@ def test_aircraft(fields, detail):
 def test_anti_air_defence():
     found = unit_class(unit(customparams={"unitgroup": "aa"}, weapondefs=weapon(765)))
     assert found == ("defence", "aa")
+
+
+def test_reuse_requires_the_same_rules_versions_and_unit_names(tmp_path, monkeypatch):
+    import polars as pl
+
+    from reason8.analysis import army, unit_classes
+
+    policy = tmp_path / "policy"
+    policy.mkdir()
+    games = policy / "games.parquet"
+    units = policy / "unit_types.parquet"
+    pl.DataFrame({"game": ["new", "old"]}).write_parquet(games)
+    pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(units)
+    monkeypatch.setattr(
+        unit_classes, "game_unit_defs", lambda directory, version: {"mobile": unit(speed=51)}
+    )
+    path = army.prepare_classes(tmp_path, policy)
+    assert pl.read_parquet(path)["class"].to_list() == ["support"]
+    pl.DataFrame({"game": ["old", "new", "new"]}).write_parquet(games)
+    assert army.prepare_classes(tmp_path, policy) == path
+    pl.DataFrame({"game": ["old"]}).write_parquet(games)
+    with pytest.raises(ValueError, match="classification rules"):
+        army.prepare_classes(tmp_path, policy)
+    army.prepare_classes(tmp_path, policy, refresh=True)
+    pl.DataFrame({"unit_def": ["mobile", "tower"]}).write_parquet(units)
+    with pytest.raises(ValueError, match="classification rules"):
+        army.prepare_classes(tmp_path, policy)
+    pl.read_parquet(path).write_parquet(path)
+    with pytest.raises(ValueError, match="classes-only"):
+        army.prepare_classes(tmp_path, policy)

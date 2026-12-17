@@ -235,3 +235,20 @@ def test_move_targets_reject_the_whole_ambiguous_gesture_and_keep_update_identit
         (2, 4, False),
         (2, 5, False),
     ]
+
+
+def test_resume_detects_a_missing_optional_army_table(tmp_path, monkeypatch):
+
+    from reason8.context import army
+
+    part = tmp_path / "part"
+    monkeypatch.setattr(
+        army,
+        "game_tables",
+        lambda row, settings: {"hurt": pl.DataFrame({"match_id": [1], "frame": [2]})},
+    )
+    army._chunk(part, [{"match_id": 1}], {})
+    assert army._chunk_complete(part)
+    (part / "hurt.parquet").unlink()
+    with pytest.raises(ValueError, match="incomplete"):
+        army._chunk_complete(part)
