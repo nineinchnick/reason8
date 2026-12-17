@@ -2,6 +2,7 @@ import base64
 
 import numpy as np
 import polars as pl
+import pytest
 
 from reason8.army import general
 from reason8.bot import events, general_inputs
@@ -175,3 +176,70 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     )
     army = grids[:, general.CHANNELS.index("own_army")]
     assert (army[:, 0] == 0).all() and (army[:, 1] > 0).all()
+
+
+def test_a_channel_fails_only_beyond_its_groups_limit():
+    def differ(share: float, moments: int) -> dict:
+        return {"moments": moments, "difference_share": share}
+
+    compared = 100
+    found = {
+        "own_fighter": differ(0.06, 30),
+        "own_buildings_energy": differ(0.16, 60),
+        "enemy_remembered_blips": differ(0.54, 98),
+        "event_loss": differ(1.0, 12),
+        "enemy_support": differ(1.0, 1),
+        "ping": differ(13.0, 8),
+        "sighting": differ(0.2, 16),
+    }
+    failed = general_inputs.beyond_tolerance(found, compared)
+    assert failed == ["own_buildings_energy", "event_loss", "sighting"]
+
+
+def test_a_comparison_names_the_channels_beyond_tolerance():
+    size = len(general.CHANNELS) * general.CELLS
+    theirs = np.full(size, 0.5, np.float32)
+    mine = theirs.copy()
+    channel = general.CHANNELS.index("own_army")
+    mine[channel * general.CELLS : (channel + 1) * general.CELLS] = 0.0
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    found = general_inputs.compare_inputs([logged_grid(900, mine)], theirs[None], frames, 3)
+    assert found["beyond_tolerance"] == ["own_army"]
+
+
+def compare_channel(name: str, theirs_value: float, mine_value: float) -> dict:
+    size = len(general.CHANNELS) * general.CELLS
+    theirs = np.zeros(size, np.float32)
+    channel = general.CHANNELS.index(name)
+    theirs[channel * general.CELLS : (channel + 1) * general.CELLS] = theirs_value
+    mine = theirs.copy()
+    mine[channel * general.CELLS : (channel + 1) * general.CELLS] = mine_value
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    return general_inputs.compare_inputs([logged_grid(900, mine)], theirs[None], frames, 3)
+
+
+def test_a_channel_the_queries_leave_empty_fails():
+    found = compare_channel("wreck_metal", 0.0, 3.0)
+    assert found["channels_differ"]["wreck_metal"]["difference_share"] is None
+    assert found["beyond_tolerance"] == ["wreck_metal"]
+
+
+def test_a_sampled_channel_is_judged_in_metal_not_in_its_logarithm():
+    # 2,000 metal in every cell, packed as the logarithm of hundreds of metal; the
+    # logged grid's half precision moves the shares by a few thousandths
+    doubled = compare_channel("enemy_army", np.log1p(20.0), np.log1p(40.0))
+    assert doubled["channels_differ"]["enemy_army"]["difference_share"] == pytest.approx(
+        1.0, abs=5e-3
+    )
+    assert doubled["beyond_tolerance"] == ["enemy_army"]
+    higher = compare_channel("enemy_army", np.log1p(20.0), np.log1p(30.0))
+    assert higher["channels_differ"]["enemy_army"]["difference_share"] == pytest.approx(
+        0.5, abs=5e-3
+    )
+    assert higher["beyond_tolerance"] == []
+
+
+def test_the_sampled_channels_are_inputs_and_leave_out_the_map():
+    assert general_inputs.SAMPLED <= set(general.CHANNELS)
+    assert "enemy_starts" not in general_inputs.SAMPLED
+    assert "enemy_starts_uncleared" in general_inputs.SAMPLED

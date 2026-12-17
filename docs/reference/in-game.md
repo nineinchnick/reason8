@@ -1325,6 +1325,27 @@ channel, for the channels the folder's network reads. A mobile unit's health
 comes from the export's position lines, every second, as the training reads
 it; a unit with no line yet counts as at full health.
 
+The check fails when a channel differs beyond its group's limit, in metal or
+counts, not in the logarithms the network reads. The export holds own and
+allied units and buildings as the library sees them, so they may differ by at
+most 10% of a channel's values. What the export rebuilds from its 5 s samples
+(the enemy seen and remembered, hurt units, damage, wrecks and the events) may
+differ by 80%, the flags of one moment in 15% of the moments. A channel must
+differ in more than 5% of the moments to fail by its values; one the queries
+leave empty fails whatever the library has. In the four games of the second
+confirmation and one played with the build that has this check, over a whole
+game, a team's sampled channels differed by up to 71% (remembered radar
+blips), 58% (damage to its own army) and 21% (lost metal): the network plays
+on those inputs as the library sees them, and learned them as the export
+samples them. The library holds 17% to 60% fewer remembered blips than the
+export, by game, so the gap there is one-sided and its cause is not yet known.
+The limit on the sampled channels catches most of them doubled (85% or more),
+but not tower and anti-air reach or remembered towers and anti-air doubled
+(64% to 70%), nor any channel 70% too high: it guards against a change that
+parts the two further, and is to be tightened once the library reads the same
+5 s samples. Three of the 40 teams failed: one on its losses, two on a fusion
+reactor on a cell's edge (its own energy buildings 43%, an ally's 11%).
+
 For a new scout model, use `tools.army_general_data` to build examples in a
 fresh directory. Each game records a hash of the unit classes, metal costs and
 extractor flags used by the training queries. Packing checks that all games

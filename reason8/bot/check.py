@@ -53,9 +53,12 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   With army_control=general and --state, the moments the general decided at
   and the inputs it logged are compared with the ones its training's queries build from
   the state export (`reason8.bot.general_inputs`): per channel, the moments where a cell
-  differs and the share of the channel's values that differ. They are reported, not
-  errors: sightings, hurt units and threats are found by the library as the game goes and
-  by the queries from the export's samples, and radar blips stand off by different errors.
+  differs and the share of the channel's values that differ. Sightings, hurt units and
+  threats are found by the library as the game goes and by the queries from the export's
+  samples, and radar blips stand off by different errors, so a channel is an error only
+  beyond its group's limit (`general_inputs.beyond_tolerance`), in metal or counts: 10%
+  of its values for own and allied units and buildings, 80% for what the export samples,
+  in more than 5% of the moments, and 15% of the moments for the flags of one moment.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
@@ -572,6 +575,11 @@ def run(args: argparse.Namespace) -> int:
         log["general_inputs_by_team"] = general_inputs.compare_game(
             by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
         )
+        for team, report in log["general_inputs_by_team"].items():
+            if failed := report["inputs"]["beyond_tolerance"]:
+                log["errors"].append(
+                    f"team {team} general inputs differ beyond tolerance: {', '.join(failed)}"
+                )
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
