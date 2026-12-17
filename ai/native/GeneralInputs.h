@@ -562,6 +562,35 @@ struct RememberedEnemy {
 	int ageFrames = 0;
 };
 
+/* Where the queries place a remembered enemy that moves (remembered.sql): at its
+ * last position line or snapshot up to the frame the team last saw it. */
+class EnemyPlaces {
+public:
+	struct Place {
+		int frame = 0;
+		float x = 0.f, z = 0.f;
+	};
+
+	/* The enemy at a position line or a snapshot of the export. */
+	void Seen(int unitId, const Place& place) { places[unitId] = place; }
+
+	void Destroyed(int unitId) { places.erase(unitId); }
+
+	/* Its last place up to `until`, the frame it left the team's sight and radar;
+	 * none when it has no line or snapshot by then. */
+	std::optional<Place> Before(int unitId, int until) const
+	{
+		const auto found = places.find(unitId);
+		if (found == places.end() || found->second.frame > until) {
+			return std::nullopt;
+		}
+		return found->second;
+	}
+
+private:
+	std::unordered_map<int, Place> places;
+};
+
 /* A unit of the team or its allies hurt by the enemy: hit, damaged or lost. */
 struct Hurt {
 	int frame = 0;
