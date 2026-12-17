@@ -292,6 +292,12 @@ class Packed:
         else:
             with np.load(path / "arrays.npz") as found:
                 loaded = {name: found[name] for name in names if name in found}
+        if (
+            loaded["static"].shape[1:] != (len(STATIC), CELLS)
+            or loaded["globals"].shape[1:] != (len(GLOBAL),)
+            or loaded["class_metal"].shape[1:] not in ((len(CLASSES),), (len(PLACED_CLASSES),))
+        ):
+            raise ValueError(f"{path}: incompatible inputs or army classes, repack the split")
         found_hash = loaded.get("unit_classes_sha256")
         loaded["unit_classes_sha256"] = (
             "" if found_hash is None else str(np.asarray(found_hash).item())

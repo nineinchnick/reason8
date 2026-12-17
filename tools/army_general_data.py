@@ -101,7 +101,12 @@ def main(argv=None):
         target = arguments.out / arguments.split / str(game["match_id"])
         done = target / "done.json"
         if done.exists():
-            if json.loads(done.read_text()).get("unit_classes_sha256") != classes_hash:
+            previous = json.loads(done.read_text())
+            if previous.get("whole_games") is not arguments.whole_games:
+                raise ValueError(
+                    f"{target}: extraction window changed or unknown, rebuild in a new directory"
+                )
+            if previous.get("unit_classes_sha256") != classes_hash:
                 raise ValueError(
                     f"{target}: unit classes changed or unknown, rebuild in a new directory"
                 )
@@ -114,6 +119,7 @@ def main(argv=None):
             frame.write_parquet(target / f"{name}.parquet")
         seconds = time.monotonic() - started
         summary = {"map": game["map"], "moments": len(tables["moments"]), "seconds": seconds}
+        summary["whole_games"] = arguments.whole_games
         summary["unit_classes_sha256"] = classes_hash
         done.write_text(json.dumps(summary) + "\n")
         print(game["match_id"], json.dumps(summary), flush=True)

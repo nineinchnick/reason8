@@ -446,3 +446,19 @@ def test_terrain_tells_water_and_steep_ground_apart():
     assert found[0, 0, 2] == pytest.approx(0.0)
     assert found[0, 1, 1] == pytest.approx(0.0)
     assert found[0, 1, 2] == pytest.approx(0.0, abs=0.01)
+
+
+@pytest.mark.parametrize("old_window", [False, None])
+def test_whole_games_cannot_reuse_a_short_or_unmarked_extraction(tmp_path, monkeypatch, old_window):
+    import json
+
+    sources = SimpleNamespace(kinds=None, chosen=lambda matches, count: [{"match_id": MATCH}])
+    monkeypatch.setattr(army_general_data, "Sources", lambda *args, **kwargs: sources)
+    monkeypatch.setattr(army_general_data, "unit_classes_sha256", lambda kinds: "same")
+    game = tmp_path / "validation" / str(MATCH)
+    game.mkdir(parents=True)
+    (game / "done.json").write_text(
+        json.dumps({"whole_games": old_window, "unit_classes_sha256": "same"})
+    )
+    with pytest.raises(ValueError, match="extraction window changed or unknown"):
+        army_general_data.main([str(tmp_path), "--whole-games"])
