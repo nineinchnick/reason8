@@ -59,6 +59,78 @@ HELP_PING = "need_help"
 #: half-precision numbers, which keep about three digits.
 TOLERANCE = 2e-3
 ABSOLUTE_TOLERANCE = 2e-3
+#: What the export rebuilds from its samples, every 5 s, where the library sees every
+#: frame: the enemy the team saw and remembers, hurt units and damage, wrecks and the
+#: events. The training reads the export's.
+SAMPLED = frozenset(
+    {
+        "enemy_army",
+        "enemy_structures",
+        "enemy_radar",
+        "enemy_players",
+        "enemy_raider",
+        "enemy_assault",
+        "enemy_artillery",
+        "enemy_antiair",
+        "enemy_support",
+        "enemy_air",
+        "enemy_fighter",
+        "enemy_naval",
+        "enemy_seen_buildings_energy",
+        "enemy_seen_buildings_extractors",
+        "enemy_seen_buildings_production",
+        "enemy_seen_buildings_towers",
+        "enemy_seen_buildings_antiair",
+        "enemy_remembered_buildings_energy",
+        "enemy_remembered_buildings_extractors",
+        "enemy_remembered_buildings_production",
+        "enemy_remembered_buildings_towers",
+        "enemy_remembered_buildings_antiair",
+        "enemy_remembered_blips",
+        "enemy_remembered_army",
+        "enemy_remembered_age",
+        "enemy_army_before",
+        "enemy_commanders",
+        "enemy_army_damage",
+        "enemy_army_tech2",
+        "enemy_tower_reach",
+        "enemy_antiair_reach",
+        "enemy_starts_uncleared",
+        "event_ping",
+        "event_help",
+        "event_threat",
+        "event_ally_threat",
+        "event_big",
+        "event_loss",
+        "event_sighting",
+        "event_arrival",
+        "lost_metal",
+        "damaged",
+        "own_army_damage",
+        "wreck_metal",
+        "in_sight",
+        "unseen_age",
+    }
+)
+#: What lights up at one moment: judged by the share of moments that differ.
+FLAGS = frozenset(general.MOMENT_KINDS)
+#: A channel fails when its differences, in metal or counts, exceed this share of its
+#: values in more than `MOMENTS_LIMIT` of the moments compared. In the four games of the
+#: confirmation and one played with this check's build, own and allied units and buildings
+#: differed by up to 6.4%, the sampled channels by up to 71% (``enemy_remembered_blips``,
+#: of which the library holds fewer than the export in every game) and the flags in 8% of
+#: the moments, but for three teams that the library's two known faults fail: one on its
+#: losses (all of ``event_loss``), two on a fusion reactor on a cell's edge
+#: (``own_buildings_energy`` 43%, ``ally_buildings_energy`` 11%). Doubling a sampled
+#: channel gave at least 85% in those games, but for tower and anti-air reach and
+#: remembered towers and anti-air (64% to 70%).
+EXACT_LIMIT = 0.10
+SAMPLED_LIMIT = 0.80
+FLAGS_LIMIT = 0.15
+MOMENTS_LIMIT = 0.05
+#: The channels `reason8.army.general.pack` writes as logarithms of metal and of counts.
+LOG_METAL = [general.CHANNELS.index(name) for name in general.LOG_METAL_CHANNELS]
+LOG_COUNT = [general.CHANNELS.index(name) for name in general.LOG_COUNT_CHANNELS]
 #: The queries that make the moments; those after them read the moments.
 MOMENT_FILES = 6
 #: The live moments, in place of the queries' own, for the queries after `MOMENT_FILES`.
@@ -440,8 +512,9 @@ def compare_inputs(
 ) -> dict:
     """Per channel of `channels`, the moments where a cell of the library's grid differs
     from the queries' and by how much: the largest difference, and the differences summed
-    over all moments and cells as a share of the queries' values summed
-    (``difference_share``), with the first such moment's cells."""
+    over all moments and cells, in metal or counts, as a share of the queries' values
+    summed (``difference_share``, None where the queries' are all zero), with the first
+    such moment's cells."""
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
@@ -461,8 +534,11 @@ def compare_inputs(
         theirs = inputs[row].reshape(len(names), general.CELLS)
         gap = np.abs(mine - theirs)
         wrong = gap > ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(theirs)
-        gaps += np.where(wrong, gap, 0).sum(axis=1)
-        totals += np.abs(theirs).sum(axis=1)
+        # judged in metal and counts, not in the logarithms the network reads, which
+        # would make twice the metal look like a small difference
+        mine_units, theirs_units = in_units(mine), in_units(theirs)
+        gaps += np.where(wrong, np.abs(mine_units - theirs_units), 0).sum(axis=1)
+        totals += np.abs(theirs_units).sum(axis=1)
         for channel, name in enumerate(names):
             if name not in channels or not wrong[channel].any():
                 continue
@@ -477,22 +553,51 @@ def compare_inputs(
                         for cell in cells
                     ],
                 }
+    channels_differ = {
+        name: {
+            "moments": count,
+            "largest": round(largest[name], 4),
+            "difference_share": round(float(gaps[channel] / totals[channel]), 4)
+            if totals[channel]
+            else None,
+            "first": first[name],
+        }
+        for channel, (name, count) in enumerate(differ.items())
+        if count
+    }
     return {
         "logged": len(logged),
         "compared": compared,
-        "channels_differ": {
-            name: {
-                "moments": count,
-                "largest": round(largest[name], 4),
-                "difference_share": round(float(gaps[channel] / totals[channel]), 4)
-                if totals[channel]
-                else None,
-                "first": first[name],
-            }
-            for channel, (name, count) in enumerate(differ.items())
-            if count
-        },
+        "channels_differ": channels_differ,
+        "beyond_tolerance": beyond_tolerance(channels_differ, compared),
     }
+
+
+def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:
+    """The channels of `compare_inputs` that differ beyond their group's limit, in the
+    order of `channels_differ`."""
+    failed = []
+    for name, found in channels_differ.items():
+        moments = found["moments"] / compared
+        if name in FLAGS:
+            if moments > FLAGS_LIMIT:
+                failed.append(name)
+            continue
+        limit = SAMPLED_LIMIT if name in SAMPLED else EXACT_LIMIT
+        share = found["difference_share"]
+        # no share: the library's values where the queries have none at all
+        if moments > MOMENTS_LIMIT and (share is None or share > limit):
+            failed.append(name)
+    return failed
+
+
+def in_units(grid: np.ndarray) -> np.ndarray:
+    """A grid of channels by cells as `reason8.army.general.pack` writes it, in metal and
+    counts: the logarithms of metal and of counts undone."""
+    values = grid.astype(np.float64, copy=True)
+    values[LOG_METAL] = np.expm1(values[LOG_METAL]) * 100
+    values[LOG_COUNT] = np.expm1(values[LOG_COUNT])
+    return values
 
 
 def decode(grid: str) -> np.ndarray:
