@@ -61,8 +61,12 @@ AREAS = ["orders_area", "orders_radius"]
 #: What the samples of `samples.NAME` add to those the shipped policy learned from
 #: (`policy_samples_v4`), by group, each of which a training can leave out (`Config`).
 SHIPPED = "shipped"
+ANSWERS = "answers"
 NEW = "new"
-ARMS = (SHIPPED, NEW)
+ARMS = (SHIPPED, ANSWERS, NEW)
+#: The numbers `ANSWERS` keeps of the new inputs: how long the asked builder has stood
+#: idle, which "leave it" needs and the live library knows of every builder it looks at.
+ASKED_IDLE = ("builder_idle", "builder_idle_seconds")
 #: The kinds of orders whose target is a unit or a feature.
 UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
@@ -161,9 +165,12 @@ def checkpoint_arm(document: Mapping[str, Any], manifest: Mapping[str, Any]) -> 
 
 def arm_settings(arm: str | None, manifest: Mapping[str, Any]) -> ArmSettings:
     """`ArmSettings` of an `arm`. `SHIPPED` drops every number, answer and group the
-    samples added after ``policy_samples_v4``. `NEW` keeps them, except the numbers of
-    unfinished work and of the map the v5 samples added, which did not ship (they drifted
-    from the live game's), and keeps the factories' busy and idle counts as idle builders."""
+    samples added after ``policy_samples_v4``. `ANSWERS` keeps the inputs of `SHIPPED`,
+    with `ASKED_IDLE`, and learns every new answer: "leave it", reclaiming an own
+    building and jobs on an area with their radius. `NEW` keeps them all, except the
+    numbers of unfinished work and of the map the v5 samples added, which did not ship
+    (they drifted from the live game's), and keeps the factories' busy and idle counts
+    as idle builders."""
     if arm is None:
         return ArmSettings()
     settings = manifest["settings"]
@@ -173,9 +180,15 @@ def arm_settings(arm: str | None, manifest: Mapping[str, Any]) -> ArmSettings:
         *settings.get("global_awareness_numeric", []),
         *settings.get("idle_numeric", []),
         *settings.get("wreck_numeric", []),
+        *settings.get("loss_numeric", []),
     ]
     if arm == SHIPPED:
         return ArmSettings(numeric_dropped=tuple(added), stay=False, reclaim_unit=False)
+    if arm == ANSWERS:
+        return ArmSettings(
+            numeric_dropped=tuple(name for name in added if name not in ASKED_IDLE),
+            area_heads=True,
+        )
     if arm == NEW:
         return ArmSettings(
             numeric_dropped=(*unfinished, *settings.get("global_awareness_numeric", [])),

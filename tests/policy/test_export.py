@@ -277,6 +277,7 @@ def test_policy_export_refuses_the_inputs_and_outputs_the_file_cannot_hold(
     out = tmp_path / "policy.r8onnx"
     missing = {
         training.SHIPPED: [],
+        training.ANSWERS: ["area and radius"],
         training.NEW: ["remembered and lost", "levels of the extractors", "area and radius"],
     }[arm]
 
