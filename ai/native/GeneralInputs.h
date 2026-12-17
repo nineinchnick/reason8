@@ -64,24 +64,26 @@ constexpr int EVENT_HALF_LIFE_FRAMES = 30 * SECOND;
 /* The game minute the moment's input reads, divided by (reason8.army.general). */
 constexpr double MINUTE_SCALE = 20. * 60. * SECOND;
 
-/* The classes of the army an eight-class general places, each on its own map
- * (reason8.army.general.PLACED_CLASSES). */
-inline constexpr std::array<const char*, 8> PLACED_CLASS_NAMES = {"raider", "assault", "artillery", "antiair", "support", "air", "naval", "scout"};
-/* The seven combat and support classes in the inputs and seven-class models
- * (reason8.army.general.CLASSES), excluding scouts. */
+/* The classes of the army the general places, each on its own map
+ * (reason8.army.general.PLACED_CLASSES): the army's classes, fighters apart from
+ * other aircraft, then scouts. */
+inline constexpr std::array<const char*, 9> PLACED_CLASS_NAMES = {
+	"raider", "assault", "artillery", "antiair", "support", "air", "fighter", "naval", "scout"};
+/* The classes in the inputs (reason8.army.general.CLASSES), excluding scouts. */
 inline constexpr auto CLASS_NAMES = [] {
 	std::array<const char*, PLACED_CLASS_NAMES.size() - 1> names{};
 	std::copy_n(PLACED_CLASS_NAMES.begin(), names.size(), names.begin());
 	return names;
 }();
 constexpr int CLASSES = static_cast<int>(CLASS_NAMES.size());
-inline const std::array<const char*, 45> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
+inline const std::array<const char*, 48> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
 	"ally_structures", "enemy_army", "enemy_structures", "lost_metal", "own_structures", "ally_extractors", "damaged",
 	"enemy_radar", "enemy_players", "own_builders", "own_commander", "own_extractors", "own_share", "event_ping",
 	"event_help", "event_threat", "event_ally_threat", "event_big", "event_loss", "event_sighting", "event_arrival",
-	"own_raider", "own_assault", "own_artillery", "own_antiair", "own_support", "own_air", "own_naval", "ally_raider",
-	"ally_assault", "ally_artillery", "ally_antiair", "ally_support", "ally_air", "ally_naval", "enemy_raider",
-	"enemy_assault", "enemy_artillery", "enemy_antiair", "enemy_support", "enemy_air", "enemy_naval"};
+	"own_raider", "own_assault", "own_artillery", "own_antiair", "own_support", "own_air", "own_fighter", "own_naval",
+	"ally_raider", "ally_assault", "ally_artillery", "ally_antiair", "ally_support", "ally_air", "ally_fighter",
+	"ally_naval", "enemy_raider", "enemy_assault", "enemy_artillery", "enemy_antiair", "enemy_support", "enemy_air",
+	"enemy_fighter", "enemy_naval"};
 inline const std::array<const char*, 9> STATIC_NAMES = {
 	"on_map", "x", "z", "front", "own_start", "ally_starts", "across_start", "enemy_starts", "metal_spots"};
 inline const std::array<const char*, 13> GLOBAL_NAMES = {"minute", "army_metal", "army_units", "scout_metal", "tick",

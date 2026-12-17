@@ -6,6 +6,7 @@ from pathlib import Path
 
 import polars as pl
 
+from reason8.analysis import unit_classes as classes
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
 from reason8.replays.replay import GAME_SPEED
@@ -50,6 +51,26 @@ FILES = (
     "06_cells.sql",
     "07_targets.sql",
 )
+
+
+#: A unit's class in the general: an aircraft that only fights aircraft is a fighter.
+FIGHTER = "fighter"
+
+
+def general_classes(unit_classes: pl.DataFrame) -> pl.DataFrame:
+    """What the general counts each unit type as (`unit_classes`: the army table's unit
+    classes): its class, with fighters (`FIGHTER`) apart from other aircraft, since
+    players use them apart from the rest of the air, its metal and whether it is an
+    extractor."""
+    return unit_classes.select(
+        "unit_def",
+        pl.when((pl.col("class") == classes.AIR) & (pl.col("detail") == FIGHTER))
+        .then(pl.lit(FIGHTER))
+        .otherwise(pl.col("class"))
+        .alias("class"),
+        "metal",
+        "extractor",
+    )
 
 
 def unit_classes_json(kinds: pl.DataFrame) -> str:

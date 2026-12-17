@@ -1315,8 +1315,8 @@ fresh directory. Each game records a hash of the unit classes, metal costs and
 extractor flags used by the training queries. Packing checks that all games
 agree. Export checks the same values against the trained model. If the army
 table lives outside `army_v5`, pass its `unit_classes.parquet` to
-`tools.export_army_general --unit-classes`. Older seven-class checkpoints
-without a hash still use the default table.
+`tools.export_army_general --unit-classes`. Older checkpoints without scouts
+and without a hash still use the default table.
 
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least

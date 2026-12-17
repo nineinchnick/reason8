@@ -10,7 +10,8 @@ its packed examples, whose held-out moments give the test vectors. OUT gets, for
   row: ``inputs`` (batch x channels x 12 x 12) and ``on_map`` (batch x 144) in,
   ``log_shares`` (batch x 7 or 8 classes x 3 horizons x 144) out;
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
-  training's SQL counted them (the army table's ``unit_classes.parquet``);
+  training's SQL counted them (the army table's ``unit_classes.parquet``, fighters apart
+  from other aircraft);
 - ``maps.json``: the metal spots of every map of the policy table, which the network
   sees as a channel;
 - ``vectors.json``: held-out moments' inputs and the outputs PyTorch gives for them,
@@ -37,7 +38,12 @@ from torch import nn
 
 from reason8 import paths
 from reason8.army import general
-from reason8.army.general_data import MOMENT_KINDS, SETTINGS, unit_classes_json
+from reason8.army.general_data import (
+    MOMENT_KINDS,
+    SETTINGS,
+    general_classes,
+    unit_classes_json,
+)
 
 ONNX_OPSET = 18
 FORMAT = "reason8.army-general/2"
@@ -164,7 +170,7 @@ def write_tables(
     ):
         raise ValueError("Training did not record unit classes, cannot verify this export")
     table = unit_classes or datasets / "army_v5" / "unit_classes.parquet"
-    classes = unit_classes_json(pl.read_parquet(table)).encode()
+    classes = unit_classes_json(general_classes(pl.read_parquet(table))).encode()
     if expected and hashlib.sha256(classes).hexdigest() != expected:
         raise ValueError(f"{table}: unit classes differ from training")
     (directory / "unit_classes.json").write_bytes(classes)
