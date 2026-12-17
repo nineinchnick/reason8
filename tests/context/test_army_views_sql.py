@@ -65,7 +65,8 @@ def coverage(ally_team: int, frame: int, x: int, z: int) -> dict:
 def timelines() -> dict[str, pl.DataFrame]:
     """A tiny game with what makes a view hard: a unit id used again by an enemy, a unit
     captured, a structure seen while it is built, enemies on radar only, seen again, and
-    remembered, and a structure destroyed out of sight whose place is seen later."""
+    remembered, a structure seen on radar only, and a structure destroyed out of sight
+    whose place is seen later."""
     units = [
         unit(1, "armpw", 0, 100, 100, True),
         unit(2, "armpw", 1, 120, 100, True, finished=30),
@@ -81,6 +82,7 @@ def timelines() -> dict[str, pl.DataFrame]:
         # a structure whose id a unit that moves has later: must keep moves=False in its own life
         unit(12, "corsolar", 2, 500, 500, False, until=150),
         unit(12, "armpw", 0, 100, 300, True, from_frame=180, finished=180),
+        unit(13, "corsolar", 2, 400, 700, False),  # a structure seen on radar only
     ]
 
     def place(unit_id, frame, x, z, health_pct=None, build_pct=None):
@@ -144,6 +146,7 @@ def timelines() -> dict[str, pl.DataFrame]:
         sight(1, 1, "los", 20, 70),
         sight(2, 1, "radar", 20, 90),
         sight(3, 1, "radar", 5, 15),
+        sight(13, 0, "radar", 3800, 3810),
     ]
     tables = {
         "units": units,
@@ -194,6 +197,7 @@ def moments() -> list[tuple[int, int]]:
     turning = [0, 10, 20, 30, 40, 50, 60, 80, 90, 95, 100, 110, 120, 130, 150, 160, 200, 250]
     turning += [260, 300, 310, 330, 350, 400, 420, 450, 500, 510, 520, 580, 600, 700, 1000]
     turning += [100 + REMEMBER_MOBILE, 160 + REMEMBER_MOBILE, 450 + REMEMBER_MOBILE]
+    turning += [3810, 3810 + REMEMBER_MOBILE]
     frames = {frame + shift for frame in turning for shift in (-1, 0, 1)} - {-1}
     frames |= set(range(5, 200 * SECOND, 97))
     return [(frame, team) for frame in sorted(frames) for team in TEAMS]
@@ -327,6 +331,9 @@ def test_the_tiny_game_shows_what_it_is_meant_to():
     # the raider is forgotten after two minutes, the structure once its place is seen
     assert 7 in units("remembered", 450 + REMEMBER_MOBILE, 0)
     assert 7 not in units("remembered", 451 + REMEMBER_MOBILE, 0)
+    # a structure seen on radar only is a blip: forgotten as the raider is
+    assert 13 in units("remembered", 3810 + REMEMBER_MOBILE, 0)
+    assert 13 not in units("remembered", 3811 + REMEMBER_MOBILE, 0)
     assert 8 in units("remembered", 699, 0)
     assert 8 not in units("remembered", 700, 0)
     assert game.at(700, 0).remembered["unit_id"].tolist() == units("remembered", 700, 0)

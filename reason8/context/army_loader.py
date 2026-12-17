@@ -299,9 +299,12 @@ class ArmyGame:
         unit_ids, until, life = unit_ids[keep], until[keep], life[keep]
         moves = game.moves[life]
         age = frame - until
-        keep = ~moves | (age <= REMEMBER_MOBILE)
+        # only a structure the team had in sight is known to stand: one seen on radar only
+        # is a blip, remembered as long as a unit that moves
+        known_to_stand = ~moves & (game.first_sighted_by_life(ally_team)[life] <= until)
+        keep = known_to_stand | (age <= REMEMBER_MOBILE)
         # a structure destroyed since is gone once the team sees its place again
-        dead = ~moves & (game.until_frame[life] <= frame)
+        dead = known_to_stand & (game.until_frame[life] <= frame)
         if dead.any():
             seen_again = game.sighted_since(
                 ally_team,
