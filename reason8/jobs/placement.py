@@ -15,7 +15,8 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     """Why the job cannot start on the host now, or ``None`` when it fits.
 
     ``running`` are the queue's jobs on the host. A job that started recently has not grown to
-    its stated memory yet, so the part it has not taken is held back for it."""
+    its stated memory yet, so the part it has not reached at its peak is held back for it; a
+    job that shrank after its peak, as engines do under kernel page merging, holds nothing."""
     if job.hosts and host.name not in job.hosts:
         return "not one of the job's hosts"
     thread_limit = host.threads or probe["cpus"]
@@ -24,7 +25,7 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
         return f"{threads} threads over {thread_limit}"
     attempts = probe.get("attempts", {})
     held_back = sum(
-        max(0.0, other.memory_gb - attempts.get(other.token, {}).get("memory_gb", 0.0))
+        max(0.0, other.memory_gb - memory_reached_gb(attempts.get(other.token, {})))
         for other in running
     )
     left = probe["memory_available_gb"] - held_back - job.memory_gb
@@ -37,6 +38,12 @@ def refusal(job: Job, host: Host, probe: dict, running: list[Job]) -> str | None
     if job.gpu:
         return gpu_refusal(host, probe, running)
     return None
+
+
+def memory_reached_gb(attempt: dict) -> float:
+    """The most memory the attempt's processes have held; a helper older than the peak reading
+    reports only their memory now."""
+    return max(attempt.get("memory_gb", 0.0), attempt.get("peak_memory_gb", 0.0))
 
 
 def disk_hold(host: Host, probe: dict) -> str | None:

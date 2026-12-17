@@ -249,10 +249,12 @@ repeated; any host when left out). The dispatcher starts the first queued job
 (by [priority](#which-job-starts-first)) that fits on a resumed host:
 
 - memory: the host's free memory now, less what our running jobs have not
-  taken yet of their stated peak, less the job's, must stay above the host's
-  floor (8 GB on Fractal and the VM, 4 GB on Ryzen);
+  reached yet of their stated peak, less the job's, must stay above the host's
+  floor (8 GB on Fractal and the VM, 4 GB on Ryzen). A job's highest memory so
+  far counts as reached, so engines that shrank under kernel page merging hold
+  nothing back;
 - engines: every headless engine on the host counts, ours and others', up to
-  the host's limit (3 on Ryzen);
+  the host's limit (`max_engines`);
 - threads: our jobs' threads up to the host's processors;
 - GPU: one job per GPU, and none while other GPU memory is in use (nvidia-smi
   on WSL lists no processes, so the memory in use is the sign).
