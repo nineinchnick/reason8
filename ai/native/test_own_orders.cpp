@@ -1106,6 +1106,51 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	EXPECT(!reason8::IsLeftIdle(nothing));
 }
 
+void AreaJobsTakeTheRadiusTheirHeadDraws()
+{
+	using reason8::Command;
+	EXPECT(reason8::AreaCommand("reclaim") == Command::RECLAIM);
+	EXPECT(reason8::AreaCommand("repair") == Command::REPAIR);
+	EXPECT(reason8::AreaCommand("resurrect") == Command::RESURRECT);
+	EXPECT(!reason8::AreaCommand("assist") && !reason8::AreaCommand("reclaim_unit") && !reason8::AreaCommand("armmex"));
+	const std::vector<float> radii = {50.f, 125.f, 175.f};
+	// one bin with nearly all of the probability: drawn whatever the number
+	const std::vector<float> sure = {-30.f, 10.f, -30.f};
+	EXPECT(reason8::DrawRadius(sure, radii, 0.001f) == 125.f);
+	EXPECT(reason8::DrawRadius(sure, radii, 0.999f) == 125.f);
+	// equal logits: each bin a third of the numbers, in the order of the bins
+	const std::vector<float> even = {0.f, 0.f, 0.f};
+	EXPECT(reason8::DrawRadius(even, radii, 0.1f) == 50.f);
+	EXPECT(reason8::DrawRadius(even, radii, 0.5f) == 125.f);
+	EXPECT(reason8::DrawRadius(even, radii, 0.9f) == 175.f);
+	EXPECT(reason8::DrawRadius(even, {50.f, 125.f}, 0.5f) == 0.f);  // a head that is not the file's
+	EXPECT(reason8::DrawRadius({}, {}, 0.5f) == 0.f);
+	// the engine's area repair helps build what is under construction, as it repairs what is damaged
+	using reason8::AreaRepairTakes;
+	using reason8::MoveState;
+	const MoveState maneuver = MoveState::MANEUVER;
+	EXPECT(AreaRepairTakes(true, true, maneuver, {.damaged = true, .team = true}));
+	EXPECT(!AreaRepairTakes(true, true, maneuver, {.damaged = false, .team = true}));
+	EXPECT(!AreaRepairTakes(false, true, maneuver, {.damaged = true, .team = true}));
+	EXPECT(AreaRepairTakes(true, true, maneuver, {.damaged = true}));  // an ally's damaged unit
+	EXPECT(AreaRepairTakes(false, true, maneuver, {.damaged = true, .beingBuilt = true, .team = true}));
+	EXPECT(!AreaRepairTakes(true, false, maneuver, {.damaged = true, .beingBuilt = true, .team = true}));
+	// an ally's construction only when roaming; a factory's new unit not when holding position
+	EXPECT(!AreaRepairTakes(true, true, maneuver, {.damaged = true, .beingBuilt = true}));
+	EXPECT(AreaRepairTakes(true, true, MoveState::ROAM, {.damaged = true, .beingBuilt = true}));
+	const reason8::AreaRepairTarget newTank{.damaged = true, .beingBuilt = true, .team = true, .hasMoveDef = true};
+	EXPECT(!AreaRepairTakes(true, true, MoveState::HOLD_POSITION, newTank));
+	EXPECT(AreaRepairTakes(true, true, maneuver, newTank));
+	EXPECT(AreaRepairTakes(true, true, MoveState::HOLD_POSITION,
+		{.damaged = true, .beingBuilt = true, .team = true, .hasMoveDef = false}));
+	OwnOrder area;
+	area.command = Command::RECLAIM;
+	area.areaRadius = 400.f;
+	// orders may follow an area, as players queue them after one
+	EXPECT(!reason8::EndsBatch(area) && reason8::BatchTakes(area));
+	EXPECT(reason8::EngineCommandId(Command::REPAIR, 0) == 40);
+}
+
 void BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime()
 {
 	using reason8::DueLook;
@@ -1165,6 +1210,7 @@ int main()
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
 	BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime();
+	AreaJobsTakeTheRadiusTheirHeadDraws();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

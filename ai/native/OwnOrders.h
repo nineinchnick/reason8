@@ -17,6 +17,7 @@
 #include "PlacesAndTargets.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -308,6 +309,7 @@ struct OwnOrder {
 	bool arrived = false;  // its command, or one of its batch, was seen with its unit since
 	bool olderCommand = false;  // a command like its own was with the unit before: not its own
 	int untilFrame = -1;   // GUARD and WAIT: when it ends by itself
+	float areaRadius = 0.f;  // RECLAIM, REPAIR, RESURRECT given on an area around (x, z); 0 for one target
 	int attempts = 1;
 	int searchRetries = 0;  // placings again the site search budget refused
 	int startedUnit = -1;  // BUILD: what it started, once the engine created it
@@ -501,6 +503,88 @@ inline bool EndsBatch(const OwnOrder& order)
 {
 	return order.command == Command::GUARD || order.command == Command::FIGHT
 		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT;
+}
+
+/* The command of a job a player gives on an area as well as on one target
+ * (reason8.policy.samples.AREA_JOBS); none for any other answer. */
+inline std::optional<Command> AreaCommand(const std::string& answer)
+{
+	if (answer == "reclaim") {
+		return Command::RECLAIM;
+	}
+	if (answer == "repair") {
+		return Command::REPAIR;
+	}
+	if (answer == "resurrect") {
+		return Command::RESURRECT;
+	}
+	return std::nullopt;
+}
+
+/* The radius of an area drawn from the radius head: `uniform` in [0, 1)
+ * picks a bin by its probability, as an answer is drawn, and the bin's
+ * radius comes from `radii` (the policy file's area_radii). 0 when the head
+ * and the radii do not match. */
+inline float DrawRadius(const std::vector<float>& logits, const std::vector<float>& radii, float uniform)
+{
+	if (logits.empty() || logits.size() != radii.size()) {
+		return 0.f;
+	}
+	const float largest = *std::ranges::max_element(logits);
+	std::vector<double> weights;
+	double total = 0.0;
+	for (float logit : logits) {
+		weights.push_back(std::exp(static_cast<double>(logit - largest)));
+		total += weights.back();
+	}
+	double reached = 0.0;
+	for (std::size_t bin = 0; bin < weights.size(); ++bin) {
+		reached += weights[bin] / total;
+		if (uniform < reached) {
+			return radii[bin];
+		}
+	}
+	return radii.back();  // rounding left the sum a little below one
+}
+
+/* A builder's move state, as the engine numbers them. */
+enum class MoveState {
+	HOLD_POSITION = 0,
+	MANEUVER = 1,
+	ROAM = 2,
+};
+
+/* What the engine's area repair asks of a unit in the area. */
+struct AreaRepairTarget {
+	bool damaged = false;      // below its full health
+	bool beingBuilt = false;
+	bool team = false;         // the builder's team's, not an ally's
+	bool hasMoveDef = false;   // a unit that walks or sails, not a structure or an aircraft
+};
+
+/* Whether Recoil's repair on an area takes `target`
+ * (CBuilderCAI::FindRepairTargetAndRepair): an allied unit below its full
+ * health, finished for a builder able to repair, under construction for one
+ * able to assist, which helps build it. It helps build an ally's only when it
+ * roams, and a factory's new unit not when it holds its position. The engine
+ * also skips a target another builder reclaims, one whose unit definition is
+ * not repairable, and one only its own builder may build, which an AI is not
+ * told. */
+inline bool AreaRepairTakes(bool canRepair, bool canAssist, MoveState moveState, AreaRepairTarget target)
+{
+	if (!target.damaged) {
+		return false;
+	}
+	if (!target.beingBuilt) {
+		return canRepair;
+	}
+	if (!target.team && moveState != MoveState::ROAM) {
+		return false;
+	}
+	if (target.hasMoveDef && moveState == MoveState::HOLD_POSITION) {
+		return false;
+	}
+	return canAssist;
 }
 
 /* Whether `order` is a builder the policy left idle (stay_idle), which is

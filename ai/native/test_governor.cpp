@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -606,6 +607,59 @@ void CheckCheatingOn()
 	fs::remove_all(root);
 }
 
+/* An area repair goes as a custom command with the engine's repair id: held
+ * by the budget, it reaches the engine with its place and radius, and
+ * replaces an order to the same unit held before it as a repair does. */
+void CheckAreaRepair()
+{
+	frame = 0;
+	sent.clear();
+	observed.clear();
+	static std::vector<float> parameters;
+	parameters.clear();
+	auto engine = Engine();
+	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		sent.emplace_back(frame, unit, topic);
+		if (topic == COMMAND_UNIT_CUSTOM) {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			assert(custom->cmdId == CMD_REPAIR);
+			parameters.assign(custom->params, custom->params + custom->params_size);
+		}
+		return 0;
+	};
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	SStopUnitCommand before{};
+	before.unitId = LIVE;
+	before.groupId = -1;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &before);
+	float area[4] = {1200.f, 40.f, 900.f, 350.f};
+	SCustomUnitCommand repair{};
+	repair.unitId = LIVE;
+	repair.groupId = -1;
+	repair.timeOut = INT_MAX;
+	repair.cmdId = CMD_REPAIR;
+	repair.params = area;
+	repair.params_size = 4;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_CUSTOM, &repair);
+	area[3] = 0.f;  // the caller's memory is gone by the time it is sent
+	assert(GovernorHolds(AI, LIVE) && total.collapsed == 1);
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	assert(sent.back() == Delivery(52, LIVE, COMMAND_UNIT_CUSTOM));
+	assert((parameters == std::vector<float>{1200.f, 40.f, 900.f, 350.f}));
+	ReleaseGovernor(AI);
+}
+
 }  // namespace
 
 int main()
@@ -630,4 +684,5 @@ int main()
 	CheckLoss(EVENT_UNIT_CREATED, &reused);
 	CheckLoss(0, nullptr, -3);
 	CheckLoss(0, nullptr, -5);
+	CheckAreaRepair();
 }

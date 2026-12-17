@@ -600,3 +600,12 @@ def test_slow_decisions_are_counted_with_worst_breakdown():
     }
     empty = next_order.summary(next_order.new_team())
     assert empty["slow_decisions"] == {"count": 0, "max_ms": None, "worst": None}
+
+
+def test_an_area_order_is_counted_apart_from_the_cells_of_structures():
+    counts = {"policy": None}
+    next_order.count_place(counts, {"pick": "site", "what": "area", "by": "policy_area", "p": 0.2})
+    next_order.count_place(counts, {"pick": "site", "what": "site", "by": "policy_cell", "rank": 2})
+    policy = counts["policy"]
+    assert policy["areas"] == 1
+    assert policy["places"]["policy_cell"] == 1 and policy["places"]["cells_rank"] == [2]

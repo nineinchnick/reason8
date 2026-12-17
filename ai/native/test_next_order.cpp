@@ -433,6 +433,21 @@ void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 	EXPECT(dying.Size() == 0);
 }
 
+/* A job on an area or around a builder takes a friendly unit only while it is
+ * alive as the counts have it: not one playing its death script, and not an
+ * ally's nanoframe its factory cancelled once an allied player passed that on,
+ * though the engine still lists it with health. */
+void AJobTakesOnlyAFriendlyUnitStillAlive()
+{
+	reason8::DyingUnits dying;
+	const int damagedAlly = 30;
+	EXPECT(reason8::IsAliveFriendly(damagedAlly, 900, 12.f, dying));
+	EXPECT(!reason8::IsAliveFriendly(31, 900, 0.f, dying));  // its death script runs
+	const int cancelled = 32;
+	dying.Destroyed(cancelled, 899);
+	EXPECT(!reason8::IsAliveFriendly(cancelled, 900, 180.f, dying));
+}
+
 void EnemyExtractorsAreRememberedOnMetalSpots()
 {
 	namespace policy = reason8::policy;
@@ -767,6 +782,7 @@ int main()
 	BudgetRefusalStopsDecisionWithoutHoldingBack();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
+	AJobTakesOnlyAFriendlyUnitStillAlive();
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();

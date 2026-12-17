@@ -592,23 +592,39 @@ Carrying it out
     by one order at a time. When the player orders a specific wreck revived,
     the bot adds the game's unit limit to the wreck ID as it sends the order.
     Recoil adds that offset itself for reclaim. Target selection, reservations
-    and logs all use the original wreck ID. The player may also leave the
-    builder idle (`stay_idle`): a factory, and with a policy file of format 2
-    a commander, a construction builder or a resurrection bot, as the samples
-    ask it of those. A policy with the `leave` output decides it before the
-    first order of the batch, drawn with its probability, and its answers
-    never give `stay_idle`; an older policy gives it as one answer of the
-    first order. Nothing enters the order history. The player is asked, either
-    way, only when the samples ask, on the grid of the file's `stay_idle`
-    schedule from the moment the builder went idle: a player who gets to a
-    builder before its first look (1 s) orders it without being asked, and one
-    who gets to it later, after the reaction delay, is asked then. A builder
-    left idle is looked at again in the frame its next look is due. At most 2
-    builders left idle are looked at again in one frame, those due longest
-    first and then by unit id: a limit on a frame's work, not on when the
-    player looks, whose held looks the decision times count (`looks_held`,
-    with the frames from each look to its decision,
-    [`event-file.md`](event-file.md)).
+    and logs all use the original wreck ID. With a policy that has area heads,
+    the player gives a mobile builder's reclaim, repair or resurrection on an
+    area when it draws one from the area head, with its probability as the
+    stop answer is drawn: the area's middle is the place the anchor and cell
+    heads find most likely, as for a structure, and its radius the middle of
+    the bin drawn from the radius head (the policy file's `area_radii`). No
+    radius is fixed by the library. The engine goes from target to target in
+    the area by itself and the order is done when none is left; the builder is
+    at work anywhere within the area. An area holding no target the engine's
+    area command would take, looked for in the area itself at any distance
+    from the builder, cannot be given, and the choice is drawn again. A target
+    is in the area as Recoil finds one: within the radius plus its own radius,
+    measured on the ground. A repair on an area also takes what is under
+    construction, to help build it, as the engine's does: an ally's only for a
+    builder that roams, and a factory's new unit not for one that holds its
+    position. A repair on an area is the engine's repair command with a place
+    and a radius (a custom command, held by the governor as any other). Orders
+    of the batch may follow it. The player may also leave the builder idle
+    (`stay_idle`): a factory, and with a policy file of format 2 a commander,
+    a construction builder or a resurrection bot, as the samples ask it of
+    those. A policy with the `leave` output decides it before the first order
+    of the batch, drawn with its probability, and its answers never give
+    `stay_idle`; an older policy gives it as one answer of the first order.
+    Nothing enters the order history. The player is asked, either way, only
+    when the samples ask, on the grid of the file's `stay_idle` schedule from
+    the moment the builder went idle: a player who gets to a builder before
+    its first look (1 s) orders it without being asked, and one who gets to it
+    later, after the reaction delay, is asked then. A builder left idle is
+    looked at again in the frame its next look is due. At most 2 builders left
+    idle are looked at again in one frame, those due longest first and then by
+    unit id: a limit on a frame's work, not on when the player looks, whose
+    held looks the decision times count (`looks_held`, with the frames from
+    each look to its decision, [`event-file.md`](event-file.md)).
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
