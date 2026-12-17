@@ -129,8 +129,21 @@ SAMPLED_LIMIT = 0.80
 FLAGS_LIMIT = 0.15
 MOMENTS_LIMIT = 0.05
 #: The channels `reason8.army.general.pack` writes as logarithms of metal and of counts.
-LOG_METAL = [general.CHANNELS.index(name) for name in general.LOG_METAL_CHANNELS]
-LOG_COUNT = [general.CHANNELS.index(name) for name in general.LOG_COUNT_CHANNELS]
+LOG_SCALES = {
+    **dict.fromkeys(general.LOG_METAL_CHANNELS, 100),
+    **dict.fromkeys(general.LOG_COUNT_CHANNELS, 1),
+    "metal_spots": 1,
+    "army_metal": 1000,
+    "scout_metal": 100,
+    "own_metal_income": 10,
+    "own_energy_income": 100,
+    "team_metal_income": 10,
+    "team_energy_income": 100,
+    "largest_enemy_army": 1000,
+}
+LOG_CHANNELS = [general.CHANNELS.index(name) for name in LOG_SCALES]
+SCALES = np.array(list(LOG_SCALES.values()))[:, None]
+ARMY_UNITS = general.CHANNELS.index("army_units")
 #: The queries that make the moments; those after them read the moments.
 MOMENT_FILES = 6
 #: The live moments, in place of the queries' own, for the queries after `MOMENT_FILES`.
@@ -429,6 +442,12 @@ class GameTables:
                 "army.units from candidate_moments as moment "
                 "join moment_army as army using (team, frame) order by team, frame",
             )
+            if moments.is_empty():
+                return {
+                    "queried": queried,
+                    "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
+                    "frames": moments.select("team", "frame"),
+                }
             directory = temporary / "game"
             directory.mkdir()
             moments.with_columns(
@@ -526,6 +545,7 @@ def compare_inputs(
     gaps = np.zeros(len(names))
     totals = np.zeros(len(names))
     first: dict[str, dict] = {}
+    non_finite: dict[str, int] = {}
     compared = 0
     for event in logged:
         row = index.get((team, int(event.moment)))
@@ -534,6 +554,13 @@ def compare_inputs(
         compared += 1
         mine = decode(event.grid).reshape(len(names), general.CELLS)
         theirs = inputs[row].reshape(len(names), general.CELLS)
+        valid = np.isfinite(mine) & np.isfinite(theirs)
+        if not valid.all():
+            for channel in np.flatnonzero(~valid.all(axis=1)):
+                if names[channel] in channels:
+                    non_finite.setdefault(names[channel], int(event.moment))
+            mine = np.where(valid, mine, 0)
+            theirs = np.where(valid, theirs, 0)
         gap = np.abs(mine - theirs)
         wrong = gap > ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(theirs)
         # judged in metal and counts, not in the logarithms the network reads, which
@@ -570,9 +597,22 @@ def compare_inputs(
     return {
         "logged": len(logged),
         "compared": compared,
+        "non_finite": non_finite,
         "channels_differ": channels_differ,
         "beyond_tolerance": beyond_tolerance(channels_differ, compared),
     }
+
+
+def comparison_errors(team: int, inputs: dict) -> list[str]:
+    if inputs["logged"] and not inputs["compared"]:
+        return [f"team {team} has no matching general inputs ({inputs['logged']} logged)"]
+    errors = [
+        f"team {team} non-finite general input {name} at moment {moment}"
+        for name, moment in inputs["non_finite"].items()
+    ]
+    if failed := inputs["beyond_tolerance"]:
+        errors.append(f"team {team} general inputs differ beyond tolerance: {', '.join(failed)}")
+    return errors
 
 
 def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:
@@ -581,14 +621,15 @@ def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list
     failed = []
     for name, found in channels_differ.items():
         moments = found["moments"] / compared
+        if found["difference_share"] is None:
+            failed.append(name)
+            continue
         if name in FLAGS:
             if moments > FLAGS_LIMIT:
                 failed.append(name)
             continue
         limit = SAMPLED_LIMIT if name in SAMPLED else EXACT_LIMIT
-        share = found["difference_share"]
-        # no share: the library's values where the queries have none at all
-        if moments > MOMENTS_LIMIT and (share is None or share > limit):
+        if moments > MOMENTS_LIMIT and found["difference_share"] > limit:
             failed.append(name)
     return failed
 
@@ -597,8 +638,8 @@ def in_units(grid: np.ndarray) -> np.ndarray:
     """A grid of channels by cells as `reason8.army.general.pack` writes it, in metal and
     counts: the logarithms of metal and of counts undone."""
     values = grid.astype(np.float64, copy=True)
-    values[LOG_METAL] = np.expm1(values[LOG_METAL]) * 100
-    values[LOG_COUNT] = np.expm1(values[LOG_COUNT])
+    values[LOG_CHANNELS] = np.expm1(values[LOG_CHANNELS]) * SCALES
+    values[ARMY_UNITS] = np.expm1(values[ARMY_UNITS] * 5)
     return values
 
 
