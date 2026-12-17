@@ -2,7 +2,7 @@
 
 The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), without PyTorch.
 `export` writes a trained network (`reason8.policy.training`) to a single ``.r8onnx`` bundle
-(format ``reason8.neural-policy-onnx/1``, ``docs/reference/policy-file.md``):
+(format ``reason8.neural-policy-onnx/2``, ``docs/reference/policy-file.md``):
 
 - the magic bytes ``R8ONNX01``, then the length of the header as a little-endian 32-bit
   number;
@@ -10,7 +10,10 @@ The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), wit
   numbers and categories by name, the unit types of the entities, the extractors, the
   work tasks), the samples' sizes and the state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
-  the entities of that format; a file without it is of format 7), the skill quantiles of
+  the entities of that format; a file without it is of format 7), when the samples look
+  again at an idle builder the player leaves idle (``stay_idle``, from the samples'
+  settings), the radius of each bin of the radius head (``area_radii``, with
+  `Shape.area_heads`), the skill quantiles of
   training, the weight count, and for each of the four ONNX subgraphs (``encode``,
   ``order``, ``heads``, ``cell``) its byte offset and size;
 - the concatenated serialized ONNX subgraph bytes.
@@ -26,6 +29,7 @@ samples, written next to the model file.
 
 from __future__ import annotations
 
+import itertools
 import json
 import struct
 import time
@@ -39,14 +43,18 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from reason8.context import inputs_and_answers
+from reason8.context import factory_state, inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
 from reason8.policy import network, samples, training
 from reason8.policy.sample_set import check_model_numbering
 
-FORMAT = "reason8.neural-policy-onnx/1"
+#: Format 2 adds ``stay_idle`` and ``area_radii`` to the settings, with `Shape.area_heads`
+#: the ``area`` and ``radius`` outputs of ``heads``, and with `Shape.leave_answer` the
+#: ``leave`` output of ``encode``; the library still reads format 1, whose factories alone
+#: are left idle, as one answer of ``what``.
+FORMAT = "reason8.neural-policy-onnx/2"
 MAGIC = b"R8ONNX01"
 SUFFIX = ".r8onnx"
 ONNX_OPSET = 18
@@ -57,6 +65,24 @@ ATTENTION_VECTORS = VECTORS.with_name("policy_attention_vectors.json")
 #: Logits are written with this many significant digits, and compared within this much.
 DIGITS = 7
 TOLERANCE = 2e-4
+ENCODE_OUTPUTS = (
+    "torso",
+    "anchor_entities",
+    "target_keys",
+    "spot_keys",
+    "anchor_keys",
+    "target_present",
+    "spot_present",
+    "anchor_static_valid",
+    "target_offsets",
+)
+#: The output of ``encode`` a policy with `Shape.leave_answer` adds: the logit that the
+#: player leaves the builder as it is, decided once for the batch before its first order.
+LEAVE_OUTPUT = "leave"
+HEADS_OUTPUTS = ("given", "stop", "facing", "target", "spot", "anchor")
+#: The outputs of ``heads`` a policy with `Shape.area_heads` adds, and the vectors' heads.
+AREA_OUTPUTS = ("area", "radius")
+VECTOR_HEADS = ("what", "stop", "facing", "target", "spot", "anchors", "cell")
 
 
 def table_state_format(table: str) -> int:
@@ -71,11 +97,43 @@ def table_state_format(table: str) -> int:
     return state_format(directory)
 
 
+def stay_idle_schedule(settings: Mapping[str, Any] | None = None) -> dict[str, dict[str, int]]:
+    """When the samples ask again whether the player leaves an idle builder idle, in
+    frames from the moment it went idle: first, then every so often, as the samples'
+    `settings` (``stay_idle`` for factories, ``mobile_stay`` for mobile builders) say, and
+    as the code's constants for samples that do not. The library looks again at a builder
+    the policy leaves idle on the same schedule, so that it asks the question the policy
+    learned to answer at the moments it learned it."""
+    settings = settings or {}
+    constants = {
+        "stay_idle": (factory_state.IDLE_START_OFFSET, factory_state.IDLE_INTERVAL),
+        "mobile_stay": (samples.MOBILE_STAY_START, samples.MOBILE_STAY_INTERVAL),
+    }
+    found = {}
+    for kind, setting in (("factory", "stay_idle"), ("mobile", "mobile_stay")):
+        first, every = constants[setting]
+        written = settings.get(setting) or {}
+        found[kind] = {
+            "first_frames": int(written.get("start_offset_frames", first)),
+            "every_frames": int(written.get("interval_frames", every)),
+        }
+    return found
+
+
+def area_radii(edges: Sequence[float] = samples.RADIUS_EDGES) -> list[float]:
+    """The radius the library gives an area order of each bin of the radius head: the
+    middle of the bin's edges, the first bin's from zero, the last bin as wide as the one
+    before it."""
+    bounds = [0.0, *map(float, edges), 2.0 * edges[-1] - edges[-2]]
+    return [(low + high) / 2 for low, high in itertools.pairwise(bounds)]
+
+
 def _header(
     model: network.Policy,
     inputs: Mapping[str, Any],
     extra: Mapping[str, Any],
     entities_format: int | None = None,
+    sample_settings: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     header: dict[str, Any] = {
         "format": FORMAT,
@@ -97,16 +155,21 @@ def _header(
             "grid": samples.GRID,
             "cell": samples.CELL,
             "distance_scale": network.DISTANCE_SCALE,
+            "stay_idle": stay_idle_schedule(sample_settings),
         },
         **extra,
     }
+    if model.shape.area_heads:
+        edges = (sample_settings or {}).get("radius_edges") or samples.RADIUS_EDGES
+        header["settings"]["area_radii"] = area_radii(edges)
     if entities_format is not None:
         header["settings"]["state_format"] = entities_format
     return header
 
 
 class _EncodeGraph(nn.Module):
-    """Subgraph 1: encode one decision's inputs once for every order of its batch."""
+    """Subgraph 1: encode one decision's inputs once for every order of its batch, and
+    with `Shape.leave_answer` give the logit that the player leaves the builder as it is."""
 
     def __init__(self, policy: network.Policy) -> None:
         super().__init__()
@@ -140,7 +203,7 @@ class _EncodeGraph(nn.Module):
             ],
             dim=1,
         )
-        return (
+        found = (
             torso,
             anchor_entities,
             target_keys,
@@ -151,6 +214,9 @@ class _EncodeGraph(nn.Module):
             anchor_static_valid,
             target_offsets,
         )
+        if self.policy.shape.leave_answer is None:
+            return found
+        return (*found, self.policy.leave(torso).squeeze(-1))
 
 
 class _OrderGraph(nn.Module):
@@ -185,7 +251,8 @@ class _OrderGraph(nn.Module):
 
 
 class _HeadsGraph(nn.Module):
-    """Subgraph 3: compute given state and stop/facing/target/spot/anchor logits for one answer."""
+    """Subgraph 3: compute given state and stop/facing/target/spot/anchor logits for one
+    answer, and with `Shape.area_heads` the area and radius logits."""
 
     def __init__(self, policy: network.Policy) -> None:
         super().__init__()
@@ -234,6 +301,9 @@ class _HeadsGraph(nn.Module):
             dim=1,
         )
         anchor = anchor.masked_fill(~anchor_valid, network.NEGATIVE)
+        if self.policy.shape.area_heads:
+            area = self.policy.area(given).squeeze(-1)
+            return given, stop, facing, target, spot, anchor, area, self.policy.radius(given)
         return given, stop, facing, target, spot, anchor
 
 
@@ -283,6 +353,9 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
     shape = model.shape
     if shape.use_strategy or not shape.use_entities:
         raise ValueError("ONNX export supports policies with entities and without strategy only")
+    missing = parts_the_file_cannot_hold(shape)
+    if missing:
+        raise ValueError(f"the policy file has no place for {', '.join(missing)}")
     model = model.cpu().eval()
     empty = samples._empty(1)
     example = {name: torch.from_numpy(empty[name].copy()) for name in samples.ENTITY_ARRAYS}
@@ -291,17 +364,7 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
     for name in ("features_metal", "features_energy", "spots_metal"):
         example[name] = example[name].float()
     encode_args = tuple(example[name] for name in SAMPLE_ARRAYS)
-    encode_outputs = (
-        "torso",
-        "anchor_entities",
-        "target_keys",
-        "spot_keys",
-        "anchor_keys",
-        "target_present",
-        "spot_present",
-        "anchor_static_valid",
-        "target_offsets",
-    )
+    encode_outputs = ENCODE_OUTPUTS + ((LEAVE_OUTPUT,) if shape.leave_answer is not None else ())
     targets = samples.MAX_UNITS + samples.MAX_FEATURES
     anchors = 2 + samples.MAX_UNITS + samples.MAX_SPOTS
     torso = torch.zeros((1, shape.torso), dtype=torch.float32)
@@ -357,7 +420,7 @@ def _onnx_subgraphs(model: network.Policy) -> dict[str, bytes]:
             "previous_dz",
             "previous_has_place",
         ),
-        ("given", "stop", "facing", "target", "spot", "anchor"),
+        HEADS_OUTPUTS + (AREA_OUTPUTS if shape.area_heads else ()),
     )
     cell_bytes = _export_subgraph(
         _CellGraph(model),
@@ -422,17 +485,13 @@ def validate_inputs(shape: network.Shape, inputs: Mapping[str, Any]) -> None:
 
 
 def parts_the_file_cannot_hold(shape: network.Shape) -> list[str]:
-    """The inputs and outputs of a policy of `shape` that the policy file and the library
-    do not have yet, so that a file written without them would play another network."""
+    """The inputs of a policy of `shape` that the library does not gather yet, so that a
+    file written with them would read zeros where training saw values."""
     parts = []
     if shape.memories:
         parts.append("the remembered and lost structures")
     if shape.spot_levels:
         parts.append("the levels of the extractors on metal spots")
-    if shape.area_heads:
-        parts.append("the area and radius outputs")
-    if shape.leave_answer is not None:
-        parts.append("the 'leave it' output")
     return parts
 
 
@@ -486,10 +545,12 @@ def write_file(
     inputs: Mapping[str, Any],
     extra: Mapping[str, Any],
     entities_format: int | None = None,
+    sample_settings: Mapping[str, Any] | None = None,
 ) -> int:
     """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) as an ONNX
     Runtime bundle (``.r8onnx``) to `path`, its entities of the state format
-    `entities_format` (not said: format 7); returns bytes written."""
+    `entities_format` (not said: format 7) and its look-again schedule and area radii from
+    the samples' `sample_settings` (not given: the code's); returns bytes written."""
     validate_inputs(model.shape, inputs)
     subgraphs = _onnx_subgraphs(model)
     models_meta: dict[str, dict[str, int]] = {}
@@ -497,7 +558,7 @@ def write_file(
     for name, raw in subgraphs.items():
         models_meta[name] = {"offset": len(payload), "size": len(raw)}
         payload.extend(raw)
-    header = _header(model, inputs, extra, entities_format)
+    header = _header(model, inputs, extra, entities_format, sample_settings)
     header["weights"] = network.weights(model)
     header["models"] = models_meta
     header["model_bytes"] = len(payload)
@@ -548,7 +609,9 @@ def export(
         },
     }
     entities_format = table_state_format(manifest["policy_table"])
-    size = write_file(out, model, manifest["inputs"], extra, entities_format)
+    size = write_file(
+        out, model, manifest["inputs"], extra, entities_format, manifest.get("settings")
+    )
     return {
         "file": str(out),
         "bytes": size,
@@ -601,6 +664,11 @@ def decision_vectors(
         for order in range(orders):
             if row["orders_what"][order] < 0:
                 break
+            areas = {
+                head: _rounded(out[head][sample, order].numpy())
+                for head in AREA_OUTPUTS
+                if head in out
+            }
             decisions.append(
                 {
                     "answer": int(row["orders_what"][order]),
@@ -615,9 +683,13 @@ def decision_vectors(
                     "spot": _rounded(out["spot"][sample, order].numpy()),
                     "anchors": _rounded(out["anchor"][sample, order].numpy()),
                     "cell": _rounded(cells[sample, order].numpy()),
+                    **areas,
                 }
             )
-        found.append({"inputs": inputs, "orders": decisions})
+        decision: dict[str, Any] = {"inputs": inputs, "orders": decisions}
+        if LEAVE_OUTPUT in out:
+            decision[LEAVE_OUTPUT] = _rounded(out[LEAVE_OUTPUT][sample].numpy())
+        found.append(decision)
     return found
 
 
@@ -626,11 +698,21 @@ def synthetic_model(
 ) -> tuple[network.Policy, dict[str, Any]]:
     """A small network with random weights, and inputs named to go with it; with
     `attention`, two layers of it between the 24 entities nearest to the builder, the 6
-    nearest metal spots among them (fewer than the random inputs have of each kind)."""
+    nearest metal spots among them (fewer than the random inputs have of each kind), the
+    area and radius heads, and "leave it" decided apart from the order."""
     generator = torch.Generator().manual_seed(seed)
     categorical = {"faction": ["Armada", "Cortex"], "builder_kind": ["commander", "factory"]}
     inputs = {
-        "answers": ["armmex", "armsolar", "armwin", "armlab", "armck", "assist", "reclaim"],
+        "answers": [
+            "armmex",
+            "armsolar",
+            "armwin",
+            "armlab",
+            "armck",
+            "assist",
+            "reclaim",
+            *((samples.STAY_IDLE,) if attention else ()),
+        ],
         "numeric": ["time_s", "metal", "energy", "own_done_mex", "skill"],
         "categorical": categorical,
         "roles": ["economy", "combat", "support"],
@@ -656,7 +738,13 @@ def synthetic_model(
     )
     if attention:
         shape = replace(
-            shape, attention_layers=2, attention_heads=2, attention_nearest=24, attention_spots=6
+            shape,
+            attention_layers=2,
+            attention_heads=2,
+            attention_nearest=24,
+            attention_spots=6,
+            area_heads=True,
+            leave_answer=len(inputs["answers"]) - 1,
         )
     torch.manual_seed(seed)
     model = network.Policy(shape)
@@ -796,12 +884,14 @@ def check_vectors(path: Path) -> bool:
     policy = OnnxPolicy.load(path.parent / document["model_file"])
     batch = batch_of(document["decisions"])
     for sample, written in enumerate(document["decisions"]):
-        found = policy.evaluate_decision(
-            {name: batch[name][sample : sample + 1] for name in SAMPLE_ARRAYS},
-            written["orders"],
-        )
+        arrays = {name: batch[name][sample : sample + 1] for name in SAMPLE_ARRAYS}
+        found = policy.evaluate_decision(arrays, written["orders"])
+        if LEAVE_OUTPUT in written and not np.allclose(
+            written[LEAVE_OUTPUT], policy.encode(arrays)[LEAVE_OUTPUT], rtol=1e-3, atol=1e-3
+        ):
+            return False
         for first, second in zip(written["orders"], found, strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
+            for head in (*VECTOR_HEADS, *(head for head in AREA_OUTPUTS if head in first)):
                 # Loose enough for another processor's arithmetic: the same file gives
                 # logits that differ in the fifth digit between machines.
                 if not np.allclose(first[head], second[head], rtol=1e-3, atol=1e-3):
@@ -933,6 +1023,7 @@ class OnnxPolicy:
                     "spot": heads_out["spot"][0],
                     "anchors": heads_out["anchor"][0],
                     "cell": cell_out["cell"][0],
+                    **{head: heads_out[head][0] for head in AREA_OUTPUTS if head in heads_out},
                 }
             )
             previous_answer = answer

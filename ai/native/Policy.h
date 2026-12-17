@@ -1,5 +1,5 @@
 /* Reason8 neural policy: the network of ADR 0006, read from its ONNX Runtime
- * bundle (format reason8.neural-policy-onnx/1, docs/reference/policy-file.md)
+ * bundle (format reason8.neural-policy-onnx/2 or /1, docs/reference/policy-file.md)
  * and evaluated via ONNX Runtime's C API (OnnxPolicy.h). GPL-2.0-or-later.
  *
  * A decision has two parts:
@@ -7,11 +7,13 @@
  *   1. Encode: the inputs of one builder's decision, encoded as
  *      reason8.policy.samples stores a sample (PolicyInputs), run through the
  *      `encode` subgraph to produce the torso and every entity's encoding,
- *      keys and validity masks;
+ *      keys and validity masks, and for a policy that decides "leave it" apart
+ *      from the order the logit that the player leaves the builder as it is;
  *   2. for each order of the batch, one after the other: EvaluateOrder runs
  *      the `order` subgraph to produce the state and answer logits; once the
  *      answer is chosen, EvaluateHeads runs the `heads` subgraph for stop,
- *      facing, targets, spots and anchors; Cells runs the `cell` subgraph for
+ *      facing, targets, spots and anchors, and with area heads whether a job
+ *      is given on an area and its radius; Cells runs the `cell` subgraph for
  *      build placement around a chosen anchor.
  *
  * The mask of the answers, the choice and what the game allows come after
@@ -33,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -58,6 +61,38 @@ constexpr int ANCHOR_PREVIOUS = 1;
 constexpr int ANCHOR_UNITS = 2;
 constexpr int ANCHOR_SPOTS = ANCHOR_UNITS + MAX_UNITS;
 constexpr int ANCHORS = ANCHOR_SPOTS + MAX_SPOTS;
+
+/* When the samples ask again whether the player leaves an idle builder idle,
+ * in frames from the moment it went idle: first after `firstFrames`, then
+ * every `everyFrames` (the policy file's settings.stay_idle). */
+struct StaySchedule {
+	int firstFrames = 0;
+	int everyFrames = 0;
+
+	/* Whether a look is due by `now` for a builder idle since `idleFrame`: the
+	 * samples ask nothing of a builder before its first look. */
+	bool Asks(int idleFrame, int now) const { return now >= idleFrame + firstFrames; }
+
+	/* The first of these looks after `now`, for a builder idle since `idleFrame`. */
+	int NextLook(int idleFrame, int now) const
+	{
+		const int first = idleFrame + firstFrames;
+		if (now < first) {
+			return first;
+		}
+		return first + ((now - first) / everyFrames + 1) * everyFrames;
+	}
+};
+
+/* The longest wait a stay schedule may name, an hour of game time: one
+ * longer is no schedule a player keeps, and frames up to it added to any
+ * frame of a game stay far inside an int. */
+constexpr int MAX_STAY_FRAMES = 60 * 60 * 30;
+
+/* A file of format 1 names no schedule; its factories' stay_idle checkpoints
+ * were those of policy_samples_v5: from 15 s idle, every 30 s. */
+constexpr StaySchedule FORMAT_1_FACTORY_STAY = {15 * 30, 30 * 30};
+
 /* Flags of a unit, its health when not known, sides, metal spot states. */
 constexpr int UNIT_PRESENT = 1;
 constexpr int UNIT_FINISHED = 2;
@@ -184,6 +219,9 @@ public:
 		std::array<std::uint8_t, policy::MAX_SPOTS> spotPresentBytes{};
 		std::array<std::uint8_t, policy::ANCHORS> anchorStaticValid{};
 		std::array<float, policy::TARGETS * 2> targetOffsets{};
+		// the logit that the player leaves the builder as it is, for the whole
+		// batch; none without the leave output
+		std::optional<float> leave;
 	};
 
 	/* Combined output of Order + What for one order of a batch. */
@@ -192,7 +230,8 @@ public:
 		std::vector<float> what;
 	};
 
-	/* Combined output of Given + Stop/Facing/Targets/Spots/Anchors for one answer. */
+	/* Combined output of Given + Stop/Facing/Targets/Spots/Anchors for one answer;
+	 * with area heads also Area/Radius. */
 	struct HeadsEvaluation {
 		std::vector<float> given;
 		float stop = 0.f;
@@ -200,6 +239,8 @@ public:
 		std::vector<float> targets;
 		std::vector<float> spots;
 		std::vector<float> anchors;
+		float area = 0.f;           // the logit of giving a job on an area
+		std::vector<float> radius;  // the logits of the area's radius bins; empty without area heads
 	};
 
 	/* The policy of the file at `path`; null with `error` set when it is not one. */
@@ -250,6 +291,17 @@ public:
 	const std::vector<std::string>& Extractors() const { return extractors; }
 	const std::vector<std::string>& WorkTasks() const { return workTasks; }
 	const std::map<std::string, double>& SkillQuantiles() const { return skillQuantiles; }
+	/* Whether the policy decides "leave it" apart from the order (Encoded::leave),
+	 * so that its answers never give it. */
+	bool HasLeaveOutput() const { return hasLeave; }
+	/* Whether its heads say if a job is given on an area, and its radius. */
+	bool HasAreaHeads() const { return !areaRadii.empty(); }
+	/* The radius of an area order of each bin of the radius head, in map units. */
+	const std::vector<float>& AreaRadii() const { return areaRadii; }
+	const policy::StaySchedule& FactoryStay() const { return factoryStay; }
+	/* When mobile builders are looked at again; none in a file of format 1,
+	 * whose mobile builders never stay idle. */
+	const std::optional<policy::StaySchedule>& MobileStay() const { return mobileStay; }
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -324,10 +376,11 @@ public:
 			"features_energy", "features_wreck", "features_present", "spots_dx", "spots_dz", "spots_metal",
 			"spots_state",
 		};
-		static const char* const outputNames[9] = {
+		static const char* const outputNames[10] = {
 			"torso", "anchor_entities", "target_keys", "spot_keys", "anchor_keys", "target_present", "spot_present",
-			"anchor_static_valid", "target_offsets",
+			"anchor_static_valid", "target_offsets", "leave",
 		};
+		const std::size_t outputs = hasLeave ? 10 : 9;
 		std::array<const OrtValue*, 21> rawInputs{};
 		for (std::size_t index = 0; index < inputValues.size(); ++index) {
 			if (!inputValues[index]) {
@@ -335,11 +388,11 @@ public:
 			}
 			rawInputs[index] = inputValues[index].get();
 		}
-		std::array<OrtValue*, 9> rawOutputs{};
+		std::array<OrtValue*, 10> rawOutputs{};
 		OrtStatus* status = api->Run(onnx->encodeSession.get(), nullptr, inputNames, rawInputs.data(),
-			rawInputs.size(), outputNames, rawOutputs.size(), rawOutputs.data());
-		std::array<onnx_runtime::UniqueValue, 9> outputValues;
-		for (std::size_t index = 0; index < rawOutputs.size(); ++index) {
+			rawInputs.size(), outputNames, outputs, rawOutputs.data());
+		std::array<onnx_runtime::UniqueValue, 10> outputValues;
+		for (std::size_t index = 0; index < outputs; ++index) {
 			outputValues[index] = onnx_runtime::UniqueValue(rawOutputs[index], onnx_runtime::ValueDeleter{api});
 		}
 		if (status != nullptr) {
@@ -360,6 +413,13 @@ public:
 		onnx_runtime::CopyBools(api, outputValues[7].get(), encoded.anchorStaticValid.data(), policy::ANCHORS);
 		onnx_runtime::CopyFloatsTo(
 			api, outputValues[8].get(), encoded.targetOffsets.data(), encoded.targetOffsets.size());
+		if (hasLeave) {
+			// an output of another shape leaves the question unanswered, not at an even chance
+			std::vector<float> leave;
+			if (onnx_runtime::CopyFloats(api, outputValues[9].get(), leave, 1)) {
+				encoded.leave = leave[0];
+			}
+		}
 		return encoded;
 	}
 
@@ -460,7 +520,9 @@ public:
 			"state", "answer", "target_keys", "target_present", "target_offsets", "spot_keys", "spot_present",
 			"anchor_keys", "anchor_static_valid", "previous_dx", "previous_dz", "previous_has_place",
 		};
-		static const char* const outputNames[6] = {"given", "stop", "facing", "target", "spot", "anchor"};
+		static const char* const outputNames[8]
+			= {"given", "stop", "facing", "target", "spot", "anchor", "area", "radius"};
+		const std::size_t outputs = HasAreaHeads() ? 8 : 6;
 		std::array<const OrtValue*, 12> rawInputs{};
 		for (std::size_t index = 0; index < inputValues.size(); ++index) {
 			if (!inputValues[index]) {
@@ -468,11 +530,11 @@ public:
 			}
 			rawInputs[index] = inputValues[index].get();
 		}
-		std::array<OrtValue*, 6> rawOutputs{};
+		std::array<OrtValue*, 8> rawOutputs{};
 		OrtStatus* status = api->Run(onnx->headsSession.get(), nullptr, inputNames, rawInputs.data(),
-			rawInputs.size(), outputNames, rawOutputs.size(), rawOutputs.data());
-		std::array<onnx_runtime::UniqueValue, 6> outputValues;
-		for (std::size_t index = 0; index < rawOutputs.size(); ++index) {
+			rawInputs.size(), outputNames, outputs, rawOutputs.data());
+		std::array<onnx_runtime::UniqueValue, 8> outputValues;
+		for (std::size_t index = 0; index < outputs; ++index) {
 			outputValues[index] = onnx_runtime::UniqueValue(rawOutputs[index], onnx_runtime::ValueDeleter{api});
 		}
 		if (status != nullptr) {
@@ -487,6 +549,16 @@ public:
 		onnx_runtime::CopyFloats(api, outputValues[3].get(), result.targets, policy::TARGETS);
 		onnx_runtime::CopyFloats(api, outputValues[4].get(), result.spots, policy::MAX_SPOTS);
 		onnx_runtime::CopyFloats(api, outputValues[5].get(), result.anchors, policy::ANCHORS);
+		if (HasAreaHeads()) {
+			// an output of another shape gives no area at all, not a zero logit's even chance of one
+			std::vector<float> areaOutput;
+			const bool area = onnx_runtime::CopyFloats(api, outputValues[6].get(), areaOutput, 1)
+				&& onnx_runtime::CopyFloats(api, outputValues[7].get(), result.radius, areaRadii.size());
+			result.area = area ? areaOutput[0] : policy::NEGATIVE;
+			if (!area) {
+				result.radius.clear();
+			}
+		}
 		return result;
 	}
 
@@ -553,6 +625,11 @@ private:
 				error = "the library evaluates a policy with entities and without the strategy only";
 				return false;
 			}
+			if (shape.get("memories", false).asBool() || shape.get("spot_levels", false).asBool()) {
+				error = "the policy file reads memories or spot levels, which the library does not gather";
+				return false;
+			}
+			hasLeave = shape.isMember("leave_answer") && !shape["leave_answer"].isNull();
 			attentionLayers = shape.get("attention_layers", 0).asInt();
 			attentionHeads = shape.get("attention_heads", 1).asInt();
 			attentionNearest = shape.get("attention_nearest", 0).asInt();
@@ -574,6 +651,9 @@ private:
 				|| settings["max_spots"].asInt() != policy::MAX_SPOTS || settings["grid"].asInt() != policy::GRID
 				|| settings["cell"].asInt() != policy::CELL) {
 				error = "the policy file's sizes are not the library's";
+				return false;
+			}
+			if (!ReadStaySchedules(header, error) || !ReadAreaRadii(header, error)) {
 				return false;
 			}
 			name = header["name"].asString();
@@ -622,6 +702,63 @@ private:
 		return true;
 	}
 
+	/* When a builder the policy leaves idle is looked at again: settings.stay_idle
+	 * of format 2, the samples' schedule of format 1 for factories. */
+	bool ReadStaySchedules(const Json::Value& header, std::string& error)
+	{
+		const Json::Value& stay = header["settings"]["stay_idle"];
+		if (header["format"].asString() == POLICY_ONNX_FORMAT_1) {
+			factoryStay = policy::FORMAT_1_FACTORY_STAY;
+			return true;
+		}
+		const auto read = [&](const char* kind, policy::StaySchedule& schedule) {
+			const Json::Value& entry = stay[kind];
+			if (!entry.isObject() || !entry.isMember("first_frames") || !entry.isMember("every_frames")) {
+				error = std::string("the policy file says not when to look again at an idle ") + kind;
+				return false;
+			}
+			const auto frames = [&](const char* field, int least, int& value) {
+				const Json::Value& number = entry[field];
+				if (!number.isIntegral() || number.asLargestInt() < least
+					|| number.asLargestInt() > policy::MAX_STAY_FRAMES) {
+					std::string written = number.toStyledString();
+					written.erase(written.find_last_not_of('\n') + 1);
+					error = std::string("the policy file's settings.stay_idle.") + kind + "." + field + " is "
+						+ written.substr(0, 40) + ", not a whole number from " + std::to_string(least) + " to "
+						+ std::to_string(policy::MAX_STAY_FRAMES) + " frames";
+					return false;
+				}
+				value = static_cast<int>(number.asLargestInt());
+				return true;
+			};
+			return frames("first_frames", 0, schedule.firstFrames) && frames("every_frames", 1, schedule.everyFrames);
+		};
+		policy::StaySchedule mobile;
+		if (!read("factory", factoryStay) || !read("mobile", mobile)) {
+			return false;
+		}
+		mobileStay = mobile;
+		return true;
+	}
+
+	/* The radii of the area heads' bins, one per output of the radius head; a
+	 * policy without area heads has none. */
+	bool ReadAreaRadii(const Json::Value& header, std::string& error)
+	{
+		if (!header["shape"].get("area_heads", false).asBool()) {
+			return true;
+		}
+		for (const Json::Value& radius : header["settings"]["area_radii"]) {
+			areaRadii.push_back(radius.asFloat());
+		}
+		if (areaRadii.empty() || std::ranges::any_of(areaRadii, [](float radius) { return !(radius > 0.f); })) {
+			error = "the policy file has area heads without the radii of their bins";
+			areaRadii.clear();
+			return false;
+		}
+		return true;
+	}
+
 	bool ReadOnnx(const std::vector<char>& data, std::string& error)
 	{
 		const std::size_t magicSize = 8;
@@ -659,8 +796,10 @@ private:
 		std::array<SubgraphSlice, 4> slices{};
 		const char* const subgraphNames[4] = {"encode", "order", "heads", "cell"};
 		try {
-			if (header["format"].asString() != POLICY_ONNX_FORMAT) {
-				error = "an ONNX policy file of format " + header["format"].asString() + ", not " + POLICY_ONNX_FORMAT;
+			const std::string format = header["format"].asString();
+			if (format != POLICY_ONNX_FORMAT && format != POLICY_ONNX_FORMAT_1) {
+				error = "an ONNX policy file of format " + format + ", not " + POLICY_ONNX_FORMAT + " or "
+					+ POLICY_ONNX_FORMAT_1;
 				return false;
 			}
 			parsedStateFormat = header["settings"].get("state_format", network::SNAPSHOT_STATE_FORMAT).asInt();
@@ -770,6 +909,10 @@ private:
 	int attentionHeads = 1;
 	int attentionNearest = 0;  // how many entities, the nearest, attend; 0 for all
 	int attentionSpots = 0;    // of those, the nearest metal spots first
+	bool hasLeave = false;     // "leave it" is the encode subgraph's output of its own
+	std::vector<float> areaRadii;  // map units, per bin of the radius head; empty without area heads
+	policy::StaySchedule factoryStay;
+	std::optional<policy::StaySchedule> mobileStay;
 	std::unique_ptr<OnnxBackend> onnx;
 };
 
