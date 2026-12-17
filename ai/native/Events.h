@@ -111,6 +111,7 @@ constexpr int SCHEMA_VERSION = 1;
 		"replaced reassigned first_orders sent_elsewhere sent_again clamped") \
 	KIND(general_retreats, "started returned lost failed at_end unit_seconds trigger cut checks rated mean_ms max_ms") \
 	KIND(general_retreat_inputs, "moment unit risk inputs") \
+	KIND(slow_retreat, "ms units_ms neighbours_ms rate_ms log_ms orders_ms units rated neighbours sent") \
 	KIND(pings_state, "on text") \
 	KIND(ping, "ping label x z fight threat threat_kind after_s tally") \
 	KIND(ping_held_back, "ping limit x z fight threat threat_kind tally") \

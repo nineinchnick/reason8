@@ -1499,7 +1499,7 @@ private:
 	 * the cut goes back. Where it goes and when it returns follow BARb (SendBack, Retreating), stopgaps too. */
 	void RateHits(int frame, int stateFrame, ArmyControl& control)
 	{
-		const auto started = std::chrono::steady_clock::now();
+		RetreatCheck check{frame, std::chrono::steady_clock::now()};
 		const SSkirmishAICallback* engine = Engine();
 		const bool second = stateFrame % retreat::SECOND_FRAMES == 0;
 		struct Hit {
@@ -1532,11 +1532,16 @@ private:
 			}
 			rated.push_back({unitId, defId, healthPercent, unit});
 		}
+		check.units = static_cast<int>(control.Units().size());
+		check.rated = static_cast<int>(rated.size());
+		check.Lap(check.unitsMs);
 		if (rated.empty()) {
-			retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+			EndRetreatCheck(check);
 			return;
 		}
 		const std::vector<retreat::Neighbour> neighbours = RetreatNeighbours();
+		check.neighbours = static_cast<int>(neighbours.size());
+		check.Lap(check.neighboursMs);
 		Gesture gesture;
 		gesture.command = Gesture::Command::MOVE;
 		for (const Hit& hit : rated) {
@@ -1557,11 +1562,13 @@ private:
 			const float risk = retreatTrees.Probability(row);
 			++ratedHits;
 			if (logInputs) {
+				const auto writing = std::chrono::steady_clock::now();
 				Event(events::Kind::general_retreat_inputs, frame)
 					.Int("moment", stateFrame)
 					.Int("unit", hit.unitId)
 					.Num("risk", risk)
 					.Items("inputs", row);
+				check.logMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - writing).count();
 			}
 			// NaN stays; so does a unit at the return's health, which would be
 			// matched again at the next check
@@ -1570,12 +1577,63 @@ private:
 			}
 			SendBack(hit.unitId, *hit.unit, gesture);
 		}
+		check.Lap(check.rateMs);
+		check.rateMs -= check.logMs;
 		if (!gesture.orders.empty()) {
 			for (const auto& order : retreats.Start(control, gesture, frame)) {
 				StartRetreat(order.unitId, frame);
 			}
 		}
-		retreatMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		check.sent = static_cast<int>(gesture.orders.size());
+		check.Lap(check.ordersMs);
+		EndRetreatCheck(check);
+	}
+
+	/* One retreat check's time by part, so that a slow one can be told apart
+	 * from a host that stalled: a stall shows in a part that is cheap in every
+	 * other check, work in the part that grew with the units. */
+	struct RetreatCheck {
+		int frame;
+		std::chrono::steady_clock::time_point started;
+		std::chrono::steady_clock::time_point lap = started;
+		int units = 0;
+		int rated = 0;
+		int neighbours = 0;
+		int sent = 0;
+		double unitsMs = 0.;
+		double neighboursMs = 0.;
+		double rateMs = 0.;
+		double logMs = 0.;  // writing the inputs to the event file, apart from rating them
+		double ordersMs = 0.;
+
+		void Lap(double& partMs)
+		{
+			const auto now = std::chrono::steady_clock::now();
+			partMs = std::chrono::duration<double, std::milli>(now - lap).count();
+			lap = now;
+		}
+
+		double Ms() const { return std::chrono::duration<double, std::milli>(lap - started).count(); }
+	};
+
+	void EndRetreatCheck(const RetreatCheck& check)
+	{
+		const double ms = check.Ms();
+		retreatMs.push_back(ms);
+		if (ms <= SLOW_MS) {
+			return;
+		}
+		Event(events::Kind::slow_retreat, check.frame)
+			.Num("ms", ms)
+			.Num("units_ms", check.unitsMs)
+			.Num("neighbours_ms", check.neighboursMs)
+			.Num("rate_ms", check.rateMs)
+			.Num("log_ms", check.logMs)
+			.Num("orders_ms", check.ordersMs)
+			.Int("units", check.units)
+			.Int("rated", check.rated)
+			.Int("neighbours", check.neighbours)
+			.Int("sent", check.sent);
 	}
 
 	/* What the learned retreat counts around a hit unit: the finished army of
