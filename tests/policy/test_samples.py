@@ -220,6 +220,7 @@ def test_make_inputs_adds_v6_scalars_and_stay_idle_for_builders_that_can_wait(tm
         *samples.GLOBAL_AWARENESS_NUMERIC,
         *memory_views_sql.IDLE_SCALARS,
         *samples.WRECK_NUMERIC,
+        *memory_views_sql.LOSS_NUMERIC,
     ]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)

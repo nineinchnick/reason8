@@ -14,11 +14,15 @@ extractor levels
     the highest level of the ally team's extractors on each metal spot (``memories.sql``);
 idle builders
     the stretches the game's mobile builders stood idle (``idle_builders.sql``) and, for
-    each sample, the idle ones of its team without its own builder (``idle_scalars.sql``).
+    each sample, the idle ones of its team without its own builder (``idle_scalars.sql``);
+own losses
+    for each sample, the metal its player lost to the enemy in the last minute and the
+    last three by the role of the unit lost, and in the last three by the role of what
+    destroyed it when the player saw that (``own_losses.sql``).
 
     connection = views_sql.connect(threads=4, memory_limit="3GB")
     team_views_sql.load_games(connection, ...)
-    load_memory_tables(connection, policy_directory, split, match_ids, destroyed, vocabulary)
+    load_memory_tables(connection, policy_directory, split, match_ids, destroyed, hits, ...)
     team_views_sql.run_queries(connection, observed=OBSERVED_QUERIES)
     run_memory_queries(connection)
     memories = MemoryViews(connection, match_id)
@@ -36,6 +40,7 @@ import duckdb
 import numpy as np
 import polars as pl
 
+from reason8.analysis import unit_classes
 from reason8.context import builders
 from reason8.context.army_loader import RADAR_ERROR, RADAR_ERROR_FRAMES, REMEMBER_MOBILE
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
@@ -77,6 +82,47 @@ IDLE_SCALARS = (
     "builder_idle_seconds",
 )
 STRUCTURE_FIELDS = ("unit_id", "type", "x", "z", "age")
+#: The roles of the units a player loses and of what destroyed them: the classes of
+#: `reason8.analysis.unit_classes`, with builders split into rezbots and the others, air
+#: by what it does and anti-air towers apart. Of the facts by role a team knew at
+#: players' factory orders, only its own losses and what destroyed them told more about
+#: the role a player orders next than the network knew (200 validation games).
+LOSS_ROLES = (
+    "commander",
+    "constructor",
+    "rezbot",
+    "factory",
+    "tower",
+    "antiair_tower",
+    "structure",
+    "air_fighter",
+    "air_bomber",
+    "air_gunship",
+    "air_scout",
+    "naval",
+    "scout",
+    "support",
+    "antiair",
+    "artillery",
+    "raider",
+    "assault",
+    "other",
+)
+#: What destroyed a unit when the player did not see it in the `ATTACKER_SEEN_FRAMES`
+#: before: artillery out of sight, or a unit that was gone.
+UNSEEN_ROLE = "unseen"
+LOSS_SHORT_FRAMES = 60 * 30
+LOSS_LONG_FRAMES = 180 * 30
+ATTACKER_SEEN_FRAMES = 10 * 30
+#: How long before its end a hit by an enemy makes that enemy the destroyer of a unit the
+#: game names none for, as the army's samples count losses.
+HIT_BEFORE = 30 * 30
+_LOSS_NAMES = {
+    "lost_short": [(role, f"lost_{role}_1_min") for role in LOSS_ROLES],
+    "lost_long": [(role, f"lost_{role}_3_min") for role in LOSS_ROLES],
+    "lost_to_long": [(role, f"lost_to_{role}_3_min") for role in (*LOSS_ROLES, UNSEEN_ROLE)],
+}
+LOSS_NUMERIC = tuple(name for names in _LOSS_NAMES.values() for _, name in names)
 
 
 def extractor_level(unit_def: str) -> int:
@@ -89,12 +135,15 @@ def load_memory_tables(
     split: str,
     match_ids: Sequence[int],
     destroyed: pl.DataFrame,
+    hits: pl.DataFrame,
     vocabulary: Sequence[str],
     extractors: Sequence[str],
 ) -> None:
     """What the memory queries read besides the team views' tables: the games' coverage
     of sight, their `destroyed` units (``match_id``, ``unit_id``, ``frame``,
-    ``reclaimed``), the levels of the extractor types and the settings."""
+    ``reclaimed``, ``attacker``, ``by_team``), the `hits` on units (``match_id``,
+    ``unit_id``, ``frame``, ``by``, ``by_team``, in the order of the games' tables), the
+    levels of the extractor types and the settings."""
     variables = {
         "remember_mobile_frames": REMEMBER_MOBILE,
         "radar_error_frames": RADAR_ERROR_FRAMES,
@@ -117,7 +166,20 @@ def load_memory_tables(
             pl.col("unit_id").cast(pl.Int32),
             pl.col("frame").cast(pl.Int32),
             pl.col("reclaimed").fill_null(False),
+            pl.col("attacker").cast(pl.Int32),
+            pl.col("by_team").cast(pl.Int32),
         ),
+    )
+    table_of(
+        connection,
+        "unit_hits",
+        hits.select(
+            pl.col("match_id").cast(pl.Int64),
+            pl.col("unit_id").cast(pl.Int32),
+            pl.col("frame").cast(pl.Int32),
+            pl.col("by").cast(pl.Int32),
+            pl.col("by_team").cast(pl.Int32),
+        ).with_row_index("hit_order"),
     )
     extracting = set(extractors)
     levels = [
@@ -269,6 +331,77 @@ def idle_scalars(connection: duckdb.DuckDBPyConnection, stretches: pl.DataFrame)
     factories' tables of `reason8.policy.sample_scalars_sql`."""
     table_of(connection, "idle_builders", stretches)
     return connection.sql((SQL_DIRECTORY / "idle_scalars.sql").read_text()).pl()
+
+
+def unit_roles(
+    classes: pl.DataFrame,
+    resurrectors: set[str],
+    unit_types: Sequence[str],
+    enemy_types: np.ndarray,
+) -> pl.DataFrame:
+    """The `LOSS_ROLES` of the `unit_types` (today's names) from their `classes`
+    (`unit_classes.class_rows`: ``unit_def``, ``class``, ``detail``), as a player sees
+    its own units and, through their disguises (`enemy_types`), the enemy's."""
+    lookup = {
+        name: _loss_role(kind, detail, name in resurrectors)
+        for name, kind, detail in classes.select("unit_def", "class", "detail").iter_rows()
+    }
+    own = [lookup.get(name, "other") for name in unit_types]
+    types = np.arange(len(unit_types), dtype=np.int32)
+    return pl.DataFrame(
+        {
+            "type": np.concatenate([types, types]),
+            "enemy": [False] * len(types) + [True] * len(types),
+            "role": own + [own[apparent] for apparent in enemy_types.tolist()],
+        }
+    )
+
+
+def _loss_role(kind: str, detail: str | None, resurrects: bool) -> str:
+    match kind, detail:
+        case unit_classes.BUILDER, _:
+            return "rezbot" if resurrects else "constructor"
+        case unit_classes.DEFENCE, "aa":
+            return "antiair_tower"
+        case unit_classes.DEFENCE, _:
+            return "tower"
+        case unit_classes.AIR, "fighter" | "bomber" | "gunship":
+            return f"air_{detail}"
+        case unit_classes.AIR, _:
+            return "air_scout"
+        case _ if kind in LOSS_ROLES:
+            return kind
+        case _:
+            return "other"
+
+
+def own_losses(connection: duckdb.DuckDBPyConnection, roles: pl.DataFrame) -> pl.DataFrame:
+    """`LOSS_NUMERIC` of each row of the connection's ``sample_rows``, in their order,
+    from the `unit_roles` of the game, after `reason8.policy.sample_scalars_sql`."""
+    variables = {
+        "short_frames": LOSS_SHORT_FRAMES,
+        "long_frames": LOSS_LONG_FRAMES,
+        "attacker_seen_frames": ATTACKER_SEEN_FRAMES,
+        "hit_before_frames": HIT_BEFORE,
+    }
+    for name, value in variables.items():
+        connection.execute(f"set variable {name} = {int(value)}::integer")
+    connection.execute("set variable unseen_role = ?", [UNSEEN_ROLE])
+    table_of(connection, "unit_roles", roles)
+    found = connection.sql((SQL_DIRECTORY / "own_losses.sql").read_text()).pl()
+    ((samples,),) = connection.execute("select count(*) from sample_rows").fetchall()
+    losses = np.zeros((samples, len(LOSS_NUMERIC)), np.float32)
+    column = {
+        (kind, role): position
+        for position, (kind, role) in enumerate(
+            (kind, role) for kind, names in _LOSS_NAMES.items() for role, _ in names
+        )
+    }
+    positions = np.array(
+        [column[key] for key in zip(found["kind"], found["role"], strict=True)], np.int64
+    )
+    losses[found["sample_index"].to_numpy(), positions] = found["metal"].to_numpy()
+    return pl.DataFrame(losses, schema=list(LOSS_NUMERIC))
 
 
 def stay_checkpoints(
