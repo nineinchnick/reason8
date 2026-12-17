@@ -36,3 +36,17 @@ def test_health_handles_fewer_than_300_rounds():
     summary = retreat.health(model, curve, pl.DataFrame({"x": range(30)}))
     assert summary["rounds"] == 5
     assert summary["held_out_loss_at_100_300_600"] == [0.63, 0.63, 0.63]
+
+
+def test_retreat_export_rejects_an_old_generals_ranges(tmp_path):
+    import json
+
+    import pytest
+
+    (tmp_path / "manifest.json").write_text(json.dumps({"unit_classes": {"file": "kinds.json"}}))
+    fighter = {"class": "fighter", "range": 700, "metal": 100}
+    (tmp_path / "kinds.json").write_text(json.dumps({"unit": fighter}))
+    plane = {**fighter, "class": "air"}
+    retreat.verify_general(tmp_path, {"units": {"unit": plane}})
+    with pytest.raises(ValueError, match="disagree on unit"):
+        retreat.verify_general(tmp_path, {"units": {"unit": {**plane, "range": 0}}})

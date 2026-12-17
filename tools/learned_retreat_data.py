@@ -11,6 +11,8 @@ Reason8's units. Each batch of games becomes one parquet file of `02_seconds.sql
 
 import argparse
 import glob
+import hashlib
+import json
 import random
 import time
 from pathlib import Path
@@ -19,6 +21,7 @@ import duckdb
 import polars as pl
 
 from reason8 import paths
+from reason8.analysis import army
 
 SQL = Path(__file__).parent / "sql" / "learned_retreat"
 FILES = ("01_state.sql", "02_seconds.sql")
@@ -46,18 +49,43 @@ def main(argv=None):
 
     if args.source == "bot" and not args.results:
         parser.error("bot extraction needs --results")
-    args.out.mkdir(parents=True)
     games, teams = player_games(args) if args.source == "players" else bot_games(args)
-    games.write_parquet(args.out / "games.parquet")
-    teams.write_parquet(args.out / "teams.parquet")
     kinds = kinds_table()
     batches = [games[start : start + args.batch] for start in range(0, len(games), args.batch)]
+    args.out.mkdir(parents=True, exist_ok=True)
+    metadata = args.out / "extract.json"
+    inputs = {
+        "source": args.source,
+        "batch": args.batch,
+        "batches": len(batches),
+        "recipe": extraction_sha256(),
+        "inputs": input_signature(games, teams, kinds),
+    }
+    if metadata.exists():
+        if (
+            json.loads(metadata.read_text()) != inputs
+            or saved_signature(args.out) != inputs["inputs"]
+        ):
+            raise ValueError(f"{args.out}: retreat inputs changed, use a fresh directory")
+    elif any(args.out.glob("seconds-*.parquet")):
+        raise ValueError(f"{args.out}: unverified retreat examples, use a fresh directory")
+    else:
+        games.write_parquet(args.out / "games.parquet")
+        teams.write_parquet(args.out / "teams.parquet")
+        kinds.write_parquet(args.out / "unit_classes.parquet")
+        temporary = metadata.with_suffix(".tmp")
+        temporary.write_text(json.dumps(inputs, indent=2) + "\n")
+        temporary.replace(metadata)
     for number, batch in enumerate(batches):
         target = args.out / f"seconds-{number:04d}.parquet"
+        if target.is_file():
+            continue
         started = time.time()
         batch_teams = teams.filter(pl.col("game").is_in(batch["game"].implode()))
         rows = run_batch(batch, batch_teams, kinds, args)
-        rows.write_parquet(target)
+        temporary = target.with_suffix(".tmp")
+        rows.write_parquet(temporary)
+        temporary.replace(target)
         print(
             f"batch {number + 1}/{len(batches)}: {len(rows):,} rows, {time.time() - started:.0f} s"
         )
@@ -144,9 +172,54 @@ def game_teams(connection, prefix: str) -> list[dict]:
 
 
 def kinds_table() -> pl.DataFrame:
-    return pl.read_parquet(
-        paths.data_dir() / "datasets" / "army_v5" / "unit_classes.parquet"
-    ).select("unit_def", "class", "metal", "health", "speed", "range")
+    data = paths.data_dir()
+    return army.army_classes(data, data / "datasets" / army.POLICY_TABLE).select(
+        "unit_def", "class", "metal", "health", "speed", "range"
+    )
+
+
+def extraction_sha256() -> str:
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    for name in FILES:
+        digest.update((SQL / name).read_bytes())
+    return digest.hexdigest()
+
+
+def training_kinds(folder: Path) -> pl.DataFrame:
+    metadata = folder / "extract.json"
+    if not metadata.is_file():
+        raise ValueError(f"{folder}: missing retreat metadata, rebuild the examples")
+    inputs = json.loads(metadata.read_text())
+    if inputs["source"] != "players" or inputs["recipe"] != extraction_sha256():
+        raise ValueError(f"{folder}: expected current player examples")
+    expected = {f"seconds-{n:04d}.parquet" for n in range(inputs["batches"])}
+    if not expected or expected != {p.name for p in folder.glob("seconds-*.parquet")}:
+        raise ValueError(f"{folder}: incomplete retreat batches")
+    kinds = pl.read_parquet(folder / "unit_classes.parquet")
+    if saved_signature(folder) != inputs["inputs"]:
+        raise ValueError(f"{folder}: retreat inputs changed, rebuild the examples")
+    if not kinds.equals(kinds_table()):
+        raise ValueError(f"{folder}: retreat unit classes changed, rebuild the examples")
+    return kinds
+
+
+def saved_signature(folder: Path) -> str:
+    return input_signature(
+        pl.read_parquet(folder / "games.parquet"),
+        pl.read_parquet(folder / "teams.parquet"),
+        pl.read_parquet(folder / "unit_classes.parquet"),
+    )
+
+
+def input_signature(games: pl.DataFrame, teams: pl.DataFrame, kinds: pl.DataFrame) -> str:
+    digest = hashlib.sha256()
+    for frame in (games, teams, kinds):
+        digest.update(frame.write_json().encode())
+    for prefix in games["prefix"]:
+        for name in TABLES:
+            stat = Path(f"{prefix}{name}.parquet").stat()
+            digest.update(f"{stat.st_size} {stat.st_mtime_ns}\n".encode())
+    return digest.hexdigest()
 
 
 def run_batch(
