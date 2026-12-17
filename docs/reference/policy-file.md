@@ -23,7 +23,7 @@ uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_sta
 
 ## The ONNX Runtime bundle (`.r8onnx`)
 
-`reason8.neural-policy-onnx/1`, one binary file:
+`reason8.neural-policy-onnx/2`, one binary file:
 
 1. the 8 bytes `R8ONNX01`;
 2. the length of the header in bytes, a little-endian 32-bit number;
@@ -34,18 +34,25 @@ uv run reason8 policy vectors --model data/models/neural_policy_v4_attention_sta
 The header holds:
 
 `format`, `name`
-: The format (`reason8.neural-policy-onnx/1`) and the model's name.
+: The format (`reason8.neural-policy-onnx/2`) and the model's name. The
+  library reads format 1 too: it has no `stay_idle` or `area_radii`, its
+  mobile builders are never left idle, and its factories are left idle by one
+  answer of `what`.
 
 `shape`
 : The network's sizes (`reason8.policy.network.Shape`). The library evaluates
-  only a policy with entities and without the strategy summary. A policy whose
-  entities attend to each other has `attention_layers` and `attention_heads`,
-  and with `attention_nearest` only that many entities attend, the nearest to
-  the builder, the `attention_spots` nearest metal spots among them; a policy
-  without attention leaves these out. The library refuses a policy with
-  attention but without `attention_nearest` (or with one as large as all 544
-  entity slots): every entity attending would take many times the 5 ms a
-  decision may take.
+  only a policy with entities and without the strategy summary, and refuses
+  one with `memories` or `spot_levels`, whose inputs it does not gather yet. A
+  policy whose entities attend to each other has `attention_layers` and
+  `attention_heads`, and with `attention_nearest` only that many entities
+  attend, the nearest to the builder, the `attention_spots` nearest metal
+  spots among them; a policy without attention leaves these out. The library
+  refuses a policy with attention but without `attention_nearest` (or with one
+  as large as all 544 entity slots): every entity attending would take many
+  times the 5 ms a decision may take. A policy with `leave_answer` decides
+  whether the player leaves the builder as it is apart from the order: its
+  `encode` gives the `leave` logit, and its `what` never gives the answer at
+  `leave_answer` (`stay_idle`), which training masks.
 
 `inputs`
 : What the inputs are, in the order the network reads them: `answers` (the 561
@@ -66,6 +73,16 @@ The header holds:
   second, else 7. The library gives the policy the entities of that format
   ([`in-game.md`](in-game.md#the-entities)). If the setting is missing, the
   reader uses format 7. It refuses formats the library cannot give.
+  `stay_idle` says when the samples ask again whether the player leaves an
+  idle builder idle, in frames from the moment it went idle, for `factory` and
+  `mobile` builders: `first_frames`, then every `every_frames`, as the
+  samples' manifest has them (`settings.stay_idle` for factories,
+  `settings.mobile_stay` for mobile builders). The library looks again at a
+  builder the policy leaves idle on that schedule
+  ([`in-game.md`](in-game.md#when-the-model-decides)). `area_radii`, only for
+  a policy with `area_heads`, holds the radius in map units the library gives
+  an area order of each bin of the radius head: the middle of the bin, the
+  first bin's from 0 and the last as wide as the one before it.
 
 `skill_quantiles`
 : The skill quantiles of training, from the definition of the inputs and
@@ -87,11 +104,15 @@ Splitting the policy into four subgraphs preserves the bot's decision flow:
 
 1. `encode` runs once per builder decision: the inputs of one decision,
    encoded as a sample (`PolicyInputs`), give the torso and every unit's,
-   feature's and metal spot's encoding, keys and validity masks;
+   feature's and metal spot's encoding, keys and validity masks, and for a
+   policy with `leave_answer` the `leave` logit, whether the player leaves the
+   builder as it is, once for the whole batch;
 2. `order` runs per order of a batch (`torso` + previous order → order state
    and `what` logits);
 3. `heads` runs per tried answer (`state` + chosen answer → `given`, `stop`,
-   `facing`, `target`, `spot` and `anchor` logits);
+   `facing`, `target`, `spot` and `anchor` logits, and for a policy with
+   `area_heads` the `area` logit, whether a reclaim, repair or resurrection is
+   given on an area, and the `radius` logits of its bins);
 4. `cell` runs per tried anchor (`given` + chosen anchor encoding → 24 × 24
    grid logits).
 
@@ -122,7 +143,9 @@ places. `policy_attention_vectors.json` holds the same for a network whose
 entities attend in two layers, the 24 nearest with the 6 nearest metal spots
 among them: fewer than the inputs have, so that the choice is checked, with 3
 more decisions where it is hard (ties at the cut, fewer entities than attend,
-every entity on the builder). Each decision has:
+every entity on the builder); this network has the area heads and the `leave`
+output too. The first file is of format 1 and the second of format 2, so that
+every build checks it reads both. Each decision has:
 
 `inputs`
 : The sample's arrays as `reason8.policy.samples` stores them, the entity
@@ -131,8 +154,11 @@ every entity on the builder). Each decision has:
 `orders`
 : For each order of the batch, given the orders before it: its `answer` and
   place (`dx`, `dz`, `has_place`), and the logits of `what`, `stop`, `facing`,
-  `target`, `spot` and `anchors`, and of `cell` around the `anchor` the
-  network finds most likely.
+  `target`, `spot` and `anchors`, of `cell` around the `anchor` the network
+  finds most likely, and with area heads of `area` and `radius`.
+
+`leave`
+: With `leave_answer`, the decision's `leave` logit.
 
 The library must reproduce every logit within `tolerance` (2 × 10⁻⁴ of the
 value, at least of 1). `ai/native/test_policy.cpp` checks them on every build
