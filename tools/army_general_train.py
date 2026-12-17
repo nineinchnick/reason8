@@ -56,6 +56,12 @@ def main(argv=None):
     fitting.add_argument("--rate", type=float, default=2e-3)
     fitting.add_argument("--hide", type=float, default=0.5)
     fitting.add_argument(
+        "--hide-heading",
+        type=float,
+        default=0.0,
+        help="share of examples shown without where the player's army is heading",
+    )
+    fitting.add_argument(
         "--emd", type=float, default=0.0, help="weight of the earth mover's distance in the loss"
     )
     fitting.add_argument(
@@ -302,7 +308,17 @@ def fit(arguments) -> None:
             moments = next(batches)
             hidden = torch.rand(len(moments), device=device) < arguments.hide
             home = torch.rand(len(moments), device=device) < arguments.home
-            loss = _loss(model, train, moments, hidden, home, arguments.emd, arguments.births)
+            unheaded = torch.rand(len(moments), device=device) < arguments.hide_heading
+            loss = _loss(
+                model,
+                train,
+                moments,
+                hidden,
+                home,
+                arguments.emd,
+                arguments.births,
+                unheaded=unheaded,
+            )
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -355,6 +371,7 @@ def fit(arguments) -> None:
         "batch": arguments.batch,
         "rate": arguments.rate,
         "hide": arguments.hide,
+        "hide_heading": arguments.hide_heading,
         "home": arguments.home,
         "emd": arguments.emd,
         "seed": arguments.seed,
@@ -406,14 +423,20 @@ def _batches(pool, batch):
             yield order[begin : begin + batch]
 
 
-def _loss(model, data, moments, hidden, home=None, emd=0.0, births=0.0):
+def _loss(model, data, moments, hidden, home=None, emd=0.0, births=0.0, *, unheaded=None):
     """Cross-entropy of each class's predicted shares against where its metal stood,
     summed over the horizons, averaged over the classes the player had at the moments;
     with `emd`, that weight of the earth mover's distance (in cells) instead. Each class
     counts the same, so that the small ones are learned too. With `births`, that weight
     of the cross-entropy of where each class's new units are sent, averaged over the
-    classes born in the minute after the moments."""
-    predicted, sent = model.forward_births(data.inputs(moments, hidden, home), data.on_map(moments))
+    classes born in the minute after the moments. Where `unheaded`, the example is shown
+    without where the player's army is heading."""
+    inputs = data.inputs(moments, hidden, home)
+    if unheaded is not None:
+        # the player's queues are a hint the network must not lean on: without them in
+        # part of the examples it learns to place the army from the rest as well
+        inputs[:, general.CHANNELS.index("own_heading")] *= (~unheaded)[:, None, None]
+    predicted, sent = model.forward_births(inputs, data.on_map(moments))
     placement = _placement_loss(data, moments, predicted, emd)
     if not births:
         return placement
