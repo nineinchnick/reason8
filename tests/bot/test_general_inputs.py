@@ -181,6 +181,14 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     army = grids[:, general.CHANNELS.index("own_army")]
     assert (army[:, 0] == 0).all() and (army[:, 1] > 0).all()
 
+    missing = tmp_path / "missing"
+    missing.mkdir()
+    rebuilt = general_inputs.GameTables.run(
+        game, missing, {5: [decision(span, True, [])]}, [], set()
+    )
+    assert rebuilt["frames"].is_empty()
+    assert len(rebuilt["inputs"]) == 0
+
 
 def test_a_channel_fails_only_beyond_its_groups_limit():
     def differ(share: float, moments: int) -> dict:
