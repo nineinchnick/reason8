@@ -34,7 +34,7 @@ import polars as pl
 import xgboost
 from sklearn.metrics import log_loss, roc_auc_score
 
-from reason8 import paths
+from tools import learned_retreat_data
 
 CLASSES = ("raider", "assault", "artillery", "antiair", "support", "naval")
 RISK_SECONDS = 20
@@ -95,6 +95,9 @@ def main(argv=None):
     parser.add_argument("--cut", type=float, default=DEFAULT_CUT)
     args = parser.parse_args(argv)
 
+    kinds = learned_retreat_data.training_kinds(args.folder / args.players)
+    units = unit_table(kinds)
+    verify_general(args.general, units)
     players = moments(args.folder / args.players)
     train = players.filter(pl.col("split") == "train")
     validation = players.filter(pl.col("split") == "validation")
@@ -125,7 +128,7 @@ def main(argv=None):
     losses = {depth: report[f"depth {depth}"]["validation"]["held_out_logloss"] for depth in DEPTHS}
     chosen = DEPTHS[-1] if losses[DEPTHS[0]] - losses[DEPTHS[-1]] > SAME_LOSS else DEPTHS[0]
     report["chosen_depth"] = chosen
-    report["export"] = export(models[chosen], fit_test, args)
+    report["export"] = export(models[chosen], fit_test, args, units=units)
     (args.out / "retreat_report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"chosen_depth": chosen, "export": report["export"]}, indent=1))
 
@@ -215,7 +218,7 @@ def scores(model, test: pl.DataFrame) -> dict:
     }
 
 
-def export(model: xgboost.Booster, check_rows: pl.DataFrame, args) -> dict:
+def export(model: xgboost.Booster, check_rows: pl.DataFrame, args, *, units: dict) -> dict:
     """The general's folder with the retreat added (module docs)."""
     document = tree_document(model)
     sample = check_rows.sample(min(len(check_rows), 20000), seed=378).select(INPUTS).to_numpy()
@@ -230,7 +233,7 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args) -> dict:
     shutil.copytree(args.general, out)
     files = {
         "trees": ("retreat_trees.json", document),
-        "units": ("retreat_units.json", unit_table()),
+        "units": ("retreat_units.json", units),
     }
     manifest = json.loads((out / "manifest.json").read_text())
     entry = {"cut": args.cut, "inputs": list(INPUTS), "risk_seconds": RISK_SECONDS}
@@ -248,12 +251,29 @@ def export(model: xgboost.Booster, check_rows: pl.DataFrame, args) -> dict:
     }
 
 
-def unit_table() -> dict:
-    """Every unit def the inputs count, with the class and stats the training's queries
-    read (`tools.learned_retreat_data.kinds_table`)."""
-    kinds = pl.read_parquet(
-        paths.data_dir() / "datasets" / "army_v5" / "unit_classes.parquet"
-    ).filter(pl.col("class").is_in([*COUNTED_CLASSES, "defence"]))
+def verify_general(folder: Path, units: dict) -> None:
+    manifest = json.loads((folder / "manifest.json").read_text())
+    path = folder / manifest["unit_classes"]["file"]
+    classes = json.loads(path.read_text())
+    counted = {*COUNTED_CLASSES, "fighter", "defence"}
+    expected = {name for name, row in classes.items() if row["class"] in counted}
+    if expected != set(units["units"]):
+        raise ValueError(f"{path}: general and retreat count different units")
+    for name, row in units["units"].items():
+        general = classes.get(name, {})
+        kind = general.get("class")
+        if kind == "fighter":
+            kind = "air"
+        if (
+            kind != row["class"]
+            or general.get("range") != row["range"]
+            or general.get("metal") != row["metal"]
+        ):
+            raise ValueError(f"{path}: general and retreat disagree on {name}")
+
+
+def unit_table(kinds: pl.DataFrame) -> dict:
+    kinds = kinds.filter(pl.col("class").is_in([*COUNTED_CLASSES, "defence"]))
     return {
         "classes": list(CLASSES),
         "units": {

@@ -149,3 +149,30 @@ def write_game(connection, folder, damage, *, capture_into_ally=False, attacker=
         """select frame, 2 as unit_id, 1 as ally_team, 'los' as sense,
         true as entered from (values (0)) t(frame)""",
     )
+
+
+def test_training_requires_complete_batches_and_unchanged_sources(tmp_path, monkeypatch):
+    import pytest
+
+    prefix = str(tmp_path / "game.")
+    games = pl.DataFrame({"game": [1, 2], "prefix": [prefix, prefix]})
+    teams = pl.DataFrame({"game": [1, 2], "team": [0, 0]})
+    for name in data.TABLES:
+        (tmp_path / f"game.{name}.parquet").touch()
+    monkeypatch.setattr(data, "player_games", lambda args: (games, teams))
+    monkeypatch.setattr(data, "run_batch", lambda batch, *args: batch)
+    kinds = pl.DataFrame({"unit_def": ["armamd"], "range": [0]})
+    monkeypatch.setattr(data, "kinds_table", lambda: kinds)
+    folder = tmp_path / "players"
+    command = ["players", str(folder), "--batch", "1"]
+    data.main(command)
+    (folder / "seconds-0001.parquet").unlink()
+    with pytest.raises(ValueError, match="incomplete retreat batches"):
+        data.training_kinds(folder)
+    data.main(command)
+    assert data.training_kinds(folder).equals(kinds)
+    (tmp_path / "game.events.parquet").write_bytes(b"other events")
+    with pytest.raises(ValueError, match="inputs changed"):
+        data.main(command)
+    with pytest.raises(ValueError, match="inputs changed"):
+        data.training_kinds(folder)
