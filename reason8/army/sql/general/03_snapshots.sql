@@ -11,14 +11,14 @@ with placed as (
         snapshot.frame,
         life.team,
         life.metal,
-        life.finished_frame <= snapshot.frame - getvariable('arrival_frames') as settled,
+        life.available_frame <= snapshot.frame - getvariable('arrival_frames') as settled,
         cell_of(
             placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
             placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
         ) as cell
     from snapshot_frames as snapshot
     join general_lives as life
-        on life.is_army and life.finished_frame <= snapshot.frame
+        on life.is_army and life.available_frame <= snapshot.frame
         and life.until_frame > snapshot.frame
     asof left join positions as position
         on position.unit_id = life.unit_id and position.frame <= snapshot.frame

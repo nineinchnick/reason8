@@ -37,7 +37,7 @@ select moment.team, moment.frame, sum(life.metal) as metal, count(*) as units
 from candidate_moments as moment
 join general_lives as life
     on life.team = moment.team and life.is_army
-    and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+    and life.available_frame <= moment.frame and life.until_frame > moment.frame
 group by all;
 
 create or replace temp table game_moments as

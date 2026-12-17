@@ -48,7 +48,7 @@ select
 from moments as moment
 join knowledge_lives as life
     on life.ally_team = moment.ally_team
-    and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+    and life.available_frame <= moment.frame and life.until_frame > moment.frame
 where not life.moves and life.building is not null;
 
 -- The enemy's buildings in sight (as `enemy_structures` counts them, finished or not)
@@ -281,7 +281,7 @@ with heading as (
     from moments as moment
     join general_lives as life
         on life.team = moment.team and life.is_army
-        and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+        and life.available_frame <= moment.frame and life.until_frame > moment.frame
     asof join queue_ends as queue
         on queue.unit_id = life.unit_id and queue.frame <= moment.frame
     where queue.frame >= life.from_frame and queue.end_x is not null
@@ -309,7 +309,7 @@ select
 from moments as moment
 join knowledge_lives as life
     on life.team = moment.team and life.is_army
-    and life.finished_frame <= moment.frame and life.until_frame > moment.frame
+    and life.available_frame <= moment.frame and life.until_frame > moment.frame
 asof left join positions as position
     on position.unit_id = life.unit_id and position.frame <= moment.frame
 union all
@@ -417,7 +417,7 @@ ground as (
     from samples
     join general_lives as life
         on life.ally_team = samples.ally_team
-        and life.finished_frame <= samples.frame and life.until_frame > samples.frame
+        and life.available_frame <= samples.frame and life.until_frame > samples.frame
     where (life.is_army or life.is_scout) and life.class not in ('air', 'fighter', 'naval')
 ),
 ground_placed as (

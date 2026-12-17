@@ -18,8 +18,7 @@ select
 from moments as moment
 join general_lives as life
     on life.ally_team = moment.ally_team
-    and life.from_frame <= moment.frame and life.until_frame > moment.frame
-    and life.finished_frame <= moment.frame
+    and life.available_frame <= moment.frame and life.until_frame > moment.frame
 asof left join positions as position
     on position.unit_id = life.unit_id and position.frame <= moment.frame;
 

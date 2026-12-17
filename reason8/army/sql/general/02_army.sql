@@ -12,6 +12,8 @@ select
     life.unit_id,
     life.from_frame,
     life.finished_frame,
+    -- A transfer preserves the original finish time, even for later owners.
+    greatest(life.from_frame, life.finished_frame) as available_frame,
     life.until_frame,
     life.team,
     life.ally_team,
