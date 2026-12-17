@@ -48,6 +48,7 @@ import polars as pl
 
 from reason8.context import builders, entities, strategy
 from reason8.context import table as decision_table
+from reason8.context.rebuild_cache import record_chunk
 from reason8.game.metal_spots import METAL_SQUARE, maps_metal_spots
 from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import UNIT_RENAMES, current_unit_name
@@ -716,6 +717,7 @@ def _join_chunk_to(path: Path, chunk: pl.DataFrame, settings: dict[str, Any]) ->
     rows.sort(*ROW_KEY).write_parquet(staging / "rows.parquet")
     for name, frame in lines.items():
         frame.write_parquet(staging / f"{name}.parquet")
+    record_chunk(staging)
     staging.rename(path)
     return {"games": chunk.height, "rows": rows.height, "seconds": time.monotonic() - started}
 

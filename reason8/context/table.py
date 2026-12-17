@@ -72,6 +72,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from reason8.context import builders, inputs_and_answers
+from reason8.context.rebuild_cache import fingerprint, write_record
 from reason8.context.sample import description_path, sample_file
 from reason8.game.maps import MapMetadata, load_map_list
 from reason8.game.positions import position_of, spot_radii
@@ -760,7 +761,11 @@ def _join_part(part: Path, chunk: pl.DataFrame, settings: Mapping[str, Any]) -> 
         (pl.col("frame") <= pl.col("cutoff_frame")).alias("in_opening")
     ).write_parquet(part.with_suffix(".tmp"))
     os.replace(part.with_suffix(".tmp"), part)
-    part.with_suffix(".json").write_text(json.dumps(left_out))
+    write_record(part.with_suffix(".json"), {"files": _part_files(part), "left_out": left_out})
+
+
+def _part_files(part: Path) -> str:
+    return fingerprint([part, part.parent.parent / "roles.json"])
 
 
 def build_table(
@@ -874,7 +879,8 @@ def build_table(
     if keep_roles and not roles_path.is_file():
         # the earlier model's columns first, so that its inputs are all there
         roles = merged_roles(keep_roles, roles)
-    roles_path.write_text(json.dumps(roles))
+    if not roles_path.is_file():
+        roles_path.write_text(json.dumps(roles))
     if types is None:
         types = builders.builder_types(included["game"].to_list(), content)
 
@@ -900,7 +906,8 @@ def build_table(
         ids = chunk["match_id"]
         part = work_dir / "parts" / f"part-{ids[0]}-{ids[-1]}.parquet"
         parts.append(part)
-        if not (part.is_file() and part.with_suffix(".json").is_file()):
+        counts = part.with_suffix(".json")
+        if not counts.is_file() or json.loads(counts.read_text()).get("files") != _part_files(part):
             todo.append((part, chunk))
     joined = included.height - sum(chunk.height for _, chunk in todo)
     if joined:
@@ -923,7 +930,7 @@ def build_table(
             log(f"{joined} of {included.height} games joined")
     left_out: Counter[str] = Counter()
     for part in parts:
-        left_out.update(json.loads(part.with_suffix(".json").read_text()))
+        left_out.update(json.loads(part.with_suffix(".json").read_text())["left_out"])
 
     row_counts = write_splits(parts, work_dir)
 

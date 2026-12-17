@@ -387,16 +387,26 @@ uv run reason8 context check --table data/datasets/context_v4
 uv run reason8 context queues
 ```
 
-After a stop or a crash, run the same command again. The rebuild reuses
-completed chunks and skips steps that have a manifest. Before reusing policy
-samples, it also checks that `selection.sha256` matches the current set of
-eligible players. If the marker is missing or the selection changed, move the
-old cache (`data/cache/policy_samples_v5`) and any saved steps
-(`data/scratch/policy_samples_v5-steps`) aside before restarting. The decision
-table keeps the unit roles of the definition of the inputs and answers the
-samples read (`--inputs`, `whole_game/inputs_and_answers_v2.json` by default).
-`--suffix=-sample` with `--sample` builds the same into names ending in
-`-sample`, for a trial on a few games.
+After a stop or a crash, run the same command again. Each step records its
+inputs and code in `rebuild.json` before writing chunks. The record includes
+the previous table's record, so replacing a table invalidates the steps that
+read it. The rebuild checks completed files as well as the manifest. It hashes
+Python, SQL and small definitions by content. For large tables and arrays it
+checks file names, sizes and modification and change times. Copying these
+files can invalidate a build. Keep the inputs fixed while a build runs.
+
+If the command reports changed inputs, an incomplete chunk or an older build
+without a record, use a fresh `--suffix` to keep the old data intact. To keep
+the same names, move the affected outputs and their dependent outputs aside
+first. Include unfinished `.building` directories and the policy's saved steps
+(`data/scratch/policy_samples_v5-steps`). Policy samples also require the
+current eligible players in `selection.sha256`. If only the saved steps are
+incomplete, move just the steps directory aside and rerun.
+
+The decision table keeps the unit roles of the definition of the inputs and
+answers the samples read (`--inputs`, `whole_game/inputs_and_answers_v2.json`
+by default). `--suffix=-sample` with `--sample` builds the same into names
+ending in `-sample`, for a trial on a few games.
 
 For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
