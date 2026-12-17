@@ -260,10 +260,12 @@ def attempt_state(prefix, token, processes):
     prefix = os.path.expanduser(prefix)
     leftover = [pid for pid, process in processes.items() if process["token"] == token]
     memory_gb = sum(processes[pid]["rss_kb"] for pid in leftover) / 1048576
+    peak_memory_gb = sum(processes[pid]["peak_rss_kb"] for pid in leftover) / 1048576
     engines = sum(1 for pid in leftover if processes[pid]["name"] in ENGINE_NAMES)
     state = {
         "leftover": len(leftover),
         "memory_gb": round(memory_gb, 2),
+        "peak_memory_gb": round(peak_memory_gb, 2),
         "engines": engines,
         "directory": os.path.dirname(prefix),
     }
@@ -289,8 +291,8 @@ def read_identity(prefix):
 
 
 def read_processes():
-    """pid -> executable name, resident memory and job token, for every process this user can
-    read."""
+    """pid -> executable name, resident memory now and at its peak, and job token, for every
+    process this user can read."""
     processes = {}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
@@ -303,6 +305,7 @@ def read_processes():
             name = os.path.basename(executable.decode("utf-8", "replace"))
             with open(f"/proc/{entry}/statm") as statm_file:
                 resident_pages = int(statm_file.read().split()[1])
+            peak_rss_kb = read_peak_rss_kb(entry)
         except (OSError, ValueError, IndexError):
             continue
         token = None
@@ -315,8 +318,21 @@ def read_processes():
             "name": name,
             "token": token,
             "rss_kb": resident_pages * os.sysconf("SC_PAGE_SIZE") // 1024,
+            "peak_rss_kb": peak_rss_kb,
         }
     return processes
+
+
+def read_peak_rss_kb(pid):
+    """The process's highest resident memory so far (``VmHWM``), 0 when the kernel gives none.
+
+    A headless engine is largest while it loads; kernel page merging then shrinks it by about
+    two thirds, so its memory now says nothing about whether it has reached its peak."""
+    with open(f"/proc/{pid}/status") as status_file:
+        for line in status_file:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1])
+    return 0
 
 
 def alive_by_token(tokens):

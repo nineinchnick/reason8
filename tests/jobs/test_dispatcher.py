@@ -340,6 +340,33 @@ def test_placement_keeps_the_memory_floor_and_engine_and_gpu_limits(tmp_path):
     assert placement.refusal(pinned, host, probe, running) == "not one of the job's hosts"
 
 
+def test_a_job_that_shrank_after_its_peak_holds_back_nothing(tmp_path):
+    host = local_host(tmp_path, memory_floor_gb=4, max_engines=7, threads=16)
+    running = [Job(id="games", name="games", command="", memory_gb=14.0, engines=2, attempt=1)]
+    waiting = Job(id="resim", name="resim", command="", memory_gb=6.5, engines=1)
+    # two engines merged down to 5 GB after loading at 13.5 GB; 17 GB of the host are free
+    merged = {"memory_gb": 5.0, "peak_memory_gb": 13.5}
+    probe = {"cpus": 16, "memory_available_gb": 17.0, "engines_outside": 0}
+    # held back: 0.5 GB the games never reached, so 10 GB would be left
+    assert (
+        placement.refusal(waiting, host, {**probe, "attempts": {"games.1": merged}}, running)
+        is None
+    )
+    loading = {"memory_gb": 5.0, "peak_memory_gb": 5.0}
+    assert "under the floor" in placement.refusal(
+        waiting, host, {**probe, "attempts": {"games.1": loading}}, running
+    )
+    older_helper = {"memory_gb": 5.0}
+    assert "under the floor" in placement.refusal(
+        waiting, host, {**probe, "attempts": {"games.1": older_helper}}, running
+    )
+
+
+def test_the_helper_reads_each_process_peak_memory():
+    own = remote.read_processes()[os.getpid()]
+    assert own["peak_rss_kb"] >= own["rss_kb"] > 0
+
+
 def test_attended_hosts_start_paused_and_the_pause_survives_a_new_queue(queue, tmp_path):
     hosts = [local_host(tmp_path, "fractal"), local_host(tmp_path, "ryzen", attended=True)]
     assert queue.paused_hosts(hosts) == {"ryzen"}
