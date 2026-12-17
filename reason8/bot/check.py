@@ -360,6 +360,7 @@ FAILED_ARMY_NOTICES = frozenset(
         "general_unknown",
         "general_unreadable",
         "general_no_start",
+        "general_ground_mismatch",
         "general_failed",
         "general_retreat_unreadable",
         "general_retreat_unknown",
@@ -514,6 +515,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "<data dir>/datasets/policy_v2)",
     )
     parser.add_argument(
+        "--general",
+        type=Path,
+        help="with --state: the army general's folder the AI played (its reason8/army_general "
+        "folder): the unit kinds the library read and the channels its network reads "
+        "(default: the kinds from the game's unit files, every channel compared)",
+    )
+    parser.add_argument(
         "--policy",
         type=Path,
         help="the policy file the AI played (.r8onnx): compute again the stop answers of "
@@ -562,7 +570,7 @@ def run(args: argparse.Namespace) -> int:
         from reason8.bot import general_inputs
 
         log["general_inputs_by_team"] = general_inputs.compare_game(
-            by_team, args.state, Replay(document).meta.get("map")
+            by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
         )
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():

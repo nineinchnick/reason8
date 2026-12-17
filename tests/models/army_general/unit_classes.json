@@ -2,11 +2,25 @@
  "armpw": {
   "class": "raider",
   "metal": 54.0,
-  "extractor": false
+  "extractor": false,
+  "building": null,
+  "tech": 1,
+  "range": 180.0
  },
  "armmex": {
   "class": "structure",
   "metal": 50.0,
-  "extractor": true
+  "extractor": true,
+  "building": "extractors",
+  "tech": 1,
+  "range": 0.0
+ },
+ "armllt": {
+  "class": "defence",
+  "metal": 85.0,
+  "extractor": false,
+  "building": "towers",
+  "tech": 1,
+  "range": 430.0
  }
 }

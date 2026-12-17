@@ -2,6 +2,10 @@
 
 uv run python -m tools.army_general_train pack GAMES PACKED
 uv run python -m tools.army_general_train fit PACKED RUN --width 32 --blocks 4 --epochs 8
+uv run python -m tools.army_general_train fit PACKED RUN --without heading
+
+``--without`` leaves groups of inputs out (`general.INPUT_GROUPS`, ``base`` for all of
+them), so that one packing serves every comparison.
 
 """
 
@@ -23,7 +27,12 @@ def main(argv=None):
     packing = commands.add_parser("pack")
     packing.add_argument("games", type=Path)
     packing.add_argument("packed", type=Path)
-    packing.add_argument("--placed-classes", type=int, choices=(7, 8), default=7)
+    packing.add_argument(
+        "--placed-classes",
+        type=int,
+        choices=(len(general.CLASSES), len(general.PLACED_CLASSES)),
+        default=len(general.CLASSES),
+    )
     packing.add_argument("--first", type=Path)
     packing.add_argument(
         "--last-losing-minute",
@@ -50,6 +59,13 @@ def main(argv=None):
         "--home", type=float, default=0.0, help="share of examples shown with the army at home"
     )
     fitting.add_argument("--seed", type=int, default=0)
+    fitting.add_argument(
+        "--without",
+        nargs="+",
+        default=[],
+        choices=(*general.INPUT_GROUPS, "base"),
+        help="groups of inputs to leave out; base: all of them",
+    )
     fitting.add_argument(
         "--late-share",
         type=float,
@@ -152,9 +168,13 @@ def fit(arguments) -> None:
         raise ValueError("Training and held-out unit classes differ")
     if not train.unit_classes_sha256 and placed_classes == len(general.PLACED_CLASSES):
         raise ValueError("Repack scout training data with recorded unit classes")
-    model = general.General(arguments.width, arguments.blocks, placed_classes=placed_classes).to(
-        device
-    )
+    channels = input_channels(arguments.without)
+    model = general.General(
+        arguments.width,
+        arguments.blocks,
+        placed_classes=placed_classes,
+        channels=channels,
+    ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.within(arguments.last_minute)
     late_pool = None
@@ -227,6 +247,8 @@ def fit(arguments) -> None:
         "home": arguments.home,
         "emd": arguments.emd,
         "seed": arguments.seed,
+        "without": arguments.without,
+        "channels": list(channels),
         "last_minute": arguments.last_minute,
         "train_games": arguments.train_games,
         "late_share": arguments.late_share,
@@ -239,6 +261,27 @@ def fit(arguments) -> None:
     (arguments.run / "history.json").write_text(
         json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
     )
+
+
+def input_channels(without):
+    """The inputs a network reads when the groups `without` are left out."""
+    if "base" in without:
+        return general.BASE_CHANNELS
+    left_out = {name for group in without for name in general.INPUT_GROUPS[group]}
+    return tuple(name for name in general.CHANNELS if name not in left_out)
+
+
+def load_model(run, device):
+    saved = torch.load(run / "model.pt", map_location="cpu")
+    settings = saved["settings"]
+    model = general.General(
+        settings["width"],
+        settings["blocks"],
+        placed_classes=settings.get("placed_classes", len(general.CLASSES)),
+        channels=tuple(settings.get("channels", general.CHANNELS)),
+    )
+    model.load_state_dict(saved["state"])
+    return model.to(device).eval(), settings
 
 
 def _batches(pool, batch):
@@ -307,15 +350,7 @@ def _mean_loss(model, data, hide, pool, limit=None, batch=4096):
 @torch.no_grad()
 def score(packed: Path, run: Path, splits: list[str]) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    saved = torch.load(run / "model.pt", map_location="cpu")
-    settings = saved["settings"]
-    model = general.General(
-        settings["width"],
-        settings["blocks"],
-        placed_classes=settings.get("placed_classes", len(general.CLASSES)),
-    )
-    model.load_state_dict(saved["state"])
-    model.to(device).eval()
+    model, settings = load_model(run, device)
     scores = {}
     for split in splits:
         data = general.OnDevice(general.Packed.load(packed / split), device)

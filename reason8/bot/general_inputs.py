@@ -12,8 +12,11 @@ of `reason8.army.general_data`) over the game's state tables, as the training ru
 a re-simulated replay's: the timelines of `reason8.context.entities.game_timelines`, the
 threats and hurt units of the army table (`reason8.analysis.army.hurt_events`,
 `reason8.context.army.threat_rows`) and the teammates' pings, here those the bots logged.
-It packs the queries' cells at the library's moments as the training packs them
-(`reason8.army.general.pack`) and counts, per channel, the moments where a cell differs.
+It runs the queries of what else the team knew (`training.KNOWLEDGE_FILES`) the same way,
+with the unit kinds of the general's bundle (its ``unit_classes.json``), and packs the
+queries' cells at the library's moments as the training packs them
+(`reason8.army.general.pack`). It counts, per channel the bundle's network reads, the
+moments where a cell differs.
 It also sets the moments the queries make against the library's: the ticks, and the
 moments of events by the 5 s stretch they fall in.
 
@@ -25,6 +28,7 @@ place where the enemy is on radar only.
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,9 +70,12 @@ def compare_game(
     state: Path,
     map_name: str,
     data: Path | None = None,
+    bundle: Path | None = None,
 ) -> dict[int, dict[str, Any]]:
     """For every team whose general logged its inputs: its moments against the queries'
-    and its inputs against theirs at its moments (module docs)."""
+    and its inputs against theirs at its moments (module docs). `bundle` is the general's
+    folder the AI played, for its unit kinds and the channels its network reads; without
+    it the kinds come from the game's unit files and every channel is compared."""
     logged = {
         team: [event for event in lines if event.kind == "general_inputs"]
         for team, lines in lines_by_team.items()
@@ -97,16 +104,56 @@ def compare_game(
         for team, lines in lines_by_team.items()
         if any(event.kind == "general_models" and event.clamp_game_time is False for event in lines)
     }
-    game = GameTables(state, data or data_dir(), map_name)
+    data = data or data_dir()
+    game = GameTables(state, data, map_name, bundle_kinds(bundle) if bundle else None)
+    read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
     with TemporaryDirectory() as temporary:
         built = game.run(Path(temporary), decisions, pings, unclamped)
     return {
         team: {
             "moments": compare_moments(decisions[team], built["queried"], team),
-            "inputs": compare_inputs(logged[team], built["inputs"], built["frames"], team),
+            "inputs": compare_inputs(
+                logged[team], built["inputs"], built["frames"], team, channels=read
+            ),
         }
         for team in logged
     }
+
+
+def bundle_kinds(bundle: Path) -> pl.DataFrame:
+    """The unit kinds the general's bundle gives the library (``unit_classes.json``), as
+    `training.general_kinds` makes them."""
+    classes = json.loads((bundle / "unit_classes.json").read_text(encoding="utf-8"))
+    return pl.DataFrame(
+        [
+            {
+                "unit_def": name,
+                "class": kind["class"],
+                "metal": kind["metal"],
+                "extractor": kind["extractor"],
+                "building": kind.get("building"),
+                "tech": kind.get("tech", 1),
+                "range": kind.get("range", 0.0),
+            }
+            for name, kind in sorted(classes.items())
+        ],
+        schema={
+            "unit_def": pl.String,
+            "class": pl.String,
+            "metal": pl.Float64,
+            "extractor": pl.Boolean,
+            "building": pl.String,
+            "tech": pl.Int8,
+            "range": pl.Float64,
+        },
+    )
+
+
+def bundle_channels(bundle: Path) -> list[str]:
+    """The channels the bundle's network reads, by its manifest."""
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    channels = manifest["channels"]
+    return [*channels["cells"], *channels["static"], *channels["global"]]
 
 
 def live_settings(span: int) -> dict:
@@ -129,7 +176,7 @@ def clamp_times(packed: general.Packed, unclamped: set[int]) -> None:
 class GameTables:
     """The tables of one game that the training's queries read, from its state export."""
 
-    def __init__(self, state: Path, data: Path, map_name: str):
+    def __init__(self, state: Path, data: Path, map_name: str, kinds: pl.DataFrame | None):
         self.map_name = map_name
         if str(state).endswith(".parquet") or tables.converted(state):
             found = tables.read_game(state)
@@ -158,9 +205,17 @@ class GameTables:
             },
         )
         army = data / "datasets" / "army_v5"
-        self.kinds = pl.read_parquet(army / "unit_classes.parquet").select(
-            "unit_def", "class", "metal", "extractor"
+        self.kinds = (
+            kinds
+            if kinds is not None
+            else training.general_kinds(
+                pl.read_parquet(army / "unit_classes.parquet"),
+                data / "bar",
+                [str(rows["game"][0])],
+            )
         )
+        self.army_queues = found["army_queues"]
+        self.resources = found["resources"]
         self.spots = pl.read_parquet(data / "datasets" / "policy_v2" / "metal_spots.parquet")
         policy = data / "datasets" / context_army.POLICY_TABLE
         vocabulary = (
@@ -212,9 +267,18 @@ class GameTables:
         """The queries' moments (``queried``) and the inputs at
         the library's moments (``inputs``, by team and frame of ``frames``)."""
         files = {
-            "units_file": self.timelines["units"],
-            "positions_file": self.timelines["positions"],
-            "sight_file": self.timelines["sight"],
+            **{
+                f"{name}_file": self.timelines[name]
+                for name in (
+                    "units",
+                    "positions",
+                    "sight",
+                    "places",
+                    "coverage",
+                    "features",
+                    "reclaim",
+                )
+            },
             "teams_file": self.teams,
             "threats_file": self.threats,
             "hurt_file": self.hurt,
@@ -228,10 +292,11 @@ class GameTables:
         rows = int(self.teams["map_z"][0]) // training.CELL
         variables |= {
             **live_settings(self.span),
+            **training.KNOWLEDGE_SETTINGS,
             "game": MATCH,
             "game_end_frame": self.span,
             "horizons": list(training.HORIZONS),
-            "army_classes": [name for name in ARMY if name != SCOUT],
+            "army_classes": [name for name in ARMY if name != SCOUT] + [training.FIGHTER],
             "moment_kinds": list(training.MOMENT_KINDS),
             "columns": columns,
             "rows": rows,
@@ -254,8 +319,10 @@ class GameTables:
         ).unique(["team", "frame"], keep="first", maintain_order=True)
         with views_sql.temporary_database(threads=4, memory_limit="6GB") as connection:
             vocabulary = self.kinds["unit_def"].to_list()
+            # the views number fighters as the aircraft they are, as the training does
             type_class = [
-                CLASS_INDEX.get(name, CLASS_INDEX["other"]) for name in self.kinds["class"]
+                CLASS_INDEX.get("air" if name == training.FIGHTER else name, CLASS_INDEX["other"])
+                for name in self.kinds["class"]
             ]
             set_numbering(connection, vocabulary, type_class)
             views_sql.table_of(connection, "kinds", self.kinds)
@@ -271,8 +338,17 @@ class GameTables:
                         "from candidate_moments as moment semi join moment_army "
                         "using (team, frame) order by team, frame",
                     )
-                    execute(connection, LIVE_MOMENTS)
-                execute(connection, file if isinstance(file, Path) else training.SQL / file)
+                    training.run_files(connection, [LIVE_MOMENTS])
+                training.run_files(connection, [file])
+            training.load_knowledge(
+                connection,
+                variables,
+                MATCH,
+                self.span,
+                army_queues=self.army_queues,
+                resources=self.resources,
+            )
+            training.run_files(connection, training.KNOWLEDGE_FILES)
             moments = read(
                 connection,
                 "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, "
@@ -291,6 +367,8 @@ class GameTables:
                 ("cells", "select * from moment_cells order by team, frame"),
                 ("targets", "select * from moment_targets order by team, frame, horizon"),
                 ("starts", "select * from starts order by team"),
+                ("knowledge", "select * from knowledge_cells order by team, frame"),
+                ("globals", "select * from knowledge_globals order by team, frame"),
             ):
                 read(connection, query).write_parquet(directory / f"{name}.parquet")
         packed = general.pack(temporary, ["game"], self.spots)
@@ -353,12 +431,17 @@ def compare_moments(decisions: Sequence[Event], queried: pl.DataFrame, team: int
 
 
 def compare_inputs(
-    logged: Sequence[Event], inputs: np.ndarray, frames: pl.DataFrame, team: int
+    logged: Sequence[Event],
+    inputs: np.ndarray,
+    frames: pl.DataFrame,
+    team: int,
+    *,
+    channels: Sequence[str] = general.CHANNELS,
 ) -> dict:
-    """Per channel, the moments where a cell of the library's grid differs from the
-    queries' and by how much: the largest difference, and the differences summed over
-    all moments and cells as a share of the queries' values summed (``difference_share``),
-    with the first such moment's cells."""
+    """Per channel of `channels`, the moments where a cell of the library's grid differs
+    from the queries' and by how much: the largest difference, and the differences summed
+    over all moments and cells as a share of the queries' values summed
+    (``difference_share``), with the first such moment's cells."""
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
@@ -381,7 +464,7 @@ def compare_inputs(
         gaps += np.where(wrong, gap, 0).sum(axis=1)
         totals += np.abs(theirs).sum(axis=1)
         for channel, name in enumerate(names):
-            if not wrong[channel].any():
+            if name not in channels or not wrong[channel].any():
                 continue
             differ[name] += 1
             largest[name] = max(largest[name], float(gap[channel].max()))
@@ -419,10 +502,3 @@ def decode(grid: str) -> np.ndarray:
 
 def read(connection: duckdb.DuckDBPyConnection, query: str) -> pl.DataFrame:
     return pl.from_arrow(connection.sql(query).to_arrow_table())
-
-
-def execute(connection: duckdb.DuckDBPyConnection, path: Path) -> None:
-    try:
-        connection.execute(path.read_text())
-    except duckdb.Error as error:
-        raise RuntimeError(f"{path.name}: {error}") from error

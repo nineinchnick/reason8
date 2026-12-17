@@ -28,6 +28,9 @@ from polars import col
 from scipy.optimize import linear_sum_assignment
 from torch import nn
 
+from reason8.army.general_data import BUILDING_KINDS
+from reason8.game import terrain
+
 CELL = 1024
 SIDE = 12
 CELLS = SIDE * SIDE
@@ -67,11 +70,97 @@ COUNT_CHANNELS = (
     "own_commander",
     "own_extractors",
 )
-#: The player's own army where it stands now: hidden in part of the training examples.
-OWN_ARMY = ("own_army", "own_share", *OWN_CLASSES)
-CELL_CHANNELS = (*METAL_CHANNELS, *COUNT_CHANNELS, "own_share", *EVENT_CHANNELS, *CLASS_CHANNELS)
-#: The cell channels of metal, read as the logarithm of hundreds of metal.
-LOG_METAL_CHANNELS = (*METAL_CHANNELS, *CLASS_CHANNELS)
+#: What else the team knew (`reason8/army/sql/general/08_knowledge.sql`), in groups that
+#: training can leave out (`INPUT_GROUPS`).
+STRUCTURE_CHANNELS = (
+    *(
+        f"{side}_buildings_{kind}"
+        for side in ("own", "ally", "enemy_seen", "enemy_remembered")
+        for kind in BUILDING_KINDS
+    ),
+    "enemy_remembered_blips",
+)
+SIGHT_CHANNELS = ("in_sight", "unseen_age")
+MEMORY_CHANNELS = (
+    "enemy_remembered_army",
+    "enemy_remembered_age",
+    "enemy_army_before",
+    "enemy_commanders",
+)
+HEADING_CHANNELS = ("own_heading",)
+HEALTH_CHANNELS = (
+    "own_army_damage",
+    "enemy_army_damage",
+    "own_army_tech2",
+    "enemy_army_tech2",
+    "enemy_tower_reach",
+    "enemy_antiair_reach",
+)
+WRECK_CHANNELS = ("wreck_metal",)
+STARTS_CHANNELS = ("enemy_starts_uncleared",)
+ECONOMY = (
+    "own_metal_income",
+    "own_energy_income",
+    "team_metal_income",
+    "team_energy_income",
+    "largest_enemy_army",
+)
+#: The map's ground per cell (`reason8.game.terrain`).
+TERRAIN = ("height", "water", "passable")
+INPUT_GROUPS = {
+    "structures": STRUCTURE_CHANNELS,
+    "sight": SIGHT_CHANNELS,
+    "memory": MEMORY_CHANNELS,
+    "heading": HEADING_CHANNELS,
+    "health": HEALTH_CHANNELS,
+    "wrecks": WRECK_CHANNELS,
+    "starts": STARTS_CHANNELS,
+    "economy": ECONOMY,
+    "terrain": TERRAIN,
+}
+KNOWLEDGE_CHANNELS = (
+    *STRUCTURE_CHANNELS,
+    *SIGHT_CHANNELS,
+    *MEMORY_CHANNELS,
+    *HEADING_CHANNELS,
+    *HEALTH_CHANNELS,
+    *WRECK_CHANNELS,
+    *STARTS_CHANNELS,
+)
+#: The player's own army where it stands now, and what tells where it is: hidden in part
+#: of the training examples.
+OWN_ARMY = (
+    "own_army",
+    "own_share",
+    *OWN_CLASSES,
+    "own_heading",
+    "own_army_damage",
+    "own_army_tech2",
+)
+CELL_CHANNELS = (
+    *METAL_CHANNELS,
+    *COUNT_CHANNELS,
+    "own_share",
+    *EVENT_CHANNELS,
+    *CLASS_CHANNELS,
+    *KNOWLEDGE_CHANNELS,
+)
+#: The cell channels of metal, read as the logarithm of hundreds of metal; those of
+#: counts as the logarithm of the count; the others as they are.
+LOG_METAL_CHANNELS = (
+    *METAL_CHANNELS,
+    *CLASS_CHANNELS,
+    *(name for name in STRUCTURE_CHANNELS if name != "enemy_remembered_blips"),
+    "enemy_remembered_army",
+    "enemy_army_before",
+    "own_heading",
+    "own_army_tech2",
+    "enemy_army_tech2",
+    "enemy_tower_reach",
+    "enemy_antiair_reach",
+    "wreck_metal",
+)
+LOG_COUNT_CHANNELS = (*COUNT_CHANNELS, "enemy_remembered_blips")
 STATIC = (
     "on_map",
     "x",
@@ -82,9 +171,23 @@ STATIC = (
     "across_start",
     "enemy_starts",
     "metal_spots",
+    *TERRAIN,
 )
-GLOBAL = ("minute", "army_metal", "army_units", "scout_metal", "tick", *MOMENT_KINDS, "hidden")
+GLOBAL = (
+    "minute",
+    "army_metal",
+    "army_units",
+    "scout_metal",
+    "tick",
+    *MOMENT_KINDS,
+    "hidden",
+    *ECONOMY,
+)
 CHANNELS = (*CELL_CHANNELS, *STATIC, *GLOBAL)
+#: The inputs of the general before `KNOWLEDGE_CHANNELS`, `TERRAIN` and `ECONOMY`.
+BASE_CHANNELS = tuple(
+    name for name in CHANNELS if not any(name in group for group in INPUT_GROUPS.values())
+)
 #: A player's army moved when this share of its metal stands elsewhere later.
 MOVED = 0.10
 
@@ -339,6 +442,7 @@ def _pack_game(
     spots = metal_spots.filter(col("map") == map_name)
     flips = {}
     static = np.zeros((len(teams), len(STATIC), CELLS), np.float16)
+    ground = terrain.cell_terrain(map_name, CELL)
     by_team = {row["team"]: row for row in starts.iter_rows(named=True)}
     for team in teams:
         own = by_team.get(team)
@@ -346,7 +450,7 @@ def _pack_game(
         flip_z = own is not None and own["z"] > size[1] / 2
         flips[team] = (flip_x, flip_z)
         static[team_row[team]] = _static(
-            own, starts, across.get(team), spots, columns, rows, flips[team]
+            own, starts, across.get(team), spots, columns, rows, flips[team], ground
         )
     moments = moments.with_row_index("moment")
     index = moments.select("moment", "team", "frame")
@@ -360,7 +464,10 @@ def _pack_game(
         cz = np.where(flip_z, rows - 1 - cz, cz)
         return (cz * SIDE + cx).astype(np.int16)
 
-    cells = pl.read_parquet(directory / "cells.parquet").join(index, on=["team", "frame"])
+    cells = pl.read_parquet(directory / "cells.parquet")
+    if (directory / "knowledge.parquet").exists():
+        cells = pl.concat([cells, pl.read_parquet(directory / "knowledge.parquet")])
+    cells = cells.join(index, on=["team", "frame"])
     cells = cells.join(moments.select("moment", col("metal").alias("army")), on="moment")
     share = cells.filter(col("name") == "own_army").with_columns(
         name=pl.lit("own_share"), value=(col("value") / col("army")).cast(pl.Float32)
@@ -368,7 +475,7 @@ def _pack_game(
     cells = pl.concat([cells, share]).with_columns(
         value=pl.when(col("name").is_in(LOG_METAL_CHANNELS))
         .then((col("value") / 100).log1p())
-        .when(col("name").is_in(COUNT_CHANNELS))
+        .when(col("name").is_in(LOG_COUNT_CHANNELS))
         .then(col("value").log1p())
         .otherwise(col("value"))
     )
@@ -415,6 +522,21 @@ def _pack_game(
     globals_[:, 4] = moments["tick"].to_numpy()
     for offset, kind in enumerate(MOMENT_KINDS):
         globals_[:, 5 + offset] = [kind in listed for listed in kinds]
+    if (directory / "globals.parquet").exists():
+        economy = (
+            pl.read_parquet(directory / "globals.parquet")
+            .join(index, on=["team", "frame"])
+            .with_columns(
+                value=pl.when(col("name").str.contains("metal_income"))
+                .then((col("value") / 10).log1p())
+                .when(col("name").str.contains("energy_income"))
+                .then((col("value") / 100).log1p())
+                .otherwise((col("value") / 1000).log1p())
+            )
+        )
+        for name in ECONOMY:
+            found = economy.filter(col("name") == name)
+            globals_[found["moment"].to_numpy(), GLOBAL.index(name)] = found["value"].to_numpy()
     flipped = moments["team"].map_elements(
         lambda team: flips[team][0] * 1 + flips[team][1] * 2, pl.Int8
     )
@@ -436,9 +558,9 @@ def _pack_game(
     }
 
 
-def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
+def _static(own, starts, across, spots, columns, rows, flips, ground) -> np.ndarray:
     """A player's map: which cells are on it, where they are, how far towards the enemy,
-    the starts and the metal spots."""
+    the starts, the metal spots and the ground (`ground`, rows x columns x `TERRAIN`)."""
     flip_x, flip_z = flips
     planes = np.zeros((len(STATIC), SIDE, SIDE), np.float32)
     cx, cz = np.meshgrid(np.arange(columns), np.arange(rows))
@@ -479,6 +601,8 @@ def _static(own, starts, across, spots, columns, rows, flips) -> np.ndarray:
         place(STATIC.index("across_start"), opponent["x"].to_numpy(), opponent["z"].to_numpy())
         rest = enemies.filter(col("team") != across) if across is not None else enemies
         place(STATIC.index("enemy_starts"), rest["x"].to_numpy(), rest["z"].to_numpy())
+    for offset, name in enumerate(TERRAIN):
+        grid(STATIC.index(name), ground[:rows, :columns, offset])
     metal_spots = STATIC.index("metal_spots")
     place(metal_spots, spots["x"].to_numpy(), spots["z"].to_numpy())
     planes[metal_spots] = np.log1p(planes[metal_spots])
@@ -627,6 +751,10 @@ def at_home(cells: torch.Tensor, static: torch.Tensor, globals_: torch.Tensor, h
     own_start = static[:, STATIC.index("own_start")]
     ally_starts = static[:, STATIC.index("ally_starts")]
     replace_army(cells, globals_, home, own_start, ally_starts)
+    # where an army that never left is heading, how hurt it is and of which tech is not
+    # shown by its place: unknown
+    for name in ("own_heading", "own_army_damage", "own_army_tech2"):
+        cells[:, CELL_CHANNELS.index(name)] *= (~home)[:, None]
 
 
 def replace_army(cells, globals_, chosen, own_layout, ally_layout) -> None:
@@ -672,21 +800,43 @@ class Block(nn.Module):
 
 class General(nn.Module):
     """Convolutions over the map, each block with the map's mean added, and for each
-    class a share per cell for each later horizon."""
+    class a share per cell for each later horizon. It reads the `channels` of the
+    inputs (`CHANNELS`) it is given."""
 
     def __init__(
-        self, width: int = 32, blocks: int = 4, *, placed_classes: int = len(CLASSES)
+        self,
+        width: int = 32,
+        blocks: int = 4,
+        *,
+        placed_classes: int = len(CLASSES),
+        channels: tuple[str, ...] = CHANNELS,
     ) -> None:
         super().__init__()
         if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
             raise ValueError(f"Expected {len(CLASSES)} or {len(PLACED_CLASSES)} placed classes")
+        unknown = set(channels) - set(CHANNELS)
+        if unknown:
+            raise ValueError(f"Unknown input channels: {sorted(unknown)}")
         self.placed_classes = placed_classes
-        self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
+        self.channels = tuple(channels)
+        self.register_buffer(
+            "channel_index",
+            torch.tensor([CHANNELS.index(name) for name in channels], dtype=torch.long),
+            persistent=False,
+        )
+        self.stem = nn.Conv2d(len(channels), width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.head = nn.Conv2d(width, placed_classes * (len(HORIZONS) - 1), 1)
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         """Log-shares, batch x placed classes x later horizons x `CELLS`."""
+        if len(self.channels) != len(CHANNELS):
+            inputs = inputs.index_select(1, self.channel_index)
+        return self.forward_read(inputs, on_map)
+
+    def forward_read(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
+        """`forward` of inputs that hold only the network's `channels`, in their order, as
+        the library gives them."""
         logits = self.head(torch.relu(self.blocks(self.stem(inputs))))
         logits = logits.view(len(inputs), self.placed_classes, len(HORIZONS) - 1, CELLS)
         logits = logits.masked_fill(~on_map[:, None, None, :], float("-inf"))

@@ -6,7 +6,7 @@ from read_parquet(getvariable('units_file'), file_row_number = true)
 where match_id = getvariable('game');
 
 create or replace temp table positions as
-select match_id, unit_id, frame, x, z
+select match_id, unit_id, frame, x, z, health_pct
 from read_parquet(getvariable('positions_file'))
 where match_id = getvariable('game') and frame <= getvariable('end_frame');
 

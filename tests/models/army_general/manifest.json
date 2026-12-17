@@ -1,5 +1,5 @@
 {
- "format": "reason8.army-general/2",
+ "format": "reason8.army-general/3",
  "cell": 1024,
  "side": 12,
  "classes": [
@@ -10,7 +10,8 @@
   "support",
   "air",
   "fighter",
-  "naval"
+  "naval",
+  "scout"
  ],
  "horizons": [
   900,
@@ -21,7 +22,7 @@
  "settings": {
   "cell": 1024,
   "tick_frames": 900,
-  "last_frame": 32400,
+  "last_frame": null,
   "end_frame": 36000,
   "horizon_frames": 3600,
   "debounce_frames": 150,
@@ -34,6 +35,14 @@
   "damage_frames": 900,
   "event_frames": 2700,
   "event_half_life_frames": 900
+ },
+ "knowledge": {
+  "unseen_frames": 9000,
+  "past_frames": 600,
+  "clear_frames": 1800,
+  "clear_coverage": 0.9,
+  "clear_reach": 350,
+  "commander_reach": 1000
  },
  "moment_kinds": [
   "ping",
@@ -93,7 +102,43 @@
    "enemy_support",
    "enemy_air",
    "enemy_fighter",
-   "enemy_naval"
+   "enemy_naval",
+   "own_buildings_energy",
+   "own_buildings_extractors",
+   "own_buildings_production",
+   "own_buildings_towers",
+   "own_buildings_antiair",
+   "ally_buildings_energy",
+   "ally_buildings_extractors",
+   "ally_buildings_production",
+   "ally_buildings_towers",
+   "ally_buildings_antiair",
+   "enemy_seen_buildings_energy",
+   "enemy_seen_buildings_extractors",
+   "enemy_seen_buildings_production",
+   "enemy_seen_buildings_towers",
+   "enemy_seen_buildings_antiair",
+   "enemy_remembered_buildings_energy",
+   "enemy_remembered_buildings_extractors",
+   "enemy_remembered_buildings_production",
+   "enemy_remembered_buildings_towers",
+   "enemy_remembered_buildings_antiair",
+   "enemy_remembered_blips",
+   "in_sight",
+   "unseen_age",
+   "enemy_remembered_army",
+   "enemy_remembered_age",
+   "enemy_army_before",
+   "enemy_commanders",
+   "own_heading",
+   "own_army_damage",
+   "enemy_army_damage",
+   "own_army_tech2",
+   "enemy_army_tech2",
+   "enemy_tower_reach",
+   "enemy_antiair_reach",
+   "wreck_metal",
+   "enemy_starts_uncleared"
   ],
   "static": [
    "on_map",
@@ -104,7 +149,10 @@
    "ally_starts",
    "across_start",
    "enemy_starts",
-   "metal_spots"
+   "metal_spots",
+   "height",
+   "water",
+   "passable"
   ],
   "global": [
    "minute",
@@ -119,7 +167,12 @@
    "loss",
    "sighting",
    "arrival",
-   "hidden"
+   "hidden",
+   "own_metal_income",
+   "own_energy_income",
+   "team_metal_income",
+   "team_energy_income",
+   "largest_enemy_army"
   ]
  },
  "general": {
@@ -131,19 +184,19 @@
   "outputs": [
    "log_shares"
   ],
-  "sha256": "630421ac20efab508f6db9731208b8d1d96495c8aefd520612cb7266d59c2726"
+  "sha256": "12ad25eb210963233d819a2d9b5af7147867dd7c8697b0d26c079484aaa6bea8"
  },
  "unit_classes": {
   "file": "unit_classes.json",
-  "sha256": "06148cf9c011768339b50f85732e70e11a7c663c085aa7e24b922bcf6c44877b"
+  "sha256": "838327b4e875bcd085ae92e0f94b51a6a5815c19481de00d770dbb567df8c61d"
  },
  "maps": {
   "file": "maps.json",
-  "sha256": "2a74b6e497445080e1dcebc81cfc63c55d8a4f9863f3d632fc38a3bf58c316d3"
+  "sha256": "3935d3ed3e6ec12fc9a1276842f63d5d90a83a78dea522fbe39b314c7d3bf5b7"
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "1f19506de2e241a90588e366e51dec402d00dd4288ae754d02261d26ca1f9056",
+  "sha256": "e3af20b36cb9576dbb1bc8b3b0bd080c3db72e1b1b15b7e512957ee5afe5362a",
   "tolerance": 0.0001
  }
 }

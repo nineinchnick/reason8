@@ -4,22 +4,29 @@
 
 RUN is a run of ``tools.army_general_train fit`` (``model.pt``, ``history.json``), PACKED
 its packed examples, whose held-out moments give the test vectors. OUT gets, format
-``reason8.army-general/2`` (docs/reference/in-game.md):
+``reason8.army-general/3`` (docs/reference/in-game.md):
 
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
-  row: ``inputs`` (batch x channels x 12 x 12) and ``on_map`` (batch x 144) in,
-  ``log_shares`` (batch x 7 or 8 classes x 3 horizons x 144) out;
+  row: ``inputs`` (batch x channels x 12 x 12, the channels the manifest names) and
+  ``on_map`` (batch x 144) in, ``log_shares`` (batch x classes x 3 horizons x 144) out;
 - ``unit_classes.json``: the class, metal and extractor flag of every unit def, as the
-  training's SQL counted them (the army table's ``unit_classes.parquet``, fighters apart
-  from other aircraft);
-- ``maps.json``: the metal spots of every map of the policy table, which the network
-  sees as a channel;
+  training's SQL counted them, with its kind of building, tech level and weapons' reach
+  when the training's kinds have them (``--unit-classes``, the kinds the examples were
+  built with);
+- ``maps.json``: the metal spots of every map of the policy table and the ground of
+  each cell of those maps (`reason8.game.terrain`), which the network sees as channels;
 - ``vectors.json``: held-out moments' inputs and the outputs PyTorch gives for them,
   checked here and by ``ai/native/test_army_general.cpp``;
+- with ``--retreat FOLDER``, the learned retreat of another general's folder
+  (``retreat_trees.json``, ``retreat_units.json`` and the manifest's ``retreat``): its
+  trees read the units hit and the armies' metal, not the general's inputs, so they serve
+  any general;
 - ``manifest.json``: the files with their SHA-256, the classes and the channels in order,
   the settings
-  of the moments and the inputs (`reason8.army.general_data.SETTINGS`), the horizon the
-  library plays and how the network trained.
+  of the moments and the inputs (`reason8.army.general_data.SETTINGS`, with
+  ``last_frame`` null for a network trained on whole games, and
+  `reason8.army.general_data.KNOWLEDGE_SETTINGS`), the horizon the library plays and how
+  the network trained.
 
 `write_synthetic` writes the same files for a small random network to
 ``tests/models/army_general``, which every build of the library checks.
@@ -39,14 +46,15 @@ from torch import nn
 from reason8 import paths
 from reason8.army import general
 from reason8.army.general_data import (
+    KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
     SETTINGS,
-    general_classes,
     unit_classes_json,
 )
+from reason8.game import terrain
 
 ONNX_OPSET = 18
-FORMAT = "reason8.army-general/2"
+FORMAT = "reason8.army-general/3"
 SYNTHETIC = Path(__file__).resolve().parents[1] / "tests" / "models" / "army_general"
 INPUTS = ("inputs", "on_map")
 OUTPUTS = ("log_shares",)
@@ -63,7 +71,7 @@ class Exported(nn.Module):
         self.model = model
 
     def forward(self, inputs: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
-        return self.model(inputs, on_map)
+        return self.model.forward_read(inputs, on_map)
 
 
 def main():
@@ -74,20 +82,42 @@ def main():
     parser.add_argument(
         "--unit-classes", type=Path, help="unit_classes.parquet used to build the training examples"
     )
+    parser.add_argument(
+        "--retreat", type=Path, help="a general's folder whose learned retreat to carry over"
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     torch.set_num_threads(4)
     export(args.out, args.run, args.packed, unit_classes=args.unit_classes)
+    if args.retreat:
+        carry_retreat(args.out, args.retreat)
     print(json.dumps(check(args.out), indent=1))
+
+
+def carry_retreat(out: Path, folder: Path) -> None:
+    """The learned retreat of the general in `folder`, its files checked against its
+    manifest, added to the general in `out`."""
+    retreat = json.loads((folder / "manifest.json").read_text())["retreat"]
+    for key in ("trees", "units"):
+        name = retreat[key]["file"]
+        content = (folder / name).read_bytes()
+        if hashlib.sha256(content).hexdigest() != retreat[key]["sha256"]:
+            raise ValueError(f"{folder / name}: not the SHA-256 its manifest gives")
+        (out / name).write_bytes(content)
+    manifest = json.loads((out / "manifest.json").read_text())
+    manifest["retreat"] = retreat
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
 def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = None) -> None:
     saved = torch.load(run / "model.pt", map_location="cpu")
     settings = saved["settings"]
+    channels = tuple(settings.get("channels", general.CHANNELS))
     model = general.General(
         settings["width"],
         settings["blocks"],
         placed_classes=settings.get("placed_classes", len(general.CLASSES)),
+        channels=channels,
     )
     model.load_state_dict(saved["state"])
     heldout = general.OnDevice(general.Packed.load(packed / "heldout"), torch.device("cpu"))
@@ -97,14 +127,18 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
     moments = torch.linspace(0, heldout.size - 1, VECTOR_MOMENTS).long()
     cases = [
         {
-            "inputs": heldout.inputs(moments[index : index + 2]).numpy(),
+            "inputs": heldout.inputs(moments[index : index + 2])
+            .index_select(1, model.channel_index)
+            .numpy(),
             "on_map": heldout.on_map(moments[index : index + 2]).numpy(),
         }
         for index in range(0, VECTOR_MOMENTS, 2)
     ]
     history = json.loads((run / "history.json").read_text())
     manifest = {
-        **base_manifest(model.placed_classes),
+        **base_manifest(
+            model.placed_classes, channels, whole_games=settings.get("last_minute") is not None
+        ),
         "general": {
             **write_network(out, model, cases),
             "source": {"name": f"{run.name}/model.pt", "sha256": file_sha256(run / "model.pt")},
@@ -114,7 +148,22 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
     write_manifest(out, manifest)
 
 
-def base_manifest(placed_classes: int = len(general.CLASSES)) -> dict:
+def base_manifest(
+    placed_classes: int = len(general.PLACED_CLASSES),
+    channels: tuple[str, ...] = general.CHANNELS,
+    *,
+    whole_games: bool = True,
+) -> dict:
+    """The manifest's layout: the classes, the channels the network reads in its order
+    (cells, then the map's, then the moment's), the settings. A network trained on whole
+    games reads the game time as it is: its ``last_frame`` is null."""
+    if channels != tuple(
+        name
+        for group in (general.CELL_CHANNELS, general.STATIC, general.GLOBAL)
+        for name in group
+        if name in channels
+    ):
+        raise ValueError("The network's channels are not in the order cells, map, moment")
     return {
         "format": FORMAT,
         "cell": general.CELL,
@@ -122,12 +171,13 @@ def base_manifest(placed_classes: int = len(general.CLASSES)) -> dict:
         "classes": list(general.PLACED_CLASSES[:placed_classes]),
         "horizons": list(general.HORIZONS[1:]),
         "played_horizon": general.HORIZONS[PLAYED_HORIZON],
-        "settings": SETTINGS,
+        "settings": {**SETTINGS, "last_frame": None if whole_games else SETTINGS["last_frame"]},
+        "knowledge": KNOWLEDGE_SETTINGS,
         "moment_kinds": list(MOMENT_KINDS),
         "channels": {
-            "cells": list(general.CELL_CHANNELS),
-            "static": list(general.STATIC),
-            "global": list(general.GLOBAL),
+            "cells": [name for name in general.CELL_CHANNELS if name in channels],
+            "static": [name for name in general.STATIC if name in channels],
+            "global": [name for name in general.GLOBAL if name in channels],
         },
     }
 
@@ -170,7 +220,7 @@ def write_tables(
     ):
         raise ValueError("Training did not record unit classes, cannot verify this export")
     table = unit_classes or datasets / "army_v5" / "unit_classes.parquet"
-    classes = unit_classes_json(general_classes(pl.read_parquet(table))).encode()
+    classes = unit_classes_json(pl.read_parquet(table)).encode()
     if expected and hashlib.sha256(classes).hexdigest() != expected:
         raise ValueError(f"{table}: unit classes differ from training")
     (directory / "unit_classes.json").write_bytes(classes)
@@ -179,7 +229,19 @@ def write_tables(
         name: [[float(x), float(z)] for x, z in part.select("x", "z").iter_rows()]
         for (name,), part in spots.group_by("map", maintain_order=True)
     }
-    (directory / "maps.json").write_text(json.dumps({"metal_spots": maps}, indent=1) + "\n")
+    (directory / "maps.json").write_text(
+        json.dumps({"metal_spots": maps, "terrain": map_terrain(maps)}, indent=1) + "\n"
+    )
+
+
+def map_terrain(maps) -> dict:
+    """Each map's ground per cell of `general.CELL` (`reason8.game.terrain`): rows of
+    columns of `general.TERRAIN`, rounded to half precision as the packed examples hold
+    them."""
+    return {
+        name: np.float16(terrain.cell_terrain(name, general.CELL)).astype(float).round(5).tolist()
+        for name in maps
+    }
 
 
 def write_manifest(directory: Path, manifest: dict) -> None:
@@ -217,9 +279,7 @@ def check(directory: Path) -> dict:
         )
         expected = tensor(case["log_shares"])
         classes = tuple(manifest["classes"])
-        if classes not in (general.CLASSES, general.PLACED_CLASSES) or log_shares.shape[1] != len(
-            classes
-        ):
+        if classes != general.PLACED_CLASSES[: len(classes)] or log_shares.shape[1] != len(classes):
             raise ValueError("general: classes do not match the output")
         on_map = validate_predictions(log_shares, tensor(case["on_map"]))
         if not np.isfinite(expected[on_map]).all() or not np.isnan(expected[~on_map]).all():
@@ -238,7 +298,10 @@ def validate_predictions(log_shares: np.ndarray, on_map: np.ndarray) -> np.ndarr
 
 
 def write_synthetic(
-    directory: Path = SYNTHETIC, seed: int = 378, *, placed_classes: int = len(general.CLASSES)
+    directory: Path = SYNTHETIC,
+    seed: int = 378,
+    *,
+    placed_classes: int = len(general.PLACED_CLASSES),
 ) -> None:
     """A small random network with random inputs, for the library's tests."""
     torch.manual_seed(seed)
@@ -260,15 +323,42 @@ def write_synthetic(
     (directory / "unit_classes.json").write_text(
         json.dumps(
             {
-                "armpw": {"class": "raider", "metal": 54.0, "extractor": False},
-                "armmex": {"class": "structure", "metal": 50.0, "extractor": True},
+                "armpw": {
+                    "class": "raider",
+                    "metal": 54.0,
+                    "extractor": False,
+                    "building": None,
+                    "tech": 1,
+                    "range": 180.0,
+                },
+                "armmex": {
+                    "class": "structure",
+                    "metal": 50.0,
+                    "extractor": True,
+                    "building": "extractors",
+                    "tech": 1,
+                    "range": 0.0,
+                },
+                "armllt": {
+                    "class": "defence",
+                    "metal": 85.0,
+                    "extractor": False,
+                    "building": "towers",
+                    "tech": 1,
+                    "range": 430.0,
+                },
             },
             indent=1,
         )
         + "\n"
     )
+    ground = rng.uniform(0, 1, size=(4, 3, len(general.TERRAIN))).round(3).tolist()
     (directory / "maps.json").write_text(
-        json.dumps({"metal_spots": {"Test Map": [[100.0, 200.0]]}}, indent=1) + "\n"
+        json.dumps(
+            {"metal_spots": {"Test Map": [[100.0, 200.0]]}, "terrain": {"Test Map": ground}},
+            indent=1,
+        )
+        + "\n"
     )
     write_manifest(directory, manifest)
 

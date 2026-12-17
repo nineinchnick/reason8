@@ -2,6 +2,7 @@
 
 #include "GeneralController.h"
 
+#include "ArmyAnswers.h"
 #include "ArmyControl.h"
 #include "ArmyTrees.h"
 #include "ControlInputs.h"
@@ -17,9 +18,12 @@
 #include "TeamNews.h"
 
 #include "CircuitAI.h"
+#include "map/MapManager.h"
 #include "module/BuilderManager.h"
 #include "module/FactoryManager.h"
 #include "setup/SetupManager.h"
+#include "spring/SpringMap.h"
+#include "terrain/TerrainManager.h"
 #include "unit/CircuitDef.h"
 #include "unit/CircuitUnit.h"
 #include "util/math/Geometry.h"
@@ -35,8 +39,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
+#include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -56,7 +63,7 @@ using namespace general;
 /* The general in the AI's folder, copied there by `reason8 bot build --army-general`. */
 const char* const MODELS_DIR = "reason8/army_general";
 const char* const MANIFEST_FILE = "manifest.json";
-const char* const MANIFEST_FORMAT = "reason8.army-general/2";
+const char* const MANIFEST_FORMAT = "reason8.army-general/3";
 constexpr int HORIZONS = 3;
 constexpr int FRAMES_PER_MINUTE = 60 * SECOND;
 /* A unit with no order for this long counts as idle in the minute's line. */
@@ -65,6 +72,9 @@ constexpr int RETREAT_CHECK_FRAMES = SECOND / 2;
 /* A unit going back is matched again over this share of its health, as BARb's
  * fighters rejoin (a stopgap for the officer). */
 constexpr float RETURN_HEALTH = 0.98f;
+/* Orders that put a place at the end of a unit's queue: MOVE, PATROL, FIGHT, and
+ * ATTACK and AREA_ATTACK on the ground (reason8.army.general_data.PLACE_COMMANDS). */
+constexpr std::array<int, 5> PLACE_COMMANDS = {10, 15, 16, 20, 21};
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
 /* Enemy army in sight within this of a threat's first event is its size
@@ -75,6 +85,7 @@ constexpr float THREAT_REACH = 1200.f;
 constexpr double MIDDLE_FROM = 0.4;
 constexpr double MIDDLE_TO = 0.6;
 constexpr int MAX_UNITS = 32000;
+constexpr int MAX_FEATURES = 32000;
 
 /* What the general counts a unit def as (the manifest's unit_classes.json). */
 struct Kind {
@@ -89,6 +100,9 @@ struct Kind {
 	bool structure = false;
 	bool moves = false;
 	bool critter = false;  // Gaia's animals
+	int building = -1;     // among BUILDING_NAMES
+	int tech = 1;
+	float range = 0.f;     // its weapons' reach
 };
 
 /* What the controller learned of a friendly unit: where its life began. */
@@ -179,6 +193,7 @@ public:
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
 		ready = LoadModel() && SetUpMap();
+		clampGameTime = clampGameTime && !wholeGames;
 		if (unknownRetreat) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
 		}
@@ -198,6 +213,7 @@ public:
 		if (!swept) {
 			swept = true;
 			SweepTeam(frame);
+			mapFeatures = FeatureIds();
 		}
 		const int stateFrame = frame - 1;  // the moment, as the state export has it
 		if (stateFrame >= 0 && IsPositionLineFrame(stateFrame)) {
@@ -205,7 +221,14 @@ public:
 			SamplePositions(stateFrame);
 			LookForSightings(stateFrame);
 		}
-		if (stateFrame >= 0 && stateFrame % SNAPSHOT_FRAMES == 0) {
+		if (stateFrame >= 0 && stateFrame % control::SNAPSHOT_LINE_FRAMES == 0) {
+			KnowFriends(frame);
+			SampleSnapshot(stateFrame);
+		}
+		if (stateFrame >= 0 && stateFrame % COVERAGE_FRAMES == 0) {
+			SampleCoverage(stateFrame);
+		}
+		if (stateFrame >= 0 && stateFrame % general::SNAPSHOT_FRAMES == 0) {
 			FindArrivals(stateFrame);
 		}
 		ReadNews(stateFrame);
@@ -271,9 +294,22 @@ public:
 		if (!inSight) {
 			positions.Forget(enemyId);  // a line is the enemy's only while it stays in sight
 			counted.erase(enemyId);
+			LeftSight(enemyId, frame);
 			return;
 		}
+		EnteredSight(enemyId, frame);
 		Sighted(enemyId, frame);
+	}
+
+	void EnemyDestroyed(int enemyId, int frame) override
+	{
+		lineHealth.erase(enemyId);
+		enemyPlace.erase(enemyId);
+		// a commander the team saw die is not remembered (08_knowledge.sql's commander_cells)
+		const auto found = commanders.find(enemyId);
+		if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
+			commanders.erase(found);
+		}
 	}
 
 	/* Enemy damage to a unit the learned retreat rates, as the state export
@@ -437,16 +473,32 @@ private:
 			return false;
 		}
 		const Json::Value& settings = manifest["settings"];
+		const Json::Value& knowledge = manifest["knowledge"];
+		const auto names = [](const Json::Value& list) {
+			std::vector<std::string> found;
+			for (const Json::Value& name : list) {
+				found.push_back(name.asString());
+			}
+			return found;
+		};
+		const std::vector<std::string> cellNames = names(manifest["channels"]["cells"]);
+		const std::vector<std::string> staticNames = names(manifest["channels"]["static"]);
+		const std::vector<std::string> globalNames = names(manifest["channels"]["global"]);
+		channelIndex = ChannelIndex(cellNames, staticNames, globalNames);
+		// a general trained on whole games reads the time as it is
+		wholeGames = settings["last_frame"].isNull();
 		const bool layout = manifest["format"].asString() == MANIFEST_FORMAT && manifest["cell"].asInt() == CELL
 			&& manifest["side"].asInt() == SIDE && manifest["played_horizon"].asInt() == 60 * SECOND
 			&& manifest["horizons"].size() == HORIZONS && manifest["horizons"][1].asInt() == 60 * SECOND
 			&& (SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES))
-			&& SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES)
-			&& SameNames(manifest["channels"]["static"], STATIC_NAMES)
-			&& SameNames(manifest["channels"]["global"], GLOBAL_NAMES)
+			&& !channelIndex.empty() && std::ranges::find(staticNames, "on_map") != staticNames.end()
 			&& SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES) && settings["tick_frames"].asInt() == TICK_FRAMES
-			&& settings["last_frame"].asInt() == LAST_FRAME && settings["debounce_frames"].asInt() == DEBOUNCE_FRAMES
-			&& settings["snapshot_frames"].asInt() == SNAPSHOT_FRAMES && settings["arrival_frames"].asInt() == ARRIVAL_FRAMES
+			&& (wholeGames || settings["last_frame"].asInt() == LAST_FRAME)
+			&& knowledge["unseen_frames"].asInt() == UNSEEN_FRAMES && knowledge["past_frames"].asInt() == PAST_FRAMES
+			&& knowledge["clear_frames"].asInt() == CLEAR_FRAMES && knowledge["clear_coverage"].asFloat() == CLEAR_COVERAGE
+			&& knowledge["clear_reach"].asFloat() == CLEAR_REACH && knowledge["commander_reach"].asFloat() == COMMANDER_REACH
+			&& settings["debounce_frames"].asInt() == DEBOUNCE_FRAMES
+			&& settings["snapshot_frames"].asInt() == general::SNAPSHOT_FRAMES && settings["arrival_frames"].asInt() == ARRIVAL_FRAMES
 			&& settings["arrival_share"].asFloat() == ARRIVAL_SHARE && settings["arrival_metal"].asFloat() == ARRIVAL_METAL
 			&& settings["big_metal"].asFloat() == BIG_METAL && settings["loss_frames"].asInt() == LOSS_FRAMES
 			&& settings["damage_frames"].asInt() == DAMAGE_FRAMES && settings["event_frames"].asInt() == EVENT_FRAMES
@@ -473,6 +525,16 @@ private:
 		ReadKinds(classes);
 		for (const Json::Value& spot : maps["metal_spots"][mapName]) {
 			spots.push_back({spot[0].asFloat(), spot[1].asFloat()});
+		}
+		for (const Json::Value& row : maps["terrain"][mapName]) {
+			auto& columns = ground.emplace_back();
+			for (const Json::Value& cell : row) {
+				columns.push_back({cell[0].asFloat(), cell[1].asFloat(), cell[2].asFloat()});
+			}
+		}
+		readsGround = std::ranges::find(staticNames, "height") != staticNames.end();
+		if (ground.empty() && readsGround) {
+			Notice("general_no_ground", "the army general knows no ground of " + mapName + ": it sees it flat and dry");
 		}
 		if (spots.empty()) {
 			Notice("general_no_spots", "the army general knows no metal spots of " + mapName + ": it sees none");
@@ -507,6 +569,12 @@ private:
 				}
 				kind.army = kind.armyClass >= 0;
 				kind.placedClass = kind.scout && placedClasses > CLASSES ? CLASSES : kind.armyClass;
+				const std::string building = entry["building"].isString() ? entry["building"].asString() : "";
+				for (int index = 0; index < BUILDING_KINDS; ++index) {
+					kind.building = building == BUILDING_NAMES[static_cast<std::size_t>(index)] ? index : kind.building;
+				}
+				kind.tech = entry["tech"].isNumeric() ? entry["tech"].asInt() : 1;
+				kind.range = entry["range"].isNumeric() ? entry["range"].asFloat() : 0.f;
 				kind.builder = className == "builder";
 				kind.commander = className == "commander";
 				kind.structure = className == "factory" || className == "structure" || className == "defence";
@@ -535,14 +603,40 @@ private:
 			return false;
 		}
 		layout = Layout::Of(width, depth, own->x, own->z);
+		if (readsGround && !ground.empty() && !GroundFits()) {
+			Notice("general_ground_mismatch", "the army general's ground of " + mapName + " does not have the map's rows and columns of cells");
+			return false;
+		}
 		const std::map<int, int> across = AcrossFront(mapName, starts, width, depth);
 		const auto opponent = across.find(Team());
 		acrossTeam = opponent == across.end() ? -1 : opponent->second;
 		if (acrossTeam < 0) {
 			Notice("general_no_front", "no opponent across the front known on " + mapName + ": every enemy start is one of the others");
 		}
-		mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots);
+		mapPlanes = MapInputs(layout, starts, own, acrossTeam, spots, ground);
+		coverage.Size(width, depth);
+		for (const Start& start : starts) {
+			if (start.allyTeam != own->allyTeam) {
+				enemyStarts.Add(start.x, start.z);
+			} else {
+				teammates.push_back(start.team);
+			}
+		}
+		metalId = Engine()->getResourceByName(Id(), "Metal");
+		energyId = Engine()->getResourceByName(Id(), "Energy");
 		return true;
+	}
+
+	/* Whether the bundle's ground has a row of cells for every CELL of the map's
+	 * depth and a column for every CELL of its width, as reason8.game.terrain
+	 * cuts it from the map: a ground of another map, or of another size of
+	 * cell, would put hills where the map has none. */
+	bool GroundFits() const
+	{
+		const auto rows = static_cast<std::size_t>(static_cast<int>(depth) / CELL);
+		const auto columns = static_cast<std::size_t>(static_cast<int>(width) / CELL);
+		return ground.size() == rows
+			&& std::ranges::all_of(ground, [columns](const auto& row) { return row.size() == columns; });
 	}
 
 	void LogModels()
@@ -645,6 +739,31 @@ private:
 				float position[3];
 				engine->Unit_getPos(Id(), unitId, position);
 				positions.Add(unitId, lineFrame, ExportPlace(position[0]), ExportPlace(position[2]));
+				lineHealth[unitId] = {
+					.frame = lineFrame,
+					.percent = control::ExportHealth(health, engine->Unit_getMaxHealth(Id(), unitId)),
+				};
+			}
+		}
+		// where the enemy in sight was, for the enemy army of a moment ago and the
+		// commanders where last seen
+		for (const int enemyId : enemies) {
+			const control::Sample* line = positions.Before(enemyId, lineFrame + 1);
+			if (line == nullptr || line->frame != lineFrame) {
+				continue;
+			}
+			enemyPlace[enemyId] = *line;
+			if (sightings.contains(enemyId)) {
+				auto& trail = enemyTrail[enemyId];
+				trail.push_back(*line);
+				while (!trail.empty() && trail.front().frame < lineFrame - PAST_FRAMES - TICK_FRAMES) {
+					trail.pop_front();
+				}
+			}
+			const auto seen = commanders.find(enemyId);
+			if (seen != commanders.end() && seen->second.inSight) {
+				seen->second.x = line->x;
+				seen->second.z = line->z;
 			}
 		}
 	}
@@ -797,8 +916,225 @@ private:
 		return metal;
 	}
 
+	/* Where the enemy in sight or on radar stands at the export's snapshot at
+	 * `stateFrame`: the enemy commanders in sight, and the last place of each,
+	 * where the queries remember a unit that leaves (moving_states.sql). */
+	void SampleSnapshot(int stateFrame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> enemies(MAX_UNITS);
+		enemies.resize(std::min(engine->getEnemyUnitsInRadarAndLos(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		for (const int enemyId : enemies) {
+			if (engine->Unit_getHealth(Id(), enemyId) == 0.f) {
+				continue;  // dying
+			}
+			float position[3];
+			engine->Unit_getPos(Id(), enemyId, position);
+			const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
+			enemyPlace[enemyId] = {.frame = stateFrame, .x = x, .z = z};
+			const auto seen = commanders.find(enemyId);
+			if (seen != commanders.end() && seen->second.inSight) {
+				seen->second.x = x;
+				seen->second.z = z;
+			}
+		}
+	}
+
+	/* A unit's health as the queries read it: from its last position line of the
+	 * life that began at `fromFrame`, else full. */
+	float HealthAt(int unitId, int fromFrame) const
+	{
+		const auto found = lineHealth.find(unitId);
+		if (found == lineHealth.end() || found->second.frame < fromFrame) {
+			return 1.f;
+		}
+		return static_cast<float>(found->second.percent) / 100.f;
+	}
+
+	/* Where the player last sent `unitId`: the last place in its order queue as it
+	 * stands, the way the queries read the export's army queues. */
+	std::optional<std::array<float, 2>> Heading(int unitId) const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		for (int index = engine->Unit_getCurrentCommands(Id(), unitId) - 1; index >= 0; --index) {
+			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			if (std::ranges::find(PLACE_COMMANDS, command) == PLACE_COMMANDS.end()) {
+				continue;
+			}
+			float position[3];
+			if (engine->Unit_CurrentCommand_getParams(Id(), unitId, index, position, 3) == 3) {
+				return std::array<float, 2>{position[0], position[2]};
+			}
+		}
+		return std::nullopt;
+	}
+
+	/* The team's sight at the export's coverage sample at `stateFrame`, and the enemy
+	 * starts it saw cleared by then. */
+	void SampleCoverage(int stateFrame)
+	{
+		// The engine's sight map now, as the export's Spring.GetPositionLosState reads
+		// it: BARb's copy is refreshed only with its threat map and asks for sonar
+		// under water, which the export's sight does not.
+		const SSkirmishAICallback* engine = Engine();
+		const int mip = engine->Mod_getLosMipLevel(Id());
+		const int losWidth = engine->Map_getWidth(Id()) >> mip;
+		const int losDepth = engine->Map_getHeight(Id()) >> mip;
+		const float losSquare = static_cast<float>(8 << mip);  // SQUARE_SIZE map units
+		losMap.resize(static_cast<std::size_t>(losWidth) * losDepth);
+		engine->Map_getLosMap(Id(), losMap.data(), static_cast<int>(losMap.size()));
+		std::vector<bool> seen(static_cast<std::size_t>(coverage.Squares()));
+		for (int index = 0; index < coverage.Squares(); ++index) {
+			float x = 0.f, z = 0.f;
+			coverage.Centre(index, x, z);
+			// a square's middle past the map's edge reads the edge, as the engine's does
+			const int column = std::clamp(static_cast<int>(x / losSquare), 0, losWidth - 1);
+			const int row = std::clamp(static_cast<int>(z / losSquare), 0, losDepth - 1);
+			seen[static_cast<std::size_t>(index)] = losMap[static_cast<std::size_t>(row) * losWidth + column] > 0;
+		}
+		coverage.Sample(stateFrame, seen);
+		std::vector<std::array<float, 2>> groundArmy, seenCommanders;
+		for (const int unitId : friends) {
+			const auto life = known.find(unitId);
+			const int defId = engine->Unit_getDef(Id(), unitId);
+			if (life == known.end() || defId < 0 || engine->Unit_getHealth(Id(), unitId) <= 0.f
+				|| engine->Unit_isBeingBuilt(Id(), unitId)) {
+				continue;
+			}
+			const Kind& kind = KindOf(defId);
+			const bool flies = kind.armyClass >= 0
+				&& (std::string_view(CLASS_NAMES[static_cast<std::size_t>(kind.armyClass)]) == "air"
+					|| std::string_view(CLASS_NAMES[static_cast<std::size_t>(kind.armyClass)]) == "fighter"
+					|| std::string_view(CLASS_NAMES[static_cast<std::size_t>(kind.armyClass)]) == "naval");
+			if ((kind.army || kind.scout) && !flies) {
+				float x = 0.f, z = 0.f;
+				Placed(unitId, life->second, stateFrame, x, z);
+				groundArmy.push_back({x, z});
+			}
+		}
+		for (const auto& [enemyId, seenCommander] : commanders) {
+			if (seenCommander.inSight) {
+				seenCommanders.push_back({seenCommander.x, seenCommander.z});
+			}
+		}
+		enemyStarts.Sample(coverage, layout, groundArmy, seenCommanders);
+	}
+
+	/* An enemy came into the team's sight: its stretch of sight begins, and a
+	 * commander is where it is seen. */
+	void EnteredSight(int enemyId, int frame)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int defId = engine->Unit_getDef(Id(), enemyId);
+		if (defId < 0 || IsGaia(enemyId, defId)) {
+			return;
+		}
+		float position[3];
+		engine->Unit_getPos(Id(), enemyId, position);
+		const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
+		auto& stretches = sightings[enemyId];
+		stretches.push_back({frame, std::numeric_limits<int>::max(), x, z, defId});
+		if (KindOf(defId).commander) {
+			commanders[enemyId] = {frame, true, x, z};
+		}
+	}
+
+	void LeftSight(int enemyId, int frame)
+	{
+		const auto found = sightings.find(enemyId);
+		if (found != sightings.end() && !found->second.empty()
+			&& found->second.back().until == std::numeric_limits<int>::max()) {
+			found->second.back().until = frame;
+		}
+		const auto seen = commanders.find(enemyId);
+		if (seen != commanders.end() && seen->second.inSight) {
+			seen->second.inSight = false;
+			seen->second.lastSeen = frame;
+		}
+	}
+
+	/* The enemy army the team had in sight at `pastFrame`, where the export placed it
+	 * then (08_knowledge.sql's past_enemy_cells). */
+	std::vector<general::Placed> ArmyInSightAt(int pastFrame)
+	{
+		std::vector<general::Placed> found;
+		for (auto entry = sightings.begin(); entry != sightings.end();) {
+			auto& [enemyId, stretches] = *entry;
+			std::erase_if(stretches, [pastFrame](const Sighting& stretch) { return stretch.until <= pastFrame - SECOND; });
+			if (stretches.empty()) {
+				enemyTrail.erase(enemyId);
+				entry = sightings.erase(entry);
+				continue;
+			}
+			const auto covering = std::ranges::find_if(stretches,
+				[pastFrame](const Sighting& stretch) { return stretch.from <= pastFrame && stretch.until > pastFrame; });
+			const Kind* counted = covering == stretches.end() ? nullptr : &KindOf(covering->defId);
+			if (counted != nullptr && (counted->army || counted->scout)) {
+				general::Placed enemy{covering->x, covering->z, counted->metal};
+				const auto trail = enemyTrail.find(enemyId);
+				if (trail != enemyTrail.end()) {
+					for (const control::Sample& line : trail->second) {
+						if (line.frame <= pastFrame) {
+							enemy.x = line.x;
+							enemy.z = line.z;
+						}
+					}
+				}
+				found.push_back(enemy);
+			}
+			++entry;
+		}
+		return found;
+	}
+
+	std::unordered_set<int> FeatureIds() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_FEATURES);
+		ids.resize(std::min(engine->getFeatures(Id(), ids.data(), MAX_FEATURES), MAX_FEATURES));
+		return {ids.begin(), ids.end()};
+	}
+
+	/* Metal in the wrecks and heaps made during the game, where they lie. */
+	std::vector<general::Placed> Wrecks() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_FEATURES);
+		ids.resize(std::min(engine->getFeatures(Id(), ids.data(), MAX_FEATURES), MAX_FEATURES));
+		std::vector<general::Placed> found;
+		for (const int featureId : ids) {
+			if (mapFeatures.contains(featureId)) {
+				continue;
+			}
+			const int defId = engine->Feature_getDef(Id(), featureId);
+			const float metal = defId < 0 ? 0.f
+				: engine->FeatureDef_getContainedResource(Id(), defId, metalId) * engine->Feature_getReclaimLeft(Id(), featureId);
+			if (!(metal > 0.f)) {
+				continue;
+			}
+			float position[3];
+			engine->Feature_getPosition(Id(), featureId, position);
+			found.push_back({position[0], position[2], metal});
+		}
+		return found;
+	}
+
+	/* The player's and its team's income, as the export's resource lines have it. */
+	Economy Income() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		Economy economy;
+		economy.ownMetal = engine->Economy_getIncome(Id(), metalId);
+		economy.ownEnergy = engine->Economy_getIncome(Id(), energyId);
+		for (const int team : teammates) {
+			economy.teamMetal += std::max(engine->Game_getTeamResourceIncome(Id(), team, metalId), 0.f);
+			economy.teamEnergy += std::max(engine->Game_getTeamResourceIncome(Id(), team, energyId), 0.f);
+		}
+		return economy;
+	}
+
 	/* What the team knew at the moment `stateFrame`. */
-	View Look(int stateFrame, bool tick, unsigned kinds)
+	View Look(int frame, int stateFrame, bool tick, unsigned kinds)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		View view;
@@ -825,10 +1161,17 @@ private:
 			unit.builder = kind.builder;
 			unit.commander = kind.commander;
 			unit.structure = kind.structure;
+			unit.moves = kind.moves;
+			unit.building = kind.building;
+			unit.tech = kind.tech;
+			unit.health = unit.own && unit.army ? HealthAt(unitId, life->second.fromFrame) : 1.f;
 			view.friends.push_back(unit);
 			if (unit.own && unit.army) {
 				view.armyMetal += unit.metal;
 				++view.armyUnits;
+				if (const auto heading = Heading(unitId)) {
+					view.headings.push_back({.x = (*heading)[0], .z = (*heading)[1], .metal = unit.metal});
+				}
 			}
 			if (unit.own && unit.scout) {
 				view.scoutMetal += unit.metal;
@@ -861,9 +1204,41 @@ private:
 				enemy.mobileArmy = kind.army || kind.scout;
 				enemy.moves = kind.moves;
 				enemy.armyClass = kind.army ? kind.armyClass : -1;
+				enemy.building = kind.building;
+				enemy.tech = kind.tech;
+				enemy.range = kind.range;
+				enemy.health = enemy.mobileArmy ? HealthAt(enemyId, 0) : 1.f;
 			}
 			view.enemies.push_back(enemy);
 		}
+		for (const EnemyMemory::Remembered& seen : ArmyRemembered(Id(), frame, stateFrame)) {
+			const Kind& kind = KindOf(seen.defId);
+			RememberedEnemy enemy;
+			enemy.x = ExportPlace(seen.x);
+			enemy.z = ExportPlace(seen.z);
+			// a unit that moves where the export last placed it while the team saw it
+			const auto placed = enemyPlace.find(seen.unitId);
+			if (seen.moves && placed != enemyPlace.end() && placed->second.frame <= seen.until) {
+				enemy.x = placed->second.x;
+				enemy.z = placed->second.z;
+			}
+			enemy.typeKnown = seen.defId >= 0;
+			enemy.moves = seen.moves;
+			enemy.mobileArmy = kind.army || kind.scout;
+			enemy.metal = kind.metal;
+			enemy.building = kind.building;
+			enemy.range = kind.range;
+			enemy.ageFrames = stateFrame - seen.until;
+			view.remembered.push_back(enemy);
+		}
+		view.sight = coverage.Cells(layout);
+		view.enemyArmyBefore = ArmyInSightAt(stateFrame - PAST_FRAMES);
+		for (const auto& [enemyId, seen] : commanders) {
+			view.commanders.push_back({seen.x, seen.z, seen.inSight ? 0 : std::max(stateFrame - seen.lastSeen, 0)});
+		}
+		view.wrecks = Wrecks();
+		view.unclearedStarts = enemyStarts.Uncleared();
+		view.economy = Income();
 		for (const news::Hurt& hurt : news::Of(allyTeam).hurt) {
 			if (hurt.frame <= stateFrame && stateFrame - hurt.frame < LOSS_FRAMES) {
 				view.hurt.push_back({hurt.frame, hurt.x, hurt.z, hurt.how == news::Hurt::LOST, KindOf(hurt.defId).metal});
@@ -881,11 +1256,18 @@ private:
 	{
 		const auto started = std::chrono::steady_clock::now();
 		KnowFriends(frame);
-		const View view = Look(stateFrame, tick, kinds);
+		View view = Look(frame, stateFrame, tick, kinds);
 		if (view.armyUnits == 0) {
 			return;  // a moment needs the player's army
 		}
-		const Grid inputs = general::Inputs(view, layout, mapPlanes);
+		float enemyArmy = 0.f;
+		for (const Enemy& enemy : view.enemies) {
+			enemyArmy += enemy.inSight && enemy.mobileArmy ? enemy.metal : 0.f;
+		}
+		largestEnemyArmy = std::max(largestEnemyArmy, enemyArmy);
+		view.economy.largestEnemyArmy = largestEnemyArmy;
+		const Grid every = general::Inputs(view, layout, mapPlanes);
+		const Grid inputs = Selected(every, channelIndex);
 		std::vector<std::uint8_t> onMap(CELLS);
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
@@ -894,7 +1276,8 @@ private:
 		std::vector<std::vector<std::int64_t>> outputShapes;
 		std::string error;
 		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
-		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, CHANNELS, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+		const auto read = static_cast<std::int64_t>(channelIndex.size());
+		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, read, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
 				{"log_shares"}, outputs, error, &outputShapes)
 			|| outputShapes[0] != expectedShape
 			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
@@ -952,8 +1335,9 @@ private:
 		totals.clamped += view.timeFrame != stateFrame;
 		if (logInputs) {
 			std::vector<std::uint8_t> bytes;
-			bytes.reserve(inputs.size() * 2);
-			for (const float value : inputs) {
+			// every channel the library makes, those the network does not read too
+			bytes.reserve(every.size() * 2);
+			for (const float value : every) {
 				const std::uint16_t bits = HalfBits(value);
 				bytes.push_back(static_cast<std::uint8_t>(bits & 0xffu));
 				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
@@ -1466,6 +1850,7 @@ private:
 
 	CCircuitAI* circuit;
 	bool ready = false;
+	bool readsGround = false;  // the network reads the ground: height, water, passable
 	bool subscribed = false;
 	bool swept = false;
 	bool clampGameTime = true;
@@ -1476,6 +1861,8 @@ private:
 	std::string mapName;
 	Json::Value manifest;
 	int placedClasses = CLASSES;
+	std::vector<int> channelIndex;  // the channels the network reads, among every channel
+	bool wholeGames = false;
 	OnnxModel network;
 	std::unordered_map<int, Kind> kinds;
 	std::vector<std::array<float, 2>> spots;
@@ -1485,6 +1872,33 @@ private:
 	StaticPlanes mapPlanes{};
 	MomentClock moments;
 	Arrivals arrivals;
+	general::Ground ground;
+	Coverage coverage;
+	EnemyStarts enemyStarts;
+	std::vector<int> teammates;  // the teams of the player's ally team, the player's too
+	int metalId = -1, energyId = -1;
+	std::vector<int> losMap;  // the engine's, at the last coverage sample
+	struct LineHealth {
+		int frame = 0;
+		int percent = 100;
+	};
+	std::unordered_map<int, LineHealth> lineHealth;  // at each unit's last position line
+	std::unordered_map<int, control::Sample> enemyPlace;  // its last line or snapshot place in sight or radar
+	struct Sighting {
+		int from = 0, until = 0;  // the frames it entered and left sight
+		float x = 0.f, z = 0.f;   // where it entered it
+		int defId = -1;
+	};
+	std::unordered_map<int, std::vector<Sighting>> sightings;  // the enemy in sight lately
+	std::unordered_map<int, std::deque<control::Sample>> enemyTrail;
+	struct CommanderSeen {
+		int lastSeen = 0;
+		bool inSight = false;
+		float x = 0.f, z = 0.f;
+	};
+	std::map<int, CommanderSeen> commanders;  // seen and not seen dying, by id: in order
+	std::unordered_set<int> mapFeatures;      // at the first look: the map's own
+	float largestEnemyArmy = 0.f;
 	PositionLog positions;
 	std::vector<int> friends;                     // KnowFriends' units, alive
 	std::unordered_map<int, Known> known;

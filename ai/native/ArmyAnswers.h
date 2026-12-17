@@ -36,6 +36,8 @@
 #ifndef REASON8_ARMY_ANSWERS_H
 #define REASON8_ARMY_ANSWERS_H
 
+#include "ArmyState.h"
+
 #include <vector>
 
 namespace circuit {
@@ -75,6 +77,10 @@ void StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
 
 /* Called on every frame of an AI, after the governor and the next orders. */
 void ArmyUpdate(int skirmishAIId, int frame);
+
+/* The enemies the team of the AI remembers at `stateFrame`, the frame before `frame`
+ * (EnemyMemory::At); none when it follows no threats. */
+std::vector<EnemyMemory::Remembered> ArmyRemembered(int skirmishAIId, int frame, int stateFrame);
 
 /* The AI's events, before BARb handles them. */
 void ArmyUnitDamaged(int skirmishAIId, const SUnitDamagedEvent* event);

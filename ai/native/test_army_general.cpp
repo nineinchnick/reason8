@@ -104,11 +104,19 @@ void TestExport(const std::string& folder)
 	if (!ReadJson(folder + "/manifest.json", manifest) || !ReadJson(folder + "/vectors.json", vectors)) {
 		return;
 	}
-	EXPECT(manifest["format"].asString() == "reason8.army-general/2");
+	EXPECT(manifest["format"].asString() == "reason8.army-general/3");
 	EXPECT(SameNames(manifest["classes"], CLASS_NAMES) || SameNames(manifest["classes"], PLACED_CLASS_NAMES));
-	EXPECT(SameNames(manifest["channels"]["cells"], CELL_CHANNEL_NAMES));
-	EXPECT(SameNames(manifest["channels"]["static"], STATIC_NAMES));
-	EXPECT(SameNames(manifest["channels"]["global"], GLOBAL_NAMES));
+	const auto names = [](const Json::Value& list) {
+		std::vector<std::string> found;
+		for (const Json::Value& name : list) {
+			found.push_back(name.asString());
+		}
+		return found;
+	};
+	const std::vector<int> channels = ChannelIndex(names(manifest["channels"]["cells"]),
+		names(manifest["channels"]["static"]), names(manifest["channels"]["global"]));
+	EXPECT(!channels.empty());
+	const auto read = static_cast<std::int64_t>(channels.size());
 	EXPECT(SameNames(manifest["moment_kinds"], MOMENT_KIND_NAMES));
 	EXPECT(manifest["settings"]["tick_frames"].asInt() == TICK_FRAMES);
 	EXPECT(manifest["settings"]["event_half_life_frames"].asInt() == EVENT_HALF_LIFE_FRAMES);
@@ -139,7 +147,8 @@ void TestExport(const std::string& folder)
 		const std::vector<std::int64_t> expectedShape = {
 			batch, static_cast<std::int64_t>(manifest["classes"].size()), static_cast<std::int64_t>(manifest["horizons"].size()), CELLS};
 		const auto started = std::chrono::steady_clock::now();
-		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, CHANNELS, SIDE, SIDE}),
+		EXPECT(inputs.size() == static_cast<std::size_t>(batch * read) * CELLS);
+		const bool ran = network.Run({OnnxModel::Tensor("inputs", inputs, {batch, read, SIDE, SIDE}),
 										 OnnxModel::Bools("on_map", onMap, {batch, CELLS})},
 			{"log_shares"}, outputs, error, &outputShapes);
 		slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
@@ -299,6 +308,197 @@ void TestInputs()
 	EXPECT(at(globals + 3, 0) == RoundToHalf(std::log1p(0.2f)));
 	EXPECT(at(globals + 4, 0) == 0.f && at(globals + 7, 0) == 1.f && at(globals + 5, 0) == 0.f);
 	EXPECT(at(CELL_CHANNELS + OWN_START, 0) == 1.f);
+}
+
+void TestKnowledge()
+{
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
+	View view;
+	view.frame = 3000;
+	view.timeFrame = 3000;
+	Friendly hurtTank;
+	hurtTank.x = 500.f;
+	hurtTank.z = 500.f;
+	hurtTank.own = true;
+	hurtTank.army = true;
+	hurtTank.moves = true;
+	hurtTank.metal = 200.f;
+	hurtTank.tech = 2;
+	hurtTank.health = 0.5f;
+	view.friends.push_back(hurtTank);
+	Friendly solar;
+	solar.x = 1500.f;
+	solar.z = 500.f;
+	solar.own = true;
+	solar.structure = true;
+	solar.metal = 100.f;
+	solar.building = ENERGY;
+	view.friends.push_back(solar);
+	Friendly movingWithKind = solar;  // only buildings that stand count as buildings
+	movingWithKind.moves = true;
+	view.friends.push_back(movingWithKind);
+	Enemy tower;
+	tower.x = 2560.f;
+	tower.z = 512.f;
+	tower.moves = false;
+	tower.metal = 300.f;
+	tower.building = TOWERS;
+	tower.range = 600.f;
+	view.enemies.push_back(tower);
+	RememberedEnemy blip;
+	blip.x = 500.f;
+	blip.z = 500.f;
+	view.remembered.push_back(blip);
+	RememberedEnemy older;
+	older.x = 5500.f;
+	older.z = 500.f;
+	older.typeKnown = true;
+	older.mobileArmy = true;
+	older.metal = 100.f;
+	older.ageFrames = 1800;
+	view.remembered.push_back(older);
+	RememberedEnemy fresh = older;
+	fresh.metal = 300.f;
+	fresh.ageFrames = 0;
+	view.remembered.push_back(fresh);
+	view.commanders.push_back({.x = 500.f, .z = 1500.f, .ageFrames = 1800});
+	view.wrecks.push_back({.x = 500.f, .z = 500.f, .metal = 150.f});
+	view.unclearedStarts.push_back({5000.f, 9000.f});
+	view.enemyArmyBefore.push_back({.x = 1500.f, .z = 1500.f, .metal = 400.f});
+	view.sight.known = true;
+	view.sight.covered[0] = true;
+	view.sight.inSight[0] = 0.5;
+	view.sight.unseenAge[0] = 0.25;
+	view.sight.inSight[1] = 1.;  // a cell with no square of the coverage grid reads none
+	view.economy = {.ownMetal = 10.f, .ownEnergy = 100.f, .teamMetal = 30.f, .teamEnergy = 0.f, .largestEnemyArmy = 1000.f};
+	const Grid grid = Inputs(view, layout, map);
+	const auto at = [&grid](int channel, int cell) { return grid[static_cast<std::size_t>(channel) * CELLS + cell]; };
+	const auto metal = [](float value) { return RoundToHalf(std::log1p(value / 100.f)); };
+	EXPECT(at(OWN_ARMY_DAMAGE, 0) == 0.5f && at(OWN_ARMY_TECH2, 0) == metal(200.f));
+	EXPECT(at(OWN_BUILDINGS + ENERGY, 1) == metal(100.f) && at(OWN_BUILDINGS + EXTRACTORS, 1) == 0.f);
+	EXPECT(at(ENEMY_SEEN_BUILDINGS + TOWERS, 2) == metal(300.f) && at(ENEMY_STRUCTURES, 2) == metal(300.f));
+	// the tower's 600 reach the squares beside its own, 512 away, and not the corner, 724 away
+	for (const int cell : {1, 2, 3, SIDE + 2}) {
+		EXPECT(at(ENEMY_TOWER_REACH, cell) == metal(300.f));
+	}
+	EXPECT(at(ENEMY_TOWER_REACH, SIDE + 1) == 0.f && at(ENEMY_TOWER_REACH, 0) == 0.f && at(ENEMY_ANTIAIR_REACH, 2) == 0.f);
+	EXPECT(at(ENEMY_REMEMBERED_BLIPS, 0) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(ENEMY_REMEMBERED_ARMY, 5) == metal(400.f));
+	EXPECT(at(ENEMY_REMEMBERED_AGE, 5) == RoundToHalf(100.f * 1800.f / 400.f / REMEMBER_MOBILE_FRAMES));
+	EXPECT(at(ENEMY_COMMANDERS, SIDE) == 0.5f);
+	EXPECT(at(WRECK_METAL, 0) == metal(150.f));
+	EXPECT(at(ENEMY_STARTS_UNCLEARED, layout.CellOf(5000.f, 9000.f)) == 1.f);
+	EXPECT(at(ENEMY_ARMY_BEFORE, SIDE + 1) == metal(400.f));
+	EXPECT(at(IN_SIGHT, 0) == 0.5f && at(UNSEEN_AGE, 0) == 0.25f && at(IN_SIGHT, 1) == 0.f);
+	EXPECT(at(OWN_HEADING, 0) == 0.f);
+	const int globals = CELL_CHANNELS + STATIC_CHANNELS;
+	EXPECT(at(globals + OWN_METAL_INCOME, 7) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(globals + OWN_ENERGY_INCOME, 7) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(globals + TEAM_METAL_INCOME, 7) == RoundToHalf(std::log1p(3.f)));
+	EXPECT(at(globals + LARGEST_ENEMY_ARMY, 7) == RoundToHalf(std::log1p(1.f)));
+	EXPECT(at(globals + HIDDEN, 7) == 0.f);
+}
+
+void TestGround()
+{
+	const std::vector<Start> starts = {{0, 0, 5000.f, 9000.f}, {1, 1, 1000.f, 1000.f}};
+	const Layout layout = Layout::Of(6144.f, 10240.f, 5000.f, 9000.f);
+	Ground ground(10, std::vector<std::array<float, TERRAIN>>(6, {0.f, 0.f, 1.f}));
+	ground[2][1] = {0.3f, 1.f, 0.f};
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {}, ground);
+	const int flipped = (6 - 1 - 1) + (10 - 1 - 2) * SIDE;
+	EXPECT(map[HEIGHT * CELLS + flipped] == RoundToHalf(0.3f));
+	EXPECT(map[(HEIGHT + 1) * CELLS + flipped] == 1.f && map[(HEIGHT + 2) * CELLS + flipped] == 0.f);
+	EXPECT(map[(HEIGHT + 2) * CELLS + 0] == 1.f && map[(HEIGHT + 2) * CELLS + 6] == 0.f);  // off the map: none
+	const StaticPlanes flat = MapInputs(layout, starts, &starts[0], 1, {});
+	EXPECT(flat[(HEIGHT + 2) * CELLS + 0] == 0.f);
+}
+
+void TestChannelIndex()
+{
+	const std::vector<std::string> cells = {"own_army", "enemy_army", "wreck_metal"};
+	const std::vector<std::string> statics = {"on_map", "passable"};
+	const std::vector<std::string> globals = {"minute", "largest_enemy_army"};
+	const std::vector<int> index = ChannelIndex(cells, statics, globals);
+	EXPECT((index
+		== std::vector<int>{OWN_ARMY, ENEMY_ARMY, WRECK_METAL, CELL_CHANNELS + ON_MAP, CELL_CHANNELS + HEIGHT + 2,
+			CELL_CHANNELS + STATIC_CHANNELS + MINUTE, CELL_CHANNELS + STATIC_CHANNELS + LARGEST_ENEMY_ARMY}));
+	const std::vector<std::string> swapped = {"enemy_army", "own_army"};
+	const std::vector<std::string> unknown = {"own_army", "own_pizza"};
+	EXPECT(ChannelIndex(swapped, statics, globals).empty() && ChannelIndex(unknown, statics, globals).empty());
+	Grid grid(static_cast<std::size_t>(CHANNELS) * CELLS);
+	for (std::size_t value = 0; value < grid.size(); ++value) {
+		grid[value] = static_cast<float>(value / CELLS);
+	}
+	const Grid kept = Selected(grid, index);
+	EXPECT(kept.size() == index.size() * CELLS);
+	EXPECT(kept[2 * CELLS + 5] == static_cast<float>(WRECK_METAL) && kept[6 * CELLS] == static_cast<float>(index[6]));
+}
+
+void TestCoverage()
+{
+	const Layout layout = Layout::Of(2048.f, 2048.f, 100.f, 100.f);
+	Coverage coverage;
+	coverage.Size(2048.f, 2048.f);  // squares of 32
+	EXPECT(coverage.Squares() == 64 * 64 && !coverage.Cells(layout).known);
+	std::vector<bool> leftQuarter(coverage.Squares(), false);
+	for (int index = 0; index < coverage.Squares(); ++index) {
+		leftQuarter[static_cast<std::size_t>(index)] = index % 64 < 16;
+	}
+	coverage.Sample(150, leftQuarter);
+	SightCells cells = coverage.Cells(layout);
+	EXPECT(cells.known && cells.covered[0] && cells.covered[SIDE + 1] && !cells.covered[2]);
+	EXPECT(Near(cells.inSight[0], 0.5) && Near(cells.unseenAge[0], 0.5) && Near(cells.inSight[1], 0.) && Near(cells.unseenAge[1], 1.));
+	EXPECT(Near(coverage.SeenNear(layout, 256.f, 256.f, 100.f, CLEAR_FRAMES), 1.));
+	EXPECT(Near(coverage.SeenNear(layout, 768.f, 256.f, 100.f, CLEAR_FRAMES), 0.));
+	EXPECT(coverage.SeenNear(layout, 5000.f, 5000.f, 100.f, CLEAR_FRAMES) < 0.);
+	const std::vector<bool> none(coverage.Squares(), false);
+	coverage.Sample(150 + CLEAR_FRAMES, none);
+	cells = coverage.Cells(layout);
+	EXPECT(Near(cells.inSight[0], 0.) && Near(cells.unseenAge[0], 0.5 + 0.5 * CLEAR_FRAMES / UNSEEN_FRAMES));
+	EXPECT(Near(coverage.SeenNear(layout, 256.f, 256.f, 100.f, CLEAR_FRAMES), 1.));
+	coverage.Sample(300 + CLEAR_FRAMES, none);
+	EXPECT(Near(coverage.SeenNear(layout, 256.f, 256.f, 100.f, CLEAR_FRAMES), 0.));
+	// a map taller than its cells: the squares below the grid's last row are left out
+	Coverage tall;
+	tall.Size(1024.f, 1500.f);
+	const Layout one = Layout::Of(1024.f, 1500.f, 100.f, 100.f);
+	tall.Sample(150, std::vector<bool>(tall.Squares(), true));
+	EXPECT(tall.SeenNear(one, 512.f, 1450.f, 40.f, CLEAR_FRAMES) < 0. && Near(tall.Cells(one).inSight[0], 1.));
+}
+
+void TestEnemyStarts()
+{
+	const Layout layout = Layout::Of(4096.f, 4096.f, 100.f, 100.f);
+	Coverage coverage;
+	coverage.Size(4096.f, 4096.f);
+	EnemyStarts starts;
+	starts.Add(500.f, 500.f);    // seen and walked through at once
+	starts.Add(3500.f, 500.f);   // walked through first, seen later
+	starts.Add(3500.f, 3500.f);  // its commander is there
+	std::vector<bool> westHalf(coverage.Squares(), false);
+	for (int index = 0; index < coverage.Squares(); ++index) {
+		westHalf[static_cast<std::size_t>(index)] = index % 64 < 32;
+	}
+	const std::vector<bool> all(coverage.Squares(), true);
+	using Places = std::vector<std::array<float, 2>>;
+	coverage.Sample(150, westHalf);
+	starts.Sample(coverage, layout, Places{{600.f, 600.f}, {3400.f, 600.f}}, Places{{3000.f, 3500.f}});
+	EXPECT((starts.Uncleared() == Places{{3500.f, 500.f}, {3500.f, 3500.f}}));
+	coverage.Sample(300, all);
+	starts.Sample(coverage, layout, Places{{3500.f, 3400.f}}, Places{});
+	EXPECT((starts.Uncleared() == Places{{3500.f, 3500.f}}));
+	coverage.Sample(150 + CLEAR_FRAMES, all);
+	starts.Sample(coverage, layout, Places{{3500.f, 3400.f}}, Places{});
+	EXPECT((starts.Uncleared() == Places{{3500.f, 3500.f}}));  // the commander was seen CLEAR_FRAMES ago
+	coverage.Sample(450 + CLEAR_FRAMES, all);
+	starts.Sample(coverage, layout, Places{{3500.f, 3400.f}}, Places{{3500.f, 3500.f}});
+	EXPECT((starts.Uncleared() == Places{{3500.f, 3500.f}}));
+	coverage.Sample(600 + 2 * CLEAR_FRAMES, all);
+	starts.Sample(coverage, layout, Places{{3500.f, 3400.f}}, Places{});
+	EXPECT(starts.Uncleared().empty());
 }
 
 void TestMoments()
@@ -609,6 +809,11 @@ int main(int argc, char** argv)
 	TestMirroredStart();
 	TestStarts();
 	TestInputs();
+	TestKnowledge();
+	TestGround();
+	TestChannelIndex();
+	TestCoverage();
+	TestEnemyStarts();
 	TestMoments();
 	TestArrivals();
 	TestShares();
