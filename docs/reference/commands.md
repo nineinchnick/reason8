@@ -123,6 +123,12 @@ order and what each one talks to.
   in their queues (state format 8), and which took it that the tables lack
   ([research](../research/tables-of-format-8.md#queues)).
 
+`analysis army --classes-only`
+: Refresh `answering/unit_classes.parquet` from the installed game versions
+  and unit vocabulary of `policy_v2` (or `--policy DIR`). The army builders
+  check those inputs and the classification code before reuse. Keep earlier
+  analysis parts and trained models with their original definitions.
+
 `context army`, `context army-baselines`
 : Build the army table: every army step of the policy table's clean games
   (`--clean-games DIR`) with its units, place or target and what the place

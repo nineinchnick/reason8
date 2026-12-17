@@ -1362,15 +1362,20 @@ as lost only when a weapon is named. The training counts it as lost when an
 enemy hit it in the 30 seconds before, as for a shot-down aircraft that
 crashes.
 
-Build examples in a fresh directory with `tools.army_general_data`. Packing
-checks that the extraction window and unit classes match across games.
-Training checks the unit classes again when resuming from a checkpoint.
-Rebuild old examples with no window recorded and repack splits with the old
-channel layout. For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
+Build examples from saved state in a fresh directory with
+`tools.army_general_data`. Use `--from-state DIR` to choose a frozen
+clean-games table. Each game records its extraction window, unit definitions,
+calculation and output sizes. To detect replacements without scanning the full
+history, resume checks input paths, sizes and modification times. Run
+extraction again before packing to check those files. Packing also checks for
+incomplete games, changed calculations and overlap between training and
+validation. A checkpoint belongs to its pack of games.
+
+For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
 `tools.export_army_general`. This table includes the fighter class the general
 learned. The
 [training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings)
-shows how to use it across several data sources.
+uses the same unit definitions for placement and retreat.
 
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least
