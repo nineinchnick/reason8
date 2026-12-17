@@ -113,6 +113,19 @@ class Config:
     #: `SHIPPED` those the shipped policy had, `NEW` those and what `samples.NAME` adds
     #: (see `arm_settings`).
     arm: str | None = None
+    #: What training hides at random (`network.Regularisation`).
+    dropout: float = 0.0
+    attention_dropout: float = 0.0
+    entity_dropout: float = 0.0
+    group_dropout: float = 0.0
+
+    def regularisation(self) -> network.Regularisation:
+        return network.Regularisation(
+            dropout=self.dropout,
+            attention_dropout=self.attention_dropout,
+            entity_dropout=self.entity_dropout,
+            group_dropout=self.group_dropout,
+        )
 
     def to_json(self) -> dict[str, Any]:
         document = dataclasses.asdict(self)
@@ -138,6 +151,9 @@ class Config:
             del document["objectives_dir"]
         if self.arm is None:
             del document["arm"]
+        for name in ("dropout", "attention_dropout", "entity_dropout", "group_dropout"):
+            if document[name] == 0.0:
+                del document[name]
         return document
 
 
@@ -666,7 +682,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
     shape = shape.widened(config.width)
     if config.entity is not None:
         shape = dataclasses.replace(shape, entity=config.entity)
-    return network.Policy(shape)
+    return network.Policy(shape, config.regularisation())
 
 
 def mask_table(

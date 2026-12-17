@@ -181,3 +181,36 @@ def test_the_nearest_spots_attend_when_asked(directory, spots, seen):  # noqa: F
     attended = before["features_present"]
     differs = not torch.allclose(before["features"][attended], after["features"][attended])
     assert differs == seen
+
+
+def test_what_training_hides_leaves_the_policy_as_it_plays(directory):  # noqa: F811
+    model, batch, manifest = model_and_batch(directory, 2)
+    hiding = training.make_model(
+        manifest,
+        training.Config(
+            attention_layers=2,
+            attention_heads=4,
+            entity=32,
+            dropout=0.3,
+            attention_dropout=0.3,
+            entity_dropout=0.5,
+            group_dropout=0.5,
+        ),
+    )
+    hiding.load_state_dict(model.state_dict())
+    hiding.eval()
+    with torch.no_grad():
+        expected, found = model(batch), hiding(batch)
+    for name, value in expected.items():
+        torch.testing.assert_close(found[name], value, msg=name)
+    hiding.train()
+    torch.manual_seed(1)
+    with torch.no_grad():
+        trained = hiding(batch)
+    assert not torch.allclose(trained["what"], expected["what"])
+    for name, value in trained.items():
+        assert torch.isfinite(value).all(), name
+    # a hidden entity is still one the pointers can choose
+    present = (batch["units_flags"].int() & samples.UNIT_PRESENT) > 0
+    targets = trained["target"][..., : present.shape[1]]
+    assert (targets[present.unsqueeze(1).expand_as(targets)] > network.NEGATIVE / 2).all()
