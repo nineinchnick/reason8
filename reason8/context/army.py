@@ -1656,8 +1656,24 @@ def _chunk(path: Path, games: Sequence[dict], settings: dict) -> dict[str, Any]:
             *_order(name), maintain_order=True
         ).write_parquet(staging / f"{name}.parquet")
     (staging / "failed.json").write_text(json.dumps(failed))
+    (staging / "sizes.json").write_text(json.dumps(_chunk_sizes(staging)) + "\n")
     staging.rename(path)
     return {"games": len(games), "failed": failed, "seconds": time.monotonic() - started}
+
+
+def _chunk_sizes(directory: Path) -> dict[str, int]:
+    return {path.name: path.stat().st_size for path in sorted(directory.glob("*.parquet"))}
+
+
+def _chunk_complete(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    sizes = directory / "sizes.json"
+    if not sizes.is_file() or json.loads(sizes.read_text()) != _chunk_sizes(directory):
+        raise ValueError(
+            f"{directory}: incomplete or unverified army chunk; rebuild in a fresh directory"
+        )
+    return True
 
 
 def load_settings(data: Path, policy_dir: Path) -> dict[str, Any]:
@@ -1690,14 +1706,7 @@ def build(
     kept_games = clean.clean_match_ids(games["match_id"], resimulated=True, directory=clean_games)
     log(f"{len(kept_games)} of {games.height} games of the policy table are clean")
     games = games.filter(pl.col("match_id").is_in(list(kept_games)))
-    if not classes_path.is_file():
-        classes_path.parent.mkdir(parents=True, exist_ok=True)
-        vocabulary = pl.read_parquet(policy_dir / "unit_types.parquet")
-        classes.unit_classes(
-            games["game"].unique().to_list(),
-            data / "bar",
-            [name for name in vocabulary["unit_def"].to_list() if not name.startswith("<")],
-        ).write_parquet(classes_path)
+    analysis.prepare_classes(data, policy_dir)
     if limit is not None:
         games = games.group_by("split", maintain_order=True).head(limit).sort("match_id")
     settings = load_settings(data, policy_dir)
@@ -1706,7 +1715,11 @@ def build(
     parts_dir.mkdir(parents=True, exist_ok=True)
     chunks = list(batched(games.iter_rows(named=True), games_per_chunk, strict=False))
     parts = [parts_dir / f"{chunk[0]['match_id']}-{chunk[-1]['match_id']}" for chunk in chunks]
-    todo = [(part, chunk) for part, chunk in zip(parts, chunks, strict=True) if not part.is_dir()]
+    todo = [
+        (part, chunk)
+        for part, chunk in zip(parts, chunks, strict=True)
+        if not _chunk_complete(part)
+    ]
     log(f"{len(chunks) - len(todo)} of {len(chunks)} chunks done; {len(todo)} to go")
     done = 0
     # the work is mostly Python, one game at a time: Polars' threads in every worker would

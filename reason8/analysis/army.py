@@ -42,6 +42,7 @@ Each chunk is written once; a run picks up after the chunks already written. The
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import multiprocessing
 import sys
@@ -61,6 +62,7 @@ from reason8.context import builders
 from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.entities import GameEntities, read_timelines
+from reason8.game import unitdefs, versions
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
 from reason8.paths import data_dir
@@ -1512,9 +1514,74 @@ def load_settings(
     }
 
 
+def prepare_classes(data: Path, policy: Path, *, refresh: bool = False) -> Path:
+    path = data / OUT / "unit_classes.parquet"
+    if path.is_file() and not refresh:
+        check_classes(path, policy)
+        return path
+    if (path.parent / "parts").is_dir():
+        raise ValueError(f"{path}: move the old analysis parts aside before rebuilding classes")
+    games, wanted = _class_inputs(policy)
+    table = classes.unit_classes(games, data / "bar", wanted)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".building")
+    table.write_parquet(temporary, metadata={"reason8.classes": _class_signature(games, wanted)})
+    temporary.replace(path)
+    return path
+
+
+def check_classes(path: Path, policy: Path) -> None:
+    expected = _class_signature(*_class_inputs(policy))
+    if pl.read_parquet_metadata(path).get("reason8.classes") != expected:
+        raise ValueError(
+            f"{path}: unit definitions or classification rules changed or unknown; "
+            f"run reason8 analysis army --classes-only --policy {policy}"
+        )
+
+
+def _class_inputs(policy: Path) -> tuple[list[str], list[str]]:
+    games = pl.read_parquet(policy / "games.parquet", columns=["game"])
+    vocabulary = pl.read_parquet(policy / "unit_types.parquet", columns=["unit_def"])
+    wanted = sorted(name for name in vocabulary["unit_def"] if not name.startswith("<"))
+    return sorted(set(games["game"])), wanted
+
+
+def _class_signature(games: list[str], wanted: list[str]) -> str:
+    digest = hashlib.sha256(json.dumps([games, wanted]).encode())
+    for module in (classes, unitdefs, versions):
+        digest.update(Path(module.__file__).read_bytes())
+    return digest.hexdigest()
+
+
+def army_classes(data: Path, policy: Path) -> pl.DataFrame:
+    path = data / OUT / "unit_classes.parquet"
+    check_classes(path, policy)
+    return _with_builders(pl.read_parquet(path), policy)
+
+
 def unit_settings(data: Path, policy: Path) -> dict[str, Any]:
     unit_types = pl.read_parquet(policy / "unit_types.parquet")
-    found = pl.read_parquet(data / OUT / "unit_classes.parquet")
+    found = army_classes(data, policy)
+    unit_class = {}
+    class_of = {}
+    aa_defs = set()
+    for row in found.iter_rows(named=True):
+        kind = row["class"]
+        unit_class[row["unit_def"]] = (kind, row["metal"] or 0.0, row["moves"], row["extractor"])
+        class_of[row["unit_def"]] = kind
+        if row["detail"] in ("aa", "fighter") or row["class"] == classes.ANTIAIR:
+            aa_defs.add(row["unit_def"])
+    return {
+        "unit_class": unit_class,
+        "class_of": class_of,
+        "aa_defs": aa_defs,
+        "vocabulary": unit_types.sort("type")["unit_def"].to_list(),
+        "extractors": unit_types.filter("extractor")["unit_def"].to_list(),
+        "spots": pl.read_parquet(policy / "metal_spots.parquet"),
+    }
+
+
+def _with_builders(found: pl.DataFrame, policy: Path) -> pl.DataFrame:
     kinds = (
         pl.read_parquet(policy / "builder_types.parquet")
         .select("builder_unit", "builder_kind")
@@ -1530,23 +1597,9 @@ def unit_settings(data: Path, policy: Path) -> dict[str, Any]:
         )
         for name, kind in kinds.iter_rows()
     }
-    unit_class = {}
-    class_of = {}
-    aa_defs = set()
-    for row in found.iter_rows(named=True):
-        kind = override.get(row["unit_def"], row["class"])
-        unit_class[row["unit_def"]] = (kind, row["metal"] or 0.0, row["moves"], row["extractor"])
-        class_of[row["unit_def"]] = kind
-        if row["detail"] in ("aa", "fighter") or row["class"] == classes.ANTIAIR:
-            aa_defs.add(row["unit_def"])
-    return {
-        "unit_class": unit_class,
-        "class_of": class_of,
-        "aa_defs": aa_defs,
-        "vocabulary": unit_types.sort("type")["unit_def"].to_list(),
-        "extractors": unit_types.filter("extractor")["unit_def"].to_list(),
-        "spots": pl.read_parquet(policy / "metal_spots.parquet"),
-    }
+    return found.with_columns(
+        pl.col("unit_def").replace_strict(override, default=pl.col("class")).alias("class")
+    )
 
 
 def build(
@@ -1558,16 +1611,9 @@ def build(
     log=lambda message: print(message, file=sys.stderr),
 ) -> None:
     out = data / OUT
-    classes_path = out / "unit_classes.parquet"
-    games = pl.read_parquet(data / "datasets" / POLICY_TABLE / "games.parquet").sort("match_id")
-    if not classes_path.is_file():
-        out.mkdir(parents=True, exist_ok=True)
-        vocabulary = pl.read_parquet(data / "datasets" / POLICY_TABLE / "unit_types.parquet")
-        classes.unit_classes(
-            games["game"].unique().to_list(),
-            data / "bar",
-            [name for name in vocabulary["unit_def"].to_list() if not name.startswith("<")],
-        ).write_parquet(classes_path)
+    policy = data / "datasets" / POLICY_TABLE
+    games = pl.read_parquet(policy / "games.parquet").sort("match_id")
+    prepare_classes(data, policy)
     games = games.filter(pl.col("split").is_in(splits))
     if limit is not None:
         games = games.group_by("split", maintain_order=True).head(limit).sort("match_id")
@@ -1601,10 +1647,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--split", action="append", help="only these splits (repeat); all by default"
     )
+    parser.add_argument(
+        "--classes-only", action="store_true", help="refresh unit classifications only"
+    )
+    parser.add_argument(
+        "--policy", type=Path, help="policy for --classes-only (default: policy_v2)"
+    )
     parser.add_argument("--report", action="store_true", help="print the report's tables")
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.classes_only:
+        policy = args.policy or data_dir() / "datasets" / POLICY_TABLE
+        print(prepare_classes(data_dir(), policy, refresh=True))
+        return 0
+    if args.policy:
+        raise ValueError("--policy requires --classes-only")
     if args.report:
         from reason8.analysis import army_report
 
