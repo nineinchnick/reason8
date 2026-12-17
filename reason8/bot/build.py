@@ -540,7 +540,7 @@ def find_army_model(choice: str | None) -> Path | None:
 
 def find_army_general(choice: str | None) -> Path | None:
     """The army's general to install: a folder, or a name in the data directory's models/
-    (``army_general_v2`` finds ``models/army_general_v2/``). None when the choice is
+    (``army_general_v4`` finds ``models/army_general_v4/``). None when the choice is
     `NO_MODEL`, the default."""
     if choice is None or choice == NO_MODEL:
         return None
@@ -643,7 +643,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--army-general",
         default=NO_MODEL,
-        help="the army's general: a name in <data dir>/models/ (army_general_v2 finds its "
+        help="the army's general: a name in <data dir>/models/ (army_general_v4 finds its "
         "folder) or a folder written by `python -m tools.export_army_general`; "
         f"default '{NO_MODEL}'",
     )

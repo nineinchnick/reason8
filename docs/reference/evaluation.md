@@ -482,7 +482,10 @@ end above 40%. In the same batch, main's eight-class general
 (`army_general_v3_scouts`) won 24 of 48, 50.0% (36.4%-63.6%), as it had in the
 first attempt, which failed. `army_general_v4` was the best of three generals
 in a screen of 24 starts on seeds 101-102; the confirmation used fresh seeds
-105-108.
+105-108. These results belong to the controller and weights that played those
+games. The controller now discards stale enemy readings when sight breaks and
+waits for the frame of a teammate's ping. The frozen weights still reflect the
+[original training examples](../research/learned-retreat.md#train-with-the-same-games-and-settings).
 
 | Map               | `v4` W-L-D | `v4` wins | `v3_scouts` wins |
 | ----------------- | ---------- | --------: | ---------------: |

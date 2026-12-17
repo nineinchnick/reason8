@@ -1707,7 +1707,7 @@ private:
 	}
 
 	/* The army the matching places: the finished army units of the control
-	 * task, scouts left out for seven-class models. */
+	 * task, scouts left out for eight-class models. */
 	std::vector<ArmyUnit> Army(const ArmyControl& control) const
 	{
 		const SSkirmishAICallback* engine = Engine();
