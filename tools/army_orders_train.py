@@ -1,0 +1,555 @@
+"""Train and score the network that decides the player's orders to the army at each step
+(`reason8.army.general.ArmyOrders`): whether to give new orders, the main target, and
+the cell each class heads for given that target.
+
+uv run python -m tools.army_general_train pack GAMES PACKED --placed-classes 9
+uv run python -m tools.army_orders_train fit PACKED RUN --width 128 --blocks 10 --epochs 3
+uv run python -m tools.army_orders_train fit PACKED RUN --standing
+uv run python -m tools.army_orders_train score PACKED RUN
+
+GAMES are built with ``tools.army_general_data --steps``. ``--standing`` lets the
+network read the main target of the orders the army follows; ``score`` then feeds it
+its own last choice, step after step, as the game would. The inputs leave out where the
+army is heading (``--without heading``, the default): the queues of a step's end show
+the orders the answers are made of.
+"""
+
+import argparse
+import itertools
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from torch.nn import functional
+
+from reason8.army import general
+from tools.army_general_train import _batches, input_channels
+
+#: A main target that moves farther than this, in map units, is a new target.
+CHANGED_DISTANCE = 1500
+#: A target guessed within this distance of the player's, in map units, is a hit.
+HIT_DISTANCE = 1500
+#: A second plan that counts holds at least this share of the army.
+SECOND_SHARE = 0.20
+#: The bands of army metal the spread of destinations is reported in.
+ARMY_BANDS = (0, 1000, 3000, 6000, 12000, 25000)
+#: The smallest share of a class's metal sent to a cell that the replay of the network's
+#: orders keeps.
+SENT_SHARE = 0.02
+STEPS_A_MINUTE = 60 * general.SECOND // general.STEP_FRAMES
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    fitting = commands.add_parser("fit")
+    fitting.add_argument("packed", type=Path)
+    fitting.add_argument("run", type=Path)
+    fitting.add_argument("--width", type=int, default=32)
+    fitting.add_argument("--blocks", type=int, default=4)
+    fitting.add_argument("--epochs", type=int, default=3)
+    fitting.add_argument("--batch", type=int, default=1024)
+    fitting.add_argument("--rate", type=float, default=2e-3)
+    fitting.add_argument("--seed", type=int, default=0)
+    fitting.add_argument(
+        "--without",
+        nargs="+",
+        default=["heading"],
+        choices=(*general.INPUT_GROUPS, "base"),
+        help="groups of inputs to leave out; base: all of them",
+    )
+    fitting.add_argument(
+        "--standing", action="store_true", help="read the main target the army follows"
+    )
+    fitting.add_argument(
+        "--train-games", type=int, help="learn from the first this many training games"
+    )
+    fitting.add_argument("--checkpoint", type=Path)
+    scoring = commands.add_parser("score")
+    scoring.add_argument("packed", type=Path)
+    scoring.add_argument("run", type=Path)
+    scoring.add_argument("--split", default="heldout")
+    arguments = parser.parse_args(argv)
+    if arguments.command == "fit":
+        fit(arguments)
+    elif arguments.command == "score":
+        score(arguments.packed, arguments.run, arguments.split)
+
+
+def fit(arguments) -> None:
+    torch.manual_seed(arguments.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
+    heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
+    if train.unit_classes_sha256 != heldout.unit_classes_sha256:
+        raise ValueError("Training and held-out unit classes differ")
+    placed_classes = train.class_metal.shape[1]
+    channels = input_channels(arguments.without)
+    model = general.ArmyOrders(
+        arguments.width,
+        arguments.blocks,
+        placed_classes=placed_classes,
+        channels=channels,
+        standing=arguments.standing,
+    ).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
+    train_pool = train.steps(torch.arange(train.size, device=device))
+    if arguments.train_games:
+        train_pool = train_pool[train.of_first_games(arguments.train_games)[train_pool]]
+    heldout_pool = heldout.steps(torch.arange(heldout.size, device=device))
+    if not len(train_pool) or not len(heldout_pool):
+        raise ValueError(f"{arguments.packed}: no player's steps; build with --steps")
+    per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
+    schedule = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer, arguments.rate, total_steps=arguments.epochs * per_pass
+    )
+    history, first_epoch = [], 0
+    if arguments.checkpoint is not None and arguments.checkpoint.exists():
+        saved = torch.load(arguments.checkpoint, map_location=device)
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        schedule.load_state_dict(saved["schedule"])
+        history, first_epoch = saved["history"], saved["epochs"]
+        torch.manual_seed(arguments.seed * 1000 + first_epoch)
+    batches = _batches(train_pool, arguments.batch)
+    for epoch in range(first_epoch, arguments.epochs):
+        started = time.monotonic()
+        model.train()
+        totals = torch.zeros(3, dtype=torch.float64, device=device)
+        for _ in range(per_pass):
+            parts = losses(model, train, next(batches))
+            loss = parts.sum()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            schedule.step()
+            totals += parts.detach().double()
+        model.eval()
+        record = {
+            "epoch": epoch + 1,
+            **_named("train", totals / per_pass),
+            **_named("train_sample", _mean_losses(model, train, train_pool, len(heldout_pool))),
+            **_named("heldout", _mean_losses(model, heldout, heldout_pool)),
+            "seconds": time.monotonic() - started,
+        }
+        history.append(record)
+        print(json.dumps(record), flush=True)
+        if arguments.checkpoint is not None:
+            state = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "schedule": schedule.state_dict(),
+                "history": history,
+                "epochs": epoch + 1,
+            }
+            torch.save(state, arguments.checkpoint.with_suffix(".tmp"))
+            arguments.checkpoint.with_suffix(".tmp").replace(arguments.checkpoint)
+        # every epoch's weights, so that the best one on held-out games can be scored
+        arguments.run.mkdir(parents=True, exist_ok=True)
+        torch.save(
+            {
+                "settings": run_settings(
+                    arguments, train, model, placed_classes, channels, epoch + 1
+                )
+                | {"train_steps": len(train_pool), "heldout_steps": len(heldout_pool)},
+                "state": model.state_dict(),
+            },
+            arguments.run / f"model-epoch{epoch + 1}.pt",
+        )
+    arguments.run.mkdir(parents=True, exist_ok=True)
+    settings = run_settings(arguments, train, model, placed_classes, channels, arguments.epochs)
+    settings |= {"train_steps": len(train_pool), "heldout_steps": len(heldout_pool)}
+    torch.save({"settings": settings, "state": model.state_dict()}, arguments.run / "model.pt")
+    (arguments.run / "history.json").write_text(
+        json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
+    )
+
+
+def run_settings(arguments, train, model, placed_classes, channels, epochs) -> dict:
+    return {
+        "placed_classes": placed_classes,
+        "unit_classes_sha256": train.unit_classes_sha256,
+        "width": arguments.width,
+        "blocks": arguments.blocks,
+        "epochs": epochs,
+        "batch": arguments.batch,
+        "rate": arguments.rate,
+        "seed": arguments.seed,
+        "without": arguments.without,
+        "channels": list(channels),
+        "standing": arguments.standing,
+        "train_games": arguments.train_games,
+        "parameters": sum(p.numel() for p in model.parameters()),
+    }
+
+
+def losses(model, data, moments) -> torch.Tensor:
+    """The three answers' mean losses at `moments` (`loss_sums`)."""
+    sums, counts = loss_sums(model, data, moments)
+    return sums / counts.clamp_min(1)
+
+
+def loss_sums(model, data, moments) -> tuple[torch.Tensor, torch.Tensor]:
+    """The three answers' summed losses at `moments` and how many terms each sums,
+    teacher-forced on the player's main target: whether the player gave new orders
+    (binary cross-entropy, every step), the main target's cell (cross-entropy, steps with
+    new orders) and where each class heads (cross-entropy per class the player still has
+    at the step's end, steps with new orders). Means over a pool divide the sums of all
+    its batches by their counts, so batch boundaries do not weigh them."""
+    reordered = data.reordered(moments)
+    plan = data.answer_plans[moments, 0].clamp_min(0)
+    when, plans, destinations = model(
+        data.inputs(moments), data.on_map(moments), data.standing(moments), plan
+    )
+    when_loss = functional.binary_cross_entropy_with_logits(when, reordered.float())
+    answered = reordered & (data.answer_plans[moments, 0] >= 0)
+    zero = when_loss * 0
+    steps = torch.tensor(float(len(moments)), device=when.device)
+    if not answered.any():
+        return torch.stack([when_loss * steps, zero, zero]), torch.stack([steps, zero, zero])
+    plan_loss = -plans[answered, plan[answered]].clamp_min(-1e4).sum()
+    actual = data.destination_targets(moments[answered])
+    # the classes the player had at the step's end, where its destinations are taken
+    present = actual.sum(2) > 0
+    heads = -(actual * destinations[answered].clamp_min(-1e4)).sum(2)
+    sums = torch.stack([when_loss * steps, plan_loss, heads[present].sum()])
+    counts = torch.stack([steps, answered.sum().float(), present.sum().float()])
+    return sums, counts
+
+
+def _named(prefix, parts):
+    return {
+        f"{prefix}_{name}": value
+        for name, value in zip(("when", "plan", "destinations"), parts.tolist(), strict=True)
+    }
+
+
+@torch.no_grad()
+def _mean_losses(model, data, pool, limit=None, batch=4096):
+    moments = pool
+    if limit is not None and limit < len(pool):
+        generator = torch.Generator(device="cpu").manual_seed(0)
+        moments = pool[torch.randperm(len(pool), generator=generator)[:limit].to(data.device)]
+    totals = torch.zeros(3, dtype=torch.float64, device=data.device)
+    counts = torch.zeros(3, dtype=torch.float64, device=data.device)
+    for chunk in moments.split(batch):
+        sums, chunk_counts = loss_sums(model, data, chunk)
+        totals += sums.double()
+        counts += chunk_counts.double()
+    return totals / counts.clamp_min(1)
+
+
+def load_model(run, device):
+    saved = torch.load(run / "model.pt", map_location="cpu")
+    settings = saved["settings"]
+    model = general.ArmyOrders(
+        settings["width"],
+        settings["blocks"],
+        placed_classes=settings["placed_classes"],
+        channels=tuple(settings["channels"]),
+        standing=settings["standing"],
+    )
+    model.load_state_dict(saved["state"])
+    return model.to(device).eval(), settings
+
+
+@torch.no_grad()
+def score(packed: Path, run: Path, split: str) -> None:
+    """The held-out measures of the first training's stop rule: the main target at the
+    steps where the player changed it, against simple baselines; how often the network
+    gives new orders and changes its target, against players; and the spread of its
+    destinations by army size. The network plays its steps in order, with its own last
+    target as the orders the army follows."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, settings = load_model(run, device)
+    heldout = general.Packed.load(packed / split)
+    data = general.OnDevice(heldout, device)
+    if data.unit_classes_sha256 != settings["unit_classes_sha256"]:
+        raise ValueError(f"{split}: unit classes differ from training")
+    usual = _usual_targets(general.Packed.load(packed / "train"))
+    played, sent = _play(model, data)
+    steps = played["moment"]
+    table = pl.DataFrame(
+        {name: values.cpu().numpy() for name, values in played.items()}
+    ).with_columns(
+        match_id=pl.Series(data.match_id[steps.cpu().numpy()]),
+        player=pl.Series(data.player[steps].cpu().numpy()),
+    )
+    maps = heldout.moments["map"].to_numpy()
+    table = table.with_columns(_baselines(data, steps, maps, usual))
+    scores = {
+        "target_at_changes": _target_scores(table),
+        "reorders": {
+            "network": float(table["network_reorders"].mean()),
+            "players": float(table["reordered"].mean()),
+        },
+        "target_changes_a_minute": {
+            "network": float(table["network_changed"].mean() * STEPS_A_MINUTE),
+            "players": float(table["changed"].mean() * STEPS_A_MINUTE),
+        },
+        "spread": _spread(table),
+        "steps": len(table),
+        "games": table["match_id"].n_unique(),
+    }
+    print(json.dumps(scores, indent=2))
+    (run / f"scores-{split}.json").write_text(json.dumps(scores, indent=2) + "\n")
+    table.write_parquet(run / f"steps-{split}.parquet")
+    flips = heldout.moments["flips"].to_numpy()
+    (
+        pl.DataFrame({name: values.cpu().numpy() for name, values in sent.items()})
+        .with_columns(
+            match_id=pl.Series(data.match_id[sent["moment"].cpu().numpy()]),
+            team=pl.Series(heldout.moments["team"].to_numpy()[sent["moment"].cpu().numpy()]),
+            frame=pl.Series(data.frame[sent["moment"]].cpu().numpy()),
+            flips=pl.Series(flips[sent["moment"].cpu().numpy()]),
+        )
+        .write_parquet(run / f"destinations-{split}.parquet")
+    )
+
+
+def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    """Every player's steps in order, all players' k-th step together. The orders the
+    army follows are the network's own: its target where it gave new orders, the one
+    before where it did not, the player's at a player's first step and at the first after
+    a gap, a step without an army, as training reads them (`Data.standing`). Also the network's
+    destinations where it gave new orders: each class's share per cell, from
+    `SENT_SHARE` up."""
+    steps = data.steps(torch.arange(data.size, device=data.device))
+    player = data.player[steps]
+    first = torch.ones(len(steps), dtype=torch.bool, device=data.device)
+    frame = data.frame[steps]
+    first[1:] = (player[1:] != player[:-1]) | (frame[1:] - frame[:-1] != general.STEP_FRAMES)
+    group = torch.cumsum(first.long(), 0) - 1
+    starts = torch.nonzero(first).flatten()
+    rank = torch.arange(len(steps), device=data.device) - starts[group]
+    own_target = torch.full((int(group.max()) + 1,), general.NO_PLAN, device=data.device)
+    own_point = torch.full((len(own_target), 2), float("nan"), device=data.device)
+    found = {
+        name: torch.empty(len(steps), dtype=dtype, device=data.device)
+        for name, dtype in (
+            ("network_reorders", torch.bool),
+            ("network_cell", torch.long),
+            ("network_changed", torch.bool),
+            ("network_cells_effective", torch.float32),
+        )
+    }
+    sent = []
+    for k in range(int(rank.max()) + 1):
+        at = torch.nonzero(rank == k).flatten()
+        for chunk in at.split(batch):
+            moments = steps[chunk]
+            players = group[chunk]
+            standing = data.standing(moments) if k == 0 else own_target[players]
+            when, plans, destinations = model(data.inputs(moments), data.on_map(moments), standing)
+            reorders = when > 0
+            cell = plans.argmax(1)
+            point = _cell_centres(cell)
+            moved = (point - own_point[players]).norm(dim=1) > CHANGED_DISTANCE
+            found["network_reorders"][chunk] = reorders
+            found["network_cell"][chunk] = cell
+            found["network_changed"][chunk] = reorders & moved & (k > 0)
+            metal = data.class_metal[moments]
+            army = general.army_shares(destinations.exp()[:, :, None], metal)[:, 0]
+            found["network_cells_effective"][chunk] = 1 / (army**2).sum(1).clamp_min(1e-12)
+            present = data.class_metal[moments] > 0
+            row, placed, cell_index = torch.nonzero(
+                (destinations.exp() >= SENT_SHARE) & (reorders[:, None] & present)[:, :, None],
+                as_tuple=True,
+            )
+            sent.append(
+                {
+                    "moment": moments[row],
+                    "class_index": placed,
+                    "cell": cell_index,
+                    "share": destinations[row, placed, cell_index].exp(),
+                }
+            )
+            own_target[players] = torch.where(reorders, cell, own_target[players])
+            own_point[players] = torch.where(reorders[:, None], point, own_point[players])
+    previous = data.previous[steps]
+    point = data.answer_plan_point[steps]
+    before = data.answer_plan_point[previous.clamp_min(0)]
+    actual = data.destination_targets(steps)
+    # the player's destinations are those of the units it still had at the step's end
+    remaining = data.class_metal[steps] * (actual.sum(2) > 0)
+    army = general.army_shares(actual[:, :, None], remaining)[:, 0]
+    sent = {name: torch.cat([part[name] for part in sent]) for name in sent[0]}
+    return {
+        "moment": steps,
+        **found,
+        "reordered": data.reordered(steps),
+        "changed": (previous >= 0) & ((point - before).norm(dim=1) > CHANGED_DISTANCE),
+        "target_x": point[:, 0],
+        "target_z": point[:, 1],
+        "army_metal": data.class_metal[steps, : len(general.CLASSES)].sum(1),
+        "players_cells_effective": 1 / (army**2).sum(1).clamp_min(1e-12),
+        "second_share": data.answer_plan_shares[steps, 1],
+    }, sent
+
+
+def _cell_centres(cells: torch.Tensor) -> torch.Tensor:
+    cells = cells.clamp_min(0)
+    return torch.stack(
+        [(cells % general.SIDE + 0.5) * general.CELL, (cells // general.SIDE + 0.5) * general.CELL],
+        dim=1,
+    ).float()
+
+
+def _usual_targets(train: general.Packed) -> pl.DataFrame:
+    """The training players' most frequent main target per map, start cell and minute."""
+    start = train.static[:, general.STATIC.index("own_start")].argmax(1)
+    chosen = ~np.isnan(train.answer_sent.astype(np.float32)) & (train.answer_plans[:, 0] >= 0)
+    return (
+        pl.DataFrame(
+            {
+                "map": train.moments["map"].to_numpy()[chosen],
+                "start": start[train.player[chosen]],
+                "minute": train.moments["frame"].to_numpy()[chosen] // (60 * general.SECOND),
+                "usual_cell": train.answer_plans[chosen, 0].astype(np.int64),
+            }
+        )
+        .group_by("map", "start", "minute", "usual_cell")
+        .len()
+        .sort("len", "usual_cell", descending=[True, False])
+        .unique(["map", "start", "minute"], keep="first")
+        .drop("len")
+    )
+
+
+def _baselines(data, steps, maps, usual, batch=4096) -> list[pl.Series]:
+    """The cells of the simple guesses at each step: the largest and the second largest
+    group of the army where it stands (3 x 3 cells), the enemy army or threat in sight
+    nearest to the largest group, and the usual target at the start and minute."""
+    standing = data.class_targets(steps)[:, : len(general.CLASSES), 0]
+    army = general.army_shares(
+        standing[:, :, None], data.class_metal[steps, : len(general.CLASSES)]
+    )
+    blocks = functional.avg_pool2d(
+        army.view(-1, 1, general.SIDE, general.SIDE), 3, stride=1, padding=1
+    ).view(-1, general.CELLS)
+    # a block outside the map is no group, which a smaller map's padding would give
+    blocks = blocks.masked_fill(~data.on_map(steps), -1)
+    largest = blocks.argmax(1)
+    centres = _cell_centres(torch.arange(general.CELLS, device=data.device))
+    largest_point = centres[largest]
+    gaps = (centres[None, :, :] - largest_point[:, None, :]).abs().amax(2)
+    apart = blocks.masked_fill(gaps < 3 * general.CELL, -1)
+    # no army apart from the largest group: no second group, which hits nothing
+    second = torch.where(apart.amax(1) > 0, apart.argmax(1), general.NO_PLAN)
+    enemy = torch.cat([_enemy_cells(data, chunk) for chunk in steps.split(batch)])
+    distance = (centres[None] - largest_point[:, None]).norm(dim=2)
+    nearest_enemy = torch.where(
+        (enemy > 0).any(1), distance.masked_fill(enemy <= 0, float("inf")).argmin(1), largest
+    )
+    start = data.static[:, general.STATIC.index("own_start")].float().argmax(1)
+    keys = pl.DataFrame(
+        {
+            "map": maps[steps.cpu().numpy()],
+            "start": start[data.player[steps]].cpu().numpy(),
+            "minute": (data.frame[steps] // (60 * general.SECOND)).cpu().numpy(),
+        }
+    ).join(usual, on=["map", "start", "minute"], how="left", maintain_order="left")
+    # a start and minute no training player had: the largest group stands in
+    usual_cell = np.where(
+        keys["usual_cell"].is_null().to_numpy(),
+        largest.cpu().numpy(),
+        keys["usual_cell"].fill_null(0).to_numpy(),
+    )
+    return [
+        pl.Series("largest_group", largest.cpu().numpy()),
+        pl.Series("second_group", second.cpu().numpy()),
+        pl.Series("nearest_enemy", nearest_enemy.cpu().numpy()),
+        pl.Series("usual", usual_cell),
+    ]
+
+
+def _enemy_cells(data, moments) -> torch.Tensor:
+    """The enemy army and the threats in sight by cell at `moments`."""
+    inputs = data.inputs(moments).view(len(moments), len(general.CHANNELS), general.CELLS)
+    return sum(
+        inputs[:, general.CHANNELS.index(name)]
+        for name in ("enemy_army", "event_threat", "event_ally_threat")
+    )
+
+
+def _target_scores(table: pl.DataFrame) -> dict:
+    """At the steps where the player changed the main target: how often each guess lies
+    within `HIT_DISTANCE` of it, with a 95% interval that resamples whole games."""
+    changes = table.filter(pl.col("changed"))
+    guesses = ("network_cell", "largest_group", "second_group", "nearest_enemy", "usual")
+    hits = changes.select(
+        "match_id",
+        *[
+            (
+                (pl.col(name) >= 0)
+                & (
+                    (
+                        ((pl.col(name) % general.SIDE + 0.5) * general.CELL - pl.col("target_x"))
+                        ** 2
+                        + ((pl.col(name) // general.SIDE + 0.5) * general.CELL - pl.col("target_z"))
+                        ** 2
+                    ).sqrt()
+                    <= HIT_DISTANCE
+                )
+            ).alias(name)
+            for name in guesses
+        ],
+    )
+    # signed counts: the margin's draws subtract them
+    # in game order, so that the seed alone fixes the draws
+    per_game = (
+        hits.group_by("match_id")
+        .agg(pl.len().cast(pl.Int64), *[pl.col(name).sum().cast(pl.Int64) for name in guesses])
+        .sort("match_id")
+    )
+    counts = per_game["len"].to_numpy()
+    rng = np.random.default_rng(0)
+    draws = rng.integers(0, len(per_game), (1000, len(per_game)))
+    found = {"changes": int(counts.sum())}
+    best_baseline = max(guesses[1:], key=lambda name: per_game[name].sum())
+    for name in guesses:
+        values = per_game[name].to_numpy()
+        resampled = values[draws].sum(1) / counts[draws].sum(1)
+        found[name] = {
+            "hits": float(values.sum() / counts.sum()),
+            "low": float(np.quantile(resampled, 0.025)),
+            "high": float(np.quantile(resampled, 0.975)),
+        }
+    margin = (
+        per_game["network_cell"].to_numpy()[draws].sum(1)
+        - per_game[best_baseline].to_numpy()[draws].sum(1)
+    ) / counts[draws].sum(1)
+    found["best_baseline"] = best_baseline
+    found["margin"] = {
+        "points": 100 * (found["network_cell"]["hits"] - found[best_baseline]["hits"]),
+        "low": 100 * float(np.quantile(margin, 0.025)),
+        "high": 100 * float(np.quantile(margin, 0.975)),
+    }
+    return found
+
+
+def _spread(table: pl.DataFrame) -> list[dict]:
+    """The effective cells of the destinations at steps with new orders, players' and
+    the network's, by army metal."""
+    labels = [f"{low}-{high}" for low, high in itertools.pairwise(ARMY_BANDS)]
+    labels.append(f">{ARMY_BANDS[-1]}")
+    return (
+        table.filter(pl.col("reordered"))
+        .with_columns(band=pl.col("army_metal").cut(list(ARMY_BANDS[1:]), labels=labels))
+        .group_by("band")
+        .agg(
+            pl.len().alias("steps"),
+            pl.col("players_cells_effective").median().alias("players"),
+            pl.col("network_cells_effective").median().alias("network"),
+        )
+        .sort("band")
+        .with_columns(pl.col("band").cast(pl.String))
+        .to_dicts()
+    )
+
+
+if __name__ == "__main__":
+    main()
