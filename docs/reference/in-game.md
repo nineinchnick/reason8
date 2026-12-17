@@ -1327,7 +1327,11 @@ comes from the export's position lines, every second, as the training reads
 it. When an enemy enters sight, the general starts with the entry position and
 full health until it has a reading from this stretch of sight. The frame when
 a commander leaves sight determines the age of its last sighting. The position
-on that frame is already hidden.
+on that frame is already hidden. An enemy that leaves sight and then radar is
+remembered where its blip last showed, at its last position line or snapshot,
+as a player who watched the blip remembers it. The library's blip is off by
+the engine's radar error, the queries' by an error they draw themselves, so
+the two places can still differ by up to twice that error.
 
 The check fails when a channel differs beyond its group's limit, in metal or
 counts, not in the logarithms the network reads. The export holds own and
