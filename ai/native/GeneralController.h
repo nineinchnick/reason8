@@ -17,11 +17,12 @@
  *      (GeneralInputs.h's Assign); every unit not in its cell, and not on its
  *      way there with the order it was given, gets an attack-move (FIGHT) to
  *      the cell's centre, all in one gesture: one action of the budget
- *      through the governor (ArmyControl::Give). Only eight-class
+ *      through the governor (ArmyControl::Give). Only nine-class
  *      models place scouts.
  *
  * A second labelled stopgap, `clamp_game_time` (on unless turned off), reads
- * any time after 18:00, the last moment of the training, as 18:00.
+ * time after 18:00 as 18:00 for models trained only up to that minute.
+ * Models trained on whole games always read the actual time.
  *
  * The events (docs/reference/event-file.md): `general_models`, a
  * `general_decision` for each moment, `general_gesture_resolved` when the

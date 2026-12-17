@@ -1300,8 +1300,8 @@ answers to threats are off in this mode; the pings to the team are not.
 ### Placing the army by class
 
 With `bot build --army-general MODEL` and `army_control=general`, the network
-predicts where each class will stand in 60 seconds. Seven-class models leave
-scouts alone. With `pack --placed-classes 8`, the network also places scouts
+predicts where each class will stand in 60 seconds. Eight-class models leave
+scouts alone. With `pack --placed-classes 9`, the network also places scouts
 once the player holds at least one non-scout army unit. Both layouts count
 scouts separately from the player's army in the inputs and the combined army
 score. The retreat trees do not rate scouts. Every 30 seconds and after events
@@ -1316,14 +1316,18 @@ damage and second-tier share, the incomes, and each cell's height, water and
 passable ground. Fighters are a class of their own. The manifest lists the
 channels the network reads; the library computes them all and passes those. A
 general of a model trained on whole games (`last_frame` null in its settings)
-reads the game time as it is; an older one keeps the time input at 18:00
-unless `clamp_game_time=off`.
+reads the game time as it is. This includes training with `--late-share` or
+`--last-minute 0`. The default training stops at 18:00. Its model caps the
+time input there unless `clamp_game_time=off`.
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by
 channel, for the channels the folder's network reads. A mobile unit's health
 comes from the export's position lines, every second, as the training reads
-it; a unit with no line yet counts as at full health.
+it. When an enemy enters sight, the general starts with the entry position and
+full health until it has a reading from this stretch of sight. The frame when
+a commander leaves sight determines the age of its last sighting. The position
+on that frame is already hidden.
 
 The check fails when a channel differs beyond its group's limit, in metal or
 counts, not in the logarithms the network reads. The export holds own and
@@ -1331,20 +1335,23 @@ allied units and buildings as the library sees them, so they may differ by at
 most 10% of a channel's values. What the export rebuilds from its 5 s samples
 (the enemy seen and remembered, hurt units, damage, wrecks and the events) may
 differ by 80%, the flags of one moment in 15% of the moments. A channel must
-differ in more than 5% of the moments to fail by its values; one the queries
-leave empty fails whatever the library has. In the four games of the second
-confirmation and one played with the build that has this check, over a whole
-game, a team's sampled channels differed by up to 71% (remembered radar
-blips), 58% (damage to its own army) and 21% (lost metal): the network plays
-on those inputs as the library sees them, and learned them as the export
-samples them. The library holds 17% to 60% fewer remembered blips than the
-export, by game, so the gap there is one-sided and its cause is not yet known.
-The limit on the sampled channels catches most of them doubled (85% or more),
-but not tower and anti-air reach or remembered towers and anti-air doubled
-(64% to 70%), nor any channel 70% too high: it guards against a change that
-parts the two further, and is to be tightened once the library reads the same
-5 s samples. Three of the 40 teams failed: one on its losses, two on a fusion
-reactor on a cell's edge (its own energy buildings 43%, an ally's 11%).
+differ in more than 5% of the moments to fail by its values. If the queries
+leave a channel empty, any difference fails. The check also fails for a
+non-finite reading or a team with logged grids but no matching moments.
+
+The original comparison of four confirmation games and one smoke game used the
+queries from the frozen model's training. The largest sampled differences were
+71% for remembered radar contacts, 58% for damage to the player's army and 21%
+for lost metal. The library held 17% to 60% fewer remembered contacts per
+game. Training used the hidden type of a radar-only structure to keep it in
+memory. New examples forget every contact of unknown type after two minutes,
+as the library does. The limit on the sampled channels catches most of them
+doubled (85% or more), but not tower and anti-air reach or remembered towers
+and anti-air doubled (64% to 70%), nor any channel 70% too high: it guards
+against a change that parts the two further, and is to be tightened once the
+library reads the same 5 s samples. Three of the 40 teams failed: one on its
+losses, two on a fusion reactor on a cell's edge (its own energy buildings
+43%, an ally's 11%).
 
 Two of the differences are faults of the library, not of the sampling. The
 library places a unit at the middle of its body, which the engine's interface
@@ -1355,13 +1362,15 @@ as lost only when a weapon is named. The training counts it as lost when an
 enemy hit it in the 30 seconds before, as for a shot-down aircraft that
 crashes.
 
-For a new scout model, use `tools.army_general_data` to build examples in a
-fresh directory. Each game records a hash of the unit classes, metal costs and
-extractor flags used by the training queries. Packing checks that all games
-agree. Export checks the same values against the trained model. If the army
-table lives outside `army_v5`, pass its `unit_classes.parquet` to
-`tools.export_army_general --unit-classes`. Older checkpoints without scouts
-and without a hash still use the default table.
+Build examples in a fresh directory with `tools.army_general_data`. Packing
+checks that the extraction window and unit classes match across games.
+Training checks the unit classes again when resuming from a checkpoint.
+Rebuild old examples with no window recorded and repack splits with the old
+channel layout. For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
+`tools.export_army_general`. This table includes the fighter class the general
+learned. The
+[training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings)
+shows how to use it across several data sources.
 
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least

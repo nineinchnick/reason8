@@ -86,28 +86,68 @@ The screen results above apply to the existing models.
   army counts. Restricting attacker positions to active structures also
   corrected movement and order labels. No death label changed in these games.
 
-## Reproduce the models
+## Train with the same games and settings
 
-The general's game lists are kept with the model, in
-`data/models/army_general_v4/games/` (`train.txt`, `validation.txt`), with its
-training history. Build each split's examples in a fresh directory; for games
-in separate tables, repeat extraction with `--policy` and `--army` and the
-matching subset of IDs. The packer reads all completed games in each split.
-The retreat extract uses the frozen clean game table with 2,174 state exports
-in format 8.
+**The frozen `army_general_v4` predates the ownership, sight and radar
+corrections.** Rebuilding examples gives a new training set. A transferred
+unit now contributes to one player at a time. Only the player who owned the
+unit at completion supplies its first destination. The general uses the
+position where an enemy entered sight until the next visible sample. It
+forgets contacts of unknown type two minutes after they leave radar.
+
+Use a fresh `GAMES` directory. Of the 3,309 training games in the model's
+list, `policy_v2` covers 1,180 and `policy_v2-v5` covers another 558. The last
+1,571 need state exports and the general's clean game table (`CLEAN`). All 137
+validation games are in `policy_v2`. Start with that table so all three
+extractions share the unit kinds it generates.
 
 ```sh
+D=${REASON8_DATA_DIR:-data}
+CLEAN="$D/scratch/general-inputs/clean_games"
+EXTRA="$D/scratch/army-general/extra/army_extra"
+LISTS="$D/models/army_general_v4/games"
+mkdir GAMES
+uv run python - "$D" "$LISTS" <<'PYTHON'
+import sys
+from pathlib import Path
+
+import polars as pl
+
+data, lists = map(Path, sys.argv[1:])
+remaining = set(map(int, (lists / "train.txt").read_text().split()))
+for table in ("policy_v2", "policy_v2-v5"):
+    games = pl.read_parquet(data / "datasets" / table / "games.parquet")
+    ids = remaining.intersection(games.filter(pl.col("split") == "train")["match_id"])
+    Path(f"GAMES/{table}.txt").write_text("\n".join(map(str, sorted(ids))) + "\n")
+    remaining -= ids
+Path("GAMES/state.txt").write_text("\n".join(map(str, sorted(remaining))) + "\n")
+PYTHON
+
 uv run python -m tools.army_general_data GAMES --whole-games --split train \
-    --matches $(cat train.txt)
+    --matches $(cat GAMES/policy_v2.txt)
+uv run python -m tools.army_general_data GAMES --whole-games --split train \
+    --policy "$D/datasets/policy_v2-v5" --army "$EXTRA" \
+    --matches $(cat GAMES/policy_v2-v5.txt)
+uv run python -m tools.army_general_data GAMES --whole-games --split train \
+    --policy "$D/datasets/policy_v2-v5" --army "$EXTRA" --from-state "$CLEAN" \
+    --matches $(cat GAMES/state.txt)
 uv run python -m tools.army_general_data GAMES --whole-games --split validation \
-    --matches $(cat validation.txt)
-uv run python -m tools.army_general_train pack GAMES PACKED --placed-classes 9
+    --matches $(cat "$LISTS/validation.txt")
+uv run python -m tools.army_general_train pack GAMES PACKED \
+    --placed-classes 9 --last-losing-minute 18
 uv run python -m tools.army_general_train fit PACKED RUN --width 128 --blocks 10 \
     --steps 24032 --checks 8 --seed 0 --emd 0.9 --home 0.3 --without heading \
     --births 0.5 --late-share 0.39 --checkpoint STATE
-uv run python -m tools.export_army_general GENERAL --run RUN --packed PACKED
+uv run python -m tools.export_army_general GENERAL --run RUN --packed PACKED \
+    --unit-classes GAMES/unit_kinds.parquet
+```
+
+The retreat extract uses a separate frozen clean game table with 2,174 state
+exports in format 8. Here `RETREAT_CLEAN` names its directory.
+
+```sh
 uv run python -m tools.learned_retreat_data players DATA/players-all \
-    --clean-games CLEAN/games.parquet
+    --clean-games RETREAT_CLEAN/games.parquet
 uv run python -m tools.learned_retreat_train DATA --general GENERAL --out MODEL
 ```
 
