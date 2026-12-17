@@ -12,6 +12,7 @@ from reason8.army.general_data import (
     SETTINGS,
     unit_classes_sha256,
 )
+from tools import army_general_data
 from tools import army_general_train as train
 from tools import export_army_general as export
 
@@ -194,7 +195,15 @@ def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, m
     for name in ("train/1", "validation/2", "validation/3"):
         _write_game(games / name)
         (games / name / "done.json").write_text(
-            json.dumps({"unit_classes_sha256": "abc", "whole_games": True})
+            json.dumps(
+                {
+                    "unit_classes_sha256": "abc",
+                    "whole_games": True,
+                    "extraction_sha256": army_general_data.extraction_sha256(),
+                    "inputs_sha256": "test",
+                    "outputs": army_general_data.output_sizes(games / name),
+                }
+            )
         )
 
     train.pack(games, packed, placed_classes=len(general.PLACED_CLASSES), first=first)
@@ -406,6 +415,9 @@ def test_export_preserves_the_training_window(last_minute, late_share, last_fram
 def small_training(tmp_path, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     _flat_ground(monkeypatch)
+    (tmp_path / "pack.json").write_text(
+        json.dumps({"extraction_sha256": army_general_data.extraction_sha256()})
+    )
     for match in (1, 2):
         _write_game(tmp_path / str(match))
     spots = pl.DataFrame({"map": ["All That Glitters"], "x": [400], "z": [400]})
@@ -443,3 +455,26 @@ def test_a_completed_checkpoint_cannot_relabel_the_model_after_repacking(small_t
         np.save(tmp_path / split / "arrays/unit_classes_sha256.npy", "changed")
     with pytest.raises(ValueError, match="checkpoint unit classes differ"):
         train.main(small_training)
+
+
+def test_a_checkpoint_cannot_resume_on_other_games_with_the_same_classes(small_training, tmp_path):
+    train.main(small_training)
+    manifest = tmp_path / "pack.json"
+    changed = json.loads(manifest.read_text())
+    changed["examples_sha256"] = "changed"
+    manifest.write_text(json.dumps(changed))
+    with pytest.raises(ValueError, match="packed examples changed"):
+        train.main(small_training)
+
+
+def test_packing_refuses_examples_from_before_the_visibility_fix(tmp_path):
+    for name in ("train/1", "validation/2"):
+        game = tmp_path / name
+        game.mkdir(parents=True)
+        (game / "done.json").write_text(
+            json.dumps({"unit_classes_sha256": "abc", "whole_games": True})
+        )
+    with pytest.raises(ValueError, match="stale or incomplete"):
+        train.pack(
+            tmp_path, tmp_path / "packed", placed_classes=len(general.PLACED_CLASSES), first=None
+        )

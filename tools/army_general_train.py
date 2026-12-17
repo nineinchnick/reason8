@@ -11,6 +11,7 @@ where new units are sent at birth too, with that weight in the loss.
 """
 
 import argparse
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ import torch
 
 from reason8 import paths
 from reason8.army import general
+from tools import army_general_data
 
 
 def main(argv=None):
@@ -117,14 +119,30 @@ def pack(
     first: Path | None,
     last_losing_minute: float | None = None,
 ) -> None:
+    recipe = army_general_data.extraction_sha256()
+    provenance = hashlib.sha256()
+    stale = []
     hashes = set()
     windows = set()
 
     def completed(split: str) -> list[int]:
         matches = []
-        for marker in (games / split).glob("*/done.json"):
+        for directory in sorted((games / split).iterdir()):
+            if not directory.is_dir():
+                continue
+            marker = directory / "done.json"
+            if not marker.is_file():
+                raise ValueError(f"{directory}: incomplete extraction")
             matches.append(int(marker.parent.name))
             metadata = json.loads(marker.read_text())
+            provenance.update(f"{split}/{directory.name}".encode())
+            provenance.update(metadata.get("inputs_sha256", "").encode())
+            if (
+                metadata.get("extraction_sha256") != recipe
+                or not metadata.get("inputs_sha256")
+                or metadata.get("outputs") != army_general_data.output_sizes(marker.parent)
+            ):
+                stale.append(marker)
             hashes.add(metadata.get("unit_classes_sha256", ""))
             windows.add(metadata.get("whole_games"))
         return sorted(matches)
@@ -147,6 +165,10 @@ def pack(
         raise ValueError(f"{games}: unit classes differ between games")
     if len(windows) != 1 or None in windows:
         raise ValueError(f"{games}: mixed or unknown extraction windows, rebuild the examples")
+    if set(splits["train"]).intersection(validation):
+        raise ValueError(f"{games}: training and validation games overlap")
+    if stale:
+        raise ValueError(f"{stale[0]}: stale or incomplete examples, rebuild before packing")
     classes_hash = hashes.pop()
     if not classes_hash and placed_classes == len(general.PLACED_CLASSES):
         raise ValueError(
@@ -154,6 +176,8 @@ def pack(
         )
 
     spots = pl.read_parquet(paths.data_dir() / "datasets" / "policy_v2" / "metal_spots.parquet")
+    manifest = packed / "pack.json"
+    manifest.unlink(missing_ok=True)
     for name, matches in splits.items():
         source = "train" if name == "train" else "validation"
         started = time.monotonic()
@@ -169,6 +193,17 @@ def pack(
         )
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
+    description = {
+        "extraction_sha256": recipe,
+        "examples_sha256": provenance.hexdigest(),
+        "whole_games": windows.pop(),
+        "unit_classes_sha256": classes_hash,
+        "placed_classes": placed_classes,
+        "last_losing_minute": last_losing_minute,
+        "splits": splits,
+    }
+    manifest.write_text(json.dumps(description, indent=2) + "\n")
+
 
 def training_arguments(arguments) -> dict:
     """The arguments of `fit` that decide what it trains: all but where it keeps its
@@ -181,6 +216,14 @@ def training_arguments(arguments) -> dict:
 
 
 def fit(arguments) -> None:
+    manifest = arguments.packed / "pack.json"
+    if (
+        not manifest.is_file()
+        or json.loads(manifest.read_text()).get("extraction_sha256")
+        != army_general_data.extraction_sha256()
+    ):
+        raise ValueError(f"{arguments.packed}: incomplete or obsolete pack, rebuild the examples")
+    pack_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
@@ -237,6 +280,8 @@ def fit(arguments) -> None:
             raise ValueError(
                 f"{arguments.checkpoint}: checkpoint unit classes differ or are unknown"
             )
+        if saved.get("pack_sha256") != pack_hash:
+            raise ValueError(f"{arguments.checkpoint}: packed examples changed")
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         schedule.load_state_dict(saved["schedule"])
@@ -294,12 +339,14 @@ def fit(arguments) -> None:
                 "resumed": resumed,
                 "arguments": training,
                 "unit_classes_sha256": train.unit_classes_sha256,
+                "pack_sha256": pack_hash,
             }
             torch.save(state, arguments.checkpoint.with_suffix(".tmp"))
             arguments.checkpoint.with_suffix(".tmp").replace(arguments.checkpoint)
     arguments.run.mkdir(parents=True, exist_ok=True)
     settings = {
         "placed_classes": placed_classes,
+        "pack_sha256": pack_hash,
         "unit_classes_sha256": train.unit_classes_sha256,
         "width": arguments.width,
         "blocks": arguments.blocks,
