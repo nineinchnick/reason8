@@ -1155,6 +1155,17 @@ private:
 	std::vector<Start> starts;
 };
 
+inline bool ValidLogShares(std::span<const float> logShares, std::span<const std::uint8_t> onMap)
+{
+	for (std::size_t index = 0; index < logShares.size(); ++index) {
+		const float value = logShares[index];
+		if (onMap[index % CELLS] ? !std::isfinite(value) : value != -std::numeric_limits<float>::infinity()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* The share of the army's metal per cell the general wants. */
 inline std::array<float, CELLS> Shares(const float* logShares, const StaticPlanes& map)
 {

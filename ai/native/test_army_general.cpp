@@ -5,7 +5,7 @@
  * tests/models/army_general, a small random network; give it the folder of a
  * real export to check that one too:
  *
- *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v2
+ *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v4
  *
  * ONNX Runtime must give PyTorch's log-shares within the manifest's
  * tolerance, relative to values above one. It reports what one decision of
@@ -538,6 +538,22 @@ void TestArrivals()
 	EXPECT(fresh.Snapshot(450, {{2, 2, 900.f, 400}}).empty());
 }
 
+void TestInvalidPredictions()
+{
+	std::vector<std::uint8_t> onMap(CELLS, 1);
+	onMap.back() = 0;
+	std::vector<float> predictions(2 * CELLS, -1.f);
+	predictions[CELLS - 1] = predictions.back() = -std::numeric_limits<float>::infinity();
+	EXPECT(ValidLogShares(predictions, onMap));
+	predictions[CELLS] = std::numeric_limits<float>::quiet_NaN();
+	EXPECT(!ValidLogShares(predictions, onMap));
+	predictions[CELLS] = -std::numeric_limits<float>::infinity();
+	EXPECT(!ValidLogShares(predictions, onMap));
+	predictions[CELLS] = -1.f;
+	predictions.back() = 0.f;
+	EXPECT(!ValidLogShares(predictions, onMap));
+}
+
 void TestShares()
 {
 	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
@@ -816,6 +832,7 @@ int main(int argc, char** argv)
 	TestEnemyStarts();
 	TestMoments();
 	TestArrivals();
+	TestInvalidPredictions();
 	TestShares();
 	TestPlaces();
 	TestMatch();

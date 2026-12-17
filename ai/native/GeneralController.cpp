@@ -673,6 +673,10 @@ private:
 			}
 			return false;
 		}
+		if (!ValidLogShares(outputs[0], onMap)) {
+			error = "invalid log_shares values for the map";
+			return false;
+		}
 		shares = std::move(outputs[0]);
 		return true;
 	}
