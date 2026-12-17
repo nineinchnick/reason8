@@ -657,15 +657,16 @@ hurt
 
 remembered
 : Enemy units the ally team saw before and does not see now, at the place it
-  last saw them: every structure, and mobile units for 2 minutes. `unit_id`,
-  `type` and `class` (unknown unless the unit was once in sight), `x`, `z`
-  (with radar's error when last seen on radar only), `age` (frames since last
-  seen), `moves` (true unless once in sight). Rebuilt from the `sight`
-  timeline: a unit destroyed while the team saw it is not remembered, one
-  destroyed out of sight still is, as a player would, until in games of format
-  8 the coverage grid shows the team the place of a destroyed structure again
-  (sampled every 5 s at the middle of squares of 192 map units on the slice's
-  maps).
+  last saw them: every structure it once had in sight, and mobile units and
+  units seen on radar only for 2 minutes, since a blip does not show whether
+  it stands still. `unit_id`, `type` and `class` (unknown unless the unit was
+  once in sight), `x`, `z` (with radar's error when last seen on radar only),
+  `age` (frames since last seen), `moves` (true unless once in sight). Rebuilt
+  from the `sight` timeline: a unit destroyed while the team saw it is not
+  remembered, one destroyed out of sight still is, as a player would, until in
+  games of format 8 the coverage grid shows the team the place of a destroyed
+  structure again (sampled every 5 s at the middle of squares of 192 map units
+  on the slice's maps).
 
 `pad` makes arrays of shape (rows, entities) with a `<group>_mask`, keeping
 the entities nearest the given centre up to 256 per group (64 hurt events, 128

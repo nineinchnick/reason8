@@ -158,7 +158,8 @@ group by all;
 
 -- The stretches an ally team remembers each enemy: a unit that moves for
 -- `remember_mobile_frames` after it was last seen, a structure until the team sees that
--- it is gone.
+-- it is gone. Only a structure the team had in sight is known to stand: one seen on
+-- radar only is a blip, remembered as long as a unit that moves.
 create or replace temp table remembered_stretches as
 select
     unit.match_id,
@@ -167,8 +168,12 @@ select
     unit.unseen_from as remembered_from,
     least(
         unit.unseen_until,
-        if(unit.moves, unit.last_seen_frame + getvariable('remember_mobile_frames') + 1, null),
-        seen_gone.seen_gone_frame
+        if(
+            unit.moves or not known_to_stand,
+            unit.last_seen_frame + getvariable('remember_mobile_frames') + 1,
+            null
+        ),
+        if(known_to_stand, seen_gone.seen_gone_frame, null)
     ) as remembered_until,
     unit.last_seen_frame,
     unit.type,
@@ -194,7 +199,13 @@ left join sight_ends_in_sight
     on sight_ends_in_sight.match_id = unit.match_id
     and sight_ends_in_sight.ally_team = unit.ally_team
     and sight_ends_in_sight.unit_id = unit.unit_id
-    and sight_ends_in_sight.until_frame = unit.last_seen_frame;
+    and sight_ends_in_sight.until_frame = unit.last_seen_frame,
+lateral (
+    select
+        not unit.moves
+        and coalesce(first_sightings.first_sighted_frame <= unit.last_seen_frame, false)
+        as known_to_stand
+);
 
 -- The remembered enemies of every moment. The team knows the type of a unit it once had
 -- in sight, and that it stands still; a unit last seen on radar only is remembered where

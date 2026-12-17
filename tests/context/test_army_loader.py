@@ -15,7 +15,7 @@ SPOTS = pl.DataFrame(
 
 def timelines() -> dict[str, pl.DataFrame]:
     """A tiny game: team 0 (ally team 0) with two army units and a structure, team 1 (ally
-    team 1) with a raider seen from frame 10 to 100 and a structure seen once."""
+    team 1) with a raider seen from frame 10 to 100 and a structure seen once, on radar."""
     units = [
         {"unit_id": 1, "unit_def": "armpw", "team": 0, "x": 100, "z": 100, "moves": True},
         {"unit_id": 2, "unit_def": "armpw", "team": 0, "x": 120, "z": 100, "moves": True},
@@ -99,8 +99,11 @@ def test_loader_army_orders_hurt_and_memory():
     structure = remembered[8]
     assert later.remembered["class"][structure] == -1  # seen on radar only
 
+    # the structure seen on radar only is a blip, forgotten as a raider is
+    assert 8 in game.at(20 + 120 * SECOND, 0).remembered["unit_id"].tolist()
+    assert 8 not in game.at(21 + 120 * SECOND, 0).remembered["unit_id"].tolist()
     gone = game.at(100 + 121 * SECOND, 0)
-    assert gone.remembered["unit_id"].tolist() == [8]  # the raider is forgotten
+    assert gone.remembered["unit_id"].size == 0  # the raider too
 
     batch = pad([during, later], centres=[(0.0, 0.0), None])
     assert batch["army_mask"].shape == (2, 2)
@@ -158,7 +161,11 @@ def test_radar_blips_show_only_what_radar_tells():
 def test_a_structure_destroyed_out_of_sight_is_forgotten_once_its_place_is_seen():
     vocabulary = ["armpw", "armsolar", "corak", "corsolar", "<radar>"]
     found = timelines()
-    # the solar seen on radar (990, 990) dies at 200; ally team 0 sees its square at 300
+    # the solar at (990, 990), here in sight, dies at 200; ally team 0 sees its square at
+    # 300 (one seen on radar only is a blip and forgotten as a unit that moves)
+    found["sight"] = found["sight"].with_columns(
+        pl.when(pl.col("unit_id") == 8).then(pl.lit("los")).otherwise("sense").alias("sense")
+    )
     found["units"] = found["units"].with_columns(
         pl.when(pl.col("unit_id") == 8)
         .then(200)
