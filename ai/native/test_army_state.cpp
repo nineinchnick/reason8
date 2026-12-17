@@ -121,6 +121,17 @@ void TestHurt()
 	EXPECT(recent.size() == 2 && recent[0].frame == 990);
 	EXPECT(log.Recent(990 + army::RECENT_HURT).size() == 1);
 	EXPECT(log.Recent(989).empty());
+
+	// a loss with no destroyer named counts when an enemy hurt the unit within
+	// HIT_BEFORE, the loss itself not being a hurt
+	EXPECT(log.HurtWithin(7, 1000 + army::HIT_BEFORE) && !log.HurtWithin(7, 1001 + army::HIT_BEFORE));
+	event.frame = 1500;
+	event.unitId = 9;
+	event.how = HurtEvent::LOST;
+	log.Add(event);
+	EXPECT(!log.HurtWithin(9, 1500));
+	log.Forget(7);
+	EXPECT(!log.HurtWithin(7, 1000));
 }
 
 GivenCommand Move(int unitId, float x, float z)

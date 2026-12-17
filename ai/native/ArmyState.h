@@ -80,6 +80,10 @@ constexpr float THREAT_REACH = NEAR_BASE;
 constexpr float AROUND_THREAT = 1000.f;
 /* Own units hurt this recently are among the inputs. */
 constexpr int RECENT_HURT = 30 * SECOND;
+/* A unit destroyed with no destroyer named, crashed or blown up by its owner, is
+ * lost to the enemy when an enemy hurt it this recently
+ * (reason8.analysis.army.HIT_BEFORE). */
+constexpr int HIT_BEFORE = 30 * SECOND;
 /* A mobile enemy unit is remembered this long after it left sight and radar; a
  * structure as long as the game lasts. */
 constexpr int REMEMBER_MOBILE = 120 * SECOND;
@@ -326,6 +330,10 @@ public:
 
 	void Add(const HurtEvent& event)
 	{
+		if (event.how != HurtEvent::LOST) {
+			int& last = lastHurt[event.unitId];
+			last = std::max(last, event.frame);
+		}
 		const auto at = std::upper_bound(recent.begin(), recent.end(), event.frame,
 			[](int frame, const HurtEvent& other) { return frame < other.frame; });
 		recent.insert(at, event);
@@ -340,6 +348,15 @@ public:
 	{
 		hitBy.erase(unitId);
 		lastHealth.erase(unitId);
+		lastHurt.erase(unitId);
+	}
+
+	/* Whether an enemy hurt the unit within HIT_BEFORE before `frame`, as
+	 * reason8.analysis.army.lost_to_the_enemy asks of a loss with no destroyer. */
+	bool HurtWithin(int unitId, int frame) const
+	{
+		const auto last = lastHurt.find(unitId);
+		return last != lastHurt.end() && frame - last->second <= army::HIT_BEFORE;
 	}
 
 	/* The events of the last RECENT_HURT up to `frame`, as ArmyGame.at keeps them. */
@@ -364,6 +381,7 @@ private:
 	};
 	std::unordered_map<int, std::set<int>> hitBy;
 	std::unordered_map<int, Health> lastHealth;
+	std::unordered_map<int, int> lastHurt;  // the frame of a unit's last hit or damage by an enemy
 	std::deque<int> damageWritten;
 	std::deque<HurtEvent> recent;
 };

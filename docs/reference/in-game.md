@@ -1378,14 +1378,13 @@ library reads the same 5 s samples. Three of the 40 teams failed: one on its
 losses, two on a fusion reactor on a cell's edge (its own energy buildings
 43%, an ally's 11%).
 
-Two of the differences are faults of the library, not of the sampling. The
+One of the differences is a fault of the library, not of the sampling. The
 library places a unit at the middle of its body, which the engine's interface
 for AIs gives, where the export and the training place it at its base, which
 the state widget reads: a structure exactly on a cell's edge can fall into the
-next cell. The library also counts a unit destroyed without a named attacker
-as lost only when a weapon is named. The training counts it as lost when an
-enemy hit it in the 30 seconds before, as for a shot-down aircraft that
-crashes.
+next cell. A unit destroyed without a named attacker, such as a shot-down
+aircraft that crashes, counts as lost in the library as in the training: when
+an enemy hurt it in the 30 seconds before.
 
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and
