@@ -191,7 +191,7 @@ def building_kind(unit) -> str | None:
         return "extractors"
     if task in ("factory", "nano"):
         return "production"
-    if task == "defence":
+    if task == "defence" and classes.unit_class(unit)[0] == classes.DEFENCE:
         group = str(unit.custom.get("unitgroup") or "")
         return "antiair" if group == "aa" else "towers"
     return None
@@ -260,3 +260,21 @@ def _last_place(queue: list, commands: frozenset) -> tuple[float | None, float |
         if order["command"] in commands and len(params) >= 3:
             return float(params[0]), float(params[2])
     return None, None
+
+
+def cached_general_kinds(
+    path: Path, unit_classes: pl.DataFrame, *, content: Path, games: Iterable[str]
+) -> pl.DataFrame:
+    versions = sorted(set(games))
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(json.dumps(versions).encode())
+    digest.update(unit_classes.sort("unit_def").write_json().encode())
+    signature = digest.hexdigest()
+    if path.exists():
+        if pl.read_parquet_metadata(path).get("reason8.kinds") != signature:
+            raise ValueError(f"{path}: unit kinds changed or unknown, use a fresh directory")
+        return pl.read_parquet(path)
+    kinds = general_kinds(unit_classes, content, versions)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kinds.write_parquet(path, metadata={"reason8.kinds": signature})
+    return kinds

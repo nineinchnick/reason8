@@ -430,6 +430,11 @@ def test_buildings_are_told_apart_by_what_builds_them():
         "production"
     )
     assert general_data.building_kind(unit(weapondefs={"gun": {}})) == "towers"
+    interceptor = {"interceptor": 1, "range": 72000}
+    assert general_data.building_kind(unit(weapondefs={"shield": interceptor})) is None
+    assert (
+        general_data.building_kind(unit(weapondefs={"shield": interceptor, "gun": {}})) == "towers"
+    )
     anti_air = unit(weapondefs={"gun": {}}, customparams={"unitgroup": "aa"})
     assert general_data.building_kind(anti_air) == "antiair"
     assert general_data.building_kind(unit(speed=50, weapondefs={"gun": {}})) is None
@@ -462,3 +467,25 @@ def test_whole_games_cannot_reuse_a_short_or_unmarked_extraction(tmp_path, monke
     )
     with pytest.raises(ValueError, match="extraction window changed or unknown"):
         army_general_data.main([str(tmp_path), "--whole-games"])
+
+
+def test_cached_kinds_require_the_same_ranges_and_game_versions(tmp_path, monkeypatch):
+    monkeypatch.setattr(general_data, "game_unit_defs", lambda content, version: {})
+    classes = pl.DataFrame(
+        {
+            "unit_def": ["armamd"],
+            "class": ["structure"],
+            "detail": [None],
+            "metal": [1500],
+            "extractor": [False],
+            "range": [0.0],
+        }
+    )
+    path = tmp_path / "unit_kinds.parquet"
+    general_data.cached_general_kinds(path, classes, content=tmp_path, games=["game"])
+    with pytest.raises(ValueError, match="unit kinds changed"):
+        general_data.cached_general_kinds(path, classes, content=tmp_path, games=["new"])
+    with pytest.raises(ValueError, match="unit kinds changed"):
+        general_data.cached_general_kinds(
+            path, classes.with_columns(range=72000.0), content=tmp_path, games=["game"]
+        )
