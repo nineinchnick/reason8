@@ -236,7 +236,7 @@ def test_make_inputs_adds_v6_scalars_and_stay_idle_for_builders_that_can_wait(tm
     assert reclaim_unit_idx not in lab_mask
     assert reclaim_idx in ck_mask and reclaim_unit_idx in ck_mask
     assert reclaim_idx in com_mask and reclaim_unit_idx in com_mask
-    assert reclaim_idx in rez_mask and reclaim_unit_idx not in rez_mask
+    assert reclaim_idx in rez_mask and reclaim_unit_idx in rez_mask
 
 
 def test_builder_answers_follow_the_steps_order_within_a_frame():
@@ -494,7 +494,7 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
                 "commander",
                 "commander",
                 "commander",
-                "other",
+                "tower",
             ],
         }
     )
@@ -549,7 +549,8 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
                 "place_z": 200.0,
                 "area_radius": 450.0,
             },
-            # Enemy, ally, mobile-unit, and other-builder reclaims must not be reclaim_unit.
+            # Enemy, mobile-unit and ally reclaims are not reclaim_unit; a turret's
+            # reclaim of an own structure is.
             base_job | {"decision_index": 3, "batch_index": 3, "target_unit": 30},
             base_job | {"decision_index": 4, "batch_index": 4, "target_unit": 40},
             base_job | {"decision_index": 5, "batch_index": 5, "target_unit": 50},
@@ -620,7 +621,10 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
     assert edges[samples.radius_bin(450.0) - 1] <= 450.0 < edges[samples.radius_bin(450.0)]
     assert samples.radius_bin(50.0) == 0
     assert samples.radius_bin(5000.0) == samples.RADIUS_BINS - 1
-    for sample_idx in (3, 4, 5, 6):
+    assert arrays["orders_kind"][6, 0] == samples.RECLAIM_UNIT
+    assert arrays["orders_what"][6, 0] == reclaim_unit_idx
+    assert arrays["orders_target"][6, 0] == 2
+    for sample_idx in (3, 4, 5):
         assert arrays["orders_kind"][sample_idx, 0] == samples.UNRESOLVED_JOB
         assert arrays["orders_what"][sample_idx, 0] == reclaim_idx
         assert arrays["orders_target"][sample_idx, 0] == -1
