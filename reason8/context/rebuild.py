@@ -10,10 +10,8 @@ Usage::
 The steps, each built from the ones before: the decision table (`reason8.context.table`,
 context_v4), the policy table (`reason8.context.policy`, policy_v2), the neural policy's
 samples (`reason8.policy.samples`), the army table (`reason8.context.army`, army_v5) and
-the army model's samples (`reason8.army.samples`). The rebuild skips steps with a complete
-manifest. Before skipping the policy samples it also checks the player selection.
-Each step keeps the chunks it wrote so a stopped rebuild can resume. After a change to
-the army table alone, remove its outputs and the same command builds only them.
+the army model's samples (`reason8.army.samples`). Before reuse the rebuild checks
+the inputs and calculation that produced them. Use a fresh suffix for changed inputs.
 
 ``--memory`` is what the processes of a step may take together, in GB: the steps that join
 games in several processes run as many as fit in it by the peak one was measured to take
@@ -31,6 +29,7 @@ and adds those the whole games need: the samples read the definition's columns f
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import sys
@@ -39,12 +38,18 @@ from pathlib import Path
 
 import polars as pl
 
+from reason8.analysis import army as army_analysis
 from reason8.army import samples as army_samples
 from reason8.context import army, inputs_and_answers, policy
 from reason8.context import table as decision_table
-from reason8.context.sample import sample_file
+from reason8.context.rebuild_cache import MARKER, check_chunk, complete, fingerprint, finish, stale
+from reason8.context.sample import description_path, sample_file
+from reason8.game.maps import map_list_path
+from reason8.game.metal_spots import archive_name
+from reason8.headless import tables as state_tables
+from reason8.openings import clean
 from reason8.openings import dataset as openings
-from reason8.paths import data_dir
+from reason8.paths import data_dir, partition
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 
@@ -74,10 +79,6 @@ def workers_for(step: str, memory_gb: float, most: int) -> int:
     return max(1, min(most, math.floor((memory_gb - spare) / peak)))
 
 
-def complete(directory: Path) -> bool:
-    return (directory / "manifest.json").is_file()
-
-
 def names(suffix: str) -> dict[str, Path]:
     """Where each step writes, with `suffix` after every name (e.g. ``-sample``)."""
     return {
@@ -93,14 +94,16 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     found = names(args.suffix)
     decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
-    if complete(decisions):
+    sample = pl.read_parquet(args.sample)
+    inputs = decision_inputs(args, sample)
+    if complete(decisions, inputs, table=True):
         log(f"{decisions} is complete")
     else:
         workers = workers_for("decisions", args.memory, args.workers)
         log(f"building {decisions} with {workers} processes")
         decision_table.build_table(
             decisions,
-            pl.read_parquet(args.sample),
+            sample,
             source=openings.dataset_dir(),
             states=args.state_dir,
             sample_path=args.sample,
@@ -109,9 +112,14 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             workers=workers,
             log=log,
         )
-    if complete(tables):
+        finish(decisions, decision_inputs(args, sample))
+    inputs = policy_inputs(decisions, args.state_dir, sample)
+    if complete(tables, inputs, table=True):
         log(f"{tables} is complete")
     else:
+        for chunk in tables.with_name(tables.name + ".building").glob("parts/part-*"):
+            if not chunk.name.endswith(".tmp"):
+                check_chunk(chunk)
         workers = workers_for("policy", args.memory, args.workers)
         log(f"building {tables} with {workers} processes")
         policy.build_policy_table(
@@ -124,12 +132,15 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             workers=workers,
             log=log,
         )
-    if complete(cache):
+        finish(tables, policy_inputs(decisions, args.state_dir, sample))
+    inputs = sample_inputs("policy samples", tables)
+    steps = data_dir() / "scratch" / f"{cache.name}-steps"
+    if complete(cache, inputs, table=False):
         policy_samples.check_player_selection(tables, cache)
         log(f"{cache} is complete")
     else:
+        _check_samples(cache)
         workers = workers_for("policy samples", args.memory, args.workers)
-        steps = data_dir() / "scratch" / f"{cache.name}-steps"
         log(f"writing {cache} with {workers} processes (steps in {steps})")
         policy_samples.prepare(
             decisions,
@@ -138,9 +149,11 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             cache,
             workers,
             steps_dir=steps,
+            verified_chunks=True,
             log=log,
             states=args.state_dir,
         )
+        finish(cache, sample_inputs("policy samples", tables))
 
 
 def rebuild_army(args: argparse.Namespace, log) -> None:
@@ -148,18 +161,212 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
     found = names(args.suffix)
     decisions, tables = found["decisions"], found["policy"]
     out, cache = found["army"], found["army samples"]
-    if complete(out):
+    classes = data_dir() / army_analysis.OUT / "unit_classes.parquet"
+    inputs = army_inputs(tables, classes)
+    if complete(out, inputs, table=True):
         log(f"{out} is complete")
     else:
+        for chunk in out.with_name(out.name + ".building").glob("parts/*"):
+            if chunk.name.endswith(".tmp"):
+                continue
+            failed = chunk / "failed.json"
+            if not failed.is_file() or json.loads(failed.read_text()) != []:
+                raise stale(chunk, "incomplete army chunk")
+            for path in chunk.glob("*.parquet"):
+                pl.read_parquet_schema(path)
         workers = workers_for("army", args.memory, args.workers)
         log(f"building {out} with {workers} processes")
         army.build(out, data=data_dir(), policy_dir=tables, workers=workers, log=log)
-    if complete(cache):
+        # On the first build army.build creates the shared class table itself.
+        current = army_inputs(tables, classes)
+        generated = {}
+        if "classes" not in inputs and "classes" in current:
+            generated["classes"] = current.pop("classes")
+        finish(out, current, generated=generated)
+    inputs = sample_inputs("army samples", out)
+    if complete(cache, inputs, table=False):
         log(f"{cache} is complete")
     else:
+        _check_samples(cache)
         workers = workers_for("army samples", args.memory, args.workers)
         log(f"writing {cache} with {workers} processes")
         army_samples.prepare(out, decisions, cache, workers, log=log)
+        finish(cache, sample_inputs("army samples", out))
+
+
+def _check_samples(cache: Path) -> None:
+    for chunk in cache.glob("*/part-*"):
+        if not chunk.name.endswith(policy_samples.WRITING):
+            check_chunk(chunk)
+
+
+def decision_inputs(args: argparse.Namespace, sample: pl.DataFrame) -> dict[str, str]:
+    root = Path(__file__).parents[2]
+    source = openings.dataset_dir()
+    content = data_dir() / "bar"
+    replays = sample["replay_file_name"].str.strip_suffix(".sdfz")
+    days = {partition(name) for name in replays}
+    return {
+        "code": _code("decisions"),
+        "dependencies": fingerprint([root / "uv.lock"], contents=True, base=root),
+        "sample": fingerprint([args.sample, description_path(args.sample)], contents=True),
+        "definition": fingerprint(
+            [args.inputs or inputs_and_answers.default_path()], contents=True
+        ),
+        "openings": fingerprint(
+            [
+                source / "manifest.json",
+                *(source / f"{split}.parquet" for split, _ in openings.SPLITS),
+            ]
+        ),
+        "state": _state(args.state_dir, replays, ("game", "events", "resources")),
+        "replays": fingerprint(
+            path for day in days for path in (replay_tables.tables_dir() / day).glob("*.parquet")
+        ),
+        "maps": fingerprint([map_list_path()], contents=True),
+        "packages": fingerprint(
+            [
+                *content.glob("rapid/*/*/versions.gz"),
+                *content.glob("packages/*.sdp"),
+            ]
+        ),
+    }
+
+
+def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[str, str]:
+    return {
+        "code": _code("policy"),
+        "decisions": fingerprint([decisions / MARKER], contents=True),
+        "state": _state(
+            states,
+            sample["replay_file_name"].str.strip_suffix(".sdfz"),
+            (
+                "features",
+                "units",
+                "positions",
+                "reclaim",
+                "visibility",
+                "work",
+                "health",
+                "coverage",
+            ),
+        ),
+        "maps": fingerprint(
+            data_dir() / "bar" / "maps" / archive_name(name) for name in set(sample["map"])
+        ),
+    }
+
+
+def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
+    games = pl.read_parquet(tables / "games.parquet", columns=["replay"])
+    inputs = {
+        "code": _code("army"),
+        "policy": fingerprint([tables / MARKER], contents=True),
+        "games": fingerprint([clean.dataset_dir() / clean.GAMES_FILE], contents=True),
+        "state": _state(
+            decision_table.state_dir(),
+            games["replay"],
+            ("hits", "events", "damage", "visibility", *army.OUTCOME_TABLES),
+        ),
+    }
+    if classes.is_file():
+        inputs["classes"] = fingerprint([classes], contents=True)
+    return inputs
+
+
+def sample_inputs(step: str, table: Path) -> dict[str, str]:
+    files = [clean.dataset_dir() / clean.GAMES_FILE]
+    if step == "policy samples":
+        files.append(clean.dataset_dir() / clean.PLAYERS_FILE)
+    return {
+        "code": _code(step),
+        "table": fingerprint([table / MARKER], contents=True),
+        "selection": fingerprint(files, contents=True),
+    }
+
+
+def _state(directory: Path, replays: pl.Series, tables: tuple[str, ...]) -> str:
+    return fingerprint(
+        state_tables.table_path(decision_table.state_stem(directory, name), table)
+        for name in replays
+        for table in tables
+    )
+
+
+# A change to one sample writer need not invalidate hours of table joins. Each
+# step inherits the earlier steps' code and data through their completion records.
+_CODE = {
+    "decisions": (
+        "context/rebuild.py",
+        "context/rebuild_cache.py",
+        "context/table.py",
+        "context/sample.py",
+        "context/inputs_and_answers.py",
+        "context/builders.py",
+        "game/maps.py",
+        "game/positions.py",
+        "game/package.py",
+        "game/unitdefs.py",
+        "game/versions.py",
+        "headless/state.py",
+        "headless/tables.py",
+        "openings/dataset.py",
+        "openings/extract.py",
+        "paths.py",
+        "replays/replay.py",
+        "replays/tables.py",
+    ),
+    "policy": (
+        "context/policy.py",
+        "context/entities.py",
+        "context/strategy.py",
+        "game/metal_spots.py",
+    ),
+    "policy samples": (
+        "policy/samples.py",
+        "policy/sample_scalars_sql.py",
+        "policy/sql/*.sql",
+        "context/builder_measure.py",
+        "context/measure.py",
+        "context/factory_state.py",
+        "context/global_awareness.py",
+        "context/policy_loader.py",
+        "context/team_views_sql.py",
+        "context/views_sql.py",
+        "context/sql/shared/*.sql",
+        "context/sql/team_views/*.sql",
+        "models/ngram.py",
+        "openings/clean.py",
+    ),
+    "army": (
+        "context/army.py",
+        "analysis/army.py",
+        "analysis/threat_outcomes.py",
+        "analysis/player_objectives.py",
+        "analysis/unit_classes.py",
+        "evaluation/breakdown.py",
+        "openings/clean.py",
+    ),
+    "army samples": (
+        "army/samples.py",
+        "army/sample_entities.py",
+        "army/sql/sample_entities/*.sql",
+        "context/army_loader.py",
+        "context/army_views_sql.py",
+        "context/policy_loader.py",
+        "context/views_sql.py",
+        "context/sql/shared/*.sql",
+        "context/sql/army_views/*.sql",
+        "policy/samples.py",
+    ),
+}
+
+
+def _code(step: str) -> str:
+    root = Path(__file__).parents[1]
+    return fingerprint(
+        (path for pattern in _CODE[step] for path in root.glob(pattern)), contents=True, base=root
+    )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

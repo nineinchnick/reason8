@@ -77,6 +77,7 @@ from reason8.context.global_awareness import (
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
+from reason8.context.rebuild_cache import MARKER, fingerprint, record_chunk, stale, write_record
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
 from reason8.headless import tables as state_tables
 from reason8.models.ngram import START, UNKNOWN
@@ -1376,6 +1377,7 @@ def write_part(
             np.save(file, array)
     for name, text in (texts or {}).items():
         (writing / name).write_text(text)
+    record_chunk(writing)
     shutil.rmtree(out, ignore_errors=True)
     writing.rename(out)
 
@@ -1450,6 +1452,8 @@ def prepare(
     states: Path | None = None,
     content_dir: Path | None = None,
     clean_games: Path | None = None,
+    *,
+    verified_chunks: bool = False,
 ) -> dict[str, Any]:
     """Write the samples of the clean players (by the clean-games table `clean_games`, by
     default `reason8.openings.clean.dataset_dir`) of every split of the decision table
@@ -1463,8 +1467,8 @@ def prepare(
 
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
-    its `steps_dir`: the steps files there are taken as they are, and the chunks whose
-    samples are complete are kept, with their masks numbered again."""
+    its `steps_dir`. The saved steps must match the record written after the last file.
+    A verified rebuild can keep complete chunks with their original masks."""
     check_map_inputs(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
@@ -1477,7 +1481,8 @@ def prepare(
     )
     kept_games = {match_id for match_id, _ in kept_players}
     log(f"{len(kept_players)} clean players in {len(kept_games)} games")
-    if not any(scratch.glob("part-*.parquet")):
+    steps_record = scratch / "steps.json"
+    if not _steps_complete(scratch, out):
         log(f"writing the steps to {scratch}")
         load_builder_steps(
             table_dir,
@@ -1488,13 +1493,17 @@ def prepare(
             match_ids=kept_games,
             player_keys=kept_players,
         )
+        write_record(steps_record, _steps_record(scratch, out))
     parts = sorted(scratch.glob("part-*.parquet"))
     log(f"{len(parts)} steps files in {time.monotonic() - started:.0f} s")
     done = [part for part in parts if complete(out / part.stem.split("-")[1] / part.stem)]
-    for part in done:
-        renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem, late_share)
     if done:
-        log(f"{len(done)} chunks already done, their masks numbered again")
+        # A rebuild checked the exact inputs and arrays. Reconstructing masks from
+        # the steps would lose the extra rows for factories that stayed idle.
+        if not verified_chunks:
+            for part in done:
+                renumber_masks(part, inputs, out / part.stem.split("-")[1] / part.stem, late_share)
+        log(f"{len(done)} chunks already done")
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     context = multiprocessing.get_context("spawn")
     results = []
@@ -1528,6 +1537,7 @@ def prepare(
             )
     for part in parts:
         part.unlink()
+    steps_record.unlink()
     (scratch / "selection.sha256").unlink()
     scratch.rmdir()
     shutil.rmtree(out / SQL_TEMPORARY, ignore_errors=True)
@@ -1583,6 +1593,24 @@ def prepare(
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
+
+
+def _steps_complete(scratch: Path, out: Path) -> bool:
+    record = scratch / "steps.json"
+    if not record.is_file():
+        if any(scratch.glob("part-*.parquet")):
+            raise stale(scratch, "missing steps record")
+        return False
+    if json.loads(record.read_text()) != _steps_record(scratch, out):
+        raise stale(scratch, "changed or incomplete steps")
+    return True
+
+
+def _steps_record(scratch: Path, out: Path) -> dict[str, str]:
+    return {
+        "build": fingerprint([out / MARKER], contents=True),
+        "parts": fingerprint(scratch.glob("part-*.parquet")),
+    }
 
 
 def check_player_selection(

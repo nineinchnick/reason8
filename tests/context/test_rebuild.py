@@ -1,9 +1,10 @@
 """Tests for the rebuild of the tables (`reason8.context.rebuild`)."""
 
+import numpy as np
 import polars as pl
 import pytest
 
-from reason8.context import rebuild
+from reason8.context import rebuild, rebuild_cache
 from reason8.openings import clean
 from tests import synthetic
 
@@ -28,54 +29,211 @@ def test_the_policy_table_leaves_room_for_its_heaviest_chunk():
     assert largest + (workers - 1) * peak <= 19
 
 
-def test_the_decision_table_gets_the_processes_that_fit(monkeypatch, tmp_path):
-    asked = {}
-
-    def build_table(out_dir, sample, **settings):
-        asked.update(settings)
-
-    monkeypatch.setattr(rebuild.decision_table, "build_table", build_table)
-    monkeypatch.setattr(rebuild.policy_samples, "check_player_selection", lambda *args: None)
-    definition = rebuild.inputs_and_answers.InputsAndAnswers("t", [], "?", [], {}, {})
-    monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
-    monkeypatch.setattr(rebuild.pl, "read_parquet", lambda _: None)
-    monkeypatch.setattr(rebuild, "complete", lambda directory: directory.name != "context_v4-t")
+@pytest.fixture
+def pipeline(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
     parser = rebuild.argparse.ArgumentParser()
     rebuild.add_arguments(parser)
-    peak = rebuild.PEAK_GB["decisions"]
-    arguments = ["--suffix=-t", "--inputs", str(tmp_path / "inputs.json"), "--workers", "6"]
-    rebuild.rebuild_policy(parser.parse_args([*arguments, "--memory", str(3 * peak)]), print)
-    assert asked["workers"] == 3
-    rebuild.rebuild_policy(parser.parse_args([*arguments, "--memory", "1"]), print)
-    assert asked["workers"] == 1
-
-
-def test_rebuild_only_skips_cache_for_the_current_players(tmp_path, monkeypatch):
-    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
-    paths = rebuild.names("")
-    policy = paths["policy"]
-    cache = paths["policy samples"]
-    for directory in (paths["decisions"], policy, cache):
-        directory.mkdir(parents=True)
-        (directory / "manifest.json").write_text("{}")
+    args = parser.parse_args(["--suffix=-t", "--workers", "6"])
     games = pl.DataFrame(
         {"match_id": [7], "replay_file_name": ["game.sdfz"], "map": ["Map"], "split": ["train"]}
     )
-    games.write_parquet(policy / "games.parquet")
+    args.sample.parent.mkdir()
+    games.write_parquet(args.sample)
     synthetic.write_clean_games(clean.dataset_dir(), games)
+    definition = rebuild.inputs_and_answers.InputsAndAnswers("t", [], "?", [], {}, {})
+    monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
+    calls = {}
 
-    parser = rebuild.argparse.ArgumentParser()
-    rebuild.add_arguments(parser)
-    args = parser.parse_args(["--only", "policy"])
-    with pytest.raises(ValueError, match="fresh steps"):
-        rebuild.run(args)
-    assert not (cache / "selection.sha256").exists()
+    def table(out, *args, workers, **settings):
+        calls[out] = workers
+        work = out.with_name(out.name + ".building")
+        games.with_columns(replay=pl.lit("game")).write_parquet(work / "games.parquet")
+        (work / "manifest.json").write_text("{}")
+        work.rename(out)
 
-    (cache / "manifest.json").unlink()
-    rebuild.policy_samples.check_player_selection(policy, cache)
-    (cache / "manifest.json").write_text("{}")
+    def policy_samples(decisions, policy, inputs, out, workers, **settings):
+        calls[out] = workers
+        rebuild.policy_samples.check_player_selection(policy, out)
+        (out / "manifest.json").write_text("{}")
+
+    def army_samples(army, decisions, out, workers, **settings):
+        calls[out] = workers
+        (out / "manifest.json").write_text("{}")
+
+    monkeypatch.setattr(rebuild.decision_table, "build_table", table)
+    monkeypatch.setattr(rebuild.policy, "build_policy_table", table)
+    monkeypatch.setattr(rebuild.army, "build", table)
+    monkeypatch.setattr(rebuild.policy_samples, "prepare", policy_samples)
+    monkeypatch.setattr(rebuild.army_samples, "prepare", army_samples)
+    return args, rebuild.names(args.suffix), calls
+
+
+@pytest.mark.parametrize(("memory", "workers"), [(3 * rebuild.PEAK_GB["decisions"], 3), (1, 1)])
+def test_the_decision_table_gets_the_processes_that_fit(pipeline, memory, workers):
+    args, paths, calls = pipeline
+    args.memory = memory
+    args.only = "policy"
+    rebuild.run(args)
+    assert calls[paths["decisions"]] == workers
+    assert paths["army"] not in calls
+
+
+def test_rebuild_only_skips_cache_for_the_current_players(pipeline):
+    args, paths, calls = pipeline
     assert rebuild.run(args) == 0
+    assert list(calls) == list(paths.values())
+    calls.clear()
+    args.workers = 1
+    assert rebuild.run(args) == 0
+    assert not calls
 
-    synthetic.write_clean_games(clean.dataset_dir(), games, unclean=[7])
-    with pytest.raises(ValueError, match="fresh steps"):
+    synthetic.write_clean_games(clean.dataset_dir(), pl.read_parquet(args.sample), unclean=[7])
+    with pytest.raises(ValueError, match="selection"):
         rebuild.run(args)
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    ("source", "step"),
+    [
+        ("context/builders.py", "decisions"),
+        ("context/entities.py", "policy"),
+        ("context/sql/team_views/units.sql", "policy samples"),
+        ("analysis/threat_outcomes.py", "army"),
+        ("army/sql/sample_entities/01_moment_places.sql", "army samples"),
+    ],
+)
+def test_rebuild_rejects_changed_code_for_each_step(pipeline, tmp_path, source, step, monkeypatch):
+    args, paths, calls = pipeline
+    root = tmp_path / "reason8"
+    monkeypatch.setattr(rebuild, "__file__", str(root / "context" / "rebuild.py"))
+    path = root / source
+    path.parent.mkdir(parents=True)
+    path.write_text("before")
+    rebuild.run(args)
+    calls.clear()
+    path.write_text("after!")
+    with pytest.raises(ValueError, match=rf"{paths[step].name}.*code"):
+        rebuild.run(args)
+    assert not calls
+
+
+@pytest.mark.parametrize("step", rebuild.PEAK_GB)
+def test_rebuild_rejects_missing_or_changed_files_even_with_a_manifest(pipeline, step):
+    args, paths, _ = pipeline
+    rebuild.run(args)
+    directory = paths[step]
+    if step.endswith("samples"):
+        (directory / "manifest.json").write_text('{"samples": {}}')
+    else:
+        (directory / "games.parquet").unlink()
+    with pytest.raises(ValueError, match=rf"{directory.name}.*output files"):
+        rebuild.run(args)
+
+
+@pytest.mark.parametrize(
+    ("dependency", "step"),
+    [
+        ("models/whole_game/inputs_and_answers_v2.json", "decisions"),
+        ("datasets/openings_v2/train.parquet", "decisions"),
+        ("tables/date=unknown/unknown.commands.parquet", "decisions"),
+        ("state-v8/date=unknown/game.events.parquet", "decisions"),
+        ("state-v8/date=unknown/game.visibility.parquet", "policy"),
+        ("state-v8/date=unknown/game.hits.parquet", "army"),
+        ("answering/unit_classes.parquet", "army"),
+    ],
+)
+def test_new_source_files_invalidate_the_first_step_that_reads_them(
+    pipeline, tmp_path, dependency, step
+):
+    args, paths, _ = pipeline
+    rebuild.run(args)
+    path = tmp_path / dependency
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.touch()
+    with pytest.raises(ValueError, match=rf"{paths[step].name}.*changed rebuild inputs"):
+        rebuild.run(args)
+
+
+def test_partial_build_checks_inputs_before_reusing_chunks(tmp_path):
+    out = tmp_path / "decisions"
+    work = tmp_path / "decisions.building"
+    assert not rebuild_cache.complete(out, {"sample": "first"}, table=True)
+    (work / "roles.json").write_text("[]")
+    assert not rebuild_cache.complete(out, {"sample": "first"}, table=True)
+    with pytest.raises(ValueError, match="sample"):
+        rebuild_cache.complete(out, {"sample": "changed"}, table=True)
+    (work / rebuild_cache.MARKER).unlink()
+    with pytest.raises(ValueError, match="missing or invalid rebuild.json"):
+        rebuild_cache.complete(out, {"sample": "first"}, table=True)
+
+
+def test_sample_chunk_checks_every_array_on_resume(tmp_path):
+    assert not rebuild_cache.complete(tmp_path, {}, table=False)
+    part = tmp_path / "train" / "part-0000"
+    arrays = {"first": np.arange(2), rebuild.policy_samples.LAST_ARRAY: np.arange(2)}
+    rebuild.policy_samples.write_part(part, arrays)
+    rebuild._check_samples(tmp_path)
+    (part / "first.npy").unlink()
+    assert rebuild.policy_samples.complete(part)
+    with pytest.raises(ValueError, match="incomplete or changed chunk"):
+        rebuild._check_samples(tmp_path)
+
+
+def test_steps_must_include_every_part_from_the_same_build(tmp_path):
+    out, steps = tmp_path / "out", tmp_path / "steps"
+    out.mkdir()
+    steps.mkdir()
+    samples = rebuild.policy_samples
+    assert not samples._steps_complete(steps, out)
+    first, last = steps / "part-train-000000.parquet", steps / "part-test-000000.parquet"
+    first.touch()
+    with pytest.raises(ValueError, match="missing steps record"):
+        samples._steps_complete(steps, out)
+    last.touch()
+    rebuild_cache.write_record(steps / "steps.json", samples._steps_record(steps, out))
+    assert samples._steps_complete(steps, out)
+    last.unlink()
+    with pytest.raises(ValueError, match="incomplete steps"):
+        samples._steps_complete(steps, out)
+
+
+def test_replacing_a_finished_table_invalidates_its_dependents(pipeline, tmp_path):
+    args, paths, calls = pipeline
+    rebuild.run(args)
+    calls.clear()
+    paths["policy"].rename(tmp_path / "previous-policy")
+    with pytest.raises(ValueError, match="changed rebuild inputs .*table"):
+        rebuild.run(args)
+    assert list(calls) == [paths["policy"]]
+
+
+def test_an_army_chunk_with_failed_games_cannot_finish(tmp_path):
+    out = tmp_path / "army"
+    assert not rebuild_cache.complete(out, {}, table=True)
+    (tmp_path / "army.building").rename(out)
+    (out / "manifest.json").write_text('{"counts": {"failed": 1}}')
+    with pytest.raises(ValueError, match="games failed"):
+        rebuild_cache.finish(out, {})
+    with pytest.raises(ValueError, match="missing completion record"):
+        rebuild_cache.complete(out, {}, table=True)
+
+
+def test_rebuild_refuses_an_incomplete_policy_timeline(pipeline, tmp_path):
+    args, paths, calls = pipeline
+    rebuild.run(args)
+    calls.clear()
+    tables = paths["policy"]
+    tables.rename(tmp_path / "old")
+    inputs = rebuild.policy_inputs(paths["decisions"], args.state_dir, pl.read_parquet(args.sample))
+    assert not rebuild_cache.complete(tables, inputs, table=True)
+    part = tables.with_name(tables.name + ".building") / "parts" / "part-7-7"
+    part.mkdir(parents=True)
+    (part / "rows.parquet").touch()
+    (part / "units.parquet").touch()
+    rebuild_cache.record_chunk(part)
+    (part / "units.parquet").unlink()
+    with pytest.raises(ValueError, match="incomplete or changed chunk"):
+        rebuild.run(args)
+    assert not calls
