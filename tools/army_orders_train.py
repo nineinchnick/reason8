@@ -65,6 +65,11 @@ def main(argv=None):
         "--standing", action="store_true", help="read the main target the army follows"
     )
     fitting.add_argument(
+        "--without-target",
+        action="store_true",
+        help="no answer for the main target: when to give new orders and the shares only",
+    )
+    fitting.add_argument(
         "--train-games", type=int, help="learn from the first this many training games"
     )
     fitting.add_argument("--checkpoint", type=Path)
@@ -94,6 +99,7 @@ def fit(arguments) -> None:
         placed_classes=placed_classes,
         channels=channels,
         standing=arguments.standing,
+        target=not arguments.without_target,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
     train_pool = train.steps(torch.arange(train.size, device=device))
@@ -181,6 +187,7 @@ def run_settings(arguments, train, model, placed_classes, channels, epochs) -> d
         "without": arguments.without,
         "channels": list(channels),
         "standing": arguments.standing,
+        "target": not arguments.without_target,
         "train_games": arguments.train_games,
         "parameters": sum(p.numel() for p in model.parameters()),
     }
@@ -210,7 +217,10 @@ def loss_sums(model, data, moments) -> tuple[torch.Tensor, torch.Tensor]:
     steps = torch.tensor(float(len(moments)), device=when.device)
     if not answered.any():
         return torch.stack([when_loss * steps, zero, zero]), torch.stack([steps, zero, zero])
+    # a network without the target answer is scored on its plan but not taught by it
     plan_loss = -plans[answered, plan[answered]].clamp_min(-1e4).sum()
+    if not model.target:
+        plan_loss = plan_loss.detach()
     actual = data.destination_targets(moments[answered])
     # the classes the player had at the step's end, where its destinations are taken
     present = actual.sum(2) > 0
@@ -251,6 +261,7 @@ def load_model(run, device):
         placed_classes=settings["placed_classes"],
         channels=tuple(settings["channels"]),
         standing=settings["standing"],
+        target=settings.get("target", True),
     )
     model.load_state_dict(saved["state"])
     return model.to(device).eval(), settings
