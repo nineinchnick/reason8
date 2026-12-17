@@ -123,6 +123,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "answers",
         "top",
         "held_back",
+        "leave",
     ),
     "batch_choice": ("unit", "unit_def", "builder_kind", "position", "outcome", "answer", "p"),
     "batch_follows": ("unit", "position", "follows", "dx", "dz", "placed", "stop", "ends"),
@@ -185,6 +186,10 @@ KINDS: dict[str, tuple[str, ...]] = {
         "empty_ring_ms",
         "search_refused",
         "searches_skipped",
+        "looks",
+        "looks_held",
+        "look_lag_mean_frames",
+        "look_lag_max_frames",
     ),
     "policy_times": ("gather_ms", "network_ms", "decisions"),
     "slow_decision": (

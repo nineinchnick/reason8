@@ -1083,7 +1083,6 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	EXPECT(std::string(reason8::CommandName(reason8::Command::RECLAIM_UNIT)) == "reclaim unit");
 	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM_UNIT, 0) == 90);
 	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM, 0) == 90);
-	EXPECT(reason8::STAY_IDLE_WAIT_FRAMES == 900);
 
 	OwnOrder reclaimUnit;
 	reclaimUnit.command = reason8::Command::RECLAIM_UNIT;
@@ -1098,9 +1097,28 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	stayIdle.command = reason8::Command::WAIT;
 	stayIdle.answer = reason8::STAY_IDLE_ANSWER;
 	stayIdle.givenFrame = 1000;
-	stayIdle.untilFrame = stayIdle.givenFrame + reason8::STAY_IDLE_WAIT_FRAMES;
+	stayIdle.untilFrame = stayIdle.givenFrame + 300;
 	EXPECT(reason8::EndsBatch(stayIdle) && !reason8::BatchTakes(stayIdle));
 	EXPECT(reason8::EngineCommandId(stayIdle.command, 0) == 0);
+	EXPECT(reason8::IsLeftIdle(stayIdle));
+	OwnOrder nothing = stayIdle;
+	nothing.answer = "";  // the model chose nothing: a wait, not a builder left idle
+	EXPECT(!reason8::IsLeftIdle(nothing));
+}
+
+void BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime()
+{
+	using reason8::DueLook;
+	const std::vector<DueLook> due = {{1330, 7}, {1030, 9}, {1030, 4}, {1630, 1}};
+	EXPECT((reason8::FirstLooks(due, 2) == std::vector<int>{4, 9}));
+	EXPECT((reason8::FirstLooks(due, 8) == std::vector<int>{4, 9, 7, 1}));
+	EXPECT(reason8::FirstLooks({}, 8).empty());
+	std::vector<DueLook> many;
+	for (int unit = 0; unit < 20; ++unit) {
+		many.push_back({1000, 100 - unit});
+	}
+	EXPECT(reason8::FirstLooks(many, reason8::STAY_LOOKS_PER_FRAME).size() == reason8::STAY_LOOKS_PER_FRAME);
+	EXPECT(reason8::FirstLooks(many, reason8::STAY_LOOKS_PER_FRAME).front() == 81);
 }
 
 }  // namespace
@@ -1146,6 +1164,7 @@ int main()
 	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
+	BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

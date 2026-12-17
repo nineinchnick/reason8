@@ -23,18 +23,46 @@
 #include <optional>
 #include <unordered_map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace reason8 {
 
-/* The factory-only stay_idle answer and the unit-only reclaim_unit answer
- * introduced by policy_samples_v5. */
+/* The stay_idle answer (the player leaves the builder or factory idle) and
+ * the reclaim_unit answer (reclaim an own structure). A builder left idle
+ * waits until the next look of the policy file's schedule
+ * (policy::StaySchedule), when it is decided for again. */
 inline const char* const STAY_IDLE_ANSWER = "stay_idle";
 inline const char* const RECLAIM_UNIT_ANSWER = "reclaim_unit";
-/* How long a factory waits when the policy chooses stay_idle (30 s, matching
- * reason8.context.factory_state.IDLE_INTERVAL). */
-constexpr int STAY_IDLE_WAIT_FRAMES = 30 * 30;
+/* At most this many builders left idle are looked at again in one frame: a
+ * limit on the work of a frame, not on when the player looks. Looks are due
+ * on the policy file's schedule and checked every frame; a team that left
+ * dozens idle at the same moment spreads their decisions over the next frames,
+ * and the decision times count each look this limit held back
+ * (`looks_held`). */
+constexpr std::size_t STAY_LOOKS_PER_FRAME = 2;
+
+/* A builder left idle whose look is due: since `frame`. */
+struct DueLook {
+	int frame = 0;
+	int unitId = -1;
+};
+
+/* The builders of `due` looked at again now: the `limit` whose looks have
+ * been due longest, ties by the lower unit id; the others wait for the next
+ * check. */
+inline std::vector<int> FirstLooks(std::vector<DueLook> due, std::size_t limit)
+{
+	std::ranges::sort(due, [](const DueLook& one, const DueLook& other) {
+		return std::tie(one.frame, one.unitId) < std::tie(other.frame, other.unitId);
+	});
+	std::vector<int> chosen;
+	for (std::size_t index = 0; index < due.size() && index < limit; ++index) {
+		chosen.push_back(due[index].unitId);
+	}
+	return chosen;
+}
 
 /* The engine command an order is given as. */
 enum class Command {
@@ -473,6 +501,13 @@ inline bool EndsBatch(const OwnOrder& order)
 {
 	return order.command == Command::GUARD || order.command == Command::FIGHT
 		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT;
+}
+
+/* Whether `order` is a builder the policy left idle (stay_idle), which is
+ * looked at again on the policy file's schedule (FirstLooks). */
+inline bool IsLeftIdle(const OwnOrder& order)
+{
+	return order.command == Command::WAIT && order.answer == STAY_IDLE_ANSWER;
 }
 
 /* A construction turret's fight goes to a place this far from it on each

@@ -341,6 +341,18 @@ public:
 		return network->Cells(decision.encoded, heads.given, anchor);
 	}
 
+	/* The probability that the player leaves the builder as it is, before any
+	 * order of the batch; none for a policy that has no leave output or did not
+	 * give one for this decision. */
+	std::optional<float> Leave() const
+	{
+		const std::optional<float>& logit = decision.encoded.leave;
+		if (!logit) {
+			return std::nullopt;
+		}
+		return 1.f / (1.f + std::exp(-*logit));
+	}
+
 	const Decision& Current() const { return decision; }
 	const PolicyNetwork& Network() const { return *network; }
 
@@ -563,7 +575,7 @@ public:
 		}
 
 		last = {builder, model->Predict(builder)};
-		const std::string chosen = Choose(def, "");
+		const std::string chosen = LeavesIdle(def) ? STAY_IDLE_ANSWER : Choose(def, "");
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
@@ -928,7 +940,11 @@ public:
 			.Int("empty_ring_places", emptyRingPlaces)
 			.Num("empty_ring_ms", emptyRingMilliseconds)
 			.Int("search_refused", siteSearches.Refused())
-			.Int("searches_skipped", searchesRemembered);
+			.Int("searches_skipped", searchesRemembered)
+			.Int("looks", looks)
+			.Int("looks_held", looksHeld)
+			.Num("look_lag_mean_frames", lookLags == 0 ? 0.0 : static_cast<double>(lookLagFrames) / lookLags)
+			.Int("look_lag_max_frames", lookLagMaxFrames);
 	}
 
 	/* When nothing the decision drew can be given: the most likely of the
@@ -944,8 +960,8 @@ public:
 		}
 		CCircuitDef* def = unit->GetCircuitDef();
 		const Answers possible = Mask(last.answers, [&](const std::string& answer) {
-			return answer != RECLAIM_UNIT_ANSWER && CanGive(def, builder.kind, answer)
-				&& !book.HeldBack(builder.unitId, answer, builder.frame);
+			return answer != RECLAIM_UNIT_ANSWER && (answer != STAY_IDLE_ANSWER || StayLookDue(builder))
+				&& CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
 		});
 		int tried = 0;
 		for (const Answer& answer : possible) {
@@ -1371,6 +1387,7 @@ public:
 		worked.erase(unitId);
 		rezbotWaits.erase(unitId);
 		lastStarted.erase(unitId);
+		lookScheduled.erase(unitId);
 		for (auto& [builder, started] : lastStarted) {
 			if (started == unitId) {
 				started = -1;  // the id of a unit it started is another unit's now
@@ -1810,13 +1827,17 @@ private:
 		const PlaceRequest request = RequestFor(unit, answer);
 		CCircuitDef* def = unit->GetCircuitDef();
 		if (answer == STAY_IDLE_ANSWER) {
-			if (Kind(def) != FACTORY) {
-				reason = "only factories can stay idle";
+			const std::optional<policy::StaySchedule> schedule = StayScheduleOf(Kind(def));
+			if (!schedule) {
+				reason = "the policy leaves no builder of this kind idle";
 				return std::nullopt;
 			}
+			// looked at again when the samples ask again whether the player leaves it idle:
+			// on their grid from the moment it went idle
+			const int idleFrame = IdleSince(unit->GetId()).value_or(order.givenFrame);
 			order.command = Command::WAIT;
-			order.untilFrame = order.givenFrame + STAY_IDLE_WAIT_FRAMES;
-			order.place = "stay idle for 30 s";
+			order.untilFrame = schedule->NextLook(idleFrame, order.givenFrame);
+			order.place = "left idle until frame " + std::to_string(order.untilFrame);
 			return order;
 		}
 		if (IsJob(answer)) {
@@ -3153,7 +3174,8 @@ private:
 		}
 	}
 
-	/* Once a second: guards and waits that have lasted, builders stuck, and
+	/* Every frame, the looks due at builders left idle (LookAgain). Once a
+	 * second: guards and waits that have lasted, builders stuck, and
 	 * orders whose builder has nothing to do although no idle event said so
 	 * (the engine dropped the command, or the game denied it and it never
 	 * showed: IsLost). */
@@ -3163,6 +3185,7 @@ private:
 			task->Release();
 		}
 		released.clear();
+		LookAgain(frame);
 		if (frame % FRAMES_PER_SEC != 0) {
 			return;
 		}
@@ -3182,6 +3205,9 @@ private:
 			if (given.endAt >= 0) {
 				ending.emplace_back(unit, End::NOTHING_STARTED);
 				continue;
+			}
+			if (IsLeftIdle(order)) {
+				continue;  // looked at again on the schedule, every frame (LookAgain)
 			}
 			if (order.untilFrame >= 0 && frame >= order.untilFrame) {
 				ending.emplace_back(unit, End::TIMED_OUT);
@@ -3239,6 +3265,109 @@ private:
 			EndOrder(unit, end, finished);
 		}
 	}
+
+	/* Builders the player left idle whose next look is due, in the frame it is
+	 * due: their wait ends, and the player decides for them again. At most
+	 * STAY_LOOKS_PER_FRAME a frame, those due longest first (FirstLooks); a look
+	 * that limit holds to a later frame is counted. */
+	void LookAgain(int frame)
+	{
+		std::vector<DueLook> due;
+		for (const auto& [unitId, given] : orders) {
+			if (!IsLeftIdle(given.order) || frame < given.order.untilFrame || given.endAt >= 0) {
+				continue;
+			}
+			const CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			if (unit != nullptr && unit->GetTask() == given.task) {
+				due.push_back({given.order.untilFrame, unitId});
+			}
+		}
+		for (int unitId : FirstLooks(std::move(due), STAY_LOOKS_PER_FRAME)) {
+			const int scheduled = orders.at(unitId).order.untilFrame;
+			++looks;
+			if (frame > scheduled) {
+				++looksHeld;
+			}
+			lookScheduled[unitId] = scheduled;
+			EndOrder(circuit->GetTeamUnit(unitId), End::TIMED_OUT);
+		}
+	}
+
+	/* Whether the player leaves the builder of the last decision as it is, for
+	 * a policy that decides it apart from the order: drawn with the policy's
+	 * probability, before the order and once for the batch, as the samples ask
+	 * it of the builders they leave idle (CanLeaveIdle), and only once a look of
+	 * theirs is due: the first comes `first_frames` after the builder went idle,
+	 * and a player who gets to it sooner orders it without being asked. The
+	 * player gets to the first look no sooner than the reaction delay lets them
+	 * notice the builder (reaction.as), so the policy reads how long it has
+	 * stood idle then (builder_idle_seconds); the later looks are on the
+	 * schedule (LookAgain). The decision event says so when it leaves it; Choose's
+	 * event carries the probability when it does not. */
+	bool LeavesIdle(CCircuitDef* def)
+	{
+		lastLeave = std::nullopt;
+		const IdleBuilder& builder = last.builder;
+		NoteLookLag(builder);
+		if (policyModel == nullptr || !policyModel->Network().HasLeaveOutput() || !CanLeaveIdle(def, builder.kind)) {
+			return false;
+		}
+		if (!StayLookDue(builder)) {
+			return false;
+		}
+		lastLeave = policyModel->Leave();
+		if (!lastLeave || std::uniform_real_distribution<float>(0.f, 1.f)(random) >= *lastLeave) {
+			return false;
+		}
+		lastOutcome = Outcome::CHOSEN;
+		++outcomes[static_cast<int>(Outcome::CHOSEN)];
+		events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::decision);
+		Unit(event, builder)
+			.Num("x", builder.x)
+			.Num("z", builder.z)
+			.Bool("again", false)
+			.Str("outcome", events::Code(OutcomeName(Outcome::CHOSEN)))
+			.Str("answer", STAY_IDLE_ANSWER)
+			.Num("p", *lastLeave)
+			.Num("leave", *lastLeave);
+		return true;
+	}
+
+	/* A look at a builder left idle was due at a frame (LookAgain): how long
+	 * after it the player decides, BARb's idle units taking a few frames to come
+	 * back to us, counted for the decision times. */
+	void NoteLookLag(const IdleBuilder& builder)
+	{
+		const auto scheduled = lookScheduled.find(builder.unitId);
+		if (scheduled == lookScheduled.end()) {
+			return;
+		}
+		const int lag = builder.frame - scheduled->second;
+		lookScheduled.erase(scheduled);
+		++lookLags;
+		lookLagFrames += lag;
+		lookLagMaxFrames = std::max(lookLagMaxFrames, lag);
+	}
+
+	/* The frame the builder's idle stretch began, as the samples begin it; none
+	 * when it is not idle. */
+	std::optional<int> IdleSince(int unitId) const
+	{
+		const auto unit = idle.find(unitId);
+		return unit == idle.end() ? std::nullopt : std::optional(unit->second.since);
+	}
+
+	/* Whether a look of the samples at the builder is due: they ask whether the
+	 * player leaves a builder idle only on its kind's schedule (StaySchedule),
+	 * whether a policy decides it apart from the order (LeavesIdle) or as one
+	 * of its answers (Choose, FallBack). */
+	bool StayLookDue(const IdleBuilder& builder) const
+	{
+		const std::optional<policy::StaySchedule> schedule = StayScheduleOf(builder.kind);
+		const std::optional<int> since = IdleSince(builder.unitId);
+		return schedule && since && schedule->Asks(*since, builder.frame);
+	}
+
 	/* The choice from the last decision's answers, without what the builder can
 	 * never carry out and what it could not carry out lately; logged, with `again`
 	 * before the outcome when it is drawn again. `position` > 1 is a later order
@@ -3258,6 +3387,10 @@ private:
 				RECLAIM_UNIT_ANSWER, CHOICE_THRESHOLD);
 		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
 				if (answer == RECLAIM_UNIT_ANSWER && !allowReclaimUnit) {
+					return false;
+				}
+				// the samples leave a builder idle only as a batch's first and only order
+				if (answer == STAY_IDLE_ANSWER && (position > 1 || !StayLookDue(builder))) {
 					return false;
 				}
 				return CanGive(def, builder.kind, answer) && !book.HeldBack(builder.unitId, answer, builder.frame);
@@ -3285,6 +3418,9 @@ private:
 				.Str("outcome", events::Code(OutcomeName(choice.outcome)));
 			if (choice.outcome == Outcome::CHOSEN || choice.outcome == Outcome::BELOW_THRESHOLD) {
 				event.Str("answer", choice.chosen.name).Num("p", choice.chosen.probability);
+			}
+			if (lastLeave) {
+				event.Num("leave", *lastLeave);  // the player did not leave it, at this probability
 			}
 			event.Int("candidates", choice.candidates)
 				.Int("possible", choice.possible.size())
@@ -4444,7 +4580,8 @@ private:
 	bool CanGive(const CCircuitDef* def, const std::string& kind, const std::string& answer) const
 	{
 		if (answer == STAY_IDLE_ANSWER) {
-			return kind == FACTORY && policyModel != nullptr && def->GetCostM() < 1500.f;
+			// a policy that decides "leave it" apart from the order never gives it as an order
+			return CanLeaveIdle(def, kind) && !policyModel->Network().HasLeaveOutput();
 		}
 		if (IsJob(answer)) {
 			if (kind == FACTORY) {
@@ -4461,6 +4598,33 @@ private:
 		}
 		CCircuitDef* built = circuit->GetCircuitDef(answer.c_str());
 		return built != nullptr && def->CanBuild(built) && CanStandOnMap(built);
+	}
+
+	/* Whether the player may leave the builder as it is: one the samples count
+	 * idle (IdleCounted), when the policy file says when to look at it again. */
+	bool CanLeaveIdle(const CCircuitDef* def, const std::string& kind) const
+	{
+		return StayScheduleOf(kind) && IdleCounted(def, kind);
+	}
+
+	/* The builders the samples count idle and ask whether the player leaves them
+	 * so: factories, commanders, construction builders and resurrection bots
+	 * (reason8.policy.memory_views_sql.IDLE_KINDS). */
+	static bool IdleCounted(const CCircuitDef* def, const std::string& kind)
+	{
+		return kind == FACTORY || kind == COMMANDER || kind == CONSTRUCTION || def->IsAbleToResurrect();
+	}
+
+	/* When a builder of `kind` the policy leaves idle is looked at again; none
+	 * when the policy leaves none of that kind idle (a tower, or a mobile
+	 * builder under a file of format 1). */
+	std::optional<policy::StaySchedule> StayScheduleOf(const std::string& kind) const
+	{
+		if (policyModel == nullptr || kind == TOWER) {
+			return std::nullopt;
+		}
+		const PolicyNetwork& network = policyModel->Network();
+		return kind == FACTORY ? std::optional(network.FactoryStay()) : network.MobileStay();
 	}
 
 	struct Idle {
@@ -4563,6 +4727,13 @@ private:
 	std::vector<IUnitTask*> released;  // tasks of ended orders, our reference released next frame
 	std::vector<std::pair<float, float>> usualSpots;  // the usual metal spots of the AI's position, in order
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
+	std::optional<float> lastLeave;  // the last decision's probability of "leave it", when asked
+	std::unordered_map<int, int> lookScheduled;  // by builder left idle: the frame its look was due, until decided
+	long looks = 0;       // looks at builders left idle (LookAgain)
+	long looksHeld = 0;   // of them, held past their frame by STAY_LOOKS_PER_FRAME
+	long lookLags = 0;    // looks decided, and the frames from when each was due
+	long lookLagFrames = 0;
+	int lookLagMaxFrames = 0;
 	std::unordered_map<int, StartedConstruction> startedBy;  // unfinished structure id -> site
 	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
 	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
