@@ -1,0 +1,386 @@
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+
+from reason8.army import general, general_data
+from reason8.game import terrain
+from reason8.game.unitdefs import UnitDef
+from tools import army_general_data
+
+MATCH = 7
+NEVER = None
+#: A 4 x 4 grid of cells: the coverage squares are cells too.
+SIZE = 4096
+CELL = 1024
+END = 9000
+
+
+def orders(*points, command=10):
+    return [{"command": command, "params": [x, 0, z]} for x, z in points]
+
+
+def write(path, rows, schema):
+    pl.DataFrame(rows, schema=schema, orient="row").write_parquet(path)
+    return str(path)
+
+
+def coverage_row(frame, squares):
+    """The coverage sample of ally team 0: a bit per square, four to a hex digit."""
+    bits = [0] * 16
+    for square in squares:
+        bits[square] = 1
+    digits = "".join(
+        "0123456789abcdef"[int("".join(map(str, bits[index : index + 4])), 2)]
+        for index in range(0, 16, 4)
+    )
+    return (MATCH, 0, frame, CELL, 4, digits)
+
+
+@pytest.fixture
+def game(tmp_path, monkeypatch):
+    """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
+    (ally team 1) with two extractors the viewer saw once and that are destroyed at
+    frame 2000, one of whose squares the viewer sees after that, and a tower seen only
+    on radar."""
+    units = [
+        (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
+        (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
+        (MATCH, 3, "com", 1, 3500, 3500, 0, 0, NEVER, True),
+        (MATCH, 4, "com", 2, 1500, 3500, 0, 0, NEVER, True),
+        (MATCH, 10, "mex", 1, 2600, 2600, 0, 0, 2000, False),
+        (MATCH, 11, "mex", 1, 3600, 600, 0, 0, 2000, False),
+        (MATCH, 12, "tower", 1, 600, 3600, 0, 0, NEVER, False),
+        (MATCH, 20, "tank", 0, 500, 500, 1000, 1500, NEVER, True),
+        (MATCH, 21, "tank", 0, 500, 500, 1100, 1600, NEVER, True),
+    ]
+    sight = [
+        (MATCH, 10, 0, "los", 100, 400),
+        (MATCH, 11, 0, "los", 100, 400),
+        (MATCH, 12, 0, "radar", 100, 400),
+    ]
+    # the viewer sees the start of team 2 from frame 3000, with the tank there
+    coverage = [
+        coverage_row(frame, [0] if frame < 2100 else [0, 3] if frame < 3000 else [0, 3, 9, 12, 13])
+        for frame in range(0, END, 150)
+    ]
+    queues = [
+        (100, 1, 0, "set", None, orders((3000, 500))),
+        (1510, 20, 0, "set", None, orders((2500, 2500))),
+        (1610, 21, 0, "set", None, orders((700, 500))),
+    ]
+    files = {
+        "units_file": write(
+            tmp_path / "units.parquet",
+            units,
+            {
+                "match_id": pl.Int64,
+                "unit_id": pl.Int32,
+                "unit_def": pl.String,
+                "team": pl.Int16,
+                "x": pl.Int16,
+                "z": pl.Int16,
+                "from_frame": pl.Int32,
+                "finished_frame": pl.Int32,
+                "until_frame": pl.Int32,
+                "moves": pl.Boolean,
+            },
+        ),
+        "positions_file": write(
+            tmp_path / "positions.parquet",
+            [(MATCH, 1, 30, 500, 500, 100), (MATCH, 1, 3000, 1500, 3400, 100)],
+            {
+                "match_id": pl.Int64,
+                "unit_id": pl.Int32,
+                "frame": pl.Int32,
+                "x": pl.Int16,
+                "z": pl.Int16,
+                "health_pct": pl.Int16,
+            },
+        ),
+        "places_file": write(
+            tmp_path / "places.parquet",
+            [],
+            {
+                "match_id": pl.Int64,
+                "unit_id": pl.Int32,
+                "frame": pl.Int32,
+                "x": pl.Int16,
+                "z": pl.Int16,
+                "health_pct": pl.Int16,
+                "build_pct": pl.Int16,
+            },
+        ),
+        "sight_file": write(
+            tmp_path / "sight.parquet",
+            sight,
+            {
+                "match_id": pl.Int64,
+                "unit_id": pl.Int32,
+                "ally_team": pl.Int16,
+                "sense": pl.String,
+                "from_frame": pl.Int32,
+                "until_frame": pl.Int32,
+            },
+        ),
+        "teams_file": write(
+            tmp_path / "teams.parquet",
+            [(MATCH, 0, 0, SIZE, SIZE), (MATCH, 1, 1, SIZE, SIZE), (MATCH, 2, 1, SIZE, SIZE)],
+            {
+                "match_id": pl.Int64,
+                "team": pl.Int16,
+                "ally_team": pl.Int16,
+                "map_x": pl.Int32,
+                "map_z": pl.Int32,
+            },
+        ),
+        "threats_file": write(
+            tmp_path / "threats.parquet",
+            [],
+            {
+                "match_id": pl.Int64,
+                "player_slot": pl.Int32,
+                "frame": pl.Int32,
+                "kind": pl.String,
+                "x": pl.Int32,
+                "z": pl.Int32,
+                "enemy_metal": pl.Float32,
+            },
+        ),
+        "hurt_file": write(
+            tmp_path / "hurt.parquet",
+            [],
+            {
+                "match_id": pl.Int64,
+                "team": pl.Int32,
+                "frame": pl.Int32,
+                "unit_id": pl.Int32,
+                "x": pl.Float32,
+                "z": pl.Float32,
+                "how": pl.String,
+                "class": pl.String,
+                "metal": pl.Float32,
+                "moves": pl.Boolean,
+            },
+        ),
+        "coverage_file": write(
+            tmp_path / "coverage.parquet",
+            coverage,
+            {
+                "match_id": pl.Int64,
+                "ally_team": pl.Int16,
+                "frame": pl.Int32,
+                "cell": pl.Int32,
+                "columns": pl.Int16,
+                "los": pl.String,
+            },
+        ),
+        "features_file": write(
+            tmp_path / "features.parquet",
+            [(MATCH, 1, "tank_dead", 1500, 1500, 1200, None, 40.0, 0.0, "tank")],
+            {
+                "match_id": pl.Int64,
+                "feature_id": pl.Int32,
+                "feature_def": pl.String,
+                "x": pl.Int16,
+                "z": pl.Int16,
+                "created_frame": pl.Int32,
+                "destroyed_frame": pl.Int32,
+                "metal": pl.Float32,
+                "energy": pl.Float32,
+                "resurrect_as": pl.String,
+            },
+        ),
+        "reclaim_file": write(
+            tmp_path / "reclaim.parquet",
+            [],
+            {
+                "match_id": pl.Int64,
+                "feature_id": pl.Int32,
+                "team": pl.Int16,
+                "from_frame": pl.Int32,
+                "frame": pl.Int32,
+                "metal": pl.Float32,
+                "energy": pl.Float32,
+            },
+        ),
+    }
+    state = {
+        "game": write(tmp_path / "game.parquet", [([0],)], {"winners": pl.List(pl.Int16)}),
+        "army_queues": write(
+            tmp_path / "army_queues.parquet",
+            queues,
+            {
+                "frame": pl.Int32,
+                "unit_id": pl.Int32,
+                "team": pl.Int16,
+                "change": pl.String,
+                "dropped": pl.Int16,
+                "orders": pl.List(pl.Struct({"command": pl.Int32, "params": pl.List(pl.Int32)})),
+            },
+        ),
+        "resources": write(
+            tmp_path / "resources.parquet",
+            [(0, 0, 2.0, 20.0), (0, 1, 3.0, 30.0)],
+            {
+                "frame": pl.Int32,
+                "team": pl.Int16,
+                "metal_income": pl.Float32,
+                "energy_income": pl.Float32,
+            },
+        ),
+    }
+    kinds = pl.DataFrame(
+        {
+            "unit_def": ["tank", "com", "mex", "tower"],
+            "class": ["assault", "commander", "structure", "defence"],
+            "metal": [100.0, 1000.0, 50.0, 300.0],
+            "extractor": [False, False, True, False],
+            "building": [None, None, "extractors", "towers"],
+            "tech": [1, 1, 1, 1],
+            "range": [300.0, 300.0, 0.0, 600.0],
+        },
+        schema_overrides={"tech": pl.Int8},
+    )
+    sources = SimpleNamespace(
+        kinds=kinds,
+        variables=lambda: files,
+        state_file=lambda replay, table: state[table],
+    )
+    monkeypatch.setattr(army_general_data, "team_pings", lambda sources, replay: empty_pings())
+    record = {"match_id": MATCH, "replay": "r", "until_frame": END, "map": "Map"}
+    return army_general_data.build_game(sources, record, threads=1)
+
+
+def empty_pings():
+    return pl.DataFrame(
+        schema={
+            "team": pl.Int32,
+            "frame": pl.Int32,
+            "x": pl.Float32,
+            "z": pl.Float32,
+            "help": pl.Boolean,
+        }
+    )
+
+
+def cells_named(tables, name, frame):
+    return (
+        tables["knowledge"]
+        .filter((pl.col("name") == name) & (pl.col("team") == 0) & (pl.col("frame") == frame))
+        .select("cx", "cz", "value")
+        .sort("cx", "cz")
+        .rows()
+    )
+
+
+def test_a_building_destroyed_unseen_stays_remembered(game):
+    assert cells_named(game, "enemy_remembered_buildings_extractors", 2700) == [(2, 2, 50.0)]
+
+
+def test_a_building_seen_gone_is_forgotten(game):
+    before = cells_named(game, "enemy_remembered_buildings_extractors", 1800)
+    assert (3, 0, 50.0) in before
+    assert (3, 0, 50.0) not in cells_named(game, "enemy_remembered_buildings_extractors", 2700)
+
+
+def test_a_radar_blip_has_no_type(game):
+    assert cells_named(game, "enemy_remembered_blips", 900) == [(0, 3, 1.0)]
+    assert cells_named(game, "enemy_remembered_buildings_towers", 900) == []
+    assert cells_named(game, "enemy_tower_reach", 900) == []
+
+
+def test_sight_is_the_coverage_of_the_last_sample(game):
+    assert cells_named(game, "in_sight", 1800) == [(0, 0, 1.0)]
+    assert (3, 0, 1.0) in cells_named(game, "in_sight", 2700)
+    # never seen: as unknown as it gets
+    assert (1, 1, 1.0) in cells_named(game, "unseen_age", 2700)
+    assert all(cell[:2] != (0, 0) for cell in cells_named(game, "unseen_age", 2700))
+
+
+def test_heading_is_the_end_of_the_queue(game):
+    assert cells_named(game, "own_heading", 900) == [(2, 0, 100.0)]
+
+
+def test_wrecks_lie_where_they_fell(game):
+    assert cells_named(game, "wreck_metal", 900) == []
+    assert cells_named(game, "wreck_metal", 1800) == [(1, 1, 40.0)]
+
+
+def test_income_is_the_players_and_its_teams(game):
+    found = dict(
+        game["globals"]
+        .filter((pl.col("team") == 0) & (pl.col("frame") == 900))
+        .select("name", "value")
+        .rows()
+    )
+    assert found["own_metal_income"] == pytest.approx(2.0)
+    assert found["team_metal_income"] == pytest.approx(2.0)
+
+
+def test_an_enemy_start_is_uncleared_until_the_team_has_seen_it_empty(game):
+    assert cells_named(game, "enemy_starts_uncleared", 2700) == [(1, 3, 1.0), (3, 3, 1.0)]
+    assert cells_named(game, "enemy_starts_uncleared", 3600) == [(3, 3, 1.0)]
+
+
+def test_moments_know_whether_the_side_won(game):
+    assert game["moments"]["won"].all()
+    assert (game["moments"]["game_end_frame"] == END).all()
+
+
+def test_every_input_channel_has_a_name_of_its_own():
+    # a new channel named like an old one would add its values to the old one's cells
+    assert len(set(general.CHANNELS)) == len(general.CHANNELS)
+    knowledge_names = {f"own_buildings_{kind}" for kind in general_data.BUILDING_KINDS}
+    assert knowledge_names.isdisjoint(general.BASE_CHANNELS)
+
+
+def test_queue_ends_follow_set_head_and_drop():
+    queues = pl.DataFrame(
+        [
+            (10, 1, "set", None, orders((100, 100), (200, 200))),
+            (20, 1, "head", None, orders((150, 150))),
+            (30, 1, "drop", 1, []),
+            (40, 1, "drop", 1, orders((400, 400), command=20)),
+            (50, 1, "drop", 1, []),
+        ],
+        schema={
+            "frame": pl.Int32,
+            "unit_id": pl.Int32,
+            "change": pl.String,
+            "dropped": pl.Int16,
+            "orders": pl.List(pl.Struct({"command": pl.Int32, "params": pl.List(pl.Int32)})),
+        },
+        orient="row",
+    )
+    ends = general_data.queue_ends(queues)
+    assert ends["end_x"].to_list() == [200, 200, 200, 400, None]
+
+
+def test_buildings_are_told_apart_by_what_builds_them():
+    def unit(**fields):
+        return UnitDef("unit", fields)
+
+    assert general_data.building_kind(unit(extractsmetal=0.001)) == "extractors"
+    assert general_data.building_kind(unit(energymake=1000)) == "energy"
+    assert general_data.building_kind(unit(buildoptions=["armpw"], workertime=100)) == (
+        "production"
+    )
+    assert general_data.building_kind(unit(weapondefs={"gun": {}})) == "towers"
+    anti_air = unit(weapondefs={"gun": {}}, customparams={"unitgroup": "aa"})
+    assert general_data.building_kind(anti_air) == "antiair"
+    assert general_data.building_kind(unit(speed=50, weapondefs={"gun": {}})) is None
+
+
+def test_terrain_tells_water_and_steep_ground_apart():
+    heights = np.zeros((129, 257), np.float32)
+    heights[:, :128] = -100
+    # the right half rises 20 units every 8: about 68 degrees
+    heights[:, 128:] = np.arange(129)[None, :] * 20
+    found = terrain.heights_terrain(heights, 1024)
+    assert found.shape == (1, 2, 3)
+    assert found[0, 0, 1] == pytest.approx(1.0)
+    assert found[0, 0, 2] == pytest.approx(0.0)
+    assert found[0, 1, 1] == pytest.approx(0.0)
+    assert found[0, 1, 2] == pytest.approx(0.0, abs=0.01)

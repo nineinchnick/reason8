@@ -76,18 +76,32 @@ inline constexpr auto CLASS_NAMES = [] {
 	return names;
 }();
 constexpr int CLASSES = static_cast<int>(CLASS_NAMES.size());
-inline const std::array<const char*, 48> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
+/* The kinds of building (reason8.army.general_data.BUILDING_KINDS). */
+inline constexpr std::array<const char*, 5> BUILDING_NAMES = {"energy", "extractors", "production", "towers", "antiair"};
+enum BuildingKind { ENERGY, EXTRACTORS, PRODUCTION, TOWERS, ANTIAIR, BUILDING_KINDS };
+/* Every channel the library can make (reason8.army.general.CHANNELS); a network reads
+ * those of them its manifest names. */
+inline const std::array<const char*, 84> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
 	"ally_structures", "enemy_army", "enemy_structures", "lost_metal", "own_structures", "ally_extractors", "damaged",
 	"enemy_radar", "enemy_players", "own_builders", "own_commander", "own_extractors", "own_share", "event_ping",
 	"event_help", "event_threat", "event_ally_threat", "event_big", "event_loss", "event_sighting", "event_arrival",
 	"own_raider", "own_assault", "own_artillery", "own_antiair", "own_support", "own_air", "own_fighter", "own_naval",
 	"ally_raider", "ally_assault", "ally_artillery", "ally_antiair", "ally_support", "ally_air", "ally_fighter",
 	"ally_naval", "enemy_raider", "enemy_assault", "enemy_artillery", "enemy_antiair", "enemy_support", "enemy_air",
-	"enemy_fighter", "enemy_naval"};
-inline const std::array<const char*, 9> STATIC_NAMES = {
-	"on_map", "x", "z", "front", "own_start", "ally_starts", "across_start", "enemy_starts", "metal_spots"};
-inline const std::array<const char*, 13> GLOBAL_NAMES = {"minute", "army_metal", "army_units", "scout_metal", "tick",
-	"ping", "help", "threat", "big", "loss", "sighting", "arrival", "hidden"};
+	"enemy_fighter", "enemy_naval", "own_buildings_energy", "own_buildings_extractors", "own_buildings_production",
+	"own_buildings_towers", "own_buildings_antiair", "ally_buildings_energy", "ally_buildings_extractors",
+	"ally_buildings_production", "ally_buildings_towers", "ally_buildings_antiair", "enemy_seen_buildings_energy",
+	"enemy_seen_buildings_extractors", "enemy_seen_buildings_production", "enemy_seen_buildings_towers",
+	"enemy_seen_buildings_antiair", "enemy_remembered_buildings_energy", "enemy_remembered_buildings_extractors",
+	"enemy_remembered_buildings_production", "enemy_remembered_buildings_towers", "enemy_remembered_buildings_antiair",
+	"enemy_remembered_blips", "in_sight", "unseen_age", "enemy_remembered_army", "enemy_remembered_age",
+	"enemy_army_before", "enemy_commanders", "own_heading", "own_army_damage", "enemy_army_damage", "own_army_tech2",
+	"enemy_army_tech2", "enemy_tower_reach", "enemy_antiair_reach", "wreck_metal", "enemy_starts_uncleared"};
+inline const std::array<const char*, 12> STATIC_NAMES = {"on_map", "x", "z", "front", "own_start", "ally_starts",
+	"across_start", "enemy_starts", "metal_spots", "height", "water", "passable"};
+inline const std::array<const char*, 18> GLOBAL_NAMES = {"minute", "army_metal", "army_units", "scout_metal", "tick",
+	"ping", "help", "threat", "big", "loss", "sighting", "arrival", "hidden", "own_metal_income", "own_energy_income",
+	"team_metal_income", "team_energy_income", "largest_enemy_army"};
 inline const std::array<const char*, 7> MOMENT_KIND_NAMES = {"ping", "help", "threat", "big", "loss", "sighting", "arrival"};
 constexpr int CELL_CHANNELS = static_cast<int>(CELL_CHANNEL_NAMES.size());
 constexpr int STATIC_CHANNELS = static_cast<int>(STATIC_NAMES.size());
@@ -99,7 +113,14 @@ enum Channel {
 	ALLY_EXTRACTORS, DAMAGED, ENEMY_RADAR, ENEMY_PLAYERS, OWN_BUILDERS, OWN_COMMANDER, OWN_EXTRACTORS, OWN_SHARE,
 	FIRST_EVENT_CHANNEL,
 };
-enum StaticChannel { ON_MAP, X, Z, FRONT, OWN_START, ALLY_STARTS, ACROSS_START, ENEMY_STARTS, METAL_SPOTS };
+enum StaticChannel { ON_MAP, X, Z, FRONT, OWN_START, ALLY_STARTS, ACROSS_START, ENEMY_STARTS, METAL_SPOTS, HEIGHT };
+enum GlobalChannel {
+	MINUTE, ARMY_METAL, ARMY_UNITS, SCOUT_METAL, TICK, FIRST_KIND, HIDDEN = FIRST_KIND + 7, OWN_METAL_INCOME,
+	OWN_ENERGY_INCOME, TEAM_METAL_INCOME, TEAM_ENERGY_INCOME, LARGEST_ENEMY_ARMY,
+};
+static_assert(LARGEST_ENEMY_ARMY + 1 == GLOBAL_CHANNELS);
+/* The ground's channels (reason8.game.terrain): height, water, passable. */
+constexpr int TERRAIN = STATIC_CHANNELS - HEIGHT;
 
 /* The kinds of event, in the order of their channels. */
 enum EventKind { PING, HELP, THREAT, ALLY_THREAT, BIG, LOSS, SIGHTING, ARRIVAL, EVENT_KINDS };
@@ -107,11 +128,64 @@ enum EventKind { PING, HELP, THREAT, ALLY_THREAT, BIG, LOSS, SIGHTING, ARRIVAL, 
 constexpr int OWN_CLASS_CHANNEL = static_cast<int>(FIRST_EVENT_CHANNEL) + static_cast<int>(EVENT_KINDS);
 constexpr int ALLY_CLASS_CHANNEL = OWN_CLASS_CHANNEL + CLASSES;
 constexpr int ENEMY_CLASS_CHANNEL = ALLY_CLASS_CHANNEL + CLASSES;
-static_assert(ENEMY_CLASS_CHANNEL + CLASSES == CELL_CHANNELS);
-/* The channels holding metal (log1p of hundreds) and counts (log1p); the class
- * channels hold metal too. */
+/* What else the team knew (reason8/army/sql/general/08_knowledge.sql), after the
+ * classes: buildings by kind of the player, its allies, the enemy in sight and
+ * remembered, then the rest in KnowledgeChannel's order. */
+constexpr int OWN_BUILDINGS = ENEMY_CLASS_CHANNEL + CLASSES;
+constexpr int ALLY_BUILDINGS = OWN_BUILDINGS + BUILDING_KINDS;
+constexpr int ENEMY_SEEN_BUILDINGS = ALLY_BUILDINGS + BUILDING_KINDS;
+constexpr int ENEMY_REMEMBERED_BUILDINGS = ENEMY_SEEN_BUILDINGS + BUILDING_KINDS;
+enum KnowledgeChannel {
+	ENEMY_REMEMBERED_BLIPS = ENEMY_REMEMBERED_BUILDINGS + BUILDING_KINDS, IN_SIGHT, UNSEEN_AGE, ENEMY_REMEMBERED_ARMY,
+	ENEMY_REMEMBERED_AGE, ENEMY_ARMY_BEFORE, ENEMY_COMMANDERS, OWN_HEADING, OWN_ARMY_DAMAGE, ENEMY_ARMY_DAMAGE,
+	OWN_ARMY_TECH2, ENEMY_ARMY_TECH2, ENEMY_TOWER_REACH, ENEMY_ANTIAIR_REACH, WRECK_METAL, ENEMY_STARTS_UNCLEARED,
+};
+static_assert(ENEMY_STARTS_UNCLEARED + 1 == CELL_CHANNELS);
+/* The channels holding metal (log1p of hundreds) and counts (log1p); the others hold
+ * their values as they are (reason8.army.general.LOG_METAL_CHANNELS). */
 constexpr int LAST_METAL_CHANNEL = OWN_STRUCTURES;
 constexpr int LAST_COUNT_CHANNEL = OWN_EXTRACTORS;
+inline bool HoldsMetal(int channel)
+{
+	if (channel <= LAST_METAL_CHANNEL) {
+		return true;
+	}
+	if (channel >= OWN_CLASS_CHANNEL && channel < ENEMY_REMEMBERED_BLIPS) {
+		return true;  // the classes and the buildings
+	}
+	switch (channel) {
+		case ENEMY_REMEMBERED_ARMY:
+		case ENEMY_ARMY_BEFORE:
+		case OWN_HEADING:
+		case OWN_ARMY_TECH2:
+		case ENEMY_ARMY_TECH2:
+		case ENEMY_TOWER_REACH:
+		case ENEMY_ANTIAIR_REACH:
+		case WRECK_METAL:
+			return true;
+		default:
+			return false;
+	}
+}
+inline bool HoldsCount(int channel)
+{
+	return (channel > LAST_METAL_CHANNEL && channel <= LAST_COUNT_CHANNEL) || channel == ENEMY_REMEMBERED_BLIPS;
+}
+
+/* The settings of the knowledge channels (reason8.army.general_data.KNOWLEDGE_SETTINGS),
+ * which the manifest must hold too, and the coverage grid of the state export
+ * (reason8_state_export.lua): squares of the map's larger side / COVERAGE_SQUARES,
+ * sampled every COVERAGE_FRAMES. */
+constexpr int UNSEEN_FRAMES = 5 * 60 * SECOND;
+constexpr int PAST_FRAMES = 20 * SECOND;
+constexpr int CLEAR_FRAMES = 60 * SECOND;
+constexpr float CLEAR_COVERAGE = 0.9f;
+constexpr float CLEAR_REACH = 350.f;
+constexpr float COMMANDER_REACH = 1000.f;
+constexpr int COVERAGE_SQUARES = 64;
+constexpr int COVERAGE_FRAMES = 150;
+/* A remembered mobile unit's age is a share of this (reason8.context.army_views_sql). */
+constexpr int REMEMBER_MOBILE_FRAMES = 120 * SECOND;
 
 /* The moment kind an event makes (its bit among MOMENT_KIND_NAMES), -1 for one that
  * makes no moment. */
@@ -372,10 +446,14 @@ inline std::map<int, int> AcrossFront(std::string_view map, std::span<const Star
 
 using StaticPlanes = std::array<float, STATIC_CHANNELS * CELLS>;
 
+/* The ground of each of a map's cells (reason8.game.terrain), rows of columns. */
+using Ground = std::vector<std::vector<std::array<float, TERRAIN>>>;
+
 /* A player's map (reason8.army.general._static): which cells are on it, where they
- * are, how far towards the enemy, the starts and the metal spots, rounded. */
+ * are, how far towards the enemy, the starts, the metal spots and the ground,
+ * rounded. */
 inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& starts, const Start* own, int acrossTeam,
-	const std::vector<std::array<float, 2>>& spots)
+	const std::vector<std::array<float, 2>>& spots, const Ground& ground = {})
 {
 	std::array<double, STATIC_CHANNELS * CELLS> planes{};
 	const auto plane = [&planes](int channel, int cell) -> double& { return planes[channel * CELLS + cell]; };
@@ -421,6 +499,14 @@ inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& st
 	for (const auto& spot : spots) {
 		plane(METAL_SPOTS, layout.CellOf(spot[0], spot[1])) += 1.;
 	}
+	for (int row = 0; row < std::min(layout.rows, static_cast<int>(ground.size())); ++row) {
+		const auto& columns = ground[static_cast<std::size_t>(row)];
+		for (int column = 0; column < std::min(layout.columns, static_cast<int>(columns.size())); ++column) {
+			for (int offset = 0; offset < TERRAIN; ++offset) {
+				plane(HEIGHT + offset, layout.Canonical(column, row)) = columns[static_cast<std::size_t>(column)][static_cast<std::size_t>(offset)];
+			}
+		}
+	}
 	StaticPlanes rounded{};
 	for (int index = 0; index < STATIC_CHANNELS * CELLS; ++index) {
 		const double value = index / CELLS == METAL_SPOTS ? std::log1p(planes[index]) : planes[index];
@@ -441,7 +527,11 @@ struct Friendly {
 	bool builder = false;
 	bool commander = false;
 	bool structure = false;  // a factory, structure or defence
+	bool moves = false;
 	int armyClass = -1;  // among CLASS_NAMES, for the army
+	int building = -1;   // among BUILDING_NAMES, for a building
+	int tech = 1;
+	float health = 1.f;  // the share of its health left, as the export last knew it
 };
 
 /* An enemy unit in the team's sight or on its radar only. */
@@ -453,6 +543,23 @@ struct Enemy {
 	bool mobileArmy = false;  // an army class or a scout
 	bool moves = false;
 	int armyClass = -1;  // among CLASS_NAMES, for the army in sight
+	int building = -1;   // among BUILDING_NAMES, for a building in sight
+	int tech = 1;
+	float range = 0.f;   // its weapons' reach
+	float health = 1.f;
+};
+
+/* An enemy the team saw and sees no more, where it last saw it
+ * (reason8/context/sql/army_views/remembered.sql). */
+struct RememberedEnemy {
+	float x = 0.f, z = 0.f;
+	bool typeKnown = false;  // once in sight
+	bool moves = true;
+	bool mobileArmy = false;
+	float metal = 0.f;
+	int building = -1;
+	float range = 0.f;
+	int ageFrames = 0;
 };
 
 /* A unit of the team or its allies hurt by the enemy: hit, damaged or lost. */
@@ -470,6 +577,36 @@ struct Happening {
 	float x = 0.f, z = 0.f;
 };
 
+/* Metal at a place: enemy army in sight a moment ago, a wreck. */
+struct Placed {
+	float x = 0.f, z = 0.f;
+	float metal = 0.f;
+};
+
+/* An enemy commander where the team last had it in sight, that long ago. */
+struct SeenCommander {
+	float x = 0.f, z = 0.f;
+	int ageFrames = 0;
+};
+
+/* The share of each cell in the team's sight at the last coverage sample, and how long
+ * ago it was last in sight (Coverage::Cells), per canonical cell; empty before the first
+ * sample. */
+struct SightCells {
+	bool known = false;
+	std::array<double, CELLS> inSight{};
+	std::array<double, CELLS> unseenAge{};
+	std::array<bool, CELLS> covered{};  // the cell has squares of the coverage grid
+};
+
+/* The player's and its team's income and the most enemy army metal the team had in
+ * sight at once at any of the player's moments so far. */
+struct Economy {
+	float ownMetal = 0.f, ownEnergy = 0.f;
+	float teamMetal = 0.f, teamEnergy = 0.f;
+	float largestEnemyArmy = 0.f;
+};
+
 /* What the team knew at a moment, and the moment. */
 struct View {
 	int frame = 0;      // the moment, as the state export has it
@@ -483,18 +620,31 @@ struct View {
 	std::vector<Enemy> enemies;
 	std::vector<Hurt> hurt;
 	std::vector<Happening> happenings;
+	std::vector<RememberedEnemy> remembered;
+	SightCells sight;
+	std::vector<Placed> enemyArmyBefore;  // in sight PAST_FRAMES before
+	std::vector<SeenCommander> commanders;
+	std::vector<Placed> headings;  // the player's army, at the last place of its queues
+	std::vector<Placed> wrecks;
+	std::vector<std::array<float, 2>> unclearedStarts;
+	Economy economy;
 };
 
 using Grid = std::vector<float>;  // CHANNELS x CELLS
 
-/* The network's inputs at a moment: the cells, the map's planes and the moment's
- * values on every cell, rounded to half precision. */
+/* The network's inputs at a moment, every channel the library makes: the cells, the
+ * map's planes and the moment's values on every cell, rounded to half precision.
+ * `Selected` keeps those a network reads. */
 inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& map)
 {
 	std::array<std::array<double, CELLS>, CELL_CHANNELS> cells{};
+	// the damage of the armies: their metal and the metal of their health left, per cell
+	std::array<std::array<double, CELLS>, 2> armyMetal{}, healthyMetal{};
 	for (const Friendly& unit : view.friends) {
 		auto& at = cells;
 		const int cell = layout.CellOf(unit.x, unit.z);
+		const bool knownClass = unit.army && unit.armyClass >= 0 && unit.armyClass < CLASSES;
+		const bool building = !unit.moves && unit.building >= 0 && unit.building < BUILDING_KINDS;
 		if (unit.own) {
 			at[OWN_ARMY][cell] += unit.army ? unit.metal : 0.;
 			at[OWN_SCOUTS][cell] += unit.scout ? unit.metal : 0.;
@@ -502,18 +652,31 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 			at[OWN_BUILDERS][cell] += unit.builder;
 			at[OWN_COMMANDER][cell] += unit.commander;
 			at[OWN_STRUCTURES][cell] += unit.structure && !unit.extractor ? unit.metal : 0.;
-			if (unit.army && unit.armyClass >= 0 && unit.armyClass < CLASSES) {
+			if (knownClass) {
 				at[OWN_CLASS_CHANNEL + unit.armyClass][cell] += unit.metal;
+			}
+			if (building) {
+				at[OWN_BUILDINGS + unit.building][cell] += unit.metal;
+			}
+			if (unit.army) {
+				armyMetal[0][cell] += unit.metal;
+				healthyMetal[0][cell] += unit.metal * std::clamp<double>(unit.health, 0, 1);
+				at[OWN_ARMY_TECH2][cell] += unit.tech >= 2 ? unit.metal : 0.;
 			}
 		} else {
 			at[ALLY_ARMY][cell] += unit.army || unit.scout ? unit.metal : 0.;
 			at[ALLY_EXTRACTORS][cell] += unit.extractor;
 			at[ALLY_STRUCTURES][cell] += unit.structure && !unit.extractor ? unit.metal : 0.;
-			if (unit.army && unit.armyClass >= 0 && unit.armyClass < CLASSES) {
+			if (knownClass) {
 				at[ALLY_CLASS_CHANNEL + unit.armyClass][cell] += unit.metal;
+			}
+			if (building) {
+				at[ALLY_BUILDINGS + unit.building][cell] += unit.metal;
 			}
 		}
 	}
+	// the enemy towers and anti-air the team knows of, in sight or remembered
+	std::vector<std::pair<const Enemy*, const RememberedEnemy*>> reaching;
 	std::array<std::set<int>, CELLS> owners;
 	for (const Enemy& enemy : view.enemies) {
 		const int cell = layout.CellOf(enemy.x, enemy.z);
@@ -524,16 +687,90 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 		if (enemy.mobileArmy) {
 			cells[ENEMY_ARMY][cell] += enemy.metal;
 			owners[cell].insert(enemy.owner);
+			armyMetal[1][cell] += enemy.metal;
+			healthyMetal[1][cell] += enemy.metal * std::clamp<double>(enemy.health, 0, 1);
+			cells[ENEMY_ARMY_TECH2][cell] += enemy.tech >= 2 ? enemy.metal : 0.;
 		}
 		if (enemy.armyClass >= 0 && enemy.armyClass < CLASSES) {
 			cells[ENEMY_CLASS_CHANNEL + enemy.armyClass][cell] += enemy.metal;
 		}
 		if (!enemy.moves) {
 			cells[ENEMY_STRUCTURES][cell] += enemy.metal;
+			if (enemy.building >= 0 && enemy.building < BUILDING_KINDS) {
+				cells[ENEMY_SEEN_BUILDINGS + enemy.building][cell] += enemy.metal;
+				reaching.emplace_back(&enemy, nullptr);
+			}
 		}
 	}
 	for (int cell = 0; cell < CELLS; ++cell) {
 		cells[ENEMY_PLAYERS][cell] = static_cast<double>(owners[cell].size());
+	}
+	std::array<double, CELLS> rememberedAge{};
+	for (const RememberedEnemy& enemy : view.remembered) {
+		const int cell = layout.CellOf(enemy.x, enemy.z);
+		if (!enemy.typeKnown) {
+			cells[ENEMY_REMEMBERED_BLIPS][cell] += 1.;
+			continue;
+		}
+		if (!enemy.moves && enemy.building >= 0 && enemy.building < BUILDING_KINDS) {
+			cells[ENEMY_REMEMBERED_BUILDINGS + enemy.building][cell] += enemy.metal;
+			reaching.emplace_back(nullptr, &enemy);
+		}
+		if (enemy.moves && enemy.mobileArmy) {
+			cells[ENEMY_REMEMBERED_ARMY][cell] += enemy.metal;
+			rememberedAge[cell] += static_cast<double>(enemy.metal) * enemy.ageFrames;
+		}
+	}
+	for (int cell = 0; cell < CELLS; ++cell) {
+		const double metal = cells[ENEMY_REMEMBERED_ARMY][cell];
+		cells[ENEMY_REMEMBERED_AGE][cell] = metal > 0. ? rememberedAge[cell] / metal / REMEMBER_MOBILE_FRAMES : 0.;
+		for (int side = 0; side < 2; ++side) {
+			if (armyMetal[side][cell] > 0.) {
+				cells[side == 0 ? OWN_ARMY_DAMAGE : ENEMY_ARMY_DAMAGE][cell]
+					= 1. - healthyMetal[side][cell] / armyMetal[side][cell];
+			}
+		}
+	}
+	for (const auto& [seen, remembered] : reaching) {
+		const int building = seen != nullptr ? seen->building : remembered->building;
+		const double range = seen != nullptr ? seen->range : remembered->range;
+		if ((building != TOWERS && building != ANTIAIR) || !(range > 0.)) {
+			continue;
+		}
+		const double x = seen != nullptr ? seen->x : remembered->x, z = seen != nullptr ? seen->z : remembered->z;
+		const double metal = seen != nullptr ? seen->metal : remembered->metal;
+		for (int row = 0; row < layout.rows; ++row) {
+			for (int column = 0; column < layout.columns; ++column) {
+				// how far the tower is from the cell's square, 0 within it
+				const double dx = std::max<double>({static_cast<double>(column) * CELL - x, 0, x - (column + 1.) * CELL});
+				const double dz = std::max<double>({static_cast<double>(row) * CELL - z, 0, z - (row + 1.) * CELL});
+				if (dx * dx + dz * dz <= range * range) {
+					cells[building == TOWERS ? ENEMY_TOWER_REACH : ENEMY_ANTIAIR_REACH][layout.Canonical(column, row)] += metal;
+				}
+			}
+		}
+	}
+	if (view.sight.known) {
+		for (int cell = 0; cell < CELLS; ++cell) {
+			cells[IN_SIGHT][cell] = view.sight.covered[cell] ? view.sight.inSight[cell] : 0.;
+			cells[UNSEEN_AGE][cell] = view.sight.covered[cell] ? view.sight.unseenAge[cell] : 0.;
+		}
+	}
+	for (const Placed& enemy : view.enemyArmyBefore) {
+		cells[ENEMY_ARMY_BEFORE][layout.CellOf(enemy.x, enemy.z)] += enemy.metal;
+	}
+	for (const SeenCommander& commander : view.commanders) {
+		cells[ENEMY_COMMANDERS][layout.CellOf(commander.x, commander.z)]
+			+= 1. / (1. + static_cast<double>(commander.ageFrames) / (60 * SECOND));
+	}
+	for (const Placed& heading : view.headings) {
+		cells[OWN_HEADING][layout.CellOf(heading.x, heading.z)] += heading.metal;
+	}
+	for (const Placed& wreck : view.wrecks) {
+		cells[WRECK_METAL][layout.CellOf(wreck.x, wreck.z)] += wreck.metal;
+	}
+	for (const auto& start : view.unclearedStarts) {
+		cells[ENEMY_STARTS_UNCLEARED][layout.CellOf(start[0], start[1])] += 1.;
 	}
 	for (const Hurt& hurt : view.hurt) {
 		const int age = view.frame - hurt.frame;
@@ -563,9 +800,9 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 			float packed = value;
 			if (channel == OWN_SHARE) {
 				packed = view.armyMetal > 0.f ? static_cast<float>(cells[OWN_ARMY][cell]) / view.armyMetal : 0.f;
-			} else if (channel <= LAST_METAL_CHANNEL || channel >= OWN_CLASS_CHANNEL) {
+			} else if (HoldsMetal(channel)) {
 				packed = std::log1p(value / 100.f);
-			} else if (channel <= LAST_COUNT_CHANNEL) {
+			} else if (HoldsCount(channel)) {
 				packed = std::log1p(value);
 			}
 			grid[static_cast<std::size_t>(channel) * CELLS + cell] = RoundToHalf(packed);
@@ -573,20 +810,65 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 	}
 	std::ranges::copy(map, grid.begin() + static_cast<std::ptrdiff_t>(CELL_CHANNELS) * CELLS);
 	std::array<float, GLOBAL_CHANNELS> globals{};
-	globals[0] = static_cast<float>(view.timeFrame / MINUTE_SCALE);
-	globals[1] = static_cast<float>(std::log1p(view.armyMetal / 1000.));
-	globals[2] = static_cast<float>(std::log1p(static_cast<double>(view.armyUnits)) / 5.);
-	globals[3] = static_cast<float>(std::log1p(view.scoutMetal / 100.));
-	globals[4] = view.tick ? 1.f : 0.f;
+	globals[MINUTE] = static_cast<float>(view.timeFrame / MINUTE_SCALE);
+	globals[ARMY_METAL] = static_cast<float>(std::log1p(view.armyMetal / 1000.));
+	globals[ARMY_UNITS] = static_cast<float>(std::log1p(static_cast<double>(view.armyUnits)) / 5.);
+	globals[SCOUT_METAL] = static_cast<float>(std::log1p(view.scoutMetal / 100.));
+	globals[TICK] = view.tick ? 1.f : 0.f;
 	for (int kind = 0; kind < static_cast<int>(MOMENT_KIND_NAMES.size()); ++kind) {
-		globals[5 + kind] = (view.kinds >> kind) & 1u ? 1.f : 0.f;
+		globals[FIRST_KIND + kind] = (view.kinds >> kind) & 1u ? 1.f : 0.f;
 	}
-	globals[12] = 0.f;  // the player's army is shown where it stands
+	globals[HIDDEN] = 0.f;  // the player's army is shown where it stands
+	// each as the globals table has it (single precision), then packed
+	const auto scaled = [](float value, float unit) { return std::log1p(value / unit); };
+	globals[OWN_METAL_INCOME] = scaled(view.economy.ownMetal, 10.f);
+	globals[OWN_ENERGY_INCOME] = scaled(view.economy.ownEnergy, 100.f);
+	globals[TEAM_METAL_INCOME] = scaled(view.economy.teamMetal, 10.f);
+	globals[TEAM_ENERGY_INCOME] = scaled(view.economy.teamEnergy, 100.f);
+	globals[LARGEST_ENEMY_ARMY] = scaled(view.economy.largestEnemyArmy, 1000.f);
 	for (int index = 0; index < GLOBAL_CHANNELS; ++index) {
 		const float value = RoundToHalf(globals[index]);
 		std::fill_n(grid.begin() + static_cast<std::ptrdiff_t>(CELL_CHANNELS + STATIC_CHANNELS + index) * CELLS, CELLS, value);
 	}
 	return grid;
+}
+
+/* The channels of `grid` (an Inputs grid) a network reads, by their places among every
+ * channel (ChannelIndex), in its order. */
+inline Grid Selected(const Grid& grid, std::span<const int> channels)
+{
+	Grid kept(channels.size() * CELLS);
+	for (std::size_t index = 0; index < channels.size(); ++index) {
+		std::copy_n(grid.begin() + static_cast<std::ptrdiff_t>(channels[index]) * CELLS, CELLS,
+			kept.begin() + static_cast<std::ptrdiff_t>(index) * CELLS);
+	}
+	return kept;
+}
+
+/* The place among every channel of each name a manifest gives (cells, then the map's,
+ * then the moment's), in that order; empty when one is unknown or out of order. */
+inline std::vector<int> ChannelIndex(
+	std::span<const std::string> cells, std::span<const std::string> statics, std::span<const std::string> globals)
+{
+	std::vector<int> found;
+	const auto add = [&found](std::span<const std::string> names, std::span<const char* const> known, int offset) {
+		int last = -1;
+		for (const std::string& name : names) {
+			const auto at = std::ranges::find(known, std::string_view(name));
+			const int index = static_cast<int>(at - known.begin());
+			if (at == known.end() || index <= last) {
+				return false;
+			}
+			last = index;
+			found.push_back(offset + index);
+		}
+		return true;
+	};
+	if (!add(cells, CELL_CHANNEL_NAMES, 0) || !add(statics, STATIC_NAMES, CELL_CHANNELS)
+		|| !add(globals, GLOBAL_NAMES, CELL_CHANNELS + STATIC_CHANNELS)) {
+		return {};
+	}
+	return found;
 }
 
 /* When the general decides (reason8/army/sql/general/05_moments.sql): every TICK_FRAMES,
@@ -702,6 +984,175 @@ private:
 	std::map<int, std::map<std::pair<int, int>, Cell>> snapshots;
 	std::set<std::pair<int, int>> arrivedLast;
 	int lastSnapshot = -1;
+};
+
+/* The team's sight as the state export samples it (its coverage grid): a square of the
+ * map's larger side / COVERAGE_SQUARES is in sight when its middle is, every
+ * COVERAGE_FRAMES; with when each square was last in sight
+ * (08_knowledge.sql's coverage_squares). */
+class Coverage {
+public:
+	void Size(float width, float depth)
+	{
+		square = std::max(1, static_cast<int>(std::max(width, depth)) / COVERAGE_SQUARES);
+		columns = static_cast<int>(std::ceil(width / static_cast<float>(square)));
+		rows = static_cast<int>(std::ceil(depth / static_cast<float>(square)));
+		lastSeen.assign(static_cast<std::size_t>(columns) * rows, NEVER);
+		seen.assign(lastSeen.size(), false);
+	}
+
+	int Squares() const { return columns * rows; }
+
+	/* The middle of square `index`, row by row. */
+	void Centre(int index, float& x, float& z) const
+	{
+		x = (static_cast<float>(index % columns) + 0.5f) * static_cast<float>(square);
+		z = (static_cast<float>(index / columns) + 0.5f) * static_cast<float>(square);
+	}
+
+	/* The sample at `frame`: which squares are in sight, row by row. */
+	void Sample(int frame, const std::vector<bool>& inSight)
+	{
+		if (inSight.size() != seen.size()) {
+			return;
+		}
+		seen = inSight;
+		for (std::size_t index = 0; index < seen.size(); ++index) {
+			lastSeen[index] = seen[index] ? frame : lastSeen[index];
+		}
+		sampleFrame = frame;
+	}
+
+	int SampleFrame() const { return sampleFrame; }
+
+	/* Per cell of the grid at the last sample: the share of its squares in sight, and
+	 * how long ago they were last in sight on average, as a share of UNSEEN_FRAMES (a
+	 * square never seen: one). The squares below the grid's last row are left out, as
+	 * the queries leave them. */
+	SightCells Cells(const Layout& layout) const
+	{
+		SightCells cells;
+		if (sampleFrame < 0) {
+			return cells;
+		}
+		cells.known = true;
+		std::array<int, CELLS> count{};
+		for (int index = 0; index < Squares(); ++index) {
+			if (!Counted(index, layout)) {
+				continue;
+			}
+			float x = 0.f, z = 0.f;
+			Centre(index, x, z);
+			const int cell = layout.CellOf(x, z);
+			const int age = lastSeen[static_cast<std::size_t>(index)] == NEVER
+				? UNSEEN_FRAMES
+				: std::min(sampleFrame - lastSeen[static_cast<std::size_t>(index)], UNSEEN_FRAMES);
+			cells.inSight[cell] += seen[static_cast<std::size_t>(index)] ? 1. : 0.;
+			cells.unseenAge[cell] += static_cast<double>(age) / UNSEEN_FRAMES;
+			++count[cell];
+		}
+		for (int cell = 0; cell < CELLS; ++cell) {
+			cells.covered[cell] = count[cell] > 0;
+			if (count[cell] > 0) {
+				cells.inSight[cell] /= count[cell];
+				cells.unseenAge[cell] /= count[cell];
+			}
+		}
+		return cells;
+	}
+
+	/* The share of the squares within `reach` of (x, z) the team saw within `frames`
+	 * of the last sample (08_knowledge.sql's start_samples); -1 when there are none. */
+	double SeenNear(const Layout& layout, float x, float z, float reach, int frames) const
+	{
+		int counted = 0, recent = 0;
+		for (int index = 0; index < Squares(); ++index) {
+			float squareX = 0.f, squareZ = 0.f;
+			Centre(index, squareX, squareZ);
+			const double dx = squareX - x, dz = squareZ - z;
+			if (!Counted(index, layout) || dx * dx + dz * dz > static_cast<double>(reach) * reach) {
+				continue;
+			}
+			++counted;
+			const int last = lastSeen[static_cast<std::size_t>(index)];
+			recent += last != NEVER && sampleFrame - last <= frames;
+		}
+		return counted > 0 ? static_cast<double>(recent) / counted : -1.;
+	}
+
+private:
+	static constexpr int NEVER = std::numeric_limits<int>::min();
+
+	bool Counted(int index, const Layout& layout) const
+	{
+		const int lastRow = static_cast<int>(std::ceil(static_cast<double>(layout.rows) * CELL / square));
+		return index / columns < lastRow;
+	}
+
+	int square = 1;
+	int columns = 0;
+	int rows = 0;
+	int sampleFrame = -1;
+	std::vector<int> lastSeen;
+	std::vector<bool> seen;
+};
+
+/* The enemy starts the team has not yet seen cleared (08_knowledge.sql's
+ * starts_cleared): a start is cleared, for good, at the first coverage sample at which
+ * the team saw CLEAR_COVERAGE of the ground within COMMANDER_REACH of it within
+ * CLEAR_FRAMES, had a ground unit within CLEAR_REACH of it at a sample within
+ * CLEAR_FRAMES and had no enemy commander in sight within COMMANDER_REACH of it at a
+ * sample within CLEAR_FRAMES. */
+class EnemyStarts {
+public:
+	void Add(float x, float z) { starts.push_back({.x = x, .z = z, .cleared = false, .groundFrame = {}, .commanderFrame = {}}); }
+
+	/* The coverage sample at `coverage.SampleFrame()`, with the team's ground army and
+	 * the enemy commanders in sight then. */
+	void Sample(const Coverage& coverage, const Layout& layout, const std::vector<std::array<float, 2>>& ground,
+		const std::vector<std::array<float, 2>>& commanders)
+	{
+		const int frame = coverage.SampleFrame();
+		const auto anyWithin = [](const Start& start, const std::vector<std::array<float, 2>>& places, float reach) {
+			return std::ranges::any_of(places, [&start, reach](const std::array<float, 2>& place) {
+				const double dx = place[0] - start.x, dz = place[1] - start.z;
+				return dx * dx + dz * dz <= static_cast<double>(reach) * reach;
+			});
+		};
+		for (Start& start : starts) {
+			if (start.cleared) {
+				continue;
+			}
+			const double seen = coverage.SeenNear(layout, start.x, start.z, COMMANDER_REACH, CLEAR_FRAMES);
+			if (seen < 0.) {
+				continue;  // no square near it: no sample of it
+			}
+			start.groundFrame = anyWithin(start, ground, CLEAR_REACH) ? frame : start.groundFrame;
+			start.commanderFrame = anyWithin(start, commanders, COMMANDER_REACH) ? frame : start.commanderFrame;
+			start.cleared = seen >= CLEAR_COVERAGE && start.groundFrame && frame - *start.groundFrame <= CLEAR_FRAMES
+				&& (!start.commanderFrame || frame - *start.commanderFrame > CLEAR_FRAMES);
+		}
+	}
+
+	std::vector<std::array<float, 2>> Uncleared() const
+	{
+		std::vector<std::array<float, 2>> found;
+		for (const Start& start : starts) {
+			if (!start.cleared) {
+				found.push_back({start.x, start.z});
+			}
+		}
+		return found;
+	}
+
+private:
+	struct Start {
+		float x = 0.f, z = 0.f;
+		bool cleared = false;
+		std::optional<int> groundFrame;
+		std::optional<int> commanderFrame;
+	};
+	std::vector<Start> starts;
 };
 
 /* The share of the army's metal per cell the general wants. */

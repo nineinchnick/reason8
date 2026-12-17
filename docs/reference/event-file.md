@@ -181,11 +181,12 @@ The file and the AIs:
   `engine_mismatch`, `inputs_on`, `inputs_off` (the AI option `log_inputs`),
   and the army general's `general_missing`, `general_unknown`,
   `general_unreadable`, `general_no_spots`, `general_no_start`,
-  `general_no_front`, `general_failed`, `general_retreat_unreadable` and
-  `general_retreat_unknown` (all but `general_no_spots` and `general_no_front`
-  fail `reason8 bot check`). For `construction_interrupted`, the text gives
-  the builder, the source of the move (`player` or `unknown`) and how many
-  queued sites it replaced. Older runs can also report `barb_recovery` when a
+  `general_no_front`, `general_no_ground`, `general_ground_mismatch`,
+  `general_failed`, `general_retreat_unreadable` and `general_retreat_unknown`
+  (all but `general_no_spots`, `general_no_front` and `general_no_ground` fail
+  `reason8 bot check`). For `construction_interrupted`, the text gives the
+  builder, the source of the move (`player` or `unknown`) and how many queued
+  sites it replaced. Older runs can also report `barb_recovery` when a
   movement failure cleared a construction queue.
 
 `model`

@@ -368,7 +368,7 @@ def test_assemble_with_army_general(tmp_path):
     }
     # the test vectors stay out of the AI folder
     assert installed == {"manifest.json", "general.onnx", "unit_classes.json", "maps.json"}
-    assert facts["army_general"]["format"] == "reason8.army-general/2"
+    assert facts["army_general"]["format"] == build.ARMY_GENERAL_FORMAT
     for name in installed:
         assert files[f"reason8/army_general/{name}"] == (exported / name).read_bytes()
     files, facts = build.assemble(**make_inputs(tmp_path / "none", stock_hash))
@@ -386,11 +386,11 @@ def test_general_files_must_match_their_manifest(tmp_path):
     with pytest.raises(SystemExit, match="SHA-256"):
         build.army_general_files(exported)
     (exported / "manifest.json").write_text(json.dumps({"format": "other"}))
-    with pytest.raises(SystemExit, match="not reason8.army-general/2"):
+    with pytest.raises(SystemExit, match=f"not {build.ARMY_GENERAL_FORMAT}"):
         build.army_general_files(exported)
 
     # Missing required sections, empty filenames, and missing files must fail with SystemExit.
-    (exported / "manifest.json").write_text(json.dumps({"format": "reason8.army-general/2"}))
+    (exported / "manifest.json").write_text(json.dumps({"format": build.ARMY_GENERAL_FORMAT}))
     with pytest.raises(SystemExit, match="missing required section"):
         build.army_general_files(exported)
 

@@ -1307,8 +1307,23 @@ scouts separately from the player's army in the inputs and the combined army
 score. The retreat trees do not rate scouts. Every 30 seconds and after events
 such as a ping, a sighting or a loss, it divides each class's metal among
 1024-unit cells. It reads the team's units, allies, recent events and visible
-or radar contacts. After 18:00 it keeps the time input at the last training
-minute unless `clamp_game_time=off`.
+or radar contacts. A general of format `reason8.army-general/3` also reads
+what else the team knew (`reason8/army/sql/general/08_knowledge.sql`):
+buildings by kind, the enemy it remembers, which cells are in sight and how
+long others have been out of it, enemy towers' and anti-air's reach, wrecks,
+enemy commanders last seen, enemy starts not yet seen cleared, the armies'
+damage and second-tier share, the incomes, and each cell's height, water and
+passable ground. Fighters are a class of their own. The manifest lists the
+channels the network reads; the library computes them all and passes those. A
+general of a model trained on whole games (`last_frame` null in its settings)
+reads the game time as it is; an older one keeps the time input at 18:00
+unless `clamp_game_time=off`.
+
+`reason8 bot check --state STATE --general FOLDER` compares the live inputs
+with those the training queries make from the game's state export, channel by
+channel, for the channels the folder's network reads. A mobile unit's health
+comes from the export's position lines, every second, as the training reads
+it; a unit with no line yet counts as at full health.
 
 For a new scout model, use `tools.army_general_data` to build examples in a
 fresh directory. Each game records a hash of the unit classes, metal costs and

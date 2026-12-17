@@ -273,6 +273,15 @@ public:
 	/* Whether it follows the threats to the team, and whether the army model
 	 * answers them. */
 	bool Tracking() const { return tracking; }
+
+	/* The enemies the team remembers at `stateFrame` (the frame before `frame`), as the
+	 * army table's views have them, for the general: those that left sight or radar
+	 * since the last update are remembered from the frame before. */
+	std::vector<EnemyMemory::Remembered> Remembered(int frame, int stateFrame)
+	{
+		ApplyLeft(frame);
+		return memory.At(stateFrame);
+	}
 	bool Answering() const { return answering; }
 	bool Ready() const { return circuit->IsInitialized(); }
 	ArmyWorld* World() const { return world; }
@@ -291,14 +300,7 @@ public:
 		}
 		orders.FlushBefore(frame);
 		ownStructuresFrame = -1;
-		if (enemyLeft && answering) {
-			enemyLeft = false;
-			std::unordered_set<int> present;
-			for (int id : EnemyIds()) {
-				present.insert(id);
-			}
-			memory.Present(present, frame - 1);
-		}
+		ApplyLeft(frame);
 		const int stateFrame = frame - 1;
 		if (stateFrame >= 0 && stateFrame % SNAPSHOT_FRAMES == 0) {
 			Snapshot(stateFrame, true);
@@ -471,6 +473,21 @@ public:
 	}
 
 	void EnemyLeft() { enemyLeft = true; }
+
+	/* Enemies left sight or radar: the memory has them from the frame before `frame`,
+	 * when the army model or the general reads it. */
+	void ApplyLeft(int frame)
+	{
+		if (!enemyLeft || !(answering || general)) {
+			return;
+		}
+		enemyLeft = false;
+		std::unordered_set<int> present;
+		for (int id : EnemyIds()) {
+			present.insert(id);
+		}
+		memory.Present(present, frame - 1);
+	}
 
 	void EnemyDestroyed(int enemyId)
 	{
@@ -861,9 +878,10 @@ private:
 		if (!whole) {
 			return;
 		}
-		if (eachSecond) {
+		if (eachSecond || general) {
 			// the game no longer shows a structure gone from a place the team sees
-			// again. BARb refreshes its sight map every 10 frames at best, so a
+			// again (the general's remembered buildings, as the army model of state
+			// format 8 has them). BARb refreshes its sight map every 10 frames at best, so a
 			// structure that left sight is looked for only a snapshot later
 			const circuit::CMapManager* sight = circuit->GetMapManager();
 			circuit::CMap* map = circuit->GetMap();
@@ -2099,9 +2117,16 @@ void ArmyEnemyLeft(int skirmishAIId, int)
 	}
 }
 
+std::vector<EnemyMemory::Remembered> ArmyRemembered(int skirmishAIId, int frame, int stateFrame)
+{
+	ArmyAnswers* answers = Find(skirmishAIId);
+	return answers == nullptr ? std::vector<EnemyMemory::Remembered>() : answers->Remembered(frame, stateFrame);
+}
+
 void ArmyEnemyDestroyed(int skirmishAIId, int enemyId)
 {
 	ArmyControlEnemySight(skirmishAIId, enemyId, false);  // the engine tells no leaving sight for a unit that dies in it
+	ArmyControlEnemyDestroyed(skirmishAIId, enemyId);
 	if (ArmyAnswers* answers = Find(skirmishAIId)) {
 		answers->EnemyDestroyed(enemyId);
 	}

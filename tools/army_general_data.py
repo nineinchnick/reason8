@@ -20,7 +20,6 @@ import shutil
 import time
 from pathlib import Path
 
-import duckdb
 import polars as pl
 from polars import col
 
@@ -33,10 +32,13 @@ from reason8.army.general_data import (
     FIGHTER,
     FILES,
     HORIZONS,
+    KNOWLEDGE_FILES,
+    KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
     SETTINGS,
-    SQL,
-    general_classes,
+    general_kinds,
+    load_knowledge,
+    run_files,
     unit_classes_sha256,
 )
 from reason8.context import army as army_table
@@ -73,6 +75,7 @@ def main(argv=None):
         help="moments until the end of each game, not only up to minute 18",
     )
     arguments = parser.parse_args(argv)
+    kinds_file = arguments.out / "unit_kinds.parquet"
     if arguments.from_state:
         sources = StateSources(
             arguments.split,
@@ -81,9 +84,16 @@ def main(argv=None):
             arguments.policy,
             arguments.army,
             arguments.state,
+            kinds_file=kinds_file,
         )
     else:
-        sources = Sources(arguments.split, arguments.policy, arguments.army, arguments.state)
+        sources = Sources(
+            arguments.split,
+            arguments.policy,
+            arguments.army,
+            arguments.state,
+            kinds_file=kinds_file,
+        )
     classes_hash = unit_classes_sha256(sources.kinds)
     for game in sources.chosen(arguments.matches, arguments.games):
         target = arguments.out / arguments.split / str(game["match_id"])
@@ -110,7 +120,7 @@ def main(argv=None):
 class Sources:
     """Where one split's tables are."""
 
-    def __init__(self, split, policy=None, army=None, state=None):
+    def __init__(self, split, policy=None, army=None, state=None, *, kinds_file=None):
         datasets = paths.data_dir() / "datasets"
         self.split = split
         self.policy = policy or datasets / "policy_v2"
@@ -118,8 +128,20 @@ class Sources:
         self.state = state or paths.data_dir() / "state-v8"
         self.tables = paths.data_dir() / "tables"
         self.games = pl.read_parquet(self.policy / "games.parquet").filter(col("split") == split)
-        self.kinds = general_classes(pl.read_parquet(self.army / "unit_classes.parquet"))
+        self.kinds = self._kinds(kinds_file)
         self._state_files = None
+
+    def _kinds(self, cached):
+        """The general's unit kinds (`general_kinds`), kept in `cached` so that every
+        game of a directory is built with the same."""
+        if cached is not None and cached.exists():
+            return pl.read_parquet(cached)
+        unit_classes = pl.read_parquet(self.army / "unit_classes.parquet")
+        kinds = general_kinds(unit_classes, paths.data_dir() / "bar", self.games["game"])
+        if cached is not None:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            kinds.write_parquet(cached)
+        return kinds
 
     def state_file(self, replay, table):
         """The state table `table` of a game, by its replay's name."""
@@ -154,6 +176,10 @@ class Sources:
             "units_file": str(timelines / "units" / f"{self.split}.parquet"),
             "positions_file": str(timelines / "positions" / f"{self.split}.parquet"),
             "sight_file": str(timelines / "sight" / f"{self.split}.parquet"),
+            "places_file": str(timelines / "places" / f"{self.split}.parquet"),
+            "coverage_file": str(timelines / "coverage" / f"{self.split}.parquet"),
+            "features_file": str(timelines / "features" / f"{self.split}.parquet"),
+            "reclaim_file": str(timelines / "reclaim" / f"{self.split}.parquet"),
             "teams_file": str(self.policy / "teams.parquet"),
             "threats_file": str(self.army / "threats" / f"{self.split}.parquet"),
             "hurt_file": str(self.army / "hurt" / f"{self.split}.parquet"),
@@ -166,8 +192,8 @@ class StateSources(Sources):
     its state tables with the steps that build them, into files of its own in `work`.
     The unit classes, types and metal spots stay those of the tables."""
 
-    def __init__(self, split, clean, work, policy=None, army=None, state=None):
-        super().__init__(split, policy, army, state)
+    def __init__(self, split, clean, work, policy=None, army=None, state=None, *, kinds_file=None):
+        super().__init__(split, policy, army, state, kinds_file=kinds_file)
         self.work = work
         self.folder = None
         self.games = self._clean_games(clean)
@@ -283,7 +309,7 @@ class StateSources(Sources):
     def variables(self):
         files = {
             f"{name}_file": str(self.folder / f"{name}.parquet")
-            for name in ("units", "positions", "sight")
+            for name in ("units", "positions", "sight", "places", "coverage", "features", "reclaim")
         }
         return {
             **files,
@@ -332,6 +358,7 @@ def build_game(sources, game, threads=4, whole_games=False):
         variables = {
             **sources.variables(),
             **SETTINGS,
+            **KNOWLEDGE_SETTINGS,
             "game": game["match_id"],
             "game_end_frame": game["until_frame"],
             "horizons": list(HORIZONS),
@@ -349,12 +376,16 @@ def build_game(sources, game, threads=4, whole_games=False):
         variables["rows"] = map_size[1] // CELL
         for name, value in variables.items():
             connection.execute(f"set variable {name} = ?", [value])
-        for file in FILES:
-            path = file if isinstance(file, Path) else SQL / file
-            try:
-                connection.execute(path.read_text())
-            except duckdb.Error as error:
-                raise RuntimeError(f"{path.name}: {error}") from error
+        run_files(connection, FILES)
+        load_knowledge(
+            connection,
+            variables,
+            game["match_id"],
+            variables["end_frame"],
+            army_queues=pl.read_parquet(sources.state_file(game["replay"], "army_queues")),
+            resources=pl.read_parquet(sources.state_file(game["replay"], "resources")),
+        )
+        run_files(connection, KNOWLEDGE_FILES)
 
         def read(query):
             return pl.from_arrow(connection.sql(query).to_arrow_table())
@@ -382,6 +413,8 @@ def build_game(sources, game, threads=4, whole_games=False):
             "targets": read("select * from moment_targets order by team, frame, horizon"),
             "starts": read("select * from starts order by team"),
             "events": read("select * from events order by team, frame"),
+            "knowledge": read("select * from knowledge_cells order by team, frame"),
+            "globals": read("select * from knowledge_globals order by team, frame"),
         }
 
 

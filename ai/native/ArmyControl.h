@@ -130,6 +130,9 @@ public:
 	virtual void UnitChanged(int /*unitId*/, UnitChange /*change*/, int /*frame*/) {}
 	/* An enemy came into or left the team's sight, or died. */
 	virtual void EnemySight(int /*enemyId*/, bool /*inSight*/, int /*frame*/) {}
+	/* The team saw an enemy destroyed in its sight or on its radar, after EnemySight
+	 * told of it leaving sight. */
+	virtual void EnemyDestroyed(int /*enemyId*/, int /*frame*/) {}
 	/* A unit of the team was hit. */
 	virtual void UnitDamaged(const UnitDamage& /*damage*/, int /*frame*/) {}
 	/* The AI ends: the controller's totals, before the control task's. */
@@ -159,6 +162,9 @@ void ArmyControlUnitChanged(int skirmishAIId, int unitId, UnitChange change);
 
 /* An enemy came into (`inSight`) or left the team's sight, for the controller. */
 void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight);
+
+/* The team saw an enemy destroyed, for the controller. */
+void ArmyControlEnemyDestroyed(int skirmishAIId, int enemyId);
 
 /* A unit of the team was hit, for the controller. */
 void ArmyControlUnitDamaged(int skirmishAIId, const UnitDamage& damage);

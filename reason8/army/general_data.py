@@ -2,13 +2,18 @@
 
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
+import duckdb
 import polars as pl
 
 from reason8.analysis import unit_classes as classes
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
+from reason8.context.team_views_sql import SQL_DIRECTORY as TEAM_VIEWS
+from reason8.game.unitdefs import build_task, game_unit_defs
+from reason8.game.versions import current_unit_name
 from reason8.replays.replay import GAME_SPEED
 
 SQL = Path(__file__).parent / "sql" / "general"
@@ -38,6 +43,18 @@ SETTINGS = {
     "event_frames": 90 * SECOND,
     "event_half_life_frames": 30 * SECOND,
 }
+#: The settings of the queries of `KNOWLEDGE_FILES`.
+KNOWLEDGE_SETTINGS = {
+    # a cell unseen this long or never is as unknown as it gets
+    "unseen_frames": 5 * 60 * SECOND,
+    # the enemy army "a moment ago": inside the 15-30 s it takes an army to cross a cell
+    "past_frames": 20 * SECOND,
+    # an enemy start is cleared as the throwaway finishing rule of the bot cleared it
+    "clear_frames": 60 * SECOND,
+    "clear_coverage": 0.9,
+    "clear_reach": 350,
+    "commander_reach": 1000,
+}
 FILES = (
     "01_timelines.sql",
     views_sql.SHARED_SQL / "lives.sql",
@@ -51,17 +68,80 @@ FILES = (
     "06_cells.sql",
     "07_targets.sql",
 )
-
-
+#: What else the team knew (`08_knowledge.sql`), run after `FILES` over the tables
+#: ``places``, ``coverage``, ``features``, ``reclaim``, ``queue_ends`` and ``resources``.
+KNOWLEDGE_FILES = (
+    views_sql.SHARED_SQL / "moving_states.sql",
+    ARMY_VIEWS / "remembered.sql",
+    TEAM_VIEWS / "features.sql",
+    "08_knowledge.sql",
+)
+#: The kinds of buildings told apart (`building_kind`).
+BUILDING_KINDS = ("energy", "extractors", "production", "towers", "antiair")
 #: A unit's class in the general: an aircraft that only fights aircraft is a fighter.
 FIGHTER = "fighter"
 
 
-def general_classes(unit_classes: pl.DataFrame) -> pl.DataFrame:
+def run_files(connection: duckdb.DuckDBPyConnection, files: Iterable[str | Path]) -> None:
+    """Run the queries of `files` in order: names in `SQL`, or paths."""
+    for file in files:
+        path = file if isinstance(file, Path) else SQL / file
+        try:
+            connection.execute(path.read_text())
+        except duckdb.Error as error:
+            raise RuntimeError(f"{path.name}: {error}") from error
+
+
+def load_knowledge(
+    connection: duckdb.DuckDBPyConnection,
+    variables: dict,
+    match_id: int,
+    end_frame: int,
+    army_queues: pl.DataFrame,
+    resources: pl.DataFrame,
+) -> None:
+    """The tables `KNOWLEDGE_FILES` read besides those of `FILES`: the timelines' places,
+    coverage, features and reclaiming (the files `variables` names), each unit's queue
+    (`queue_ends` of the state table ``army_queues``) and the teams' income (of the
+    state table ``resources``)."""
+    for table in ("places", "coverage"):
+        connection.execute(
+            f"create or replace temp table {table} as select * from read_parquet(?) "
+            "where match_id = ? and frame <= ?",
+            [variables[f"{table}_file"], match_id, end_frame],
+        )
+    for table, order in (("features", "feature_order"), ("reclaim", "reclaim_order")):
+        connection.execute(
+            f"create or replace temp table {table} as "
+            f"select * exclude (file_row_number), file_row_number as {order} "
+            "from read_parquet(?, file_row_number = true) where match_id = ?",
+            [variables[f"{table}_file"], match_id],
+        )
+    views_sql.table_of(connection, "queue_ends", queue_ends(army_queues))
+    views_sql.table_of(
+        connection,
+        "resources",
+        resources.select("frame", "team", "metal_income", "energy_income").filter(
+            pl.col("frame") <= end_frame
+        ),
+    )
+
+
+def general_kinds(
+    unit_classes: pl.DataFrame, content_dir: Path, games: Iterable[str]
+) -> pl.DataFrame:
     """What the general counts each unit type as (`unit_classes`: the army table's unit
-    classes): its class, with fighters (`FIGHTER`) apart from other aircraft, since
-    players use them apart from the rest of the air, its metal and whether it is an
-    extractor."""
+    classes): its class, with fighters (`FIGHTER`) apart from other aircraft, its metal,
+    whether it is an extractor, its kind of building (`building_kind`), its tech level
+    and its weapons' reach, from the unit files of `games` (newest first, an older
+    version only for the types the newer ones lack)."""
+    names = unit_classes["unit_def"].to_list()
+    found: dict[str, tuple[str | None, int]] = {}
+    for game in sorted(set(games), reverse=True):
+        for name, unit in game_unit_defs(content_dir, game).items():
+            found.setdefault(current_unit_name(name), (building_kind(unit), tech_level(unit)))
+        if set(names) <= found.keys():
+            break
     return unit_classes.select(
         "unit_def",
         pl.when((pl.col("class") == classes.AIR) & (pl.col("detail") == FIGHTER))
@@ -70,15 +150,47 @@ def general_classes(unit_classes: pl.DataFrame) -> pl.DataFrame:
         .alias("class"),
         "metal",
         "extractor",
+        pl.Series("building", [found.get(name, (None, 1))[0] for name in names], pl.String),
+        pl.Series("tech", [found.get(name, (None, 1))[1] for name in names], pl.Int8),
+        pl.col("range").fill_null(0.0),
     )
 
 
+def tech_level(unit) -> int:
+    """The unit's tech level (``customparams.techlevel``), 1 when not given."""
+    try:
+        return int(float(unit.custom.get("techlevel", 1)))
+    except TypeError, ValueError:
+        return 1
+
+
+def building_kind(unit) -> str | None:
+    """`BUILDING_KINDS` by the task that builds the structure (`build_task`): energy,
+    converters and storage; extractors; factories and construction turrets; weapons,
+    as towers or anti-air. Players' raids hit fusions and factories more than
+    extractors, so the three kinds of economy are apart. Radar, walls and mobile units
+    have none."""
+    task = build_task(unit)
+    if task in ("energy", "convert", "store"):
+        return "energy"
+    if task == "mex":
+        return "extractors"
+    if task in ("factory", "nano"):
+        return "production"
+    if task == "defence":
+        group = str(unit.custom.get("unitgroup") or "")
+        return "antiair" if group == "aa" else "towers"
+    return None
+
+
 def unit_classes_json(kinds: pl.DataFrame) -> str:
+    extra = [name for name in ("building", "tech", "range") if name in kinds.columns]
     classes = {
         row["unit_def"]: {
             "class": row["class"],
             "metal": float(row["metal"] or 0.0),
             "extractor": bool(row["extractor"]),
+            **{name: row[name] for name in extra},
         }
         for row in kinds.sort("unit_def").iter_rows(named=True)
     }
@@ -87,3 +199,45 @@ def unit_classes_json(kinds: pl.DataFrame) -> str:
 
 def unit_classes_sha256(kinds: pl.DataFrame) -> str:
     return hashlib.sha256(unit_classes_json(kinds).encode()).hexdigest()
+
+
+#: Orders that put a place at the end of a unit's queue (MOVE, PATROL, FIGHT; ATTACK and
+#: AREA_ATTACK on the ground).
+PLACE_COMMANDS = frozenset((10, 15, 16, 20, 21))
+
+
+def queue_ends(army_queues: pl.DataFrame) -> pl.DataFrame:
+    """Each unit's order queue after every change of the state table ``army_queues``
+    (``set`` replaces it, ``head`` replaces its first order, ``drop`` takes ``dropped``
+    from its front and adds ``orders``), as the last place in it (``end_x``,
+    ``end_z``): null where the queue has none. One row per unit and frame, the last change of it."""
+    rows = army_queues.with_row_index("row").sort("unit_id", "frame", "row")
+    queues: dict[int, list] = {}
+    found = {name: [] for name in ("end_x", "end_z")}
+    for unit_id, change, dropped, orders in rows.select(
+        "unit_id", pl.col("change").cast(pl.String), "dropped", "orders"
+    ).iter_rows():
+        before = queues.get(unit_id, [])
+        if change == "set":
+            queue = list(orders)
+        elif change == "head":
+            queue = list(orders) + before[1:]
+        else:
+            queue = before[dropped or 0 :] + list(orders)
+        queues[unit_id] = queue
+        end = _last_place(queue, PLACE_COMMANDS)
+        found["end_x"].append(end[0])
+        found["end_z"].append(end[1])
+    return (
+        rows.select("unit_id", "frame")
+        .with_columns(pl.Series(name, values, pl.Float32) for name, values in found.items())
+        .unique(["unit_id", "frame"], keep="last", maintain_order=True)
+    )
+
+
+def _last_place(queue: list, commands: frozenset) -> tuple[float | None, float | None]:
+    for order in reversed(queue):
+        params = order["params"] or []
+        if order["command"] in commands and len(params) >= 3:
+            return float(params[0]), float(params[2])
+    return None, None

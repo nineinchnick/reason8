@@ -214,6 +214,13 @@ public:
 		}
 	}
 
+	void EnemyDestroyed(int enemyId)
+	{
+		if (controller) {
+			controller->EnemyDestroyed(enemyId, Engine()->Game_getCurrentFrame(Id()));
+		}
+	}
+
 	void UnitDamaged(const UnitDamage& damage)
 	{
 		if (controller) {
@@ -501,6 +508,13 @@ void ArmyControlEnemySight(int skirmishAIId, int enemyId, bool inSight)
 {
 	if (PlayerArmy* army = Find(skirmishAIId)) {
 		army->EnemySight(enemyId, inSight);
+	}
+}
+
+void ArmyControlEnemyDestroyed(int skirmishAIId, int enemyId)
+{
+	if (PlayerArmy* army = Find(skirmishAIId)) {
+		army->EnemyDestroyed(enemyId);
 	}
 }
 

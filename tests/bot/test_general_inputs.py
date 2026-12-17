@@ -5,6 +5,8 @@ import polars as pl
 
 from reason8.army import general
 from reason8.bot import events, general_inputs
+from reason8.context import entities
+from reason8.headless import tables
 
 
 def decision(moment: int, tick: bool, kinds: list[str]) -> events.Event:
@@ -66,8 +68,29 @@ def test_inputs_differ_only_beyond_half_precision():
     assert sighting["difference_share"] == round(0.5 / (0.5 * general.CELLS), 4)
 
 
-def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path):
+def test_only_the_channels_the_network_reads_are_compared():
+    size = len(general.CHANNELS) * general.CELLS
+    theirs = np.full(size, 0.5, np.float32)
+    mine = theirs.copy()
+    for name in ("own_heading", "wreck_metal"):
+        mine[general.CHANNELS.index(name) * general.CELLS] = 0.0
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    read = [name for name in general.CHANNELS if name != "own_heading"]
+    found = general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, channels=read
+    )
+    assert list(found["channels_differ"]) == ["wreck_metal"]
+
+
+def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    # level, dry, passable ground, for a test without the map's archive
+    monkeypatch.setattr(
+        general.terrain,
+        "cell_terrain",
+        lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 2] * 2, np.float32),
+    )
 
     span = 21 * 60 * general.SECOND
     units = pl.DataFrame(
@@ -84,7 +107,7 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
             "unit_id": [1, 1, 2, 2],
             "x": [10, 1200] * 2,
         }
-    ).with_columns(match_id=0, z=10)
+    ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
     game = SimpleNamespace(
         span=span,
         map_name="Map",
@@ -101,12 +124,27 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
                     "until_frame": pl.Int32,
                 }
             ),
+            "places": pl.DataFrame(schema=entities.PLACE_SCHEMA),
+            "coverage": pl.DataFrame(schema=entities.COVERAGE_SCHEMA),
+            "features": pl.DataFrame(schema=entities.FEATURE_SCHEMA),
+            "reclaim": pl.DataFrame(schema=entities.RECLAIM_SCHEMA),
         },
+        army_queues=pl.DataFrame(schema=tables.TABLE_SCHEMAS["army_queues"]),
+        resources=pl.DataFrame(schema=tables.TABLE_SCHEMAS["resources"]),
         teams=pl.DataFrame({"team": [3, 4], "ally_team": [0, 1]}).with_columns(
             match_id=0, map_x=2048, map_z=2048
         ),
         kinds=pl.DataFrame(
-            {"unit_def": ["tank"], "class": ["assault"], "metal": [100.0], "extractor": [False]}
+            {
+                "unit_def": ["tank"],
+                "class": ["assault"],
+                "metal": [100.0],
+                "extractor": [False],
+                "building": [None],
+                "tech": [1],
+                "range": [300.0],
+            },
+            schema_overrides={"building": pl.String, "tech": pl.Int8},
         ),
         spots=pl.DataFrame(schema={"map": pl.String, "x": pl.Int32, "z": pl.Int32}),
         threats=pl.DataFrame(
