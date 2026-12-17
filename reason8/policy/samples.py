@@ -136,10 +136,10 @@ AREA_JOBS = ("reclaim", "repair", "resurrect")
 #: idle, then every 10 s while the player gives it no command in the next 10 s. Players
 #: give their rezbots the next order about 6 s after a repair, so 10 s keeps a check from
 #: leaving a builder much longer than a player's usual pause. One in `MOBILE_STAY_MOD` is
-#: kept, by a hash, with that weight.
-MOBILE_STAY_START = 30
-MOBILE_STAY_INTERVAL = 10 * 30
-MOBILE_STAY_MOD = 8
+#: kept, by a hash, with that weight. Idle factories are looked at on the same schedule.
+MOBILE_STAY_START = factory_state.IDLE_START_OFFSET
+MOBILE_STAY_INTERVAL = factory_state.IDLE_INTERVAL
+MOBILE_STAY_MOD = factory_state.IDLE_SUBSAMPLE_MOD
 OPENING = 10
 FACTORIES = 4
 STRATEGY_MINUTES = (10, 20)

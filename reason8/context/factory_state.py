@@ -18,10 +18,11 @@ input checks (`reason8.bot.policy_inputs`) match the C++ library with zero drift
 
 Factory queues are played back using the engine's finish-based rule: a queued unit stays
 in the factory's queue while under construction and is removed when finished (not when
-started). Idle intervals of finished factories emit ``stay_idle`` checkpoints every 30 s
-(900 frames) starting 15 s (450 frames) after the factory goes idle, whenever no build
-order or destruction arrives within the next 30 s, deterministically subsampled 1-in-5
-with sample weight 5.0.
+started). Idle intervals of finished factories emit ``stay_idle`` checkpoints a second
+after the factory goes idle and every 10 s after, whenever no build order or destruction
+arrives within the next 10 s, deterministically subsampled 1-in-8 with sample weight 8.0:
+the schedule of the idle mobile builders, so that the player looks again at every idle
+builder alike.
 """
 
 from __future__ import annotations
@@ -51,10 +52,10 @@ V5_NUMERIC = (
     "idle_factories",
 )
 HEAVY_METAL_COST = 1000.0
-IDLE_START_OFFSET = 15 * 30  # 450 frames (15 s)
-IDLE_INTERVAL = 30 * 30  # 900 frames (30 s)
-IDLE_SUBSAMPLE_MOD = 5
-IDLE_SAMPLE_WEIGHT = 5.0
+IDLE_START_OFFSET = 30  # 1 s
+IDLE_INTERVAL = 10 * 30  # 300 frames (10 s)
+IDLE_SUBSAMPLE_MOD = 8
+IDLE_SAMPLE_WEIGHT = 8.0
 
 # The state codes read by reason8/policy/sql/sample_scalars.sql.
 _NOT_COUNTED = 0
@@ -155,8 +156,8 @@ class FactoryTimeline:
 
         For each idle interval ``[t0, t1]``, emits checkpoints at
         ``t0 + start_offset, t0 + start_offset + interval, ...`` while
-        ``t + interval <= t1``. When `subsample` is true, keeps 1-in-5 deterministically
-        by hashing ``(replay, unit_id, frame)``.
+        ``t + interval <= t1``. When `subsample` is true, keeps one in
+        `IDLE_SUBSAMPLE_MOD` deterministically by hashing ``(replay, unit_id, frame)``.
         """
         checkpoints: list[IdleCheckpoint] = []
         for stretch in self.idle_intervals:
@@ -180,7 +181,7 @@ class FactoryTimeline:
 
 
 def keep_idle_checkpoint(replay: str, unit_id: int, frame: int) -> bool:
-    """Deterministic 1-in-5 subsampling predicate for idle-factory checkpoints."""
+    """Whether an idle factory's checkpoint is the one in `IDLE_SUBSAMPLE_MOD` kept."""
     digest = hashlib.blake2b(f"{replay}|{unit_id}|{frame}".encode(), digest_size=8).digest()
     return int.from_bytes(digest, "little") % IDLE_SUBSAMPLE_MOD == 0
 
