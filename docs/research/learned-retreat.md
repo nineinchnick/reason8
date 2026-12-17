@@ -95,42 +95,24 @@ unit at completion supplies its first destination. The general uses the
 position where an enemy entered sight until the next visible sample. It
 forgets contacts of unknown type two minutes after they leave radar.
 
-Use a fresh `GAMES` directory. Of the 3,309 training games in the model's
-list, `policy_v2` covers 1,180 and `policy_v2-v5` covers another 558. The last
-1,571 need state exports and the general's clean game table (`CLEAN`). All 137
-validation games are in `policy_v2`. Start with that table so all three
-extractions share the unit kinds it generates.
+Use fresh output directories. Both splits read the same state exports and
+replay commands. The policy table supplies the unit vocabulary, game versions
+and map spots. The army table used in the original training can still count
+mobile interceptors as artillery. Keep the old model and its files together
+for comparisons.
+
+Refresh the unit classes in a separate data directory or after stopping
+readers of the old one. Keep the original game lists. The clean-games table
+must cover every game on them. After a new batch of simulations, recheck
+takeovers before extracting examples.
 
 ```sh
 D=${REASON8_DATA_DIR:-data}
-CLEAN="$D/scratch/general-inputs/clean_games"
-EXTRA="$D/scratch/army-general/extra/army_extra"
 LISTS="$D/models/army_general_v4/games"
-mkdir GAMES
-uv run python - "$D" "$LISTS" <<'PYTHON'
-import sys
-from pathlib import Path
-
-import polars as pl
-
-data, lists = map(Path, sys.argv[1:])
-remaining = set(map(int, (lists / "train.txt").read_text().split()))
-for table in ("policy_v2", "policy_v2-v5"):
-    games = pl.read_parquet(data / "datasets" / table / "games.parquet")
-    ids = remaining.intersection(games.filter(pl.col("split") == "train")["match_id"])
-    Path(f"GAMES/{table}.txt").write_text("\n".join(map(str, sorted(ids))) + "\n")
-    remaining -= ids
-Path("GAMES/state.txt").write_text("\n".join(map(str, sorted(remaining))) + "\n")
-PYTHON
-
+uv run reason8 analysis army --classes-only
+uv run reason8 clean-games --state-only
 uv run python -m tools.army_general_data GAMES --whole-games --split train \
-    --matches $(cat GAMES/policy_v2.txt)
-uv run python -m tools.army_general_data GAMES --whole-games --split train \
-    --policy "$D/datasets/policy_v2-v5" --army "$EXTRA" \
-    --matches $(cat GAMES/policy_v2-v5.txt)
-uv run python -m tools.army_general_data GAMES --whole-games --split train \
-    --policy "$D/datasets/policy_v2-v5" --army "$EXTRA" --from-state "$CLEAN" \
-    --matches $(cat GAMES/state.txt)
+    --matches $(cat "$LISTS/train.txt")
 uv run python -m tools.army_general_data GAMES --whole-games --split validation \
     --matches $(cat "$LISTS/validation.txt")
 uv run python -m tools.army_general_train pack GAMES PACKED \
