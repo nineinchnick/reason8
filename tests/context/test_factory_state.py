@@ -106,8 +106,8 @@ def test_factory_playback_removes_queued_unit_on_finish_not_start():
 def test_factory_idle_checkpoints_respect_timing_gaps_and_subsampling():
     events = _events(
         [
-            # Factory 10 finishes at 1000, gets an order at 1800 (gap=800 < 1350 -> 0 checkpoints),
-            # finishes its unit at 2000, then stays idle until game end at 5000 (gap=3000).
+            # Factory 10 finishes at 1000, gets an order at 1800 (gap=800), finishes its unit
+            # at 2000, then stays idle until game end at 5000 (gap=3000).
             (900, "created", 10, "armlab", 0, None, 100.0, 200.0),
             (1000, "finished", 10, "armlab", 0, None, 100.0, 200.0),
             (1810, "created", 201, "armpw", 0, 10, 100.0, 200.0),
@@ -120,8 +120,9 @@ def test_factory_idle_checkpoints_respect_timing_gaps_and_subsampling():
     )
 
     all_checkpoints = timeline.idle_checkpoints("test_replay", subsample=False)
-    # Idle interval [2000, 5000]: t0+450=2450 (<=4100), 3350 (<=4100), 4250 (>4100, stop).
-    assert [cp.frame for cp in all_checkpoints] == [2450, 3350]
+    # A second after it goes idle, then every 10 s, while no order comes in the next 10 s:
+    # [1000, 1800] gives 1030 and 1330 (1630 + 300 > 1800); [2000, 5000] 2030 to 4430.
+    assert [cp.frame for cp in all_checkpoints] == [1030, 1330, *range(2030, 4431, 300)]
     assert all(cp.unit_id == 10 and cp.builder_unit == "armlab" for cp in all_checkpoints)
 
     # Subsampling is deterministic and matches keep_idle_checkpoint.
@@ -134,8 +135,8 @@ def test_factory_idle_checkpoints_respect_timing_gaps_and_subsampling():
         if factory_state.keep_idle_checkpoint("test_replay", cp.unit_id, cp.frame)
     ]
 
-    # Over 500 frames, deterministic 1-in-5 subsampling keeps ~20%.
-    kept = sum(factory_state.keep_idle_checkpoint("r", 10, frame) for frame in range(0, 500))
+    # Over 800 frames, deterministic 1-in-8 subsampling keeps ~12.5%.
+    kept = sum(factory_state.keep_idle_checkpoint("r", 10, frame) for frame in range(0, 800))
     assert 70 <= kept <= 130
 
 
