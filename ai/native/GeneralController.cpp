@@ -305,7 +305,7 @@ public:
 	void EnemyDestroyed(int enemyId, int frame) override
 	{
 		lineHealth.erase(enemyId);
-		enemyPlaces.Destroyed(enemyId);
+		enemyPlaces.Destroyed(enemyId, frame);
 		// a commander the team saw die is not remembered (08_knowledge.sql's commander_cells)
 		const auto found = commanders.find(enemyId);
 		if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
@@ -789,8 +789,16 @@ private:
 			}
 		}
 		// where the enemy in sight was, for the enemy army of a moment ago and the
-		// commanders where last seen
+		// commanders where last seen, and where each enemy in sight or on radar
+		// was, for where the team remembers it
 		for (const int enemyId : enemies) {
+			if (engine->Unit_getHealth(Id(), enemyId) < 0.f) {
+				// on radar only: the export has its line, the team only its blip's place
+				float position[3];
+				engine->Unit_getPos(Id(), enemyId, position);
+				enemyPlaces.Seen(enemyId, {lineFrame, ExportPlace(position[0]), ExportPlace(position[2])});
+				continue;
+			}
 			const control::Sample* line = positions.Before(enemyId, lineFrame + 1);
 			if (line == nullptr || line->frame != lineFrame) {
 				continue;
@@ -1977,7 +1985,7 @@ private:
 		int percent = 100;
 	};
 	std::unordered_map<int, LineHealth> lineHealth;  // at each unit's last position line
-	EnemyPlaces enemyPlaces;
+	EnemyPlaces enemyPlaces{army::DYING_FRAMES};
 	struct Sighting {
 		int from = 0, until = 0;  // the frames it entered and left sight
 		float x = 0.f, z = 0.f;   // where it entered it

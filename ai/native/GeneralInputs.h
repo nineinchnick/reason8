@@ -563,7 +563,11 @@ struct RememberedEnemy {
 };
 
 /* Where the queries place a remembered enemy that moves (remembered.sql): at its
- * last position line or snapshot up to the frame the team last saw it. */
+ * last position line or snapshot up to the frame the team last saw it, in sight
+ * or on radar. A player watches a blip move until it fades and remembers the
+ * unit where it last showed. On radar the library has the blip's place, off by
+ * the engine's radar error; the queries draw an error of their own around the
+ * true place, so the two still differ by up to two such errors. */
 class EnemyPlaces {
 public:
 	struct Place {
@@ -571,10 +575,27 @@ public:
 		float x = 0.f, z = 0.f;
 	};
 
-	/* The enemy at a position line or a snapshot of the export. */
-	void Seen(int unitId, const Place& place) { places[unitId] = place; }
+	/* `dyingFrames`: how long the engine may go on listing a unit the team saw
+	 * destroyed (army::DYING_FRAMES). */
+	explicit EnemyPlaces(int dyingFrames) : dyingFrames(dyingFrames) {}
 
-	void Destroyed(int unitId) { places.erase(unitId); }
+	/* The enemy at a position line or a snapshot of the export, in the team's
+	 * sight or on its radar. A unit the team saw destroyed is still listed for a
+	 * while, on radar with no health to tell it is dying: it is left out. */
+	void Seen(int unitId, const Place& place)
+	{
+		const auto destroyed = destroyedAt.find(unitId);
+		if (destroyed != destroyedAt.end() && place.frame - destroyed->second <= dyingFrames) {
+			return;
+		}
+		places[unitId] = place;
+	}
+
+	void Destroyed(int unitId, int frame)
+	{
+		places.erase(unitId);
+		destroyedAt[unitId] = frame;
+	}
 
 	/* Its last place up to `until`, the frame it left the team's sight and radar;
 	 * none when it has no line or snapshot by then. */
@@ -588,7 +609,9 @@ public:
 	}
 
 private:
+	int dyingFrames = 0;
 	std::unordered_map<int, Place> places;
+	std::unordered_map<int, int> destroyedAt;
 };
 
 /* A unit of the team or its allies hurt by the enemy: hit, damaged or lost. */

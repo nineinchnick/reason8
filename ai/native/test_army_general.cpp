@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -819,6 +820,35 @@ void TestGuards()
 	EXPECT(places[0] + places[1] == 5);
 }
 
+void TestRememberedAtLastBlip()
+{
+	// a scout leaves sight and goes on on radar, then leaves radar: the player
+	// remembers it where its blip last showed, as remembered.sql has it, not
+	// where it was last in sight, a row apart here (a scout of a check game)
+	const Layout layout = Layout::Of(12288.f, 12288.f, 1000.f, 1000.f);
+	EnemyPlaces places(300);
+	places.Seen(27342, {6900, 6208.f, 8383.f});
+	places.Seen(27342, {6930, 6208.f, 8259.f});
+	places.Seen(27342, {6960, 6207.f, 8107.f});
+	places.Seen(27342, {7020, 6208.f, 7804.f});
+	const std::optional<EnemyPlaces::Place> remembered = places.Before(27342, 7025);
+	EXPECT(remembered.has_value() && remembered->frame == 7020);
+	EXPECT(remembered.has_value() && remembered->x == 6208.f && remembered->z == 7804.f);
+	EXPECT(remembered.has_value() && layout.Row(remembered->z) == 7);
+	// the library forgets a place it reads after the unit left, where the
+	// queries keep the last one before: a seen-again unit is not remembered then
+	places.Seen(27342, {7050, 6207.f, 7700.f});
+	EXPECT(!places.Before(27342, 7025).has_value());
+	EXPECT(!places.Before(31045, 7614).has_value());
+	// a unit seen destroyed, still listed on radar, gets no place back; one
+	// under its id after the engine stopped listing it does
+	places.Destroyed(27342, 7100);
+	places.Seen(27342, {7110, 6300.f, 7600.f});
+	EXPECT(!places.Before(27342, 7200).has_value());
+	places.Seen(27342, {7500, 100.f, 200.f});
+	EXPECT(places.Before(27342, 7500).has_value());
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -829,6 +859,7 @@ int main(int argc, char** argv)
 	TestStarts();
 	TestInputs();
 	TestKnowledge();
+	TestRememberedAtLastBlip();
 	TestGround();
 	TestChannelIndex();
 	TestCoverage();
