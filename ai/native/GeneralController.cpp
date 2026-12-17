@@ -293,6 +293,7 @@ public:
 		}
 		if (!inSight) {
 			positions.Forget(enemyId);  // a line is the enemy's only while it stays in sight
+			lineHealth.erase(enemyId);
 			counted.erase(enemyId);
 			LeftSight(enemyId, frame);
 			return;
@@ -1115,8 +1116,10 @@ private:
 				general::Placed enemy{covering->x, covering->z, counted->metal};
 				const auto trail = enemyTrail.find(enemyId);
 				if (trail != enemyTrail.end()) {
+					// a line of this stretch of sight only: one of an earlier stretch is
+					// where the team saw it before it went out of sight
 					for (const control::Sample& line : trail->second) {
-						if (line.frame <= pastFrame) {
+						if (line.frame >= covering->from && line.frame <= pastFrame) {
 							enemy.x = line.x;
 							enemy.z = line.z;
 						}

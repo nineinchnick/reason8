@@ -287,6 +287,7 @@ class GameTables:
             )
         )
         self.army_queues = found["army_queues"]
+        self.visibility = found["visibility"]
         self.resources = found["resources"]
         self.spots = pl.read_parquet(data / "datasets" / "policy_v2" / "metal_spots.parquet")
         policy = data / "datasets" / context_army.POLICY_TABLE
@@ -402,6 +403,7 @@ class GameTables:
             views_sql.table_of(connection, "live_moments", live)
             for name, value in variables.items():
                 connection.execute(f"set variable {name} = ?", [value])
+            training.load_sight_entries(connection, self.visibility)
             for index, file in enumerate(training.FILES):
                 if index == MOMENT_FILES:
                     queried = read(
