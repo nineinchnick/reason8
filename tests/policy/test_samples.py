@@ -1,5 +1,7 @@
 """Tests for the samples of the neural policy: places as anchors and cells, order kinds."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
@@ -736,6 +738,48 @@ def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
         samples.check_map_inputs(tmp_path)
     samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
     samples.check_map_inputs(tmp_path)
+
+
+def test_resume_numbers_the_steps_masks_again_and_keeps_the_idle_checkpoints(tmp_path):
+    part = tmp_path / "part-train-000000.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1, 1],
+            "player_slot": [0, 0],
+            "split": ["train", "train"],
+            "step_idx": [1, 0],
+            "frame": [20, 10],
+            "game_version": ["v", "v"],
+            "builder_unit": ["armcom", "armck"],
+        }
+    ).write_parquet(part)
+    out = tmp_path / "train" / "part-train-000000"
+    out.mkdir(parents=True)
+    idle_checkpoint = 7
+    written = {"v|armck": 5, "v|armcom": 4, "v|armrectr": idle_checkpoint}
+
+    def write_chunk(masks, numbering):
+        np.save(out / "mask.npy", np.array(masks, np.int16))
+        (out / samples.MASK_NUMBERING).unlink(missing_ok=True)
+        if numbering is not None:
+            (out / samples.MASK_NUMBERING).write_text(samples.mask_numbering(numbering))
+
+    write_chunk([5, 4, idle_checkpoint], written)
+    samples.renumber_masks(part, SimpleNamespace(mask_index=written), out)
+    assert np.load(out / "mask.npy").tolist() == [5, 4, idle_checkpoint]
+
+    # without idle checkpoints the steps' masks are all there is, whatever the numbering
+    write_chunk([1, 2], None)
+    samples.renumber_masks(part, SimpleNamespace(mask_index=written), out)
+    assert np.load(out / "mask.npy").tolist() == [5, 4]
+    assert (out / samples.MASK_NUMBERING).read_text() == samples.mask_numbering(written)
+
+    # the steps' builders keep their rows, the one only a checkpoint has moved
+    moved = {"v|armck": 5, "v|armcom": 4, "v|armrectr": idle_checkpoint + 1}
+    for numbering in (written, None):
+        write_chunk([5, 4, idle_checkpoint], numbering)
+        with pytest.raises(RuntimeError, match="numbered anew"):
+            samples.renumber_masks(part, SimpleNamespace(mask_index=moved), out)
 
 
 @pytest.mark.parametrize("part", ["part-train-000000.parquet", "train/part-train-000000"])
