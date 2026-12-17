@@ -22,18 +22,20 @@ held-out loss rose from 7.14 to 7.20. Only the distance to the players'
 positions at 60 seconds still fell a little, from 952 to 949 map units, 23.7%
 less than staying put (1,244). The held-out games were scored before 18:00
 only: none of the late moments that are 39% of its examples was scored on
-held-out games. Its size was compared on the same inputs with the army's
-heading, which the shipped version leaves out: on all the games, main's size
-(64 wide, 6 blocks) trained as long did slightly worse on the held-out games
-(loss 5.44 against 5.38, distance 904 against 888). On the 1,738 games main's
-general learned from, the larger one had the higher held-out loss (5.86
-against 5.57) at about the same distance (920 against 924): it needs the whole
-set. Longer training was not tried. It reads what else the team knew besides
-its units ([`in-game.md`](../reference/in-game.md#placing-the-army-by-class)),
-without the army's heading. A second head learned where players send new units
-at birth; only training uses it, the export leaves it out and the library
-never reads it. *Following players more closely need not win games: the game
-results are in
+held-out games. Its size was compared on the same inputs plus where the army's
+units were already going (`own_heading`), which the shipped version is not
+told: on all the games, main's size (64 wide, 6 blocks) trained as long did
+slightly worse on the held-out games (loss 5.44 against 5.38, distance 904
+against 888). On the 1,738 games main's general learned from, the larger one
+had the higher held-out loss (5.86 against 5.57) at about the same distance
+(920 against 924): it needs the whole set. Longer training was not tried. It
+reads what else the team knew besides its units
+([`in-game.md`](../reference/in-game.md#placing-the-army-by-class)), and is
+not told where its units are already going
+([why](../reference/evaluation.md#phase-3-against-barblimited)). A second head
+learned where players send new units at birth; only training uses it, the
+export leaves it out and the library never reads it. *Following players more
+closely need not win games: the game results are in
 [`evaluation.md`](../reference/evaluation.md#phase-3-against-barblimited).*
 
 The earlier general, `army_general_v3_scouts`, trained on 1,738 clean games
