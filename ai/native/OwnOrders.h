@@ -502,7 +502,7 @@ struct ConstructionQueue {
 inline bool EndsBatch(const OwnOrder& order)
 {
 	return order.command == Command::GUARD || order.command == Command::FIGHT
-		|| order.command == Command::WAIT || order.command == Command::RECLAIM_UNIT;
+		|| order.command == Command::WAIT;
 }
 
 /* The command of a job a player gives on an area as well as on one target

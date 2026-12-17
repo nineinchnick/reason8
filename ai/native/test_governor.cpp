@@ -660,6 +660,144 @@ void CheckAreaRepair()
 	ReleaseGovernor(AI);
 }
 
+/* Gives LIVE a command of `topic` aimed at `target`, as the AI's struct has it. */
+template <typename Command>
+void GiveAimed(const SSkirmishAICallback* callback, int topic, int Command::*aimedAt, int target)
+{
+	Command command{};
+	command.unitId = LIVE;
+	command.groupId = -1;
+	command.timeOut = INT_MAX;
+	command.*aimedAt = target;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, &command);
+}
+
+enum class TargetFate {
+	stays,
+	own_unit_destroyed,
+	enemy_destroyed_and_id_reused,
+	ally_loss_passed_on,
+};
+
+/* A held command aimed at a unit goes out only while its target is the unit
+ * it was when given, as far as the team heard: one whose target died, of the
+ * team, an enemy in sight or an ally whose loss an allied player passed on,
+ * is withdrawn and spends no action. Each kind of command aimed at a unit. */
+void CheckHeldCommandAimedAt(int topic, TargetFate fate)
+{
+	frame = 0;
+	sent.clear();
+	auto engine = Engine();
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	const long actionsBefore = total.actions;
+	static float parameter;
+	parameter = static_cast<float>(LOST);
+	switch (topic) {
+		case COMMAND_UNIT_REPAIR: GiveAimed(callback, topic, &SRepairUnitCommand::toRepairUnitId, LOST); break;
+		case COMMAND_UNIT_GUARD: GiveAimed(callback, topic, &SGuardUnitCommand::toGuardUnitId, LOST); break;
+		case COMMAND_UNIT_ATTACK: GiveAimed(callback, topic, &SAttackUnitCommand::toAttackUnitId, LOST); break;
+		case COMMAND_UNIT_CAPTURE: GiveAimed(callback, topic, &SCaptureUnitCommand::toCaptureUnitId, LOST); break;
+		case COMMAND_UNIT_LOAD_ONTO: GiveAimed(callback, topic, &SLoadOntoUnitCommand::transporterUnitId, LOST); break;
+		case COMMAND_UNIT_D_GUN: GiveAimed(callback, topic, &SDGunUnitCommand::toAttackUnitId, LOST); break;
+		case COMMAND_UNIT_CUSTOM: {  // a repair of one unit given by its id
+			SCustomUnitCommand repair{};
+			repair.unitId = LIVE;
+			repair.groupId = -1;
+			repair.timeOut = INT_MAX;
+			repair.cmdId = CMD_REPAIR;
+			repair.params = &parameter;
+			repair.params_size = 1;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, &repair);
+			break;
+		}
+		default: assert(false);
+	}
+	assert(GovernorHolds(AI, LIVE));
+	switch (fate) {
+		case TargetFate::stays: break;
+		case TargetFate::own_unit_destroyed: {
+			const SUnitDestroyedEvent died{LOST, -1, -1};
+			GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &died);
+			break;
+		}
+		case TargetFate::enemy_destroyed_and_id_reused: {
+			const SEnemyDestroyedEvent died{LOST, -1};
+			GovernorUnitEvent(AI, EVENT_ENEMY_DESTROYED, &died);
+			const SEnemyCreatedEvent reused{LOST};
+			GovernorUnitEvent(AI, EVENT_ENEMY_CREATED, &reused);
+			break;
+		}
+		case TargetFate::ally_loss_passed_on: GovernorTargetLost(AI, LOST); break;
+	}
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	const bool sentWanted = fate == TargetFate::stays;
+	assert((std::ranges::count(sent, Delivery(52, LIVE, topic)) == 1) == sentWanted);
+	assert(total.withdrawn == (sentWanted ? 0 : 1));
+	assert(total.actions - actionsBefore == (sentWanted ? 1 : 0));
+	ReleaseGovernor(AI);
+}
+
+/* A reclaim of an own structure the budget holds goes out only while its
+ * target is the same unit and still the team's: one lost, given away or
+ * whose id another unit took is withdrawn, and spends no action. */
+void CheckStaleReclaim(int topic, const void* event, bool sentWanted)
+{
+	frame = 0;
+	rejection = 0;
+	sent.clear();
+	observed.clear();
+	static int targetTeam;
+	targetTeam = TEAM;
+	auto engine = Engine();
+	engine.Unit_getTeam = [](int, int unit) { return unit == LOST ? targetTeam : TEAM; };
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);  // distinct orders
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	const long actionsBefore = total.actions;
+	SReclaimUnitUnitCommand reclaim{};
+	reclaim.unitId = LIVE;
+	reclaim.groupId = -1;
+	reclaim.timeOut = INT_MAX;
+	reclaim.toReclaimUnitId = LOST;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_RECLAIM_UNIT, &reclaim);
+	assert(GovernorHolds(AI, LIVE));
+	if (event != nullptr) {
+		GovernorUnitEvent(AI, topic, event);
+		if (topic == EVENT_UNIT_GIVEN) {
+			targetTeam = 2;
+		}
+		if (topic == EVENT_UNIT_DESTROYED) {  // and its id goes to a new unit of the team
+			const SUnitCreatedEvent created{LOST, 1};
+			GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &created);
+		}
+	}
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	const bool reclaimSent = std::ranges::count(sent, Delivery(52, LIVE, COMMAND_UNIT_RECLAIM_UNIT)) == 1;
+	assert(reclaimSent == sentWanted);
+	assert(total.failed == 0);
+	assert(total.withdrawn == (sentWanted ? 0 : 1));
+	assert(total.actions - actionsBefore == (sentWanted ? 1 : 0));  // a withdrawn reclaim spends none
+	ReleaseGovernor(AI);
+}
+
 }  // namespace
 
 int main()
@@ -684,5 +822,17 @@ int main()
 	CheckLoss(EVENT_UNIT_CREATED, &reused);
 	CheckLoss(0, nullptr, -3);
 	CheckLoss(0, nullptr, -5);
+	const SUnitDestroyedEvent targetDied{LOST, -1, -1};
+	const SUnitGivenEvent targetGiven{LOST, TEAM, 2};
 	CheckAreaRepair();
+	CheckStaleReclaim(0, nullptr, true);
+	CheckStaleReclaim(EVENT_UNIT_DESTROYED, &targetDied, false);
+	CheckStaleReclaim(EVENT_UNIT_GIVEN, &targetGiven, false);
+	for (const int topic : {COMMAND_UNIT_REPAIR, COMMAND_UNIT_GUARD, COMMAND_UNIT_ATTACK, COMMAND_UNIT_CAPTURE,
+			 COMMAND_UNIT_LOAD_ONTO, COMMAND_UNIT_D_GUN, COMMAND_UNIT_CUSTOM}) {
+		for (const TargetFate fate : {TargetFate::stays, TargetFate::own_unit_destroyed,
+				 TargetFate::enemy_destroyed_and_id_reused, TargetFate::ally_loss_passed_on}) {
+			CheckHeldCommandAimedAt(topic, fate);
+		}
+	}
 }

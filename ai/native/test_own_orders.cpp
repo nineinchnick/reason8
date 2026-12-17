@@ -1089,7 +1089,8 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	reclaimUnit.x = 200.f;
 	reclaimUnit.z = 200.f;
 	reclaimUnit.targetRadius = 48.f;
-	EXPECT(reason8::EndsBatch(reclaimUnit) && !reason8::BatchTakes(reclaimUnit));
+	// a player queues orders after reclaiming a structure, and the samples hold them
+	EXPECT(!reason8::EndsBatch(reclaimUnit) && reason8::BatchTakes(reclaimUnit));
 	EXPECT(reason8::WithinWorkReach(350.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
 	EXPECT(!reason8::WithinWorkReach(450.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
 

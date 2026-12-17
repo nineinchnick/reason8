@@ -585,13 +585,6 @@ inline TargetChoice ScorePolicyTargets(const std::string& answer, const std::vec
 		for (float other : logProbabilities) {
 			result.rank += std::isfinite(other) && other > result.bestLogProbability ? 1 : 0;
 		}
-		if (answer == "reclaim_unit" && result.rank != 1) {
-			// own structures are reclaimed only when they are the policy's #1 unit target,
-			// never as a spillover after an enemy, ally, mobile or out-of-reach unit was filtered out
-			result.chosen = -1;
-			result.rank = 0;
-			result.bestLogProbability = 0.f;
-		}
 	}
 	return result;
 }

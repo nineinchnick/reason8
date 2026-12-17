@@ -590,37 +590,23 @@ void ReclaimAndReclaimUnitScoreSeparateTargetSlots()
 	EXPECT(unseenUnit.chosen == -1);
 	EXPECT(unseenUnit.seen == 0);
 
-	// "reclaim_unit" rejects rank > 1 candidates so filtered-out top units never spill onto other own structures
-	const reason8::TargetChoice spillUnit = reason8::ScorePolicyTargets(
+	// "reclaim_unit" takes the own structure the pointer scores highest among those it may
+	// reclaim, as the samples label it, even when the pointer's best unit is no candidate
+	const reason8::TargetChoice secondUnit = reason8::ScorePolicyTargets(
 		"reclaim_unit", logits, slots, {99}, {false});
-	EXPECT(spillUnit.chosen == -1);
-	EXPECT(spillUnit.seen == 1);
-	EXPECT(spillUnit.rank == 0);
+	EXPECT(secondUnit.chosen == 0);
+	EXPECT(secondUnit.seen == 1);
+	EXPECT(secondUnit.rank == 2);
 
-	// Tail rolls, holdbacks, and non-finite inputs must not trigger reclaim_unit;
-	// only a top-1 pre-holdback choice passes IsTopChoiceBeforeHoldback.
-	const reason8::Answers tailAnswers = {
-		{"assist", 0.55f}, {"reclaim_unit", 0.15f}, {"armwin", 0.30f},
-	};
-	EXPECT(!reason8::IsTopChoiceBeforeHoldback(tailAnswers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
-	const reason8::Answers topAnswers = {
-		{"reclaim_unit", 0.45f}, {"assist", 0.35f}, {"armwin", 0.20f},
-	};
-	EXPECT(reason8::IsTopChoiceBeforeHoldback(topAnswers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
-	const reason8::Answers maskedOutTop = {
-		{"armalab", 0.70f}, {"reclaim_unit", 0.20f}, {"armwin", 0.10f},
-	};
-	EXPECT(reason8::IsTopChoiceBeforeHoldback(
-		maskedOutTop, [](const std::string& name) { return name != "armalab"; }, "reclaim_unit", 0.05f));
+	// answers with numbers that are no probability are never drawn
 	const reason8::Answers badNumbers = {
 		{"armwin", std::numeric_limits<float>::infinity()},
 		{"assist", std::numeric_limits<float>::quiet_NaN()},
 		{"reclaim_unit", -0.2f},
+		{"armmex", 0.1f},
 	};
-	EXPECT(!reason8::IsTopChoiceBeforeHoldback(badNumbers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
+	const reason8::Answers kept = reason8::Mask(badNumbers, [](const std::string&) { return true; });
+	EXPECT(kept.size() == 1 && kept.front().name == "armmex");
 }
 
 void V5ScalarsAndHistoryNormalizationMatchPython()

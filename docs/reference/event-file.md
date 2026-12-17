@@ -228,7 +228,9 @@ The command governor
   without Shift as `expired` in the minute it discards the move, even if the
   AI gave the order in an earlier minute. It costs no action. The reader
   treats missing `withdrawn` and `expired` fields in older files as zero.
-  `withdrawn` also counts the held orders of a unit the bot's own army control
+  `withdrawn` counts held orders not sent because the unit they go to, or the
+  unit they are aimed at, was lost, given away or replaced by a new unit with
+  its id; it also counts the held orders of a unit the bot's own army control
   takes from BARb (`control_taken_late`). `by_recipient` splits the minute by
   the class of the unit a command goes to (`army`, `scout`, `builder`,
   `factory`, `commander`, `other`, told from the unit def as
@@ -291,7 +293,7 @@ gone only `unit`:
 
 `batch_ended`
 : The batch ends before `position`: `answer`, `why` (`not_given`, with
-  `reason`, `guard`, `wait`, or `reclaim_unit`).
+  `reason`, `guard`, or `wait`).
 
 `not_carried_out`
 : An order that cannot be given or did not turn into work: `answer`, `reason`

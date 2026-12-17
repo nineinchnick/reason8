@@ -1046,8 +1046,7 @@ public:
 				break;
 			}
 			if (!BatchTakes(*following)) {
-				const char* why = following->command == Command::WAIT ? "wait"
-					: (following->command == Command::RECLAIM_UNIT ? "reclaim_unit" : "guard");
+				const char* why = following->command == Command::WAIT ? "wait" : "guard";
 				Event(events::Kind::batch_ended)
 					.Int("unit", unit->GetId())
 					.Int("position", position + 1)
@@ -3523,17 +3522,7 @@ private:
 	{
 		const IdleBuilder& builder = last.builder;
 		const Answers& answers = last.answers;
-		// Never sample reclaim_unit from a tail roll, redraw, batch, or holdback:
-		// a builder reclaims an own structure only when reclaim_unit is already
-		// the policy's top choice before other answers fail.
-		const bool allowReclaimUnit = again.empty() && position == 1
-			&& IsTopChoiceBeforeHoldback(
-				answers, [&](const std::string& answer) { return CanGive(def, builder.kind, answer); },
-				RECLAIM_UNIT_ANSWER, CHOICE_THRESHOLD);
 		const Choice choice = reason8::Choose(answers, [&](const std::string& answer) {
-				if (answer == RECLAIM_UNIT_ANSWER && !allowReclaimUnit) {
-					return false;
-				}
 				// the samples leave a builder idle only as a batch's first and only order
 				if (answer == STAY_IDLE_ANSWER && (position > 1 || !StayLookDue(builder))) {
 					return false;
@@ -4735,8 +4724,9 @@ private:
 			if (answer == "assist") return def->IsAbleToAssist();
 			if (answer == "reclaim") return def->IsAbleToReclaim();
 			if (answer == RECLAIM_UNIT_ANSWER) {
-				return policyModel != nullptr && (kind == COMMANDER || kind == CONSTRUCTION)
-					&& def->IsAbleToReclaim();
+				// as the samples' mask: every builder but a factory that reclaims,
+				// construction turrets most of all (reason8.policy.samples.make_inputs)
+				return policyModel != nullptr && def->IsAbleToReclaim();
 			}
 			if (answer == "repair") return def->IsAbleToRepair();
 			return def->IsAbleToResurrect();
