@@ -275,7 +275,10 @@ gone only `unit`:
   `answer` and `p` (the one chosen, or the most likely below the threshold);
   `candidates` (answers at 5% or more), `possible` (after the mask), `answers`
   (all); `top` (the five most likely possible, `[answer, p]`); `held_back`
-  (answers it could not carry out lately).
+  (answers it could not carry out lately). With a policy that decides "leave
+  it" apart from the order, `leave` is its probability that the player leaves
+  the builder as it is: when the player did, the event has `answer`
+  `stay_idle` with `p` the same and nothing else.
 
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,
@@ -373,7 +376,10 @@ gone only `unit`:
   decisions once, including the latest frame. They use the sum of decision
   times in that frame up to the report. The site search fields are
   `search_places`, `search_ms`, `empty_ring_places`, `empty_ring_ms`,
-  `search_refused` and `searches_skipped`.
+  `search_refused` and `searches_skipped`. The looks at builders the player
+  left idle: `looks`, of them `looks_held` past their frame by the limit of
+  looks a frame, and `look_lag_mean_frames` and `look_lag_max_frames` from
+  when each was due to its decision.
 
 `policy_times`
 : `gather_ms`, `network_ms` (means), `decisions`.

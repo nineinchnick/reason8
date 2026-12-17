@@ -592,9 +592,23 @@ Carrying it out
     by one order at a time. When the player orders a specific wreck revived,
     the bot adds the game's unit limit to the wreck ID as it sends the order.
     Recoil adds that offset itself for reclaim. Target selection, reservations
-    and logs all use the original wreck ID. A T1 factory (`cost < 1500` metal)
-    may also choose `stay_idle` under the neural policy, waiting 30 s before
-    deciding again without recording an order in history.
+    and logs all use the original wreck ID. The player may also leave the
+    builder idle (`stay_idle`): a factory, and with a policy file of format 2
+    a commander, a construction builder or a resurrection bot, as the samples
+    ask it of those. A policy with the `leave` output decides it before the
+    first order of the batch, drawn with its probability, and its answers
+    never give `stay_idle`; an older policy gives it as one answer of the
+    first order. Nothing enters the order history. The player is asked, either
+    way, only when the samples ask, on the grid of the file's `stay_idle`
+    schedule from the moment the builder went idle: a player who gets to a
+    builder before its first look (1 s) orders it without being asked, and one
+    who gets to it later, after the reaction delay, is asked then. A builder
+    left idle is looked at again in the frame its next look is due. At most 2
+    builders left idle are looked at again in one frame, those due longest
+    first and then by unit id: a limit on a frame's work, not on when the
+    player looks, whose held looks the decision times count (`looks_held`,
+    with the frames from each look to its decision,
+    [`event-file.md`](event-file.md)).
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
