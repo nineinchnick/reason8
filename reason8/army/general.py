@@ -28,7 +28,7 @@ from polars import col
 from scipy.optimize import linear_sum_assignment
 from torch import nn
 
-from reason8.army.general_data import BUILDING_KINDS
+from reason8.army.general_data import BUILDING_KINDS, STEP_FRAMES
 from reason8.game import terrain
 
 CELL = 1024
@@ -190,6 +190,10 @@ BASE_CHANNELS = tuple(
 )
 #: The slot of a class's births that have no destination, after the cells.
 UNSENT = CELLS
+#: The cell of a target the player did not have.
+NO_PLAN = -1
+#: The share of its army a player sends anew in a step that counts as new orders.
+REORDER = 0.05
 #: A player's army moved when this share of its metal stands elsewhere later.
 MOVED = 0.10
 
@@ -245,7 +249,17 @@ class Packed:
     `target_value`). `birth_metal` holds each class's metal born in the minute after the
     moment, and `birth_offsets` index the sparse shares of it per class and cell where
     it was sent at birth (`UNSENT` for none: `birth_class`, `birth_cell`,
-    `birth_value`)."""
+    `birth_value`).
+
+    Where the moments are the player's steps (``--steps``), they hold what the player
+    ordered in the step after each, from what it knew at the moment: `answer_sent` the
+    share of the army's metal it sent anew (NaN for none: packed from ticks, a player's
+    last step, or no army), `answer_plans` the cells of the main and the second target
+    at the step's end (`NO_PLAN` for none) and `answer_plan_shares` their shares of the
+    army, `answer_plan_point` the main target's place in map units, flipped as the cells
+    are, and `destination_offsets` index the shares of each class's metal per cell it
+    is headed for then (`destination_class`, `destination_cell`,
+    `destination_value`)."""
 
     moments: pl.DataFrame
     offsets: np.ndarray
@@ -266,6 +280,14 @@ class Packed:
     birth_class: np.ndarray
     birth_cell: np.ndarray
     birth_value: np.ndarray
+    answer_sent: np.ndarray
+    answer_plans: np.ndarray
+    answer_plan_shares: np.ndarray
+    answer_plan_point: np.ndarray
+    destination_offsets: np.ndarray
+    destination_class: np.ndarray
+    destination_cell: np.ndarray
+    destination_value: np.ndarray
     unit_classes_sha256: str = ""
 
     def save(self, path: Path) -> None:
@@ -309,6 +331,11 @@ class Packed:
             loaded["birth_class"] = np.zeros(0, np.int8)
             loaded["birth_cell"] = np.zeros(0, np.int16)
             loaded["birth_value"] = np.zeros(0, np.float16)
+        if "answer_sent" not in loaded:
+            # packed before the player's steps were kept
+            loaded.update(_no_answers(len(loaded["class_metal"])))
+            loaded["destination_offsets"] = np.zeros(len(loaded["offsets"]), np.int64)
+            del loaded["destination_counts"]
         return cls(moments=pl.read_parquet(path / "moments.parquet"), **loaded)
 
 
@@ -366,11 +393,24 @@ def pack(
         birth_class=joined("birth_class"),
         birth_cell=joined("birth_cell"),
         birth_value=joined("birth_value"),
+        answer_sent=joined("answer_sent"),
+        answer_plans=joined("answer_plans"),
+        answer_plan_shares=joined("answer_plan_shares"),
+        answer_plan_point=joined("answer_plan_point"),
+        destination_offsets=_offsets(joined("destination_counts")),
+        destination_class=joined("destination_class"),
+        destination_cell=joined("destination_cell"),
+        destination_value=joined("destination_value"),
     )
 
 
 #: The arrays of `Packed` made from each game's counts of entries.
-_COUNTED = {"offsets": "counts", "target_offsets": "target_counts", "birth_offsets": "birth_counts"}
+_COUNTED = {
+    "offsets": "counts",
+    "target_offsets": "target_counts",
+    "birth_offsets": "birth_counts",
+    "destination_offsets": "destination_counts",
+}
 
 
 def pack_to(
@@ -566,6 +606,7 @@ def _pack_game(
             found = economy.filter(col("name") == name)
             globals_[found["moment"].to_numpy(), GLOBAL.index(name)] = found["value"].to_numpy()
     births = _births(directory, index, canonical, placed_classes, len(moments), columns, rows)
+    answers = _answers(directory, index, canonical, flips, size, placed_classes, len(moments))
     flipped = moments["team"].map_elements(
         lambda team: flips[team][0] * 1 + flips[team][1] * 2, pl.Int8
     )
@@ -585,6 +626,7 @@ def _pack_game(
         "target_cell": army["cell"].to_numpy().astype(np.int16),
         "target_value": army["share"].to_numpy().astype(np.float16),
         **births,
+        **answers,
     }
 
 
@@ -633,6 +675,81 @@ def _births(directory, index, canonical, placed_classes, moments, columns, rows)
         "birth_class": shares["class_index"].to_numpy(),
         "birth_cell": shares["cell"].to_numpy(),
         "birth_value": shares["share"].to_numpy().astype(np.float16),
+    }
+
+
+def _answers(directory, index, canonical, flips, size, placed_classes, moments) -> dict:
+    """What the player ordered in the step after each moment (`Packed`): the share of the
+    army sent anew, the main and the second target, and each class's shares per cell it
+    is headed for. The answers are paired with the step before them, so that the inputs
+    hold nothing of the orders: a moment's own queues and places already show them."""
+    answers_path = directory / "answers.parquet"
+    if not answers_path.exists():
+        return _no_answers(moments)
+    index = index.with_columns(frame=col("frame") + STEP_FRAMES)
+    answers = pl.read_parquet(answers_path).join(index, on=["team", "frame"])
+    sent = np.full(moments, np.nan, np.float32)
+    sent[answers["moment"].to_numpy()] = answers["sent_share"].to_numpy()
+    plans = np.full((moments, 2), NO_PLAN, np.int16)
+    plan_shares = np.zeros((moments, 2), np.float32)
+    for rank, prefix in enumerate(("plan", "second")):
+        share = answers[f"{prefix}_share"].to_numpy()
+        cells = canonical(
+            answers.select("team", col(f"{prefix}_cx").alias("cx"), col(f"{prefix}_cz").alias("cz"))
+        )
+        chosen = share > 0
+        plans[answers["moment"].to_numpy()[chosen], rank] = cells[chosen]
+        plan_shares[answers["moment"].to_numpy(), rank] = share
+    flip_x = answers["team"].map_elements(lambda team: flips[team][0], pl.Boolean).to_numpy()
+    flip_z = answers["team"].map_elements(lambda team: flips[team][1], pl.Boolean).to_numpy()
+    plan_x, plan_z = answers["plan_x"].to_numpy(), answers["plan_z"].to_numpy()
+    points = np.full((moments, 2), np.nan, np.float32)
+    points[answers["moment"].to_numpy()] = np.stack(
+        [
+            np.where(flip_x, size[0] - plan_x, plan_x),
+            np.where(flip_z, size[1] - plan_z, plan_z),
+        ],
+        axis=1,
+    )
+    class_of = {name: index for index, name in enumerate(PLACED_CLASSES[:placed_classes])}
+    destinations = (
+        pl.read_parquet(directory / "destinations.parquet")
+        .filter(col("class").is_in(list(class_of)))
+        .join(index, on=["team", "frame"])
+    )
+    destinations = (
+        destinations.with_columns(
+            cell=pl.Series(canonical(destinations), dtype=pl.Int16),
+            class_index=col("class").replace_strict(class_of, return_dtype=pl.Int8),
+        )
+        .group_by("moment", "class_index", "cell")
+        .agg(col("metal").sum())
+        .with_columns(share=col("metal") / col("metal").sum().over("moment", "class_index"))
+        .sort("moment", "class_index", "cell")
+    )
+    return {
+        "answer_sent": sent.astype(np.float32),
+        "answer_plans": plans,
+        "answer_plan_shares": plan_shares.astype(np.float16),
+        "answer_plan_point": points,
+        "destination_counts": np.bincount(destinations["moment"].to_numpy(), minlength=moments),
+        "destination_class": destinations["class_index"].to_numpy(),
+        "destination_cell": destinations["cell"].to_numpy(),
+        "destination_value": destinations["share"].to_numpy().astype(np.float16),
+    }
+
+
+def _no_answers(moments: int) -> dict:
+    """`_answers` of moments that are no player's steps."""
+    return {
+        "answer_sent": np.full(moments, np.nan, np.float32),
+        "answer_plans": np.full((moments, 2), NO_PLAN, np.int16),
+        "answer_plan_shares": np.zeros((moments, 2), np.float16),
+        "answer_plan_point": np.full((moments, 2), np.nan, np.float32),
+        "destination_counts": np.zeros(moments, np.int64),
+        "destination_class": np.zeros(0, np.int8),
+        "destination_cell": np.zeros(0, np.int16),
+        "destination_value": np.zeros(0, np.float16),
     }
 
 
@@ -720,6 +837,57 @@ class OnDevice:
         self.birth_class = torch.from_numpy(packed.birth_class).to(device)
         self.birth_cell = torch.from_numpy(packed.birth_cell).to(device)
         self.birth_value = torch.from_numpy(packed.birth_value).to(device)
+        self.answer_sent = torch.from_numpy(packed.answer_sent.astype(np.float32)).to(device)
+        self.answer_plans = torch.from_numpy(packed.answer_plans.astype(np.int64)).to(device)
+        self.answer_plan_shares = torch.from_numpy(packed.answer_plan_shares.astype(np.float32)).to(
+            device
+        )
+        self.answer_plan_point = torch.from_numpy(np.array(packed.answer_plan_point)).to(device)
+        self.destination_offsets = torch.from_numpy(packed.destination_offsets).to(device)
+        self.destination_class = torch.from_numpy(packed.destination_class).to(device)
+        self.destination_cell = torch.from_numpy(packed.destination_cell).to(device)
+        self.destination_value = torch.from_numpy(packed.destination_value).to(device)
+        self.previous = self._previous_steps()
+
+    def _previous_steps(self) -> torch.Tensor:
+        """Each moment's previous step of the same player, -1 for its first."""
+        previous = torch.full((self.size,), -1, dtype=torch.long, device=self.device)
+        if self.size < 2:
+            return previous
+        follows = (self.player[1:] == self.player[:-1]) & (
+            self.frame[1:] - self.frame[:-1] == STEP_FRAMES
+        )
+        previous[1:] = torch.where(
+            follows, torch.arange(self.size - 1, device=self.device), previous[1:]
+        )
+        return previous
+
+    def steps(self, moments: torch.Tensor) -> torch.Tensor:
+        """Those of `moments` that are the player's steps with an army."""
+        return moments[~torch.isnan(self.answer_sent[moments])]
+
+    def reordered(self, moments: torch.Tensor) -> torch.Tensor:
+        """Whether the player sent at least `REORDER` of its army anew in each step."""
+        return self.answer_sent[moments] >= REORDER
+
+    def standing(self, moments: torch.Tensor) -> torch.Tensor:
+        """The main target the orders of the step before each of `moments` left the army
+        with, `NO_PLAN` for none: the orders it follows at the moment."""
+        previous = self.previous[moments]
+        plans = self.answer_plans[previous.clamp_min(0), 0]
+        return torch.where(previous >= 0, plans, torch.full_like(plans, NO_PLAN))
+
+    def destination_targets(self, moments: torch.Tensor) -> torch.Tensor:
+        """The shares of each class's metal per cell it is headed for at `moments`
+        (moments x classes x cells)."""
+        rows, entries = _entries(self.destination_offsets, moments)
+        dense = torch.zeros(len(moments), self.class_metal.shape[1], CELLS, device=self.device)
+        dense[
+            rows,
+            self.destination_class[entries].long(),
+            self.destination_cell[entries].long(),
+        ] = self.destination_value[entries].float()
+        return dense
 
     def of_first_games(self, count: int) -> torch.Tensor:
         """Whether each moment is of the first `count` games in the packing's order."""
@@ -956,6 +1124,88 @@ class General(nn.Module):
         cells = cells.masked_fill(~on_map[:, None, :], float("-inf"))
         unsent = self.unsent(features.mean(dim=(2, 3)))[:, :, None]
         return placed, torch.log_softmax(torch.cat([cells, unsent], dim=2), dim=2)
+
+
+class ArmyOrders(nn.Module):
+    """The network that decides the player's orders to the army at each step: whether
+    to give new orders (`when`, a logit), the cell of the main target (`plan`, log-shares
+    over `CELLS`) and, given that target, the cell each class heads for
+    (`destinations`, log-shares per class over `CELLS`). With `standing`, it also reads
+    the main target of the orders the army follows, as an input plane."""
+
+    def __init__(
+        self,
+        width: int = 32,
+        blocks: int = 4,
+        *,
+        placed_classes: int = len(PLACED_CLASSES),
+        channels: tuple[str, ...] = CHANNELS,
+        standing: bool = False,
+    ) -> None:
+        super().__init__()
+        unknown = set(channels) - set(CHANNELS)
+        if unknown:
+            raise ValueError(f"Unknown input channels: {sorted(unknown)}")
+        self.placed_classes = placed_classes
+        self.channels = tuple(channels)
+        self.standing = standing
+        self.register_buffer(
+            "channel_index",
+            torch.tensor([CHANNELS.index(name) for name in channels], dtype=torch.long),
+            persistent=False,
+        )
+        self.stem = nn.Conv2d(len(channels) + 2 * standing, width, 3, padding=1)
+        self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
+        self.when_head = nn.Linear(2 * width, 1)
+        self.plan_head = nn.Conv2d(width, 1, 1)
+        self.plan_embedding = nn.Conv2d(1, width, 1)
+        self.destination_block = Block(width)
+        self.destination_head = nn.Conv2d(width, placed_classes, 1)
+
+    def forward(
+        self,
+        inputs: torch.Tensor,
+        on_map: torch.Tensor,
+        standing: torch.Tensor | None = None,
+        plan: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """`when` (batch), `plan` (batch x `CELLS`) and `destinations` (batch x placed
+        classes x `CELLS`). The destinations follow `plan`, the cells of the main
+        target, or the most likely cell of the network's own `plan` without it."""
+        if len(self.channels) != len(CHANNELS):
+            inputs = inputs.index_select(1, self.channel_index)
+        batch = len(inputs)
+        if self.standing:
+            if standing is None:
+                raise ValueError("This network reads the standing orders' target")
+            inputs = torch.cat([inputs, _standing_planes(standing, inputs.dtype)], dim=1)
+        features = torch.relu(self.blocks(self.stem(inputs)))
+        pooled = torch.cat([features.mean(dim=(2, 3)), features.amax(dim=(2, 3))], dim=1)
+        when = self.when_head(pooled).squeeze(1)
+        plans = self.plan_head(features).view(batch, CELLS)
+        plans = torch.log_softmax(plans.masked_fill(~on_map, float("-inf")), dim=1)
+        chosen = plans.argmax(1) if plan is None else plan
+        target = torch.zeros(batch, 1, CELLS, device=inputs.device, dtype=features.dtype)
+        target[torch.arange(batch, device=inputs.device), 0, chosen] = 1
+        given = features + self.plan_embedding(target.view(batch, 1, SIDE, SIDE))
+        heads = self.destination_head(torch.relu(self.destination_block(given)))
+        heads = heads.view(batch, self.placed_classes, CELLS)
+        destinations = torch.log_softmax(
+            heads.masked_fill(~on_map[:, None, :], float("-inf")), dim=2
+        )
+        return when, plans, destinations
+
+
+def _standing_planes(standing: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """The standing orders' target as a one-hot plane, and a plane that says the army
+    has standing orders at all."""
+    batch = len(standing)
+    planes = torch.zeros(batch, 2, CELLS, device=standing.device, dtype=dtype)
+    has = standing >= 0
+    rows = torch.arange(batch, device=standing.device)[has]
+    planes[rows, 0, standing[has]] = 1
+    planes[:, 1] = has[:, None].to(dtype)
+    return planes.view(batch, 2, SIDE, SIDE)
 
 
 def cell_distances(device: torch.device) -> torch.Tensor:
