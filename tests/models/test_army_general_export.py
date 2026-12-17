@@ -193,7 +193,9 @@ def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, m
     (first / "validation/2.steps").touch()
     for name in ("train/1", "validation/2", "validation/3"):
         _write_game(games / name)
-        (games / name / "done.json").write_text(json.dumps({"unit_classes_sha256": "abc"}))
+        (games / name / "done.json").write_text(
+            json.dumps({"unit_classes_sha256": "abc", "whole_games": True})
+        )
 
     train.pack(games, packed, placed_classes=len(general.PLACED_CLASSES), first=first)
     with pytest.raises(ValueError, match="already has a validation split"):
@@ -210,7 +212,9 @@ def test_pack_rejects_mixed_unit_classes_before_writing(tmp_path, validation_has
     for name, digest in (("train/1", "abc"), ("validation/2", validation_hash)):
         game = tmp_path / name
         game.mkdir(parents=True)
-        (game / "done.json").write_text(json.dumps({"unit_classes_sha256": digest}))
+        (game / "done.json").write_text(
+            json.dumps({"unit_classes_sha256": digest, "whole_games": True})
+        )
     with pytest.raises(ValueError, match="unit classes differ between games"):
         train.pack(
             tmp_path, tmp_path / "packed", placed_classes=len(general.PLACED_CLASSES), first=None
@@ -353,3 +357,28 @@ def test_an_aircraft_that_only_fights_aircraft_is_a_fighter(tmp_path, monkeypatc
     )
     found = general_data.general_kinds(army_classes, tmp_path, ["a game"])
     assert found["class"].to_list() == ["fighter", "air", "raider"]
+
+
+@pytest.mark.parametrize("validation_window", [False, None])
+def test_pack_rejects_mixed_or_unknown_windows(tmp_path, validation_window):
+    for name, window in (("train/1", True), ("validation/2", validation_window)):
+        game = tmp_path / name
+        game.mkdir(parents=True)
+        (game / "done.json").write_text(
+            json.dumps({"unit_classes_sha256": "abc", "whole_games": window})
+        )
+    with pytest.raises(ValueError, match="extraction windows"):
+        train.pack(
+            tmp_path, tmp_path / "packed", placed_classes=len(general.PLACED_CLASSES), first=None
+        )
+
+
+def test_an_old_pack_fails_before_loading_it_onto_the_device(tmp_path):
+    np.savez(
+        tmp_path / "arrays.npz",
+        static=np.zeros((1, 9, general.CELLS)),
+        globals=np.zeros((1, 5)),
+        class_metal=np.zeros((1, 8)),
+    )
+    with pytest.raises(ValueError, match="repack the split"):
+        general.Packed.load(tmp_path)

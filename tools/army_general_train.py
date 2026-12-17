@@ -118,12 +118,15 @@ def pack(
     last_losing_minute: float | None = None,
 ) -> None:
     hashes = set()
+    windows = set()
 
     def completed(split: str) -> list[int]:
         matches = []
         for marker in (games / split).glob("*/done.json"):
             matches.append(int(marker.parent.name))
-            hashes.add(json.loads(marker.read_text()).get("unit_classes_sha256", ""))
+            metadata = json.loads(marker.read_text())
+            hashes.add(metadata.get("unit_classes_sha256", ""))
+            windows.add(metadata.get("whole_games"))
         return sorted(matches)
 
     validation = completed("validation")
@@ -142,6 +145,8 @@ def pack(
             raise ValueError(f"No games for {name} in {games}")
     if len(hashes) != 1:
         raise ValueError(f"{games}: unit classes differ between games")
+    if len(windows) != 1 or None in windows:
+        raise ValueError(f"{games}: mixed or unknown extraction windows, rebuild the examples")
     classes_hash = hashes.pop()
     if not classes_hash and placed_classes == len(general.PLACED_CLASSES):
         raise ValueError(
