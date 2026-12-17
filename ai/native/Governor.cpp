@@ -72,6 +72,9 @@ struct HeldCommand {
 	std::vector<int> ints;             // what its int pointer points to
 	std::ptrdiff_t floatsAt = -1;      // offset of the float pointer in the struct
 	std::ptrdiff_t intsAt = -1;        // offset of the int pointer in the struct
+	int target = -1;                   // the unit it is aimed at, if any (TargetOf)
+	unsigned targetChanges = 0;        // and its changes when the AI gave it (Governor::unitChanges)
+	bool ownTarget = false;            // a reclaim: aimed at a unit of the team, and only while it is
 
 	/* The struct, with its pointers set to the copies. */
 	void* Data()
@@ -122,6 +125,33 @@ HeldCommand WithPosition(int topic, const void* data, float* Command::*position)
 bool IsCustomRepair(int topic, const void* data)
 {
 	return topic == COMMAND_UNIT_CUSTOM && static_cast<const SCustomUnitCommand*>(data)->cmdId == CMD_REPAIR;
+}
+
+/* The unit a command is aimed at: the one it repairs, guards, attacks,
+ * captures, reclaims or boards, given by its struct or, as a custom command,
+ * by its one parameter. None for one aimed at a place or at nothing. */
+std::optional<int> TargetOf(int topic, const void* data)
+{
+	switch (topic) {
+		case COMMAND_UNIT_REPAIR: return static_cast<const SRepairUnitCommand*>(data)->toRepairUnitId;
+		case COMMAND_UNIT_GUARD: return static_cast<const SGuardUnitCommand*>(data)->toGuardUnitId;
+		case COMMAND_UNIT_ATTACK: return static_cast<const SAttackUnitCommand*>(data)->toAttackUnitId;
+		case COMMAND_UNIT_CAPTURE: return static_cast<const SCaptureUnitCommand*>(data)->toCaptureUnitId;
+		case COMMAND_UNIT_RECLAIM_UNIT: return static_cast<const SReclaimUnitUnitCommand*>(data)->toReclaimUnitId;
+		case COMMAND_UNIT_LOAD_ONTO: return static_cast<const SLoadOntoUnitCommand*>(data)->transporterUnitId;
+		case COMMAND_UNIT_D_GUN: return static_cast<const SDGunUnitCommand*>(data)->toAttackUnitId;
+		case COMMAND_UNIT_CUSTOM: {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			const bool aimed = custom->cmdId == CMD_REPAIR || custom->cmdId == CMD_GUARD || custom->cmdId == CMD_ATTACK
+				|| custom->cmdId == CMD_CAPTURE || custom->cmdId == CMD_RECLAIM || custom->cmdId == CMD_LOAD_ONTO;
+			if (!aimed || custom->params == nullptr || custom->params_size != 1) {
+				return std::nullopt;
+			}
+			return static_cast<int>(custom->params[0]);
+		}
+		default:
+			return std::nullopt;
+	}
 }
 
 }  // namespace
@@ -246,6 +276,7 @@ struct Governor {
 	int minute = 0;
 	std::unique_ptr<Throttle<HeldCommand>> throttle;
 	std::unordered_set<int> lostUnits;        // until this team acquires the id again
+	std::unordered_map<int, unsigned> unitChanges;  // by unit id: how often it was created, lost or moved team
 	std::unordered_map<int, bool> mobileDefs;   // unit def -> can move
 	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
 	std::unordered_map<int, Recipient> recipientDefs;  // unit def -> its class in the minute records
@@ -279,6 +310,47 @@ void Log(const Governor& governor, const std::string& text)
 {
 	const std::string line = "Reason8 governor: team " + std::to_string(governor.teamId) + ": " + text;
 	governor.inner->Log_log(governor.skirmishAIId, line.c_str());
+}
+
+/* A unit was created, lost or moved team: an id held commands target may be
+ * another unit's now, or no longer the team's. */
+void CountChange(Governor& governor, int topic, const void* data)
+{
+	switch (topic) {
+		case EVENT_UNIT_DESTROYED: ++governor.unitChanges[static_cast<const SUnitDestroyedEvent*>(data)->unit]; break;
+		case EVENT_UNIT_CREATED: ++governor.unitChanges[static_cast<const SUnitCreatedEvent*>(data)->unit]; break;
+		case EVENT_UNIT_CAPTURED: ++governor.unitChanges[static_cast<const SUnitCapturedEvent*>(data)->unitId]; break;
+		case EVENT_UNIT_GIVEN: ++governor.unitChanges[static_cast<const SUnitGivenEvent*>(data)->unitId]; break;
+		case EVENT_ENEMY_DESTROYED: ++governor.unitChanges[static_cast<const SEnemyDestroyedEvent*>(data)->enemy]; break;
+		case EVENT_ENEMY_CREATED: ++governor.unitChanges[static_cast<const SEnemyCreatedEvent*>(data)->enemy]; break;
+		default: break;
+	}
+}
+
+/* Whether a held command aimed at a unit may still go to the engine: its
+ * target is the unit it was when the AI gave it, as far as the team has heard,
+ * and a reclaim's still the team's. A deferred command could otherwise repair
+ * or attack a unit that took over the id of a dead one, or reclaim a
+ * structure given to an ally since. The team hears of its own units, of
+ * enemies that die or appear in sight or on radar, and of allied units an
+ * allied Reason8 passes on (GovernorTargetLost); an enemy that died unseen
+ * is not known to be gone. A command aimed at no unit passes. */
+bool StillAimed(Governor& governor, const HeldCommand& held)
+{
+	if (held.target < 0) {
+		return true;
+	}
+	const auto changes = governor.unitChanges.find(held.target);
+	const unsigned now = changes == governor.unitChanges.end() ? 0 : changes->second;
+	const bool same = now == held.targetChanges;
+	if (same && (!held.ownTarget || governor.inner->Unit_getTeam(governor.skirmishAIId, held.target) == governor.teamId)) {
+		return true;
+	}
+	int unit = -1;  // every unit command struct starts with the unit's id
+	std::memcpy(&unit, held.bytes.data(), sizeof(unit));
+	Log(governor, "not sending a command to unit " + std::to_string(unit) + " aimed at unit "
+		+ std::to_string(held.target) + ": " + (same ? "no longer the team's" : "no longer the unit it was when given"));
+	return false;
 }
 
 std::string Describe(const Tally& tally, std::size_t held)
@@ -498,6 +570,11 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 		return 0;
 	}
 	held.marked = governor.marking;
+	if (const std::optional<int> target = TargetOf(topic, data); target && *target >= 0) {
+		held.target = *target;
+		held.targetChanges = governor.unitChanges[*target];
+		held.ownTarget = topic == COMMAND_UNIT_RECLAIM_UNIT;
+	}
 	// Every unit command struct starts with `int unitId; int groupId; short options;`.
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
 	if (common->unitId < 0) {  // a group command: BARb gives none
@@ -619,13 +696,15 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 		windows = Band30To40();
 	}
 	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
-		ActionCounter(windows), [governor](HeldCommand& held) {
+		ActionCounter(windows),
+		[governor](HeldCommand& held) {
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
 			Observe(*governor, held.topic, data, held.marked, result);
 			return result;
-		});
+		},
+		[governor](const HeldCommand& held) { return StillAimed(*governor, held); });
 	return &governor->governed;
 }
 
@@ -768,6 +847,7 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 		}
 		return event.oldTeamId == governor.teamId ? event.unitId : -1;
 	};
+	CountChange(governor, topic, data);
 	int unitId;
 	switch (topic) {
 		case EVENT_UNIT_DESTROYED:
@@ -798,6 +878,14 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 	if (governor.throttle->Holds(unitId)) {
 		CloseMinutes(governor, governor.inner->Game_getCurrentFrame(skirmishAIId));
 		governor.throttle->Withdraw(unitId);
+	}
+}
+
+void GovernorTargetLost(int skirmishAIId, int unitId)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		++found->second->unitChanges[unitId];
 	}
 }
 

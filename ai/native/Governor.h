@@ -59,6 +59,11 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data);
  * state (fire state, on/off, ...) and never replace anything. */
 bool IsQueuedOrder(int topic);
 
+/* A unit of another team of the ally team is gone, as an allied player
+ * passed on: held commands aimed at it are not sent (the engine tells its
+ * destruction only to its own team's AIs). */
+void GovernorTargetLost(int skirmishAIId, int unitId);
+
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);
 

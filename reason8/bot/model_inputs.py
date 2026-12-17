@@ -52,6 +52,9 @@ START = "<start>"
 OTHER = "other"
 STEP_FRAMES = 6
 JOBS = ("assist", "reclaim", "repair", "resurrect")
+#: The decision tables record a reclaim of an own unit as any reclaim; only the policy's
+#: samples tell it apart, as ``reclaim_unit``.
+RECORDED_AS = {"reclaim_unit": "reclaim"}
 KINDS = ("commander", "factory", "construction", "tower", "other")
 ECONOMY = (
     "metal",
@@ -104,6 +107,7 @@ class History:
         self.builder_previous: dict[int, str] = {}
 
     def record(self, unit_id: int, answer: str, frame: int) -> None:
+        answer = RECORDED_AS.get(answer, answer)
         if not (self.last and self.last[0] == answer and frame - self.last[1] <= STEP_FRAMES):
             self.steps += 1
             self.previous_step = answer

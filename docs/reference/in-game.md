@@ -267,16 +267,21 @@ The command governor
   settings BARb submits while cleaning up the old task. It accepts orders
   again when the team receives the unit or creates a new one with that id. A
   newly created unit cannot inherit held commands from a previous unit with
-  the same id. Orders to other units stay queued, even when they target the
-  lost unit. A large formation can exceed 1,024 units even though it takes
-  just one action. The governor keeps all pending orders, with a list per
-  priority and an index for each unit. A new move replaces only that unit's
-  pending orders that it supersedes. Spending is paced: each window also has a
-  bucket of a quarter of its cap that refills at the rate that spends the rest
-  evenly, so a busy AI acts every second or two instead of spending a window's
-  cap at once and then waiting. The logic is in `Budget.h`, which knows
-  nothing of the engine; `test_budget.cpp` tests it and `build.sh` runs the
-  test with the same compiler before every build.
+  the same id. A held order to another unit that is aimed at a unit, such as a
+  repair, guard, attack or reclaim, is withdrawn at its turn when its target
+  is no longer the unit it was given for: one the team saw die, or whose id a
+  new unit took, or an allied unit an allied Reason8 reported lost; a reclaim
+  is also withdrawn once its target left the team. An enemy that died out of
+  sight is not known to be gone, and the order is sent. A large formation can
+  exceed 1,024 units even though it takes just one action. The governor keeps
+  all pending orders, with a list per priority and an index for each unit. A
+  new move replaces only that unit's pending orders that it supersedes.
+  Spending is paced: each window also has a bucket of a quarter of its cap
+  that refills at the rate that spends the rest evenly, so a busy AI acts
+  every second or two instead of spending a window's cap at once and then
+  waiting. The logic is in `Budget.h`, which knows nothing of the engine;
+  `test_budget.cpp` tests it and `build.sh` runs the test with the same
+  compiler before every build.
 
 What it reports
 
@@ -290,14 +295,15 @@ What it reports
   ```
 
   `collapsed` commands were replaced by a newer order while held. `withdrawn`
-  counts unsent commands removed on unit loss or id reuse. `expired` counts
-  direct army moves discarded after their deadline. These cost no action.
-  `dropped` records evictions in older logs and stays zero with the growing
-  queue. `failed` counts held commands the engine refused at dispatch. Any
-  action charged for the attempt still counts. `held` is what was still
-  waiting when the game ended. The AI option `command_budget` (in the start
-  script's `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`;
-  `defer` is the default.
+  counts unsent commands removed on the loss, id reuse or new owner of the
+  unit they go to, or of the unit they are aimed at. `expired` counts direct
+  army moves discarded after their deadline. These cost no action. `dropped`
+  records evictions in older logs and stays zero with the growing queue.
+  `failed` counts held commands the engine refused at dispatch. Any action
+  charged for the attempt still counts. `held` is what was still waiting when
+  the game ended. The AI option `command_budget` (in the start script's
+  `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`; `defer`
+  is the default.
 
 The live state
 
@@ -584,13 +590,18 @@ Carrying it out
     under construction (help build it) or a factory of the team that is the
     bottleneck (guard it, below); to reclaim, a feature with metal or energy
     in it (a rock, a wreck or a tree); to reclaim a unit (`reclaim_unit`,
-    neural policy only, commanders and construction units only, and only when
-    `reclaim_unit` is already the policy's top pre-holdback choice — never in
-    fallback, redraws, batches, or low-probability draws), an own reclaimable
-    structure (never a mobile unit, commander, or ally/enemy unit) that the
-    policy sees; to resurrect, a wreck. A feature is reclaimed or resurrected
-    by one order at a time. When the player orders a specific wreck revived,
-    the bot adds the game's unit limit to the wreck ID as it sends the order.
+    neural policy only, every builder but a factory that can reclaim, as the
+    samples allow it), the own reclaimable structure (never a mobile unit,
+    commander, or ally/enemy unit) the policy's pointer scores highest among
+    those it sees; one it does not see is never reclaimed. It is drawn as any
+    answer is, at any order of a batch, and orders may follow it; only the
+    fallback below the threshold never tries it, since a structure reclaimed
+    cannot be had back. The governor sends a reclaim it held back only while
+    its target is still the team's same unit, not one given away or whose id
+    another unit took since; it withdraws any other without spending an
+    action. To resurrect, a wreck. A feature is reclaimed or resurrected by
+    one order at a time. When the player orders a specific wreck revived, the
+    bot adds the game's unit limit to the wreck ID as it sends the order.
     Recoil adds that offset itself for reclaim. Target selection, reservations
     and logs all use the original wreck ID. With a policy that has area heads,
     the player gives a mobile builder's reclaim, repair or resurrection on an
@@ -1779,15 +1790,16 @@ and their errors. Per team it reports what came of the model's decisions
 (`next_order_by_team`, see [When the model decides](#when-the-model-decides)).
 It also checks each team's command governor (`governor_by_team`): the library
 ran in the engine it was built for, every command the AI gave was sent,
-replaced by a newer order to the same unit, withdrawn on unit loss or id
-reuse, expired before dispatch, or still held at the end (none dropped), the
-minutes add up, and the logged actions kept every window of the budget. With
-`--state` too it compares the live state the script logged with the export
-(`live_state_by_team`). `reaction_waits_by_team` tells how often each team's
-idle factories and builders waited out a reaction delay, for how long in all
-and at most: a bot whose units stand idle shows there. Each team also gets
-`replay_budget`: its commands in the replay counted as actions, and the most
-in each window, a cross-check that is not part of the verdict (see
+replaced by a newer order to the same unit, withdrawn on the loss or id reuse
+of its unit or its target, expired before dispatch, or still held at the end
+(none dropped), the minutes add up, and the logged actions kept every window
+of the budget. With `--state` too it compares the live state the script logged
+with the export (`live_state_by_team`). `reaction_waits_by_team` tells how
+often each team's idle factories and builders waited out a reaction delay, for
+how long in all and at most: a bot whose units stand idle shows there. Each
+team also gets `replay_budget`: its commands in the replay counted as actions,
+and the most in each window, a cross-check that is not part of the verdict
+(see
 [`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 
 When two AIs built by `reason8 bot build` play in one game, the engine logs

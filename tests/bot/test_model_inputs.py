@@ -120,6 +120,16 @@ def test_history_has_the_orders_carried_out_when_the_log_says_which():
     assert model_inputs._orders(lines) == [(10, 1), (50, 1), (60, 2), (95, 1)]
 
 
+def test_history_records_a_reclaim_of_an_own_unit_as_the_decision_tables_do():
+    history = model_inputs.History()
+    history.record(1, "reclaim_unit", 10)
+    history.record(1, "reclaim", 13)  # the same step: both are reclaims
+    found = history.inputs(1, TYPES)
+    assert found["previous_1"] == "reclaim" and found["builder_previous"] == "reclaim"
+    assert found["step_idx"] == 1
+    assert found["ordered_reclaim"] == 2 and found["ordered_other"] == 0
+
+
 def resources(frame: int, metal: float, sent_and_shares: bool = False) -> dict:
     row = [0, metal, 1000, 2.5, 1.0, 900, 1000, 20, 5]
     if sent_and_shares:  # state format 8 adds what was sent, received and wasted, and more

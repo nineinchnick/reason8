@@ -229,7 +229,7 @@ struct Tally {
 	long sentLater = 0;   // held, then sent
 	long deferred = 0;    // held at least one frame
 	long collapsed = 0;   // held, then replaced by a newer order to the same unit
-	long withdrawn = 0;   // unsent on unit loss, id reuse or a new owner of the unit's orders
+	long withdrawn = 0;   // unsent on loss, id reuse or a new owner of the unit or of the unit it is aimed at
 	long expired = 0;     // direct army moves past their deadline before dispatch
 	long dropped = 0;     // kept for older logs that reported queue evictions
 	long failed = 0;      // held, then refused by the engine (the unit was gone)
@@ -251,9 +251,12 @@ template <typename Payload>
 class Throttle {
 public:
 	using Send = std::function<int(Payload&)>;  // returns the engine's result, 0 = accepted
+	/* Whether a held command is still to be sent when its turn comes; one that
+	 * is not is withdrawn without spending an action. */
+	using Wanted = std::function<bool(const Payload&)>;
 
-	Throttle(ActionCounter counter, Send send)
-		: counter(std::move(counter)), send(std::move(send))
+	Throttle(ActionCounter counter, Send send, Wanted wanted = {})
+		: counter(std::move(counter)), send(std::move(send)), wanted(std::move(wanted))
 	{
 	}
 
@@ -435,15 +438,6 @@ private:
 			if (&*orders.front() != &*it || !Fits(it->unitId, frame, it->kind)) {
 				continue;
 			}
-			const int delay = frame - it->frame;
-			const SplitKey key{it->recipient, it->highPriority};
-			Count([delay, &key](Tally& tally) {
-				++tally.sentLater;
-				tally.worstDelay = std::max(tally.worstDelay, delay);
-				Split& split = tally.split[key];
-				++split.sent;
-				split.delayFrames += delay;
-			});
 			// A loss callback during dispatch may withdraw the rest of this unit's queue.
 			Entry outgoing = std::move(*it);
 			orders.pop_front();
@@ -451,6 +445,19 @@ private:
 				heldByUnit.erase(found);
 			}
 			queue.erase(it);
+			if (wanted && !wanted(outgoing.payload)) {
+				Count([](Tally& tally) { ++tally.withdrawn; });
+				return {true, false};
+			}
+			const int delay = frame - outgoing.frame;
+			const SplitKey key{outgoing.recipient, outgoing.highPriority};
+			Count([delay, &key](Tally& tally) {
+				++tally.sentLater;
+				tally.worstDelay = std::max(tally.worstDelay, delay);
+				Split& split = tally.split[key];
+				++split.sent;
+				split.delayFrames += delay;
+			});
 			bool counted = false;
 			if (Dispatch(outgoing.unitId, frame, outgoing.kind, outgoing.payload, &counted) != 0) {
 				Count([](Tally& tally) { ++tally.failed; });
@@ -544,6 +551,7 @@ private:
 
 	ActionCounter counter;
 	Send send;
+	Wanted wanted;
 	// Separate lists avoid rescanning an entire formation for a builder.
 	using Queue = std::list<Entry>;
 	Queue held[2];  // normal and high priority
