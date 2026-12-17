@@ -519,6 +519,9 @@ void TestMoments()
 	EXPECT(clock.Due(1212, tick, kinds) && kinds == (1u << 4));
 	clock.Heard(-1, 1400, 1400);
 	EXPECT(!clock.Due(1400, tick, kinds));
+	clock.Heard(0, 1530, 1529);
+	EXPECT(!clock.Due(1529, tick, kinds));
+	EXPECT(clock.Due(1530, tick, kinds) && kinds == 1u);
 }
 
 void TestArrivals()

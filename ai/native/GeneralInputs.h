@@ -888,7 +888,8 @@ public:
 		if (stretch % (TICK_FRAMES / DEBOUNCE_FRAMES) == 0 || decided.contains(stretch)) {
 			return;  // it joins the tick, or the stretch has had its moment
 		}
-		waiting[stretch].push_back({kind, known});
+		// A teammate can post news during the update for the next state frame.
+		waiting[stretch].push_back({kind, std::max(frame, known)});
 	}
 
 	/* Whether the general decides at `frame`, and the moment's kinds. */
