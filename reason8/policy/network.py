@@ -52,7 +52,7 @@ one drawn), and ``cell`` the anchor.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 
 import torch
@@ -157,6 +157,25 @@ class Shape:
         return cls(**values)
 
 
+@dataclass(frozen=True, kw_only=True)
+class Regularisation:
+    """What training hides from the network at random so that it cannot learn a game by
+    heart; none of it is part of the policy, which plays and is scored with all of it.
+
+    `dropout` zeroes that share of the numbers going into and coming out of the torso
+    and of each entity's encoding; `attention_dropout` that share of what each layer of
+    attention adds to an entity. `entity_dropout` hides that share of the entities, and
+    `group_dropout` all entities of a group (units, features, spots, remembered or lost
+    structures) in that share of the samples, from the other entities' attention and
+    from the group's summary; a hidden entity stays one the pointers can choose, so that
+    every answer can still be given."""
+
+    dropout: float = 0.0
+    attention_dropout: float = 0.0
+    entity_dropout: float = 0.0
+    group_dropout: float = 0.0
+
+
 def _mlp(inputs: int, hidden: int, outputs: int) -> nn.Sequential:
     return nn.Sequential(nn.Linear(inputs, hidden), nn.ReLU(), nn.Linear(hidden, outputs))
 
@@ -166,11 +185,12 @@ class EntityAttention(nn.Module):
     network on each entity, both added to what goes in and both after a layer norm (a
     pre-norm transformer encoder layer). Entities that are not there are not attended to."""
 
-    def __init__(self, size: int, heads: int) -> None:
+    def __init__(self, size: int, heads: int, dropout: float = 0.0) -> None:
         super().__init__()
         if size % heads:
             raise ValueError(f"an entity size of {size} does not split into {heads} heads")
         self.heads = heads
+        self.dropout = dropout
         self.attention_norm = nn.LayerNorm(size)
         self.query_key_value = nn.Linear(size, 3 * size)
         self.attended = nn.Linear(size, size)
@@ -184,8 +204,10 @@ class EntityAttention(nn.Module):
         attended = functional.scaled_dot_product_attention(
             query, key, value, attn_mask=present[:, None, None, :]
         )
-        tokens = tokens + self.attended(attended.transpose(1, 2).reshape(count, length, size))
-        return tokens + self.feedforward(self.feedforward_norm(tokens))
+        added = self.attended(attended.transpose(1, 2).reshape(count, length, size))
+        tokens = tokens + functional.dropout(added, self.dropout, self.training)
+        added = self.feedforward(self.feedforward_norm(tokens))
+        return tokens + functional.dropout(added, self.dropout, self.training)
 
 
 def _offsets(dx: torch.Tensor, dz: torch.Tensor) -> torch.Tensor:
@@ -305,9 +327,10 @@ class EntityEncoders(nn.Module):
 
 
 class Policy(nn.Module):
-    def __init__(self, shape: Shape) -> None:
+    def __init__(self, shape: Shape, regularisation: Regularisation | None = None) -> None:
         super().__init__()
         self.shape = shape
+        self.regularisation = regularisation or Regularisation()
         self.register_buffer("numeric_mean", torch.zeros(shape.numeric))
         self.register_buffer("numeric_scale", torch.ones(shape.numeric))
         kept = torch.ones(shape.numeric)
@@ -330,7 +353,11 @@ class Policy(nn.Module):
             if shape.attention_layers > 0:
                 self.context = nn.Linear(torso_inputs, shape.entity)
                 self.attention = nn.ModuleList(
-                    EntityAttention(shape.entity, shape.attention_heads)
+                    EntityAttention(
+                        shape.entity,
+                        shape.attention_heads,
+                        self.regularisation.attention_dropout,
+                    )
                     for _ in range(shape.attention_layers)
                 )
                 self.attention_norm = nn.LayerNorm(shape.entity)
@@ -408,15 +435,38 @@ class Policy(nn.Module):
             parts.append(self.strategy(strategy))
         entities: dict = {}
         if self.shape.use_entities:
-            entities = self.entities(batch)
-            if self.shape.attention_layers > 0:
-                entities = self.attend(entities, torch.cat(parts, dim=-1), batch)
             groups = ("units", "features", "spots")
             if self.shape.memories:
                 groups = (*groups, *MEMORY_GROUPS)
+            entities = self.entities(batch)
+            seen = self.hide(entities, groups)
+            if self.shape.attention_layers > 0:
+                seen = self.attend(seen, torch.cat(parts, dim=-1), batch)
             for group in groups:
-                parts.append(_pool(entities[group], entities[f"{group}_present"]))
-        return self.torso(torch.cat(parts, dim=-1)), entities
+                parts.append(_pool(seen[group], seen[f"{group}_present"]))
+                # the pointers choose among every entity there, hidden or not
+                entities[group] = seen[group]
+        dropout = self.regularisation.dropout if self.training else 0.0
+        torso = self.torso(functional.dropout(torch.cat(parts, dim=-1), dropout))
+        return functional.dropout(torso, dropout), entities
+
+    def hide(self, entities: dict, groups: Sequence[str]) -> dict:
+        """`entities` as training lets the network see them (`Regularisation`)."""
+        rates = self.regularisation
+        if not self.training:
+            return dict(entities)
+        seen = dict(entities)
+        for group in groups:
+            rows = functional.dropout(entities[group], rates.dropout)
+            present = entities[f"{group}_present"]
+            if rates.entity_dropout > 0:
+                present = present & (torch.rand_like(rows[..., 0]) >= rates.entity_dropout)
+            if rates.group_dropout > 0:
+                shown = torch.rand_like(rows[:, :1, 0]) >= rates.group_dropout
+                present = present & shown
+            seen[group] = rows
+            seen[f"{group}_present"] = present
+        return seen
 
     def attend(
         self, entities: dict, context: torch.Tensor, batch: Mapping[str, torch.Tensor]

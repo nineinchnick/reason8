@@ -187,13 +187,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="directory holding players.parquet, minutes.parquet and unit_types.parquet",
     )
+    for option, hidden in (
+        ("--dropout", "of the numbers into and out of the torso and of each entity"),
+        ("--attention-dropout", "of what each layer of attention adds to an entity"),
+        ("--entity-dropout", "of the entities, from attention and their group's summary"),
+        ("--group-dropout", "of the samples, all entities of a group"),
+    ):
+        trainer.add_argument(
+            option, type=float, default=None, help=f"share hidden in training: {hidden}"
+        )
     trainer.add_argument("--seed", type=int, default=None)
     trainer.add_argument(
         "--arm",
-        choices=("shipped", "new"),
+        choices=("shipped", "answers", "new"),
         default=None,
         help="the inputs and answers of the samples to learn from: those the shipped policy "
-        "had, or those and what the newest samples add (default: everything in the samples)",
+        "had, those with the newest answers, or those and what the newest samples add "
+        "(default: everything in the samples)",
     )
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
@@ -298,6 +308,10 @@ def run(args: argparse.Namespace) -> int:
             ("kl_weight", "kl_weight"),
             ("seed", "seed"),
             ("arm", "arm"),
+            ("dropout", "dropout"),
+            ("attention_dropout", "attention_dropout"),
+            ("entity_dropout", "entity_dropout"),
+            ("group_dropout", "group_dropout"),
         ):
             value = getattr(args, option)
             if value is not None:
