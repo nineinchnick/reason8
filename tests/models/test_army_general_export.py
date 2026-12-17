@@ -384,6 +384,24 @@ def test_an_old_pack_fails_before_loading_it_onto_the_device(tmp_path):
         general.Packed.load(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("last_minute", "late_share", "last_frame"),
+    [
+        (18, None, SETTINGS["last_frame"]),
+        (18, 0.39, None),
+        (0, None, None),
+    ],
+)
+def test_export_preserves_the_training_window(last_minute, late_share, last_frame):
+    settings = {"last_minute": last_minute, "late_share": late_share}
+    manifest = export.base_manifest(
+        len(general.PLACED_CLASSES),
+        general.CHANNELS,
+        whole_games=export.trained_on_whole_games(settings),
+    )
+    assert manifest["settings"]["last_frame"] == last_frame
+
+
 @pytest.fixture
 def small_training(tmp_path, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)

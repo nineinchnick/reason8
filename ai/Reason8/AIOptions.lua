@@ -16,7 +16,7 @@
 --                        (ADR 0006); 1: one order a decision.
 --   army_control         Who commands the army (ADR 0006): BARb's military
 --                        manager, the army model for threats, or our controller.
---   clamp_game_time      Cap the general's time input at 18:00.
+--   clamp_game_time      Cap time for generals trained only to 18:00.
 --   general_retreat      off or learned (the default): a hit unit whose risk
 --                        of dying, by the trees of the general's folder, is
 --                        at or above the cut goes back to a haven until
@@ -204,7 +204,7 @@ local options = {
 	{
 		key = 'clamp_game_time',
 		name = 'Clamp game time',
-		desc = 'With army control by the general: whether the models read any time after the last they were trained on (18:00) as that time (a stopgap).\nkey: clamp_game_time',
+		desc = 'For generals trained only through 18:00, cap the time input at 18:00. Whole-game models always read the actual time.\nkey: clamp_game_time',
 		type = 'list',
 		def = 'on',
 		items = {

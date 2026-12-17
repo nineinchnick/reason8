@@ -1,6 +1,7 @@
 """Export the army's general for the bot's library, with test vectors.
 
-    uv run python -m tools.export_army_general OUT --run RUN --packed PACKED
+    uv run python -m tools.export_army_general OUT --run RUN --packed PACKED \\
+        --unit-classes GAMES/unit_kinds.parquet
 
 RUN is a run of ``tools.army_general_train fit`` (``model.pt``, ``history.json``), PACKED
 its packed examples, whose held-out moments give the test vectors. OUT gets, format
@@ -81,7 +82,9 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--packed", type=Path, required=True)
     parser.add_argument(
-        "--unit-classes", type=Path, help="unit_classes.parquet used to build the training examples"
+        "--unit-classes",
+        type=Path,
+        help="GAMES/unit_kinds.parquet written when building the training examples",
     )
     parser.add_argument(
         "--retreat", type=Path, help="a general's folder whose learned retreat to carry over"
@@ -139,7 +142,7 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
     history = json.loads((run / "history.json").read_text())
     manifest = {
         **base_manifest(
-            model.placed_classes, channels, whole_games=settings.get("last_minute") is not None
+            model.placed_classes, channels, whole_games=trained_on_whole_games(settings)
         ),
         "general": {
             **write_network(out, model, cases),
@@ -148,6 +151,10 @@ def export(out: Path, run: Path, packed: Path, *, unit_classes: Path | None = No
         },
     }
     write_manifest(out, manifest)
+
+
+def trained_on_whole_games(settings: dict) -> bool:
+    return settings.get("last_minute") == 0 or bool(settings.get("late_share"))
 
 
 def base_manifest(
