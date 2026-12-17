@@ -44,7 +44,7 @@ from reason8.army.general_data import (
     unit_classes_sha256,
 )
 from reason8.context import army as army_table
-from reason8.context import entities, views_sql
+from reason8.context import entities, policy, views_sql
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
 from reason8.headless import tables as state_tables
@@ -239,19 +239,7 @@ class StateSources(Sources):
         match_id, replay, span = game["match_id"], game["replay"], game["until_frame"]
         found = state_tables.read_game(self.state_file(replay, "game"))
         lines = entities.game_timelines(found, match_id)
-        teams = (
-            found["game"]
-            .explode("teams")
-            .unnest("teams")
-            .filter(~col("gaia").fill_null(False))
-            .select(
-                pl.lit(match_id, pl.Int64).alias("match_id"),
-                col("team").cast(pl.Int16),
-                col("ally_team").cast(pl.Int16),
-                col("map_x").cast(pl.Int32),
-                col("map_z").cast(pl.Int32),
-            )
-        )
+        teams = policy.team_rows(self.state, pl.DataFrame([game]))
         allies = {
             int(team): int(ally) for team, ally in teams.select("team", "ally_team").iter_rows()
         }
@@ -273,15 +261,9 @@ class StateSources(Sources):
         commands = army_analysis.read_commands(self.tables, replay, until_frame=span)
         commanding = set(commands["team"].unique().to_list())
         players = sorted(team for team in allies if team in commanding)
-        events = army_analysis.threat_events(
-            played,
-            hurt,
-            read("visibility"),
-            players,
-            span,
-            sighted_senses=army_table.SIGHTED_SENSES,
+        _, threats = army_table.game_threats(
+            played, hurt, read("visibility"), players, span, settings["class_of"]
         )
-        threats = army_table.threat_rows(played, events, settings["class_of"])
         stamp = pl.lit(match_id, pl.Int64).alias("match_id")
         # a folder per game: builds of other games may share `work`, and the previous
         # game's files are no longer needed

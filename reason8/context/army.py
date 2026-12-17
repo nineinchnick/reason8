@@ -1551,10 +1551,9 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
     steps = army_steps(gestures)
     steps = Surroundings(game, hurt, inputs.starts, inputs.enemy_side).step_columns(steps)
     steps = with_groups(with_batches(steps))
-    events_found = analysis.threat_events(
-        game, hurt, inputs.visibility, inputs.players, span, sighted_senses=SIGHTED_SENSES
+    events_found, threats = game_threats(
+        game, hurt, inputs.visibility, inputs.players, span, settings["class_of"]
     )
-    threats = threat_rows(game, events_found, settings["class_of"])
     threats = with_outcomes(
         threats,
         game,
@@ -1612,6 +1611,20 @@ def game_tables(game_row: dict, settings: dict) -> dict[str, pl.DataFrame]:
             pl.col("by_team").cast(pl.Int16),
         ),
     }
+
+
+def game_threats(
+    game: analysis.Game,
+    hurt: pl.DataFrame,
+    visibility: pl.DataFrame,
+    players: list[int],
+    span: int,
+    class_of: dict[str, str],
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    events = analysis.threat_events(
+        game, hurt, visibility, players, span, sighted_senses=SIGHTED_SENSES
+    )
+    return events, threat_rows(game, events, class_of)
 
 
 def _order(name: str) -> tuple[str, ...]:

@@ -1487,6 +1487,32 @@ def load_settings(
     and `DECISION_TABLE` in the data directory)."""
     policy = policy or data / "datasets" / POLICY_TABLE
     decisions = decisions or data / "datasets" / DECISION_TABLE
+    teams: dict[int, dict[int, int]] = {}
+    for match_id, team, ally_team in (
+        pl.read_parquet(policy / "teams.parquet")
+        .select("match_id", "team", "ally_team")
+        .iter_rows()
+    ):
+        teams.setdefault(match_id, {})[int(team)] = int(ally_team)
+    players = (
+        pl.scan_parquet([decisions / f"{split}.parquet" for split in SPLITS])
+        .select(
+            "match_id", "player_slot", "role", "position", "skill", "faction", "start_x", "start_z"
+        )
+        .unique(["match_id", "player_slot"])
+        .collect()
+    )
+    return {
+        "policy": policy,
+        "states": data / decision_table.STATE_AREA,
+        "tables": data / "tables",
+        **unit_settings(data, policy),
+        "teams": teams,
+        "players": players,
+    }
+
+
+def unit_settings(data: Path, policy: Path) -> dict[str, Any]:
     unit_types = pl.read_parquet(policy / "unit_types.parquet")
     found = pl.read_parquet(data / OUT / "unit_classes.parquet")
     kinds = (
@@ -1513,33 +1539,13 @@ def load_settings(
         class_of[row["unit_def"]] = kind
         if row["detail"] in ("aa", "fighter") or row["class"] == classes.ANTIAIR:
             aa_defs.add(row["unit_def"])
-    teams: dict[int, dict[int, int]] = {}
-    for match_id, team, ally_team in (
-        pl.read_parquet(policy / "teams.parquet")
-        .select("match_id", "team", "ally_team")
-        .iter_rows()
-    ):
-        teams.setdefault(match_id, {})[int(team)] = int(ally_team)
-    players = (
-        pl.scan_parquet([decisions / f"{split}.parquet" for split in SPLITS])
-        .select(
-            "match_id", "player_slot", "role", "position", "skill", "faction", "start_x", "start_z"
-        )
-        .unique(["match_id", "player_slot"])
-        .collect()
-    )
     return {
-        "policy": policy,
-        "states": data / decision_table.STATE_AREA,
-        "tables": data / "tables",
         "unit_class": unit_class,
         "class_of": class_of,
         "aa_defs": aa_defs,
         "vocabulary": unit_types.sort("type")["unit_def"].to_list(),
         "extractors": unit_types.filter("extractor")["unit_def"].to_list(),
         "spots": pl.read_parquet(policy / "metal_spots.parquet"),
-        "teams": teams,
-        "players": players,
     }
 
 
