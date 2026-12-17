@@ -381,10 +381,10 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         .select("game", "builder_unit")
         .iter_rows()
     )
+    # Players reclaim their own buildings with every kind of builder that reclaims,
+    # construction turrets most of all, to make room or to move on from a factory.
     reclaim_unit_keys = set(
-        builder_types.filter(
-            pl.col("builder_kind").is_in([builders.COMMANDER, builders.CONSTRUCTION])
-        )
+        builder_types.filter(pl.col("builder_kind") != builders.FACTORY)
         .select("game", "builder_unit")
         .iter_rows()
     )
@@ -773,10 +773,7 @@ def game_samples(
         unit_moves = type_moves[np.clip(units["type"], 0, max(type_moves.size - 1, 0))]
         own_structures = (units["side"] == OWN) & ~unit_moves & not_builder
         own_structure_ids = set(units["unit_id"][own_structures].tolist())
-        can_reclaim_unit = builder_kinds is None or builder_kinds[row_index] in (
-            builders.COMMANDER,
-            builders.CONSTRUCTION,
-        )
+        can_reclaim_unit = builder_kinds is None or builder_kinds[row_index] != builders.FACTORY
         arrays["batch_size"][sample] = first["batch_size"]
         previous: tuple[float, float] | None = None
         for step in range(SEQUENCE):
@@ -796,9 +793,10 @@ def game_samples(
                 or row["target_unit"] is None
                 or int(row["target_unit"]) not in own_structure_ids
             ):
-                # Non-constructor/commander, enemy, ally, and mobile-unit reclaims do not map
-                # to own-structure reclaim_unit; keep them on "reclaim" with an unresolved
-                # target so masks and the unit head stay aligned with C++ CanGive/JobTargets.
+                # Enemy, ally and mobile-unit reclaims, and own structures beyond the
+                # nearest units, are not an own-structure reclaim_unit; keep them on
+                # "reclaim" with an unresolved target so masks and the unit head stay
+                # aligned with C++ CanGive/JobTargets.
                 kind = UNRESOLVED_JOB
             answer_name = RECLAIM_UNIT_ANSWER if kind == RECLAIM_UNIT else row["answer"]
             arrays["orders_what"][sample, step] = answer_index.get(answer_name, unknown)
