@@ -55,6 +55,25 @@ def test_destinations_follow_the_target_they_are_given():
     torch.testing.assert_close(near.exp().sum(2), torch.ones(2, len(general.PLACED_CLASSES)))
 
 
+def test_a_network_without_the_target_places_the_classes_alone():
+    torch.manual_seed(0)
+    model = general.ArmyOrders(8, 1, target=False).eval()
+    inputs = torch.randn(2, len(general.CHANNELS), general.SIDE, general.SIDE)
+    on_map = torch.ones(2, general.CELLS, dtype=torch.bool)
+    on_map[:, -1] = False
+
+    with torch.no_grad():
+        _, plans, near = model(inputs, on_map, plan=torch.tensor([0, 0]))
+        _, _, far = model(inputs, on_map, plan=torch.tensor([142, 142]))
+
+    assert not hasattr(model, "plan_head")
+    torch.testing.assert_close(near, far)
+    # its plan is where the classes' shares lie, as shares over the cells on the map
+    torch.testing.assert_close(plans.exp(), near.exp().mean(1))
+    torch.testing.assert_close(plans.exp().sum(1), torch.ones(2))
+    assert torch.isinf(plans[:, -1]).all()
+
+
 def test_a_network_reading_standing_orders_needs_them():
     model = general.ArmyOrders(8, 1, standing=True)
     inputs = torch.zeros(1, len(general.CHANNELS), general.SIDE, general.SIDE)

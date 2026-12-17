@@ -18,6 +18,7 @@ the whole army's shares are the classes' weighed by their metal (`army_shares`).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1131,7 +1132,9 @@ class ArmyOrders(nn.Module):
     to give new orders (`when`, a logit), the cell of the main target (`plan`, log-shares
     over `CELLS`) and, given that target, the cell each class heads for
     (`destinations`, log-shares per class over `CELLS`). With `standing`, it also reads
-    the main target of the orders the army follows, as an input plane."""
+    the main target of the orders the army follows, as an input plane. Without `target`
+    it has no answer for the main target: the destinations come from the body alone, and
+    `plan` is where they put the most of the classes' shares."""
 
     def __init__(
         self,
@@ -1141,6 +1144,7 @@ class ArmyOrders(nn.Module):
         placed_classes: int = len(PLACED_CLASSES),
         channels: tuple[str, ...] = CHANNELS,
         standing: bool = False,
+        target: bool = True,
     ) -> None:
         super().__init__()
         unknown = set(channels) - set(CHANNELS)
@@ -1149,6 +1153,7 @@ class ArmyOrders(nn.Module):
         self.placed_classes = placed_classes
         self.channels = tuple(channels)
         self.standing = standing
+        self.target = target
         self.register_buffer(
             "channel_index",
             torch.tensor([CHANNELS.index(name) for name in channels], dtype=torch.long),
@@ -1157,8 +1162,9 @@ class ArmyOrders(nn.Module):
         self.stem = nn.Conv2d(len(channels) + 2 * standing, width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])
         self.when_head = nn.Linear(2 * width, 1)
-        self.plan_head = nn.Conv2d(width, 1, 1)
-        self.plan_embedding = nn.Conv2d(1, width, 1)
+        if target:
+            self.plan_head = nn.Conv2d(width, 1, 1)
+            self.plan_embedding = nn.Conv2d(1, width, 1)
         self.destination_block = Block(width)
         self.destination_head = nn.Conv2d(width, placed_classes, 1)
 
@@ -1182,18 +1188,22 @@ class ArmyOrders(nn.Module):
         features = torch.relu(self.blocks(self.stem(inputs)))
         pooled = torch.cat([features.mean(dim=(2, 3)), features.amax(dim=(2, 3))], dim=1)
         when = self.when_head(pooled).squeeze(1)
+        if not self.target:
+            destinations = self._destinations(features, on_map)
+            plans = torch.logsumexp(destinations, dim=1) - math.log(self.placed_classes)
+            return when, plans, destinations
         plans = self.plan_head(features).view(batch, CELLS)
         plans = torch.log_softmax(plans.masked_fill(~on_map, float("-inf")), dim=1)
         chosen = plans.argmax(1) if plan is None else plan
         target = torch.zeros(batch, 1, CELLS, device=inputs.device, dtype=features.dtype)
         target[torch.arange(batch, device=inputs.device), 0, chosen] = 1
         given = features + self.plan_embedding(target.view(batch, 1, SIDE, SIDE))
-        heads = self.destination_head(torch.relu(self.destination_block(given)))
-        heads = heads.view(batch, self.placed_classes, CELLS)
-        destinations = torch.log_softmax(
-            heads.masked_fill(~on_map[:, None, :], float("-inf")), dim=2
-        )
-        return when, plans, destinations
+        return when, plans, self._destinations(given, on_map)
+
+    def _destinations(self, features: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
+        heads = self.destination_head(torch.relu(self.destination_block(features)))
+        heads = heads.view(len(features), self.placed_classes, CELLS)
+        return torch.log_softmax(heads.masked_fill(~on_map[:, None, :], float("-inf")), dim=2)
 
 
 def _standing_planes(standing: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
