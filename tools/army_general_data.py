@@ -8,7 +8,9 @@ Every game uses its saved state, replay commands and the same policy vocabulary.
 The clean-games table supplies the split and takeover verdict. The general's SQL reads
 the timelines, teams, damage and threats prepared for this game.
 Teammates' pings come from the replay drawings (`reason8.analysis.pings`). ``--games``
-takes that many games of the split in a fixed order.
+takes that many games of the split in a fixed order. ``--steps`` makes a moment of every
+5 s step instead of the ticks and events, and adds what the player answered at each
+(`10_answers.sql`): ``answers`` and ``destinations``.
 """
 
 import argparse
@@ -27,6 +29,8 @@ from reason8.analysis import army as army_analysis
 from reason8.analysis import pings as ping_analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army.general_data import (
+    ANSWER_FILES,
+    ANSWER_SETTINGS,
     BIRTH_FILES,
     CELL,
     FIGHTER,
@@ -37,6 +41,7 @@ from reason8.army.general_data import (
     MOMENT_KINDS,
     SETTINGS,
     SQL,
+    STEP_FRAMES,
     cached_general_kinds,
     load_knowledge,
     load_sight_entries,
@@ -76,6 +81,11 @@ def main(argv=None):
         action="store_true",
         help="moments until the end of each game, not only up to minute 18",
     )
+    parser.add_argument(
+        "--steps",
+        action="store_true",
+        help="a moment every 5 s step, with the player's answers at each",
+    )
     arguments = parser.parse_args(argv)
     sources = Sources(
         arguments.split,
@@ -84,7 +94,7 @@ def main(argv=None):
         policy_dir=arguments.policy,
         state=arguments.state,
     )
-    recipe = extraction_sha256()
+    recipe = extraction_sha256(steps=arguments.steps)
     classes_hash = unit_classes_sha256(sources.kinds)
     for game in sources.chosen(arguments.matches, arguments.games):
         target = arguments.out / arguments.split / str(game["match_id"])
@@ -94,6 +104,11 @@ def main(argv=None):
             if previous.get("whole_games") is not arguments.whole_games:
                 raise ValueError(
                     f"{target}: extraction window changed or unknown, rebuild in a new directory"
+                )
+            # folders made before step moments existed hold ticks and events
+            if previous.get("steps", False) is not arguments.steps:
+                raise ValueError(
+                    f"{target}: step moments changed or unknown, rebuild in a new directory"
                 )
             if previous.get("unit_classes_sha256") != classes_hash:
                 raise ValueError(
@@ -109,13 +124,16 @@ def main(argv=None):
         inputs = sources.inputs_sha256(game)
         started = time.monotonic()
         sources.prepare(game)
-        tables = build_game(sources, game, arguments.threads, arguments.whole_games)
+        tables = build_game(
+            sources, game, arguments.threads, arguments.whole_games, steps=arguments.steps
+        )
         target.mkdir(parents=True, exist_ok=True)
         for name, frame in tables.items():
             frame.write_parquet(target / f"{name}.parquet")
         seconds = time.monotonic() - started
         summary = {"map": game["map"], "moments": len(tables["moments"]), "seconds": seconds}
         summary["whole_games"] = arguments.whole_games
+        summary["steps"] = arguments.steps
         summary["unit_classes_sha256"] = classes_hash
         summary["extraction_sha256"] = recipe
         summary["inputs_sha256"] = inputs
@@ -126,7 +144,7 @@ def main(argv=None):
         print(game["match_id"], json.dumps(summary), flush=True)
 
 
-def extraction_sha256() -> str:
+def extraction_sha256(*, steps: bool = False) -> str:
     root = paths.REPO_ROOT / "reason8"
     files = [
         Path(__file__),
@@ -146,6 +164,8 @@ def extraction_sha256() -> str:
             )
         ),
         *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES)),
+        # the answers' SQL shapes only step builds: editing it leaves tick builds' recipe as is
+        *(SQL / name for name in (ANSWER_FILES if steps else ())),
     ]
     digest = hashlib.sha256()
     for file in files:
@@ -357,7 +377,7 @@ def team_pings(sources, replay):
     )
 
 
-def build_game(sources, game, threads=4, whole_games=False):
+def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
     with views_sql.temporary_database(threads=threads, memory_limit="6GB") as connection:
         vocabulary = sources.kinds["unit_def"].to_list()
         # the views number fighters as the aircraft they are
@@ -372,6 +392,7 @@ def build_game(sources, game, threads=4, whole_games=False):
             **sources.variables(),
             **SETTINGS,
             **KNOWLEDGE_SETTINGS,
+            **ANSWER_SETTINGS,
             "game": game["match_id"],
             "game_end_frame": game["until_frame"],
             "horizons": list(HORIZONS),
@@ -380,6 +401,8 @@ def build_game(sources, game, threads=4, whole_games=False):
         }
         if whole_games:
             variables["last_frame"] = variables["end_frame"] = game["until_frame"]
+        if steps:
+            variables["step_frames"] = STEP_FRAMES
         variables["winners"] = winners(sources, game)
         map_size = connection.execute(
             "select max(map_x), max(map_z) from read_parquet(?) where match_id = ?",
@@ -401,7 +424,7 @@ def build_game(sources, game, threads=4, whole_games=False):
             army_queues=pl.read_parquet(sources.state_file(game["replay"], "army_queues")),
             resources=pl.read_parquet(sources.state_file(game["replay"], "resources")),
         )
-        run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES)
+        run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES + (ANSWER_FILES if steps else ()))
 
         def read(query):
             return pl.from_arrow(connection.sql(query).to_arrow_table())
@@ -423,7 +446,17 @@ def build_game(sources, game, threads=4, whole_games=False):
             pl.lit(variables["rows"], pl.Int16).alias("rows"),
             pl.lit(game["until_frame"], pl.Int32).alias("game_end_frame"),
         ]
+        answers = {}
+        if steps:
+            answers = {
+                "answers": read("select * from moment_answers order by team, frame"),
+                "destinations": read(
+                    "select team, frame, is_scout, class, cell.cx as cx, cell.cz as cz, metal "
+                    "from moment_destinations order by team, frame, is_scout, class, cx, cz"
+                ),
+            }
         return {
+            **answers,
             "moments": moments.with_columns(game_columns),
             "cells": read("select * from moment_cells order by team, frame"),
             "targets": read("select * from moment_targets order by team, frame, horizon"),

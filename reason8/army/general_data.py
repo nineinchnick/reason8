@@ -83,6 +83,20 @@ KNOWLEDGE_FILES = (
 )
 #: Where new units are sent at birth (`09_births.sql`), over ``queue_ends``.
 BIRTH_FILES = ("09_births.sql",)
+#: What the player answered at each moment (`10_answers.sql`), over ``queue_ends``.
+ANSWER_FILES = ("10_answers.sql",)
+#: The player's step and its answers: every 5 s, the human-like floor of our design.
+STEP_FRAMES = 5 * SECOND
+#: Settings of the steps and answers; the exported general reads none of them, so they
+#: stay out of its manifest's `SETTINGS`.
+ANSWER_SETTINGS = {
+    # zero: ticks and events; `STEP_FRAMES`: the player decides at every step
+    "step_frames": 0,
+    # a unit nearer than this to the last place of its queue is where it was sent
+    "arrived_distance": 300,
+    # the bots' measure of a group order: the queue's last place moved this far
+    "sent_distance": 150,
+}
 #: The kinds of buildings told apart (`building_kind`).
 BUILDING_KINDS = ("energy", "extractors", "production", "towers", "antiair")
 #: A unit's class in the general: an aircraft that only fights aircraft is a fighter.
