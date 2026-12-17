@@ -208,7 +208,9 @@ Goal
 
 Milestones (commander victory, default limits, all three maps)
 : - Win at least **50%** against `BARbLimited` over at least 40 games, with
-    the lower end of the 95% confidence interval above 40%.
+    the lower end of the 95% confidence interval above 40%. *Passed* by the
+    general that places the whole army
+    ([results](docs/reference/evaluation.md#phase-3-against-barblimited)).
   - Win at least **35%** against stock BARb. Count every start in both
     milestones, including games stopped at the time limit.
 

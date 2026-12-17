@@ -1346,6 +1346,15 @@ parts the two further, and is to be tightened once the library reads the same
 5 s samples. Three of the 40 teams failed: one on its losses, two on a fusion
 reactor on a cell's edge (its own energy buildings 43%, an ally's 11%).
 
+Two of the differences are faults of the library, not of the sampling. The
+library places a unit at the middle of its body, which the engine's interface
+for AIs gives, where the export and the training place it at its base, which
+the state widget reads: a structure exactly on a cell's edge can fall into the
+next cell. The library also counts a unit destroyed without a named attacker
+as lost only when a weapon is named. The training counts it as lost when an
+enemy hit it in the 30 seconds before, as for a shot-down aircraft that
+crashes.
+
 For a new scout model, use `tools.army_general_data` to build examples in a
 fresh directory. Each game records a hash of the unit classes, metal costs and
 extractor flags used by the training queries. Packing checks that all games

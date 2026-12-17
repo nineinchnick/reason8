@@ -475,37 +475,48 @@ comparison in [ADR 0004](../decisions/0004-play-under-human-like-limits.md).
 
 ### Phase 3 against BARbLimited
 
-**The eight-class general failed the first milestone.** It won 24 of 48
-starts. The lower end of the 95% Wilson interval was 36.4%. The
-[roadmap](../../README.md#roadmap) requires more than 40%, which takes 26 wins
-in 48 starts. All 16 Supreme Isthmus games ended in draws.
+**The general `army_general_v4` passed the first milestone at the second
+attempt.** It won 33 of 48 starts, 68.8% (95% Wilson interval 54.7%-80.1%).
+The [roadmap](../../README.md#roadmap) requires at least 50% with the lower
+end above 40%. In the same batch, main's eight-class general
+(`army_general_v3_scouts`) won 24 of 48, 50.0% (36.4%-63.6%), as it had in the
+first attempt, which failed. `army_general_v4` was the best of three generals
+in a screen of 24 starts on seeds 101-102; the confirmation used fresh seeds
+105-108.
 
-| Map               | W-L-D   | Wins  | 95% Wilson interval |
-| ----------------- | ------- | ----- | ------------------- |
-| All maps          | 24-0-24 | 50.0% | 36.4% - 63.6%       |
-| All That Glitters | 14-0-2  | 87.5% | 64.0% - 96.5%       |
-| Rosetta           | 10-0-6  | 62.5% | 38.6% - 81.5%       |
-| Supreme Isthmus   | 0-0-16  | 0.0%  | 0.0% - 19.4%        |
+| Map               | `v4` W-L-D | `v4` wins | `v3_scouts` wins |
+| ----------------- | ---------- | --------: | ---------------: |
+| All maps          | 33-0-15    |     68.8% |            50.0% |
+| All That Glitters | 16-0-0     |     16/16 |            15/16 |
+| Rosetta           | 13-0-3     |     13/16 |             9/16 |
+| Supreme Isthmus   | 4-0-12     |      4/16 |             0/16 |
 
-The 12 starts on seed 1 helped select the model (7 wins, 5 draws). The 36
-fresh starts on seeds 2-4 used the reviewed native library with the same model
-files (17 wins, 19 draws, 47.2%, 95% Wilson interval 32.0%-63.0%). On the 24
-starts shared with the seven-class general, wins rose from 9 to 15. Five draws
-and one loss became wins. The seven-class games ran on a different host. The
-eight-class bundle also classified some units differently from its training
-examples and the seven-class bundle. These starts cannot isolate the effect of
-scout orders.
+What the wins hide: of the 8 enemy commanders in each start, `v4` killed 315
+of 384 against 293. The difference per start, +0.46, has a 95% interval from
+-0.31 to +1.21 that resamples whole starts, so more commanders killed is not
+shown. Supreme Isthmus still ends mostly in draws. In a screen of 8 starts
+there, `v4` killed fewer commanders than main's general; on the fresh seeds it
+killed 74 of 128 against 69.
 
 Each seed covered both slots and both faction orders on all three maps. Both
 sides played under default human limits with commander victory. Every draw at
-45:00 counts as a non-win. Reason8 used `army_control=general`,
-`army_general_v3_scouts`, learned retreat at 0.80, zero tilt and the
-`neural_policy_v4_attention_stage2_opt1_v4` builder policy.
+45:00 counts as a non-win. Reason8 used `army_control=general`, learned
+retreat at 0.80, zero tilt and the `neural_policy_v4_attention_stage2_opt1_v4`
+builder policy. `army_general_v4` reads what else the team knew besides its
+units (in [`in-game.md`](in-game.md#placing-the-army-by-class)), without the
+army's heading.
 
-The governor peaked at 249 actions in five minutes. Reason8 issued no foreign
-orders. Four builder decisions exceeded 50 ms in three fresh games, and two
-exceeded it in two seed 1 games. All placement and retreat decisions stayed
-under 50 ms.
+All 384 teams of each version kept within the governor's limits. On Fractal
+and Ryzen, `v4` made 5 builder decisions and 1 placement over 50 ms, and one
+retreat check of 2.8 s; main's general made 2 builder decisions over 50 ms and
+one retreat check of 863 ms. What stalled those two checks is not known. Three
+more games of the start with the 2.8 s check, played with the final build and
+without the input logs, had no check over 50 ms. In the one that timed every
+check, none took more than 1.6 ms, and the time grew with the units rated and
+around them as the work does. A check over 50 ms now writes the time of each
+part to the event file. On the MacBook VM, which runs x86 code under Rosetta,
+81 of `v4`'s placements took more than 50 ms (at most 154 ms) against 3 of
+main's: its network is larger (128 by 10 blocks against 64 by 6).
 
 ## Scripted scenarios
 
