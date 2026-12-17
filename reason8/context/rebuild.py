@@ -341,11 +341,11 @@ def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
 
 def policy_sample_inputs(tables: Path, states: Path) -> dict[str, str]:
     """`sample_inputs` of the policy samples, with the state tables they read first: the
-    builders' queues for their idle stretches."""
+    builders' queues for their idle stretches and the hits for what killed a unit."""
     games = pl.read_parquet(tables / "games.parquet", columns=["replay"])
     return {
         **sample_inputs("policy samples", tables),
-        "state": _state(states, games["replay"], ("queues",)),
+        "state": _state(states, games["replay"], ("queues", "hits")),
     }
 
 

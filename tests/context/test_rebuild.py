@@ -285,7 +285,7 @@ def test_rebuild_rejects_missing_or_changed_files_even_with_a_manifest(pipeline,
         ("state-v8/date=unknown/game.events.parquet", "decisions"),
         ("state-v8/date=unknown/game.visibility.parquet", "policy"),
         ("state-v8/date=unknown/game.queues.parquet", "policy samples"),
-        ("state-v8/date=unknown/game.hits.parquet", "army"),
+        ("state-v8/date=unknown/game.hits.parquet", "policy samples"),
     ],
 )
 def test_new_source_files_invalidate_the_first_step_that_reads_them(

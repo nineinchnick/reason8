@@ -1,6 +1,8 @@
+import numpy as np
 import polars as pl
 import pytest
 
+from reason8.analysis import unit_classes
 from reason8.context import builders, views_sql
 from reason8.context.views_sql import table_of
 from reason8.policy import memory_views_sql
@@ -442,6 +444,275 @@ def test_lost_structures_and_spot_levels_come_from_the_lives(connection):
     ).fetchall()
     # the ally's upgraded extractor holds spot 0; the enemy's on spot 1 is not the team's
     assert levels == [(300, 0, 2), (600, 0, 2)]
+
+
+def test_own_losses_count_what_the_player_lost_to_the_enemy_by_role_age_and_attacker(
+    connection,
+):
+    # player 0 (ally team 0) loses assault units: 10 at 2500 to raider 20 it saw, 11 at
+    # 1000 to unit 21 it never saw, and 15 at 2600 with no destroyer named after raider 20
+    # hit it; 16 goes with no destroyer and no hit (an upgrade), 17 to its ally, 12 is
+    # reclaimed, 13 never finished and 14 is its ally's: none of those is a loss
+    lives = pl.DataFrame(
+        {
+            "match_id": [1] * 10,
+            "unit_id": [10, 11, 12, 13, 14, 15, 16, 17, 20, 21],
+            "team": [0, 0, 0, 0, 1, 0, 0, 0, 2, 2],
+            "ally_team": [0, 0, 0, 0, 0, 0, 0, 0, 1, 1],
+            "type": [0, 0, 0, 0, 0, 0, 0, 0, 1, 2],
+            "from_frame": [0] * 10,
+            "finished_frame": [10, 10, 10, 3000, 10, 10, 10, 10, 10, 10],
+            "until_frame": [2500, 1000, 2500, 2000, 2500, 2600, 2600, 2600, 9000, 9000],
+        }
+    )
+    table_of(connection, "lives", lives)
+    table_of(
+        connection,
+        "teams",
+        pl.DataFrame({"match_id": [1, 1, 1], "team": [0, 1, 2], "ally_team": [0, 0, 1]}),
+    )
+    table_of(
+        connection,
+        "destroyed_units",
+        pl.DataFrame(
+            {
+                "match_id": [1] * 8,
+                "unit_id": [10, 11, 12, 13, 14, 15, 16, 17],
+                "frame": [2500, 1000, 2500, 2000, 2500, 2600, 2600, 2600],
+                "reclaimed": [False, False, True, False, False, False, False, False],
+                "attacker": [20, 21, 20, 20, 20, -1, -1, 99],
+                "by_team": [2, 2, 2, 2, 2, -1, -1, 1],
+            }
+        ),
+    )
+    table_of(
+        connection,
+        "unit_hits",
+        pl.DataFrame(
+            {
+                "match_id": [1, 1],
+                "unit_id": [15, 16],
+                # a hit within 30 s before the end, and one long before it
+                "frame": [2000, 100],
+                "by": [20, 20],
+                "by_team": [2, 2],
+                "hit_order": [0, 1],
+            }
+        ),
+    )
+    table_of(
+        connection,
+        "enemy_sightings",
+        pl.DataFrame(
+            {
+                "match_id": [1, 1],
+                "viewer_ally_team": [0, 0],
+                "in_sight": [True, True],
+                "seen_from": [2400, 0],
+                "seen_until": [2600, 500],
+                "unit_id": [20, 21],
+                "from_frame": [0, 0],
+            }
+        ),
+    )
+    table_of(
+        connection,
+        "unit_traits",
+        pl.DataFrame(
+            {
+                "type": [0, 1, 2] * 2,
+                "enemy": [False] * 3 + [True] * 3,
+                "metal_cost": [100.0, 50.0, 300.0] * 2,
+            }
+        ),
+    )
+    table_of(
+        connection,
+        "sample_rows",
+        pl.DataFrame(
+            {"sample_index": [0, 1], "team": [0, 0], "state_frame": [3000, 500]},
+            schema_overrides={"sample_index": pl.Int64},
+        ),
+    )
+    classes = pl.DataFrame(
+        {
+            "unit_def": ["armpw", "armflash", "armart"],
+            "class": [unit_classes.ASSAULT, unit_classes.RAIDER, unit_classes.ARTILLERY],
+            "detail": [None, None, None],
+        }
+    )
+    roles = memory_views_sql.unit_roles(
+        classes, set(), ["armpw", "armflash", "armart"], np.arange(3, dtype=np.int32)
+    )
+    found = memory_views_sql.own_losses(connection, roles)
+    # the next game's queries run on the same connection
+    assert connection.execute("select 1").fetchall() == [(1,)]
+    assert found.columns == list(memory_views_sql.LOSS_NUMERIC)
+    nonzero = [
+        {name: value for name, value in row.items() if value} for row in found.iter_rows(named=True)
+    ]
+    assert nonzero == [
+        {
+            "lost_assault_1_min": 200.0,
+            "lost_assault_3_min": 300.0,
+            "lost_to_raider_3_min": 200.0,
+            "lost_to_unseen_3_min": 100.0,
+        },
+        {},
+    ]
+
+
+def lost_to(connection, hits, sightings):
+    """The ``lost_to_*`` inputs at 3000 of player 0 (ally team 0), whose assault unit 10
+    (100 metal) went at 2500 with no destroyer named, after the `hits` (``frame``, ``by``,
+    in table order) by raider 20 and artillery 22 and the `sightings` of them
+    (``unit_id``, ``in_sight``, ``seen_from``, ``seen_until``) by ally team 0."""
+    table_of(
+        connection,
+        "lives",
+        pl.DataFrame(
+            {
+                "match_id": [1] * 3,
+                "unit_id": [10, 20, 22],
+                "team": [0, 2, 2],
+                "ally_team": [0, 1, 1],
+                "type": [0, 1, 2],
+                "from_frame": [0] * 3,
+                "finished_frame": [10] * 3,
+                "until_frame": [2500, 9000, 9000],
+            }
+        ),
+    )
+    table_of(
+        connection, "teams", pl.DataFrame({"match_id": [1, 1], "team": [0, 2], "ally_team": [0, 1]})
+    )
+    table_of(
+        connection,
+        "destroyed_units",
+        pl.DataFrame(
+            {
+                "match_id": [1],
+                "unit_id": [10],
+                "frame": [2500],
+                "reclaimed": [False],
+                "attacker": [-1],
+                "by_team": [-1],
+            }
+        ),
+    )
+    table_of(
+        connection,
+        "unit_hits",
+        pl.DataFrame(
+            [(1, 10, frame, by, 2, order) for order, (frame, by) in enumerate(hits)],
+            schema=["match_id", "unit_id", "frame", "by", "by_team", "hit_order"],
+            orient="row",
+        ),
+    )
+    table_of(
+        connection,
+        "enemy_sightings",
+        pl.DataFrame(
+            [
+                (1, 0, in_sight, start, end, unit_id, 0)
+                for unit_id, in_sight, start, end in sightings
+            ],
+            schema=[
+                "match_id",
+                "viewer_ally_team",
+                "in_sight",
+                "seen_from",
+                "seen_until",
+                "unit_id",
+                "from_frame",
+            ],
+            orient="row",
+        ),
+    )
+    table_of(
+        connection,
+        "unit_traits",
+        pl.DataFrame(
+            {"type": [0, 1, 2] * 2, "enemy": [False] * 3 + [True] * 3, "metal_cost": [100.0] * 6}
+        ),
+    )
+    table_of(
+        connection,
+        "sample_rows",
+        pl.DataFrame(
+            {"sample_index": [0], "team": [0], "state_frame": [3000]},
+            schema_overrides={"sample_index": pl.Int64},
+        ),
+    )
+    classes = pl.DataFrame(
+        {
+            "unit_def": ["armpw", "armflash", "armart"],
+            "class": [unit_classes.ASSAULT, unit_classes.RAIDER, unit_classes.ARTILLERY],
+            "detail": [None, None, None],
+        }
+    )
+    roles = memory_views_sql.unit_roles(
+        classes, set(), ["armpw", "armflash", "armart"], np.arange(3, dtype=np.int32)
+    )
+    (row,) = memory_views_sql.own_losses(connection, roles).iter_rows(named=True)
+    return {name for name, value in row.items() if value and name.startswith("lost_to_")}
+
+
+def test_an_attacker_only_on_radar_has_no_role(connection):
+    found = lost_to(connection, [(2000, 22)], [(22, False, 2400, 2600)])
+    assert found == {"lost_to_unseen_3_min"}
+
+
+def test_an_attacker_seen_earlier_in_its_life_shows_its_role_on_radar(connection):
+    found = lost_to(connection, [(2000, 22)], [(22, True, 0, 500), (22, False, 2400, 2600)])
+    assert found == {"lost_to_artillery_3_min"}
+
+
+@pytest.mark.parametrize(
+    ("hits", "role"),
+    [
+        ([(2000, 22), (2000, 20)], "lost_to_raider_3_min"),
+        ([(2000, 20), (2000, 22)], "lost_to_artillery_3_min"),
+    ],
+)
+def test_of_two_hits_in_the_last_frame_the_later_in_the_table_destroyed_the_unit(
+    connection, hits, role
+):
+    sightings = [(20, True, 2400, 2600), (22, True, 2400, 2600)]
+    assert lost_to(connection, hits, sightings) == {role}
+
+
+def test_unit_roles_split_builders_air_and_towers_and_follow_disguises():
+    classes = pl.DataFrame(
+        {
+            "unit_def": ["armrectr", "armck", "armrl", "armllt", "armpeep", "armthund"],
+            "class": [
+                unit_classes.BUILDER,
+                unit_classes.BUILDER,
+                unit_classes.DEFENCE,
+                unit_classes.DEFENCE,
+                unit_classes.AIR,
+                unit_classes.AIR,
+            ],
+            "detail": [None, None, "aa", None, "scout", "bomber"],
+        }
+    )
+    names = ["armrectr", "armck", "armrl", "armllt", "armpeep", "armthund", "unknown"]
+    # the enemy sees the bomber as the scout plane it is disguised as
+    disguises = np.array([0, 1, 2, 3, 4, 4, 6], dtype=np.int32)
+    roles = memory_views_sql.unit_roles(classes, {"armrectr"}, names, disguises)
+    own = roles.filter(~pl.col("enemy"))["role"].to_list()
+    assert own == [
+        "rezbot",
+        "constructor",
+        "antiair_tower",
+        "tower",
+        "air_scout",
+        "air_bomber",
+        "other",
+    ]
+    assert roles.filter(pl.col("enemy"))["role"][5] == "air_scout"
+    assert set(own) <= set(memory_views_sql.LOSS_ROLES)
 
 
 def test_extractor_level_marks_the_second_tier():

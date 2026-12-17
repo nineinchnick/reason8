@@ -189,21 +189,28 @@ def test_a_rerun_refuses_an_output_without_a_record(built, tmp_path):
     assert made.decisions["army samples"].action is Action.REFUSE
 
 
-def test_a_changed_queue_table_refuses_only_the_policy_samples(built, tmp_path):
+@pytest.mark.parametrize(
+    ("table", "army"),
+    [
+        ("queues", Action.REUSE),
+        ("hits", Action.RUN),  # the army table reads the hits too
+    ],
+)
+def test_a_changed_queue_or_hit_table_builds_the_policy_samples_anew(built, tmp_path, table, army):
     args, paths, _ = built
-    os.utime(tmp_path / "state-v8/date=unknown/game.queues.parquet", ns=(1, 1))
+    os.utime(tmp_path / f"state-v8/date=unknown/game.{table}.parquet", ns=(1, 1))
     made = plan.make_plan(args)
-    assert "changed rebuild inputs (state)" in made.decisions["policy samples"].reason
+    assert made.decisions["policy samples"].reason.startswith(
+        "changed rebuild inputs (state): builds in .replacing/"
+    )
     assert actions(made) == {
         "decisions": Action.REUSE,
         "policy": Action.REUSE,
-        "policy samples": Action.REFUSE,
-        "army": Action.REUSE,
-        "army samples": Action.REUSE,
+        "policy samples": Action.RUN,
+        "army": army,
+        "army samples": army,
     }
-    with pytest.raises(
-        ValueError, match=rf"{paths['policy samples'].name}.*changed rebuild inputs"
-    ):
+    with pytest.raises(ValueError, match=r"changed rebuild inputs \(state\)"):
         rebuild.run(args)
 
 

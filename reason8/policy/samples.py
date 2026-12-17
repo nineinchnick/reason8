@@ -52,6 +52,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,7 @@ import numpy as np
 import polars as pl
 from scipy.spatial import cKDTree
 
+from reason8.analysis import unit_classes
 from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
 from reason8.context.entities import ALLY, BUILD_SCHEMA, ENEMY, FREE, OWN, TAKEN_OWN, build_rows
@@ -87,6 +89,7 @@ from reason8.context.rebuild_cache import (
     write_record,
 )
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
+from reason8.game.unitdefs import game_unit_defs
 from reason8.headless import tables as state_tables
 from reason8.models.ngram import START, UNKNOWN
 from reason8.openings import clean
@@ -367,6 +370,7 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         *GLOBAL_AWARENESS_NUMERIC,
         *memory_views_sql.IDLE_SCALARS,
         *WRECK_NUMERIC,
+        *memory_views_sql.LOSS_NUMERIC,
     ):
         if name not in numeric:
             numeric.append(name)
@@ -426,6 +430,15 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         mask_index=mask_index,
         extractors=list(manifest["extractors"]),
         maps=maps,
+    )
+
+
+@lru_cache(maxsize=64)
+def game_classes(content_dir: Path, game_version: str) -> pl.DataFrame:
+    """The class of every unit type of a game version, by today's name."""
+    return pl.DataFrame(
+        unit_classes.class_rows(game_unit_defs(content_dir, game_version)),
+        schema=unit_classes.SCHEMA,
     )
 
 
@@ -1362,6 +1375,12 @@ def part_samples(
         .iter_rows(named=True)
     }
     builder_types_table = pl.read_parquet(policy_dir / "builder_types.parquet")
+    resurrectors_by_game = {
+        str(game): set(group["unit_def"].to_list()) | set(group["builder_unit"].to_list())
+        for (game,), group in builder_types_table.filter(
+            (pl.col("builder_kind") == builders.OTHER_BUILDER) & pl.col("can_resurrect")
+        ).group_by("game")
+    }
     factory_defs_by_game: dict[str, set[str]] = {}
     builder_info_by_game: dict[str, dict[str, tuple[str, float]]] = {}
     for game_ver, unit_def, builder_unit, b_kind, bp in builder_types_table.select(
@@ -1383,6 +1402,7 @@ def part_samples(
     idle_moment_rows: list[tuple[int, int, int, int]] = []
     stretches_by_game: dict[int, pl.DataFrame] = {}
     destroyed_by_game: list[pl.DataFrame] = []
+    hits_by_game: list[pl.DataFrame] = []
     # a directory of this chunk's own: the workers' databases must not share one
     temporary = out.parent.parent / SQL_TEMPORARY / f"{split}-{out.name}"
     temporary.mkdir(parents=True, exist_ok=True)
@@ -1428,8 +1448,19 @@ def part_samples(
         human_players = players_by_game.get(match_id, set())
         destroyed_by_game.append(
             events_df.filter(pl.col("kind") == "destroyed").select(
-                pl.lit(match_id, pl.Int64).alias("match_id"), "unit_id", "frame", "reclaimed"
+                pl.lit(match_id, pl.Int64).alias("match_id"),
+                "unit_id",
+                "frame",
+                "reclaimed",
+                "attacker",
+                "by_team",
             )
+        )
+        hits_by_game.append(
+            pl.read_parquet(
+                state_tables.table_path(stem, "hits"),
+                columns=["frame", "unit_id", "by", "by_team"],
+            ).with_columns(pl.lit(match_id, pl.Int64).alias("match_id"))
         )
         game_types = builder_types_table.filter(pl.col("game") == game_ver)
         idle_kinds = memory_views_sql.idle_builder_kinds(builder_types_table, game_ver)
@@ -1511,6 +1542,7 @@ def part_samples(
     idle_count = sum(len(cps) for cps in idle_by_game.values())
     total_count = normal_count + idle_count
     destroyed = pl.concat(destroyed_by_game)
+    hits = pl.concat(hits_by_game)
     arrays = _empty(total_count)
     arrays["army_metal"] = np.zeros(total_count, np.float32)
     step_scalars: list[pl.DataFrame] = []
@@ -1556,6 +1588,7 @@ def part_samples(
                 split,
                 together,
                 destroyed.filter(pl.col("match_id").is_in(together)),
+                hits.filter(pl.col("match_id").is_in(together)),
                 dataset.vocabulary,
                 dataset.extractors,
             )
@@ -1577,11 +1610,21 @@ def part_samples(
             resources_by_game.get(mid),
         )
         idle_now = memory_views_sql.idle_scalars(connection, stretches_by_game[mid])
+        losses = memory_views_sql.own_losses(
+            connection,
+            memory_views_sql.unit_roles(
+                game_classes(content, game_ver),
+                resurrectors_by_game.get(game_ver, set()),
+                inputs.unit_types,
+                enemy_types_by_id,
+            ),
+        )
         moment_numbers = moment_scalars(game_rows, game, memories, type_moves, costs, armed)
         scalars = scalars.with_columns(
             [
                 *idle_now.select(*memory_views_sql.IDLE_SCALARS).get_columns(),
                 *moment_numbers.select(*WRECK_NUMERIC, "army_metal").get_columns(),
+                *losses.get_columns(),
             ]
         )
         arrays["army_metal"][offset : offset + game_steps.height] = (
@@ -1596,6 +1639,7 @@ def part_samples(
                 *GLOBAL_AWARENESS_NUMERIC,
                 *memory_views_sql.IDLE_SCALARS,
                 *WRECK_NUMERIC,
+                *memory_views_sql.LOSS_NUMERIC,
             )
         )
         game_samples(
@@ -1890,6 +1934,7 @@ def prepare(
             "global_awareness_numeric": list(GLOBAL_AWARENESS_NUMERIC),
             "idle_numeric": list(memory_views_sql.IDLE_SCALARS),
             "wreck_numeric": list(WRECK_NUMERIC),
+            "loss_numeric": list(memory_views_sql.LOSS_NUMERIC),
             "wreck_near": WRECK_NEAR,
             "max_remembered": MAX_REMEMBERED,
             "max_lost": MAX_LOST,
