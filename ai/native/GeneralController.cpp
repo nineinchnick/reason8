@@ -192,7 +192,7 @@ public:
 		const char* map = engine->Map_getName(Id());
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
-		ready = LoadModel() && SetUpMap();
+		ready = LoadModel() && SetUpMap() && NetworkAnswers();
 		clampGameTime = clampGameTime && !wholeGames;
 		if (unknownRetreat) {
 			Notice("general_retreat_unknown", "unknown value of the AI option general_retreat: no unit goes back by the trees");
@@ -637,6 +637,23 @@ private:
 		const auto columns = static_cast<std::size_t>(static_cast<int>(width) / CELL);
 		return ground.size() == rows
 			&& std::ranges::all_of(ground, [columns](const auto& row) { return row.size() == columns; });
+	}
+
+	/* The network answers a grid of the size its manifest names: run once at
+	 * the start on a grid of zeros, so that a bundle whose network reads
+	 * another size is refused at once instead of failing at its first
+	 * decision, which would leave the army without a general for the game. */
+	bool NetworkAnswers()
+	{
+		const Grid inputs(channelIndex.size() * CELLS, 0.f);
+		const std::vector<std::uint8_t> onMap(CELLS, 1);
+		std::vector<float> shares;
+		std::string error;
+		if (!RunNetwork(inputs, onMap, shares, error)) {
+			Notice("general_unreadable", "the army general does not answer a grid of its manifest's inputs: " + error);
+			return false;
+		}
+		return true;
 	}
 
 	/* The network's log shares of every placed class, horizon and cell; false
