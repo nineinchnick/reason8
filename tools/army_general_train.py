@@ -125,11 +125,12 @@ def pack(
     first: Path | None,
     last_losing_minute: float | None = None,
 ) -> None:
-    recipe = army_general_data.extraction_sha256()
+    recipes = {steps: army_general_data.extraction_sha256(steps=steps) for steps in (False, True)}
     provenance = hashlib.sha256()
     stale = []
     hashes = set()
     windows = set()
+    step_builds = set()
 
     def completed(split: str) -> list[int]:
         matches = []
@@ -143,8 +144,10 @@ def pack(
             metadata = json.loads(marker.read_text())
             provenance.update(f"{split}/{directory.name}".encode())
             provenance.update(metadata.get("inputs_sha256", "").encode())
+            steps = metadata.get("steps", False)
+            step_builds.add(steps)
             if (
-                metadata.get("extraction_sha256") != recipe
+                metadata.get("extraction_sha256") != recipes[steps]
                 or not metadata.get("inputs_sha256")
                 or metadata.get("outputs") != army_general_data.output_sizes(marker.parent)
             ):
@@ -171,6 +174,8 @@ def pack(
         raise ValueError(f"{games}: unit classes differ between games")
     if len(windows) != 1 or None in windows:
         raise ValueError(f"{games}: mixed or unknown extraction windows, rebuild the examples")
+    if len(step_builds) != 1:
+        raise ValueError(f"{games}: step and tick moments mixed, rebuild the examples")
     if set(splits["train"]).intersection(validation):
         raise ValueError(f"{games}: training and validation games overlap")
     if stale:
@@ -200,7 +205,8 @@ def pack(
         print(name, len(matches), "games", f"{time.monotonic() - started:.0f} s", flush=True)
 
     description = {
-        "extraction_sha256": recipe,
+        "extraction_sha256": recipes[next(iter(step_builds))],
+        "steps": next(iter(step_builds)),
         "examples_sha256": provenance.hexdigest(),
         "whole_games": windows.pop(),
         "unit_classes_sha256": classes_hash,

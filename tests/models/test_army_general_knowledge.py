@@ -40,10 +40,20 @@ def coverage_row(frame, squares):
 
 @pytest.fixture
 def game(tmp_path, monkeypatch):
+    return build(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def stepped_game(tmp_path, monkeypatch):
+    return build(tmp_path, monkeypatch, steps=True)
+
+
+def build(tmp_path, monkeypatch, *, steps=False, handover=False):
     """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
     (ally team 1) with two extractors the viewer saw once and that are destroyed at
     frame 2000, one of whose squares the viewer sees after that, and a tower seen only
-    on radar."""
+    on radar. With `handover`, team 0 sends a tank at 1510 and gives it to team 1 at
+    1530."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -59,6 +69,11 @@ def game(tmp_path, monkeypatch):
         (MATCH, 23, "mex", 0, 1500, 500, 1200, 100, NEVER, False),
         (MATCH, 21, "tank", 0, 500, 500, 1100, 1600, NEVER, True),
     ]
+    if handover:
+        units += [
+            (MATCH, 25, "tank", 0, 500, 500, 1000, 1500, 1530, True),
+            (MATCH, 25, "tank", 1, 500, 500, 1530, 1500, NEVER, True),
+        ]
     sight = [
         (MATCH, 22, 0, "los", 790, 820),
         (MATCH, 22, 0, "los", 895, 1250),
@@ -78,6 +93,8 @@ def game(tmp_path, monkeypatch):
         (1520, 20, 1, "set", None, orders((3000, 3000))),
         (1610, 21, 0, "set", None, orders((700, 500))),
     ]
+    if handover:
+        queues.append((1510, 25, 0, "set", None, orders((2000, 2000))))
     files = {
         "units_file": write(
             tmp_path / "units.parquet",
@@ -278,7 +295,7 @@ def game(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(army_general_data, "team_pings", lambda sources, replay: empty_pings())
     record = {"match_id": MATCH, "replay": "r", "until_frame": END, "map": "Map"}
-    return army_general_data.build_game(sources, record, threads=1)
+    return army_general_data.build_game(sources, record, threads=1, steps=steps)
 
 
 def empty_pings():
@@ -379,6 +396,56 @@ def test_a_new_unit_is_sent_only_beyond_the_factory_exit(game):
 def test_an_enemy_start_is_uncleared_until_the_team_has_seen_it_empty(game):
     assert cells_named(game, "enemy_starts_uncleared", 2700) == [(1, 3, 1.0), (3, 3, 1.0)]
     assert cells_named(game, "enemy_starts_uncleared", 3600) == [(3, 3, 1.0)]
+
+
+def test_the_player_decides_at_every_step(stepped_game):
+    frames = stepped_game["moments"].filter(pl.col("team") == 0)["frame"].to_list()
+    assert frames[:3] == [150, 300, 450]
+    assert not stepped_game["moments"]["tick"].any()
+
+
+def answer(tables, frame, team=0):
+    return (
+        tables["answers"]
+        .filter((pl.col("team") == team) & (pl.col("frame") == frame))
+        .row(0, named=True)
+    )
+
+
+def test_a_step_counts_the_metal_sent_anew_in_it(stepped_game):
+    # tank 1 was sent at frame 100 and tank 21 at 1610; tank 20, sent at 1510, went to
+    # team 1 at 1520, so team 0's step at 1650 has two tanks and one sent anew
+    assert answer(stepped_game, 150)["sent_share"] == 1.0
+    assert answer(stepped_game, 300)["sent_share"] == 0.0
+    assert answer(stepped_game, 1650)["sent_share"] == pytest.approx(1 / 2)
+
+
+def test_a_unit_sent_by_its_previous_owner_is_not_sent_by_the_new_one(tmp_path, monkeypatch):
+    # team 1 holds tanks 20 (it sent at 1520), 22 and 25 (team 0 sent it at 1510)
+    tables = build(tmp_path, monkeypatch, steps=True, handover=True)
+    assert answer(tables, 1650, team=1)["sent_share"] == pytest.approx(1 / 3)
+
+
+def test_a_unit_near_the_end_of_its_queue_is_held_where_it_stands(stepped_game):
+    destinations = (
+        stepped_game["destinations"]
+        .filter((pl.col("team") == 0) & (pl.col("frame") == 1650))
+        .select("class", "cx", "cz", "metal")
+        .rows()
+    )
+    # tank 21 was sent 200 map units on: it is held at (500, 500)
+    assert destinations == [
+        ("assault", 0, 0, 100.0),
+        ("assault", 2, 0, 100.0),
+    ]
+
+
+def test_the_main_target_is_the_centre_of_the_heaviest_block_of_destinations(stepped_game):
+    found = answer(stepped_game, 1650)
+    # the two destinations, (500, 500) and (3000, 500), share the block around cell (1, 0)
+    assert (found["plan_x"], found["plan_z"]) == pytest.approx((1750, 500))
+    assert (found["plan_cx"], found["plan_cz"], found["plan_share"]) == (1, 0, 1.0)
+    assert found["second_share"] == 0
 
 
 def test_moments_know_whether_the_side_won(game):

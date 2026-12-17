@@ -382,6 +382,48 @@ def test_pack_rejects_mixed_or_unknown_windows(tmp_path, validation_window):
         )
 
 
+def _step_examples(root, steps_by_game, recipe_steps):
+    for name, steps in steps_by_game:
+        game = root / name
+        game.mkdir(parents=True)
+        (game / "done.json").write_text(
+            json.dumps(
+                {
+                    "unit_classes_sha256": "abc",
+                    "whole_games": True,
+                    "steps": steps,
+                    "extraction_sha256": army_general_data.extraction_sha256(steps=recipe_steps),
+                    "inputs_sha256": "inputs",
+                    "outputs": {},
+                }
+            )
+        )
+
+
+def test_pack_rejects_step_and_tick_examples_together(tmp_path):
+    _step_examples(tmp_path / "games", [("train/1", True), ("validation/2", False)], False)
+    with pytest.raises(ValueError, match="step and tick moments mixed"):
+        train.pack(
+            tmp_path / "games",
+            tmp_path / "packed",
+            placed_classes=len(general.PLACED_CLASSES),
+            first=None,
+        )
+
+
+def test_step_examples_are_judged_by_the_recipe_with_the_answers(tmp_path):
+    assert army_general_data.extraction_sha256(steps=True) != army_general_data.extraction_sha256()
+    # step examples carrying the recipe of tick examples are stale
+    _step_examples(tmp_path / "games", [("train/1", True), ("validation/2", True)], False)
+    with pytest.raises(ValueError, match="stale or incomplete"):
+        train.pack(
+            tmp_path / "games",
+            tmp_path / "packed",
+            placed_classes=len(general.PLACED_CLASSES),
+            first=None,
+        )
+
+
 def test_an_old_pack_fails_before_loading_it_onto_the_device(tmp_path):
     np.savez(
         tmp_path / "arrays.npz",
