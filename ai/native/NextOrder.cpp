@@ -239,6 +239,8 @@ public:
 		std::vector<float> given;
 		float stop = 0.f;  // the probability that this is the last order of the batch
 		std::vector<float> facing, targets, spots, anchors;
+		float area = 0.f;           // the probability that a job is given on an area
+		std::vector<float> radius;  // the logits of its radius bins; empty without area heads
 	};
 
 	/* One decision: its inputs, and the order of the batch it is at. */
@@ -332,6 +334,8 @@ public:
 		heads.targets = std::move(evaluated.targets);
 		heads.spots = std::move(evaluated.spots);
 		heads.anchors = std::move(evaluated.anchors);
+		heads.area = 1.f / (1.f + std::exp(-evaluated.area));
+		heads.radius = std::move(evaluated.radius);
 		decision.heads.push_back(std::move(heads));
 		return &decision.heads.back();
 	}
@@ -1840,6 +1844,13 @@ private:
 			order.place = "left idle until frame " + std::to_string(order.untilFrame);
 			return order;
 		}
+		// an area that cannot be given is drawn again, as any order that cannot
+		if (const std::optional<float> radius = DrawAreaRadius(unit, answer)) {
+			if (!PrepareAreaJob(unit, order, *radius, reason)) {
+				return std::nullopt;
+			}
+			return order;
+		}
 		if (IsJob(answer)) {
 			std::vector<Candidate> candidates;
 			std::vector<Command> commands;
@@ -1900,6 +1911,65 @@ private:
 			return std::nullopt;
 		}
 		return order;
+	}
+
+	/* With area heads, whether the policy gives the job `answer` on an area,
+	 * drawn with the area head's probability as the stop answer is, and the
+	 * area's radius drawn from the radius head; none for a job on one target,
+	 * another answer, or a builder that cannot move. */
+	std::optional<float> DrawAreaRadius(CCircuitUnit* unit, const std::string& answer)
+	{
+		if (policyModel == nullptr || !policyModel->Network().HasAreaHeads() || !AreaCommand(answer)
+			|| !unit->GetCircuitDef()->IsMobile()) {
+			return std::nullopt;
+		}
+		const PolicyModel::Heads* heads = policyModel->HeadsFor(answer);
+		if (heads == nullptr || std::uniform_real_distribution<float>(0.f, 1.f)(random) >= heads->area) {
+			return std::nullopt;
+		}
+		const float radius = DrawRadius(
+			heads->radius, policyModel->Network().AreaRadii(), std::uniform_real_distribution<float>(0.f, 1.f)(random));
+		return radius > 0.f ? std::optional(radius) : std::nullopt;
+	}
+
+	/* A job on an area of `radius`: its middle is the place the policy's anchor
+	 * and cell heads find most likely, as the samples hold an area job's place.
+	 * The engine goes from target to target inside it by itself until none is
+	 * left. False, with the reason, when the area holds no target the
+	 * engine's area command would take (JobTargetsAround, searched with the
+	 * area's own middle and radius, as the samples bound an area by nothing
+	 * else): the engine would end it at once. */
+	bool PrepareAreaJob(CCircuitUnit* unit, OwnOrder& order, float radius, std::string& reason)
+	{
+		const PolicyModel::Heads* heads = policyModel->HeadsFor(order.answer);
+		const std::vector<RankedPlace> ranked = heads == nullptr ? std::vector<RankedPlace>() : RankPlaces(*heads);
+		if (ranked.empty()) {
+			reason = "the policy has no place for the area";
+			return false;
+		}
+		const RankedPlace& middle = ranked.front();
+		const float x = std::clamp(middle.x, 0.f, static_cast<float>(circuit::CTerrainManager::GetTerrainWidth()));
+		const float z = std::clamp(middle.z, 0.f, static_cast<float>(circuit::CTerrainManager::GetTerrainHeight()));
+		std::vector<Candidate> candidates;
+		std::vector<Command> commands;
+		const springai::AIFloat3 around(x, circuit->GetMap()->GetElevationAt(x, z), z);
+		JobTargetsAround(unit, order.answer, around, radius, JobSearch::ENGINE_AREA, candidates, commands);
+		if (candidates.empty()) {
+			reason = "nothing to " + order.answer + " in the area";
+			return false;
+		}
+		order.command = *AreaCommand(order.answer);
+		order.x = x;
+		order.z = z;
+		order.areaRadius = radius;
+		order.targetRadius = radius;  // at work anywhere in it (AtWork)
+		order.pick = Pick::SITE;
+		order.place = "an area of " + Number(radius) + " around " + middle.what;
+		order.placed = PlaceFacts();
+		order.placed.what = "area";
+		order.placed.by = "policy_area";
+		order.placed.probability = std::exp(middle.logProbability);
+		return true;
 	}
 
 	/* The place of a structure: a metal spot for an extractor, a vent for a
@@ -2397,16 +2467,31 @@ private:
 	{
 		CCircuitDef* def = unit->GetCircuitDef();
 		const float radius = def->IsMobile() ? JOB_RADIUS : def->GetBuildDistance() * 0.9f;
-		JobTargetsAround(unit, what, unit->GetPos(circuit->GetLastFrame()), radius, candidates, commands);
+		JobTargetsAround(unit, what, unit->GetPos(circuit->GetLastFrame()), radius, JobSearch::AROUND_BUILDER,
+			candidates, commands);
 	}
 
+	/* How JobTargetsAround looks: around a builder, for the targets the policy
+	 * points at, as JobTargets says; or in an area the player orders a job on,
+	 * for the targets the engine's area command takes. */
+	enum class JobSearch {
+		AROUND_BUILDER,
+		ENGINE_AREA,
+	};
+
 	/* The targets of the job `what` within `radius` of `position` that the unit
-	 * can work on, as JobTargets finds them around the unit. */
+	 * can work on, as JobTargets finds them around the unit. In an area
+	 * (JobSearch::ENGINE_AREA) a target is in it as Recoil's area commands
+	 * find one (CQuadField::GetUnitsExact and GetFeaturesExact, not
+	 * spherical): its horizontal distance at most `radius` plus its own
+	 * radius; and a repair takes what the engine's area repair takes
+	 * (AreaRepairTakes, OwnOrders.h). */
 	void JobTargetsAround(CCircuitUnit* unit, const std::string& what, const springai::AIFloat3& position,
-		float radius, std::vector<Candidate>& candidates, std::vector<Command>& commands)
+		float radius, JobSearch search, std::vector<Candidate>& candidates, std::vector<Command>& commands)
 	{
 		CCircuitDef* def = unit->GetCircuitDef();
 		const bool mobile = def->IsMobile();
+		const bool spherical = search == JobSearch::AROUND_BUILDER;
 		const int frame = circuit->GetLastFrame();
 		const float buildDistance = def->GetBuildDistance();
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
@@ -2429,8 +2514,11 @@ private:
 				return;
 			}
 			circuit->UpdateFriendlyUnits();
-			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
+			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius, spherical);
 			for (springai::Unit* candidate : units) {
+				if (!IsAliveFriendly(candidate->GetUnitId(), frame, candidate->GetHealth(), dyingUnits)) {
+					continue;
+				}
 				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
 				if (ally == nullptr || !isTeam || ally->GetId() == unit->GetId()) {
 					continue;
@@ -2453,8 +2541,12 @@ private:
 		if (what == "repair" || what == "assist") {
 			factoriesWithoutNeed = 0;
 			circuit->UpdateFriendlyUnits();
-			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius);
+			auto units = circuit->GetCallback()->GetFriendlyUnitsIn(position, radius, spherical);
 			for (springai::Unit* candidate : units) {
+				// a unit whose death script runs, or an ally's nanoframe its factory cancelled
+				if (!IsAliveFriendly(candidate->GetUnitId(), frame, candidate->GetHealth(), dyingUnits)) {
+					continue;
+				}
 				auto [ally, isTeam] = circuit->GetTeamOrAllyUnit(candidate);
 				if (ally == nullptr || ally->GetId() == unit->GetId()) {
 					continue;
@@ -2468,7 +2560,20 @@ private:
 				}
 				const std::string name = ally->GetCircuitDef()->GetDef()->GetName();
 				const bool beingBuilt = candidate->IsBeingBuilt();
-				if (what == "repair" && !beingBuilt && candidate->GetHealth() < candidate->GetMaxHealth()) {
+				if (what == "repair" && search == JobSearch::ENGINE_AREA) {
+					// the move state as BARb sets it, from the unit definition: an AI is not told it
+					const CCircuitDef* targetDef = ally->GetCircuitDef();
+					const AreaRepairTarget target{
+						.damaged = candidate->GetHealth() < candidate->GetMaxHealth(),
+						.beingBuilt = beingBuilt,
+						.team = isTeam,
+						.hasMoveDef = targetDef->IsMobile() && !targetDef->IsAbleToFly(),
+					};
+					if (AreaRepairTakes(def->IsAbleToRepair(), def->IsAbleToAssist(),
+							static_cast<MoveState>(def->GetMoveState()), target)) {
+						add(ally->GetId(), at, name, Command::REPAIR);
+					}
+				} else if (what == "repair" && !beingBuilt && candidate->GetHealth() < candidate->GetMaxHealth()) {
 					add(ally->GetId(), at, name, Command::REPAIR);
 				} else if (what == "assist" && beingBuilt) {
 					add(ally->GetId(), at, name + " under construction", Command::HELP_BUILD);
@@ -2490,7 +2595,7 @@ private:
 		}
 		const bool resurrect = what == "resurrect";
 		auto* callback = circuit->GetCallback();
-		std::vector<springai::Feature*> features = callback->GetFeaturesIn(position, radius);
+		std::vector<springai::Feature*> features = callback->GetFeaturesIn(position, radius, spherical);
 		springai::Resource* metalResource = circuit->GetEconomyManager()->GetMetalRes();
 		springai::Resource* energyResource = circuit->GetEconomyManager()->GetEnergyRes();
 		for (springai::Feature* feature : features) {
@@ -2570,6 +2675,9 @@ private:
 		if (order.spot >= 0) {
 			event.Int("spot", order.spot);
 		}
+		if (order.areaRadius > 0.f) {
+			event.Num("radius", order.areaRadius);
+		}
 		Place(event, order.placed, order.pick);
 	}
 
@@ -2647,8 +2755,8 @@ private:
 		} else if (order.IsStructure()) {
 			CCircuitDef* built = circuit->GetCircuitDef(order.built.c_str());
 			TakeSite(order, built);
-		} else if (order.command == Command::RECLAIM || order.command == Command::RESURRECT) {
-			claims.Take(Pick::TARGET, order.targetId, order.unitId);
+		} else if ((order.command == Command::RECLAIM || order.command == Command::RESURRECT) && order.targetId >= 0) {
+			claims.Take(Pick::TARGET, order.targetId, order.unitId);  // an area takes no one feature
 		}
 	}
 
@@ -2660,6 +2768,9 @@ private:
 		CommandsGiven(order, EngineCommandId(order.command, builtDef != nullptr ? builtDef->GetId() : 0));
 		springai::Unit* engineUnit = unit->GetUnit();
 		const springai::AIFloat3 at(order.x, circuit->GetMap()->GetElevationAt(order.x, order.z), order.z);
+		if (order.areaRadius > 0.f) {
+			return SendArea(engineUnit, order, at, options);
+		}
 		switch (order.command) {
 			case Command::BUILD: {
 				CCircuitDef* built = builtDef;
@@ -2740,6 +2851,32 @@ private:
 				return true;
 			case Command::WAIT:
 				return true;
+		}
+		return false;
+	}
+
+	/* A job on an area: the engine's area command of the job, which the wrapper
+	 * has for reclaim and resurrect; a repair on an area is the repair command
+	 * with a place and a radius, as a player's drag gives it. */
+	bool SendArea(springai::Unit* engineUnit, const OwnOrder& order, const springai::AIFloat3& at, short options)
+	{
+		switch (order.command) {
+			case Command::RECLAIM:
+				engineUnit->ReclaimInArea(at, order.areaRadius, options, INT_MAX);
+				return true;
+			case Command::RESURRECT:
+				engineUnit->ResurrectInArea(at, order.areaRadius, options, INT_MAX);
+				return true;
+			case Command::REPAIR:
+				engineUnit->ExecuteCustomCommand(CMD_REPAIR_ID, {at.x, at.y, at.z, order.areaRadius}, options, INT_MAX);
+				return true;
+			case Command::BUILD:
+			case Command::HELP_BUILD:
+			case Command::RECLAIM_UNIT:
+			case Command::GUARD:
+			case Command::FIGHT:
+			case Command::WAIT:
+				break;
 		}
 		return false;
 	}

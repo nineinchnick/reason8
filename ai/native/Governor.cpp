@@ -117,6 +117,13 @@ HeldCommand WithPosition(int topic, const void* data, float* Command::*position)
 	return held;
 }
 
+/* The wrapper has no area repair, so the player gives one as a custom command
+ * with the engine's CMD_REPAIR id; it replaces a queue as a repair does. */
+bool IsCustomRepair(int topic, const void* data)
+{
+	return topic == COMMAND_UNIT_CUSTOM && static_cast<const SCustomUnitCommand*>(data)->cmdId == CMD_REPAIR;
+}
+
 }  // namespace
 
 bool IsQueuedOrder(int topic)
@@ -508,7 +515,7 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	}
 	// Orders to a factory add to its queue even without shift, so only a mobile
 	// unit's orders replace each other.
-	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
+	const bool collapsible = (IsQueuedOrder(topic) || IsCustomRepair(topic, data)) && IsMobile(governor, common->unitId);
 	const bool supersedes = collapsible && (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) == 0;
 	// Recoil replaces the live route even when the new MOVE will time out
 	// immediately. Only direct army moves in defer mode get this deadline.

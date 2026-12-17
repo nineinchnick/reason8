@@ -334,6 +334,7 @@ POLICY_PLACES = (
     "nearest_to_policy_place",
     "policy_cell",
     "site_near_policy",
+    "policy_area",
 )
 SPOT_PLACES = ("usual_spot", "metal_spot", "geothermal_vent")
 #: The builder of a record written once its unit was gone, which gives no unit type (the
@@ -434,6 +435,7 @@ def new_policy() -> dict:
         "targets": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
         "spots": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
         "places": {"policy_cell": 0, "its_first": 0, "site_finder": 0, "cells_rank": []},
+        "areas": 0,  # jobs given on an area around the policy's place
         "entities_logged": 0,
         "gather_ms": None,  # the mean over the team's decisions, the last time it was logged
         "network_ms": None,
@@ -461,6 +463,8 @@ def count_place(counts: dict, place: Mapping[str, Any]) -> None:
         policy["places"]["cells_rank"].append(place.get("rank"))
     elif by == "site_near_policy":
         policy["places"]["site_finder"] += 1
+    elif by == "policy_area":
+        policy["areas"] += 1
 
 
 #: Guards are also counted in the first minutes of the game, where a builder that guards
