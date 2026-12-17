@@ -437,14 +437,18 @@ public:
 			return;
 		}
 		const SSkirmishAICallback* engine = Engine();
+		const int frame = engine->Game_getCurrentFrame(Id());
 		bool byEnemy = false;
 		if (event->attacker >= 0) {
 			byEnemy = engine->Unit_getAllyTeam(Id(), event->attacker) != engine->Game_getMyAllyTeam(Id());
+		} else if (event->weaponDefID >= 0) {
+			byEnemy = true;  // a weapon whose unit the team cannot see
 		} else {
-			byEnemy = event->weaponDefID >= 0;  // a weapon whose unit the team cannot see
+			// no destroyer named, as the training counts it: an aircraft that crashed
+			// or a unit blown up after an enemy hurt it
+			byEnemy = hurt.HurtWithin(event->unit, frame);
 		}
 		if (byEnemy) {
-			const int frame = engine->Game_getCurrentFrame(Id());
 			AddHurt(event->unit, frame, HurtEvent::LOST, event->unit);
 			const int defId = engine->Unit_getDef(Id(), event->unit);
 			if (pinging && defId >= 0 && !engine->Unit_isBeingBuilt(Id(), event->unit)) {
