@@ -639,6 +639,27 @@ private:
 			&& std::ranges::all_of(ground, [columns](const auto& row) { return row.size() == columns; });
 	}
 
+	/* The network's log shares of every placed class, horizon and cell; false
+	 * with `error` when it fails or answers in another shape. */
+	bool RunNetwork(const Grid& inputs, const std::vector<std::uint8_t>& onMap, std::vector<float>& shares, std::string& error)
+	{
+		std::vector<std::vector<float>> outputs;
+		std::vector<std::vector<std::int64_t>> outputShapes;
+		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
+		const auto read = static_cast<std::int64_t>(channelIndex.size());
+		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, read, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
+				{"log_shares"}, outputs, error, &outputShapes)
+			|| outputShapes[0] != expectedShape
+			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
+			if (error.empty()) {
+				error = "unexpected log_shares output shape";
+			}
+			return false;
+		}
+		shares = std::move(outputs[0]);
+		return true;
+	}
+
 	void LogModels()
 	{
 		const std::string folder = Folder();
@@ -1272,26 +1293,17 @@ private:
 		for (int cell = 0; cell < CELLS; ++cell) {
 			onMap[static_cast<std::size_t>(cell)] = mapPlanes[ON_MAP * CELLS + cell] > 0.f;
 		}
-		std::vector<std::vector<float>> outputs;
-		std::vector<std::vector<std::int64_t>> outputShapes;
+		std::vector<float> shares;
 		std::string error;
-		const std::vector<std::int64_t> expectedShape = {1, placedClasses, HORIZONS, CELLS};
-		const auto read = static_cast<std::int64_t>(channelIndex.size());
-		if (!network.Run({OnnxModel::Tensor("inputs", inputs, {1, read, SIDE, SIDE}), OnnxModel::Bools("on_map", onMap, {1, CELLS})},
-				{"log_shares"}, outputs, error, &outputShapes)
-			|| outputShapes[0] != expectedShape
-			|| outputs[0].size() != static_cast<std::size_t>(placedClasses * HORIZONS * CELLS)) {
+		if (!RunNetwork(inputs, onMap, shares, error)) {
 			ready = false;
-			if (error.empty()) {
-				error = "unexpected log_shares output shape";
-			}
 			Notice("general_failed", "the army general failed: " + error + "; it gives no more orders");
 			return;
 		}
 		std::vector<std::array<float, CELLS>> acted(placedClasses);
 		for (int armyClass = 0; armyClass < placedClasses; ++armyClass) {
 			// the class's second horizon: 60 s
-			const float* played = outputs[0].data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
+			const float* played = shares.data() + static_cast<std::ptrdiff_t>(armyClass * HORIZONS + 1) * CELLS;
 			acted[static_cast<std::size_t>(armyClass)] = Shares(played, mapPlanes);
 		}
 		std::vector<ArmyUnit> army = Army(control);
