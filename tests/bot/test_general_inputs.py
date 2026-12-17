@@ -74,13 +74,16 @@ def test_only_the_channels_the_network_reads_are_compared():
     theirs = np.full(size, 0.5, np.float32)
     mine = theirs.copy()
     for name in ("own_heading", "wreck_metal"):
-        mine[general.CHANNELS.index(name) * general.CELLS] = 0.0
+        mine[general.CHANNELS.index(name) * general.CELLS] = (
+            np.nan if name == "own_heading" else 0.0
+        )
     frames = pl.DataFrame({"team": [3], "frame": [900]})
     read = [name for name in general.CHANNELS if name != "own_heading"]
     found = general_inputs.compare_inputs(
         [logged_grid(900, mine)], theirs[None], frames, 3, channels=read
     )
     assert list(found["channels_differ"]) == ["wreck_metal"]
+    assert found["non_finite"] == {}
 
 
 def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, monkeypatch):
@@ -244,3 +247,50 @@ def test_the_sampled_channels_are_inputs_and_leave_out_the_map():
     assert general_inputs.SAMPLED <= set(general.CHANNELS)
     assert "enemy_starts" not in general_inputs.SAMPLED
     assert "enemy_starts_uncleared" in general_inputs.SAMPLED
+
+
+def test_a_sparse_difference_on_an_empty_channel_always_fails():
+    empty = {"moments": 1, "difference_share": None}
+    assert general_inputs.beyond_tolerance({"enemy_support": empty}, 20) == ["enemy_support"]
+
+
+@pytest.mark.parametrize(("mine", "theirs"), [(np.nan, 0), (0, np.inf), (-np.inf, -np.inf)])
+def test_non_finite_inputs_fail_at_the_first_affected_moment(mine, theirs):
+    found = compare_channel("own_army", theirs, mine)
+    assert found["non_finite"] == {"own_army": 900}
+    assert general_inputs.comparison_errors(3, found) == [
+        "team 3 non-finite general input own_army at moment 900"
+    ]
+
+
+def test_a_match_for_another_team_cannot_pass_the_check():
+    grid = np.zeros(len(general.CHANNELS) * general.CELLS, np.float32)
+    frames = pl.DataFrame({"team": [4], "frame": [900]})
+    found = general_inputs.compare_inputs([logged_grid(900, grid)], grid[None], frames, 3)
+    assert general_inputs.comparison_errors(3, found) == [
+        "team 3 has no matching general inputs (1 logged)"
+    ]
+
+
+def test_global_inputs_are_compared_in_metal_and_counts():
+    found = compare_channel("army_metal", np.log1p(20), np.log1p(25))
+    assert found["channels_differ"]["army_metal"]["difference_share"] == pytest.approx(
+        0.25, abs=0.002
+    )
+    assert found["beyond_tolerance"] == ["army_metal"]
+    names = (
+        "army_units",
+        "scout_metal",
+        "own_metal_income",
+        "team_metal_income",
+        "own_energy_income",
+        "team_energy_income",
+        "largest_enemy_army",
+        "metal_spots",
+    )
+    indices = [general.CHANNELS.index(name) for name in names]
+    grid = np.full((len(general.CHANNELS), 1), np.log1p(3))
+    grid[indices[0]] /= 5
+    np.testing.assert_allclose(
+        general_inputs.in_units(grid)[indices, 0], [3, 300, 30, 30, 300, 300, 3000, 3]
+    )

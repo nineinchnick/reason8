@@ -59,6 +59,8 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   beyond its group's limit (`general_inputs.beyond_tolerance`), in metal or counts: 10%
   of its values for own and allied units and buildings, 80% for what the export samples,
   in more than 5% of the moments, and 15% of the moments for the flags of one moment.
+  Non-finite inputs, a team without a matching grid and differences on channels the
+  queries leave empty always fail.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and
@@ -576,10 +578,7 @@ def run(args: argparse.Namespace) -> int:
             by_team, args.state, Replay(document).meta.get("map"), bundle=args.general
         )
         for team, report in log["general_inputs_by_team"].items():
-            if failed := report["inputs"]["beyond_tolerance"]:
-                log["errors"].append(
-                    f"team {team} general inputs differ beyond tolerance: {', '.join(failed)}"
-                )
+            log["errors"].extend(general_inputs.comparison_errors(team, report["inputs"]))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (
