@@ -395,6 +395,18 @@ KINDS: dict[str, tuple[str, ...]] = {
         "max_ms",
     ),
     "general_retreat_inputs": ("moment", "unit", "risk", "inputs"),
+    "slow_retreat": (
+        "ms",
+        "units_ms",
+        "neighbours_ms",
+        "rate_ms",
+        "log_ms",
+        "orders_ms",
+        "units",
+        "rated",
+        "neighbours",
+        "sent",
+    ),
     "pings_state": ("on", "text"),
     "ping": ("ping", "label", "x", "z", "fight", "threat", "threat_kind", "after_s", "tally"),
     "ping_held_back": (

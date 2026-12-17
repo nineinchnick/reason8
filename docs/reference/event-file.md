@@ -575,6 +575,14 @@ The bot's own control of the whole army, with the AI option
   unit-seconds away, trigger, cut, `mean_ms` and `max_ms`. Timing includes
   checks with no eligible unit.
 
+`slow_retreat`
+: A retreat check that took more than 50 ms, by part: reading the task's units
+  (`units_ms`), gathering the army and defences around them (`neighbours_ms`),
+  rating the hit units (`rate_ms`), writing their inputs with `log_inputs=on`
+  (`log_ms`) and sending those that go back (`orders_ms`), with the counts of
+  each part. A stall of the host shows in a part that is cheap in every other
+  check; more work shows in the part whose count grew.
+
 `general_inputs`, `general_retreat_inputs`
 : With `log_inputs=on`, the placement grid in base64 half precision and each
   rated unit's input row and risk. Both identify the state frame as `moment`.
