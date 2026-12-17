@@ -279,6 +279,7 @@ def test_policy_export_refuses_the_inputs_and_outputs_the_file_cannot_hold(
         training.SHIPPED: [],
         training.ANSWERS: ["area and radius"],
         training.NEW: ["remembered and lost", "levels of the extractors", "area and radius"],
+        training.LEAVE_APART: ["area and radius", "'leave it'"],
     }[arm]
 
     if not missing:

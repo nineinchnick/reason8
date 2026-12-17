@@ -63,7 +63,9 @@ AREAS = ["orders_area", "orders_radius"]
 SHIPPED = "shipped"
 ANSWERS = "answers"
 NEW = "new"
-ARMS = (SHIPPED, ANSWERS, NEW)
+#: `ANSWERS` with "leave it" decided apart from the order (`network.Shape.leave_answer`).
+LEAVE_APART = "leave-apart"
+ARMS = (SHIPPED, ANSWERS, NEW, LEAVE_APART)
 #: The numbers `ANSWERS` keeps of the new inputs: how long the asked builder has stood
 #: idle, which "leave it" needs and the live library knows of every builder it looks at.
 ASKED_IDLE = ("builder_idle", "builder_idle_seconds")
@@ -109,9 +111,9 @@ class Config:
     outcome_weights: bool = False
     action_weights: bool = False
     objectives_dir: str | None = None
-    #: The inputs and answers of the samples it learns from: all of them by default;
-    #: `SHIPPED` those the shipped policy had, `NEW` those and what `samples.NAME` adds
-    #: (see `arm_settings`).
+    #: The inputs and answers of the samples it learns from (see `arm_settings`):
+    #: `SHIPPED` those the shipped policy had, `NEW` those and what `samples.NAME` adds;
+    #: by default `default_arm` of the samples.
     arm: str | None = None
     #: What training hides at random (`network.Regularisation`).
     dropout: float = 0.0
@@ -169,6 +171,14 @@ class ArmSettings:
     memories: bool = False
     spot_levels: bool = False
     area_heads: bool = False
+    leave_apart: bool = False
+
+
+def default_arm(manifest: Mapping[str, Any]) -> str | None:
+    """The arm a training of the samples of `manifest` takes when given none:
+    `LEAVE_APART`, the arm of the full training, for samples of `samples.FORMAT`; for
+    older samples none, which learns from everything in them."""
+    return LEAVE_APART if manifest.get("format") == samples.FORMAT else None
 
 
 def checkpoint_arm(document: Mapping[str, Any], manifest: Mapping[str, Any]) -> ArmSettings:
@@ -186,7 +196,8 @@ def arm_settings(arm: str | None, manifest: Mapping[str, Any]) -> ArmSettings:
     building and jobs on an area with their radius. `NEW` keeps them all, except the
     numbers of unfinished work and of the map the v5 samples added, which did not ship
     (they drifted from the live game's), and keeps the factories' busy and idle counts
-    as idle builders."""
+    as idle builders. Without an arm, `default_arm`."""
+    arm = arm or default_arm(manifest)
     if arm is None:
         return ArmSettings()
     settings = manifest["settings"]
@@ -200,10 +211,11 @@ def arm_settings(arm: str | None, manifest: Mapping[str, Any]) -> ArmSettings:
     ]
     if arm == SHIPPED:
         return ArmSettings(numeric_dropped=tuple(added), stay=False, reclaim_unit=False)
-    if arm == ANSWERS:
+    if arm in (ANSWERS, LEAVE_APART):
         return ArmSettings(
             numeric_dropped=tuple(name for name in added if name not in ASKED_IDLE),
             area_heads=True,
+            leave_apart=arm == LEAVE_APART,
         )
     if arm == NEW:
         return ArmSettings(
@@ -575,10 +587,24 @@ def losses(
         order_weights = expanded if order_weights is None else order_weights * expanded
     what = batch["orders_what"].long()
     valid = what >= 0
+    found = {}
+    leave_answer = model.shape.leave_answer
+    if leave_answer is not None:
+        # The player leaving the builder teaches only the yes or no; every other head
+        # learns from the orders players gave, as if the builder was not left at all.
+        # The yes or no is weighted as the sample's first order is.
+        left = what[:, 0] == leave_answer
+        found["leave"] = _binary_cross_entropy(
+            out["leave"],
+            left.float(),
+            valid[:, 0],
+            None if order_weights is None else order_weights[:, 0],
+        )
+        valid = valid & ~left.unsqueeze(1)
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
-    found = {
+    found |= {
         "what": _cross_entropy(
             out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid, order_weights
         )
@@ -677,6 +703,7 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         memories=arm.memories,
         spot_levels=arm.spot_levels,
         area_heads=arm.area_heads,
+        leave_answer=inputs["answers"].index(samples.STAY_IDLE) if arm.leave_apart else None,
         numeric_dropped=tuple(inputs["numeric"].index(name) for name in arm.numeric_dropped),
     )
     shape = shape.widened(config.width)
@@ -696,7 +723,7 @@ def mask_table(
         table[row, allowed] = True
     arm = arm or ArmSettings()
     answers = inputs["answers"]
-    if not arm.stay and "stay_idle" in answers:
+    if (not arm.stay or arm.leave_apart) and "stay_idle" in answers:
         table[:, answers.index("stay_idle")] = False
     if not arm.reclaim_unit and samples.RECLAIM_UNIT_ANSWER in answers:
         table[:, answers.index(samples.RECLAIM_UNIT_ANSWER)] = False
@@ -798,6 +825,7 @@ def train(
     if device.type == "cuda":
         torch.set_float32_matmul_precision("high")
     manifest = json.loads((directory / "manifest.json").read_text())
+    config = dataclasses.replace(config, arm=config.arm or default_arm(manifest))
     train_parts = parts_of(directory, "train")
     if config.training_games is not None:
         chosen = generator.permutation(len(train_parts))

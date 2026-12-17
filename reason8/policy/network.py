@@ -110,6 +110,9 @@ class Shape:
     memories: bool = False
     spot_levels: bool = False
     area_heads: bool = False
+    #: With an answer's index, whether the player leaves the builder as it is is a yes or
+    #: no of its own (``leave``), and the answer is chosen only among orders.
+    leave_answer: int | None = None
     numeric_dropped: tuple[int, ...] = ()
 
     def to_json(self) -> dict:
@@ -118,6 +121,8 @@ class Shape:
         for name in ("memories", "spot_levels", "area_heads"):
             if not document[name]:
                 del document[name]
+        if self.leave_answer is None:
+            del document["leave_answer"]
         if not self.numeric_dropped:
             del document["numeric_dropped"]
         else:
@@ -382,6 +387,8 @@ class Policy(nn.Module):
         if shape.area_heads:
             self.area = nn.Linear(shape.torso, 1)
             self.radius = nn.Linear(shape.torso, samples.RADIUS_BINS)
+        if shape.leave_answer is not None:
+            self.leave = nn.Linear(shape.torso, 1)
         if shape.use_entities:
             self.target_query = nn.Linear(shape.torso, shape.query)
             self.spot_query = nn.Linear(shape.torso, shape.query)
@@ -563,6 +570,8 @@ class Policy(nn.Module):
         if self.shape.area_heads:
             out["area"] = self.area(given).squeeze(-1)
             out["radius"] = self.radius(given)
+        if self.shape.leave_answer is not None:
+            out["leave"] = self.leave(torso).squeeze(-1)
         if not self.shape.use_entities:
             return out
         units_key = self.unit_key(entities["units"])
