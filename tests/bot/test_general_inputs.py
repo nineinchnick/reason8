@@ -131,6 +131,7 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
             "reclaim": pl.DataFrame(schema=entities.RECLAIM_SCHEMA),
         },
         army_queues=pl.DataFrame(schema=tables.TABLE_SCHEMAS["army_queues"]),
+        visibility=pl.DataFrame(schema=tables.TABLE_SCHEMAS["visibility"]),
         resources=pl.DataFrame(schema=tables.TABLE_SCHEMAS["resources"]),
         teams=pl.DataFrame({"team": [3, 4], "ally_team": [0, 1]}).with_columns(
             match_id=0, map_x=2048, map_z=2048

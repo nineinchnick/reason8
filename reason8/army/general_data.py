@@ -99,6 +99,13 @@ def run_files(connection: duckdb.DuckDBPyConnection, files: Iterable[str | Path]
             raise RuntimeError(f"{path.name}: {error}") from error
 
 
+def load_sight_entries(connection: duckdb.DuckDBPyConnection, visibility: pl.DataFrame) -> None:
+    entries = visibility.filter("entered").select(
+        "unit_id", "ally_team", (pl.col("sense") == "los").alias("in_sight"), "frame", "x", "z"
+    )
+    views_sql.table_of(connection, "sight_entries", entries)
+
+
 def load_knowledge(
     connection: duckdb.DuckDBPyConnection,
     variables: dict,

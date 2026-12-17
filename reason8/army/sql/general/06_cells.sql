@@ -46,6 +46,9 @@ unpivot (
 create or replace temp table enemy_placed as
 select
     enemy.viewer_team as team,
+    enemy.unit_id,
+    enemy.from_frame,
+    position.health_pct,
     enemy.frame,
     enemy.in_sight,
     life.team as owner,
@@ -61,10 +64,13 @@ select
             + if(enemy.in_sight, 0, radar_error(enemy.unit_id, enemy.frame).z)
     ) as cell
 from enemies_in_view as enemy
+join teams as viewer on viewer.team = enemy.viewer_team
 join general_lives as life
     on life.unit_id = enemy.unit_id and life.from_frame = enemy.from_frame
-asof left join positions as position
-    on position.unit_id = enemy.unit_id and position.frame <= enemy.frame;
+asof left join enemy_positions as position
+    on position.unit_id = enemy.unit_id and position.from_frame = enemy.from_frame
+    and position.ally_team = viewer.ally_team
+    and position.in_sight = enemy.in_sight and position.frame <= enemy.frame;
 
 create or replace temp table enemy_cells as
 unpivot (

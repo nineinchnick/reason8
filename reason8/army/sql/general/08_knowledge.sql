@@ -195,7 +195,7 @@ unpivot (
 -- The enemy army in sight `past_frames` before the moment, counted as `enemy_army` is.
 create or replace temp table past_enemy_cells as
 with past as (
-    select distinct moment.team, moment.frame, sighting.unit_id, sighting.from_frame,
+    select distinct moment.team, moment.ally_team, moment.frame, sighting.unit_id, sighting.from_frame,
         moment.frame - getvariable('past_frames') as past_frame
     from moments as moment
     join enemy_sightings as sighting
@@ -216,8 +216,10 @@ placed as (
     join general_lives as life
         on life.unit_id = past.unit_id and life.from_frame = past.from_frame
         and (life.is_army or life.is_scout)
-    asof left join positions as position
-        on position.unit_id = past.unit_id and position.frame <= past.past_frame
+    asof left join enemy_positions as position
+        on position.unit_id = past.unit_id and position.from_frame = past.from_frame
+        and position.ally_team = past.ally_team and position.in_sight
+        and position.frame <= past.past_frame
 )
 
 select team, frame, cell.cx, cell.cz, 'enemy_army_before' as name, sum(metal) as value
@@ -231,11 +233,13 @@ create or replace temp table commander_cells as
 with sightings as (
     select
         moment.team,
+        moment.ally_team,
         moment.frame,
         life.unit_id,
         life.from_frame,
         life.until_frame,
         max(least(sighting.seen_until, moment.frame)) as last_seen_frame,
+        max(sighting.seen_until) as seen_until,
         bool_or(sighting.seen_until = life.until_frame) as end_seen
     from moments as moment
     join enemy_sightings as sighting
@@ -263,8 +267,10 @@ placed as (
     from known
     join general_lives as life
         on life.unit_id = known.unit_id and life.from_frame = known.from_frame
-    asof left join positions as position
-        on position.unit_id = known.unit_id and position.frame <= known.last_seen_frame
+    asof left join enemy_positions as position
+        on position.unit_id = known.unit_id and position.from_frame = known.from_frame
+        and position.ally_team = known.ally_team and position.in_sight
+        and position.frame <= least(known.frame, known.seen_until - 1)
 )
 
 select team, frame, cell.cx, cell.cz, 'enemy_commanders' as name,
@@ -314,22 +320,17 @@ asof left join positions as position
     on position.unit_id = life.unit_id and position.frame <= moment.frame
 union all
 select
-    sighted.viewer_team,
+    sighted.team,
     sighted.frame,
     'enemy',
     life.metal,
     life.tech,
-    coalesce(if(position.frame >= life.from_frame, position.health_pct, null), 100) / 100,
-    cell_of(
-        placed_coordinate(position.frame, position.x, life.from_frame, life.created_x),
-        placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
-    )
-from enemies_in_view as sighted
+    coalesce(sighted.health_pct, 100) / 100,
+    sighted.cell
+from enemy_placed as sighted
 join knowledge_lives as life
     on life.unit_id = sighted.unit_id and life.from_frame = sighted.from_frame
     and (life.is_army or life.is_scout)
-asof left join positions as position
-    on position.unit_id = sighted.unit_id and position.frame <= sighted.frame
 where sighted.in_sight;
 
 create or replace temp table health_cells as
@@ -450,8 +451,10 @@ commanders_placed as (
         placed_coordinate(position.frame, position.z, commanders.from_frame, commanders.created_z)
             as z
     from commanders
-    asof left join positions as position
-        on position.unit_id = commanders.unit_id and position.frame <= commanders.frame
+    asof left join enemy_positions as position
+        on position.unit_id = commanders.unit_id and position.from_frame = commanders.from_frame
+        and position.ally_team = commanders.ally_team and position.in_sight
+        and position.frame <= commanders.frame
 )
 
 select ally_team, owner, frame, bool_or(ground) as ground, bool_or(commander) as commander

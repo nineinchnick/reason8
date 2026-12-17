@@ -60,6 +60,9 @@ def game(tmp_path, monkeypatch):
         (MATCH, 21, "tank", 0, 500, 500, 1100, 1600, NEVER, True),
     ]
     sight = [
+        (MATCH, 22, 0, "los", 790, 820),
+        (MATCH, 22, 0, "los", 895, 1250),
+        (MATCH, 3, 0, "los", 840, 870),
         (MATCH, 10, 0, "los", 100, 400),
         (MATCH, 11, 0, "los", 100, 400),
         (MATCH, 12, 0, "radar", 100, 400),
@@ -94,7 +97,14 @@ def game(tmp_path, monkeypatch):
         ),
         "positions_file": write(
             tmp_path / "positions.parquet",
-            [(MATCH, 1, 30, 500, 500, 100), (MATCH, 1, 3000, 1500, 3400, 100)],
+            [
+                (MATCH, 22, 810, 2500, 500, 15),
+                (MATCH, 22, 870, 3500, 500, 10),
+                (MATCH, 3, 840, 2500, 2500, 100),
+                (MATCH, 3, 870, 3500, 2500, 100),
+                (MATCH, 1, 30, 500, 500, 100),
+                (MATCH, 1, 3000, 1500, 3400, 100),
+            ],
             {
                 "match_id": pl.Int64,
                 "unit_id": pl.Int32,
@@ -212,6 +222,19 @@ def game(tmp_path, monkeypatch):
         ),
     }
     state = {
+        "visibility": write(
+            tmp_path / "visibility.parquet",
+            [(22, 0, "los", True, 895, 1200, 500), (3, 0, "los", True, 840, 2200, 2500)],
+            {
+                "unit_id": pl.Int32,
+                "ally_team": pl.Int16,
+                "sense": pl.String,
+                "entered": pl.Boolean,
+                "frame": pl.Int32,
+                "x": pl.Int32,
+                "z": pl.Int32,
+            },
+        ),
         "game": write(tmp_path / "game.parquet", [([0],)], {"winners": pl.List(pl.Int16)}),
         "army_queues": write(
             tmp_path / "army_queues.parquet",
@@ -294,6 +317,19 @@ def test_a_radar_blip_has_no_type(game):
     assert cells_named(game, "enemy_remembered_blips", 900) == [(0, 3, 1.0)]
     assert cells_named(game, "enemy_remembered_buildings_towers", 900) == []
     assert cells_named(game, "enemy_tower_reach", 900) == []
+
+    assert cells_named(game, "enemy_remembered_blips", 4500) == []
+
+
+def test_reentry_resets_the_enemy_position_and_health(game):
+    assert cells_named(game, "enemy_army_damage", 900) == []
+    assert cells_named(game, "enemy_army_before", 1800) == [(1, 0, 100.0)]
+
+
+def test_commander_memory_excludes_the_exit_frame(game):
+    assert cells_named(game, "enemy_commanders", 900) == [
+        (2, 2, pytest.approx(1 / (1 + 30 / 1800)))
+    ]
 
 
 def test_sight_is_the_coverage_of_the_last_sample(game):

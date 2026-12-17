@@ -40,8 +40,10 @@ with seen as (
         and life.available_frame < sighting.until_frame
         and life.until_frame > sighting.from_frame
         and life.ally_team <> sighting.ally_team and life.ally_team >= 0
-    asof left join positions as position
-        on position.unit_id = life.unit_id
+    asof left join enemy_positions as position
+        on position.unit_id = life.unit_id and position.from_frame = life.from_frame
+        and position.ally_team = sighting.ally_team
+        and position.in_sight
         and position.frame <= greatest(sighting.from_frame, life.available_frame)
     where sighting.in_sight and life.is_army
 )

@@ -39,6 +39,7 @@ from reason8.army.general_data import (
     SETTINGS,
     general_kinds,
     load_knowledge,
+    load_sight_entries,
     run_files,
     unit_classes_sha256,
 )
@@ -377,6 +378,9 @@ def build_game(sources, game, threads=4, whole_games=False):
         variables["rows"] = map_size[1] // CELL
         for name, value in variables.items():
             connection.execute(f"set variable {name} = ?", [value])
+        load_sight_entries(
+            connection, pl.read_parquet(sources.state_file(game["replay"], "visibility"))
+        )
         run_files(connection, FILES)
         load_knowledge(
             connection,
