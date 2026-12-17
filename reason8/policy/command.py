@@ -199,11 +199,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--seed", type=int, default=None)
     trainer.add_argument(
         "--arm",
-        choices=("shipped", "answers", "new"),
+        choices=("shipped", "answers", "leave-apart", "new"),
         default=None,
         help="the inputs and answers of the samples to learn from: those the shipped policy "
-        "had, those with the newest answers, or those and what the newest samples add "
-        "(default: everything in the samples)",
+        "had, those with the newest answers, those with 'leave it' decided apart from the "
+        "order, or those and what the newest samples add (default: leave-apart, the arm of "
+        f"the full training, for {samples.NAME}; everything in older samples)",
     )
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")

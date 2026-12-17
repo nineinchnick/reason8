@@ -430,6 +430,8 @@ def parts_the_file_cannot_hold(shape: network.Shape) -> list[str]:
         parts.append("the levels of the extractors on metal spots")
     if shape.area_heads:
         parts.append("the area and radius outputs")
+    if shape.leave_answer is not None:
+        parts.append("the 'leave it' output")
     return parts
 
 

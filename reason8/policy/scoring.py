@@ -124,6 +124,8 @@ def predict(
             # the step's answer, with the builder's mask (ADR 0007)
             logits = training.masked_what(out["what"][:, 0].float().unsqueeze(1), data, masks)
             probabilities = torch.softmax(logits.squeeze(1), dim=-1).double()
+            if model.shape.leave_answer is not None:
+                probabilities = with_leave(probabilities, out["leave"], model.shape.leave_answer)
             truth = data["what"].long()
             true_probability = probabilities.gather(1, truth.unsqueeze(1)).clamp(min=FLOOR)
             better = (probabilities > true_probability).sum(1)
@@ -187,6 +189,18 @@ def predict(
     if read is None:
         return joined
     return {name: values[read] for name, values in joined.items()}
+
+
+def with_leave(
+    order_probabilities: torch.Tensor, leave_logit: torch.Tensor, leave_answer: int
+) -> torch.Tensor:
+    """The probability of every answer of a network that decides "leave it" apart from
+    the order (`network.Shape.leave_answer`): P(leave) for "leave it", and for an order
+    (1 - P(leave)) times its probability among the orders."""
+    left = torch.sigmoid(leave_logit.float()).double()
+    combined = order_probabilities * (1 - left).unsqueeze(1)
+    combined[:, leave_answer] = left
+    return combined
 
 
 def held_out_meta(parts: Sequence[Path]) -> dict[str, np.ndarray]:

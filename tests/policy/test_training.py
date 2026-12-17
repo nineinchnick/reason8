@@ -529,6 +529,18 @@ def test_the_answers_arm_learns_every_new_answer_with_the_shipped_inputs():
     assert "lost_assault_1_min" not in training.arm_settings(training.NEW, manifest).numeric_dropped
 
 
+def test_a_training_of_the_newest_samples_decides_leave_it_apart_by_default():
+    settings = {"v5_numeric": [], "idle_numeric": [*training.ASKED_IDLE], "wreck_numeric": []}
+    newest = {"format": samples.FORMAT, "settings": settings}
+    older = {"format": "reason8.policy-samples/4", "settings": settings}
+    assert training.default_arm(newest) == training.LEAVE_APART
+    assert training.arm_settings(None, newest) == training.arm_settings(
+        training.LEAVE_APART, newest
+    )
+    assert training.default_arm(older) is None
+    assert training.arm_settings(None, older) == training.ArmSettings()
+
+
 def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_directory):
     manifest = json.loads((v6_directory / "manifest.json").read_text())
     config = training.Config(name="shipped", arm=training.SHIPPED, use_strategy=False)
@@ -555,6 +567,84 @@ def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_direct
     assert training.evaluate_losses(model, parts, names, masks, device) != pytest.approx(read)
 
 
+def test_leaving_the_builder_teaches_only_the_yes_or_no(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="apart", arm=training.LEAVE_APART, use_strategy=False)
+    model = training.make_model(manifest, config)
+    arm = training.arm_settings(training.LEAVE_APART, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    assert not masks[:, stay].any()
+    names = [*training.array_names(True, False, arm), "sample_weight"]
+    (batch,) = training.batches(
+        training.parts_of(v6_directory, "train")[:1],
+        names,
+        1 << 20,
+        np.random.default_rng(0),
+        1,
+        shuffle=False,
+    )
+    batch = training.to_device(batch, torch.device("cpu"))
+    left = batch["orders_what"][:, 0] == stay
+    assert left.any() and (~left).any()
+
+    found = training.losses(model, batch, masks)
+    ordered = {name: array[~left] for name, array in batch.items()}
+    alone = training.losses(model, ordered, masks)
+
+    assert found["leave"][1] == left.numel()
+    for head in ("what", "stop", "target"):
+        torch.testing.assert_close(found[head], alone[head])
+    one_answer = training.Config(name="d", arm=training.ANSWERS, use_strategy=False)
+    one_answer_masks = training.mask_table(
+        manifest, torch.device("cpu"), training.arm_settings(training.ANSWERS, manifest)
+    )
+    found = training.losses(training.make_model(manifest, one_answer), batch, one_answer_masks)
+    assert "leave" not in found
+
+
+def test_the_leave_loss_weighs_each_sample_by_its_sample_and_order_weights(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="apart", arm=training.LEAVE_APART, use_strategy=False)
+    torch.manual_seed(0)
+    model = training.make_model(manifest, config).eval()
+    arm = training.arm_settings(training.LEAVE_APART, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    names = [*training.array_names(True, False, arm), "sample_weight"]
+    (batch,) = training.batches(
+        training.parts_of(v6_directory, "train")[:1],
+        names,
+        1 << 20,
+        np.random.default_rng(0),
+        1,
+        shuffle=False,
+    )
+    batch = training.to_device(batch, torch.device("cpu"))
+    count = batch["orders_what"].shape[0]
+    batch["sample_weight"] = torch.linspace(0.5, 2.0, count)
+    # outcome and action weights, of which only the first order's counts for the leave
+    batch["order_weights"] = (
+        torch.linspace(3.0, 0.25, count).unsqueeze(1).expand(-1, batch["orders_what"].shape[1])
+        + torch.arange(batch["orders_what"].shape[1]).float()
+    )
+
+    scores = model(batch)["leave"].float()
+    assert scores.std() > 0  # the samples are scored differently
+    left = (batch["orders_what"][:, 0] == stay).float()
+    weights = batch["sample_weight"] * batch["order_weights"][:, 0]
+    probability = torch.sigmoid(scores)
+    per_sample = -(left * torch.log(probability) + (1 - left) * torch.log(1 - probability))
+    expected = (per_sample * weights).sum() / weights.sum()
+    reversed_labels = (
+        -((1 - left) * torch.log(probability) + left * torch.log(1 - probability)) * weights
+    ).sum() / weights.sum()
+
+    found, _ = training.losses(model, batch, masks)["leave"][:2]
+    torch.testing.assert_close(found, expected, rtol=1e-5, atol=1e-6)
+    assert not torch.isclose(found, reversed_labels)
+
+
 @pytest.mark.parametrize("arm", training.ARMS)
 def test_each_arm_trains_and_keeps_its_inputs(v6_directory, tmp_path, arm):
     config = training.Config(name=arm, epochs=1, batch=16, warmup_steps=2, arm=arm)
@@ -564,6 +654,7 @@ def test_each_arm_trains_and_keeps_its_inputs(v6_directory, tmp_path, arm):
     assert shape.memories == (arm == training.NEW)
     assert shape.area_heads == (arm != training.SHIPPED)
     assert shape.numeric_dropped == ((1,) if arm != training.NEW else ())
+    assert (shape.leave_answer is not None) == (arm == training.LEAVE_APART)
     network.Policy(shape).load_state_dict(document["state"])
 
 
@@ -588,3 +679,15 @@ def test_scoring_reads_each_checkpoint_as_its_arm_on_the_steps_every_arm_reads(
         assert f"| {arm} " in text
     without_shipped = scoring.score(v6_directory, paths[1:], "validation", rounds=20)
     assert "1 games, 40 steps" in without_shipped
+
+
+def test_leave_combines_with_the_orders_as_its_complement():
+    orders = torch.tensor([[0.5, 0.0, 0.25, 0.25], [0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    leave_logit = torch.tensor([0.0, np.log(3.0)])  # P(leave) 0.5 and 0.75
+
+    combined = scoring.with_leave(orders, leave_logit, leave_answer=1)
+
+    torch.testing.assert_close(
+        combined,
+        torch.tensor([[0.25, 0.5, 0.125, 0.125], [0.0, 0.75, 0.25, 0.0]], dtype=torch.float64),
+    )
