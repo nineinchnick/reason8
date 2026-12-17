@@ -505,6 +505,30 @@ def test_arm_rows_leave_out_stays_and_answer_reclaim_unit_as_reclaim(v6_director
     np.testing.assert_array_equal(new(group.copy())["orders_what"], group["orders_what"])
 
 
+def test_the_answers_arm_learns_every_new_answer_with_the_shipped_inputs():
+    manifest = {
+        "settings": {
+            "v5_numeric": ["busy_factories"],
+            "global_awareness_numeric": ["enemy_seen_mobile_light"],
+            "idle_numeric": ["idle_constructors", *training.ASKED_IDLE],
+            "wreck_numeric": ["wreck_metal"],
+            "loss_numeric": ["lost_assault_1_min"],
+        }
+    }
+    arm = training.arm_settings(training.ANSWERS, manifest)
+    assert arm.numeric_dropped == (
+        "busy_factories",
+        "enemy_seen_mobile_light",
+        "idle_constructors",
+        "wreck_metal",
+        "lost_assault_1_min",
+    )
+    assert arm.stay and arm.reclaim_unit and arm.area_heads
+    assert not arm.memories and not arm.spot_levels
+    assert "lost_assault_1_min" in training.arm_settings(training.SHIPPED, manifest).numeric_dropped
+    assert "lost_assault_1_min" not in training.arm_settings(training.NEW, manifest).numeric_dropped
+
+
 def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_directory):
     manifest = json.loads((v6_directory / "manifest.json").read_text())
     config = training.Config(name="shipped", arm=training.SHIPPED, use_strategy=False)
@@ -537,8 +561,9 @@ def test_each_arm_trains_and_keeps_its_inputs(v6_directory, tmp_path, arm):
     path = training.train(v6_directory, tmp_path / "models", config, log=lambda _: None)
     document = torch.load(path, weights_only=False)
     shape = network.Shape.from_json(document["shape"])
-    assert shape.memories == shape.area_heads == (arm == training.NEW)
-    assert shape.numeric_dropped == ((1,) if arm == training.SHIPPED else ())
+    assert shape.memories == (arm == training.NEW)
+    assert shape.area_heads == (arm != training.SHIPPED)
+    assert shape.numeric_dropped == ((1,) if arm != training.NEW else ())
     network.Policy(shape).load_state_dict(document["state"])
 
 
