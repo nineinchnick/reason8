@@ -11,13 +11,13 @@ Reason8 runs on top of BARb's library and replaces parts of it step by step
 ([ADR 0008](decisions/0008-build-on-barbs-library-and-give-our-own-orders.md)).
 In the default build:
 
-| area of play                         | who decides today                                     |
-| ------------------------------------ | ----------------------------------------------------- |
-| builders and commander build orders  | Reason8's neural network (trained from human replays) |
-| factories (which unit to build next) | Reason8's neural network + unit-count table           |
-| army (raids, defence, fights, micro) | BARb's military manager                               |
-| sharing T2 builders & fight pings    | small hand-written rules                              |
-| action speed and reaction delays     | command governor (limits off or on, see below)        |
+| area of play                         | who decides today                                       |
+| ------------------------------------ | ------------------------------------------------------- |
+| builders and commander build orders  | Reason8's neural network (trained from human replays)   |
+| factories (which unit to build next) | Reason8's neural network + unit-count table             |
+| army (raids, defence, fights, micro) | BARb's military manager; Reason8's general as an option |
+| sharing T2 builders & fight pings    | small hand-written rules                                |
+| action speed and reaction delays     | command governor (limits off or on, see below)          |
 
 Reason8 learns from human replays and can queue several orders at once. When a
 constructor or factory runs out of orders, the model uses the team's
@@ -41,10 +41,20 @@ extractors left on the map together.
 ## Who orders an attack?
 
 BARb still directs raids, defence and individual fights in the default game.
-Reason8's experimental army model can respond to a threat, send a group or
-pull it back. It cannot start a push on a quiet front. Turning it on cost more
-fighters in a [defensive test](reference/evaluation.md#phase-3-army-control)
-without a clear increase in enemy losses.
+With the AI option `army_control=general`, Reason8 commands the whole army
+itself: every 30 seconds and after events such as a sighting or a loss, it
+decides how much of each kind of unit goes to each part of the map, and pulls
+hit units back when they would likely die. Against BARb held to the same human
+limits (`BARbLimited`), it won 33 of 48 full games, losing none; the rest were
+draws at 45 minutes, most of them on Supreme Isthmus
+([results](reference/evaluation.md#phase-3-against-barblimited)). It has not
+yet won against BARb at full strength.
+
+Reason8's experimental threat responder can respond to a threat, send a group
+or pull it back. It cannot start a push on a quiet front. Turning it on cost
+more fighters in a
+[defensive test](reference/evaluation.md#phase-3-army-control) without a clear
+increase in enemy losses.
 
 In ordinary games most of Reason8's early combat units do fight. A smaller
 share damages enemy buildings, and a larger share dies. The

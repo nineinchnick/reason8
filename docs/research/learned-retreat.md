@@ -8,13 +8,36 @@ uncertain.* These games tested BARb under human command limits.
 
 ## What the models learned
 
-The network that places each army class trained on **1,738 clean games,
-2,219,688 moments and 508,117 adjustable weights**. Earlier runs varied
-network size and training length. Placement stopped improving around step
-9,000 of 12,016. Its prediction error was 5.34 in training and 5.50 on games
-kept out of training. On 13 such games it reduced the distance to the players'
-positions at 60 seconds by 22.9% compared with staying put. Only two games
-came from Rosetta. *Following players more closely need not win games.*
+The network that places each army class, `army_general_v4`, learned from
+**3,309 of 3,310 clean games: 4,243,880 moments before 18:00 for 3,252,909
+adjustable weights** (128 wide, 10 blocks), and 1,553,329 moments of the
+winning side after 18:00, which made 39% of every batch. It was trained for
+24,032 steps: 5.8 passes as the training counts them, over the moments before
+18:00 alone; with the late moments taking 39% of each batch, 3.5 passes over
+those and 6.2 over the late ones. **It was no longer improving on the held-out
+games when training ended.** Over the last three of its eight checks the
+held-out loss stayed at 5.63 while the training loss fell from 5.42 to 5.37,
+and with the army's own positions hidden, as in half of the examples, the
+held-out loss rose from 7.14 to 7.20. Only the distance to the players'
+positions at 60 seconds still fell a little, from 952 to 949 map units, 23.7%
+less than staying put (1,244). The held-out games were scored before 18:00
+only: none of the late moments that are 39% of its examples was scored on
+held-out games. Its size was compared on the same inputs with the army's
+heading, which the shipped version leaves out: on all the games, main's size
+(64 wide, 6 blocks) trained as long did slightly worse on the held-out games
+(loss 5.44 against 5.38, distance 904 against 888). On the 1,738 games main's
+general learned from, the larger one had the higher held-out loss (5.86
+against 5.57) at about the same distance (920 against 924): it needs the whole
+set. Longer training was not tried. It reads what else the team knew besides
+its units ([`in-game.md`](../reference/in-game.md#placing-the-army-by-class)),
+without the army's heading. A second head learned where players send new units
+at birth; only training uses it, the export leaves it out and the library
+never reads it. *Following players more closely need not win games: the game
+results are in
+[`evaluation.md`](../reference/evaluation.md#phase-3-against-barblimited).*
+
+The earlier general, `army_general_v3_scouts`, trained on 1,738 clean games
+and 508,117 weights.
 
 The retreat trees predict death 2-20 seconds after a hit. Training excludes
 units that died in the first two seconds and units that moved back or received
@@ -63,19 +86,23 @@ The screen results above apply to the existing models.
 
 ## Reproduce the models
 
-Use the frozen clean match lists for the general (1,738 training games and 13
-validation games), the corresponding policy and army tables and a fresh output
-directory. For games in separate tables, repeat extraction with `--policy` and
-`--army` and the matching subset of IDs. The packer reads all completed games
-in each split. The retreat extract uses the frozen clean game table with 2,174
-state exports in format 8.
+The general's game lists are kept with the model, in
+`data/models/army_general_v4/games/` (`train.txt`, `validation.txt`), with its
+training history. Build each split's examples in a fresh directory; for games
+in separate tables, repeat extraction with `--policy` and `--army` and the
+matching subset of IDs. The packer reads all completed games in each split.
+The retreat extract uses the frozen clean game table with 2,174 state exports
+in format 8.
 
 ```sh
-uv run python -m tools.army_general_data GAMES --split train --matches $(cat train.txt)
-uv run python -m tools.army_general_data GAMES --split validation --matches $(cat heldout.txt)
-uv run python -m tools.army_general_train pack GAMES PACKED
-uv run python -m tools.army_general_train fit PACKED RUN --width 64 --blocks 6 \
-    --steps 12016 --checks 8 --emd 0.9 --home 0.3
+uv run python -m tools.army_general_data GAMES --whole-games --split train \
+    --matches $(cat train.txt)
+uv run python -m tools.army_general_data GAMES --whole-games --split validation \
+    --matches $(cat validation.txt)
+uv run python -m tools.army_general_train pack GAMES PACKED --placed-classes 9
+uv run python -m tools.army_general_train fit PACKED RUN --width 128 --blocks 10 \
+    --steps 24032 --checks 8 --seed 0 --emd 0.9 --home 0.3 --without heading \
+    --births 0.5 --late-share 0.39 --checkpoint STATE
 uv run python -m tools.export_army_general GENERAL --run RUN --packed PACKED
 uv run python -m tools.learned_retreat_data players DATA/players-all \
     --clean-games CLEAN/games.parquet
