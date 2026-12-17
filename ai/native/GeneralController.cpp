@@ -305,7 +305,7 @@ public:
 	void EnemyDestroyed(int enemyId, int frame) override
 	{
 		lineHealth.erase(enemyId);
-		enemyPlace.erase(enemyId);
+		enemyPlaces.Destroyed(enemyId);
 		// a commander the team saw die is not remembered (08_knowledge.sql's commander_cells)
 		const auto found = commanders.find(enemyId);
 		if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
@@ -795,7 +795,7 @@ private:
 			if (line == nullptr || line->frame != lineFrame) {
 				continue;
 			}
-			enemyPlace[enemyId] = *line;
+			enemyPlaces.Seen(enemyId, {line->frame, line->x, line->z});
 			if (sightings.contains(enemyId)) {
 				auto& trail = enemyTrail[enemyId];
 				trail.push_back(*line);
@@ -974,7 +974,7 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
-			enemyPlace[enemyId] = {.frame = stateFrame, .x = x, .z = z};
+			enemyPlaces.Seen(enemyId, {stateFrame, x, z});
 			const auto seen = commanders.find(enemyId);
 			if (seen != commanders.end() && seen->second.inSight) {
 				seen->second.x = x;
@@ -1264,10 +1264,10 @@ private:
 			enemy.x = ExportPlace(seen.x);
 			enemy.z = ExportPlace(seen.z);
 			// a unit that moves where the export last placed it while the team saw it
-			const auto placed = enemyPlace.find(seen.unitId);
-			if (seen.moves && placed != enemyPlace.end() && placed->second.frame <= seen.until) {
-				enemy.x = placed->second.x;
-				enemy.z = placed->second.z;
+			const auto placed = enemyPlaces.Before(seen.unitId, seen.until);
+			if (seen.moves && placed) {
+				enemy.x = placed->x;
+				enemy.z = placed->z;
 			}
 			enemy.typeKnown = seen.defId >= 0;
 			enemy.moves = seen.moves;
@@ -2010,7 +2010,7 @@ private:
 		int percent = 100;
 	};
 	std::unordered_map<int, LineHealth> lineHealth;  // at each unit's last position line
-	std::unordered_map<int, control::Sample> enemyPlace;  // its last line or snapshot place in sight or radar
+	EnemyPlaces enemyPlaces;
 	struct Sighting {
 		int from = 0, until = 0;  // the frames it entered and left sight
 		float x = 0.f, z = 0.f;   // where it entered it
