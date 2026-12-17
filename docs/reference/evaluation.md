@@ -503,8 +503,12 @@ sides played under default human limits with commander victory. Every draw at
 45:00 counts as a non-win. Reason8 used `army_control=general`, learned
 retreat at 0.80, zero tilt and the `neural_policy_v4_attention_stage2_opt1_v4`
 builder policy. `army_general_v4` reads what else the team knew besides its
-units (in [`in-game.md`](in-game.md#placing-the-army-by-class)), without the
-army's heading.
+units (in [`in-game.md`](in-game.md#placing-the-army-by-class)). It is not
+told where the army's units are already going: the destinations of the
+player's own last orders (`own_heading`). In a game those are the model's own
+orders, so a model that leans on them can repeat itself. In the screen, the
+version without that input won 14 of 24 starts and the one with it 11, too few
+games to call a difference.
 
 All 384 teams of each version kept within the governor's limits. On Fractal
 and Ryzen, `v4` made 5 builder decisions and 1 placement over 50 ms, and one
