@@ -1704,7 +1704,9 @@ def part_samples(
         arrays |= base_vector
         arrays |= base_meta
         arrays |= strategy_arrays(steps, strategies, inputs.roles)
-    write_part(out, arrays, {ENEMY_DISGUISES: "1\n"})
+    write_part(
+        out, arrays, {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
+    )
     return {
         "part": out.name,
         "samples": total_count,
@@ -1759,6 +1761,15 @@ def complete(directory: Path) -> bool:
 
 # Stored with each chunk, including interrupted builds without a manifest.
 ENEMY_DISGUISES = "enemy_disguises"
+#: Stored with each chunk: which numbering of the builders' masks its samples use
+#: (`mask_numbering`).
+MASK_NUMBERING = "mask_numbering"
+
+
+def mask_numbering(mask_index: Mapping[str, int]) -> str:
+    """A hash of the numbering of the builders' masks (`Inputs.mask_index`), every
+    builder of it included, also those that only idle checkpoints have."""
+    return hashlib.sha256(json.dumps(sorted(mask_index.items())).encode()).hexdigest() + "\n"
 
 
 def check_map_inputs(out: Path) -> None:
@@ -1774,7 +1785,10 @@ def check_map_inputs(out: Path) -> None:
 
 def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.0) -> None:
     """Write the builders' masks of the samples of `part` again, numbered as `inputs`, for
-    the steps `part_samples` kept with `late_share`."""
+    the steps `part_samples` kept with `late_share`. The idle checkpoints that follow the
+    steps keep their masks, since the steps do not name their builders; a chunk with idle
+    checkpoints written with another numbering (`MASK_NUMBERING`), or without one, has to
+    be written again."""
     steps = kept_steps(
         pl.read_parquet(
             part, columns=[*PLAYER, "split", "step_idx", "frame", "game_version", "builder_unit"]
@@ -1786,10 +1800,20 @@ def renumber_masks(part: Path, inputs: Inputs, out: Path, late_share: float = 1.
     keys = [
         f"{game}|{unit}" for game, unit in steps.select("game_version", "builder_unit").iter_rows()
     ]
-    masks = np.array([inputs.mask_index.get(key, 0) for key in keys], np.int16)
-    if masks.shape != np.load(out / "mask.npy", mmap_mode="r").shape:
+    masks = np.load(out / "mask.npy")
+    if masks.shape[0] < len(keys):
         raise RuntimeError(f"{out}: the samples do not match the steps of {part}")
+    numbering = mask_numbering(inputs.mask_index)
+    if len(masks) > len(keys) and _saved_numbering(out) != numbering:
+        raise RuntimeError(f"{out}: the masks are numbered anew; write the chunk again")
+    masks[: len(keys)] = [inputs.mask_index.get(key, 0) for key in keys]
     np.save(out / "mask.npy", masks)
+    (out / MASK_NUMBERING).write_text(numbering)
+
+
+def _saved_numbering(chunk: Path) -> str | None:
+    path = chunk / MASK_NUMBERING
+    return path.read_text() if path.is_file() else None
 
 
 def prepare(
