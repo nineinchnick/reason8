@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 import torch
 
-from reason8.army import general
+from reason8.army import general, general_data
 from reason8.army.general_data import MOMENT_KINDS, SETTINGS, unit_classes_sha256
 from tools import army_general_train as train
 from tools import export_army_general as export
@@ -106,14 +106,16 @@ def test_check_verifies_vectors_sha256(tmp_path):
 
 
 def test_scout_outputs_preserve_the_input_layout_and_army_score(tmp_path):
-    export.write_synthetic(tmp_path, placed_classes=8)
+    placed = len(general.PLACED_CLASSES)
+    export.write_synthetic(tmp_path, placed_classes=placed)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert tuple(manifest["classes"]) == (*general.CLASSES, "scout")
     assert manifest["channels"] == export.base_manifest()["channels"]
     assert export.check(tmp_path)["general"] < export.TOLERANCE
-    metal = torch.tensor([[10, 0, 0, 0, 0, 0, 0, 100]])
-    shares = torch.zeros(1, 8, 2)
-    shares[0, 0, 0] = shares[0, 7, 1] = 1
+    metal = torch.zeros(1, placed, dtype=torch.long)
+    metal[0, 0], metal[0, placed - 1] = 10, 100
+    shares = torch.zeros(1, placed, 2)
+    shares[0, 0, 0] = shares[0, placed - 1, 1] = 1
     assert torch.equal(general.army_shares(shares, metal), shares[:, 0])
 
 
@@ -124,13 +126,14 @@ def test_packing_scout_destinations_does_not_change_any_input(tmp_path):
         general.OnDevice(
             general.pack(tmp_path, [1], spots, placed_classes=count), torch.device("cpu")
         )
-        for count in (7, 8)
+        for count in (len(general.CLASSES), len(general.PLACED_CLASSES))
     )
     moments = torch.tensor([0])
+    scout = len(general.CLASSES)
     assert torch.equal(old.inputs(moments), new.inputs(moments))
-    assert torch.equal(old.class_targets(moments), new.class_targets(moments)[:, :7])
-    assert new.class_metal[0, 7] == 20
-    assert new.class_targets(moments)[0, 7, 2, 2 * general.SIDE + 1] == 1
+    assert torch.equal(old.class_targets(moments), new.class_targets(moments)[:, :scout])
+    assert new.class_metal[0, scout] == 20
+    assert new.class_targets(moments)[0, scout, 2, 2 * general.SIDE + 1] == 1
 
 
 def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, monkeypatch):
@@ -173,11 +176,16 @@ def test_export_requires_the_training_unit_classes_even_with_an_override(tmp_pat
         {
             "unit_def": ["armscab", "armflea"],
             "class": ["support", "scout"],
+            "detail": [None, None],
             "metal": [1150, 21],
             "extractor": [False, False],
-        }
+        },
+        schema_overrides={"detail": pl.String},
     )
-    settings = {"placed_classes": 8, "unit_classes_sha256": unit_classes_sha256(kinds)}
+    settings = {
+        "placed_classes": len(general.PLACED_CLASSES),
+        "unit_classes_sha256": unit_classes_sha256(kinds),
+    }
     kinds.with_columns(pl.col("class").replace("support", "artillery")).write_parquet(table)
     with pytest.raises(ValueError, match="unit classes differ from training"):
         export.write_tables(tmp_path, tmp_path / "datasets", settings, unit_classes=table)
@@ -194,12 +202,19 @@ def test_only_legacy_default_export_can_omit_the_training_hash(tmp_path):
     table = datasets / "army_v5/unit_classes.parquet"
     table.parent.mkdir()
     pl.DataFrame(
-        {"unit_def": ["armflea"], "class": ["scout"], "metal": [21], "extractor": [False]}
+        {
+            "unit_def": ["armflea"],
+            "class": ["scout"],
+            "detail": [None],
+            "metal": [21],
+            "extractor": [False],
+        },
+        schema_overrides={"detail": pl.String},
     ).write_parquet(table)
     with pytest.raises(ValueError, match="did not record unit classes"):
         export.write_tables(tmp_path, datasets, {}, unit_classes=table)
     with pytest.raises(ValueError, match="did not record unit classes"):
-        export.write_tables(tmp_path, datasets, {"placed_classes": 8})
+        export.write_tables(tmp_path, datasets, {"placed_classes": len(general.PLACED_CLASSES)})
     export.write_tables(tmp_path, datasets, {})
     assert json.loads((tmp_path / "unit_classes.json").read_text())["armflea"]["class"] == "scout"
 
@@ -255,3 +270,18 @@ def _write_game(game):
             for index, horizon in enumerate(general.HORIZONS)
         ]
     ).write_parquet(game / "targets.parquet")
+
+
+def test_an_aircraft_that_only_fights_aircraft_is_a_fighter():
+    army_classes = pl.DataFrame(
+        {
+            "unit_def": ["armfig", "armthund", "armpw"],
+            "class": ["air", "air", "raider"],
+            "detail": ["fighter", "bomber", None],
+            "metal": [80.0, 150.0, 54.0],
+            "extractor": [False, False, False],
+        }
+    )
+    found = general_data.general_classes(army_classes)
+    assert found["class"].to_list() == ["fighter", "air", "raider"]
+    assert found.columns == ["unit_def", "class", "metal", "extractor"]

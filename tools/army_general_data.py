@@ -30,11 +30,13 @@ from reason8.analysis import pings as ping_analysis
 from reason8.analysis.unit_classes import ARMY, SCOUT
 from reason8.army.general_data import (
     CELL,
+    FIGHTER,
     FILES,
     HORIZONS,
     MOMENT_KINDS,
     SETTINGS,
     SQL,
+    general_classes,
     unit_classes_sha256,
 )
 from reason8.context import army as army_table
@@ -116,9 +118,7 @@ class Sources:
         self.state = state or paths.data_dir() / "state-v8"
         self.tables = paths.data_dir() / "tables"
         self.games = pl.read_parquet(self.policy / "games.parquet").filter(col("split") == split)
-        self.kinds = pl.read_parquet(self.army / "unit_classes.parquet").select(
-            "unit_def", "class", "metal", "extractor"
-        )
+        self.kinds = general_classes(pl.read_parquet(self.army / "unit_classes.parquet"))
         self._state_files = None
 
     def state_file(self, replay, table):
@@ -321,8 +321,10 @@ def team_pings(sources, replay):
 def build_game(sources, game, threads=4, whole_games=False):
     with views_sql.temporary_database(threads=threads, memory_limit="6GB") as connection:
         vocabulary = sources.kinds["unit_def"].to_list()
+        # the views number fighters as the aircraft they are
         type_class = [
-            CLASS_INDEX.get(name, CLASS_INDEX["other"]) for name in sources.kinds["class"]
+            CLASS_INDEX.get("air" if name == FIGHTER else name, CLASS_INDEX["other"])
+            for name in sources.kinds["class"]
         ]
         set_numbering(connection, vocabulary, type_class)
         views_sql.table_of(connection, "kinds", sources.kinds)
@@ -333,7 +335,7 @@ def build_game(sources, game, threads=4, whole_games=False):
             "game": game["match_id"],
             "game_end_frame": game["until_frame"],
             "horizons": list(HORIZONS),
-            "army_classes": [name for name in ARMY if name != SCOUT],
+            "army_classes": [name for name in ARMY if name != SCOUT] + [FIGHTER],
             "moment_kinds": list(MOMENT_KINDS),
         }
         if whole_games:

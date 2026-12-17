@@ -41,7 +41,7 @@ EVENT_CHANNELS = tuple(
 )
 #: The classes counted in army inputs and aggregate scores: every class of
 #: `reason8.analysis.unit_classes.ARMY` but scouts, which are kept apart.
-CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "naval")
+CLASSES = ("raider", "assault", "artillery", "antiair", "support", "air", "fighter", "naval")
 PLACED_CLASSES = (*CLASSES, "scout")
 #: The player's, its allies' and the enemy's army per class (the enemy's in sight).
 OWN_CLASSES = tuple(f"own_{name}" for name in CLASSES)
@@ -198,7 +198,7 @@ def pack(
     """The games `matches` of a split's directory of examples as one `Packed`. With
     `last_losing_minute`, the moments of sides that did not win end at that minute."""
     if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
-        raise ValueError("Expected seven or eight placed classes")
+        raise ValueError(f"Expected {len(CLASSES)} or {len(PLACED_CLASSES)} placed classes")
     parts = [
         part
         for match in matches
@@ -256,7 +256,7 @@ def pack_to(
     a time in memory: each game is packed into a file of its own, then the games' files
     fill each array in turn. Returns the number of games packed."""
     if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
-        raise ValueError("Expected seven or eight placed classes")
+        raise ValueError(f"Expected {len(CLASSES)} or {len(PLACED_CLASSES)} placed classes")
     pieces = path / "pieces"
     pieces.mkdir(parents=True, exist_ok=True)
     moments, lengths = [], []
@@ -679,7 +679,7 @@ class General(nn.Module):
     ) -> None:
         super().__init__()
         if placed_classes not in (len(CLASSES), len(PLACED_CLASSES)):
-            raise ValueError("Expected seven or eight placed classes")
+            raise ValueError(f"Expected {len(CLASSES)} or {len(PLACED_CLASSES)} placed classes")
         self.placed_classes = placed_classes
         self.stem = nn.Conv2d(len(CHANNELS), width, 3, padding=1)
         self.blocks = nn.Sequential(*[Block(width) for _ in range(blocks)])

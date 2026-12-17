@@ -9,6 +9,7 @@
   "antiair",
   "support",
   "air",
+  "fighter",
   "naval"
  ],
  "horizons": [
@@ -75,6 +76,7 @@
    "own_antiair",
    "own_support",
    "own_air",
+   "own_fighter",
    "own_naval",
    "ally_raider",
    "ally_assault",
@@ -82,6 +84,7 @@
    "ally_antiair",
    "ally_support",
    "ally_air",
+   "ally_fighter",
    "ally_naval",
    "enemy_raider",
    "enemy_assault",
@@ -89,6 +92,7 @@
    "enemy_antiair",
    "enemy_support",
    "enemy_air",
+   "enemy_fighter",
    "enemy_naval"
   ],
   "static": [
@@ -127,7 +131,7 @@
   "outputs": [
    "log_shares"
   ],
-  "sha256": "4b7b6542a69351bb067fd808741707d57971c559be2f57459361c9906db3e05b"
+  "sha256": "630421ac20efab508f6db9731208b8d1d96495c8aefd520612cb7266d59c2726"
  },
  "unit_classes": {
   "file": "unit_classes.json",
@@ -139,7 +143,7 @@
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "4134ad404e019d9ab92b6aa116a43e92f61cac0dbc4d23c3e9ad2d5fe85d28e7",
+  "sha256": "1f19506de2e241a90588e366e51dec402d00dd4288ae754d02261d26ca1f9056",
   "tolerance": 0.0001
  }
 }
