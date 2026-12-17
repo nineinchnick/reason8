@@ -382,3 +382,46 @@ def test_an_old_pack_fails_before_loading_it_onto_the_device(tmp_path):
     )
     with pytest.raises(ValueError, match="repack the split"):
         general.Packed.load(tmp_path)
+
+
+@pytest.fixture
+def small_training(tmp_path, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    _flat_ground(monkeypatch)
+    for match in (1, 2):
+        _write_game(tmp_path / str(match))
+    spots = pl.DataFrame({"map": ["All That Glitters"], "x": [400], "z": [400]})
+    packed = general.pack(tmp_path, [1, 2], spots, unit_classes_sha256="original")
+    packed.moments = packed.moments.with_columns(frame=pl.Series([900, 36000]), won=True)
+    for split in ("train", "heldout"):
+        packed.save(tmp_path / split)
+    return [
+        "fit",
+        str(tmp_path),
+        str(tmp_path / "run"),
+        "--steps",
+        "2",
+        "--checks",
+        "1",
+        "--batch",
+        "2",
+        "--width",
+        "4",
+        "--blocks",
+        "1",
+        "--checkpoint",
+        str(tmp_path / "state.pt"),
+    ]
+
+
+def test_only_selected_games_supply_late_wins(small_training):
+    with pytest.raises(ValueError, match="No winning side's moments"):
+        train.main([*small_training, "--train-games", "1", "--late-share", "0.5"])
+
+
+def test_a_completed_checkpoint_cannot_relabel_the_model_after_repacking(small_training, tmp_path):
+    train.main(small_training)
+    for split in ("train", "heldout"):
+        np.save(tmp_path / split / "arrays/unit_classes_sha256.npy", "changed")
+    with pytest.raises(ValueError, match="checkpoint unit classes differ"):
+        train.main(small_training)

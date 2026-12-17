@@ -206,12 +206,14 @@ def fit(arguments) -> None:
     if arguments.late_share:
         late_pool = train.within(0, first_minute=arguments.last_minute)
         late_pool = late_pool[train.won[late_pool]]
-        if not len(late_pool):
-            raise ValueError("No winning side's moments after --last-minute to train on")
     if arguments.train_games:
         first = train.of_first_games(arguments.train_games)
         train_pool = train_pool[first[train_pool]]
         late_pool = late_pool[first[late_pool]] if late_pool is not None else None
+    if not len(train_pool):
+        raise ValueError("No training moments in the selected games and time window")
+    if late_pool is not None and not len(late_pool):
+        raise ValueError("No winning side's moments after --last-minute to train on")
     heldout_pool = heldout.within(arguments.last_minute)
     per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
     steps = arguments.steps or arguments.epochs * per_pass
@@ -227,6 +229,13 @@ def fit(arguments) -> None:
             raise ValueError(
                 f"{arguments.checkpoint} is of a training with other arguments: "
                 f"{saved.get('arguments')}, not {training}"
+            )
+        if (
+            not train.unit_classes_sha256
+            or saved.get("unit_classes_sha256") != train.unit_classes_sha256
+        ):
+            raise ValueError(
+                f"{arguments.checkpoint}: checkpoint unit classes differ or are unknown"
             )
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
@@ -284,6 +293,7 @@ def fit(arguments) -> None:
                 "checks": check + 1,
                 "resumed": resumed,
                 "arguments": training,
+                "unit_classes_sha256": train.unit_classes_sha256,
             }
             torch.save(state, arguments.checkpoint.with_suffix(".tmp"))
             arguments.checkpoint.with_suffix(".tmp").replace(arguments.checkpoint)
