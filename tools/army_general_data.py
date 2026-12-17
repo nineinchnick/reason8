@@ -4,16 +4,15 @@ and where the player's army stood then and later. One directory per game.
     uv run python -m tools.army_general_data OUT --split validation --matches 9809054
     uv run python -m tools.army_general_data OUT --split train --games 200
 
-Moments, cells and targets come from the SQL of ``reason8/army/sql/general`` over the
-policy table's timelines and the army table's threats and hurt events, with the shared
-views of `reason8.context.views_sql`. ``--from-state CLEAN`` takes games re-simulated
-after those tables were built, the clean ones of the clean-games table in ``CLEAN``, and
-makes what the tables would hold of each from its state tables (`StateSources`).
+Every game uses its saved state, replay commands and the same policy vocabulary.
+The clean-games table supplies the split and takeover verdict. The general's SQL reads
+the timelines, teams, damage and threats prepared for this game.
 Teammates' pings come from the replay drawings (`reason8.analysis.pings`). ``--games``
 takes that many games of the split in a fixed order.
 """
 
 import argparse
+import hashlib
 import json
 import random
 import shutil
@@ -37,7 +36,8 @@ from reason8.army.general_data import (
     KNOWLEDGE_SETTINGS,
     MOMENT_KINDS,
     SETTINGS,
-    general_kinds,
+    SQL,
+    cached_general_kinds,
     load_knowledge,
     load_sight_entries,
     run_files,
@@ -45,6 +45,7 @@ from reason8.army.general_data import (
 )
 from reason8.context import army as army_table
 from reason8.context import entities, policy, views_sql
+from reason8.context import table as decisions
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
 from reason8.headless import tables as state_tables
@@ -60,7 +61,6 @@ def main(argv=None):
     parser.add_argument("--games", type=int)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--policy", type=Path, help="the policy table (default: policy_v2)")
-    parser.add_argument("--army", type=Path, help="the army table (default: army_v5)")
     parser.add_argument(
         "--state", type=Path, help="the state tables of the games (default: state-v8)"
     )
@@ -68,8 +68,8 @@ def main(argv=None):
         "--from-state",
         type=Path,
         metavar="CLEAN",
-        help="games without policy and army tables: the clean ones of the clean-games "
-        "table in this directory, from their state tables",
+        default=paths.data_dir() / "datasets" / "clean_games",
+        help="clean-games directory (default: datasets/clean_games)",
     )
     parser.add_argument(
         "--whole-games",
@@ -77,25 +77,14 @@ def main(argv=None):
         help="moments until the end of each game, not only up to minute 18",
     )
     arguments = parser.parse_args(argv)
-    kinds_file = arguments.out / "unit_kinds.parquet"
-    if arguments.from_state:
-        sources = StateSources(
-            arguments.split,
-            arguments.from_state,
-            arguments.out / "work",
-            arguments.policy,
-            arguments.army,
-            arguments.state,
-            kinds_file=kinds_file,
-        )
-    else:
-        sources = Sources(
-            arguments.split,
-            arguments.policy,
-            arguments.army,
-            arguments.state,
-            kinds_file=kinds_file,
-        )
+    sources = Sources(
+        arguments.split,
+        clean=arguments.from_state,
+        out=arguments.out,
+        policy_dir=arguments.policy,
+        state=arguments.state,
+    )
+    recipe = extraction_sha256()
     classes_hash = unit_classes_sha256(sources.kinds)
     for game in sources.chosen(arguments.matches, arguments.games):
         target = arguments.out / arguments.split / str(game["match_id"])
@@ -110,7 +99,14 @@ def main(argv=None):
                 raise ValueError(
                     f"{target}: unit classes changed or unknown, rebuild in a new directory"
                 )
+            if (
+                previous.get("extraction_sha256") != recipe
+                or previous.get("inputs_sha256") != sources.inputs_sha256(game)
+                or previous.get("outputs") != output_sizes(target)
+            ):
+                raise ValueError(f"{target}: stale or incomplete examples, use a fresh directory")
             continue
+        inputs = sources.inputs_sha256(game)
         started = time.monotonic()
         sources.prepare(game)
         tables = build_game(sources, game, arguments.threads, arguments.whole_games)
@@ -121,44 +117,90 @@ def main(argv=None):
         summary = {"map": game["map"], "moments": len(tables["moments"]), "seconds": seconds}
         summary["whole_games"] = arguments.whole_games
         summary["unit_classes_sha256"] = classes_hash
-        done.write_text(json.dumps(summary) + "\n")
+        summary["extraction_sha256"] = recipe
+        summary["inputs_sha256"] = inputs
+        summary["outputs"] = output_sizes(target)
+        temporary = done.with_suffix(".tmp")
+        temporary.write_text(json.dumps(summary) + "\n")
+        temporary.replace(done)
         print(game["match_id"], json.dumps(summary), flush=True)
 
 
+def extraction_sha256() -> str:
+    root = paths.REPO_ROOT / "reason8"
+    files = [
+        Path(__file__),
+        *(
+            root / name
+            for name in (
+                "army/general_data.py",
+                "analysis/army.py",
+                "analysis/pings.py",
+                "context/army.py",
+                "context/builders.py",
+                "context/entities.py",
+                "context/policy.py",
+                "context/army_views_sql.py",
+                "context/views_sql.py",
+                "headless/tables.py",
+            )
+        ),
+        *(SQL / name for name in (*FILES, *KNOWLEDGE_FILES, *BIRTH_FILES)),
+    ]
+    digest = hashlib.sha256()
+    for file in files:
+        digest.update(file.read_bytes())
+    return digest.hexdigest()
+
+
+def output_sizes(target: Path) -> dict[str, int]:
+    return {path.name: path.stat().st_size for path in sorted(target.glob("*.parquet"))}
+
+
 class Sources:
-    """Where one split's tables are."""
+    """One clean split from saved state, including games absent from older tables."""
 
-    def __init__(self, split, policy=None, army=None, state=None, *, kinds_file=None):
-        datasets = paths.data_dir() / "datasets"
+    def __init__(self, split, *, clean, out, policy_dir=None, state=None):
+        data = paths.data_dir()
         self.split = split
-        self.policy = policy or datasets / "policy_v2"
-        self.army = army or datasets / "army_v5"
-        self.state = state or paths.data_dir() / "state-v8"
-        self.tables = paths.data_dir() / "tables"
-        self.games = pl.read_parquet(self.policy / "games.parquet").filter(col("split") == split)
-        self.kinds = self._kinds(kinds_file)
-        self._state_files = None
-
-    def _kinds(self, cached):
-        """The general's unit kinds (`general_kinds`), kept in `cached` so that every
-        game of a directory is built with the same."""
-        if cached is not None and cached.exists():
-            return pl.read_parquet(cached)
-        unit_classes = pl.read_parquet(self.army / "unit_classes.parquet")
-        kinds = general_kinds(unit_classes, paths.data_dir() / "bar", self.games["game"])
-        if cached is not None:
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            kinds.write_parquet(cached)
-        return kinds
+        self.policy = policy_dir or data / "datasets" / army_analysis.POLICY_TABLE
+        self.state = state or data / "state-v8"
+        self.tables = data / "tables"
+        self.work = out / "work"
+        self.folder = None
+        self.games = self._clean_games(clean)
+        self.settings = army_analysis.unit_settings(data, self.policy)
+        self.kinds = cached_general_kinds(
+            out / "unit_kinds.parquet",
+            army_analysis.army_classes(data, self.policy),
+            content=data / "bar",
+            games=pl.read_parquet(self.policy / "games.parquet", columns=["game"])["game"],
+        )
 
     def state_file(self, replay, table):
-        """The state table `table` of a game, by its replay's name."""
-        if self._state_files is None:
-            suffix = ".game.parquet"
-            self._state_files = {
-                path.name[: -len(suffix)]: path.parent for path in self.state.glob(f"*/*{suffix}")
-            }
-        return self._state_files[replay] / f"{replay}.{table}.parquet"
+        return state_tables.table_path(decisions.state_stem(self.state, replay), table)
+
+    def inputs_sha256(self, game):
+        replay = game["replay"]
+        day = replay[:10]
+        files = [
+            *(self.state_file(replay, table) for table in state_tables.TABLES),
+            *(
+                self.tables / f"date={day}" / f"{day}.{name}.parquet"
+                for name in ("commands", "selections", "drawings", "players")
+            ),
+            *(
+                self.policy / f"{name}.parquet"
+                for name in ("unit_types", "metal_spots", "builder_types")
+            ),
+        ]
+        # The state and replay tables can be large. Detect replacements without reading
+        # several hundred GB just to resume a stopped extract.
+        digest = hashlib.sha256(json.dumps(game, sort_keys=True).encode())
+        for path in files:
+            stat = path.stat()
+            digest.update(f"{path.resolve()} {stat.st_size} {stat.st_mtime_ns}\n".encode())
+        return digest.hexdigest()
 
     def chosen(self, matches, count):
         games = self.games.sort("match_id")
@@ -166,7 +208,7 @@ class Sources:
             missing = set(matches) - set(games["match_id"])
             if missing:
                 raise ValueError(
-                    f"Matches absent from {self.policy}/{self.split}: {sorted(missing)}"
+                    f"Matches without clean, checked state for {self.split}: {sorted(missing)}"
                 )
             return games.filter(col("match_id").is_in(matches)).iter_rows(named=True)
         rest = games["match_id"].to_list()
@@ -174,38 +216,6 @@ class Sources:
         order = rest[:count]
         by_match = {row["match_id"]: row for row in games.iter_rows(named=True)}
         return [by_match[match] for match in order]
-
-    def prepare(self, game):
-        """Make what `variables` names for `game`: nothing, the tables hold every game."""
-
-    def variables(self):
-        timelines = self.policy / "timelines"
-        return {
-            "units_file": str(timelines / "units" / f"{self.split}.parquet"),
-            "positions_file": str(timelines / "positions" / f"{self.split}.parquet"),
-            "sight_file": str(timelines / "sight" / f"{self.split}.parquet"),
-            "places_file": str(timelines / "places" / f"{self.split}.parquet"),
-            "coverage_file": str(timelines / "coverage" / f"{self.split}.parquet"),
-            "features_file": str(timelines / "features" / f"{self.split}.parquet"),
-            "reclaim_file": str(timelines / "reclaim" / f"{self.split}.parquet"),
-            "teams_file": str(self.policy / "teams.parquet"),
-            "threats_file": str(self.army / "threats" / f"{self.split}.parquet"),
-            "hurt_file": str(self.army / "hurt" / f"{self.split}.parquet"),
-        }
-
-
-class StateSources(Sources):
-    """Games re-simulated after the policy and army tables were built. `prepare` makes
-    what those tables hold of a game, its timelines, teams, threats and hurt events, from
-    its state tables with the steps that build them, into files of its own in `work`.
-    The unit classes, types and metal spots stay those of the tables."""
-
-    def __init__(self, split, clean, work, policy=None, army=None, state=None, *, kinds_file=None):
-        super().__init__(split, policy, army, state, kinds_file=kinds_file)
-        self.work = work
-        self.folder = None
-        self.games = self._clean_games(clean)
-        self.settings = army_table.load_settings(paths.data_dir(), self.policy)
 
     def _clean_games(self, clean):
         """The clean games of the split with checked state, as the policy table lists its
@@ -218,11 +228,14 @@ class StateSources(Sources):
             "match_id", "replay_file_name", "map"
         ).iter_rows():
             replay = file_name.removesuffix(".sdfz")
-            try:
-                path = self.state_file(replay, "game")
-            except KeyError:
+            path = self.state_file(replay, "game")
+            if not path.is_file():
                 continue
-            game = pl.read_parquet(path, columns=["game", "last_frame"]).row(0, named=True)
+            game = pl.read_parquet(
+                path, columns=["game", "last_frame", "complete", "version", "map"]
+            ).row(0, named=True)
+            if not game["complete"] or game["version"] != 8 or game["map"] != map_name:
+                raise ValueError(f"{path}: expected complete format 8 state for {map_name}")
             rows.append(
                 {
                     "match_id": match_id,
@@ -233,7 +246,17 @@ class StateSources(Sources):
                     "game": game["game"],
                 }
             )
-        return pl.DataFrame(rows, schema=self.games.schema)
+        return pl.DataFrame(
+            rows,
+            schema={
+                "match_id": pl.Int64,
+                "replay": pl.String,
+                "map": pl.String,
+                "split": pl.String,
+                "until_frame": pl.Int64,
+                "game": pl.String,
+            },
+        )
 
     def prepare(self, game):
         match_id, replay, span = game["match_id"], game["replay"], game["until_frame"]
