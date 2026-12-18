@@ -1188,17 +1188,21 @@ The inputs
   command the governor sends, folded into steps as the table folds a player's
   gestures) and kept group, the enemy in sight or radar, own units hurt in the
   last 30 s, the enemy seen before and not now at its last seen place
-  (structures always, mobile units for 2 minutes, a unit's type only if it was
-  once in sight, and then also once its place is forgotten, so that a unit
-  found again on radar and remembered is of the type the team saw, as the
-  table keeps a type for the unit's life; a unit that dies unseen passes its
-  type on to a new enemy unit under its id, and one an enemy gives another
-  enemy out of sight keeps its type, which the table, starting a new life at
-  the change of owner, does not; not one the team saw destroyed, which the
-  engine tells it of an enemy in its sight or on its radar, and which the
-  table does not remember either), and the allies' army. Places are those of
-  the state export's snapshots, as for the policy; an enemy on radar only has
-  no type, no health, and the place radar shows. For a model of state format 8
+  (structures always, mobile units for 2 minutes, with the type the engine
+  gave in the team's last contact with the unit: in sight, and on radar while
+  contact is unbroken since a sighting. A mobile unit found again on radar
+  after it left both sight and radar is a blip of no type, as the engine shows
+  it; the table keeps a type for the unit's whole life once in sight. A
+  structure keeps the type it was once seen with, also once its place is
+  forgotten, as a player sees its ghost, which the engine does not show an AI;
+  a structure that dies unseen passes its type on to a new enemy unit under
+  its id, and one an enemy gives another enemy out of sight keeps its type,
+  which the table, starting a new life at the change of owner, does not; not
+  one the team saw destroyed, which the engine tells it of an enemy in its
+  sight or on its radar, and which the table does not remember either), and
+  the allies' army. Places are those of the state export's snapshots, as for
+  the policy; an enemy on radar only has no type, no health, and the place
+  radar shows. For a model of state format 8
   ([By the model's state format](#the-entities)) units are placed each second,
   structures in sight have their health, the enemy is followed each second
   (where radar shows a blip and where a remembered enemy was last seen), and a
@@ -1475,11 +1479,12 @@ Fights
   1,000 (the most enemy seen, and the own army then); the value of the bot's
   finished units the enemy destroyed within 1,000 of any of its events, and
   how many were structures; the value of enemy units destroyed there while in
-  its sight or radar, of a type it once saw. A loss counts for every fight it
-  lies in. Without the army model the unit classes come from the engine's unit
-  defs (commander, builders, factories, defences and other structures; every
-  other mobile unit is army, scouts by a category named with "scout", weapons
-  that only aim or show a range left out).
+  its sight or radar, of a type it knew then: the type the engine gave it, or
+  a structure's once seen ([the army's memory](#answering-threats)). A loss
+  counts for every fight it lies in. Without the army model the unit classes
+  come from the engine's unit defs (commander, builders, factories, defences
+  and other structures; every other mobile unit is army, scouts by a category
+  named with "scout", weapons that only aim or show a range left out).
 
 When it pings
 : "Bot: Need help", checked every 5 s while the fight goes on (its latest

@@ -478,7 +478,7 @@ public:
 		}
 		// health does not tell sight: a crashing aircraft in sight has less than none
 		const bool sighted = InSight(engine, Id(), enemyId);
-		memory.Seen(enemyId, frame, position[0], position[2], sighted, defId, facts == nullptr || facts->moves);
+		memory.Seen(enemyId, frame, position[0], position[2], defId, facts == nullptr || facts->moves);
 		if (sighted && defId >= 0) {
 			memory.SeenUnderWater(enemyId, IsUnderWater(engine, Id(), defId, position[1]));
 		}
@@ -916,7 +916,7 @@ private:
 			if (memory.Dying(id, frame)) {
 				continue;  // a destroyed unit the engine still lists: no enemy any more
 			}
-			memory.Seen(id, frame, position[0], position[2], inSight, defId, facts == nullptr || facts->moves);
+			memory.Seen(id, frame, position[0], position[2], defId, facts == nullptr || facts->moves);
 			if (inSight && defId >= 0) {
 				memory.SeenUnderWater(id, IsUnderWater(engine, Id(), defId, position[1]));
 			}
@@ -1122,7 +1122,7 @@ private:
 			z = seen.z;
 		}
 		if (defId < 0 || FactsOf(defId).critter) {
-			return;  // a type the team never saw: it cannot know its value
+			return;  // a type the team does not know (EnemyMemory): it cannot know its value
 		}
 		ledger.EnemyLost(frame, x, z, FactsOf(defId).metal);
 	}

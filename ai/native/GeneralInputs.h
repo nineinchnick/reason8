@@ -554,7 +554,7 @@ struct Enemy {
  * (reason8/context/sql/army_views/remembered.sql). */
 struct RememberedEnemy {
 	float x = 0.f, z = 0.f;
-	bool typeKnown = false;  // once in sight
+	bool typeKnown = false;  // as EnemyMemory keeps it
 	bool moves = true;
 	bool mobileArmy = false;
 	float metal = 0.f;
