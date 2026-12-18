@@ -440,9 +440,11 @@ runs too. If its output is still there, it is refused until it is moved aside.
 The plan reads the same `rebuild.json` records as the rebuild and the same
 fingerprints of the inputs. Of the tables it reads only small files: the
 games' `game` tables and the lists of games and players. With everything built
-and nothing changed it ends with `nothing to do`. The steps after the samples
-(trainings, health report, exports, bot build) record no inputs yet. They are
-listed as `not tracked yet`, with their commands and what they read and write.
+and nothing changed it ends with `nothing to do`. If the decision table was
+made for other games than `--sample` names, a line under it says how many it
+shares with the sample. The steps after the samples (trainings, health report,
+exports, bot build) record no inputs yet. They are listed as
+`not tracked yet`, with their commands and what they read and write.
 
 For each step to build, it gives the processes `--memory` allows, the time,
 the memory, the most disk the step holds at once and what it leaves. A refused

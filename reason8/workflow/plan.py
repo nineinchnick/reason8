@@ -36,7 +36,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import polars as pl
@@ -79,6 +79,8 @@ class Plan:
     checks: list[checks.Check]
     games: int
     host: str | None
+    # a line under a step's, to say more about its decision
+    notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def failed(self) -> bool:
@@ -156,6 +158,10 @@ def make_plan(
         decisions = {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
     for step in REBUILD_STEPS:
         decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
+    notes = {}
+    if decisions["decisions"].action is not Action.REUSE and args.sample.is_file():
+        if note := _other_games(outputs["decisions"], sample):
+            notes["decisions"] = note
     played = sample.filter(replays.is_in(states["replay"].implode()))
     for step in in_run:
         if decisions[step].builds:
@@ -183,6 +189,7 @@ def make_plan(
         checks=found,
         games=len(sample),
         host=host.name if host else None,
+        notes=notes,
     )
 
 
@@ -192,6 +199,8 @@ def render(plan: Plan, *, seconds: float) -> str:
     for step in plan.steps:
         decision = plan.decisions[step.name]
         lines.append(f"{step.title:<{width}}  {decision.action.value:<15}  {decision.reason}")
+        if note := plan.notes.get(step.name):
+            lines.append(f"{'':<{width}}    {note}")
         if not step.tracked:
             lines.append(f"{'':<{width}}    {step.command}")
             lines.append(f"{'':<{width}}    reads {', '.join(step.reads)}")
@@ -299,6 +308,23 @@ def _decide(
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
             decisions[step] = _checked(step, outputs, decision)
     return decisions
+
+
+def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
+    """Whether the decision table was made for other games than the sample's: a record
+    made from another sample is refused for its inputs, which do not say whose."""
+    try:
+        made = pl.read_parquet(table / "games.parquet", columns=["replay_file_name"])
+    except OSError, pl.exceptions.PolarsError:
+        return None
+    made_for = set(made["replay_file_name"])
+    wanted = set(sample["replay_file_name"])
+    if made_for == wanted:
+        return None
+    return (
+        f"{table.name} was made for {len(made_for):,} games, {len(made_for & wanted):,} of "
+        f"them among the sample's {len(wanted):,}: is --sample the one it was built from?"
+    )
 
 
 def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
