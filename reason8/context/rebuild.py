@@ -36,6 +36,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -111,12 +112,13 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             states=args.state_dir,
             sample_path=args.sample,
             keep_roles=inputs_and_answers.load(args.inputs).roles,
+            roles_of_earlier=earlier_inputs(args.numbering_from).get("roles"),
             games_per_chunk=decision_table.GAMES_PER_CHUNK,
             workers=workers,
             log=log,
         )
         finish(decisions, decision_inputs(args, sample))
-    inputs = policy_inputs(decisions, args.state_dir, sample)
+    inputs = policy_inputs(decisions, args.state_dir, sample, args.numbering_from)
     if complete(tables, inputs, table=True):
         log(f"{tables} is complete")
     else:
@@ -134,8 +136,9 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             content=data_dir() / "bar",
             workers=workers,
             log=log,
+            **numbering_first(args.numbering_from),
         )
-        finish(tables, policy_inputs(decisions, args.state_dir, sample))
+        finish(tables, policy_inputs(decisions, args.state_dir, sample, args.numbering_from))
     inputs = policy_sample_inputs(tables, args.state_dir)
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
     if complete(cache, inputs, table=False):
@@ -155,6 +158,7 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             verified_chunks=True,
             log=log,
             states=args.state_dir,
+            numbered_as=args.numbering_from,
         )
         finish(cache, policy_sample_inputs(tables, args.state_dir))
 
@@ -224,6 +228,7 @@ def decision_inputs(args: argparse.Namespace, sample: pl.DataFrame) -> dict[str,
         ),
         "maps": fingerprint([map_list_path()], contents=True),
         "packages": _unit_files(content, decision_table.game_states(args.state_dir, replays)),
+        **numbering_record(args.numbering_from),
     }
 
 
@@ -239,7 +244,35 @@ def _unit_files(content: Path, states: pl.DataFrame) -> str:
     return digest.hexdigest()
 
 
-def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[str, str]:
+def earlier_inputs(earlier: Path | None) -> dict[str, Any]:
+    """The inputs of the samples in the folder `earlier`, which a later build numbers its
+    own as; none without it."""
+    if earlier is None:
+        return {}
+    return json.loads((earlier / "manifest.json").read_text())["inputs"]
+
+
+def numbering_record(earlier: Path | None) -> dict[str, str]:
+    """What a build numbered as the sample folder `earlier` records of it, so that a
+    resumed build notices another one; nothing for a build without one, whose records stay
+    as they were."""
+    if earlier is None:
+        return {}
+    return {"numbering": fingerprint([earlier / "manifest.json"], contents=True)}
+
+
+def numbering_first(earlier: Path | None) -> dict[str, list[str]]:
+    """What the policy table numbers first to number its samples as those of the sample
+    folder `earlier`."""
+    inputs = earlier_inputs(earlier)
+    if not inputs:
+        return {}
+    return {"unit_types_first": inputs["unit_types"], "extractors_first": inputs["extractors"]}
+
+
+def policy_inputs(
+    decisions: Path, states: Path, sample: pl.DataFrame, numbering_from: Path | None = None
+) -> dict[str, str]:
     return {
         "code": _code("policy"),
         "decisions": fingerprint([decisions / MARKER], contents=True),
@@ -260,6 +293,7 @@ def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[s
         "maps": fingerprint(
             data_dir() / "bar" / "maps" / archive_name(name) for name in set(sample["map"])
         ),
+        **numbering_record(numbering_from),
     }
 
 
@@ -409,6 +443,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--suffix", default="", help="added to every output's name, e.g. -sample for a trial"
+    )
+    parser.add_argument(
+        "--numbering-from",
+        type=Path,
+        default=None,
+        help="an earlier folder of policy samples: number the new ones as its samples, so "
+        "that training reads both as one set (for games re-simulated after it was built)",
     )
 
 

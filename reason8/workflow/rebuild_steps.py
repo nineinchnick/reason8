@@ -50,6 +50,7 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
     classes = clean.default_unit_classes()
     run = command(args)
     definition = args.inputs or inputs_and_answers.default_path()
+    numbering = _numbering_reads(args.numbering_from)
     return [
         Step(
             name="decisions",
@@ -71,6 +72,7 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
                 "replays": (replay_tables.tables_dir(),),
                 "maps": (map_list_path(),),
                 "packages": (data_dir() / "bar",),
+                **numbering,
             },
             fingerprints=lambda: rebuild.decision_inputs(args, sample),
         ),
@@ -91,9 +93,10 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
                 "decisions": (outputs["decisions"],),
                 "state": (args.state_dir,),
                 "maps": (data_dir() / "bar" / "maps",),
+                **numbering,
             },
             fingerprints=lambda: rebuild.policy_inputs(
-                outputs["decisions"], args.state_dir, sample
+                outputs["decisions"], args.state_dir, sample, args.numbering_from
             ),
         ),
         Step(
@@ -168,7 +171,18 @@ def command(args: argparse.Namespace) -> tuple[str, ...]:
         options.append(f"--inputs={args.inputs.absolute()}")
     if args.only is not None:
         options.append(f"--only={args.only}")
+    if args.numbering_from is not None:
+        options.append(f"--numbering-from={args.numbering_from.absolute()}")
     return ("context", "rebuild", *options)
+
+
+def _numbering_reads(earlier: Path | None) -> dict[str, tuple[Path, ...]]:
+    """The earlier sample folder's manifest, which the decision and policy tables read to
+    number as it (`reason8.context.rebuild.numbering_record`); nothing without one, so that
+    a build without it keeps its records as they were."""
+    if earlier is None:
+        return {}
+    return {"numbering": (earlier / "manifest.json",)}
 
 
 def _classes_problem(outputs: dict[str, Path]) -> Decision | None:

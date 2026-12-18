@@ -40,7 +40,7 @@ from reason8.models.evaluate import (
     summarize,
 )
 from reason8.policy import network, samples, training
-from reason8.policy.sample_set import open_set
+from reason8.policy.sample_set import check_model_numbering, open_set
 
 META = [
     "match_id",
@@ -307,6 +307,7 @@ def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rou
     what: dict[str, Scores] = {}
     for path, arm in zip(paths, arms, strict=True):
         model, document = training.load(path, device)
+        check_model_numbering(path, document, manifest["inputs"])
         masks = training.mask_table(manifest, device, arm)
         read_as_arm = {"arm": arm, "manifest": manifest, "read": read}
         found = predict(model, parts, masks, device, **read_as_arm)
