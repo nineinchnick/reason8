@@ -13,18 +13,35 @@ from pathlib import Path
 
 def find_game_package(data_dir: Path, game: str) -> Path:
     """The rapid package (.sdp) of an installed game version, looked up by its name."""
+    package = game_packages(data_dir, {game}).get(game)
+    if package is not None:
+        return package
+    raise SystemExit(
+        f"game {game!r} is not installed under {data_dir} (see `reason8 headless setup`)"
+    )
+
+
+def game_packages(data_dir: Path, games: set[str]) -> dict[str, Path]:
+    remaining = games.copy()
+    found = {}
+    if not remaining:
+        return found
     for versions in sorted(data_dir.glob("rapid/*/*/versions.gz")):
         with gzip.open(versions, "rt", encoding="utf-8") as file:
             for line in file:
                 # tag, package hash, dependencies, name
                 fields = line.rstrip("\n").split(",", 3)
-                if len(fields) == 4 and fields[3] == game:
-                    package = data_dir / "packages" / f"{fields[1]}.sdp"
-                    if package.is_file():
-                        return package
-    raise SystemExit(
-        f"game {game!r} is not installed under {data_dir} (see `reason8 headless setup`)"
-    )
+                if len(fields) != 4 or fields[3] not in remaining:
+                    continue
+                package = data_dir / "packages" / f"{fields[1]}.sdp"
+                if not package.is_file():
+                    continue
+                game = fields[3]
+                found[game] = package
+                remaining.remove(game)
+                if not remaining:
+                    return found
+    return found
 
 
 def read_package(data_dir: Path, package: Path, prefix: str) -> dict[str, bytes]:
