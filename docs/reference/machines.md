@@ -58,6 +58,42 @@ Notes on common traps:
    per hour at zero marginal cloud cost (~3 days for 2,500–3,000 games). Spot
    instances only pay off when backfilling 10,000+ games at once.
 
+## The samples disk on Fractal
+
+Fractal keeps the builders' and the army's samples on its second NVMe drive,
+the Windows drive D:. WSL reads a Windows drive through a file bridge that is
+slow, most of all for many small files. So the samples live in an ext4 disk
+file on that drive, `D:\wsl\reason8-samples.vhdx`, which WSL attaches as a
+disk of its own and mounts at `/mnt/wsl/reason8-data`.
+
+| where a file is written          | write    | read     | 2,000 small files |
+| -------------------------------- | -------- | -------- | ----------------- |
+| `/mnt/d`, through the bridge     | 96 MB/s  | 190 MB/s | 4 s               |
+| `/mnt/wsl/reason8-data`, on ext4 | 1.6 GB/s | 4.4 GB/s | 0.04 s            |
+
+The disk holds 576 GB, in `builders-samples/` and `army-samples/`. Its file
+grows as the disk fills, up to 600,000 MB.
+
+- **It is not mounted after a reboot or a restart of WSL.** Attach it again
+  from Windows or from WSL:
+
+  ```sh
+  wsl.exe --mount --vhd 'D:\wsl\reason8-samples.vhdx' --name reason8-data
+  ```
+
+- **A job checks the mount before it writes**, with
+  `mountpoint -q /mnt/wsl/reason8-data`, and stops when the check fails.
+  `/mnt/wsl` is held in memory: a folder made there without the disk fills the
+  machine's RAM, so a job never creates the mount point or a folder under it
+  with `mkdir -p`.
+
+- **Do not detach the disk while WSL runs.** `wsl --unmount` can leave WSL
+  with a record that the file is still attached. Only `wsl --shutdown` clears
+  it, and that stops every job on Fractal.
+
+- Use nothing else on D: for the project. A path under `/mnt/d` is as slow as
+  the table shows.
+
 ## The job queue
 
 Games, re-simulations and trainings that run for days go through one queue on
