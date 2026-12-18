@@ -42,6 +42,8 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
 - A review comes from a different model than the one that wrote the change:
   the same model shares the author's blind spots. Passing checks do not
   replace it.
+- A change to documentation alone is not sent to another model for review. The
+  maintainer reads it as written.
 - Say in every PR description which model wrote the change and which model
   reviewed it, each with its effort setting, or that nobody reviewed it. Write
   it as one plain line, such as `Written by <model>, reviewed by <model>.`
