@@ -7,6 +7,7 @@
 #include "ArmyTrees.h"
 #include "ControlInputs.h"
 #include "ControlSetup.h"
+#include "EnemySightings.h"
 #include "Events.h"
 #include "GeneralInputs.h"
 #include "Governor.h"
@@ -292,10 +293,8 @@ public:
 			return;
 		}
 		if (!inSight) {
-			positions.Forget(enemyId);  // a line is the enemy's only while it stays in sight
-			lineHealth.erase(enemyId);
-			counted.erase(enemyId);
-			LeftSight(enemyId, frame);
+			ForgetLines(enemyId);
+			sight.Left(enemyId, frame);
 			return;
 		}
 		EnteredSight(enemyId, frame);
@@ -305,12 +304,14 @@ public:
 	void EnemyDestroyed(int enemyId, int frame) override
 	{
 		lineHealth.erase(enemyId);
-		enemyPlace.erase(enemyId);
-		// a commander the team saw die is not remembered (08_knowledge.sql's commander_cells)
-		const auto found = commanders.find(enemyId);
-		if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
-			commanders.erase(found);
-		}
+		sight.Destroyed(enemyId, frame);
+	}
+
+	/* An enemy's position lines and their health are its own only while it stays in sight. */
+	void ForgetLines(int enemyId)
+	{
+		positions.Forget(enemyId);
+		lineHealth.erase(enemyId);
 	}
 
 	/* Enemy damage to a unit the learned retreat rates, as the state export
@@ -795,18 +796,13 @@ private:
 			if (line == nullptr || line->frame != lineFrame) {
 				continue;
 			}
-			enemyPlace[enemyId] = *line;
-			if (sightings.contains(enemyId)) {
+			sight.Placed(enemyId, *line);
+			if (sight.Stretches().contains(enemyId)) {
 				auto& trail = enemyTrail[enemyId];
 				trail.push_back(*line);
 				while (!trail.empty() && trail.front().frame < lineFrame - PAST_FRAMES - TICK_FRAMES) {
 					trail.pop_front();
 				}
-			}
-			const auto seen = commanders.find(enemyId);
-			if (seen != commanders.end() && seen->second.inSight) {
-				seen->second.x = line->x;
-				seen->second.z = line->z;
 			}
 		}
 	}
@@ -832,13 +828,15 @@ private:
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const int defId = engine->Unit_getDef(Id(), enemyId);
-		if (defId < 0 || !KindOf(defId).army || counted.contains(enemyId) || IsGaia(enemyId, defId)) {
+		if (sight.Counted(enemyId) || defId < 0 || !KindOf(defId).army || IsGaia(enemyId, defId)) {
 			return;
 		}
 		if (engine->Unit_isBeingBuilt(Id(), enemyId)) {
 			return;
 		}
-		counted.insert(enemyId);
+		if (!sight.CountSighting(enemyId)) {
+			return;
+		}
 		float position[3];
 		engine->Unit_getPos(Id(), enemyId, position);
 		const int column = layout.Column(ExportPlace(position[0])), row = layout.Row(ExportPlace(position[2]));
@@ -856,7 +854,7 @@ private:
 		std::vector<int> enemies(MAX_UNITS);
 		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
 		for (const int enemyId : enemies) {
-			if (!counted.contains(enemyId) && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
+			if (!sight.Counted(enemyId) && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
 				Sighted(enemyId, lineFrame);
 			}
 		}
@@ -974,12 +972,7 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
-			enemyPlace[enemyId] = {.frame = stateFrame, .x = x, .z = z};
-			const auto seen = commanders.find(enemyId);
-			if (seen != commanders.end() && seen->second.inSight) {
-				seen->second.x = x;
-				seen->second.z = z;
-			}
+			sight.Placed(enemyId, {.frame = stateFrame, .x = x, .z = z});
 		}
 	}
 
@@ -1055,7 +1048,7 @@ private:
 				groundArmy.push_back({x, z});
 			}
 		}
-		for (const auto& [enemyId, seenCommander] : commanders) {
+		for (const auto& [enemyId, seenCommander] : sight.Commanders()) {
 			if (seenCommander.inSight) {
 				seenCommanders.push_back({seenCommander.x, seenCommander.z});
 			}
@@ -1075,42 +1068,26 @@ private:
 		float position[3];
 		engine->Unit_getPos(Id(), enemyId, position);
 		const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
-		auto& stretches = sightings[enemyId];
-		stretches.push_back({frame, std::numeric_limits<int>::max(), x, z, defId});
-		if (KindOf(defId).commander) {
-			commanders[enemyId] = {frame, true, x, z};
-		}
+		sight.Entered(enemyId, frame, x, z, defId, KindOf(defId).commander);
 	}
 
-	void LeftSight(int enemyId, int frame)
-	{
-		const auto found = sightings.find(enemyId);
-		if (found != sightings.end() && !found->second.empty()
-			&& found->second.back().until == std::numeric_limits<int>::max()) {
-			found->second.back().until = frame;
-		}
-		const auto seen = commanders.find(enemyId);
-		if (seen != commanders.end() && seen->second.inSight) {
-			seen->second.inSight = false;
-			seen->second.lastSeen = frame;
-		}
-	}
 
 	/* The enemy army the team had in sight at `pastFrame`, where the export placed it
 	 * then (08_knowledge.sql's past_enemy_cells). */
 	std::vector<general::Placed> ArmyInSightAt(int pastFrame)
 	{
 		std::vector<general::Placed> found;
+		auto& sightings = sight.Stretches();
 		for (auto entry = sightings.begin(); entry != sightings.end();) {
 			auto& [enemyId, stretches] = *entry;
-			std::erase_if(stretches, [pastFrame](const Sighting& stretch) { return stretch.until <= pastFrame - SECOND; });
+			std::erase_if(stretches, [pastFrame](const EnemySightings::Stretch& stretch) { return stretch.until <= pastFrame - SECOND; });
 			if (stretches.empty()) {
 				enemyTrail.erase(enemyId);
 				entry = sightings.erase(entry);
 				continue;
 			}
 			const auto covering = std::ranges::find_if(stretches,
-				[pastFrame](const Sighting& stretch) { return stretch.from <= pastFrame && stretch.until > pastFrame; });
+				[pastFrame](const EnemySightings::Stretch& stretch) { return stretch.from <= pastFrame && stretch.until > pastFrame; });
 			const Kind* counted = covering == stretches.end() ? nullptr : &KindOf(covering->defId);
 			if (counted != nullptr && (counted->army || counted->scout)) {
 				general::Placed enemy{covering->x, covering->z, counted->metal};
@@ -1261,14 +1238,9 @@ private:
 			const Kind& kind = KindOf(seen.defId);
 			RememberedEnemy enemy;
 			enemy.unitId = seen.unitId;
-			enemy.x = ExportPlace(seen.x);
-			enemy.z = ExportPlace(seen.z);
-			// a unit that moves where the export last placed it while the team saw it
-			const auto placed = enemyPlace.find(seen.unitId);
-			if (seen.moves && placed != enemyPlace.end() && placed->second.frame <= seen.until) {
-				enemy.x = placed->second.x;
-				enemy.z = placed->second.z;
-			}
+			const control::Sample place = sight.Where(seen);
+			enemy.x = place.x;
+			enemy.z = place.z;
 			enemy.typeKnown = seen.defId >= 0;
 			enemy.moves = seen.moves;
 			enemy.mobileArmy = kind.army || kind.scout;
@@ -1280,7 +1252,7 @@ private:
 		}
 		view.sight = coverage.Cells(layout);
 		view.enemyArmyBefore = ArmyInSightAt(stateFrame - PAST_FRAMES);
-		for (const auto& [enemyId, seen] : commanders) {
+		for (const auto& [enemyId, seen] : sight.Commanders()) {
 			view.commanders.push_back({seen.x, seen.z, seen.inSight ? 0 : std::max(stateFrame - seen.lastSeen, 0)});
 		}
 		view.wrecks = Wrecks();
@@ -2011,27 +1983,14 @@ private:
 		int percent = 100;
 	};
 	std::unordered_map<int, LineHealth> lineHealth;  // at each unit's last position line
-	std::unordered_map<int, control::Sample> enemyPlace;  // its last line or snapshot place in sight or radar
-	struct Sighting {
-		int from = 0, until = 0;  // the frames it entered and left sight
-		float x = 0.f, z = 0.f;   // where it entered it
-		int defId = -1;
-	};
-	std::unordered_map<int, std::vector<Sighting>> sightings;  // the enemy in sight lately
+	EnemySightings sight;        // its stretches of sight, the commanders, the counted and the places
 	std::unordered_map<int, std::deque<control::Sample>> enemyTrail;
-	struct CommanderSeen {
-		int lastSeen = 0;
-		bool inSight = false;
-		float x = 0.f, z = 0.f;
-	};
-	std::map<int, CommanderSeen> commanders;  // seen and not seen dying, by id: in order
 	std::unordered_set<int> mapFeatures;      // at the first look: the map's own
 	float largestEnemyArmy = 0.f;
 	PositionLog positions;
 	std::vector<int> friends;                     // KnowFriends' units, alive
 	std::unordered_map<int, Known> known;
 	std::unordered_map<int, int> finishedAt;      // the team's units, when finished
-	std::unordered_set<int> counted;              // enemies in sight a sighting looked at
 	std::unordered_set<int> sightedCells;         // column * SIDE + row of the map
 	std::vector<Happening> happenings;            // the last EVENT_FRAMES
 	long newsRead = 0;
