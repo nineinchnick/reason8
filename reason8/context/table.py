@@ -454,9 +454,16 @@ def game_states(directory: Path, replays: Iterable[str]) -> pl.DataFrame:
     }
     if not paths:
         return pl.DataFrame(schema=schema)
-    return pl.concat(
-        [pl.read_parquet(path, columns=list(schema)) for path in paths], how="vertical_relaxed"
-    ).cast(schema)
+    # One scan reads the files in parallel: one by one they took 16 s for 5,520 games. A
+    # scan takes the first file's column types, so files that differ are read one by one.
+    try:
+        found = pl.scan_parquet(paths, extra_columns="ignore").select(list(schema)).collect()
+    except pl.exceptions.SchemaError:
+        found = pl.concat(
+            [pl.read_parquet(path, columns=list(schema)) for path in paths],
+            how="vertical_relaxed",
+        )
+    return found.cast(schema)
 
 
 def source_rows(source: Path, match_ids: Iterable[int]) -> pl.LazyFrame:

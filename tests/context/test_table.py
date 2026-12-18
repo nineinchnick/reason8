@@ -701,3 +701,21 @@ def test_split_parts_writes_whole_row_groups_across_pieces_and_parts(tmp_path, m
         4,
         1,
     ]
+
+
+@pytest.mark.parametrize("second_width", [pl.Int16, pl.Int32])
+def test_game_states_keeps_the_order_of_the_replays_and_skips_games_without_state(
+    tmp_path, second_width
+):
+    schema = tables.TABLE_SCHEMAS["game"]
+    for replay, game, width in [("b", "Second", second_width), ("a", "First", pl.Int16)]:
+        path = tables.table_path(table.state_stem(tmp_path, replay), "game")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = pl.DataFrame([{"replay": replay, "game": game, "version": 8}], schema=schema)
+        row.with_columns(pl.col("version").cast(width)).write_parquet(path)
+
+    found = table.game_states(tmp_path, ["b", "missing", "a"])
+
+    assert found["replay"].to_list() == ["b", "a"]
+    assert found["game"].to_list() == ["Second", "First"]
+    assert found.schema["version"] == pl.Int16
