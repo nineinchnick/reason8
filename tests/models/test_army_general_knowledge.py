@@ -48,14 +48,18 @@ def stepped_game(tmp_path, monkeypatch):
     return build(tmp_path, monkeypatch, steps=True)
 
 
-def build(tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, handover=False):
+def build(
+    tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, handover=False, contacts=False
+):
     """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
     (ally team 1) with two extractors the viewer saw once and that are destroyed at
     frame 2000, one of whose squares the viewer sees after that, and a tower seen only
     on radar. `threats` are team 0's: frame, x, z and the enemy metal at the first
     event. With `towers`, the viewer also sees from frame 100 to 1000 a tower of team 1
     at (3600, 3600) and a silo whose missiles strike the whole map at (3600, 600). With
-    `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530."""
+    `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530. With
+    `contacts`, a tank of team 1 at (2560, 512) is in sight from 100 to 200 and on radar
+    until 800, then on radar only from 1000 to 1100."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -76,6 +80,8 @@ def build(tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, hando
             (MATCH, 25, "tank", 0, 500, 500, 1000, 1500, 1530, True),
             (MATCH, 25, "tank", 1, 500, 500, 1530, 1500, NEVER, True),
         ]
+    if contacts:
+        units.append((MATCH, 24, "tank", 1, 2560, 512, 0, 0, NEVER, True))
     if towers:
         units += [
             (MATCH, 30, "tower", 1, 3600, 3600, 0, 0, NEVER, False),
@@ -89,6 +95,12 @@ def build(tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, hando
         (MATCH, 11, 0, "los", 100, 400),
         (MATCH, 12, 0, "radar", 100, 400),
     ]
+    if contacts:
+        sight += [
+            (MATCH, 24, 0, "los", 100, 200),
+            (MATCH, 24, 0, "radar", 100, 800),
+            (MATCH, 24, 0, "radar", 1000, 1100),
+        ]
     if towers:
         sight += [(MATCH, 30, 0, "los", 100, 1000), (MATCH, 31, 0, "los", 100, 1000)]
     # the viewer sees the start of team 2 from frame 3000, with the tank there
@@ -346,6 +358,17 @@ def test_a_radar_blip_has_no_type(game):
     assert cells_named(game, "enemy_tower_reach", 900) == []
 
     assert cells_named(game, "enemy_remembered_blips", 4500) == []
+
+
+def test_a_unit_found_again_on_radar_after_contact_broke_is_a_blip(tmp_path, monkeypatch):
+    tables = build(tmp_path, monkeypatch, contacts=True)
+    # last seen at the end of a contact that held a sighting: of its type
+    assert (2, 0, 100.0) in cells_named(tables, "enemy_remembered_army", 900)
+    assert (2, 0, 1.0) not in cells_named(tables, "enemy_remembered_blips", 900)
+    # last seen in a radar contact after the break: the engine gives no type
+    army = cells_named(tables, "enemy_remembered_army", 1800)
+    assert [cell for cell in army if cell[:2] == (2, 0)] == []
+    assert (2, 0, 1.0) in cells_named(tables, "enemy_remembered_blips", 1800)
 
 
 def test_a_weapon_that_strikes_the_whole_map_is_counted_apart_from_local_towers(
