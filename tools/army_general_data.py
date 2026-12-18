@@ -317,6 +317,11 @@ class Sources:
         for name, frame in lines.items():
             frame.write_parquet(self.folder / f"{name}.parquet")
         teams.write_parquet(self.folder / "teams.parquet")
+        commands.filter(col("frame").is_not_null()).select(
+            stamp, col("frame").cast(pl.Int32), col("targets").alias("unit_id")
+        ).explode("unit_id").drop_nulls("unit_id").with_columns(
+            col("unit_id").cast(pl.Int32)
+        ).unique().write_parquet(self.folder / "commanded.parquet")
         threats.select(
             stamp,
             col("team").cast(pl.Int16).alias("player_slot"),
@@ -347,6 +352,7 @@ class Sources:
         return {
             **files,
             "teams_file": str(self.folder / "teams.parquet"),
+            "commanded_file": str(self.folder / "commanded.parquet"),
             "threats_file": str(self.folder / "threats.parquet"),
             "hurt_file": str(self.folder / "hurt.parquet"),
         }
