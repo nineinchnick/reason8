@@ -1358,6 +1358,29 @@ public:
 		exportedQueues.Gone(unitId);
 	}
 
+	/* Another team of the ally team lost a unit, which the engine still lists
+	 * among the friendly units until its death script finishes; a command the
+	 * governor holds aimed at it is not sent. */
+	void AllyUnitDestroyed(int unitId)
+	{
+		GovernorTargetLost(Id(), unitId);
+		if (!on) {
+			return;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		InvalidateEntityCaches();
+		dyingUnits.Destroyed(unitId, engine->Game_getCurrentFrame(Id()));
+	}
+
+	AiTeam Teams() const
+	{
+		const SSkirmishAICallback* engine = Engine();
+		return {circuit->GetTeamId(), engine == nullptr ? -1 : engine->Game_getMyAllyTeam(Id())};
+	}
+
 	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
 	 * until its death script finishes. */
 	void EnemyDestroyed(int enemyId)
@@ -5166,8 +5189,16 @@ void NextOrderUnitGiven(int skirmishAIId, int unitId, int newTeamId)
 void NextOrderUnitDestroyed(int skirmishAIId, int unitId)
 {
 	const auto found = nextOrders.find(skirmishAIId);
-	if (found != nextOrders.end()) {
-		found->second->UnitDestroyed(unitId);
+	if (found == nextOrders.end()) {
+		return;
+	}
+	found->second->UnitDestroyed(unitId);
+	const AiTeam loser = found->second->Teams();
+	for (const auto& entry : nextOrders) {
+		NextOrders& listener = *entry.second;
+		if (HearsOfAllyLoss(listener.Teams(), loser)) {
+			listener.AllyUnitDestroyed(unitId);
+		}
 	}
 }
 
