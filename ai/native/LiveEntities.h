@@ -75,21 +75,6 @@ public:
 		});
 	}
 
-	/* The units of `listed` that are not dying at `frame`. The record ends with
-	 * its window only, not when a listing leaves the unit out: a listing follows
-	 * the team's sight and radar, and a unit that dies in sight can drop out of
-	 * them and come back while its death script runs. Within the window its id
-	 * is taken for the dead unit's (see DYING_FRAMES). */
-	std::vector<int> Living(std::vector<int> listed, int frame)
-	{
-		std::erase_if(dying, [frame](const auto& entry) { return frame - entry.second > DYING_FRAMES; });
-		if (dying.empty()) {
-			return listed;
-		}
-		std::erase_if(listed, [this, frame](int unitId) { return IsDying(unitId, frame); });
-		return listed;
-	}
-
 	/* Drops the records whose window had passed by `frame`. */
 	void Expire(int frame)
 	{

@@ -671,25 +671,6 @@ void NeutralUnitsOfTheEnemyAreKeptByTheirAllyTeam()
 	EXPECT(!IsNeutralEnemy(!ALLIED, GAIA, GAIA));
 }
 
-void DestroyedEnemiesLeaveEveryViewUntilTheirIdIsAnothers()
-{
-	reason8::DyingUnits destroyed;
-	// a crashing aircraft in sight, listed with less than no health: alive until
-	// the engine tells of its destruction
-	EXPECT(destroyed.Living({5, 7}, 100) == (std::vector<int>{5, 7}));
-	destroyed.Destroyed(7, 110);
-	// the engine lists it for some frames after: in no view
-	EXPECT(destroyed.Living({5, 7}, 136) == (std::vector<int>{5}));
-	// it drops out of sight and radar while its death script runs, and comes back:
-	// still dead
-	EXPECT(destroyed.Living({5}, 140) == (std::vector<int>{5}));
-	EXPECT(destroyed.Size() == 1);
-	EXPECT(destroyed.Living({5, 7}, 150) == (std::vector<int>{5}));
-	// after its window the id is another unit's, which the engine frees no sooner
-	EXPECT(destroyed.Living({5, 7}, 110 + reason8::DYING_FRAMES + 1) == (std::vector<int>{5, 7}));
-	EXPECT(destroyed.Size() == 0);
-}
-
 void GlobalAwarenessScalarsMatchPython()
 {
 	using reason8::GlobalAwarenessUnit;
@@ -791,7 +772,6 @@ int main()
 	V5ScalarsAndHistoryNormalizationMatchPython();
 	NeutralMapContactsFollowOwnershipUntilDestruction();
 	NeutralUnitsOfTheEnemyAreKeptByTheirAllyTeam();
-	DestroyedEnemiesLeaveEveryViewUntilTheirIdIsAnothers();
 	GlobalAwarenessScalarsMatchPython();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
