@@ -1,0 +1,562 @@
+"""Tests for the plan of a build (`reason8.workflow.plan`), on tiny data directories made by
+the rebuild's own steps with their builders replaced (`tests.context.test_rebuild`)."""
+
+import os
+import shutil
+from collections import namedtuple
+
+import polars as pl
+import pytest
+
+from reason8.context import rebuild, rebuild_cache
+from reason8.headless import tables as state_tables
+from reason8.replays import tables as replay_tables
+from reason8.workflow import checks, plan
+from reason8.workflow.records import Action
+from tests import synthetic
+from tests.bot.test_build import write_rapid_package
+from tests.context.test_rebuild import pipeline  # noqa: F401  (a fixture)
+
+Usage = namedtuple("Usage", "total used free")
+GB = 1024**3
+
+
+@pytest.fixture
+def data(pipeline, tmp_path):  # noqa: F811
+    """A data directory with every input the steps need, each step not built yet."""
+    args, paths, calls = pipeline
+    args.host = None
+    for relative in (
+        "models/whole_game/inputs_and_answers_v2.json",
+        "datasets/openings_v2/manifest.json",
+        "datasets/openings_v2/train.parquet",
+        "datasets/openings_v2/validation.parquet",
+        "datasets/openings_v2/test.parquet",
+        "bar/maps/map.sd7",
+    ):
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_text("{}")
+    map_list = rebuild.map_list_path()
+    map_list.parent.mkdir(parents=True, exist_ok=True)
+    map_list.write_text("[]")
+    write_state(args.state_dir, "game", game="Selected")
+    write_replay_tables("game")
+    write_rapid_package(tmp_path / "bar", "Selected", {"units/armcom.lua": b"return {}"})
+    return args, paths, calls
+
+
+@pytest.fixture
+def built(data):
+    args, paths, calls = data
+    assert rebuild.run(args) == 0
+    calls.clear()
+    return args, paths, calls
+
+
+def write_replay_tables(*replays):
+    document = {
+        "format": "reason8.replay/1",
+        "meta": {"map": "Map", "game": "Selected", "serverMatchId": "7"},
+        "allyTeams": [],
+        "players": [],
+        "ais": [],
+        "modoptions": {},
+        "events": [],
+    }
+    synthetic.write_tables(replay_tables.tables_dir(), dict.fromkeys(replays, document))
+
+
+def write_state(states, replay, *, game, tables=state_tables.TABLES):
+    stem = states / "date=unknown" / replay
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    for table in tables:
+        row = {"replay": replay, "game": game} if table == "game" else {}
+        frame = pl.DataFrame([row], schema=state_tables.TABLE_SCHEMAS[table])
+        frame.write_parquet(state_tables.table_path(stem, table))
+
+
+def actions(made: plan.Plan) -> dict[str, Action]:
+    return {step: made.decisions[step].action for step in rebuild.PEAK_GB}
+
+
+def failures(made: plan.Plan) -> list[str]:
+    return [f"{check.subject}: {check.problem}" for check in made.checks if check.failed]
+
+
+def test_a_finished_build_has_nothing_to_do(built, capsys):
+    args, _, calls = built
+    assert plan.run(args) == 0
+    assert capsys.readouterr().out.rstrip().endswith("nothing to do")
+    assert set(actions(plan.make_plan(args)).values()) == {Action.REUSE}
+    assert not calls
+
+
+def test_the_plan_writes_nothing(data, tmp_path):
+    args, _, _ = data
+
+    def listing():
+        return sorted(
+            (path, path.stat().st_mtime_ns) for path in tmp_path.rglob("*") if path.is_file()
+        ) + sorted(path for path in tmp_path.rglob("*") if path.is_dir())
+
+    before = listing()
+    made = plan.make_plan(args)
+    assert set(actions(made).values()) == {Action.RUN}
+    assert listing() == before
+
+
+@pytest.mark.parametrize(
+    ("dependency", "step", "after"),
+    [
+        ("state-v8/date=unknown/game.events.parquet", "decisions", "policy"),
+        ("state-v8/date=unknown/game.visibility.parquet", "policy", "army"),
+        ("state-v8/date=unknown/game.hits.parquet", "army", "army samples"),
+    ],
+)
+def test_a_changed_input_refuses_its_step_and_runs_what_follows(
+    built, tmp_path, dependency, step, after
+):
+    args, paths, _ = built
+    os.utime(tmp_path / dependency, ns=(1, 1))
+    made = plan.make_plan(args)
+    assert made.decisions[step].action is Action.REFUSE
+    assert "changed rebuild inputs (state)" in made.decisions[step].reason
+    assert made.decisions[after].action is Action.REFUSE
+    assert "made from the earlier" in made.decisions[after].reason
+    assert made.failed
+    # what the plan says is what the rebuild does
+    with pytest.raises(ValueError, match=rf"{paths[step].name}.*changed rebuild inputs \(state\)"):
+        rebuild.run(args)
+
+
+def test_a_moved_step_runs_again_with_everything_after_it(built, tmp_path):
+    args, paths, _ = built
+    paths["army"].rename(tmp_path / "old-army")
+    paths["army samples"].rename(tmp_path / "old-army-samples")
+    made = plan.make_plan(args)
+    assert actions(made) == {
+        "decisions": Action.REUSE,
+        "policy": Action.REUSE,
+        "policy samples": Action.REUSE,
+        "army": Action.RUN,
+        "army samples": Action.RUN,
+    }
+    assert not made.failed
+    assert list(made.estimates) == ["army", "army samples"]
+
+
+def test_changed_output_files_are_refused(built):
+    args, paths, _ = built
+    (paths["policy"] / "games.parquet").unlink()
+    made = plan.make_plan(args)
+    assert made.decisions["policy"].action is Action.REFUSE
+    assert made.decisions["policy"].reason == "missing or changed output files"
+
+
+def test_a_leftover_attempt_resumes_only_when_its_record_matches(built, tmp_path):
+    args, paths, _ = built
+    work = paths["policy"].with_name(paths["policy"].name + ".building")
+    paths["policy"].rename(work)
+    record = rebuild_cache.read_record(work / rebuild_cache.MARKER)
+    rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": record["inputs"]})
+    made = plan.make_plan(args)
+    assert made.decisions["policy"].action is Action.RESUME
+    # the army table finished from the earlier policy table is in the way
+    assert made.decisions["army"].action is Action.REFUSE
+
+    changed = {**record["inputs"], "code": "earlier"}
+    rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": changed})
+    made = plan.make_plan(args)
+    assert made.decisions["policy"].action is Action.REFUSE
+    assert made.decisions["policy"].reason == (
+        f"leftover {work.name}: changed rebuild inputs (code)"
+    )
+
+
+def test_a_changed_chunk_of_a_leftover_attempt_is_refused(built):
+    args, paths, _ = built
+    work = paths["policy"].with_name(paths["policy"].name + ".building")
+    paths["policy"].rename(work)
+    record = rebuild_cache.read_record(work / rebuild_cache.MARKER)
+    rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": record["inputs"]})
+    part = work / "parts" / "part-7-7"
+    part.mkdir(parents=True)
+    (part / "rows.parquet").touch()
+    rebuild_cache.record_chunk(part, destination=part)
+    assert plan.make_plan(args).decisions["policy"].action is Action.RESUME
+    (part / "rows.parquet").write_text("changed")
+    made = plan.make_plan(args)
+    assert made.decisions["policy"].action is Action.REFUSE
+    assert made.decisions["policy"].reason == "incomplete or changed chunk part-7-7"
+
+
+def test_unfinished_samples_resume(built):
+    args, paths, _ = built
+    cache = paths["army samples"]
+    record = rebuild_cache.read_record(cache / rebuild_cache.MARKER)
+    rebuild_cache.write_record(cache / rebuild_cache.MARKER, {"inputs": record["inputs"]})
+    (cache / "manifest.json").unlink()
+    made = plan.make_plan(args)
+    assert made.decisions["army samples"].action is Action.RESUME
+    assert not made.failed
+
+
+def test_only_policy_leaves_the_army_out(built):
+    args, _, _ = built
+    args.only = "policy"
+    shutil.rmtree(rebuild.names(args.suffix)["army"])
+    made = plan.make_plan(args)
+    assert made.decisions["army"].action is Action.LEFT_OUT
+    assert made.decisions["army samples"].action is Action.LEFT_OUT
+    assert made.nothing_to_do
+
+
+def test_a_game_version_that_is_not_installed_fails(data, tmp_path):
+    args, _, _ = data
+    assert not failures(plan.make_plan(args))
+    write_state(args.state_dir, "other", game="Missing Version")
+    games = pl.read_parquet(args.sample)
+    extra = games.with_columns(
+        match_id=pl.lit(8, games.schema["match_id"]), replay_file_name=pl.lit("other.sdfz")
+    )
+    pl.concat([games, extra]).write_parquet(args.sample)
+    assert failures(plan.make_plan(args)) == [
+        f"game versions: not installed under {tmp_path / 'bar'}: 'Missing Version' (1 games)"
+    ]
+
+
+def test_a_game_with_part_of_its_state_fails(data):
+    args, _, _ = data
+    stem = args.state_dir / "date=unknown" / "game"
+    state_tables.table_path(stem, "units").unlink()
+    assert failures(plan.make_plan(args)) == ["state table units: missing in 1 re-simulated games"]
+
+
+def test_a_missing_input_of_a_step_to_run_fails(data, tmp_path):
+    args, _, _ = data
+    (tmp_path / "bar" / "maps" / "map.sd7").unlink()
+    assert failures(plan.make_plan(args)) == [
+        f"policy input: {tmp_path / 'bar' / 'maps' / 'map.sd7'} is missing"
+    ]
+
+
+def test_an_output_on_a_disk_that_is_not_mounted_fails(data, tmp_path, monkeypatch):
+    args, paths, _ = data
+    disk = tmp_path / "other-disk"
+    (disk / "samples").mkdir(parents=True)
+    paths["policy samples"].parent.mkdir(parents=True, exist_ok=True)
+    paths["policy samples"].symlink_to(disk / "samples")
+    monkeypatch.setattr(checks, "SEPARATE_DISKS", (disk,))
+    mounted = {disk: False}
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(
+        checks.os.path, "ismount", lambda path: mounted.get(path, False) or real_ismount(path)
+    )
+    assert failures(plan.make_plan(args)) == [
+        f"mount {disk}: not mounted, and {paths['policy samples']} lead there"
+    ]
+    mounted[disk] = True
+    assert not failures(plan.make_plan(args))
+
+
+@pytest.mark.parametrize(("spare_gb", "failed"), [(0.001, False), (-0.001, True)])
+def test_a_disk_must_keep_its_floor_through_the_steps_peaks(data, monkeypatch, spare_gb, failed):
+    args, _, _ = data
+    hosts = checks.Path(plan.default_root() / "hosts.toml")
+    hosts.parent.mkdir(parents=True, exist_ok=True)
+    floor_path = args.state_dir.parent
+    hosts.write_text(f'[hosts.here]\ndisk_floor_gb = {{ "{floor_path}" = 50 }}\n')
+    made = plan.make_plan(args)
+    one_game = (
+        sum(estimate.size_gb for step, estimate in made.estimates.items() if step != "army samples")
+        + made.estimates["army samples"].peak_disk_gb
+    )
+    free_gb = 50 + one_game + spare_gb
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, free_gb * GB))
+    made = plan.make_plan(args)
+    assert made.host == "here"
+    (disk,) = [check for check in made.checks if check.subject.startswith("disk")]
+    assert disk.failed is failed
+    assert "during the army samples" in disk.detail
+
+
+def test_writes_on_the_linux_disk_count_against_the_drive_of_its_file(tmp_path, monkeypatch):
+    linux, drive = tmp_path / "linux", tmp_path / "drive"
+    linux.mkdir()
+    drive.mkdir()
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(
+        checks.os.path, "ismount", lambda path: path in (linux, drive) or real_ismount(path)
+    )
+    monkeypatch.setattr(checks, "DISK_FILES", {linux: drive})
+    free = {linux: 100 * GB, drive: 30 * GB}
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, free[path]))
+    host = checks.Host(name="here", disk_floor_gb={str(linux): 50, str(drive): 25})
+    writes = [checks.Write(step="table", target=linux / "table", peak_gb=10, size_gb=6)]
+    found = {check.subject: check for check in checks.disks(writes, host)}
+    assert not found[f"disk {linux}"].failed
+    assert found[f"disk {drive}"].failed
+    assert found[f"disk {drive}"].detail == (
+        "20 GB free at the lowest, during the table; floor 25 GB"
+    )
+
+
+def test_planning_an_interrupted_policy_samples_build_writes_no_marker(built, tmp_path):
+    args, paths, _ = built
+    cache = paths["policy samples"]
+    record = rebuild_cache.read_record(cache / rebuild_cache.MARKER)
+    cache.rename(tmp_path / "old-samples")
+    # what the rebuild leaves when it stops before it checks the players
+    cache.mkdir()
+    rebuild_cache.write_record(cache / rebuild_cache.MARKER, {"inputs": record["inputs"]})
+    made = plan.make_plan(args)
+    assert made.decisions["policy samples"].action is Action.RESUME
+    assert sorted(path.name for path in cache.iterdir()) == [rebuild_cache.MARKER]
+
+
+def test_saved_steps_of_an_earlier_attempt_are_refused(built, tmp_path):
+    args, paths, calls = built
+    cache = paths["policy samples"]
+    cache.rename(tmp_path / "old-samples")
+    steps = rebuild.data_dir() / "scratch" / f"{cache.name}-steps"
+    steps.mkdir(parents=True)
+    (steps / "part-train-000000.parquet").touch()
+    made = plan.make_plan(args)
+    assert made.decisions["policy samples"].action is Action.REFUSE
+    assert str(steps) in made.decisions["policy samples"].reason
+
+
+def test_changed_players_refuse_the_policy_samples(built):
+    args, _, _ = built
+    games = pl.read_parquet(args.sample)
+    synthetic.write_clean_games(rebuild.clean.dataset_dir(), games, unclean=[7])
+    made = plan.make_plan(args)
+    assert made.decisions["policy samples"].action is Action.REFUSE
+    assert made.decisions["policy samples"].reason == "changed rebuild inputs (selection)"
+    with pytest.raises(ValueError, match="selection"):
+        rebuild.run(args)
+
+
+def test_stale_unit_classes_refuse_a_new_army_table(built, tmp_path):
+    args, paths, _ = built
+    paths["army"].rename(tmp_path / "old-army")
+    paths["army samples"].rename(tmp_path / "old-army-samples")
+    classes = tmp_path / "answering" / "unit_classes.parquet"
+    pl.read_parquet(classes).write_parquet(classes, metadata={"reason8.classes": "earlier"})
+    made = plan.make_plan(args)
+    assert made.decisions["army"].action is Action.REFUSE
+    assert "unit definitions or classification rules changed" in made.decisions["army"].reason
+    with pytest.raises(ValueError, match="classification rules changed"):
+        rebuild.run(args)
+
+
+def test_missing_unit_classes_refuse_a_finished_army_table(built, tmp_path):
+    args, _, _ = built
+    (tmp_path / "answering" / "unit_classes.parquet").unlink()
+    made = plan.make_plan(args)
+    assert made.decisions["army"].action is Action.REFUSE
+    assert "unit_classes.parquet is missing" in made.decisions["army"].reason
+
+
+def test_army_samples_of_other_targets_are_refused(built):
+    args, paths, _ = built
+    (paths["army samples"] / rebuild.army_samples.TARGETS_FILE).write_text("all\n")
+    record = rebuild_cache.read_record(paths["army samples"] / rebuild_cache.MARKER)
+    rebuild_cache.write_record(
+        paths["army samples"] / rebuild_cache.MARKER,
+        record | {"files": plan.records.output_files(paths["army samples"])},
+    )
+    made = plan.make_plan(args)
+    assert made.decisions["army samples"].action is Action.REFUSE
+    assert made.decisions["army samples"].reason == "holds the targets 'all'"
+
+
+def test_a_file_where_a_step_folder_belongs_is_refused(data):
+    args, paths, _ = data
+    work = paths["decisions"].with_name(paths["decisions"].name + ".building")
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.write_text("")
+    made = plan.make_plan(args)
+    assert made.decisions["decisions"].action is Action.REFUSE
+    assert made.decisions["decisions"].reason == f"{work} is a file, where a folder belongs"
+
+
+def test_an_army_chunk_with_an_unreadable_file_is_refused(built, tmp_path):
+    args, paths, _ = built
+    army = paths["army"]
+    work = army.with_name(army.name + ".building")
+    record = rebuild_cache.read_record(army / rebuild_cache.MARKER)
+    army.rename(tmp_path / "old-army")
+    paths["army samples"].rename(tmp_path / "old-army-samples")
+    work.mkdir()
+    rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": record["inputs"]})
+    chunk = work / "parts" / "7-7"
+    chunk.mkdir(parents=True)
+    (chunk / "failed.json").write_text("[]")
+    (chunk / "steps.parquet").write_text("not parquet")
+    rebuild_cache.record_chunk(chunk, destination=chunk)
+    made = plan.make_plan(args)
+    assert made.decisions["army"].action is Action.REFUSE
+    assert made.decisions["army"].reason.startswith("army chunk 7-7: unreadable steps.parquet")
+
+
+def test_games_without_parsed_replays_fail(data, tmp_path):
+    args, _, _ = data
+    shutil.rmtree(replay_tables.tables_dir())
+    assert "replay tables: none of 1 re-simulated games parsed" in failures(plan.make_plan(args))
+
+
+def test_the_army_state_is_checked_where_the_army_reads_it(data, tmp_path):
+    args, _, _ = data
+    other = tmp_path / "trial-state"
+    shutil.copytree(args.state_dir, other)
+    shutil.rmtree(args.state_dir)
+    args.state_dir = other
+    assert failures(plan.make_plan(args)) == [
+        f"army state {tmp_path / 'state-v8'}: 1 of the games re-simulated in {other} "
+        "have no state here, where the army table reads it"
+    ]
+    args.only = "policy"
+    assert not failures(plan.make_plan(args))
+
+
+def test_only_policy_does_not_need_the_army_disk(data, tmp_path, monkeypatch):
+    args, paths, _ = data
+    args.only = "policy"
+    disk = tmp_path / "other-disk"
+    disk.mkdir()
+    paths["army samples"].parent.mkdir(parents=True, exist_ok=True)
+    paths["army samples"].symlink_to(disk)
+    monkeypatch.setattr(checks, "SEPARATE_DISKS", (disk,))
+    assert not [problem for problem in failures(plan.make_plan(args)) if "mount" in problem]
+
+
+def mounted_at(monkeypatch, *mounts):
+    real_ismount = os.path.ismount
+    monkeypatch.setattr(
+        checks.os.path, "ismount", lambda path: path in mounts or real_ismount(path)
+    )
+
+
+def test_a_peak_above_the_final_size_counts_only_while_its_step_runs(tmp_path, monkeypatch):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    mounted_at(monkeypatch, disk)
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, 100 * GB))
+    host = checks.Host(name="here", disk_stop_gb={str(disk): 40})
+    writes = [
+        checks.Write(step="table", target=disk / "table", peak_gb=50, size_gb=20),
+        checks.Write(step="samples", target=disk / "samples", peak_gb=30, size_gb=30),
+    ]
+    # 100 - 50 = 50 during the table, then 100 - 20 - 30 = 50 during the samples
+    (found,) = checks.disks(writes, host)
+    assert found.detail == "50 GB free at the lowest, during the table; floor 40 GB"
+    assert not found.failed
+    writes[1] = checks.Write(step="samples", target=disk / "samples", peak_gb=45, size_gb=45)
+    (found,) = checks.disks(writes, host)
+    assert found.failed
+    assert found.detail == "35 GB free at the lowest, during the samples; floor 40 GB"
+
+
+def test_floors_of_paths_on_one_disk_keep_the_highest(tmp_path, monkeypatch):
+    disk = tmp_path / "disk"
+    (disk / "home").mkdir(parents=True)
+    mounted_at(monkeypatch, disk)
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, 60 * GB))
+    floors = {str(disk): 50, str(disk / "home"): 20}
+    host = checks.Host(name="here", disk_floor_gb=floors)
+    writes = [checks.Write(step="table", target=disk / "home" / "t", peak_gb=15, size_gb=15)]
+    (found,) = checks.disks(writes, host)
+    assert found.failed
+    assert found.detail.endswith("floor 50 GB")
+
+
+def test_a_floor_on_a_path_that_cannot_be_found_fails(tmp_path):
+    host = checks.Host(name="here", disk_floor_gb={str(tmp_path / "gone"): 25})
+    (found,) = checks.disks([], host)
+    assert found.failed
+    assert found.problem == "has a floor, but cannot be found"
+
+
+def _finished(output):
+    output.mkdir(parents=True)
+    (output / "games.parquet").write_text("rows")
+    (output / "manifest.json").write_text("{}")
+    rebuild_cache.write_record(output / rebuild_cache.MARKER, {"inputs": INPUTS})
+    rebuild_cache.finish(output, INPUTS)
+
+
+def _leftover(record):
+    def make(output):
+        work = output.with_name(output.name + ".building")
+        work.mkdir(parents=True)
+        (work / "roles.json").write_text("[]")
+        if record is not None:
+            rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": record})
+
+    return make
+
+
+def _changed_files(output):
+    _finished(output)
+    (output / "games.parquet").write_text("other rows")
+
+
+def _without_completion(output):
+    output.mkdir(parents=True)
+    rebuild_cache.write_record(output / rebuild_cache.MARKER, {"inputs": INPUTS})
+
+
+def _with_manifest(output):
+    _without_completion(output)
+    (output / "manifest.json").write_text("{}")
+
+
+def _a_file(output):
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("")
+
+
+INPUTS = {"code": "now", "state": "now"}
+RECORD_CASES = {
+    "not built": ("army", lambda output: None),
+    "leftover with its record": ("army", _leftover(INPUTS)),
+    "leftover of other inputs": ("army", _leftover({**INPUTS, "code": "earlier"})),
+    "leftover without a record": ("army", _leftover(None)),
+    "finished": ("army", _finished),
+    "finished from other inputs": (
+        "army",
+        lambda output: (
+            _finished(output),
+            rebuild_cache.write_record(
+                output / rebuild_cache.MARKER,
+                rebuild_cache.read_record(output / rebuild_cache.MARKER)
+                | {"inputs": {**INPUTS, "state": "earlier"}},
+            ),
+        ),
+    ),
+    "finished with changed files": ("army", _changed_files),
+    "table without its completion record": ("army", _without_completion),
+    "unfinished samples": ("army samples", _without_completion),
+    "samples with a manifest but no completion record": ("army samples", _with_manifest),
+    "a file where the folder belongs": ("army samples", _a_file),
+}
+
+
+@pytest.mark.parametrize("case", RECORD_CASES)
+def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case):
+    """`records.decide` repeats the rules of `rebuild_cache.complete` without its writes;
+    this holds the two together, run on copies of one folder."""
+    step, make = RECORD_CASES[case]
+    for side in ("plan", "rebuild"):
+        make(tmp_path / side / "out")
+    decision = plan.records.decide(step, tmp_path / "plan" / "out", INPUTS)
+    try:
+        reused = rebuild_cache.complete(
+            tmp_path / "rebuild" / "out", INPUTS, table=not step.endswith("samples")
+        )
+    except ValueError, OSError:
+        expected = {Action.REFUSE}
+    else:
+        expected = {Action.REUSE} if reused else {Action.RUN, Action.RESUME}
+    assert decision.action in expected

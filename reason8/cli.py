@@ -259,6 +259,17 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
         ],
     ),
     (
+        "workflow",
+        "the build from the re-simulated games to the bot folder",
+        [
+            (
+                "plan",
+                CommandTarget("reason8.workflow.plan"),
+                "print what a build would run and reuse, and check it can, changing nothing",
+            ),
+        ],
+    ),
+    (
         "policy",
         CommandTarget("reason8.policy.command"),
         "prepare, train and score the neural policy (ADR 0006)",

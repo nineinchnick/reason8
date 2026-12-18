@@ -421,6 +421,66 @@ harm. The sizes and times of each step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
 On 60 games the five steps took 25 minutes, each with one or two processes.
 
+## Planning a build
+
+Before a rebuild, and to see what a finished build would redo.
+`reason8 workflow plan` takes the options of `context rebuild` and plans that
+run, then the steps after it up to the bot folder. It changes nothing.
+
+```sh
+uv run reason8 workflow plan --memory 19 --workers 6
+uv run reason8 workflow plan --sample games.parquet --suffix=-sample   # a trial
+```
+
+Each step is `reuse`, `run`, `resume` or `refuse`, with the reason: which
+recorded input changed, or which leftover is in the way. `refuse` means that
+`context rebuild` would stop at the step. A step after a step that runs again
+runs too. If its output is still there, it is refused until it is moved aside.
+The plan reads the same `rebuild.json` records as the rebuild and the same
+fingerprints of the inputs. Of the tables it reads only small files: the
+games' `game` tables and the lists of games and players. With everything built
+and nothing changed it ends with `nothing to do`. It took 5 s for 100 games
+and 46 s for the 5,520 games of the rebuild of 2026-12-18, most of it reading
+each game's `game` table and hashing the unit files of 191 game versions, as
+the rebuild does. The steps after the samples (trainings, health report,
+exports, bot build) record no inputs yet. They are listed as
+`not tracked yet`, with their commands and what they read and write.
+
+For each step to build, it gives the processes `--memory` allows, the time,
+the memory, the most disk the step holds at once and what it leaves. A refused
+step counts as built once what is in its way is moved aside. The numbers are
+scaled by the number of games from the measured runs
+([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild),
+and the policy table of 5,520 games, which held 58 GB while it wrote 31 GB). A
+number nobody measured reads `unknown`. `+ main` marks a step whose own
+process was not measured. The decision and army tables' disk peaks were not
+measured either. They read as twice the size, marked `*`, because a table's
+parts stay on disk while its split files are written.
+
+It exits with 1, naming what failed, when:
+
+- a game version that the games' state names is not installed under
+  `data/bar`, or a file of its package is missing;
+- a re-simulated game lacks one of its state tables. With another
+  `--state-dir`, it also fails when the army table, which always reads
+  `data/state-v8`, would find fewer games there;
+- none of the re-simulated games has its replay in the parsed tables;
+- an input of a step to build is missing;
+- a step writes to `/mnt/wsl/reason8-data` while that disk is not mounted;
+- a disk would fall under its host's floor while the steps write. The floor is
+  the largest `disk_floor_gb` or `disk_stop_gb` in `data/jobs/hosts.toml` of
+  the paths on that disk, for the local host or `--host`. A path with a floor
+  that cannot be found fails too. A table is written into its `.building`
+  folder and the policy samples' saved steps into `data/scratch`. What is
+  written on `/` counts on `/mnt/c` too, where the Linux disk's file grows;
+- `context rebuild` would refuse a step. Besides the records it checks what
+  the rebuild checks before a step: the unit classes of the army table, the
+  players and saved steps of the policy samples, and the targets of the army
+  samples.
+
+A resumed step counts its whole size again, so the disk check is on the safe
+side then.
+
 ## Building the decision table
 
 After a batch of the context sample has played. The decision table joins every
