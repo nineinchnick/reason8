@@ -10,6 +10,7 @@
 
 #include "ArmyModel.h"
 #include "ArmyState.h"
+#include "EnemyUnits.h"
 #include "Governor.h"
 #include "LiveEntities.h"
 #include "Model.h"
@@ -139,6 +140,10 @@ public:
 	{
 		metalId = Engine()->getResourceByName(Id(), "Metal");
 		allyTeam = Engine()->Game_getMyAllyTeam(Id());
+		neutralListed = AlliancesAreMutual(Engine(), Id());
+		if (!neutralListed) {
+			Log("an alliance goes one way: the army's memory takes in no neutral enemy units");
+		}
 		answering = StartModel();
 		if (answering) {
 			eachSecond = network->EachSecond();
@@ -277,11 +282,16 @@ public:
 	/* The enemies the team remembers at `stateFrame` (the frame before `frame`), as the
 	 * army table's views have them, for the general: those that left sight or radar
 	 * since the last update are remembered from the frame before. */
-	std::vector<EnemyMemory::Remembered> Remembered(int frame, int stateFrame)
+	std::vector<EnemyMemory::Remembered> Remembered(int frame, int stateFrame, std::span<const int> friendly)
 	{
 		ApplyLeft(frame);
+		for (const int unitId : friendly) {
+			memory.Forget(unitId);
+		}
 		return memory.At(stateFrame);
 	}
+
+	void Forget(int unitId) { memory.Forget(unitId); }
 	bool Answering() const { return answering; }
 	bool Ready() const { return circuit->IsInitialized(); }
 	ArmyWorld* World() const { return world; }
@@ -455,13 +465,15 @@ public:
 		engine->Unit_getPos(Id(), enemyId, position);
 		const int defId = engine->Unit_getDef(Id(), enemyId);
 		const DefFacts* facts = defId >= 0 ? &FactsOf(defId) : nullptr;
-		if (facts != nullptr && facts->critter) {
+		if ((facts != nullptr && facts->critter) || IsGaiaInSight(engine, Id(), enemyId)) {
+			memory.Forget(enemyId);  // also a blip the team now sees is Gaia's
 			return;
 		}
 		if (memory.Dying(enemyId, frame)) {
 			return;  // a destroyed unit the engine has not deleted yet
 		}
-		const bool sighted = engine->Unit_getHealth(Id(), enemyId) >= 0.f;
+		// health does not tell sight: a crashing aircraft in sight has less than none
+		const bool sighted = InSight(engine, Id(), enemyId);
 		memory.Seen(enemyId, frame, position[0], position[2], sighted, defId, facts == nullptr || facts->moves);
 		// a sighting: enemy army entering sight or radar near the team's structures,
 		// when the team knows what it is
@@ -473,6 +485,19 @@ public:
 	}
 
 	void EnemyLeft() { enemyLeft = true; }
+
+	/* An enemy that became the team's or an ally's, taken or given, is no
+	 * enemy to remember: the engine lists it among the friendly units, and
+	 * does not tell the AI of its allies' gains. */
+	void ForgetFriendly()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		std::vector<int> ids(MAX_UNITS);
+		const int friendly = std::clamp(engine->getFriendlyUnits(Id(), ids.data(), MAX_UNITS), 0, MAX_UNITS);
+		for (int index = 0; index < friendly; ++index) {
+			memory.Forget(ids[index]);
+		}
+	}
 
 	/* Enemies left sight or radar: the memory has them from the frame before `frame`,
 	 * when the army model or the general reads it. */
@@ -669,11 +694,8 @@ private:
 
 	std::vector<int> EnemyIds() const
 	{
-		std::vector<int> ids(MAX_UNITS);
 		// getEnemyUnits lists the enemy in sight only; the samples have radar blips too
-		const int count = std::min(Engine()->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
-		ids.resize(std::max(count, 0));
-		return ids;
+		return EnemyUnitsInRadarAndLos(Engine(), Id(), MAX_UNITS, neutralListed);
 	}
 
 	std::vector<int> TeamIds() const
@@ -854,11 +876,15 @@ private:
 			present.insert(id);
 			float position[3];
 			engine->Unit_getPos(Id(), id, position);
-			const bool inSight = engine->Unit_getHealth(Id(), id) >= 0.f;
+			const bool inSight = InSight(engine, Id(), id);
 			const int defId = engine->Unit_getDef(Id(), id);
 			const DefFacts* facts = defId >= 0 ? &FactsOf(defId) : nullptr;
-			if ((facts != nullptr && facts->critter) || memory.Dying(id, frame)) {
-				continue;  // also a destroyed unit the engine still lists: no enemy any more
+			if ((facts != nullptr && facts->critter) || IsGaiaInSight(engine, Id(), id)) {
+				memory.Forget(id);  // Gaia's: a blip the team now sees as a ruin is no enemy
+				continue;
+			}
+			if (memory.Dying(id, frame)) {
+				continue;  // a destroyed unit the engine still lists: no enemy any more
 			}
 			memory.Seen(id, frame, position[0], position[2], inSight, defId, facts == nullptr || facts->moves);
 			radarPlaces[id] = {position[0], position[2]};
@@ -871,6 +897,7 @@ private:
 			}
 		}
 		memory.Present(present, frame);
+		ForgetFriendly();
 		if (!answering) {
 			memory.At(frame);  // forgets the mobile units gone for long, as the model's moments do
 		}
@@ -1982,6 +2009,7 @@ private:
 	bool eachSecond = false;  // it reads the entities of state format 8 (LiveEntities.h)
 	bool pinging = false;    // pings the team about big fights
 	bool general = false;    // the army's general has the army (army_control=general)
+	bool neutralListed = false;  // the enemy's neutral units too (AlliancesAreMutual)
 	int allyTeam = -1;
 	FightLedger ledger;
 	int lastPing = -1;  // the frame of the bot's last ping
@@ -2117,10 +2145,18 @@ void ArmyEnemyLeft(int skirmishAIId, int)
 	}
 }
 
-std::vector<EnemyMemory::Remembered> ArmyRemembered(int skirmishAIId, int frame, int stateFrame)
+std::vector<EnemyMemory::Remembered> ArmyRemembered(
+	int skirmishAIId, int frame, int stateFrame, std::span<const int> friendly)
 {
 	ArmyAnswers* answers = Find(skirmishAIId);
-	return answers == nullptr ? std::vector<EnemyMemory::Remembered>() : answers->Remembered(frame, stateFrame);
+	return answers == nullptr ? std::vector<EnemyMemory::Remembered>() : answers->Remembered(frame, stateFrame, friendly);
+}
+
+void ArmyForgetEnemy(int skirmishAIId, int unitId)
+{
+	if (ArmyAnswers* answers = Find(skirmishAIId)) {
+		answers->Forget(unitId);
+	}
 }
 
 void ArmyEnemyDestroyed(int skirmishAIId, int enemyId)

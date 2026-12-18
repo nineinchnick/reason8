@@ -28,6 +28,7 @@
 #include <iterator>
 #include <numeric>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace reason8 {
@@ -43,13 +44,15 @@ constexpr int POSITION_FRAMES = 30;
 constexpr float SPOT_RADIUS = 80.f;
 /* The engine goes on listing a destroyed unit until its death script ends, a
  * frame to a few seconds; a unit the team saw destroyed is left out for at
- * most this long (matching ArmyState.h's DYING_FRAMES). Its id cannot come
- * back sooner: the engine frees a unit's id only when its pool of 32,000 has
- * no other left. */
+ * most this long (matching ArmyState.h's DYING_FRAMES). The window is an
+ * approximation, not an engine guarantee: a new unit the engine gives the
+ * dead one's id within it stays hidden until the window ends, also when the
+ * id was out of the listings in between. */
 constexpr int DYING_FRAMES = 10 * 30;
 
 /* Units whose destruction event arrived, while the engine may still list them
- * in getTeamUnits, getFriendlyUnits or getEnemyUnitsInRadarAndLos. */
+ * in getTeamUnits, getFriendlyUnits, getEnemyUnitsInRadarAndLos or
+ * getNeutralUnits. */
 class DyingUnits {
 public:
 	void Destroyed(int unitId, int frame) { dying[unitId] = frame; }
@@ -70,6 +73,27 @@ public:
 			const auto& [unitId, destroyedAt] = entry;
 			return !listed.contains(unitId) || frame - destroyedAt > DYING_FRAMES;
 		});
+	}
+
+	/* The units of `listed` that are not dying at `frame`. The record ends with
+	 * its window only, not when a listing leaves the unit out: a listing follows
+	 * the team's sight and radar, and a unit that dies in sight can drop out of
+	 * them and come back while its death script runs. Within the window its id
+	 * is taken for the dead unit's (see DYING_FRAMES). */
+	std::vector<int> Living(std::vector<int> listed, int frame)
+	{
+		std::erase_if(dying, [frame](const auto& entry) { return frame - entry.second > DYING_FRAMES; });
+		if (dying.empty()) {
+			return listed;
+		}
+		std::erase_if(listed, [this, frame](int unitId) { return IsDying(unitId, frame); });
+		return listed;
+	}
+
+	/* Drops the records whose window had passed by `frame`. */
+	void Expire(int frame)
+	{
+		std::erase_if(dying, [frame](const auto& entry) { return frame - entry.second > DYING_FRAMES; });
 	}
 
 	std::size_t Size() const { return dying.size(); }
@@ -105,6 +129,17 @@ inline NeutralContact NeutralMapContact(int owner, int team, int gaia, bool dest
 		return NeutralContact::SKIP;
 	}
 	return owner < 0 ? NeutralContact::RADAR : NeutralContact::VISIBLE;
+}
+
+/* Whether a unit of the engine's neutral list belongs among the enemy the
+ * team has in sight or on radar. The engine lists its allies' neutral units
+ * whatever the team sees, so they are left out by the engine's own alliance
+ * (`ownerAllied`, Game_isAllied of the owner's ally team), and Gaia's in
+ * sight by their owner. A unit on radar only tells neither its owner (-1)
+ * nor its ally team: it stays, as an enemy blip does. */
+inline bool IsNeutralEnemy(bool ownerAllied, int owner, int gaia)
+{
+	return !ownerAllied && owner != gaia;
 }
 
 /* A unit as the team has it at the decision's state frame. */

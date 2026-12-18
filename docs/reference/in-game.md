@@ -1368,6 +1368,38 @@ as lost only when a weapon is named. The training counts it as lost when an
 enemy hit it in the 30 seconds before, as for a shot-down aircraft that
 crashes.
 
+BAR makes some units neutral that the team still sees: a nanoframe until 5% of
+its build, an aircraft while its plant builds it, a crashing aircraft and
+walls. The engine's enemy list leaves them out, so the general also reads the
+engine's list of neutral units the team has in sight or on radar, without its
+allies' and Gaia's. It takes from a unit's owner whether the unit is in sight,
+as the engine names the owner only then: a crashing aircraft in sight has
+negative health, like a blip on radar. That list holds what the team senses
+only when every alliance of the game goes both ways, as BAR's fixed teams do;
+otherwise the general reads no neutral units and says so in the engine log.
+
+One record decides which units are the enemy the general knows of
+(`EnemySightings.h`): the engine's events of sight, its listings, the look for
+sightings, the places of lines and snapshots and what the general reads of the
+army's memory all go through it. It refuses a unit the team saw destroyed, for
+ten seconds, though the engine lists it for some frames more and it may leave
+the team's sight and come back meanwhile, and a unit the team or its allies
+own. The ten seconds are an approximation: the engine does not promise to give
+the id to no other unit that soon. A new unit under it that stays in sight is
+entered at the first look after they pass. A unit leaves the record when the
+team sees it destroyed or when the team or an ally gains it, whether the
+engine tells the gain or the look at the friendly units finds it, up to a
+second late: its stretch of sight ends then, what was seen before stays, it
+counts as no sighting, and its place goes. A commander the team saw die, or
+that the team or an ally gained, is forgotten. When the army's memory hears
+that an enemy entered sight or radar, it forgets one the team sees to be
+Gaia's; it forgets a gained unit with the record. One the team gives back is
+entered again, at the place the team sees it.
+
+The general and the army's memory see only what the team sees when BARb's
+`cheating` option is off, which is the default. With it on, the engine lists
+every unit of the map and names every owner, so they see the whole map.
+
 Build examples from saved state in a fresh directory with
 `tools.army_general_data`. Use `--from-state DIR` to choose a frozen
 clean-games table. Each game records its extraction window, unit definitions,

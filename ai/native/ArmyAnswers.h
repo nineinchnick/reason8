@@ -38,6 +38,7 @@
 
 #include "ArmyState.h"
 
+#include <span>
 #include <vector>
 
 namespace circuit {
@@ -79,8 +80,13 @@ void StartArmy(circuit::CCircuitAI* circuit, ArmyWorld* world);
 void ArmyUpdate(int skirmishAIId, int frame);
 
 /* The enemies the team of the AI remembers at `stateFrame`, the frame before `frame`
- * (EnemyMemory::At); none when it follows no threats. */
-std::vector<EnemyMemory::Remembered> ArmyRemembered(int skirmishAIId, int frame, int stateFrame);
+ * (EnemyMemory::At), less `friendly`: the team's and its allies' units, among them
+ * enemies taken or given since the last snapshot; none when it follows no threats. */
+std::vector<EnemyMemory::Remembered> ArmyRemembered(
+	int skirmishAIId, int frame, int stateFrame, std::span<const int> friendly);
+
+/* A unit the AI's team received is no enemy to remember. */
+void ArmyForgetEnemy(int skirmishAIId, int unitId);
 
 /* The AI's events, before BARb handles them. */
 void ArmyUnitDamaged(int skirmishAIId, const SUnitDamagedEvent* event);

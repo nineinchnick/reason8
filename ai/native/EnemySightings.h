@@ -1,8 +1,14 @@
 /* Reason8: what the general's team saw of each enemy unit, apart from the
  * engine: the stretches it was in sight, the commanders where last seen, the
- * enemies a sighting counted, and each moving enemy's last place. The
- * controller reads the engine and hands this the facts, so the native tests
- * drive these rules as the controller does.
+ * enemies seen destroyed, the enemies a sighting counted, and each moving
+ * enemy's last place. The controller reads the engine and hands this the
+ * facts, so the native tests drive these rules as the controller does.
+ *
+ * This class alone decides which units are the enemy the team knows of. Every
+ * way in, the engine's events of sight and its listings, goes through Admits:
+ * no unit inside its destruction window, none the team or its allies own. Every
+ * way out, a destruction or a unit becoming the team's or an ally's, goes
+ * through Gone. The controller keeps no copy of either rule.
  *
  * GPL-2.0-or-later. */
 
@@ -10,16 +16,26 @@
 
 #include "ArmyState.h"
 #include "ControlInputs.h"
+#include "LiveEntities.h"
 
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace reason8 {
 
-/* The enemy's stretches of sight, the commanders, the counted and the places. */
+/* Why an enemy leaves what the team knows of the enemy. */
+enum class Departure {
+	destroyed,  // the team saw it destroyed
+	friendly,   // the team or an ally owns it now: given, captured or received
+};
+
+/* The enemy's stretches of sight, the commanders, the destroyed, the counted
+ * and the places. */
 class EnemySightings {
 public:
 	struct Stretch {
@@ -33,14 +49,46 @@ public:
 		float x = 0.f, z = 0.f;
 	};
 
-	/* An enemy came into the team's sight at (x, z): its stretch of sight
-	 * begins, and a commander is where it is seen. */
-	void Entered(int enemyId, int frame, float x, float z, int defId, bool commander)
+	/* Whether a unit the engine tells or lists as the enemy's at `frame` is
+	 * one: not a unit the team saw destroyed within its window, as the
+	 * training counts a unit until its destruction and the engine goes on
+	 * telling and listing a dying one, and not one the team or its allies own
+	 * now. */
+	bool Admits(int unitId, int frame) const { return !destroyed.IsDying(unitId, frame) && !friendly.contains(unitId); }
+
+	/* The units of an engine listing that Admits. The controller asks at the
+	 * engine's frame here and at the state frame, one earlier, elsewhere: a
+	 * record is dropped only a window after its own passed, so that no
+	 * question about an earlier frame finds it gone. */
+	std::vector<int> Admitted(std::vector<int> listed, int frame)
 	{
+		destroyed.Expire(frame - DYING_FRAMES);
+		std::erase_if(listed, [this, frame](int unitId) { return !Admits(unitId, frame); });
+		return listed;
+	}
+
+	/* An enemy came into the team's sight at (x, z): its stretch of sight
+	 * begins, and a commander is where it is seen. False for a unit Admits
+	 * refuses: the engine can tell a destroyed one coming into sight again
+	 * while its death script runs, and the training counts it no more. A
+	 * refused unit that stays in sight is Readmitted once Admits takes it. */
+	bool Entered(int enemyId, int frame, float x, float z, int defId, bool commander)
+	{
+		if (!Admits(enemyId, frame)) {
+			refused.insert(enemyId);
+			return false;
+		}
+		refused.erase(enemyId);
+		if (InSight(enemyId)) {
+			// the engine resets sight on a change of owner: a unit given from one
+			// enemy to another in sight comes into it again without leaving it
+			stretches[enemyId].back().until = frame;
+		}
 		stretches[enemyId].push_back({frame, std::numeric_limits<int>::max(), x, z, defId});
 		if (commander) {
 			commanders[enemyId] = {frame, true, x, z};
 		}
+		return true;
 	}
 
 	/* Whether the enemy's latest stretch of sight is still open. */
@@ -64,22 +112,85 @@ public:
 			seen->second.lastSeen = frame;
 		}
 		counted.erase(enemyId);
+		refused.erase(enemyId);
 	}
 
-	/* The team saw the enemy destroyed at `frame`: its place goes, and a
-	 * commander the team saw die is not remembered (08_knowledge.sql's
-	 * commander_cells). */
-	void Destroyed(int unitId, int frame)
+	/* The units Entered refused that Admits takes at `frame`, by id: a new unit
+	 * under the id of one destroyed within the window, or one an ally lost to
+	 * the enemy, that came into sight while refused. The engine tells their
+	 * coming into sight only once, so the controller enters them when it looks
+	 * at the enemy in sight. */
+	std::vector<int> Readmitted(int frame) const
 	{
+		std::vector<int> found;
+		for (const int unitId : refused) {
+			if (Admits(unitId, frame)) {
+				found.push_back(unitId);
+			}
+		}
+		std::ranges::sort(found);
+		return found;
+	}
+
+	/* The unit leaves what the team knows of the enemy at `frame`: its
+	 * stretch of sight ends there, and what was seen before stays, so the
+	 * enemy army of a moment ago still has it. The engine tells no leaving
+	 * sight for a unit that dies in it, nor for one that changes hands. Its
+	 * place and its sighting go. A commander the team saw die is not
+	 * remembered (08_knowledge.sql's commander_cells); one that becomes the
+	 * team's or an ally's is no enemy commander at all. */
+	void Gone(int unitId, int frame, Departure why)
+	{
+		Left(unitId, frame);
 		places.erase(unitId);
-		const auto found = commanders.find(unitId);
-		if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
-			commanders.erase(found);
+		switch (why) {
+			case Departure::destroyed: {
+				destroyed.Destroyed(unitId, frame);
+				const auto found = commanders.find(unitId);
+				if (found != commanders.end() && found->second.lastSeen >= frame - 1) {
+					commanders.erase(found);
+				}
+				break;
+			}
+			case Departure::friendly:
+				friendly.insert(unitId);
+				commanders.erase(unitId);
+				break;
 		}
 	}
 
-	/* Whether a sighting counts the enemy now: once a stretch of sight. */
-	bool CountSighting(int enemyId) { return counted.insert(enemyId).second; }
+	/* The team's and its allies' units now, from a look at them: each one not
+	 * yet known as theirs is Gone as friendly at `frame`, and a unit no longer
+	 * theirs can be the enemy's again. Returns the units that became theirs. A
+	 * gain the engine told (UnitChanged) is Gone at once; the look catches
+	 * the rest within a second, so the stretch of such a unit can run up to a
+	 * second past its change of hands. */
+	template <typename Units>
+	std::vector<int> Owned(const Units& units, int frame)
+	{
+		std::vector<int> gained;
+		std::unordered_set<int> now;
+		for (const int unitId : units) {
+			now.insert(unitId);
+			if (!friendly.contains(unitId)) {
+				Gone(unitId, frame, Departure::friendly);
+				gained.push_back(unitId);
+			}
+		}
+		friendly = std::move(now);
+		return gained;
+	}
+
+	/* A unit of the team's was given away or destroyed: its id can be the
+	 * enemy's again before the next look. */
+	void Disowned(int unitId) { friendly.erase(unitId); }
+
+	/* Whether a sighting counts the enemy now: once a stretch of sight, and
+	 * only a unit Admits. */
+	bool CountSighting(int enemyId, int frame)
+	{
+		return Admits(enemyId, frame) && counted.insert(enemyId).second;
+	}
 
 	bool Counted(int enemyId) const { return counted.contains(enemyId); }
 
@@ -87,6 +198,9 @@ public:
 	 * radar, where the export placed it; a commander in sight is there too. */
 	void Placed(int enemyId, const control::Sample& place)
 	{
+		if (!Admits(enemyId, place.frame)) {
+			return;
+		}
 		places[enemyId] = place;
 		const auto seen = commanders.find(enemyId);
 		if (seen != commanders.end() && seen->second.inSight) {
@@ -113,7 +227,10 @@ public:
 private:
 	std::unordered_map<int, std::vector<Stretch>> stretches;  // the enemy in sight lately
 	std::map<int, Commander> commanders;  // seen and not seen dying, by id: in order
+	DyingUnits destroyed;  // left out of every view, as the training counts a unit until its destruction
+	std::unordered_set<int> friendly;  // the team's and its allies' units: no enemy's
 	std::unordered_set<int> counted;  // enemies in sight a sighting looked at
+	std::unordered_set<int> refused;  // in sight since Entered refused them
 	std::unordered_map<int, control::Sample> places;
 };
 
