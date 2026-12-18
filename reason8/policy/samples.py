@@ -1377,7 +1377,7 @@ def write_part(
             np.save(file, array)
     for name, text in (texts or {}).items():
         (writing / name).write_text(text)
-    record_chunk(writing)
+    record_chunk(writing, destination=out)
     shutil.rmtree(out, ignore_errors=True)
     writing.rename(out)
 
