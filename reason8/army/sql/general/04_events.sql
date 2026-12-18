@@ -4,17 +4,67 @@
 -- `ping`: a teammate's ping (`pings`, joined as in `reason8.analysis.pings`), `help`
 -- when its label asks for help. `threat`: a threat of the player opens (the army
 -- table's threats, at their first event), `ally_threat` one of an ally, `big` either
--- one with at least `big_metal` of enemy army seen at its first event. `loss`: the
+-- one with at least `big_metal` of enemy army seen (`threat_sizes`). `loss`: the
 -- player loses an extractor or a builder. `sighting`: the team first sees enemy army
 -- (no scouts) in a cell. `arrival`: the player's army arrives in a cell
 -- (`03_snapshots.sql`).
+set variable step_frames = coalesce(getvariable('step_frames'), 0);
+
+-- How much enemy army the team had in sight around each threat. With ticks, at the
+-- threat's first event, as the army table measured it and today's library is checked.
+-- With steps, at the first step at or after the threat opens, where the player
+-- measures it live: every enemy army unit the team has in sight then, finished or not,
+-- within `threat_reach` of the threat's place (its first event's), so that the samples
+-- and the player count the same units at the same moment from the same point. The
+-- player learns that a threat is big at that step.
+create or replace temp table threat_sizes as
+with opened as (
+    select row_number() over () as threat, threat.team, team.ally_team, threat.x, threat.z,
+        (ceil(threat.frame / getvariable('step_frames')) * getvariable('step_frames'))::integer
+            as step_frame
+    from threats as threat
+    join teams as team using (team)
+    where getvariable('step_frames') > 0
+),
+seen as (
+    select opened.threat, life.metal,
+        placed_coordinate(position.frame, position.x, life.from_frame, life.created_x)
+            - opened.x as dx,
+        placed_coordinate(position.frame, position.z, life.from_frame, life.created_z)
+            - opened.z as dz
+    from opened
+    join sight_lines as sighting
+        on sighting.ally_team = opened.ally_team and sighting.in_sight
+        and sighting.from_frame <= opened.step_frame and opened.step_frame < sighting.until_frame
+    join general_lives as life
+        on life.unit_id = sighting.unit_id and life.is_army
+        and life.from_frame <= opened.step_frame and opened.step_frame < life.until_frame
+        and life.ally_team <> opened.ally_team and life.ally_team >= 0
+    asof left join enemy_positions as position
+        on position.unit_id = life.unit_id and position.from_frame = life.from_frame
+        and position.ally_team = opened.ally_team and position.in_sight
+        and position.frame <= opened.step_frame
+),
+sizes as (
+    select threat, sum(metal) as enemy_metal
+    from seen
+    where dx * dx + dz * dz <= getvariable('threat_reach') * getvariable('threat_reach')
+    group by threat
+)
+
+select team, frame, x, z, enemy_metal from threats where getvariable('step_frames') = 0
+union all
+select opened.team, opened.step_frame, opened.x, opened.z, coalesce(sizes.enemy_metal, 0)
+from opened
+left join sizes using (threat);
+
 create or replace temp table team_events as
 select ping.team as source_team, ping.frame, if(ping.help, 'help', 'ping') as kind, ping.x, ping.z
 from pings as ping
 union all
 select team, frame, 'threat', x, z from threats
 union all
-select team, frame, 'big', x, z from threats where enemy_metal >= getvariable('big_metal')
+select team, frame, 'big', x, z from threat_sizes where enemy_metal >= getvariable('big_metal')
 union all
 select hurt.team, hurt.frame, 'loss', hurt.x, hurt.z
 from hurt
