@@ -1189,11 +1189,16 @@ The inputs
   gestures) and kept group, the enemy in sight or radar, own units hurt in the
   last 30 s, the enemy seen before and not now at its last seen place
   (structures always, mobile units for 2 minutes, a unit's type only if it was
-  once in sight; not one the team saw destroyed, which the engine tells it of
-  an enemy in its sight or on its radar, and which the table does not remember
-  either), and the allies' army. Places are those of the state export's
-  snapshots, as for the policy; an enemy on radar only has no type, no health,
-  and the place radar shows. For a model of state format 8
+  once in sight, and then also once its place is forgotten, so that a unit
+  found again on radar and remembered is of the type the team saw, as the
+  table keeps a type for the unit's life; a unit that dies unseen passes its
+  type on to a new enemy unit under its id, and one an enemy gives another
+  enemy out of sight keeps its type, which the table, starting a new life at
+  the change of owner, does not; not one the team saw destroyed, which the
+  engine tells it of an enemy in its sight or on its radar, and which the
+  table does not remember either), and the allies' army. Places are those of
+  the state export's snapshots, as for the policy; an enemy on radar only has
+  no type, no health, and the place radar shows. For a model of state format 8
   ([By the model's state format](#the-entities)) units are placed each second,
   structures in sight have their health, the enemy is followed each second
   (where radar shows a blip and where a remembered enemy was last seen), and a
