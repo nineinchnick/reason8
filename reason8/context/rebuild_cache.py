@@ -33,14 +33,12 @@ def complete(output: Path, inputs: dict[str, str], *, table: bool) -> bool:
     return True
 
 
-def finish(
-    output: Path, inputs: dict[str, str], *, generated: dict[str, str] | None = None
-) -> None:
+def finish(output: Path, inputs: dict[str, str]) -> None:
     _check_inputs(output, inputs, _read(output / MARKER))
     manifest = _read(output / "manifest.json")
     if manifest.get("counts", {}).get("failed"):
         raise stale(output, "some games failed")
-    write_record(output / MARKER, {"inputs": inputs | (generated or {}), "files": _files(output)})
+    write_record(output / MARKER, {"inputs": inputs, "files": _files(output)})
 
 
 def record_chunk(directory: Path, *, destination: Path) -> None:

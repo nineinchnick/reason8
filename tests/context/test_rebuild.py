@@ -43,12 +43,16 @@ def pipeline(tmp_path, monkeypatch):
     synthetic.write_clean_games(clean.dataset_dir(), games)
     definition = rebuild.inputs_and_answers.InputsAndAnswers("t", [], "?", [], {}, {})
     monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
+    monkeypatch.setattr(rebuild.army_analysis.classes, "game_unit_defs", lambda directory, game: {})
     calls = {}
 
     def table(out, *args, workers, **settings):
         calls[out] = workers
         work = out.with_name(out.name + ".building")
-        games.with_columns(replay=pl.lit("game")).write_parquet(work / "games.parquet")
+        games.with_columns(replay=pl.lit("game"), game=pl.lit("version")).write_parquet(
+            work / "games.parquet"
+        )
+        pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(work / "unit_types.parquet")
         (work / "manifest.json").write_text("{}")
         work.rename(out)
 
@@ -141,7 +145,6 @@ def test_rebuild_rejects_missing_or_changed_files_even_with_a_manifest(pipeline,
         ("state-v8/date=unknown/game.events.parquet", "decisions"),
         ("state-v8/date=unknown/game.visibility.parquet", "policy"),
         ("state-v8/date=unknown/game.hits.parquet", "army"),
-        ("answering/unit_classes.parquet", "army"),
     ],
 )
 def test_new_source_files_invalidate_the_first_step_that_reads_them(
@@ -267,3 +270,29 @@ def test_policy_table_chunk_cannot_replace_another_game_range(tmp_path):
     moved = part.rename(part.with_name("part-8-8"))
     with pytest.raises(ValueError, match="incomplete or changed chunk"):
         rebuild_cache.check_chunk(moved)
+
+
+def test_first_army_build_can_resume_after_creating_classes(pipeline, monkeypatch, tmp_path):
+    args, paths, calls = pipeline
+    build = rebuild.army.build
+
+    def stop_after_classes(out, *, data, policy_dir, **kwargs):
+        rebuild.army_analysis.prepare_classes(data, policy_dir)
+        raise InterruptedError("before first chunk")
+
+    monkeypatch.setattr(rebuild.army, "build", stop_after_classes)
+    with pytest.raises(InterruptedError, match="before first chunk"):
+        rebuild.run(args)
+    classes = tmp_path / "answering" / "unit_classes.parquet"
+    assert classes.is_file()
+    calls.clear()
+    monkeypatch.setattr(rebuild.army, "build", build)
+    assert rebuild.run(args) == 0
+    assert list(calls) == [paths["army"], paths["army samples"]]
+
+    metadata = pl.read_parquet_metadata(classes)
+    pl.read_parquet(classes).with_columns(pl.lit(42.0).alias("range")).write_parquet(
+        classes, metadata={"reason8.classes": metadata["reason8.classes"]}
+    )
+    with pytest.raises(ValueError, match="changed rebuild inputs .*classes"):
+        rebuild.run(args)
