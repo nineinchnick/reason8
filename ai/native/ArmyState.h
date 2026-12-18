@@ -559,7 +559,10 @@ private:
  * (reason8.context.army_loader.ArmyGame.remembered): structures always (for a
  * model of state format 8, until the team sees their place without them:
  * ForgetGone), mobile units for REMEMBER_MOBILE; the type known if it was ever
- * in sight. One the team saw destroyed is not remembered (Destroyed). */
+ * in sight. The type outlasts the place: a unit the team once had in sight and
+ * finds again on radar after its place was forgotten is of the type it saw, as
+ * the table keeps the type for the unit's whole life. One the team saw
+ * destroyed is not remembered (Destroyed). */
 class EnemyMemory {
 public:
 	struct Remembered {
@@ -586,6 +589,16 @@ public:
 		if (inSight && defId >= 0) {
 			entry.defId = defId;
 			entry.moves = moves;
+			types[unitId] = {defId, moves};
+			return;
+		}
+		if (entry.defId >= 0) {
+			return;
+		}
+		const auto learned = types.find(unitId);
+		if (learned != types.end()) {
+			entry.defId = learned->second.defId;
+			entry.moves = learned->second.moves;
 		}
 	}
 
@@ -615,12 +628,17 @@ public:
 	void Destroyed(int unitId, int frame)
 	{
 		entries.erase(unitId);
+		types.erase(unitId);
 		dying[unitId] = frame;
 	}
 
 	/* Forgets a unit that is no enemy: one the team now sees is Gaia's, or one
 	 * that became its own or an ally's. */
-	void Forget(int unitId) { entries.erase(unitId); }
+	void Forget(int unitId)
+	{
+		entries.erase(unitId);
+		types.erase(unitId);
+	}
 
 	/* Whether the team saw the unit destroyed and the engine may still list it
 	 * at `frame`: not after DYING_FRAMES, when a unit under the id is taken
@@ -692,7 +710,18 @@ private:
 		int frame = 0;
 		int until = 0;
 	};
+	struct Type {
+		int defId = -1;
+		bool moves = true;
+	};
 	std::unordered_map<int, Entry> entries;
+	// the type of each enemy once in sight, kept when its place is forgotten, until the
+	// team sees it destroyed or it stops being an enemy. The table keeps a type for one
+	// life of a unit, and a life ends at a change of owner too, of which the engine
+	// tells the team nothing between two enemies. So the type passes on wrongly in two
+	// cases the library cannot tell: a unit that dies unseen and whose id the engine
+	// gives a new enemy unit, and a unit one enemy gives another out of sight
+	std::unordered_map<int, Type> types;
 	std::unordered_map<int, int> dying;  // seen destroyed, and perhaps still listed by the engine: the frame
 };
 
