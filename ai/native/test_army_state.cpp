@@ -225,6 +225,14 @@ void TestMemory()
 	memory.Present(std::set<int>{}, 170);
 	auto found = memory.At(200);
 	EXPECT(found.size() == 3);
+	// the units come by id, whatever order the memory took them in
+	EnemyMemory reversed;
+	for (const int unitId : {1, 2, 3}) {
+		reversed.Seen(unitId, 100, 10.f, 20.f, true, 7, true);
+	}
+	reversed.Present(std::set<int>{}, 110);
+	const auto ordered = reversed.At(200);
+	EXPECT(ordered.size() == 3 && ordered[0].unitId == 1 && ordered[1].unitId == 2 && ordered[2].unitId == 3);
 	for (const auto& enemy : found) {
 		if (enemy.unitId == 1) EXPECT(enemy.defId == 7 && enemy.until == 160 && enemy.x == 10.f);
 		if (enemy.unitId == 2) EXPECT(enemy.defId == -1 && enemy.moves);

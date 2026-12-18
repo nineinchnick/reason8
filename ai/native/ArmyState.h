@@ -656,7 +656,8 @@ public:
 		return true;
 	}
 
-	/* The enemies remembered at `frame`. */
+	/* The enemies remembered at `frame`, by unit id: the same memory gives the
+	 * same list whatever order its units came in. */
 	std::vector<Remembered> At(int frame)
 	{
 		std::vector<Remembered> found;
@@ -671,6 +672,7 @@ public:
 			}
 			++entry;
 		}
+		std::ranges::sort(found, {}, &Remembered::unitId);
 		return found;
 	}
 
