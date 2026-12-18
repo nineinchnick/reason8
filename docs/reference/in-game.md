@@ -1362,6 +1362,15 @@ as lost only when a weapon is named. The training counts it as lost when an
 enemy hit it in the 30 seconds before, as for a shot-down aircraft that
 crashes.
 
+The engine's interface for AIs no longer lists an aircraft that is shot down
+and falls, while the export keeps it in sight until it hits the ground, up to
+about four seconds later. The library remembers it at its last place for that
+time, where the training has it in sight. In ten 10-minute games on Supreme
+Isthmus and All That Glitters, 0.0-0.65% of the enemy units either side held
+at the general's moments were in sight for the export and remembered by the
+library; on one game, 116 of 124 such units were destroyed within five
+seconds, mostly bombers and fighters.
+
 Build examples in a fresh directory with `tools.army_general_data`. Packing
 checks that the extraction window and unit classes match across games.
 Training checks the unit classes again when resuming from a checkpoint.
