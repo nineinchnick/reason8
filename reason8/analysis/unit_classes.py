@@ -124,14 +124,18 @@ def _weapons(unit: UnitDef) -> list[Mapping]:
 
 
 def _is_interceptor(weapon: Mapping) -> bool:
-    interceptor = weapon.get("interceptor")
-    if isinstance(interceptor, bool):
-        return interceptor
-    if isinstance(interceptor, int | float):
-        return int(interceptor) != 0
-    if isinstance(interceptor, str):
+    return _is_set(weapon.get("interceptor"))
+
+
+def _is_set(flag) -> bool:
+    """A flag of a unit file as Lua writes it: a boolean, a number or a numeral."""
+    if isinstance(flag, bool):
+        return flag
+    if isinstance(flag, int | float):
+        return int(flag) != 0
+    if isinstance(flag, str):
         try:
-            return int(interceptor, 0) != 0
+            return int(flag, 0) != 0
         except ValueError:
             return False
     return False
