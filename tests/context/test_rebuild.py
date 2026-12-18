@@ -352,3 +352,21 @@ def test_rebuild_checks_which_package_supplies_the_selected_game(pipeline, insta
     versions.write_bytes(gzip.compress(b"tag,ffff,,Selected\n"))
     with pytest.raises(ValueError, match="packages"):
         rebuild.run(args)
+
+
+def test_army_chunk_cannot_replace_another_game_range(pipeline, monkeypatch):
+    args, paths, _ = pipeline
+    args.only = "policy"
+    rebuild.run(args)
+    tables = paths["policy"]
+    classes = rebuild.army_analysis.prepare_classes(rebuild.data_dir(), tables)
+    assert not rebuild_cache.complete(
+        paths["army"], rebuild.army_inputs(tables, classes), table=True
+    )
+    parts = paths["army"].with_name(paths["army"].name + ".building") / "parts"
+    parts.mkdir()
+    monkeypatch.setattr(rebuild.army, "game_tables", lambda row, settings: {})
+    rebuild.army._chunk(parts / "8-8", [{"match_id": 8}], {})
+    (parts / "8-8").rename(parts / "7-7")
+    with pytest.raises(ValueError, match="incomplete or changed chunk"):
+        rebuild.rebuild_army(args, lambda message: None)

@@ -172,6 +172,7 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
         for chunk in out.with_name(out.name + ".building").glob("parts/*"):
             if chunk.name.endswith(".tmp"):
                 continue
+            check_chunk(chunk)
             failed = chunk / "failed.json"
             if not failed.is_file() or json.loads(failed.read_text()) != []:
                 raise stale(chunk, "incomplete army chunk")
