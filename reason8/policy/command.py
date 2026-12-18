@@ -196,6 +196,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         trainer.add_argument(
             option, type=float, default=None, help=f"share hidden in training: {hidden}"
         )
+    trainer.add_argument(
+        "--facing-weight",
+        type=float,
+        default=None,
+        help="how much the facing of buildings counts in the loss (default 1)",
+    )
     trainer.add_argument("--seed", type=int, default=None)
     trainer.add_argument(
         "--arm",
@@ -313,6 +319,7 @@ def run(args: argparse.Namespace) -> int:
             ("attention_dropout", "attention_dropout"),
             ("entity_dropout", "entity_dropout"),
             ("group_dropout", "group_dropout"),
+            ("facing_weight", "facing_weight"),
         ):
             value = getattr(args, option)
             if value is not None:

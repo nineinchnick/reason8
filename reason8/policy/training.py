@@ -120,6 +120,9 @@ class Config:
     attention_dropout: float = 0.0
     entity_dropout: float = 0.0
     group_dropout: float = 0.0
+    #: How much the facing of buildings counts in the loss, against 1 for each other
+    #: answer: at 1 the shared layers learn the training games' facings by heart.
+    facing_weight: float = 1.0
 
     def regularisation(self) -> network.Regularisation:
         return network.Regularisation(
@@ -156,6 +159,8 @@ class Config:
         for name in ("dropout", "attention_dropout", "entity_dropout", "group_dropout"):
             if document[name] == 0.0:
                 del document[name]
+        if self.facing_weight == 1.0:
+            del document["facing_weight"]
         return document
 
 
@@ -648,6 +653,7 @@ def combine_losses(
     found: Mapping[str, HeadLoss],
     weighting: str = "uniform",
     kl_weight: float = 0.0,
+    facing_weight: float = 1.0,
 ) -> torch.Tensor:
     """Combine per-head mean losses into one scalar training loss.
 
@@ -656,9 +662,14 @@ def combine_losses(
     with only a few examples in a batch do not inject gradient spikes equal to
     a full batch of ``what`` orders. ``"sqrt"`` weights by ``sqrt(count / what_count)``
     as an intermediate compromise. If ``"kl"`` is present and ``kl_weight > 0``,
-    adds ``kl_weight * kl`` on top of the combined prediction loss.
+    adds ``kl_weight * kl`` on top of the combined prediction loss. The facing's loss
+    counts `facing_weight` times on top of the weighting.
     """
-    head_items = [(head, (loss.mean, loss.count)) for head, loss in found.items() if head != "kl"]
+    head_items = [
+        (head, (loss.mean * facing_weight if head == "facing" else loss.mean, loss.count))
+        for head, loss in found.items()
+        if head != "kl"
+    ]
     if weighting == "uniform":
         total = sum(value for _, (value, _) in head_items)
     elif weighting == "frequency":
@@ -977,7 +988,12 @@ def train(
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
             found = losses(active_model, batch, masks, anchor_model=active_anchor)
-        loss = combine_losses(found, config.loss_weighting, kl_weight=config.kl_weight)
+        loss = combine_losses(
+            found,
+            config.loss_weighting,
+            kl_weight=config.kl_weight,
+            facing_weight=config.facing_weight,
+        )
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
