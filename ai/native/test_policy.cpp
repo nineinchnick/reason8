@@ -250,7 +250,9 @@ void Compare(const std::string& what, const std::vector<float>& found, const Jso
 	}
 	for (Json::ArrayIndex index = 0; index < expected.size(); ++index) {
 		const double wanted = expected[index].asDouble();
-		if (std::fabs(found[index] - wanted) > tolerance * std::max(1.0, std::fabs(wanted))) {
+		// asked as "close enough", which is false for NaN, so that a NaN fails
+		const bool close = std::fabs(found[index] - wanted) <= tolerance * std::max(1.0, std::fabs(wanted));
+		if (!close) {
 			Fail(what + "[" + std::to_string(index) + "]: " + std::to_string(found[index]) + ", expected "
 				+ std::to_string(wanted));
 			return;
