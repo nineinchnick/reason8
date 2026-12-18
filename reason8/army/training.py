@@ -35,6 +35,7 @@ from reason8.openings.dataset import _code_version
 from reason8.policy.training import (
     LOSS_WEIGHTINGS,
     PREFETCH_DEPTH,
+    HeadLoss,
     PinnedBatchPool,
     _binary_cross_entropy,
     _cross_entropy,
@@ -237,9 +238,7 @@ def moving(batch: Mapping[str, torch.Tensor]) -> torch.Tensor:
     return found
 
 
-def losses(
-    model: network.ArmyModel, batch: Mapping[str, torch.Tensor]
-) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+def losses(model: network.ArmyModel, batch: Mapping[str, torch.Tensor]) -> dict[str, HeadLoss]:
     """The mean loss of each head over the samples it applies to, and their number."""
     out = model(batch)
     is_moving = moving(batch)
@@ -250,9 +249,11 @@ def losses(
     moved = is_moving & (batch["true_units"] > 0)
     present = batch["army_mask"] & moved.unsqueeze(-1)
     present &= batch["army_given"] == 0
-    units_loss, present_count = _binary_cross_entropy(out["units"], batch["army_chosen"], present)
+    units_loss, present_count, _ = _binary_cross_entropy(
+        out["units"], batch["army_chosen"], present
+    )
     units_count = torch.where(present_count > 0, moved.sum(), torch.zeros_like(present_count))
-    found["units"] = (units_loss, units_count)
+    found["units"] = HeadLoss(units_loss, units_count, units_count.float())
     place = torch.stack([batch["place_dx"], batch["place_dz"]], dim=-1).float()
     anchor, cell = network.place_labels(out["anchor_places"], out["anchor_valid"], place)
     placed = is_moving & (batch["has_place"] > 0) & (anchor >= 0)
@@ -291,7 +292,7 @@ def evaluate_losses(
     )
     with torch.no_grad(), autocast(device):
         for cpu in source:
-            for head, (value, count) in losses(model, to_device(cpu, device)).items():
+            for head, (value, count, _) in losses(model, to_device(cpu, device)).items():
                 weighted = value.detach() * count
                 sums[head] = sums[head] + weighted if head in sums else weighted
                 counts[head] = counts[head] + count if head in counts else count.clone()
@@ -423,7 +424,7 @@ def train(
         scheduler.step()
         step += 1
         window_steps += 1
-        for head, (value, _) in found.items():
+        for head, (value, _, _) in found.items():
             detached = value.detach()
             if head in running:
                 running[head].add_(detached)

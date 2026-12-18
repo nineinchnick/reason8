@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -348,12 +348,22 @@ def target_groups(kind: torch.Tensor, units: int, total: int) -> torch.Tensor:
     )
 
 
+class HeadLoss(NamedTuple):
+    """A head's loss on a batch: its `mean` over the orders it applies to, weighted, their
+    `count`, and the `weight` the mean is taken over (the count when unweighted), by which
+    the means of several batches are averaged."""
+
+    mean: torch.Tensor
+    count: torch.Tensor
+    weight: torch.Tensor
+
+
 def _cross_entropy(
     logits: torch.Tensor,
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> HeadLoss:
     count = where.sum()
     masked_labels = torch.where(where, labels.long(), -100)
     if weights is None:
@@ -363,15 +373,22 @@ def _cross_entropy(
             ignore_index=-100,
             reduction="sum",
         )
-        return total / count.clamp(min=1), count
+        return HeadLoss(total / count.clamp(min=1), count, count.float())
     per_item = functional.cross_entropy(
         logits.reshape(-1, logits.shape[-1]).float(),
         masked_labels.reshape(-1),
         ignore_index=-100,
         reduction="none",
     ).reshape(where.shape)
+    return _weighted(per_item, where, weights, count)
+
+
+def _weighted(
+    per_item: torch.Tensor, where: torch.Tensor, weights: torch.Tensor, count: torch.Tensor
+) -> HeadLoss:
     effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+    total = effective.sum()
+    return HeadLoss((per_item * effective).sum() / total.clamp(min=1e-8), count, total)
 
 
 def _binary_cross_entropy(
@@ -379,7 +396,7 @@ def _binary_cross_entropy(
     labels: torch.Tensor,
     where: torch.Tensor,
     weights: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> HeadLoss:
     count = where.sum()
     safe_logits = torch.where(where, logits.float(), torch.zeros_like(logits, dtype=torch.float32))
     safe_labels = torch.where(where, labels.float(), torch.zeros_like(labels, dtype=torch.float32))
@@ -387,9 +404,8 @@ def _binary_cross_entropy(
         safe_logits, safe_labels, reduction="none"
     )
     if weights is None:
-        return (per_item * where.float()).sum() / count.clamp(min=1), count
-    effective = torch.where(where, weights.float(), torch.zeros_like(weights, dtype=torch.float32))
-    return (per_item * effective).sum() / effective.sum().clamp(min=1e-8), count
+        return HeadLoss((per_item * where.float()).sum() / count.clamp(min=1), count, count.float())
+    return _weighted(per_item, where, weights, count)
 
 
 def _kl_divergence(
@@ -397,7 +413,7 @@ def _kl_divergence(
     anchor_logits: torch.Tensor,
     allowed: torch.Tensor,
     where: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> HeadLoss:
     """Forward KL(p_anchor || p_current) on masked ``what`` logits, uniformly over valid orders."""
     count = where.sum()
     masked_current = current_logits.float().masked_fill(~allowed, network.NEGATIVE)
@@ -407,7 +423,7 @@ def _kl_divergence(
     p_anchor = torch.where(allowed, log_p_anchor.exp(), torch.zeros_like(log_p_anchor))
     diff = torch.where(allowed, log_p_anchor - log_p_current, torch.zeros_like(log_p_anchor))
     per_order = (p_anchor * diff).sum(dim=-1)
-    return (per_order * where.float()).sum() / count.clamp(min=1), count
+    return HeadLoss((per_order * where.float()).sum() / count.clamp(min=1), count, count.float())
 
 
 def losses(
@@ -415,7 +431,7 @@ def losses(
     batch: Mapping[str, torch.Tensor],
     masks: torch.Tensor,
     anchor_model: network.Policy | None = None,
-) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+) -> dict[str, HeadLoss]:
     """The mean loss of each head over the orders it applies to, and their number."""
     out = model(batch)
     order_weights = batch.get("order_weights")
@@ -458,7 +474,7 @@ def losses(
 
 
 def combine_losses(
-    found: Mapping[str, tuple[torch.Tensor, torch.Tensor]],
+    found: Mapping[str, HeadLoss],
     weighting: str = "uniform",
     kl_weight: float = 0.0,
 ) -> torch.Tensor:
@@ -471,19 +487,19 @@ def combine_losses(
     as an intermediate compromise. If ``"kl"`` is present and ``kl_weight > 0``,
     adds ``kl_weight * kl`` on top of the combined prediction loss.
     """
-    head_items = [(head, pair) for head, pair in found.items() if head != "kl"]
+    head_items = [(head, (loss.mean, loss.count)) for head, loss in found.items() if head != "kl"]
     if weighting == "uniform":
         total = sum(value for _, (value, _) in head_items)
     elif weighting == "frequency":
-        base = found["what"][1].clamp(min=1).float()
+        base = found["what"].count.clamp(min=1).float()
         total = sum(value * (count.float() / base) for _, (value, count) in head_items)
     elif weighting == "sqrt":
-        base = found["what"][1].clamp(min=1).float()
+        base = found["what"].count.clamp(min=1).float()
         total = sum(value * torch.sqrt(count.float() / base) for _, (value, count) in head_items)
     else:
         raise ValueError(f"unknown loss_weighting {weighting!r}; expected one of {LOSS_WEIGHTINGS}")
     if "kl" in found and kl_weight > 0.0:
-        total = total + kl_weight * found["kl"][0]
+        total = total + kl_weight * found["kl"].mean
     return total
 
 
@@ -537,10 +553,12 @@ def evaluate_losses(
     cached_batches: Sequence[Mapping[str, torch.Tensor]] | None = None,
     anchor_model: network.Policy | None = None,
 ) -> dict[str, float]:
-    """The mean loss of each head on `parts`, with the whole strategy shown."""
+    """The mean loss of each head on `parts`, with the whole strategy shown: each batch's
+    mean counts by the weight it is taken over (`HeadLoss`), so that the result does not
+    depend on how the samples are split into batches."""
     model.eval()
     sums: dict[str, torch.Tensor] = {}
-    counts: dict[str, torch.Tensor] = {}
+    weights: dict[str, torch.Tensor] = {}
     generator = np.random.default_rng(0)
     source = (
         cached_batches
@@ -555,12 +573,12 @@ def evaluate_losses(
                 masks,
                 anchor_model=anchor_model,
             )
-            for head, (value, count) in found.items():
-                weighted = value.detach() * count
+            for head, loss in found.items():
+                weighted = loss.mean.detach().float() * loss.weight
                 sums[head] = sums[head] + weighted if head in sums else weighted
-                counts[head] = counts[head] + count if head in counts else count.clone()
+                weights[head] = weights[head] + loss.weight if head in weights else loss.weight
     model.train()
-    per_head = {head: sums[head].item() / max(int(counts[head].item()), 1) for head in sums}
+    per_head = {head: sums[head].item() / max(weights[head].item(), 1e-8) for head in sums}
     per_head["total"] = sum(value for head, value in per_head.items() if head != "kl")
     return per_head
 
@@ -772,8 +790,8 @@ def train(
         scheduler.step()
         step += 1
         window_steps += 1
-        for head, (value, _) in found.items():
-            detached = value.detach()
+        for head, loss in found.items():
+            detached = loss.mean.detach()
             if head in running:
                 running[head].add_(detached)
             else:
