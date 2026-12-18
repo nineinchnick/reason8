@@ -7,6 +7,7 @@ lists its files, and ``pool/`` holds their content.
 
 from __future__ import annotations
 
+import functools
 import gzip
 from pathlib import Path
 
@@ -61,5 +62,15 @@ def read_package(data_dir: Path, package: Path, prefix: str) -> dict[str, bytes]
         offset += 1 + name_length + 16 + 4 + 4
         if name.lower().startswith(prefix):
             pooled = data_dir / "pool" / digest[:2] / f"{digest[2:]}.gz"
-            files[name[len(prefix) :]] = gzip.decompress(pooled.read_bytes())
+            found = pooled.stat()
+            times = (found.st_mtime_ns, found.st_ctime_ns)
+            files[name[len(prefix) :]] = _pooled(pooled, found.st_size, *times)
     return files
+
+
+# Versions share most of their files: the unit files of 191 versions are 186,423 entries of
+# 3,053 pooled files. The size and times in the key let a file replaced in place be read
+# again, even with its modification time put back.
+@functools.lru_cache(maxsize=8192)
+def _pooled(path: Path, size: int, modified_ns: int, changed_ns: int) -> bytes:
+    return gzip.decompress(path.read_bytes())
