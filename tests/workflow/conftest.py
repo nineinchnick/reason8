@@ -17,6 +17,7 @@ def data(pipeline, tmp_path):  # noqa: F811
     """A data directory with every input the steps need, each step not built yet."""
     args, paths, calls = pipeline
     args.host = None
+    args.no_cache = False
     for relative in (
         "models/whole_game/inputs_and_answers_v2.json",
         "datasets/openings_v2/manifest.json",

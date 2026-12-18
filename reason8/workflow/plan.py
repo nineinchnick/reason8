@@ -1,4 +1,5 @@
-"""Print what a build from the re-simulated games would do, and change nothing.
+"""Print what a build from the re-simulated games would do, and change nothing but the
+plan's own cache.
 
 Usage::
 
@@ -21,6 +22,9 @@ the rebuild would stop at a step, naming the step or the thing that failed.
 
 It compares records and file times only, and reads no table but the small ones the
 records are made from: with everything built and nothing changed it says "nothing to do".
+It writes nothing but its own cache (`reason8.workflow.cache`), which keeps what it read
+of the games' state, the game versions and the replay tables for the next plan;
+``--no-cache`` reads everything again. While it works it says on stderr what it reads.
 The steps after the samples record no inputs yet: they are listed as "not tracked yet",
 with what they read and write.
 """
@@ -49,7 +53,7 @@ from reason8.openings import dataset as openings
 from reason8.paths import data_dir
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
-from reason8.workflow import checks, records
+from reason8.workflow import cache, checks, records
 from reason8.workflow.chain import POLICY_STEPS, REBUILD_STEPS, Measured, Step, chain
 from reason8.workflow.records import Action, Decision
 
@@ -94,16 +98,32 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="the host whose disk floors to keep, from <data>/jobs/hosts.toml "
         "(default: the one run locally)",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="read every input again, not what the last plan kept, and keep it anew",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
-    plan = make_plan(args)
+    progress = cache.Progress()
+    kept = cache.PlanCache(cache.directory(), progress, refresh=args.no_cache)
+    with cache.lent(kept):
+        plan = make_plan(args, progress=progress, kept=kept)
+    kept.save()
     print(render(plan, seconds=time.monotonic() - started))
     return 1 if plan.failed else 0
 
 
-def make_plan(args: argparse.Namespace) -> Plan:
+def make_plan(
+    args: argparse.Namespace,
+    *,
+    progress: cache.Progress | None = None,
+    kept: cache.PlanCache | None = None,
+) -> Plan:
+    """The plan; with `kept` lent to the rebuild's code (`cache.lent`), from its cache."""
+    progress = progress or cache.Progress()
     outputs = rebuild.names(args.suffix)
     definition = args.inputs or inputs_and_answers.default_path()
     steps = chain(outputs, sample=args.sample, states=args.state_dir, inputs=definition)
@@ -119,16 +139,19 @@ def make_plan(args: argparse.Namespace) -> Plan:
     replays = sample["replay_file_name"].str.strip_suffix(".sdfz")
     states = decision_table.game_states(args.state_dir, replays)
     found.extend(_state_checks(args, replays, army="army" in in_run))
-    found.append(checks.game_versions(data_dir() / "bar", states))
-    parsed = replay_tables.open_source(
-        replay_tables.tables_dir(),
-        replays=states["replay"],
-        tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
-        log=lambda message: None,
-    ).stored
+    with progress.part(f"game versions of {states['game'].n_unique():,} game names"):
+        found.append(checks.game_versions(data_dir() / "bar", states))
+    tables = replay_tables.tables_dir()
+    with kept.replay_days(tables) if kept else progress.part(f"replay tables in {tables}"):
+        parsed = replay_tables.open_source(
+            tables,
+            replays=states["replay"],
+            tables=(replay_tables.COMMANDS, replay_tables.SELECTIONS),
+            log=lambda message: None,
+        ).stored
     found.append(checks.replays_parsed(set(states["replay"]), parsed))
     if args.sample.is_file():
-        decisions = _decide(args, outputs, sample, steps, in_run)
+        decisions = _decide(args, outputs, sample, steps, in_run, progress)
     else:
         decisions = {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
     for step in REBUILD_STEPS:
@@ -249,6 +272,7 @@ def _decide(
     sample: pl.DataFrame,
     steps: list[Step],
     in_run: list[str],
+    progress: cache.Progress,
 ) -> dict[str, Decision]:
     inputs: dict[str, Callable[[], dict[str, str]]] = {
         "decisions": lambda: rebuild.decision_inputs(args, sample),
@@ -268,11 +292,12 @@ def _decide(
         if step == "army" and (refused := _classes_problem(outputs)):
             decisions[step] = refused
             continue
-        try:
-            decision = records.decide(step, outputs[step], inputs[step]())
-        except FileNotFoundError as error:
-            decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
-        decisions[step] = _checked(step, outputs, decision)
+        with progress.part(f"inputs and records of the {titles[step]}"):
+            try:
+                decision = records.decide(step, outputs[step], inputs[step]())
+            except FileNotFoundError as error:
+                decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
+            decisions[step] = _checked(step, outputs, decision)
     return decisions
 
 
