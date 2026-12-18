@@ -232,8 +232,38 @@ def test_rebuild_refuses_an_incomplete_policy_timeline(pipeline, tmp_path):
     part.mkdir(parents=True)
     (part / "rows.parquet").touch()
     (part / "units.parquet").touch()
-    rebuild_cache.record_chunk(part)
+    rebuild_cache.record_chunk(part, destination=part)
     (part / "units.parquet").unlink()
     with pytest.raises(ValueError, match="incomplete or changed chunk"):
         rebuild.run(args)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("split", "name"),
+    [
+        ("validation", "part-validation-000000"),
+        ("validation", "part-train-000000"),
+        ("train", "part-train-000025"),
+    ],
+)
+def test_sample_chunk_must_stay_in_its_split_and_slot(tmp_path, split, name):
+    assert not rebuild_cache.complete(tmp_path, {}, table=False)
+    part = tmp_path / "train" / "part-train-000000"
+    rebuild.policy_samples.write_part(part, {rebuild.policy_samples.LAST_ARRAY: np.arange(2)})
+    rebuild._check_samples(tmp_path)
+    moved = tmp_path / split / name
+    moved.parent.mkdir(exist_ok=True)
+    part.rename(moved)
+    with pytest.raises(ValueError, match="incomplete or changed chunk"):
+        rebuild._check_samples(tmp_path)
+
+
+def test_policy_table_chunk_cannot_replace_another_game_range(tmp_path):
+    part = tmp_path / "parts" / "part-7-7"
+    part.mkdir(parents=True)
+    rebuild_cache.write_record(tmp_path / rebuild_cache.MARKER, {"inputs": {}})
+    rebuild_cache.record_chunk(part, destination=part)
+    moved = part.rename(part.with_name("part-8-8"))
+    with pytest.raises(ValueError, match="incomplete or changed chunk"):
+        rebuild_cache.check_chunk(moved)

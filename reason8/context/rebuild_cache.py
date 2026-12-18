@@ -43,21 +43,22 @@ def finish(
     write_record(output / MARKER, {"inputs": inputs | (generated or {}), "files": _files(output)})
 
 
-def record_chunk(directory: Path) -> None:
+def record_chunk(directory: Path, *, destination: Path) -> None:
     # Each worker publishes the record with its directory in one rename.
     root = directory.parent.parent
     if (root / MARKER).is_file():
-        write_record(directory / MARKER, _chunk_record(directory))
+        write_record(directory / MARKER, _chunk_record(directory, destination))
 
 
 def check_chunk(directory: Path) -> None:
-    if _read(directory / MARKER) != _chunk_record(directory):
+    if _read(directory / MARKER) != _chunk_record(directory, directory):
         raise stale(directory, "incomplete or changed chunk")
 
 
-def _chunk_record(directory: Path) -> dict[str, str]:
+def _chunk_record(directory: Path, destination: Path) -> dict[str, str]:
     root = directory.parent.parent
     return {
+        "destination": destination.relative_to(root).as_posix(),
         "build": fingerprint([root / MARKER, root / "inputs.json"], contents=True),
         "files": _files(directory),
     }
