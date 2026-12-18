@@ -13,7 +13,9 @@
  *
  * GPL-2.0-or-later. */
 
+#include "ArmyState.h"
 #include "GeneralInputs.h"
+#include "SightMap.h"
 #include "OnnxModel.h"
 #include "Sha256.h"
 
@@ -27,6 +29,8 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -469,6 +473,219 @@ void TestCoverage()
 	EXPECT(tall.SeenNear(one, 512.f, 1450.f, 40.f, CLEAR_FRAMES) < 0. && Near(tall.Cells(one).inSight[0], 1.));
 }
 
+void TestStructuresGoneBySquare()
+{
+	Coverage coverage;
+	coverage.Size(2048.f, 2048.f);  // squares of 32
+	EXPECT(!coverage.InSight(40.f, 40.f));  // before the first sample
+	std::vector<bool> oneSquare(coverage.Squares(), false);
+	oneSquare[64 + 2] = true;  // x from 64 to 96, z from 32 to 64
+	const std::vector<bool> none(coverage.Squares(), false);
+	coverage.Sample(150, oneSquare);
+	EXPECT(coverage.InSight(64.f, 32.f) && coverage.InSight(95.9f, 63.9f));
+	EXPECT(!coverage.InSight(63.9f, 40.f) && !coverage.InSight(96.f, 40.f) && !coverage.InSight(40.f, 70.f));
+	EXPECT(!coverage.InSight(-1.f, 40.f) && !coverage.InSight(40.f, 2048.f));
+	// the army's memory forgets at each whole snapshot, a coverage sample, what left
+	// sight before it and stands in a square in sight, on ground in sight
+	// (ArmyAnswers::Snapshot)
+	const auto sample = [&](reason8::EnemyMemory& memory, int frame, const std::vector<bool>& seen,
+							bool placeSeen = true) {
+		coverage.Sample(frame, seen);
+		reason8::ForgetGoneInSight(memory, coverage, [placeSeen](float, float, int, bool) { return placeSeen; });
+	};
+	const auto standing = [](reason8::EnemyMemory& memory, int unitId, int frame) {
+		return std::ranges::any_of(memory.At(frame), [unitId](const auto& enemy) { return enemy.unitId == unitId; });
+	};
+	// destroyed out of sight: forgotten at the first sample with its square in sight,
+	// as the tables forget it, and not one that left sight at that very frame
+	reason8::EnemyMemory memory;
+	memory.Seen(1, 100, 70.f, 40.f, true, 9, false);
+	memory.Seen(2, 100, 80.f, 50.f, true, 9, false);
+	memory.Present(std::set<int>{1, 2}, 100);
+	memory.Present(std::set<int>{2}, 200);
+	sample(memory, 300, none);
+	EXPECT(standing(memory, 1, 310));  // 2 is still in sight
+	memory.Present(std::set<int>{}, 450);
+	sample(memory, 450, oneSquare);
+	EXPECT(!standing(memory, 1, 460) && standing(memory, 2, 460));
+	sample(memory, 600, oneSquare);
+	EXPECT(!standing(memory, 2, 610));
+	// one that left sight a frame before a sample is looked for at that sample
+	reason8::EnemyMemory late;
+	late.Seen(4, 100, 70.f, 40.f, true, 9, false);
+	late.Present(std::set<int>{4}, 100);
+	late.Present(std::set<int>{}, 749);
+	sample(late, 750, oneSquare);
+	EXPECT(!standing(late, 4, 760));
+	// out of sight in a square not in sight, beside one that is: kept, as the tables
+	// keep a structure that still stands
+	reason8::EnemyMemory beside;
+	beside.Seen(3, 100, 40.f, 70.f, true, 9, false);
+	beside.Present(std::set<int>{3}, 100);
+	beside.Present(std::set<int>{}, 200);
+	sample(beside, 450, oneSquare);
+	EXPECT(standing(beside, 3, 460));
+	// in a square in sight, on ground out of sight: kept, as the tables keep one
+	// that stands, until the team sees the ground
+	reason8::EnemyMemory hidden;
+	hidden.Seen(5, 100, 90.f, 40.f, true, 9, false);
+	hidden.Present(std::set<int>{5}, 100);
+	hidden.Present(std::set<int>{}, 200);
+	sample(hidden, 450, oneSquare, false);
+	EXPECT(standing(hidden, 5, 460));
+	sample(hidden, 600, oneSquare);
+	EXPECT(!standing(hidden, 5, 610));
+	// the ground is the type's: the rule is given the type the team saw
+	reason8::EnemyMemory typed;
+	typed.Seen(6, 100, 90.f, 40.f, true, 9, false);
+	typed.Present(std::set<int>{6}, 100);
+	typed.Present(std::set<int>{}, 200);
+	coverage.Sample(450, oneSquare);
+	reason8::ForgetGoneInSight(typed, coverage, [](float, float, int defId, bool) { return defId != 9; });
+	EXPECT(standing(typed, 6, 460));
+	reason8::ForgetGoneInSight(typed, coverage, [](float, float, int defId, bool) { return defId == 9; });
+	EXPECT(!standing(typed, 6, 460));
+	// and whether the team saw it under water, kept with the type when its place is
+	// forgotten and it is found again on radar only
+	reason8::EnemyMemory wet;
+	wet.Seen(7, 100, 90.f, 40.f, true, 9, false);
+	wet.SeenUnderWater(7, true);
+	wet.Seen(8, 100, 90.f, 40.f, true, 9, false);
+	wet.Present(std::set<int>{7, 8}, 100);
+	wet.Present(std::set<int>{}, 200);
+	const auto dry = [](float, float, int, bool underWater) { return !underWater; };
+	reason8::ForgetGoneInSight(wet, coverage, dry);
+	EXPECT(standing(wet, 7, 460) && !standing(wet, 8, 460));
+	reason8::ForgetGoneInSight(wet, coverage, [](float, float, int, bool) { return true; });
+	wet.Seen(7, 500, 90.f, 40.f, false, -1, true);
+	wet.Present(std::set<int>{7}, 500);
+	wet.Present(std::set<int>{}, 530);
+	coverage.Sample(600, oneSquare);
+	reason8::ForgetGoneInSight(wet, coverage, dry);
+	EXPECT(standing(wet, 7, 610));
+	// the id of one that died unseen, given to a structure on land: seen dry, it is dry
+	wet.Seen(7, 700, 90.f, 40.f, true, 9, false);
+	wet.SeenUnderWater(7, false);
+	wet.Present(std::set<int>{7}, 700);
+	wet.Present(std::set<int>{}, 730);
+	coverage.Sample(750, oneSquare);
+	reason8::ForgetGoneInSight(wet, coverage, dry);
+	EXPECT(!standing(wet, 7, 760));
+	// and found again on radar only, it is still the dry one the team saw last
+	wet.Seen(7, 800, 90.f, 40.f, false, -1, true);
+	wet.Present(std::set<int>{7}, 800);
+	wet.Present(std::set<int>{}, 830);
+	coverage.Sample(900, oneSquare);
+	reason8::ForgetGoneInSight(wet, coverage, dry);
+	EXPECT(!standing(wet, 7, 910));
+}
+
+void TestSightMap()
+{
+	reason8::SightMap sight;
+	EXPECT(!sight.InSight(4.f, 4.f) && !sight.AllInSight(4.f, 4.f, 0.f));  // before a read
+	const std::span<int> cells = sight.Reset(4, 3, 16.f);  // 64 by 48 map units
+	std::ranges::fill(cells, 0);
+	cells[1 * 4 + 1] = 2;  // x from 16 to 32, z from 16 to 32
+	cells[1 * 4 + 2] = 1;
+	EXPECT(sight.InSight(16.f, 16.f) && sight.InSight(47.9f, 31.9f));
+	EXPECT(!sight.InSight(15.9f, 20.f) && !sight.InSight(20.f, 32.f));
+	// the whole ground, not its middle: one cell out of sight under it is enough
+	EXPECT(sight.AllInSight(32.f, 24.f, 7.9f));
+	EXPECT(!sight.AllInSight(32.f, 24.f, 8.f));
+	EXPECT(!sight.AllInSight(20.f, 31.f, 2.f));
+	// past the map's edge the edge is read, as the engine reads it
+	cells[2 * 4 + 3] = 1;
+	EXPECT(sight.InSight(100.f, 100.f) && sight.AllInSight(70.f, 50.f, 4.f));
+	// a 3 by 3 block in sight with one cell out under it: on each side, and inside
+	reason8::SightMap block;
+	const std::span<int> blockCells = block.Reset(5, 5, 16.f);  // 80 by 80 map units
+	const auto only = [&](int hiddenColumn, int hiddenRow) {
+		std::ranges::fill(blockCells, 0);
+		for (int row = 1; row <= 3; ++row) {
+			for (int column = 1; column <= 3; ++column) {
+				blockCells[row * 5 + column] = column == hiddenColumn && row == hiddenRow ? 0 : 1;
+			}
+		}
+		return block.AllInSight(40.f, 40.f, 20.f);  // cells 1 to 3 both ways
+	};
+	EXPECT(only(-1, -1));
+	EXPECT(!only(1, 2) && !only(3, 2) && !only(2, 1) && !only(2, 3) && !only(2, 2));
+	// across the map's edge: the edge cells are read for the part beyond it
+	std::ranges::fill(blockCells, 0);
+	blockCells[0] = blockCells[1] = blockCells[5] = blockCells[6] = 1;
+	EXPECT(block.AllInSight(4.f, 4.f, 20.f) && !block.AllInSight(4.f, 4.f, 29.f));
+	// under water: the unit's top below the water at 0, as the engine decides it
+	EXPECT(reason8::UnderWater(-30.5f, 30.f) && !reason8::UnderWater(-30.f, 30.f) && !reason8::UnderWater(-29.5f, 30.f));
+	EXPECT(!reason8::UnderWater(5.f, 30.f) && reason8::UnderWater(-80.f, 0.f));
+	// under water the ground must be in sonar too, unless the game shows it by sight
+	reason8::SightMap sonar;
+	EXPECT(!reason8::GroundSeen(sight, &sonar, 32.f, 24.f, 7.9f, true));  // no sonar read
+	std::ranges::fill(sonar.Reset(4, 3, 16.f), 0);
+	EXPECT(reason8::GroundSeen(sight, &sonar, 32.f, 24.f, 7.9f, false));
+	EXPECT(!reason8::GroundSeen(sight, &sonar, 32.f, 24.f, 7.9f, true));
+	EXPECT(reason8::GroundSeen(sight, nullptr, 32.f, 24.f, 7.9f, true));
+	std::ranges::fill(sonar.Reset(4, 3, 16.f), 1);
+	EXPECT(reason8::GroundSeen(sight, &sonar, 32.f, 24.f, 7.9f, true));
+	EXPECT(!reason8::GroundSeen(sight, &sonar, 32.f, 24.f, 8.f, true));  // sonar alone is not sight
+	// the ground of a structure 2 by 6 engine squares, turned either way: 24 map units
+	EXPECT(Near(reason8::FootprintHalf(2, 6), 24.) && Near(reason8::FootprintHalf(6, 2), 24.));
+}
+
+void TestForgetGoneFromTheSightMap()
+{
+	// the army's memory as ArmyAnswers::Snapshot drives it: the engine's sight map gives
+	// the coverage squares and the ground, on a map wider than deep
+	Coverage coverage;
+	coverage.Size(2048.f, 1024.f);  // squares of 32: 64 columns, 32 rows
+	reason8::SightMap sight;
+	const std::span<int> cells = sight.Reset(256, 128, 8.f);
+	std::ranges::fill(cells, 0);
+	for (int row = 8; row < 16; ++row) {  // z from 64 to 128
+		for (int column = 6; column < 9; ++column) {  // x from 48 to 72: a square's middle, not its corner
+			cells[row * 256 + column] = 1;
+		}
+	}
+	// sonar on a coarser grid, x from 32 to 64 only: short of the far edge of 1's ground
+	reason8::SightMap sonar;
+	const std::span<int> sonarCells = sonar.Reset(64, 32, 32.f);
+	std::ranges::fill(sonarCells, 0);
+	for (int row = 0; row < 32; ++row) {
+		sonarCells[row * 64 + 1] = 1;
+	}
+	const auto forget = [&](reason8::EnemyMemory& memory, int frame) {
+		coverage.Sample(frame, reason8::SquaresInSight(sight, coverage));
+		reason8::ForgetGoneInSight(memory, coverage, [&](float x, float z, int defId, bool underWater) {
+			return reason8::GroundSeen(sight, &sonar, x, z, reason8::FootprintHalf(defId, defId), underWater);  // type 2: 2 by 2
+		});
+	};
+	const auto standing = [](reason8::EnemyMemory& memory, int unitId, int frame) {
+		return std::ranges::any_of(memory.At(frame), [unitId](const auto& enemy) { return enemy.unitId == unitId; });
+	};
+	reason8::EnemyMemory memory;
+	memory.Seen(1, 100, 56.f, 96.f, true, 2, false);   // 8 map units each way, all in sight
+	memory.Seen(2, 100, 56.f, 68.f, true, 2, false);   // its square is in sight, its ground not all
+	memory.Seen(3, 100, 96.f, 48.f, true, 2, false);   // x and z swapped: out of sight
+	memory.Present(std::set<int>{1, 2, 3}, 100);
+	memory.Present(std::set<int>{}, 200);
+	forget(memory, 300);
+	EXPECT(!standing(memory, 1, 310));
+	EXPECT(standing(memory, 2, 310) && standing(memory, 3, 310));
+	// the same place under water: forgotten once sonar covers its whole ground
+	reason8::EnemyMemory wet;
+	wet.Seen(4, 100, 56.f, 96.f, true, 2, false);
+	wet.SeenUnderWater(4, true);
+	wet.Present(std::set<int>{4}, 100);
+	wet.Present(std::set<int>{}, 200);
+	forget(wet, 300);
+	EXPECT(standing(wet, 4, 310));
+	for (int row = 0; row < 32; ++row) {
+		sonarCells[row * 64 + 2] = 1;
+	}
+	forget(wet, 450);
+	EXPECT(!standing(wet, 4, 460));
+}
+
 void TestEnemyStarts()
 {
 	const Layout layout = Layout::Of(4096.f, 4096.f, 100.f, 100.f);
@@ -832,6 +1049,9 @@ int main(int argc, char** argv)
 	TestGround();
 	TestChannelIndex();
 	TestCoverage();
+	TestStructuresGoneBySquare();
+	TestSightMap();
+	TestForgetGoneFromTheSightMap();
 	TestEnemyStarts();
 	TestMoments();
 	TestArrivals();
