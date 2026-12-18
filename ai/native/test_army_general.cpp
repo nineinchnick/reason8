@@ -499,8 +499,8 @@ void TestStructuresGoneBySquare()
 	// destroyed out of sight: forgotten at the first sample with its square in sight,
 	// as the tables forget it, and not one that left sight at that very frame
 	reason8::EnemyMemory memory;
-	memory.Seen(1, 100, 70.f, 40.f, true, 9, false);
-	memory.Seen(2, 100, 80.f, 50.f, true, 9, false);
+	memory.Seen(1, 100, 70.f, 40.f, 9, false);
+	memory.Seen(2, 100, 80.f, 50.f, 9, false);
 	memory.Present(std::set<int>{1, 2}, 100);
 	memory.Present(std::set<int>{2}, 200);
 	sample(memory, 300, none);
@@ -512,7 +512,7 @@ void TestStructuresGoneBySquare()
 	EXPECT(!standing(memory, 2, 610));
 	// one that left sight a frame before a sample is looked for at that sample
 	reason8::EnemyMemory late;
-	late.Seen(4, 100, 70.f, 40.f, true, 9, false);
+	late.Seen(4, 100, 70.f, 40.f, 9, false);
 	late.Present(std::set<int>{4}, 100);
 	late.Present(std::set<int>{}, 749);
 	sample(late, 750, oneSquare);
@@ -520,7 +520,7 @@ void TestStructuresGoneBySquare()
 	// out of sight in a square not in sight, beside one that is: kept, as the tables
 	// keep a structure that still stands
 	reason8::EnemyMemory beside;
-	beside.Seen(3, 100, 40.f, 70.f, true, 9, false);
+	beside.Seen(3, 100, 40.f, 70.f, 9, false);
 	beside.Present(std::set<int>{3}, 100);
 	beside.Present(std::set<int>{}, 200);
 	sample(beside, 450, oneSquare);
@@ -528,7 +528,7 @@ void TestStructuresGoneBySquare()
 	// in a square in sight, on ground out of sight: kept, as the tables keep one
 	// that stands, until the team sees the ground
 	reason8::EnemyMemory hidden;
-	hidden.Seen(5, 100, 90.f, 40.f, true, 9, false);
+	hidden.Seen(5, 100, 90.f, 40.f, 9, false);
 	hidden.Present(std::set<int>{5}, 100);
 	hidden.Present(std::set<int>{}, 200);
 	sample(hidden, 450, oneSquare, false);
@@ -537,7 +537,7 @@ void TestStructuresGoneBySquare()
 	EXPECT(!standing(hidden, 5, 610));
 	// the ground is the type's: the rule is given the type the team saw
 	reason8::EnemyMemory typed;
-	typed.Seen(6, 100, 90.f, 40.f, true, 9, false);
+	typed.Seen(6, 100, 90.f, 40.f, 9, false);
 	typed.Present(std::set<int>{6}, 100);
 	typed.Present(std::set<int>{}, 200);
 	coverage.Sample(450, oneSquare);
@@ -548,23 +548,23 @@ void TestStructuresGoneBySquare()
 	// and whether the team saw it under water, kept with the type when its place is
 	// forgotten and it is found again on radar only
 	reason8::EnemyMemory wet;
-	wet.Seen(7, 100, 90.f, 40.f, true, 9, false);
+	wet.Seen(7, 100, 90.f, 40.f, 9, false);
 	wet.SeenUnderWater(7, true);
-	wet.Seen(8, 100, 90.f, 40.f, true, 9, false);
+	wet.Seen(8, 100, 90.f, 40.f, 9, false);
 	wet.Present(std::set<int>{7, 8}, 100);
 	wet.Present(std::set<int>{}, 200);
 	const auto dry = [](float, float, int, bool underWater) { return !underWater; };
 	reason8::ForgetGoneInSight(wet, coverage, dry);
 	EXPECT(standing(wet, 7, 460) && !standing(wet, 8, 460));
 	reason8::ForgetGoneInSight(wet, coverage, [](float, float, int, bool) { return true; });
-	wet.Seen(7, 500, 90.f, 40.f, false, -1, true);
+	wet.Seen(7, 500, 90.f, 40.f, -1, true);
 	wet.Present(std::set<int>{7}, 500);
 	wet.Present(std::set<int>{}, 530);
 	coverage.Sample(600, oneSquare);
 	reason8::ForgetGoneInSight(wet, coverage, dry);
 	EXPECT(standing(wet, 7, 610));
 	// the id of one that died unseen, given to a structure on land: seen dry, it is dry
-	wet.Seen(7, 700, 90.f, 40.f, true, 9, false);
+	wet.Seen(7, 700, 90.f, 40.f, 9, false);
 	wet.SeenUnderWater(7, false);
 	wet.Present(std::set<int>{7}, 700);
 	wet.Present(std::set<int>{}, 730);
@@ -572,7 +572,7 @@ void TestStructuresGoneBySquare()
 	reason8::ForgetGoneInSight(wet, coverage, dry);
 	EXPECT(!standing(wet, 7, 760));
 	// and found again on radar only, it is still the dry one the team saw last
-	wet.Seen(7, 800, 90.f, 40.f, false, -1, true);
+	wet.Seen(7, 800, 90.f, 40.f, -1, true);
 	wet.Present(std::set<int>{7}, 800);
 	wet.Present(std::set<int>{}, 830);
 	coverage.Sample(900, oneSquare);
@@ -663,9 +663,9 @@ void TestForgetGoneFromTheSightMap()
 		return std::ranges::any_of(memory.At(frame), [unitId](const auto& enemy) { return enemy.unitId == unitId; });
 	};
 	reason8::EnemyMemory memory;
-	memory.Seen(1, 100, 56.f, 96.f, true, 2, false);   // 8 map units each way, all in sight
-	memory.Seen(2, 100, 56.f, 68.f, true, 2, false);   // its square is in sight, its ground not all
-	memory.Seen(3, 100, 96.f, 48.f, true, 2, false);   // x and z swapped: out of sight
+	memory.Seen(1, 100, 56.f, 96.f, 2, false);   // 8 map units each way, all in sight
+	memory.Seen(2, 100, 56.f, 68.f, 2, false);   // its square is in sight, its ground not all
+	memory.Seen(3, 100, 96.f, 48.f, 2, false);   // x and z swapped: out of sight
 	memory.Present(std::set<int>{1, 2, 3}, 100);
 	memory.Present(std::set<int>{}, 200);
 	forget(memory, 300);
@@ -673,7 +673,7 @@ void TestForgetGoneFromTheSightMap()
 	EXPECT(standing(memory, 2, 310) && standing(memory, 3, 310));
 	// the same place under water: forgotten once sonar covers its whole ground
 	reason8::EnemyMemory wet;
-	wet.Seen(4, 100, 56.f, 96.f, true, 2, false);
+	wet.Seen(4, 100, 56.f, 96.f, 2, false);
 	wet.SeenUnderWater(4, true);
 	wet.Present(std::set<int>{4}, 100);
 	wet.Present(std::set<int>{}, 200);
@@ -686,9 +686,9 @@ void TestForgetGoneFromTheSightMap()
 	EXPECT(!standing(wet, 4, 460));
 	// what was forgotten is handed back, for the input log
 	reason8::EnemyMemory logged;
-	logged.Seen(5, 100, 56.f, 96.f, true, 2, false);
+	logged.Seen(5, 100, 56.f, 96.f, 2, false);
 	logged.SeenUnderWater(5, true);
-	logged.Seen(6, 100, 56.f, 68.f, true, 2, false);
+	logged.Seen(6, 100, 56.f, 68.f, 2, false);
 	logged.Present(std::set<int>{5, 6}, 100);
 	logged.Present(std::set<int>{}, 200);
 	std::vector<reason8::EnemyMemory::Remembered> forgotten;

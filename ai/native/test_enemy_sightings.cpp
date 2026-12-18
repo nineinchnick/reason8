@@ -235,7 +235,7 @@ void TestPlaceFromBeforeACaptureIsForgotten()
 {
 	EnemyMemory memory;
 	EnemySightings sight;
-	memory.Seen(TANK, 100, 500.f, 500.f, true, 7, true);
+	memory.Seen(TANK, 100, 500.f, 500.f, 7, true);
 	memory.Present(std::set<int>{TANK}, 100);
 	sight.Placed(TANK, {.frame = 120, .x = 520.f, .z = 510.f});
 
@@ -243,7 +243,7 @@ void TestPlaceFromBeforeACaptureIsForgotten()
 	sight.Gone(TANK, 500, Departure::friendly);
 	sight.Disowned(TANK);
 
-	memory.Seen(TANK, 900, 2000.f, 2400.f, true, 7, true);  // given back, then in sight
+	memory.Seen(TANK, 900, 2000.f, 2400.f, 7, true);  // given back, then in sight
 	memory.Present(std::set<int>{TANK}, 900);
 	memory.Present(std::set<int>{}, 930);
 	const auto remembered = memory.At(960);

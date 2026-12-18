@@ -560,16 +560,18 @@ private:
 /* The enemy the team saw and does not see now, at the last place it saw it
  * (reason8.context.army_loader.ArmyGame.remembered): structures always (for a
  * model of state format 8, until the team sees their place without them:
- * ForgetGone), mobile units for REMEMBER_MOBILE; the type known if it was ever
- * in sight. The type outlasts the place: a unit the team once had in sight and
- * finds again on radar after its place was forgotten is of the type it saw, as
- * the table keeps the type for the unit's whole life. One the team saw
- * destroyed is not remembered (Destroyed). */
+ * ForgetGone), mobile units for REMEMBER_MOBILE. The type is the one the
+ * engine gave while the team last had the unit in sight or on radar: the
+ * engine gives it in sight, and on radar while contact is unbroken since a
+ * sighting. A mobile unit found again on radar after it left both is a blip of
+ * no type, as the engine shows it. A structure keeps the type it was once seen
+ * with, as a player sees its ghost, which the engine does not show an AI. One
+ * the team saw destroyed is not remembered (Destroyed). */
 class EnemyMemory {
 public:
 	struct Remembered {
 		int unitId = -1;
-		int defId = -1;  // -1 unless once in sight
+		int defId = -1;  // -1 unless the engine gave it (Seen)
 		float x = 0.f;
 		float z = 0.f;
 		int until = 0;   // the frame it left sight and radar
@@ -577,9 +579,9 @@ public:
 		bool underWater = false;  // when last in sight (SeenUnderWater)
 	};
 
-	/* An enemy in sight (`inSight`) or on radar at `frame`, at (x, z); `defId`
-	 * its type when in sight, -1 otherwise. */
-	void Seen(int unitId, int frame, float x, float z, bool inSight, int defId, bool moves)
+	/* An enemy in sight or on radar at `frame`, at (x, z); `defId` the type the
+	 * engine gives it then (Unit_getDef), -1 for none. */
+	void Seen(int unitId, int frame, float x, float z, int defId, bool moves)
 	{
 		if (Dying(unitId, frame)) {
 			return;  // the engine still lists a destroyed unit for a frame or more
@@ -589,37 +591,42 @@ public:
 		entry.x = x;
 		entry.z = z;
 		entry.frame = frame;
-		if (inSight && defId >= 0) {
+		if (defId >= 0) {
 			entry.defId = defId;
 			entry.moves = moves;
-			Type& type = types[unitId];
-			type.defId = defId;
-			type.moves = moves;
+			if (moves) {
+				ghosts.erase(unitId);
+			} else {
+				ghosts[unitId].defId = defId;
+			}
 			return;
 		}
-		if (entry.defId >= 0) {
+		const auto ghost = ghosts.find(unitId);
+		if (ghost == ghosts.end()) {
+			entry.defId = -1;
+			entry.moves = true;
 			return;
 		}
-		const auto learned = types.find(unitId);
-		if (learned != types.end()) {
-			entry.defId = learned->second.defId;
-			entry.moves = learned->second.moves;
-			entry.underWater = learned->second.underWater;
-		}
+		entry.defId = ghost->second.defId;
+		entry.moves = false;
+		entry.underWater = ghost->second.underWater;
 	}
 
 	/* Whether `unitId`, in sight as Seen was told, is under water: the engine
 	 * shows such a unit only where sonar covers it too, so where it stood is not
-	 * seen by sight alone (ForgetGone). Kept with the type for radar contacts, and
-	 * set anew at every sighting, since the engine gives the id of a unit that
-	 * died unseen to another. */
+	 * seen by sight alone (ForgetGone). Kept with a structure's ghost, and set
+	 * anew at every sighting, since the engine gives the id of a unit that died
+	 * unseen to another. */
 	void SeenUnderWater(int unitId, bool underWater)
 	{
 		const auto entry = entries.find(unitId);
 		if (entry != entries.end()) {
 			entry->second.underWater = underWater;
 		}
-		types[unitId].underWater = underWater;
+		const auto ghost = ghosts.find(unitId);
+		if (ghost != ghosts.end()) {
+			ghost->second.underWater = underWater;
+		}
 	}
 
 	/* The enemies in sight or radar at `frame` are `present`: the others it saw
@@ -649,7 +656,7 @@ public:
 	void Destroyed(int unitId, int frame)
 	{
 		entries.erase(unitId);
-		types.erase(unitId);
+		ghosts.erase(unitId);
 		dying[unitId] = frame;
 	}
 
@@ -658,7 +665,7 @@ public:
 	void Forget(int unitId)
 	{
 		entries.erase(unitId);
-		types.erase(unitId);
+		ghosts.erase(unitId);
 	}
 
 	/* Whether the team saw the unit destroyed and the engine may still list it
@@ -708,7 +715,7 @@ public:
 		}
 	}
 
-	/* Where the team last saw `unitId` and its type (-1 unless once in sight),
+	/* Where the team last saw `unitId` and its type (-1 unless the engine gave it),
 	 * into `seen`; false for a unit it never saw. */
 	bool Find(int unitId, Remembered& seen) const
 	{
@@ -716,7 +723,7 @@ public:
 		if (found == entries.end()) {
 			return false;
 		}
-		seen = {unitId, found->second.defId, found->second.x, found->second.z, found->second.until, found->second.moves};
+		seen = {unitId, found->second.defId, found->second.x, found->second.z, found->second.until, found->second.moves, found->second.underWater};
 		return true;
 	}
 
@@ -732,7 +739,7 @@ public:
 				continue;
 			}
 			if (!seen.visible && seen.until <= frame) {
-				found.push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves});
+				found.push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater});
 			}
 			++entry;
 		}
@@ -753,19 +760,19 @@ private:
 		int until = 0;
 		bool underWater = false;  // SeenUnderWater
 	};
-	struct Type {
+	struct Ghost {
 		int defId = -1;
-		bool moves = true;
 		bool underWater = false;
 	};
 	std::unordered_map<int, Entry> entries;
-	// the type of each enemy once in sight, kept when its place is forgotten, until the
-	// team sees it destroyed or it stops being an enemy. The table keeps a type for one
-	// life of a unit, and a life ends at a change of owner too, of which the engine
-	// tells the team nothing between two enemies. So the type passes on wrongly in two
-	// cases the library cannot tell: a unit that dies unseen and whose id the engine
-	// gives a new enemy unit, and a unit one enemy gives another out of sight
-	std::unordered_map<int, Type> types;
+	// the type of each enemy structure once in sight, its ghost, kept when its place is
+	// forgotten, until the team sees it destroyed or it stops being an enemy. The table
+	// keeps a type for one life of a unit, and a life ends at a change of owner too, of
+	// which the engine tells the team nothing between two enemies. So the type passes
+	// on wrongly in two cases the library cannot tell: a structure that dies unseen and
+	// whose id the engine gives a new enemy unit, and a structure one enemy gives
+	// another out of sight
+	std::unordered_map<int, Ghost> ghosts;
 	std::unordered_map<int, int> dying;  // seen destroyed, and perhaps still listed by the engine: the frame
 };
 

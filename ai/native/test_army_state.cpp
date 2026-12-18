@@ -216,9 +216,9 @@ void TestOrders()
 void TestMemory()
 {
 	EnemyMemory memory;
-	memory.Seen(1, 100, 10.f, 20.f, true, 7, true);
-	memory.Seen(2, 100, 50.f, 50.f, false, -1, true);
-	memory.Seen(3, 100, 500.f, 500.f, true, 9, false);
+	memory.Seen(1, 100, 10.f, 20.f, 7, true);
+	memory.Seen(2, 100, 50.f, 50.f, -1, true);
+	memory.Seen(3, 100, 500.f, 500.f, 9, false);
 	memory.Present(std::set<int>{1, 2, 3}, 100);
 	EXPECT(memory.At(100).empty());
 	memory.Present(std::set<int>{3}, 160);
@@ -228,7 +228,7 @@ void TestMemory()
 	// the units come by id, whatever order the memory took them in
 	EnemyMemory reversed;
 	for (const int unitId : {1, 2, 3}) {
-		reversed.Seen(unitId, 100, 10.f, 20.f, true, 7, true);
+		reversed.Seen(unitId, 100, 10.f, 20.f, 7, true);
 	}
 	reversed.Present(std::set<int>{}, 110);
 	const auto ordered = reversed.At(200);
@@ -241,15 +241,15 @@ void TestMemory()
 	// a contact the team sees with less than no health, a crashing aircraft, is
 	// in sight by its owner and keeps its type once it leaves before a snapshot
 	EnemyMemory crashing;
-	crashing.Seen(5, 100, 10.f, 20.f, true, 7, true);
+	crashing.Seen(5, 100, 10.f, 20.f, 7, true);
 	crashing.Present(std::set<int>{}, 105);
 	const auto fallen = crashing.At(200);
 	EXPECT(fallen.size() == 1 && fallen[0].defId == 7);
 	// a blip on radar the team then sees is Gaia's, a ruin, or a unit that became
 	// the team's or an ally's: forgotten, not remembered as an enemy
 	EnemyMemory blips;
-	blips.Seen(6, 100, 10.f, 20.f, false, -1, true);
-	blips.Seen(8, 100, 30.f, 20.f, true, 9, false);
+	blips.Seen(6, 100, 10.f, 20.f, -1, true);
+	blips.Seen(8, 100, 30.f, 20.f, 9, false);
 	blips.Forget(6);
 	blips.Forget(8);
 	blips.Present(std::set<int>{}, 120);
@@ -257,10 +257,10 @@ void TestMemory()
 	// an enemy the team saw destroyed is gone: a mobile unit and a structure, in
 	// sight or remembered; one that left sight alive stays remembered
 	EnemyMemory killed;
-	killed.Seen(1, 100, 10.f, 20.f, true, 7, true);
-	killed.Seen(2, 100, 50.f, 50.f, true, 9, false);
-	killed.Seen(3, 100, 90.f, 90.f, true, 7, true);
-	killed.Seen(4, 100, 70.f, 70.f, false, -1, true);
+	killed.Seen(1, 100, 10.f, 20.f, 7, true);
+	killed.Seen(2, 100, 50.f, 50.f, 9, false);
+	killed.Seen(3, 100, 90.f, 90.f, 7, true);
+	killed.Seen(4, 100, 70.f, 70.f, -1, true);
 	killed.Present(std::set<int>{1, 2, 4}, 130);
 	killed.Destroyed(1, 140);
 	killed.Destroyed(2, 140);
@@ -269,8 +269,8 @@ void TestMemory()
 	EXPECT(!killed.Find(1, where) && killed.Find(3, where) && killed.Dying(1, 140) && !killed.Dying(3, 140));
 	// the engine lists a destroyed unit for a frame or more: the next snapshot
 	// and a late event must not bring it back
-	killed.Seen(1, 150, 10.f, 20.f, false, -1, true);
-	killed.Seen(2, 150, 50.f, 50.f, false, -1, true);
+	killed.Seen(1, 150, 10.f, 20.f, -1, true);
+	killed.Seen(2, 150, 50.f, 50.f, -1, true);
 	killed.Present(std::set<int>{1, 2}, 150);
 	// 4, no longer listed, stays dead for its window too
 	EXPECT(killed.Dying(1, 150) && killed.Dying(2, 150) && killed.Dying(4, 150));
@@ -278,14 +278,14 @@ void TestMemory()
 	found = killed.At(200);
 	EXPECT(found.size() == 1 && found[0].unitId == 3 && found[0].until == 130);
 	// out of sight and radar while its death script runs, it comes back still dead
-	killed.Seen(1, 170, 10.f, 20.f, true, 7, true);
+	killed.Seen(1, 170, 10.f, 20.f, 7, true);
 	killed.Present(std::set<int>{1}, 170);
 	EXPECT(killed.Dying(1, 170) && !killed.Find(1, where));
 	// after its window a unit under its id is another, seen as any other: the engine
 	// frees a destroyed unit's id no sooner
 	const int later = 140 + army::DYING_FRAMES + 1;
 	EXPECT(!killed.Dying(1, later));
-	killed.Seen(1, later, 30.f, 40.f, true, 7, true);
+	killed.Seen(1, later, 30.f, 40.f, 7, true);
 	killed.Present(std::set<int>{}, later + 30);
 	EXPECT(killed.At(later + 60).size() == 2);
 	// one the game stopped listing before the engine told of its end, as an
@@ -297,16 +297,16 @@ void TestMemory()
 	// an id the engine lists at every snapshot, a new unit having taken it, is
 	// left out for DYING_FRAMES at most: after that it is seen as any other
 	EnemyMemory reused;
-	reused.Seen(9, 1000, 10.f, 10.f, true, 7, false);
+	reused.Seen(9, 1000, 10.f, 10.f, 7, false);
 	reused.Destroyed(9, 1010);
 	for (int frame = 1030; frame <= 1010 + army::DYING_FRAMES; frame += 30) {
-		reused.Seen(9, frame, 60.f, 60.f, true, 9, false);
+		reused.Seen(9, frame, 60.f, 60.f, 9, false);
 		reused.Present(std::set<int>{9}, frame);
 		EXPECT(reused.Dying(9, frame) && !reused.Find(9, where));
 	}
 	const int after = 1010 + army::DYING_FRAMES + 1;
 	EXPECT(!reused.Dying(9, after));
-	reused.Seen(9, after, 60.f, 60.f, true, 9, false);
+	reused.Seen(9, after, 60.f, 60.f, 9, false);
 	EXPECT(reused.Find(9, where) && where.x == 60.f);
 	reused.Present(std::set<int>{9}, after);
 	reused.Present(std::set<int>{}, after + 30);
@@ -318,10 +318,10 @@ void TestMemory()
 	// a structure out of sight long enough whose place the team sees is gone; one
 	// that left sight since, a mobile unit and one whose place it does not see stay
 	EnemyMemory gone;
-	gone.Seen(1, 100, 10.f, 20.f, true, 7, true);
-	gone.Seen(3, 100, 500.f, 500.f, true, 9, false);
-	gone.Seen(4, 100, 900.f, 900.f, true, 9, false);
-	gone.Seen(5, 100, 500.f, 600.f, true, 9, false);
+	gone.Seen(1, 100, 10.f, 20.f, 7, true);
+	gone.Seen(3, 100, 500.f, 500.f, 9, false);
+	gone.Seen(4, 100, 900.f, 900.f, 9, false);
+	gone.Seen(5, 100, 500.f, 600.f, 9, false);
 	gone.Present(std::set<int>{5}, 160);
 	gone.Present(std::set<int>{}, 400);
 	int asked = 0;
@@ -340,11 +340,11 @@ void TestMemory()
 	gone.ForgetGone(400, sees);  // 5 left at 400, and its place is in sight
 	EXPECT(asked == 4 && gone.At(450).size() == 2);
 	// seen again: no longer remembered
-	memory.Seen(3, 9000, 500.f, 500.f, true, 9, false);
+	memory.Seen(3, 9000, 500.f, 500.f, 9, false);
 	EXPECT(memory.At(9000).empty());
 }
 
-void TestTypeOutlastsPlace()
+void TestTypeFollowsContact()
 {
 	const auto remembered = [](EnemyMemory& memory, int unitId, int frame) {
 		for (const EnemyMemory::Remembered& enemy : memory.At(frame)) {
@@ -354,64 +354,87 @@ void TestTypeOutlastsPlace()
 		}
 		return EnemyMemory::Remembered{};
 	};
-	// a tank seen, its place forgotten after two minutes, then found on radar again
+	// a tank seen, then on radar only with contact unbroken: the engine still gives
+	// its type, and the memory keeps the type the last contact had
 	EnemyMemory memory;
-	memory.Seen(4, 100, 10.f, 20.f, true, 7, true);
-	memory.Present(std::set<int>{4}, 100);
-	memory.Present(std::set<int>{}, 130);
-	const int forgotten = 130 + army::REMEMBER_MOBILE + 1;
+	memory.Seen(4, 100, 10.f, 20.f, 7, true);
+	memory.Seen(4, 130, 40.f, 20.f, 7, true);
+	memory.Present(std::set<int>{4}, 130);
+	memory.Present(std::set<int>{}, 160);
+	EXPECT(remembered(memory, 4, 190).defId == 7);
+	// contact broken, then the tank back on radar: a blip, as the engine shows it,
+	// before and after its place is forgotten
+	memory.Seen(4, 200, 60.f, 20.f, -1, true);
+	memory.Present(std::set<int>{4}, 200);
+	memory.Present(std::set<int>{}, 230);
+	const EnemyMemory::Remembered blip = remembered(memory, 4, 260);
+	EXPECT(blip.unitId == 4 && blip.defId == -1 && blip.moves && blip.x == 60.f);
+	const int forgotten = 230 + army::REMEMBER_MOBILE + 1;
 	EXPECT(memory.At(forgotten).empty());
-	memory.Seen(4, forgotten + 30, 300.f, 400.f, false, -1, true);
+	memory.Seen(4, forgotten + 30, 300.f, 400.f, -1, true);
 	memory.Present(std::set<int>{4}, forgotten + 30);
 	memory.Present(std::set<int>{}, forgotten + 60);
 	const EnemyMemory::Remembered tank = remembered(memory, 4, forgotten + 90);
-	EXPECT(tank.unitId == 4 && tank.defId == 7 && tank.moves && tank.x == 300.f);
-	// a structure forgotten where the team sees its place, then on radar again: still
-	// known to stand
-	memory.Seen(5, 100, 500.f, 500.f, true, 9, false);
+	EXPECT(tank.unitId == 4 && tank.defId == -1 && tank.moves && tank.x == 300.f);
+	// a structure on radar again after contact broke keeps the type it was seen with,
+	// as its ghost: while remembered, and after its place was forgotten
+	memory.Seen(5, 100, 500.f, 500.f, 9, false);
+	memory.SeenUnderWater(5, true);
 	memory.Present(std::set<int>{5}, 100);
 	memory.Present(std::set<int>{}, 130);
-	memory.ForgetGone(130, [](float, float) { return true; });
+	memory.Seen(5, 160, 500.f, 500.f, -1, true);
+	memory.Present(std::set<int>{5}, 160);
+	memory.Present(std::set<int>{}, 190);
+	const EnemyMemory::Remembered ghost = remembered(memory, 5, 200);
+	EXPECT(ghost.unitId == 5 && ghost.defId == 9 && !ghost.moves && ghost.underWater);
+	memory.ForgetGone(190, [](float, float) { return true; });
 	EXPECT(remembered(memory, 5, 200).unitId == -1);
-	memory.Seen(5, 300, 500.f, 500.f, false, -1, true);
+	memory.Seen(5, 300, 500.f, 500.f, -1, true);
 	memory.Present(std::set<int>{5}, 300);
 	memory.Present(std::set<int>{}, 330);
 	const EnemyMemory::Remembered tower = remembered(memory, 5, 360);
-	EXPECT(tower.unitId == 5 && tower.defId == 9 && !tower.moves);
+	EXPECT(tower.unitId == 5 && tower.defId == 9 && !tower.moves && tower.underWater);
 	// a unit seen destroyed or no longer an enemy leaves no type to a later blip
 	memory.Destroyed(4, forgotten + 120);
 	memory.Forget(5);
 	const int later = forgotten + 120 + army::DYING_FRAMES + 1;
 	for (const int unitId : {4, 5}) {
-		memory.Seen(unitId, later, 50.f, 50.f, false, -1, true);
+		memory.Seen(unitId, later, 50.f, 50.f, -1, true);
 	}
 	memory.Present(std::set<int>{4, 5}, later);
 	memory.Present(std::set<int>{}, later + 30);
 	for (const int unitId : {4, 5}) {
-		const EnemyMemory::Remembered blip = remembered(memory, unitId, later + 60);
-		EXPECT(blip.unitId == unitId && blip.defId == -1 && blip.moves);
+		const EnemyMemory::Remembered gone = remembered(memory, unitId, later + 60);
+		EXPECT(gone.unitId == unitId && gone.defId == -1 && gone.moves);
 	}
-	// a later sighting gives the type the team sees then, and that type is the one kept
-	// once the place is forgotten
-	memory.Seen(6, 100, 10.f, 10.f, true, 7, false);
-	memory.Seen(6, 130, 10.f, 10.f, true, 8, true);
+	// a structure the team then sees as a mobile unit leaves no ghost behind
+	memory.Seen(6, 100, 10.f, 10.f, 7, false);
+	memory.Seen(6, 130, 10.f, 10.f, 8, true);
 	memory.Present(std::set<int>{6}, 130);
 	memory.Present(std::set<int>{}, 160);
 	EXPECT(remembered(memory, 6, 190).defId == 8);
-	const int expired = 160 + army::REMEMBER_MOBILE + 1;
-	EXPECT(remembered(memory, 6, expired).unitId == -1);
-	memory.Seen(6, expired + 30, 70.f, 70.f, false, -1, true);
-	memory.Present(std::set<int>{6}, expired + 30);
-	memory.Present(std::set<int>{}, expired + 60);
-	const EnemyMemory::Remembered retyped = remembered(memory, 6, expired + 90);
-	EXPECT(retyped.unitId == 6 && retyped.defId == 8 && retyped.moves);
+	memory.Seen(6, 200, 70.f, 70.f, -1, true);
+	memory.Present(std::set<int>{6}, 200);
+	memory.Present(std::set<int>{}, 230);
+	const EnemyMemory::Remembered untyped = remembered(memory, 6, 260);
+	EXPECT(untyped.unitId == 6 && untyped.defId == -1 && untyped.moves);
+	// a structure seen destroyed leaves no ghost to a later blip under its id
+	memory.Seen(7, 100, 90.f, 90.f, 9, false);
+	memory.Present(std::set<int>{7}, 100);
+	memory.Destroyed(7, 110);
+	const int reused = 110 + army::DYING_FRAMES + 1;
+	memory.Seen(7, reused, 90.f, 90.f, -1, true);
+	memory.Present(std::set<int>{7}, reused);
+	memory.Present(std::set<int>{}, reused + 30);
+	const EnemyMemory::Remembered newcomer = remembered(memory, 7, reused + 60);
+	EXPECT(newcomer.unitId == 7 && newcomer.defId == -1 && newcomer.moves);
 }
 
 void TestForgottenComeByUnit()
 {
 	EnemyMemory memory;
 	for (const int unitId : {9, 3, 7, 12, 1}) {
-		memory.Seen(unitId, 100, 10.f * unitId, 10.f, true, 9, false);
+		memory.Seen(unitId, 100, 10.f * unitId, 10.f, 9, false);
 	}
 	memory.Present(std::set<int>{}, 110);
 	std::vector<EnemyMemory::Remembered> forgotten;
@@ -504,7 +527,7 @@ int main()
 	TestHurt();
 	TestOrders();
 	TestMemory();
-	TestTypeOutlastsPlace();
+	TestTypeFollowsContact();
 	TestForgottenComeByUnit();
 	TestEntities();
 	TestReactions();
