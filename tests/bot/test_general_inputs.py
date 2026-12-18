@@ -302,3 +302,91 @@ def test_global_inputs_are_compared_in_metal_and_counts():
     np.testing.assert_allclose(
         general_inputs.in_units(grid)[indices, 0], [3, 300, 30, 30, 300, 300, 3000, 3]
     )
+
+
+def logged_units(
+    moment: int, enemies: list[list[int]], remembered: list[list[int]]
+) -> events.Event:
+    return events.make(
+        "general_inputs",
+        frame=moment + 1,
+        team=3,
+        moment=moment,
+        grid="",
+        enemies=enemies,
+        remembered=remembered,
+    )
+
+
+def queried_units(enemies: list[tuple], remembered: list[tuple]) -> dict[str, pl.DataFrame]:
+    return {
+        "enemies": pl.DataFrame(
+            enemies,
+            schema=["team", "frame", "unit_id", "in_sight", "mobile_army", "cx", "cz"],
+            orient="row",
+        ),
+        "remembered": pl.DataFrame(
+            remembered,
+            schema=["team", "frame", "unit_id", "x", "z", "age", "moves", "typed"],
+            orient="row",
+        ),
+    }
+
+
+def test_units_are_compared_by_how_each_side_holds_them():
+    # unit 7 is back in sight for the queries but still remembered by the library;
+    # unit 8 both remember, the library 82 frames older and a cell to the east;
+    # unit 9 both see in the same cell; unit 10 only the library has on radar and
+    # unit 11 only the queries remember; the remembered structure 12, another team's
+    # unit and a moment the queries do not have are left out
+    logged = [
+        logged_units(
+            300,
+            enemies=[[9, 500, 500, 1, 1], [10, 2500, 2500, 0, 0]],
+            remembered=[
+                [7, 1500, 500, 400, 1, 1],
+                [8, 2100, 500, 682, 1, 1],
+                [12, 500, 500, 90, 0, 0],
+            ],
+        ),
+        logged_units(600, enemies=[[9, 500, 500, 1, 1]], remembered=[]),
+    ]
+    queried = queried_units(
+        enemies=[
+            (3, 300, 7, True, True, 1, 0),
+            (3, 300, 9, True, True, 0, 0),
+            (4, 300, 13, True, True, 0, 0),
+        ],
+        remembered=[
+            (3, 300, 8, 1900, 500, 600, True, True),
+            (3, 300, 11, 3000, 3000, 50, True, True),
+            (3, 300, 12, 500, 500, 90, False, True),
+        ],
+    )
+    frames = pl.DataFrame({"team": [3, 4], "frame": [300, 300]})
+
+    units = general_inputs.compare_units(logged, queried, frames, 3, (4, 4))
+
+    assert units["logged_moments"] == 1
+    assert units["states"] == {
+        "queries in sight, library in sight": 1,
+        "queries in sight, library remembered": 1,
+        "queries not held, library on radar": 1,
+        "queries remembered, library not held": 1,
+        "queries remembered, library remembered": 1,
+    }
+    assert units["places"] == {
+        "in sight": {"units": 1, "same_cell": 1},
+        "remembered": {"units": 1, "same_cell": 0},
+    }
+    assert units["age_gap"]["units"] == 1
+    assert units["age_gap"]["equal"] == 0
+    assert units["age_gap"]["median"] == 82
+
+
+def test_units_are_not_compared_without_logged_enemies():
+    logged = [logged_grid(300, np.zeros(4, np.float32))]
+    queried = queried_units(enemies=[], remembered=[])
+    frames = pl.DataFrame({"team": [3], "frame": [300]})
+
+    assert general_inputs.compare_units(logged, queried, frames, 3, (4, 4)) is None
