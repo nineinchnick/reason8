@@ -160,6 +160,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ),
             ("cancel", CommandTarget("reason8.jobs.cancel"), "cancel queued or running jobs"),
             (
+                "wait",
+                CommandTarget("reason8.jobs.wait"),
+                "wait until jobs are done or failed, saying where they are",
+            ),
+            (
                 "retry",
                 CommandTarget("reason8.jobs.cancel", run="run_retry", doc_attr="run_retry"),
                 "put failed jobs back in the queue",
