@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch import nn
 
-from reason8.policy import network, samples, scoring, training
+from reason8.policy import network, sample_set, samples, scoring, training
 
 ANSWERS = ["armck", "armmex", "armsolar", "assist", "reclaim", "<unknown>"]
 
@@ -129,7 +129,7 @@ def test_every_loss_is_finite(directory):
     names = training.array_names(True, True)
     batch = next(
         training.batches(
-            training.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
+            sample_set.parts_of(directory, "train"), names, 16, np.random.default_rng(0), 1
         )
     )
     batch = training.with_strategy_kept(batch, 0.8, 0.5)
@@ -294,7 +294,7 @@ def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shap
     names = training.array_names(True, True)
     batch = next(
         training.batches(
-            training.parts_of(directory, "train"), names, 8, np.random.default_rng(0), 1
+            sample_set.parts_of(directory, "train"), names, 8, np.random.default_rng(0), 1
         )
     )
     batch = training.with_strategy_kept(batch, 1.0, 1.0)
@@ -345,7 +345,7 @@ def test_sample_weight_trains_and_stays_v4_backward_compatible(directory, tmp_pa
     model = training.make_model(manifest, training.Config(use_entities=False))
     masks = training.mask_table(manifest, torch.device("cpu"))
     names = training.array_names(False, True)
-    train_parts = training.parts_of(directory, "train")
+    train_parts = sample_set.parts_of(directory, "train")
 
     # v4 cache without sample_weight.npy works with no sample_weight in batch.
     for part in train_parts:
@@ -385,7 +385,7 @@ def test_the_validation_loss_does_not_depend_on_the_batch_size(directory):
     model = training.make_model(manifest, training.Config(use_entities=False))
     masks = training.mask_table(manifest, torch.device("cpu"))
     names = training.array_names(False, True)
-    parts = training.parts_of(directory, "validation")
+    parts = sample_set.parts_of(directory, "validation")
     # the weights of the samples differ, so batches of unequal weight average unequally
     for part in parts:
         count = np.load(part / "what.npy").shape[0]
@@ -564,7 +564,7 @@ def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_direct
     arm = training.arm_settings(training.SHIPPED, manifest)
     arm_rows = training.ArmRows(arm, manifest)
     masks = training.mask_table(manifest, torch.device("cpu"), arm)
-    parts = training.parts_of(v6_directory, "validation")
+    parts = sample_set.parts_of(v6_directory, "validation")
     names = training.array_names(True, False, arm)
     stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
     assert any((np.load(part / "orders_what.npy")[:, 0] == stay).any() for part in parts)
@@ -593,7 +593,7 @@ def test_leaving_the_builder_teaches_only_the_yes_or_no(v6_directory):
     assert not masks[:, stay].any()
     names = [*training.array_names(True, False, arm), "sample_weight"]
     (batch,) = training.batches(
-        training.parts_of(v6_directory, "train")[:1],
+        sample_set.parts_of(v6_directory, "train")[:1],
         names,
         1 << 20,
         np.random.default_rng(0),
@@ -629,7 +629,7 @@ def test_the_leave_loss_weighs_each_sample_by_its_sample_and_leave_weights(v6_di
     stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
     names = [*training.array_names(True, False, arm), "sample_weight"]
     (batch,) = training.batches(
-        training.parts_of(v6_directory, "train")[:1],
+        sample_set.parts_of(v6_directory, "train")[:1],
         names,
         1 << 20,
         np.random.default_rng(0),
