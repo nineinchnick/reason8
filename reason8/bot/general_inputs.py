@@ -60,6 +60,7 @@ from reason8.context import army as context_army
 from reason8.context import entities, views_sql
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
+from reason8.game import maps
 from reason8.headless import tables
 from reason8.paths import data_dir
 
@@ -334,6 +335,9 @@ class GameTables:
                 [str(rows["game"][0])],
             )
         )
+        self.start_spots = training.start_spots(
+            map_name, self.teams, MATCH, map_list=maps.map_list_path(data / maps.DIRECTORY)
+        )
         self.army_queues = found["army_queues"]
         self.visibility = found["visibility"]
         self.resources = found["resources"]
@@ -401,6 +405,7 @@ class GameTables:
                 )
             },
             "teams_file": self.teams,
+            "start_spots_file": self.start_spots,
             "threats_file": self.threats,
             "hurt_file": self.hurt,
         }
@@ -512,6 +517,7 @@ class GameTables:
                 ("cells", "select * from moment_cells order by team, frame"),
                 ("targets", "select * from moment_targets order by team, frame, horizon"),
                 ("starts", "select * from starts order by team"),
+                ("enemy_starts", "select * from enemy_starts order by ally_team, spot"),
                 ("knowledge", "select * from knowledge_cells order by team, frame"),
                 ("globals", "select * from knowledge_globals order by team, frame"),
             ):

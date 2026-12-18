@@ -36,6 +36,32 @@ from general_lives
 where class = 'commander' and ally_team >= 0
 group by team, ally_team;
 
+-- The enemy starts a team knows: the map's start spots on the side it does not hold. An
+-- ally team holds the side whose spots lie nearest to its own teams' starts. Which spot
+-- each enemy took is known only once seen, so every spot of that side is a start.
+create or replace temp table enemy_starts as
+with spots as (
+    select side, spot, x, z
+    from read_parquet(getvariable('start_spots_file'))
+    where match_id = getvariable('game')
+),
+nearest as (
+    select start.ally_team, start.team, spot.side,
+        min(sqrt(pow(spot.x - start.x, 2) + pow(spot.z - start.z, 2))) as distance
+    from starts as start
+    cross join spots as spot
+    group by all
+),
+held as (
+    select ally_team, arg_min(side, (distance, side)) as side
+    from (select ally_team, side, sum(distance) as distance from nearest group by all)
+    group by ally_team
+)
+
+select held.ally_team, spot.spot, spot.x, spot.z
+from held
+join spots as spot on spot.side <> held.side;
+
 -- Where a moving unit is at a frame: its last position up to the frame in the life,
 -- else where it was created.
 create or replace temp macro placed_coordinate(

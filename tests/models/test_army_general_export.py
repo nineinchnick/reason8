@@ -32,7 +32,7 @@ def test_manifest_names_the_channels_and_settings_the_training_used():
     assert manifest["played_horizon"] == general.HORIZONS[export.PLAYED_HORIZON]
 
 
-def test_the_opponent_across_the_front_is_paired_one_to_one():
+def test_the_opponent_across_the_front_is_a_start_spot_paired_one_to_one():
     starts = pl.DataFrame(
         {
             "team": [0, 1, 2, 3],
@@ -41,8 +41,17 @@ def test_the_opponent_across_the_front_is_paired_one_to_one():
             "z": [1000.0, 1500.0, 9000.0, 9500.0],
         }
     )
-    pairs = general.across_front("All That Glitters v2.2.3", starts, (6144, 10240))
-    assert pairs == {0: 2, 2: 0, 1: 3, 3: 1}
+    # the spots of the other side, with one nobody took (spot 4 for ally team 0)
+    enemy_starts = pl.DataFrame(
+        {
+            "ally_team": [0, 0, 0, 1, 1],
+            "spot": [2, 3, 4, 0, 1],
+            "x": [1200.0, 4800.0, 3000.0, 1000.0, 5000.0],
+            "z": [9000.0, 9500.0, 9200.0, 1000.0, 1500.0],
+        }
+    )
+    pairs = general.across_front("All That Glitters v2.2.3", starts, enemy_starts, (6144, 10240))
+    assert pairs == {0: 2, 1: 3, 2: 0, 3: 1}
 
 
 def test_earth_movers_distance_is_how_far_the_metal_moves():
@@ -327,6 +336,9 @@ def _write_game(game):
     ).write_parquet(game / "moments.parquet")
     pl.DataFrame([{"team": 0, "ally_team": 0, "x": 400, "z": 400}]).write_parquet(
         game / "starts.parquet"
+    )
+    pl.DataFrame([{"ally_team": 0, "spot": 1, "x": 5600.0, "z": 9600.0}]).write_parquet(
+        game / "enemy_starts.parquet"
     )
     pl.DataFrame(
         [

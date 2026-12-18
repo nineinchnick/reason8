@@ -58,24 +58,27 @@ def build(
     handover=False,
     contacts=False,
     cycled=False,
+    spare_spot=False,
     patrol_ordered=False,
     given_unordered=False,
     command_lag=0,
     factory_lag=10,
 ):
-    """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
-    (ally team 1) with two extractors the viewer saw once and that are destroyed at
-    frame 2000, one of whose squares the viewer sees after that, and a tower seen only
-    on radar. `threats` are team 0's: frame, x, z and the enemy metal at the first
-    event. With `towers`, the viewer also sees from frame 100 to 1000 a tower of team 1
-    at (3600, 3600) and a silo whose missiles strike the whole map at (3600, 600). With
+    """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1 (ally
+    team 1) with two extractors the viewer saw once and that are destroyed at frame
+    2000, one of whose squares the viewer sees after that, and a tower seen only on
+    radar. `threats` are team 0's: frame, x, z and the enemy metal at the first event.
+    With `towers`, the viewer also sees from frame 100 to 1000 a tower of team 1 at
+    (3600, 3600) and a silo whose missiles strike the whole map at (3600, 600). With
     `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530. With
     `contacts`, a tank of team 1 at (2560, 512) is in sight from 100 to 200 and on radar
     until 800, then on radar only from 1000 to 1100. With `cycled`, tank 1's queue moves
     on at 1620 with no command of the player behind it, as a patrol does. The player's
     commands reach every other queue change the frame it is made, but that of tank 21,
-    `factory_lag` frames after it is finished at 1600, which is its factory's. With
-    `patrol_ordered`, a command of the player is behind the patrol too; with
+    `factory_lag` frames after it is finished at 1600, which is its factory's. The map's
+    start spots are those of the three teams' and one more next to team 0; with
+    `spare_spot`, one more on the enemy's side at (2600, 3600), where nobody started.
+    With `patrol_ordered`, a command of the player is behind the patrol too; with
     `given_unordered`, none is behind team 1's first order to tank 20, given to it 20
     frames after it was finished. The commands reach the queues `command_lag` frames
     before their changes (after them when negative)."""
@@ -210,6 +213,23 @@ def build(
             tmp_path / "commanded.parquet",
             commanded,
             {"match_id": pl.Int64, "unit_id": pl.Int32, "frame": pl.Int32},
+        ),
+        "start_spots_file": write(
+            tmp_path / "start_spots.parquet",
+            [
+                (MATCH, side, spot, x, z)
+                for spot, (side, x, z) in enumerate(
+                    [(0, 600, 600), (0, 600, 1500), (1, 3500, 3500), (1, 1500, 3500)]
+                    + ([(1, 2600, 3600)] if spare_spot else [])
+                )
+            ],
+            {
+                "match_id": pl.Int64,
+                "side": pl.Int16,
+                "spot": pl.Int16,
+                "x": pl.Float32,
+                "z": pl.Float32,
+            },
         ),
         "teams_file": write(
             tmp_path / "teams.parquet",
@@ -480,6 +500,13 @@ def test_a_new_unit_is_sent_only_beyond_the_factory_exit(game):
 def test_an_enemy_start_is_uncleared_until_the_team_has_seen_it_empty(game):
     assert cells_named(game, "enemy_starts_uncleared", 2700) == [(1, 3, 1.0), (3, 3, 1.0)]
     assert cells_named(game, "enemy_starts_uncleared", 3600) == [(3, 3, 1.0)]
+
+
+def test_every_start_spot_on_the_enemys_side_is_a_start(tmp_path, monkeypatch):
+    # nobody started at (2600, 3600), which the team has never seen
+    tables = build(tmp_path, monkeypatch, spare_spot=True)
+    assert cells_named(tables, "enemy_starts_uncleared", 3600) == [(2, 3, 1.0), (3, 3, 1.0)]
+    assert tables["enemy_starts"].filter(pl.col("ally_team") == 0)["spot"].to_list() == [2, 3, 4]
 
 
 def test_the_player_decides_at_every_step(stepped_game):
