@@ -7,6 +7,7 @@ import pytest
 from reason8.context import rebuild
 from reason8.headless import tables as state_tables
 from reason8.replays import tables as replay_tables
+from reason8.workflow import plan, tracked
 from tests import synthetic
 from tests.bot.test_build import write_rapid_package
 from tests.context.test_rebuild import pipeline  # noqa: F401  (a fixture)
@@ -42,6 +43,8 @@ def built(data):
     args, paths, calls = data
     assert rebuild.run(args) == 0
     calls.clear()
+    states = plan.clean_games_states(args)
+    tracked.remember(tracked.clean_games_output(), tracked.clean_games_inputs(states))
     return args, paths, calls
 
 

@@ -2,8 +2,9 @@
 
 Each step names the command that makes it, what it reads and writes, the steps it comes
 after and what a measured run of it took. The first five are the steps of
-``reason8 context rebuild``, whose ``rebuild.json`` records say what each was made from;
-nothing records the inputs of the later steps yet.
+``reason8 context rebuild``, whose ``rebuild.json`` records say what each was made from,
+after clean games, whose record the workflow writes (`reason8.workflow.tracked`); nothing
+records the inputs of the later steps yet.
 """
 
 from __future__ import annotations
@@ -32,17 +33,27 @@ class PerGames:
         return self.amount * games / self.games
 
 
+@dataclass(frozen=True)
+class Fixed:
+    """An amount that does not grow with the number of games of the sample."""
+
+    amount: float
+
+    def scaled(self, _games: int) -> float:
+        return self.amount
+
+
 @dataclass(frozen=True, kw_only=True)
 class Measured:
     """What a run of a step took: the reference its estimates are scaled from."""
 
     sources: tuple[str, ...]
-    minutes: PerGames | None = None
+    minutes: PerGames | Fixed | None = None
     # the processes the measured time had
     processes: int | None = None
     # what the step leaves on disk, and the most it holds at once while it writes
-    size_gb: PerGames | None = None
-    peak_disk_gb: PerGames | None = None
+    size_gb: PerGames | Fixed | None = None
+    peak_disk_gb: PerGames | Fixed | None = None
     # what the command's own process takes besides its workers
     main_process_gb: float | None = None
     # what it keeps in data/scratch until it is done
@@ -57,12 +68,18 @@ class Step:
     reads: tuple[str, ...]
     writes: tuple[str, ...]
     after: tuple[str, ...] = ()
-    # whether the step is one of `context rebuild`'s, whose record says what it was made from
+    # whether a record says what the step was made from
     tracked: bool = False
     measured: Measured | None = None
 
 
 MEASURED = {
+    # It checks every game of its table, not only the sample's, and writes a new table
+    # beside the old one before it replaces it.
+    "clean games": Measured(
+        sources=("disk: the clean games table of 42,904 games on 2026-12-18",),
+        size_gb=Fixed(0.003),
+    ),
     "decisions": Measured(
         sources=(_FULL_REBUILD,),
         minutes=PerGames(26, 2986),
@@ -123,8 +140,10 @@ def chain(outputs: dict[str, Path], *, sample: Path, states: Path, inputs: Path)
             name="clean games",
             title="clean games",
             command="reason8 clean-games --state-only",
-            reads=(shown(states), "tables"),
+            reads=(shown(states), "answering/unit_classes.parquet", clean),
             writes=(clean,),
+            tracked=True,
+            measured=MEASURED["clean games"],
         ),
         Step(
             name="decisions",

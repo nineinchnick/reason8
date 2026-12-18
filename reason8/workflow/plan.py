@@ -53,7 +53,7 @@ from reason8.openings import dataset as openings
 from reason8.paths import data_dir
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, records
+from reason8.workflow import cache, checks, records, tracked
 from reason8.workflow.chain import POLICY_STEPS, REBUILD_STEPS, Measured, Step, chain
 from reason8.workflow.records import Action, Decision
 
@@ -152,23 +152,38 @@ def make_plan(
             log=lambda message: None,
         ).stored
     found.append(checks.replays_parsed(set(states["replay"]), parsed))
+    outputs = {"clean games": tracked.clean_games_output(), **outputs}
+    with progress.part("inputs and record of the clean games"):
+        clean_games = tracked.decide_clean_games(
+            outputs["clean games"], tracked.clean_games_inputs(clean_games_states(args))
+        )
     if args.sample.is_file():
-        decisions = _decide(args, outputs, sample, steps, in_run, progress)
+        decisions = _decide(
+            args, outputs, sample, steps, in_run, progress, clean_games_runs=clean_games.builds
+        )
     else:
         decisions = {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
     for step in REBUILD_STEPS:
         decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
+    decisions = {"clean games": clean_games, **decisions}
+    if (
+        args.sample.is_file()
+        and clean_games.action is Action.LEFT_OUT
+        and decisions["policy samples"].builds
+    ):
+        found.extend(_unchecked_games(sample))
+    built = ["clean games", *in_run]
     notes = {}
     if decisions["decisions"].action is not Action.REUSE and args.sample.is_file():
         if note := _other_games(outputs["decisions"], sample):
             notes["decisions"] = note
     played = sample.filter(replays.is_in(states["replay"].implode()))
-    for step in in_run:
+    for step in built:
         if decisions[step].builds:
             found.extend(checks.files_present(step, _required(step, definition, played)))
     estimates = {
         step: _estimate(step, measured[step], len(sample), args.memory, args.workers)
-        for step in in_run
+        for step in built
         if decisions[step].builds
     }
     writes = [
@@ -176,7 +191,7 @@ def make_plan(
         for step, estimate in estimates.items()
         for write in _writes(step, outputs[step], estimate)
     ]
-    reached = [*(outputs[step] for step in in_run), *(write.target for write in writes)]
+    reached = [*(outputs[step] for step in built), *(write.target for write in writes)]
     found.extend(checks.mounts([*reached, args.state_dir, args.sample]))
     found.extend(checks.disks(writes, host))
     for step in steps:
@@ -249,6 +264,10 @@ def _estimate_lines(plan: Plan, width: int) -> list[str]:
     return lines
 
 
+def clean_games_states(args: argparse.Namespace) -> list[Path]:
+    return tracked.clean_games_states(args.state_dir, decision_table.state_dir())
+
+
 def _state_checks(
     args: argparse.Namespace, replays: pl.Series, *, army: bool
 ) -> list[checks.Check]:
@@ -282,6 +301,8 @@ def _decide(
     steps: list[Step],
     in_run: list[str],
     progress: cache.Progress,
+    *,
+    clean_games_runs: bool,
 ) -> dict[str, Decision]:
     inputs: dict[str, Callable[[], dict[str, str]]] = {
         "decisions": lambda: rebuild.decision_inputs(args, sample),
@@ -306,7 +327,7 @@ def _decide(
                 decision = records.decide(step, outputs[step], inputs[step]())
             except FileNotFoundError as error:
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
-            decisions[step] = _checked(step, outputs, decision)
+            decisions[step] = _checked(step, outputs, decision, clean_games_runs=clean_games_runs)
     return decisions
 
 
@@ -351,15 +372,18 @@ def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
     return None
 
 
-def _checked(step: str, outputs: dict[str, Path], decision: Decision) -> Decision:
+def _checked(
+    step: str, outputs: dict[str, Path], decision: Decision, *, clean_games_runs: bool
+) -> Decision:
     """The checks the rebuild makes besides the records before it reuses, builds or goes on
     with a sample step: the policy samples' players and saved steps, and the army samples'
-    targets."""
+    targets. While clean games is to run first, the players are not checked: it gives the
+    verdicts they come from, and the next plan checks them."""
     if decision.action not in (Action.REUSE, Action.RUN, Action.RESUME):
         return decision
     match step:
         case "policy samples":
-            problem = _policy_samples_problem(outputs, decision)
+            problem = _policy_samples_problem(outputs, decision, players=not clean_games_runs)
         case "army samples":
             held = army_samples.targets_of(outputs[step])
             wanted = army_samples.TARGETS[0]
@@ -369,12 +393,14 @@ def _checked(step: str, outputs: dict[str, Path], decision: Decision) -> Decisio
     return decision if problem is None else Decision(Action.REFUSE, problem)
 
 
-def _policy_samples_problem(outputs: dict[str, Path], decision: Decision) -> str | None:
+def _policy_samples_problem(
+    outputs: dict[str, Path], decision: Decision, *, players: bool
+) -> str | None:
     cache = outputs["policy samples"]
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
     directories = [cache] if decision.action is Action.REUSE else [cache, steps]
     try:
-        if problem := _selection_problem(outputs["policy"], directories):
+        if players and (problem := _selection_problem(outputs["policy"], directories)):
             return problem
     except ValueError as error:
         return str(error)
@@ -387,6 +413,40 @@ def _policy_samples_problem(outputs: dict[str, Path], decision: Decision) -> str
     except ValueError as error:
         return str(error)
     return None
+
+
+def _unchecked_games(sample: pl.DataFrame) -> list[checks.Check]:
+    """The policy samples need the state of every game with players checked by clean games,
+    which waits for the unit classes that the rebuild makes only after the policy samples:
+    with such games not checked yet the rebuild would stop there, after the tables before
+    it. The games are those `reason8.openings.clean.clean_player_keys` checks."""
+    directory = clean.dataset_dir()
+    if (
+        not (directory / clean.GAMES_FILE).is_file()
+        or not (directory / clean.PLAYERS_FILE).is_file()
+    ):
+        return []
+    games = (
+        clean.clean_players(directory)
+        .filter(pl.col("match_id").is_in(sample["match_id"].implode()))
+        .select("match_id")
+        .unique()
+        .join(
+            clean.clean_games(directory).select("match_id", "state_checked"),
+            on="match_id",
+            how="left",
+        )
+        .filter(~pl.col("state_checked").fill_null(False))
+        .sort("match_id")
+    )
+    if games.is_empty():
+        return []
+    problem = (
+        f"games of the sample without a state check: {games.height:,}, e.g. match "
+        f"{games['match_id'][0]}; the rebuild makes the unit classes that clean games "
+        "checks them with only after the policy samples, which need the check"
+    )
+    return [checks.Check("clean games", problem)]
 
 
 def _selection_problem(policy_table: Path, directories: list[Path]) -> str | None:
@@ -411,6 +471,8 @@ def _selection_problem(policy_table: Path, directories: list[Path]) -> str | Non
 def _required(step: str, definition: Path, played: pl.DataFrame) -> list[Path]:
     """The inputs `step` cannot be built without; `played` holds the re-simulated games."""
     match step:
+        case "clean games":
+            return [clean.dataset_dir() / clean.PLAYERS_FILE]
         case "decisions":
             source = openings.dataset_dir()
             return [
@@ -433,9 +495,13 @@ def _required(step: str, definition: Path, played: pl.DataFrame) -> list[Path]:
 
 
 def _estimate(step: str, measured: Measured, games: int, memory_gb: float, most: int) -> Estimate:
-    processes = rebuild.workers_for(step, memory_gb, most)
-    peak = rebuild.PEAK_GB[step]
-    workers_gb = processes * peak + rebuild.LARGEST_GB.get(step, peak) - peak
+    if step in rebuild.PEAK_GB:
+        processes = rebuild.workers_for(step, memory_gb, most)
+        peak = rebuild.PEAK_GB[step]
+        workers_gb = processes * peak + rebuild.LARGEST_GB.get(step, peak) - peak
+    else:
+        # a command of one process, with no workers
+        processes, workers_gb = 1, 0.0
     minutes = None
     if measured.minutes is not None and measured.processes is not None:
         minutes = measured.minutes.scaled(games) * measured.processes / processes
