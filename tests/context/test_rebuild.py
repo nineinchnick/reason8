@@ -296,3 +296,12 @@ def test_first_army_build_can_resume_after_creating_classes(pipeline, monkeypatc
     )
     with pytest.raises(ValueError, match="changed rebuild inputs .*classes"):
         rebuild.run(args)
+
+
+@pytest.mark.parametrize("damaged", [b"{", b"\xff", b"[]"])
+def test_broken_step_record_identifies_the_directory_and_recovery(tmp_path, damaged):
+    steps = tmp_path / "saved-steps"
+    steps.mkdir()
+    (steps / "steps.json").write_bytes(damaged)
+    with pytest.raises(ValueError, match=r"saved-steps: .*invalid steps\.json.*Move"):
+        rebuild.policy_samples._steps_complete(steps, tmp_path / "out")

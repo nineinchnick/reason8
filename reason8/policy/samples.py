@@ -77,7 +77,14 @@ from reason8.context.global_awareness import (
 )
 from reason8.context.inputs_and_answers import CATEGORICAL, InputsAndAnswers
 from reason8.context.policy_loader import PolicyDataset
-from reason8.context.rebuild_cache import MARKER, fingerprint, record_chunk, stale, write_record
+from reason8.context.rebuild_cache import (
+    MARKER,
+    fingerprint,
+    read_record,
+    record_chunk,
+    stale,
+    write_record,
+)
 from reason8.context.table import OTHER, PLAYER, RESOURCES, state_dir, state_stem
 from reason8.headless import tables as state_tables
 from reason8.models.ngram import START, UNKNOWN
@@ -1601,7 +1608,7 @@ def _steps_complete(scratch: Path, out: Path) -> bool:
         if any(scratch.glob("part-*.parquet")):
             raise stale(scratch, "missing steps record")
         return False
-    if json.loads(record.read_text()) != _steps_record(scratch, out):
+    if read_record(record) != _steps_record(scratch, out):
         raise stale(scratch, "changed or incomplete steps")
     return True
 
