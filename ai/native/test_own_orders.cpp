@@ -1,4 +1,4 @@
-/* Tests of PlacesAndTargets.h, OwnOrders.h, FactoryCounts.h and FactoryHelp.h without the engine. ai/native/build.sh
+/* Tests of PlacesAndTargets.h, OwnOrders.h, FactoryCounts.h, FactoryHelp.h and StructureMiddles.h without the engine. ai/native/build.sh
  * compiles and runs it before it builds the library:
  *
  *   g++ -std=c++20 -I ai/native ai/native/test_own_orders.cpp -o test_own_orders && ./test_own_orders
@@ -12,6 +12,7 @@
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
+#include "StructureMiddles.h"
 #include "Timing.h"
 
 #include <cmath>
@@ -620,6 +621,32 @@ void AFactoryOrderMakesAsManyAsAPlayersOrder()
 		total += reason8::DrawUnits(1.37, (draw + 0.5) / 1000.0);
 	}
 	EXPECT(std::abs(total / 1000.0 - 1.37) < 1e-9);
+}
+
+void AStructureStandsOnItsBaseInEveryFacing()
+{
+	std::istringstream table("# a comment\ncorlab 3.239 -2.001\n");
+	reason8::StructureMiddles middles;
+	EXPECT(middles.Load(table) == 1);
+	const reason8::BodyOffset lab = middles.Of("corlab");
+	// the game's own middles and bases of four labs, one in each facing
+	const struct {
+		int facing;
+		reason8::MapPlace middle, base;
+	} labs[] = {
+		{0, {1676.76f, 3118.f}, {1680.f, 3120.f}},
+		{1, {1838.f, 3123.24f}, {1840.f, 3120.f}},
+		{2, {2003.2369f, 3122.0049f}, {2000.f, 3120.f}},
+		{3, {2162.f, 3116.76f}, {2160.f, 3120.f}},
+	};
+	for (const auto& placed : labs) {
+		const reason8::MapPlace base = reason8::BaseOf(placed.middle, lab, placed.facing);
+		EXPECT(std::abs(base.x - placed.base.x) < 0.01f);
+		EXPECT(std::abs(base.z - placed.base.z) < 0.01f);
+	}
+	// a type the table does not list stands on its middle
+	const reason8::MapPlace turret = reason8::BaseOf({100.f, 200.f}, middles.Of("corllt"), 1);
+	EXPECT(turret.x == 100.f && turret.z == 200.f);
 }
 
 struct FakePosition {
@@ -1556,6 +1583,7 @@ int main()
 	PlacingAgainByTheNearestEndsWithIt();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
+	AStructureStandsOnItsBaseInEveryFacing();
 	TheNearestSectorWhereItCanStandIsFound();
 	SiteSearchIsBudgetedInPlacesExamined();
 	ASiteSearchRunsInBudgetedRings();

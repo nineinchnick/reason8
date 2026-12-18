@@ -1107,6 +1107,24 @@ Units
   finished, in sight and of a type that moves. An unfinished unit gets its
   place and progress from the last snapshot, at most 150 frames old.
 
+Places
+: The engine's interface for AIs gives a unit's place as the middle of its
+  body, where the export has its base. A structure in sight is put back on its
+  base with the offset of its type, turned by its facing
+  (`StructureMiddles.h`). The table,
+  `ai/Reason8/reason8/structure_middles.txt`, comes from
+  `tools/structure_middles.py`, which places every structure type in the four
+  facings in one headless game: 39 of the 306 types stand off their middle, by
+  up to 16 map units. Measure it again after a game version that changes
+  models or collision volumes. A unit that moves keeps its middle: it leans
+  with the ground in a way the interface does not tell, 3 map units or less
+  off for nine in ten. A structure on radar only is where radar puts it. The
+  builder a decision is for is placed the same way, so that a factory's own
+  place, the entities' offsets from it and the places the policy answers with
+  are all from its base, as in the samples. So is the target of a job, which
+  the order history keeps as the previous order's place; whether a builder can
+  reach it is still judged from its middle.
+
 By the model's state format
 : A model's file names the state format of the entities it was trained on
   (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
