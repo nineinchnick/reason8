@@ -18,6 +18,7 @@
 #include "RetreatOrders.h"
 #include "Sha256.h"
 #include "TeamNews.h"
+#include "TeamSight.h"
 
 #include "CircuitAI.h"
 #include "map/MapManager.h"
@@ -1087,26 +1088,9 @@ private:
 	 * starts it saw cleared by then. */
 	void SampleCoverage(int stateFrame)
 	{
-		// The engine's sight map now, as the export's Spring.GetPositionLosState reads
-		// it: BARb's copy is refreshed only with its threat map and asks for sonar
-		// under water, which the export's sight does not.
 		const SSkirmishAICallback* engine = Engine();
-		const int mip = engine->Mod_getLosMipLevel(Id());
-		const int losWidth = engine->Map_getWidth(Id()) >> mip;
-		const int losDepth = engine->Map_getHeight(Id()) >> mip;
-		const float losSquare = static_cast<float>(8 << mip);  // SQUARE_SIZE map units
-		losMap.resize(static_cast<std::size_t>(losWidth) * losDepth);
-		engine->Map_getLosMap(Id(), losMap.data(), static_cast<int>(losMap.size()));
-		std::vector<bool> seen(static_cast<std::size_t>(coverage.Squares()));
-		for (int index = 0; index < coverage.Squares(); ++index) {
-			float x = 0.f, z = 0.f;
-			coverage.Centre(index, x, z);
-			// a square's middle past the map's edge reads the edge, as the engine's does
-			const int column = std::clamp(static_cast<int>(x / losSquare), 0, losWidth - 1);
-			const int row = std::clamp(static_cast<int>(z / losSquare), 0, losDepth - 1);
-			seen[static_cast<std::size_t>(index)] = losMap[static_cast<std::size_t>(row) * losWidth + column] > 0;
-		}
-		coverage.Sample(stateFrame, seen);
+		ReadSightMap(engine, Id(), sightMap);
+		coverage.Sample(stateFrame, SquaresInSight(sightMap, coverage));
 		std::vector<std::array<float, 2>> groundArmy, seenCommanders;
 		for (const int unitId : friends) {
 			const auto life = known.find(unitId);
@@ -2074,7 +2058,7 @@ private:
 	EnemyStarts enemyStarts;
 	std::vector<int> teammates;  // the teams of the player's ally team, the player's too
 	int metalId = -1, energyId = -1;
-	std::vector<int> losMap;  // the engine's, at the last coverage sample
+	SightMap sightMap;  // the engine's, at the last coverage sample
 	struct LineHealth {
 		int frame = 0;
 		int percent = 100;
