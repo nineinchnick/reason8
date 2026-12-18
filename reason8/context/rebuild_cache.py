@@ -17,12 +17,12 @@ def complete(output: Path, inputs: dict[str, str], *, table: bool) -> bool:
         work = output.with_name(output.name + ".building") if table else output
         work.mkdir(parents=True, exist_ok=True)
         if any(work.iterdir()):
-            _check_inputs(work, inputs, _read(work / MARKER))
+            _check_inputs(work, inputs, read_record(work / MARKER))
         else:
             write_record(work / MARKER, {"inputs": inputs})
         return False
 
-    saved = _read(output / MARKER)
+    saved = read_record(output / MARKER)
     _check_inputs(output, inputs, saved)
     if "files" not in saved:
         if table or (output / "manifest.json").exists():
@@ -34,8 +34,8 @@ def complete(output: Path, inputs: dict[str, str], *, table: bool) -> bool:
 
 
 def finish(output: Path, inputs: dict[str, str]) -> None:
-    _check_inputs(output, inputs, _read(output / MARKER))
-    manifest = _read(output / "manifest.json")
+    _check_inputs(output, inputs, read_record(output / MARKER))
+    manifest = read_record(output / "manifest.json")
     if manifest.get("counts", {}).get("failed"):
         raise stale(output, "some games failed")
     write_record(output / MARKER, {"inputs": inputs, "files": _files(output)})
@@ -49,7 +49,7 @@ def record_chunk(directory: Path, *, destination: Path) -> None:
 
 
 def check_chunk(directory: Path) -> None:
-    if _read(directory / MARKER) != _chunk_record(directory, directory):
+    if read_record(directory / MARKER) != _chunk_record(directory, directory):
         raise stale(directory, "incomplete or changed chunk")
 
 
@@ -93,6 +93,16 @@ def write_record(path: Path, record: dict) -> None:
     temporary.replace(path)
 
 
+def read_record(path: Path) -> dict:
+    try:
+        record = json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise stale(path.parent, f"missing or invalid {path.name}") from error
+    if not isinstance(record, dict):
+        raise stale(path.parent, f"invalid {path.name}")
+    return record
+
+
 def _check_inputs(directory: Path, inputs: dict[str, str], saved: dict) -> None:
     if saved.get("inputs") == inputs:
         return
@@ -108,13 +118,3 @@ def _check_inputs(directory: Path, inputs: dict[str, str], saved: dict) -> None:
 def _files(directory: Path) -> str:
     paths = (path for path in directory.rglob("*") if path.is_file() and path != directory / MARKER)
     return fingerprint(paths, base=directory)
-
-
-def _read(path: Path) -> dict:
-    try:
-        record = json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise stale(path.parent, f"missing or invalid {path.name}") from error
-    if not isinstance(record, dict):
-        raise stale(path.parent, f"invalid {path.name}")
-    return record
