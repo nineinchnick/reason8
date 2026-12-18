@@ -26,16 +26,20 @@ def write(path, rows, schema):
     return str(path)
 
 
-def coverage_row(frame, squares):
-    """The coverage sample of ally team 0: a bit per square, four to a hex digit."""
+def coverage_row(frame, squares, radar=()):
+    """The coverage sample of ally team 0: a bit per square, four to a hex digit, of the
+    squares in sight and those on radar."""
+    return (MATCH, 0, frame, CELL, 4, square_digits(squares), square_digits(radar))
+
+
+def square_digits(squares):
     bits = [0] * 16
     for square in squares:
         bits[square] = 1
-    digits = "".join(
+    return "".join(
         "0123456789abcdef"[int("".join(map(str, bits[index : index + 4])), 2)]
         for index in range(0, 16, 4)
     )
-    return (MATCH, 0, frame, CELL, 4, digits)
 
 
 @pytest.fixture
@@ -59,6 +63,8 @@ def build(
     contacts=False,
     cycled=False,
     spare_spot=False,
+    submerged=False,
+    sonar_first=False,
     patrol_ordered=False,
     given_unordered=False,
     command_lag=0,
@@ -78,10 +84,12 @@ def build(
     `factory_lag` frames after it is finished at 1600, which is its factory's. The map's
     start spots are those of the three teams' and one more next to team 0; with
     `spare_spot`, one more on the enemy's side at (2600, 3600), where nobody started.
-    With `patrol_ordered`, a command of the player is behind the patrol too; with
-    `given_unordered`, none is behind team 1's first order to tank 20, given to it 20
-    frames after it was finished. The commands reach the queues `command_lag` frames
-    before their changes (after them when negative)."""
+    With `submerged`, the extractor at (3600, 600) stands under water, and the viewer
+    has its square on sonar from frame 3000; with `sonar_first`, on sonar from 2100 and
+    in sight only from 3000. With `patrol_ordered`, a command of the player is behind
+    the patrol too; with `given_unordered`, none is behind team 1's first order to tank
+    20, given to it 20 frames after it was finished. The commands reach the queues
+    `command_lag` frames before their changes (after them when negative)."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -127,7 +135,17 @@ def build(
         sight += [(MATCH, 30, 0, "los", 100, 1000), (MATCH, 31, 0, "los", 100, 1000)]
     # the viewer sees the start of team 2 from frame 3000, with the tank there
     coverage = [
-        coverage_row(frame, [0] if frame < 2100 else [0, 3] if frame < 3000 else [0, 3, 9, 12, 13])
+        coverage_row(
+            frame,
+            [0] if frame < 2100 else [0, 3] if frame < 3000 else [0, 3, 9, 12, 13],
+            radar=[3] if frame >= 3000 else [],
+        )
+        if not sonar_first
+        else coverage_row(
+            frame,
+            [0] if frame < 3000 else [0, 3, 9, 12, 13],
+            radar=[3] if frame >= 2100 else [],
+        )
         for frame in range(0, END, 150)
     ]
     queues = [
@@ -281,6 +299,7 @@ def build(
                 "cell": pl.Int32,
                 "columns": pl.Int16,
                 "los": pl.String,
+                "radar": pl.String,
             },
         ),
         "features_file": write(
@@ -368,6 +387,11 @@ def build(
         kinds=kinds,
         variables=lambda: files,
         state_file=lambda replay, table: state[table],
+        submerged=lambda: pl.DataFrame(
+            [(MATCH, 11, 0)] if submerged else [],
+            schema={"match_id": pl.Int64, "unit_id": pl.Int32, "from_frame": pl.Int32},
+            orient="row",
+        ),
     )
     monkeypatch.setattr(army_general_data, "team_pings", lambda sources, replay: empty_pings())
     record = {"match_id": MATCH, "replay": "r", "until_frame": END, "map": "Map"}
@@ -404,6 +428,14 @@ def test_a_building_seen_gone_is_forgotten(game):
     before = cells_named(game, "enemy_remembered_buildings_extractors", 1800)
     assert (3, 0, 50.0) in before
     assert (3, 0, 50.0) not in cells_named(game, "enemy_remembered_buildings_extractors", 2700)
+
+
+@pytest.mark.parametrize("sonar_first", [False, True])
+def test_a_building_under_water_is_seen_gone_only_with_sonar(tmp_path, monkeypatch, sonar_first):
+    # the extractor's square has sight from 2100 and sonar from 3000, or the other way
+    tables = build(tmp_path, monkeypatch, submerged=True, sonar_first=sonar_first)
+    assert (3, 0, 50.0) in cells_named(tables, "enemy_remembered_buildings_extractors", 2700)
+    assert (3, 0, 50.0) not in cells_named(tables, "enemy_remembered_buildings_extractors", 3600)
 
 
 def test_a_radar_blip_has_no_type(game):

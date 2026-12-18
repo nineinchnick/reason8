@@ -225,6 +225,9 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
         teams=pl.DataFrame({"team": [3, 4], "ally_team": [0, 1]}).with_columns(
             match_id=0, map_x=2048, map_z=2048
         ),
+        submerged=pl.DataFrame(
+            schema={"match_id": pl.Int64, "unit_id": pl.Int32, "from_frame": pl.Int32}
+        ),
         start_spots=pl.DataFrame(
             {"match_id": [0, 0], "side": [0, 1], "spot": [0, 1], "x": [100.0, 1900.0]},
             schema_overrides={"match_id": pl.Int64, "side": pl.Int16, "spot": pl.Int16},

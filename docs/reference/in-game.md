@@ -1224,8 +1224,12 @@ The inputs
   library. The library then forgets one it saw under water only when the
   team's sonar map also covers its footprint. A standing one is still
   forgotten when it stands there cloaked, stealthy to sonar or under a sonar
-  jammer. The table forgets by sight alone, and under water it can forget a
-  destroyed structure earlier than the library does.
+  jammer. The general's table follows the same rule: it puts a structure under
+  water from the map's heights and the model's middle and radius, and forgets
+  one there only at a sample whose coverage grid has its square on radar as
+  well, which near the ground under water is sonar. The army table forgets by
+  sight alone, and under water it can forget a destroyed structure earlier
+  than the library does.
 
 The answer
 : Gestures, one after the other, each one action: an answer drawn from the

@@ -60,7 +60,7 @@ from reason8.context import army as context_army
 from reason8.context import entities, views_sql
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
-from reason8.game import maps
+from reason8.game import maps, terrain
 from reason8.headless import tables
 from reason8.paths import data_dir
 
@@ -338,6 +338,11 @@ class GameTables:
         self.start_spots = training.start_spots(
             map_name, self.teams, MATCH, map_list=maps.map_list_path(data / maps.DIRECTORY)
         )
+        self.submerged = training.submerged_structures(
+            self.timelines["units"],
+            training.structure_shapes(data / "bar", [str(rows["game"][0])], self.kinds["unit_def"]),
+            terrain.map_heights(map_name, data / "bar" / "maps"),
+        )
         self.army_queues = found["army_queues"]
         self.visibility = found["visibility"]
         self.resources = found["resources"]
@@ -474,6 +479,7 @@ class GameTables:
                 self.span,
                 army_queues=self.army_queues,
                 resources=self.resources,
+                submerged=self.submerged,
             )
             training.run_files(connection, training.KNOWLEDGE_FILES)
             units = {
