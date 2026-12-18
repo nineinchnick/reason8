@@ -79,9 +79,16 @@ def heights_terrain(heights: np.ndarray, cell: int) -> np.ndarray:
 @functools.cache
 def cell_terrain(map_name: str, cell: int, maps_dir: Path | None = None) -> np.ndarray:
     """`heights_terrain` of an installed map (``<data dir>/bar/maps``). Needs ``7z``."""
+    return heights_terrain(map_heights(map_name, maps_dir), cell)
+
+
+@functools.cache
+def map_heights(map_name: str, maps_dir: Path | None = None) -> np.ndarray:
+    """`read_smf_heights` of an installed map (``<data dir>/bar/maps``). Needs ``7z``."""
     archive = (maps_dir or data_dir() / "bar" / "maps") / archive_name(map_name)
     if not archive.is_file():
         raise FileNotFoundError(f"{archive} is not there (see `reason8 headless setup`)")
     mapinfo = archive_files(archive, "mapinfo.lua").decode("utf-8", errors="replace")
     heights = read_smf_heights(archive_files(archive, "maps/*.smf"), mapinfo)
-    return heights_terrain(heights, cell)
+    heights.flags.writeable = False
+    return heights
