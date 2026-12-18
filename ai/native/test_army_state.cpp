@@ -238,6 +238,22 @@ void TestMemory()
 		if (enemy.unitId == 2) EXPECT(enemy.defId == -1 && enemy.moves);
 		if (enemy.unitId == 3) EXPECT(enemy.until == 170 && !enemy.moves);
 	}
+	// a contact the team sees with less than no health, a crashing aircraft, is
+	// in sight by its owner and keeps its type once it leaves before a snapshot
+	EnemyMemory crashing;
+	crashing.Seen(5, 100, 10.f, 20.f, true, 7, true);
+	crashing.Present(std::set<int>{}, 105);
+	const auto fallen = crashing.At(200);
+	EXPECT(fallen.size() == 1 && fallen[0].defId == 7);
+	// a blip on radar the team then sees is Gaia's, a ruin, or a unit that became
+	// the team's or an ally's: forgotten, not remembered as an enemy
+	EnemyMemory blips;
+	blips.Seen(6, 100, 10.f, 20.f, false, -1, true);
+	blips.Seen(8, 100, 30.f, 20.f, true, 9, false);
+	blips.Forget(6);
+	blips.Forget(8);
+	blips.Present(std::set<int>{}, 120);
+	EXPECT(blips.At(200).empty() && blips.Size() == 0);
 	// an enemy the team saw destroyed is gone: a mobile unit and a structure, in
 	// sight or remembered; one that left sight alive stays remembered
 	EnemyMemory killed;
@@ -256,21 +272,28 @@ void TestMemory()
 	killed.Seen(1, 150, 10.f, 20.f, false, -1, true);
 	killed.Seen(2, 150, 50.f, 50.f, false, -1, true);
 	killed.Present(std::set<int>{1, 2}, 150);
-	EXPECT(killed.Dying(1, 150) && killed.Dying(2, 150) && !killed.Dying(4, 150));
+	// 4, no longer listed, stays dead for its window too
+	EXPECT(killed.Dying(1, 150) && killed.Dying(2, 150) && killed.Dying(4, 150));
 	killed.Present(std::set<int>{}, 160);
 	found = killed.At(200);
 	EXPECT(found.size() == 1 && found[0].unitId == 3 && found[0].until == 130);
-	// once the engine has deleted it, a new unit under its id is seen as any other
-	EXPECT(!killed.Dying(1, 160));
-	killed.Seen(1, 300, 30.f, 40.f, true, 7, true);
-	killed.Present(std::set<int>{}, 330);
-	EXPECT(killed.At(400).size() == 2);
+	// out of sight and radar while its death script runs, it comes back still dead
+	killed.Seen(1, 170, 10.f, 20.f, true, 7, true);
+	killed.Present(std::set<int>{1}, 170);
+	EXPECT(killed.Dying(1, 170) && !killed.Find(1, where));
+	// after its window a unit under its id is another, seen as any other: the engine
+	// frees a destroyed unit's id no sooner
+	const int later = 140 + army::DYING_FRAMES + 1;
+	EXPECT(!killed.Dying(1, later));
+	killed.Seen(1, later, 30.f, 40.f, true, 7, true);
+	killed.Present(std::set<int>{}, later + 30);
+	EXPECT(killed.At(later + 60).size() == 2);
 	// one the game stopped listing before the engine told of its end, as an
 	// aircraft that crashes, is forgotten when it is told
-	killed.Destroyed(3, 335);
+	killed.Destroyed(3, later + 35);
 	EXPECT(!killed.Find(3, where));
-	killed.Present(std::set<int>{}, 340);
-	EXPECT(!killed.Dying(3, 340) && killed.At(400).size() == 1 && killed.At(400)[0].unitId == 1);
+	killed.Present(std::set<int>{}, later + 40);
+	EXPECT(killed.At(later + 60).size() == 1 && killed.At(later + 60)[0].unitId == 1);
 	// an id the engine lists at every snapshot, a new unit having taken it, is
 	// left out for DYING_FRAMES at most: after that it is seen as any other
 	EnemyMemory reused;

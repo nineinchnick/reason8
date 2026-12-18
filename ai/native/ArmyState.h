@@ -83,8 +83,9 @@ constexpr int RECENT_HURT = 30 * SECOND;
 constexpr int REMEMBER_MOBILE = 120 * SECOND;
 /* The engine goes on listing a destroyed unit until its death script ends, a
  * frame to a few seconds; an enemy the team saw destroyed is left out of what
- * it sees for at most this long. Its id cannot come back sooner: the engine
- * frees a unit's id only when its pool of 32,000 has no other left. */
+ * it sees for at most this long. The window is an approximation, not an
+ * engine guarantee: a new unit the engine gives the dead one's id within it
+ * stays hidden until the window ends. */
 constexpr int DYING_FRAMES = 10 * SECOND;
 /* A step joins the group of an earlier step, used at most GROUP_WINDOW before,
  * whose units it shares at least GROUP_OVERLAP of. */
@@ -599,28 +600,31 @@ public:
 				entry.until = frame;
 			}
 		}
-		std::erase_if(dying, [&present, frame](const auto& entry) {
-			const auto& [unitId, destroyedAt] = entry;
-			return !present.contains(unitId) || frame - destroyedAt > army::DYING_FRAMES;
-		});
+		// a unit that died in sight may drop out of sight and radar and come back while its
+		// death script runs: its record ends with its window only (LiveEntities.h's Living)
+		std::erase_if(dying, [frame](const auto& entry) { return frame - entry.second > army::DYING_FRAMES; });
 	}
 
 	/* The team saw the enemy destroyed, which the engine tells it of one in its
 	 * sight or on its radar: it is gone and not remembered, as the table has no
 	 * unit whose sight ended with its life. Also one the memory holds as no
-	 * longer seen: an aircraft that crashes is not among the enemies the
-	 * library is given while it falls, though the export has it in sight
-	 * until it hits the ground. The engine goes on listing a destroyed unit
-	 * until it is deleted, a frame or more later: until Present finds it gone,
-	 * and for DYING_FRAMES at most, Seen leaves it out. */
+	 * longer seen, should the engine have stopped listing it before its end.
+	 * The engine goes on listing a destroyed unit
+	 * until it is deleted, a frame or more later: for DYING_FRAMES, Seen leaves
+	 * it out. */
 	void Destroyed(int unitId, int frame)
 	{
 		entries.erase(unitId);
 		dying[unitId] = frame;
 	}
 
+	/* Forgets a unit that is no enemy: one the team now sees is Gaia's, or one
+	 * that became its own or an ally's. */
+	void Forget(int unitId) { entries.erase(unitId); }
+
 	/* Whether the team saw the unit destroyed and the engine may still list it
-	 * at `frame`: not after DYING_FRAMES, when a unit under the id is another. */
+	 * at `frame`: not after DYING_FRAMES, when a unit under the id is taken
+	 * for another. */
 	bool Dying(int unitId, int frame) const
 	{
 		const auto found = dying.find(unitId);

@@ -185,6 +185,7 @@ native_sources=(
 	"$here/Policy.h"
 	"$here/ArmyModel.h"
 	"$here/LiveEntities.h"
+	"$here/EnemyUnits.h"
 	"$here/EnemySightings.h"
 	"$here/ModelInputs.h"
 	"$here/OrderBook.h"

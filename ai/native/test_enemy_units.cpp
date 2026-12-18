@@ -1,0 +1,160 @@
+/* The enemy the general and the army's memory take from the engine
+ * (EnemyUnits.h), through the real Recoil callback struct with a small fake of
+ * the engine behind it. Run separately from the engine-free tests, after a
+ * native build:
+ *
+ *   native=data/native/2026.09.03 lib=$native/recoil/AI/Skirmish/BARb/src/lib
+ *   g++ -std=c++20 -Wall -Wextra -Werror -I"$native/recoil/rts" -I"$lib" \
+ *       -I<build>/onnxruntime/include -Iai/native ai/native/test_enemy_units.cpp \
+ *       "$lib/json/jsoncpp.cpp" -o <build>/test_enemy_units && <build>/test_enemy_units
+ *
+ * GPL-2.0-or-later. */
+
+#include "EnemyUnits.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <utility>
+
+namespace {
+
+int failures = 0;
+
+#define EXPECT(condition)                                                    \
+	do {                                                                     \
+		if (!(condition)) {                                                  \
+			std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+			++failures;                                                      \
+		}                                                                    \
+	} while (false)
+
+constexpr int AI = 1;
+constexpr int GAIA = 4;  // after teams 0 to 3
+
+/* The engine as the AI of team 0, ally team 0, sees it. A unit's owner is
+ * named as the engine names it: its team and ally team, or -1 for both. */
+struct Owner {
+	int team = -1, allyTeam = -1;
+};
+std::vector<int> enemies;
+std::vector<int> neutral;
+std::map<int, Owner> owners;
+std::map<int, float> healths;  // the engine's 0 for a unit it does not show
+std::map<int, int> teamAllyTeams = {{0, 0}, {1, 0}, {2, 1}, {3, 1}, {GAIA, 2}};
+std::set<std::pair<int, int>> alliances;  // (first, second): first counts second as allied
+
+int Copy(const std::vector<int>& from, int* to, int size)
+{
+	const int count = std::min(static_cast<int>(from.size()), size);
+	std::copy_n(from.begin(), count, to);
+	return count;
+}
+
+SSkirmishAICallback Engine()
+{
+	SSkirmishAICallback engine{};
+	engine.getEnemyUnitsInRadarAndLos = [](int, int* ids, int size) { return Copy(enemies, ids, size); };
+	engine.getNeutralUnits = [](int, int* ids, int size) { return Copy(neutral, ids, size); };
+	engine.Game_getMyAllyTeam = [](int) { return 0; };
+	engine.Game_getTeams = [](int) { return GAIA + 1; };
+	engine.Game_getTeamAllyTeam = [](int, int team) { return teamAllyTeams.at(team); };
+	engine.Game_isAllied = [](int, int first, int second) {
+		return first == second || alliances.contains({first, second});
+	};
+	engine.Unit_getTeam = [](int, int id) { return owners[id].team; };
+	engine.Unit_getAllyTeam = [](int, int id) { return owners[id].allyTeam; };
+	engine.Unit_getHealth = [](int, int id) { return healths[id]; };
+	return engine;
+}
+
+void Reset()
+{
+	enemies.clear();
+	neutral.clear();
+	owners.clear();
+	healths.clear();
+	alliances.clear();
+}
+
+/* What the general lists, as GeneralController::ListedEnemies and
+ * ArmyAnswers::EnemyIds call it. */
+std::vector<int> Listed(const SSkirmishAICallback& engine)
+{
+	return reason8::EnemyUnitsInRadarAndLos(&engine, AI, 100, reason8::AlliancesAreMutual(&engine, AI));
+}
+
+void NeutralEnemiesComeInWithoutAlliesOrGaia()
+{
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	enemies = {10};
+	// an enemy nanoframe in sight, an enemy blip with no owner named, an ally's
+	// nanoframe, a ruin in sight
+	neutral = {11, 12, 13, 14};
+	owners = {{10, {2, 1}}, {11, {2, 1}}, {13, {1, 0}}, {14, {GAIA, 2}}};
+	EXPECT(Listed(engine) == (std::vector<int>{10, 11, 12}));
+}
+
+void AnAllyOfAnotherNumberIsNoEnemy()
+{
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	alliances = {{0, 1}, {1, 0}};
+	neutral = {20};
+	owners = {{20, {2, 1}}};
+	EXPECT(reason8::AlliancesAreMutual(&engine, AI));
+	EXPECT(Listed(engine).empty());
+}
+
+void AOneWayAllianceBringsInNoNeutralUnit()
+{
+	// the team counts ally team 1 as allied, which does not count it back: the
+	// engine lists 1's neutral unit outside the team's sight and radar, and names
+	// no owner, as for a blip
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	alliances = {{0, 1}};
+	enemies = {30};
+	neutral = {31};
+	owners = {{30, {2, 1}}};
+	EXPECT(!reason8::AlliancesAreMutual(&engine, AI));
+	EXPECT(Listed(engine) == (std::vector<int>{30}));
+	// and the other way round
+	alliances = {{1, 0}};
+	EXPECT(!reason8::AlliancesAreMutual(&engine, AI));
+	EXPECT(Listed(engine) == (std::vector<int>{30}));
+}
+
+void SightComesFromTheOwnerNotTheHealth()
+{
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	// a crashing aircraft in sight, whose health is below zero, a blip, whose
+	// health the engine gives as below zero too, and a ruin in sight
+	owners = {{40, {2, 1}}, {42, {GAIA, 2}}};
+	healths = {{40, -35.f}, {41, -1.f}, {42, 600.f}};
+	EXPECT(engine.Unit_getHealth(AI, 40) < 0.f && engine.Unit_getHealth(AI, 41) < 0.f);
+	EXPECT(reason8::InSight(&engine, AI, 40));
+	EXPECT(!reason8::InSight(&engine, AI, 41));
+	EXPECT(!reason8::IsGaiaInSight(&engine, AI, 40));
+	EXPECT(!reason8::IsGaiaInSight(&engine, AI, 41));
+	EXPECT(reason8::IsGaiaInSight(&engine, AI, 42));
+}
+
+}  // namespace
+
+int main()
+{
+	NeutralEnemiesComeInWithoutAlliesOrGaia();
+	AnAllyOfAnotherNumberIsNoEnemy();
+	AOneWayAllianceBringsInNoNeutralUnit();
+	SightComesFromTheOwnerNotTheHealth();
+	if (failures != 0) {
+		std::fprintf(stderr, "%d failed\n", failures);
+		return EXIT_FAILURE;
+	}
+	std::printf("test_enemy_units: all passed\n");
+	return EXIT_SUCCESS;
+}

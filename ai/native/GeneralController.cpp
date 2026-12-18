@@ -8,6 +8,7 @@
 #include "ControlInputs.h"
 #include "ControlSetup.h"
 #include "EnemySightings.h"
+#include "EnemyUnits.h"
 #include "Events.h"
 #include "GeneralInputs.h"
 #include "Governor.h"
@@ -193,6 +194,10 @@ public:
 		const char* map = engine->Map_getName(Id());
 		mapName = map == nullptr ? "" : map;
 		starts = ScriptStarts(script);
+		neutralListed = AlliancesAreMutual(engine, Id());
+		if (!neutralListed) {
+			Log("an alliance goes one way: the general sees no neutral enemy units");
+		}
 		ready = LoadModel() && SetUpMap() && NetworkAnswers();
 		clampGameTime = clampGameTime && !wholeGames;
 		if (unknownRetreat) {
@@ -260,6 +265,11 @@ public:
 				engine->Unit_getPos(Id(), unitId, position);
 				known[unitId] = {circuit->GetTeamId(), ExportPlace(position[0]), ExportPlace(position[2]), frame};
 				positions.Forget(unitId);
+				if (change == UnitChange::RECEIVED) {
+					// the engine tells it for a unit given to an ally too, and tells
+					// no enemy leaving sight for a unit that changes hands
+					EnemyGone(unitId, frame, Departure::friendly);
+				}
 				if (change == UnitChange::RECEIVED && !engine->Unit_isBeingBuilt(Id(), unitId)) {
 					finishedAt[unitId] = frame;
 				}
@@ -270,6 +280,7 @@ public:
 				break;
 			case UnitChange::DESTROYED:
 			case UnitChange::GIVEN_AWAY:
+				sight.Disowned(unitId);
 				positions.Forget(unitId);
 				known.erase(unitId);
 				finishedAt.erase(unitId);
@@ -297,14 +308,36 @@ public:
 			sight.Left(enemyId, frame);
 			return;
 		}
-		EnteredSight(enemyId, frame);
-		Sighted(enemyId, frame);
+		if (EnteredSight(enemyId, frame)) {
+			Sighted(enemyId, frame);
+		}
 	}
 
 	void EnemyDestroyed(int enemyId, int frame) override
 	{
-		lineHealth.erase(enemyId);
-		sight.Destroyed(enemyId, frame);
+		EnemyGone(enemyId, frame, Departure::destroyed);
+	}
+
+	/* The one way a unit leaves the enemy the general knows of (EnemySightings::Gone),
+	 * for the army's memory as well when it is the team's or an ally's now. */
+	void EnemyGone(int unitId, int frame, Departure why)
+	{
+		sight.Gone(unitId, frame, why);
+		Forgotten(unitId, why);
+	}
+
+	/* What the controller and the army's memory keep of a unit Gone. */
+	void Forgotten(int unitId, Departure why)
+	{
+		ForgetLines(unitId);
+		listedFrame = -1;  // a listing earlier in the frame has it
+		switch (why) {
+			case Departure::destroyed:
+				break;  // the army's memory hears of it itself (ArmyEnemyDestroyed)
+			case Departure::friendly:
+				ArmyForgetEnemy(Id(), unitId);
+				break;
+		}
 	}
 
 	/* An enemy's position lines and their health are its own only while it stays in sight. */
@@ -741,6 +774,11 @@ private:
 		const SSkirmishAICallback* engine = Engine();
 		std::unordered_set<int> before(friends.begin(), friends.end());
 		friends = FriendlyUnits();
+		// the engine tells a gain of the team's or an ally's (UnitChanged); the
+		// look holds the general to it should one come untold
+		for (const int unitId : sight.Owned(friends, frame)) {
+			Forgotten(unitId, Departure::friendly);
+		}
 		for (const int unitId : friends) {
 			const int team = engine->Unit_getTeam(Id(), unitId);
 			const auto found = known.find(unitId);
@@ -771,13 +809,13 @@ private:
 	void SamplePositions(int lineFrame)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> enemies(MAX_UNITS);
-		enemies.resize(std::min(engine->getEnemyUnitsInRadarAndLos(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
+		const std::vector<int>& enemies = ListedEnemies();
 		for (const auto units : {std::span<const int>(friends), std::span<const int>(enemies)}) {
 			for (const int unitId : units) {
 				const float health = engine->Unit_getHealth(Id(), unitId);
 				const int defId = engine->Unit_getDef(Id(), unitId);
-				if (health <= 0.f || defId < 0 || !KindOf(defId).moves || engine->Unit_isBeingBuilt(Id(), unitId)) {
+				if (health == 0.f || !InSight(engine, Id(), unitId) || defId < 0 || !KindOf(defId).moves
+					|| engine->Unit_isBeingBuilt(Id(), unitId)) {
 					continue;
 				}
 				float position[3];
@@ -834,7 +872,7 @@ private:
 		if (engine->Unit_isBeingBuilt(Id(), enemyId)) {
 			return;
 		}
-		if (!sight.CountSighting(enemyId)) {
+		if (!sight.CountSighting(enemyId, frame)) {
 			return;
 		}
 		float position[3];
@@ -847,14 +885,18 @@ private:
 	}
 
 	/* Enemy army in sight that no sighting counted yet: one that was built or
-	 * created in sight, which the engine does not tell as coming into it. */
+	 * created in sight, which the engine does not tell as coming into it, or
+	 * one in sight since the record refused it (EnemySightings::Readmitted). */
 	void LookForSightings(int lineFrame)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> enemies(MAX_UNITS);
-		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
-		for (const int enemyId : enemies) {
-			if (!sight.Counted(enemyId) && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
+		for (const int enemyId : sight.Readmitted(lineFrame)) {
+			if (InSight(engine, Id(), enemyId)) {
+				EnteredSight(enemyId, lineFrame);
+			}
+		}
+		for (const int enemyId : ListedEnemies()) {
+			if (InSight(engine, Id(), enemyId) && !sight.Counted(enemyId) && engine->Unit_getHealth(Id(), enemyId) > 0.f) {
 				Sighted(enemyId, lineFrame);
 			}
 		}
@@ -903,7 +945,7 @@ private:
 			}
 			const bool own = threat.team == Team();
 			Happened(own ? THREAT : ALLY_THREAT, threat.frame, threat.x, threat.z, stateFrame);
-			if (EnemyArmyNear(threat.x, threat.z) >= BIG_METAL) {
+			if (EnemyArmyNear(ListedEnemies(), threat.x, threat.z) >= BIG_METAL) {
 				Happened(BIG, threat.frame, threat.x, threat.z, stateFrame);
 			}
 		}
@@ -935,17 +977,17 @@ private:
 	}
 
 	/* The enemy army in the team's sight within THREAT_REACH of a place: a
-	 * threat's size when it opens (reason8.context.army.threat_size). */
-	double EnemyArmyNear(float x, float z) const
+	 * threat's size when it opens (reason8.context.army.threat_size). As there,
+	 * a unit counts at its full metal from its creation to its destruction:
+	 * one still being built, a plant's aircraft or a crashing one too. */
+	double EnemyArmyNear(std::span<const int> enemies, float x, float z) const
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> enemies(MAX_UNITS);
-		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
 		double metal = 0.;
 		for (const int enemyId : enemies) {
 			const int defId = engine->Unit_getDef(Id(), enemyId);
-			if (defId < 0 || engine->Unit_getHealth(Id(), enemyId) <= 0.f || IsGaia(enemyId, defId)) {
-				continue;
+			if (defId < 0 || !InSight(engine, Id(), enemyId) || IsGaia(enemyId, defId)) {
+				continue;  // on radar only, or Gaia's
 			}
 			const Kind& kind = KindOf(defId);
 			float position[3];
@@ -957,15 +999,29 @@ private:
 		return metal;
 	}
 
+	/* The enemy units in sight or on radar now, without those the team saw
+	 * destroyed that the engine still lists: the training counts a unit until
+	 * its destruction, and the engine goes on listing a destroyed one, with
+	 * less than no health as a crashing aircraft has before its end. Listed
+	 * once a frame for every view of it. */
+	const std::vector<int>& ListedEnemies()
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const int frame = engine->Game_getCurrentFrame(Id());
+		if (frame != listedFrame) {
+			listedFrame = frame;
+			listedEnemies = sight.Admitted(EnemyUnitsInRadarAndLos(engine, Id(), MAX_UNITS, neutralListed), frame);
+		}
+		return listedEnemies;
+	}
+
 	/* Where the enemy in sight or on radar stands at the export's snapshot at
 	 * `stateFrame`: the enemy commanders in sight, and the last place of each,
 	 * where the queries remember a unit that leaves (moving_states.sql). */
 	void SampleSnapshot(int stateFrame)
 	{
 		const SSkirmishAICallback* engine = Engine();
-		std::vector<int> enemies(MAX_UNITS);
-		enemies.resize(std::min(engine->getEnemyUnitsInRadarAndLos(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
-		for (const int enemyId : enemies) {
+		for (const int enemyId : ListedEnemies()) {
 			if (engine->Unit_getHealth(Id(), enemyId) == 0.f) {
 				continue;  // dying
 			}
@@ -1057,18 +1113,18 @@ private:
 	}
 
 	/* An enemy came into the team's sight: its stretch of sight begins, and a
-	 * commander is where it is seen. */
-	void EnteredSight(int enemyId, int frame)
+	 * commander is where it is seen. False for no enemy the team counts. */
+	bool EnteredSight(int enemyId, int frame)
 	{
 		const SSkirmishAICallback* engine = Engine();
 		const int defId = engine->Unit_getDef(Id(), enemyId);
 		if (defId < 0 || IsGaia(enemyId, defId)) {
-			return;
+			return false;
 		}
 		float position[3];
 		engine->Unit_getPos(Id(), enemyId, position);
 		const float x = ExportPlace(position[0]), z = ExportPlace(position[2]);
-		sight.Entered(enemyId, frame, x, z, defId, KindOf(defId).commander);
+		return sight.Entered(enemyId, frame, x, z, defId, KindOf(defId).commander);
 	}
 
 
@@ -1199,10 +1255,7 @@ private:
 				view.scoutMetal += unit.metal;
 			}
 		}
-		std::vector<int> ids(MAX_UNITS);
-		const int listed = std::min(engine->getEnemyUnitsInRadarAndLos(Id(), ids.data(), MAX_UNITS), MAX_UNITS);
-		for (int index = 0; index < listed; ++index) {
-			const int enemyId = ids[index];
+		for (const int enemyId : ListedEnemies()) {
 			const float health = engine->Unit_getHealth(Id(), enemyId);
 			const int defId = engine->Unit_getDef(Id(), enemyId);
 			if (health == 0.f || IsGaia(enemyId, defId)) {
@@ -1214,7 +1267,7 @@ private:
 			engine->Unit_getPos(Id(), enemyId, position);
 			enemy.x = ExportPlace(position[0]);
 			enemy.z = ExportPlace(position[2]);
-			enemy.inSight = health > 0.f;
+			enemy.inSight = InSight(engine, Id(), enemyId);
 			if (enemy.inSight && defId >= 0) {
 				const Kind& kind = KindOf(defId);
 				const control::Sample* line = positions.Before(enemyId, stateFrame + 1);
@@ -1234,7 +1287,10 @@ private:
 			}
 			view.enemies.push_back(enemy);
 		}
-		for (const EnemyMemory::Remembered& seen : ArmyRemembered(Id(), frame, stateFrame)) {
+		for (const EnemyMemory::Remembered& seen : ArmyRemembered(Id(), frame, stateFrame, friends)) {
+			if (!sight.Admits(seen.unitId, stateFrame)) {
+				continue;  // the army's memory keeps its own record of the destroyed
+			}
 			const Kind& kind = KindOf(seen.defId);
 			RememberedEnemy enemy;
 			enemy.unitId = seen.unitId;
@@ -1983,8 +2039,11 @@ private:
 		int percent = 100;
 	};
 	std::unordered_map<int, LineHealth> lineHealth;  // at each unit's last position line
-	EnemySightings sight;        // its stretches of sight, the commanders, the counted and the places
+	EnemySightings sight;        // its stretches of sight, the commanders, the destroyed, the counted and the places
 	std::unordered_map<int, std::deque<control::Sample>> enemyTrail;
+	bool neutralListed = false;    // the enemy's neutral units too (AlliancesAreMutual)
+	int listedFrame = -1;          // the frame of `listedEnemies`
+	std::vector<int> listedEnemies;
 	std::unordered_set<int> mapFeatures;      // at the first look: the map's own
 	float largestEnemyArmy = 0.f;
 	PositionLog positions;

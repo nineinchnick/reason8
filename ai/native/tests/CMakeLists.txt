@@ -56,6 +56,7 @@ add_native_test(test_army_models USES_JSON)
 add_native_test(test_retreat_inputs)
 add_native_test(test_army_general USES_JSON SOURCES "${NATIVE_DIR}/OnnxPolicy.cpp" ARGS ${ARMY_GENERAL})
 add_native_test(test_army_state USES_JSON)
+add_native_test(test_enemy_sightings USES_JSON)
 add_native_test(test_team_pings USES_JSON)
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
