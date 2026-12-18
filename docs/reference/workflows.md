@@ -391,9 +391,11 @@ After a stop or a crash, run the same command again. Each step records its
 inputs and code in `rebuild.json` before writing chunks. The record includes
 the previous table's record, so replacing a table invalidates the steps that
 read it. The rebuild checks completed files as well as the manifest. It hashes
-Python, SQL and small definitions by content. For large tables and arrays it
-checks file names, sizes and modification and change times. Copying these
-files can invalidate a build. Keep the inputs fixed while a build runs.
+Python, SQL and small definitions by content. This includes the unit files for
+the game versions in the sample. Installing unrelated game versions does not
+invalidate the rebuild. For large tables and arrays it checks file names,
+sizes and modification and change times. Copying these files can invalidate a
+build. Keep the inputs fixed while a build runs.
 
 If the command reports changed inputs, an incomplete chunk or an older build
 without a record, use a fresh `--suffix` to keep the old data intact. To keep

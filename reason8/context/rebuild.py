@@ -29,6 +29,7 @@ and adds those the whole games need: the samples read the definition's columns f
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -46,6 +47,8 @@ from reason8.context.rebuild_cache import MARKER, check_chunk, complete, fingerp
 from reason8.context.sample import description_path, sample_file
 from reason8.game.maps import map_list_path
 from reason8.game.metal_spots import archive_name
+from reason8.game.package import game_packages, read_package
+from reason8.game.unitdefs import UNITS_PREFIX
 from reason8.headless import tables as state_tables
 from reason8.openings import clean
 from reason8.openings import dataset as openings
@@ -219,13 +222,20 @@ def decision_inputs(args: argparse.Namespace, sample: pl.DataFrame) -> dict[str,
             path for day in days for path in (replay_tables.tables_dir() / day).glob("*.parquet")
         ),
         "maps": fingerprint([map_list_path()], contents=True),
-        "packages": fingerprint(
-            [
-                *content.glob("rapid/*/*/versions.gz"),
-                *content.glob("packages/*.sdp"),
-            ]
-        ),
+        "packages": _unit_files(content, decision_table.game_states(args.state_dir, replays)),
     }
+
+
+def _unit_files(content: Path, states: pl.DataFrame) -> str:
+    packages = game_packages(content, set(states["game"].drop_nulls()))
+    digest = hashlib.sha256()
+    for game, package in sorted(packages.items()):
+        files = read_package(content, package, UNITS_PREFIX)
+        for name, contents in sorted(files.items()):
+            if name.lower().endswith(".lua"):
+                digest.update(json.dumps([game, name]).encode())
+                digest.update(hashlib.sha256(contents).digest())
+    return digest.hexdigest()
 
 
 def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[str, str]:
