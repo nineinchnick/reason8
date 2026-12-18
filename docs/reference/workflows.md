@@ -527,6 +527,59 @@ It exits with 1, naming what failed, when:
 A resumed step counts its whole size again, so the disk check is on the safe
 side then.
 
+## Running a build
+
+`reason8 workflow run` takes the options of `workflow plan`, makes the same
+plan and builds what it finds out of date. When the plan fails a check it
+starts nothing and exits with 1. With nothing to do it says so in seconds,
+from the plan's cache.
+
+```sh
+uv run reason8 workflow run --memory 19 --workers 6             # the rebuild through the queue
+uv run reason8 workflow run --memory 19 --workers 6 --in-place  # the rebuild here
+```
+
+It runs the steps with [doit](https://pydoit.org/), each only when a fresh
+plan still finds it out of date, and keeps doit's own file in
+`data/cache/workflow-run/`. The records decide, not that file.
+
+Clean games runs here
+: `clean-games --state-only` takes minutes. The run takes the fingerprints of
+  its inputs, removes the old record, and writes the new one after the command
+  succeeded. An events table that changes while it runs therefore makes the
+  next plan run it again. The command removes the old table just before it
+  renames the new one into place. A run killed between the two loses the
+  table, and the next plan refuses until `reason8 clean-games` builds it in
+  full.
+
+The rebuild goes through the job queue
+: `context rebuild` takes hours. The run adds it as one job for this machine,
+  on the commit checked out, and waits for it as `reason8 jobs wait` does. A
+  pause of the host stops the job and the queue starts it again, and the
+  rebuild goes on from the steps it finished. A pause fails the build in one
+  case: between a table's final rename and the record the rebuild writes after
+  it. The next attempt then refuses the table until it is moved aside. The job
+  asks for the most processes and memory of the steps the plan builds. It runs
+  the committed code, so the run refuses while a tracked file differs from it.
+  It also refuses a `--host` that is another machine: the plan checked this
+  machine's data folder. A run started again while its job has not ended waits
+  for that job instead of adding another, if it runs the same commit and
+  command. `--in-place` runs the rebuild here instead, and refuses while such
+  a job has not ended, since that job does not hold the run's lock.
+
+One run at a time
+: The run holds a lock in `data/cache/workflow-run/` while it lasts, and the
+  steps it started inherit it. Killing the run leaves a step in place running,
+  and the next run refuses until that step has ended too, so two never write
+  the same table.
+
+After the steps ran it plans again, up to three times. It ends with 0 when a
+plan finds nothing left to do, and with 1 when a step failed or work is still
+left after three rounds. Clean games stopped halfway, even by killing the run,
+leaves no record, so the next run builds it again. With `--only policy` the
+rebuild makes no unit classes, so without them clean games stays left out and
+the run still ends with `nothing to do`.
+
 ## Building the decision table
 
 After a batch of the context sample has played. The decision table joins every
