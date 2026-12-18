@@ -36,6 +36,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -104,6 +105,13 @@ def names(suffix: str) -> dict[str, Path]:
 def rebuild_policy(args: argparse.Namespace, log) -> None:
     paths = names(args.suffix)
     sample = pl.read_parquet(args.sample)
+    if args.numbering_from is not None and not (args.numbering_from / "manifest.json").is_file():
+        # before any record is written: an unfinished record of a missing numbering would
+        # refuse the retry once the folder is found
+        raise FileNotFoundError(
+            f"--numbering-from {args.numbering_from}: no manifest.json of an earlier sample "
+            "folder there"
+        )
     build_decisions(args, paths, sample, log)
     build_policy_table(args, paths, sample, log)
     build_policy_samples(args, paths, log)
@@ -147,6 +155,7 @@ def build_decisions(
             states=args.state_dir,
             sample_path=args.sample,
             keep_roles=inputs_and_answers.load(args.inputs).roles,
+            roles_of_earlier=earlier_inputs(args.numbering_from).get("roles"),
             games_per_chunk=decision_table.GAMES_PER_CHUNK,
             workers=workers,
             log=log,
@@ -160,7 +169,7 @@ def build_policy_table(
 ) -> None:
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     decisions, tables = paths["decisions"], paths["policy"]
-    inputs = policy_inputs(decisions, args.state_dir, sample)
+    inputs = policy_inputs(decisions, args.state_dir, sample, args.numbering_from)
     built = built_in(tables, inputs, replace=args.replace)
     if complete(built, inputs, table=True):
         log(f"{built} is complete")
@@ -179,8 +188,9 @@ def build_policy_table(
             content=data_dir() / "bar",
             workers=workers,
             log=log,
+            **numbering_first(args.numbering_from),
         )
-        finish(built, policy_inputs(decisions, args.state_dir, sample))
+        finish(built, policy_inputs(decisions, args.state_dir, sample, args.numbering_from))
     swap_in(built, tables)
 
 
@@ -207,6 +217,7 @@ def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) 
             verified_chunks=True,
             log=log,
             states=args.state_dir,
+            numbered_as=args.numbering_from,
         )
         finish(built, policy_sample_inputs(tables, args.state_dir))
     swap_in(built, cache)
@@ -293,6 +304,7 @@ def decision_inputs(args: argparse.Namespace, sample: pl.DataFrame) -> dict[str,
         ),
         "maps": fingerprint([map_list_path()], contents=True),
         "packages": _unit_files(content, decision_table.game_states(args.state_dir, replays)),
+        **numbering_record(args.numbering_from),
     }
 
 
@@ -300,7 +312,35 @@ def _unit_files(content: Path, states: pl.DataFrame) -> str:
     return unit_files_sha256(content, set(states["game"].drop_nulls()))
 
 
-def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[str, str]:
+def earlier_inputs(earlier: Path | None) -> dict[str, Any]:
+    """The inputs of the samples in the folder `earlier`, which a later build numbers its
+    own as; none without it."""
+    if earlier is None:
+        return {}
+    return json.loads((earlier / "manifest.json").read_text())["inputs"]
+
+
+def numbering_record(earlier: Path | None) -> dict[str, str]:
+    """What a build numbered as the sample folder `earlier` records of it, so that a
+    resumed build notices another one; nothing for a build without one, whose records stay
+    as they were."""
+    if earlier is None:
+        return {}
+    return {"numbering": fingerprint([earlier / "manifest.json"], contents=True)}
+
+
+def numbering_first(earlier: Path | None) -> dict[str, list[str]]:
+    """What the policy table numbers first to number its samples as those of the sample
+    folder `earlier`."""
+    inputs = earlier_inputs(earlier)
+    if not inputs:
+        return {}
+    return {"unit_types_first": inputs["unit_types"], "extractors_first": inputs["extractors"]}
+
+
+def policy_inputs(
+    decisions: Path, states: Path, sample: pl.DataFrame, numbering_from: Path | None = None
+) -> dict[str, str]:
     return {
         "code": code_fingerprint("policy"),
         "decisions": fingerprint([decisions / MARKER], contents=True),
@@ -321,6 +361,7 @@ def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[s
         "maps": fingerprint(
             data_dir() / "bar" / "maps" / archive_name(name) for name in set(sample["map"])
         ),
+        **numbering_record(numbering_from),
     }
 
 
@@ -481,6 +522,13 @@ def add_build_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--suffix", default="", help="added to every output's name, e.g. -sample for a trial"
+    )
+    parser.add_argument(
+        "--numbering-from",
+        type=Path,
+        default=None,
+        help="an earlier folder of policy samples: number the new ones as its samples, so "
+        "that training reads both as one set (for games re-simulated after it was built)",
     )
 
 

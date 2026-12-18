@@ -1,6 +1,8 @@
 """Tests for the policy table: targets, places, batches, entity timelines and the loader, on
 the made-up game of the decision table's tests."""
 
+import json
+
 import numpy as np
 import polars as pl
 import pytest
@@ -275,3 +277,69 @@ def test_loader_rebuilds_the_entities_at_a_frame(built):
     assert batch["units_unit_id"][0].tolist()[0] == 1
     assert batch["spots_mask"].shape == (2, 3)
     assert batch["features_mask"].tolist() == [[True], [True]]
+
+
+def test_a_table_numbered_after_an_earlier_one_names_the_same_types(built, tmp_path):
+    tmp_path_built, manifest = built
+    alone = PolicyDataset(tmp_path_built / "policy", "train")
+    earlier = [*reversed(alone.vocabulary), "zzz_earlier_only"]
+    policy.build_policy_table(
+        tmp_path / "numbered",
+        decisions=tmp_path_built / "context",
+        source=tmp_path_built / "source",
+        states=tmp_path_built / "state",
+        tables=tmp_path_built / "tables",
+        content=tmp_path_built / "no content",
+        workers=1,
+        spots=SPOTS,
+        extractors=["armmex", "cormex"],
+        log=lambda _: None,
+        unit_types_first=earlier,
+        extractors_first=["zzzmex"],
+    )
+    numbered = PolicyDataset(tmp_path / "numbered", "train")
+    assert numbered.vocabulary == earlier
+    assert json.loads((tmp_path / "numbered" / "manifest.json").read_text())["extractors"] == [
+        "zzzmex",
+        "armmex",
+        "cormex",
+    ]
+
+    def names(dataset):
+        view = dataset.game(7).at(100, 0)
+        return [dataset.vocabulary[index] for index in view.units["type"]]
+
+    assert names(numbered) == names(alone)
+    assert len(set(names(alone))) > 1
+
+
+def test_a_decision_table_numbered_after_an_earlier_one_keeps_its_roles(built, tmp_path):
+    tmp_path_built, _ = built
+    found = json.loads((tmp_path_built / "context" / "manifest.json").read_text())
+    found_roles = found["unit_roles"]["roles"]
+    assert len(found_roles) > 3
+    # the earlier build lacked the first role these games have, and had one they lack
+    earlier = ["zzz_earlier_only", *found_roles[1:]]
+    sample = pl.DataFrame(
+        {
+            "match_id": [7],
+            "replay_file_name": [REPLAY + ".sdfz"],
+            "map": ["Test Valley 1.0"],
+            "split": ["train"],
+        }
+    )
+    manifest = decision.table.build_table(
+        tmp_path / "context",
+        sample,
+        source=tmp_path_built / "source",
+        states=tmp_path_built / "state",
+        tables=tmp_path_built / "tables",
+        types=decision.builder_types(),
+        map_list=decision.MAP_LIST,
+        log=lambda _: None,
+        roles_of_earlier=earlier,
+    )
+    assert manifest["unit_roles"]["roles"] == earlier
+    columns = pl.read_parquet_schema(tmp_path / "context" / "train.parquet")
+    assert "own_done_zzz_earlier_only" in columns
+    assert f"own_done_{found_roles[0]}" not in columns

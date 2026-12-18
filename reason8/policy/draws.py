@@ -301,7 +301,8 @@ def first_order_probabilities(
 def run(model_path: Path, samples_dir: Path, split: str, minutes: float) -> dict:
     manifest = json.loads((samples_dir / "manifest.json").read_text())
     inputs = manifest["inputs"]
-    model, _ = training.load(model_path, torch.device("cpu"))
+    model, document = training.load(model_path, torch.device("cpu"))
+    sample_set.check_model_numbering(model_path, document, inputs)
     probabilities, meta, orders_what = first_order_probabilities(
         model, sample_set.parts_of(samples_dir, split), inputs, minutes
     )

@@ -3,6 +3,7 @@ the rebuild's own steps with their builders replaced (`tests.context.test_rebuil
 
 import argparse
 import dataclasses
+import json
 import os
 import shutil
 from collections import namedtuple
@@ -16,7 +17,7 @@ from reason8.replays import tables as replay_tables
 from reason8.workflow import cache, checks, plan, rebuild_steps
 from reason8.workflow.records import Action
 from tests import synthetic
-from tests.workflow.conftest import write_state
+from tests.workflow.conftest import build, write_state
 
 Usage = namedtuple("Usage", "total used free")
 GB = 1024**3
@@ -36,6 +37,72 @@ def test_a_finished_build_has_nothing_to_do(built, capsys):
     assert capsys.readouterr().out.rstrip().endswith("nothing to do")
     assert set(actions(plan.make_plan(args)).values()) == {Action.REUSE}
     assert not calls
+
+
+def numbered_earlier(tmp_path, unit_types=("armcom",)):
+    """An earlier folder of policy samples, with only the manifest a numbered build reads."""
+    earlier = tmp_path / "cache" / "policy_samples_v6-earlier"
+    earlier.mkdir(parents=True, exist_ok=True)
+    inputs = {"roles": ["builder"], "unit_types": list(unit_types), "extractors": ["armmex"]}
+    (earlier / "manifest.json").write_text(json.dumps({"inputs": inputs}))
+    return earlier
+
+
+def test_a_build_numbered_as_an_earlier_folder_has_nothing_to_do(data, tmp_path, capsys):
+    args, _, calls = data
+    args.numbering_from = numbered_earlier(tmp_path)
+    build(args)
+    calls.clear()
+    assert plan.run(args) == 0
+    assert capsys.readouterr().out.rstrip().endswith("nothing to do")
+    assert not calls
+    made = plan.make_plan(args)
+    (rebuilt,) = {step.command for step in made.steps if step.keeps_record}
+    assert f"--numbering-from={args.numbering_from}" in rebuilt
+
+
+def test_a_changed_earlier_folder_builds_the_tables_numbered_as_it_anew(data, tmp_path):
+    args, paths, _ = data
+    args.numbering_from = numbered_earlier(tmp_path)
+    build(args)
+    numbered_earlier(tmp_path, unit_types=("armcom", "armck"))
+    made = plan.make_plan(args)
+    assert made.decisions["decisions"].reason.startswith(
+        "changed rebuild inputs (numbering): builds in .replacing/"
+    )
+    # the policy table records the numbering too, and is built anew with the decisions
+    assert made.decisions["policy"].action is Action.RUN
+    assert "builds in .replacing/" in made.decisions["policy"].reason
+    with pytest.raises(ValueError, match=r"changed rebuild inputs \(numbering\)"):
+        rebuild.run(args)
+
+
+def test_a_missing_earlier_folder_is_named_and_builds_once_it_is_there(data, tmp_path):
+    args, paths, _ = data
+    args.numbering_from = tmp_path / "cache" / "policy_samples_v6-earlier"
+    made = plan.make_plan(args)
+    assert made.failed
+    assert str(args.numbering_from / "manifest.json") in plan.render(made, seconds=0)
+    with pytest.raises(FileNotFoundError, match="no manifest.json of an earlier sample folder"):
+        rebuild.run(args)
+    assert not paths["decisions"].exists()
+    numbered_earlier(tmp_path)
+    build(args)
+
+
+@pytest.mark.parametrize("numbered_first", [True, False], ids=["then without", "then with"])
+def test_plan_and_rebuild_agree_when_the_numbering_is_added_or_dropped(
+    data, tmp_path, numbered_first
+):
+    args, _, _ = data
+    earlier = numbered_earlier(tmp_path)
+    args.numbering_from = earlier if numbered_first else None
+    build(args)
+    args.numbering_from = None if numbered_first else earlier
+    made = plan.make_plan(args)
+    assert "changed rebuild inputs (numbering)" in made.decisions["decisions"].reason
+    with pytest.raises(ValueError, match=r"changed rebuild inputs \(numbering\)"):
+        rebuild.run(args)
 
 
 def test_the_plan_writes_nothing_but_its_cache(data, tmp_path, capsys):
@@ -731,6 +798,7 @@ def _written_to(name, output):
         suffix="",
         inputs=None,
         only=None,
+        numbering_from=None,
     )
     found = next(
         step for step in rebuild_steps.declared(options, pl.DataFrame()) if step.name == name

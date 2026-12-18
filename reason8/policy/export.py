@@ -44,6 +44,7 @@ from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
 from reason8.policy import network, samples, training
+from reason8.policy.sample_set import check_model_numbering
 
 FORMAT = "reason8.neural-policy-onnx/1"
 MAGIC = b"R8ONNX01"
@@ -443,14 +444,19 @@ def resolve_samples_dir(
 ) -> Path:
     """Resolve the samples directory for a loaded policy checkpoint.
 
-    Uses `samples_dir` when given explicitly; otherwise resolves
-    ``document["samples"]["directory"]`` under the data cache, under the data directory,
-    or as a path, falling back to `samples.cache_dir()` only when the checkpoint records
-    no samples directory. Raises `FileNotFoundError` when a recorded directory does not
-    exist on disk.
+    Uses `samples_dir` when given explicitly; otherwise the folder the training numbered
+    its inputs by, ``document["samples"]["path"]``, when it is on this machine; otherwise
+    resolves ``document["samples"]["directory"]`` under the data cache, under the data
+    directory, or as a path, falling back to `samples.cache_dir()` only when the
+    checkpoint records no samples directory. Raises `FileNotFoundError` when a recorded
+    directory does not exist on disk.
     """
     if samples_dir is not None:
         return samples_dir
+    # another folder of the same name elsewhere can number the inputs otherwise
+    path = (document.get("samples") or {}).get("path")
+    if path and (Path(path) / "manifest.json").is_file():
+        return Path(path)
     recorded = (document.get("samples") or {}).get("directory")
     if not recorded:
         return samples.cache_dir()
@@ -528,6 +534,7 @@ def export(
     resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
     manifest = json.loads((resolved_samples / "manifest.json").read_text())
     validate_inputs(model.shape, manifest["inputs"])
+    check_model_numbering(model_path, document, manifest["inputs"])
     recorded_samples = (document.get("samples") or {}).get("directory") or resolved_samples.name
     extra = {
         "name": document["name"],

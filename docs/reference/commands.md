@@ -116,7 +116,8 @@ order and what each one talks to.
   policy table, the neural policy's samples, the army table and the army
   model's samples (`--only policy` stops before the army's); steps already
   complete are skipped and a stopped step goes on where it stopped
-  (`--memory`, `--workers`, `--suffix` for a trial on a sample). An output
+  (`--memory`, `--workers`, `--suffix` for a trial on a sample,
+  `--numbering-from` for later games read with earlier samples). An output
   made from other inputs is refused, or with `--replace` built anew in
   `.replacing/` and swapped in once complete
   ([workflow](workflows.md#rebuilding-the-tables-from-state-format-8)).
