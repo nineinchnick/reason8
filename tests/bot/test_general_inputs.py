@@ -119,13 +119,13 @@ def tiny_game(span: int, units: pl.DataFrame, positions: pl.DataFrame):
         ),
         kinds=pl.DataFrame(
             {
-                "unit_def": ["tank"],
-                "class": ["assault"],
-                "metal": [100.0],
-                "extractor": [False],
-                "building": [None],
-                "tech": [1],
-                "range": [300.0],
+                "unit_def": ["tank", "commander"],
+                "class": ["assault", "commander"],
+                "metal": [100.0, 1500.0],
+                "extractor": [False, False],
+                "building": [None, None],
+                "tech": [1, 1],
+                "range": [300.0, 300.0],
             },
             schema_overrides={"building": pl.String, "tech": pl.Int8},
         ),
@@ -307,3 +307,74 @@ def test_global_inputs_are_compared_in_metal_and_counts():
     np.testing.assert_allclose(
         general_inputs.in_units(grid)[indices, 0], [3, 300, 30, 30, 300, 300, 3000, 3]
     )
+
+
+def test_a_commander_on_a_cells_edge_may_stand_across_it_live(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        general.terrain,
+        "cell_terrain",
+        lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 2] * 2, np.float32),
+    )
+    span = 60 * general.SECOND
+    # the export has the commander's base exactly on the edge between rows 0 and 1, the
+    # library its middle, which can be a map unit or two the other side; the tanks give
+    # each player an army, and so moments, and stand far from any edge
+    units = pl.DataFrame(
+        {
+            "unit_id": [1, 2, 3],
+            "team": [3, 3, 4],
+            "unit_def": ["commander", "tank", "tank"],
+            "moves": True,
+        }
+    ).with_columns(
+        match_id=0,
+        from_frame=0,
+        finished_frame=0,
+        until_frame=span + 1,
+        x=pl.Series([500, 1500, 1700]),
+        z=pl.Series([1024, 1500, 1700]),
+    )
+    positions = pl.DataFrame(
+        {
+            "frame": [span - 30] * 3,
+            "unit_id": [1, 2, 3],
+            "x": [500, 1500, 1700],
+            "z": [1024, 1500, 1700],
+        }
+    ).with_columns(match_id=0, health_pct=pl.lit(None, pl.Int16))
+    decisions = {3: [decision(span, True, [])]}
+    result = general_inputs.GameTables.run(
+        tiny_game(span, units, positions), tmp_path, decisions, [], set()
+    )
+    assert result["edges"][(3, span)] == frozenset({(0, general.SIDE)})
+
+
+def test_a_count_moved_across_an_edge_is_a_position_point_not_a_difference():
+    size = len(general.CHANNELS) * general.CELLS
+    theirs = np.zeros(size, np.float32)
+    channel = general.CHANNELS.index("own_commander")
+    commander = channel * general.CELLS
+    # Glitters, one check game: the queries' commander in cell 51, the library's in 39
+    theirs[commander + 51] = np.log1p(1.0)
+    mine = np.zeros(size, np.float32)
+    mine[commander + 39] = np.log1p(1.0)
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    edges = {(3, 900): frozenset({(39, 51)})}
+    found = general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, edges=edges
+    )
+    assert found["position_points"] == {"own_commander": 1}
+    assert "own_commander" not in found["channels_differ"]
+    assert found["beyond_tolerance"] == []
+    # with no unit near that edge, or a count that did not just move, it differs
+    elsewhere = general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, edges={(3, 900): frozenset({(38, 50)})}
+    )
+    assert elsewhere["position_points"] == {}
+    assert elsewhere["channels_differ"]["own_commander"]["moments"] == 1
+    mine[commander + 39] = np.log1p(2.0)
+    doubled = general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, edges=edges
+    )
+    assert doubled["position_points"] == {}
+    assert doubled["channels_differ"]["own_commander"]["moments"] == 1

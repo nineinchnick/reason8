@@ -60,7 +60,11 @@ Army general: --max-decision-ms limits both placement and retreat checks per tea
   of its values for own and allied units and buildings, 80% for what the export samples,
   in more than 5% of the moments, and 15% of the moments for the flags of one moment.
   Non-finite inputs, a team without a matching grid and differences on channels the
-  queries leave empty always fail.
+  queries leave empty always fail. A channel whose differences at a moment are all metal
+  or counts moved to the next cell, across an edge a unit stands within 16 map units of
+  (a structure) or 40 (a unit that moves), is a position point: the engine gives AIs a
+  unit's middle and the export its base. Those are counted (``position_points``) and not
+  failed.
 
 Pings: per team and in all, the map pings the bot gave its team about big fights,
   by kind, per game minute and in the busiest minute, the pings the rule wanted and

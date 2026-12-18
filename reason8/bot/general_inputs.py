@@ -23,6 +23,13 @@ moments of events by the 5 s stretch they fall in.
 Radar blips stand where radar's error puts them: the engine's error in the game, the
 queries' own error (``radar_error.sql``) in the training, so ``enemy_radar`` differs in
 place where the enemy is on radar only.
+
+The engine's interface for AIs gives a unit's middle (``Unit_getPos``: the middle of its
+body, plus radar's error on radar), where the export writes its base, and gives AIs no
+other place. A unit near a cell's edge can stand in the cell across it live. A channel
+whose differences at a moment are all such moves, metal or counts gone from one cell and
+come to the next, across an edge a unit stands near (`position_points`), is counted as a
+``position point`` of its own and not as a difference.
 """
 
 from __future__ import annotations
@@ -148,6 +155,15 @@ ARMY_UNITS = general.CHANNELS.index("army_units")
 MOMENT_FILES = 6
 #: The live moments, in place of the queries' own, for the queries after `MOMENT_FILES`.
 LIVE_MOMENTS = Path(__file__).parent / "sql" / "general_live_moments.sql"
+#: The cells across the edges units stand near (module docs).
+POSITION_POINTS = Path(__file__).parent / "sql" / "general_position_points.sql"
+#: The most the library's place of a unit was found off the export's, in map units: the
+#: middle of a structure's body against its base, and of a unit that moves, which leans
+#: with the ground it stands on.
+STRUCTURE_POINT_OFFSET = 16
+MOBILE_POINT_OFFSET = 40
+
+type Edges = Mapping[tuple[int, int], frozenset[tuple[int, int]]]
 
 
 def compare_game(
@@ -198,7 +214,12 @@ def compare_game(
         team: {
             "moments": compare_moments(decisions[team], built["queried"], team),
             "inputs": compare_inputs(
-                logged[team], built["inputs"], built["frames"], team, channels=read
+                logged[team],
+                built["inputs"],
+                built["frames"],
+                team,
+                channels=read,
+                edges=built["edges"],
             ),
         }
         for team in logged
@@ -386,6 +407,8 @@ class GameTables:
             "moment_kinds": list(training.MOMENT_KINDS),
             "columns": columns,
             "rows": rows,
+            "structure_point_offset": STRUCTURE_POINT_OFFSET,
+            "mobile_point_offset": MOBILE_POINT_OFFSET,
         }
         live = pl.DataFrame(
             [
@@ -436,6 +459,11 @@ class GameTables:
                 resources=self.resources,
             )
             training.run_files(connection, training.KNOWLEDGE_FILES)
+            training.run_files(connection, [POSITION_POINTS])
+            near_edges = read(
+                connection,
+                "select team, frame, cx, cz, other_cx, other_cz from position_points order by all",
+            )
             moments = read(
                 connection,
                 "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, "
@@ -447,6 +475,7 @@ class GameTables:
                     "queried": queried,
                     "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
                     "frames": moments.select("team", "frame"),
+                    "edges": {},
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -469,7 +498,37 @@ class GameTables:
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
-        return {"queried": queried, "inputs": inputs, "frames": frames}
+        edges = edges_in_grid(near_edges, packed.moments, columns, rows)
+        return {"queried": queried, "inputs": inputs, "frames": frames, "edges": edges}
+
+
+def edges_in_grid(
+    near_edges: pl.DataFrame, moments: pl.DataFrame, columns: int, rows: int
+) -> dict[tuple[int, int], frozenset[tuple[int, int]]]:
+    """The pairs of cells of `position_points`, by team and frame, as cells of the
+    packed grid, flipped as `reason8.army.general.pack` flips each team's."""
+    flips = dict(moments.select("team", "flips").unique().iter_rows())
+    found: dict[tuple[int, int], set[tuple[int, int]]] = {}
+    for team, frame, cx, cz, other_cx, other_cz in near_edges.iter_rows():
+        flip = flips.get(team)
+        if flip is None:
+            continue
+        pair = sorted(
+            (
+                grid_cell(cx, cz, flip, columns, rows),
+                grid_cell(other_cx, other_cz, flip, columns, rows),
+            )
+        )
+        found.setdefault((int(team), int(frame)), set()).add((pair[0], pair[1]))
+    return {key: frozenset(pairs) for key, pairs in found.items()}
+
+
+def grid_cell(column: int, row: int, flips: int, columns: int, rows: int) -> int:
+    """The packed grid's cell of a map's column and row, `flips` as the packed moments
+    have it: 1 across the columns, 2 across the rows."""
+    column = columns - 1 - column if flips & 1 else column
+    row = rows - 1 - row if flips & 2 else row
+    return row * general.SIDE + column
 
 
 def pings_frame(pings: list[dict]) -> pl.DataFrame:
@@ -530,12 +589,14 @@ def compare_inputs(
     team: int,
     *,
     channels: Sequence[str] = general.CHANNELS,
+    edges: Edges | None = None,
 ) -> dict:
     """Per channel of `channels`, the moments where a cell of the library's grid differs
     from the queries' and by how much: the largest difference, and the differences summed
     over all moments and cells, in metal or counts, as a share of the queries' values
     summed (``difference_share``, None where the queries' are all zero), with the first
-    such moment's cells."""
+    such moment's cells. A channel whose differences at a moment all moved across `edges`
+    of that moment (module docs) counts in ``position_points`` instead."""
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
@@ -546,6 +607,7 @@ def compare_inputs(
     totals = np.zeros(len(names))
     first: dict[str, dict] = {}
     non_finite: dict[str, int] = {}
+    position_points = dict.fromkeys(names, 0)
     compared = 0
     for event in logged:
         row = index.get((team, int(event.moment)))
@@ -566,6 +628,13 @@ def compare_inputs(
         # judged in metal and counts, not in the logarithms the network reads, which
         # would make twice the metal look like a small difference
         mine_units, theirs_units = in_units(mine), in_units(theirs)
+        near = (edges or {}).get((team, int(event.moment)), frozenset())
+        for channel, name in enumerate(names):
+            if name not in channels or not wrong[channel].any() or not near:
+                continue
+            if moved_across_edges(mine_units[channel], theirs_units[channel], wrong[channel], near):
+                position_points[name] += 1
+                wrong[channel] = False
         gaps += np.where(wrong, np.abs(mine_units - theirs_units), 0).sum(axis=1)
         totals += np.abs(theirs_units).sum(axis=1)
         for channel, name in enumerate(names):
@@ -598,9 +667,28 @@ def compare_inputs(
         "logged": len(logged),
         "compared": compared,
         "non_finite": non_finite,
+        "position_points": {name: count for name, count in position_points.items() if count},
         "channels_differ": channels_differ,
         "beyond_tolerance": beyond_tolerance(channels_differ, compared),
     }
+
+
+def moved_across_edges(
+    mine: np.ndarray, theirs: np.ndarray, wrong: np.ndarray, near: frozenset[tuple[int, int]]
+) -> bool:
+    """Whether every cell of a channel that differs, in metal or counts, pairs with the
+    cell across one of the `near` edges so that what one has too much the other lacks."""
+    change = mine - theirs
+    size = np.abs(mine) + np.abs(theirs)
+    left = set(np.flatnonzero(wrong).tolist())
+    for cell, other in sorted(near):
+        if cell not in left or other not in left:
+            continue
+        if abs(change[cell] + change[other]) <= ABSOLUTE_TOLERANCE + TOLERANCE * (
+            size[cell] + size[other]
+        ):
+            left -= {cell, other}
+    return not left
 
 
 def comparison_errors(team: int, inputs: dict) -> list[str]:

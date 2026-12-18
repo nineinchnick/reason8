@@ -1358,13 +1358,20 @@ losses, two on a fusion reactor on a cell's edge (its own energy buildings
 43%, an ally's 11%).
 
 Two of the differences are faults of the library, not of the sampling. The
-library places a unit at the middle of its body, which the engine's interface
-for AIs gives, where the export and the training place it at its base, which
-the state widget reads: a structure exactly on a cell's edge can fall into the
-next cell. The library also counts a unit destroyed without a named attacker
-as lost only when a weapon is named. The training counts it as lost when an
-enemy hit it in the 30 seconds before, as for a shot-down aircraft that
-crashes.
+library places a unit at the middle of its body, where the export and the
+training place it at its base, which the state widget reads. The engine's
+interface for AIs gives no other place: `Unit_getPos` is the middle of the
+body plus radar's error, which is none in sight. The two were found up to 16
+map units apart for structures and 40 for units that move, which lean with the
+ground, so a unit that close to a cell's edge can fall into the next cell. In
+30 saved games, 15% of the metal of units that move stood that close to an
+edge of the 1,024 cells, 19% of the commanders' in the first three minutes,
+and 9% of structures' metal; for cells of 256 it is 53% and 31%. The check
+counts a channel whose differences at a moment are all such moves as a
+position point and does not fail it. The library also counts a unit destroyed
+without a named attacker as lost only when a weapon is named. The training
+counts it as lost when an enemy hit it in the 30 seconds before, as for a
+shot-down aircraft that crashes.
 
 Build examples in a fresh directory with `tools.army_general_data`. Packing
 checks that the extraction window and unit classes match across games.
