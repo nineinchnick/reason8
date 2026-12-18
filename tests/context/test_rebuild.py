@@ -1,5 +1,7 @@
 """Tests for the rebuild of the tables (`reason8.context.rebuild`)."""
 
+import gzip
+
 import numpy as np
 import polars as pl
 import pytest
@@ -7,6 +9,7 @@ import pytest
 from reason8.context import rebuild, rebuild_cache
 from reason8.openings import clean
 from tests import synthetic
+from tests.bot.test_build import write_rapid_package
 
 
 def test_workers_fit_in_the_memory_and_at_least_one_runs():
@@ -305,3 +308,47 @@ def test_broken_step_record_identifies_the_directory_and_recovery(tmp_path, dama
     (steps / "steps.json").write_bytes(damaged)
     with pytest.raises(ValueError, match=r"saved-steps: .*invalid steps\.json.*Move"):
         rebuild.policy_samples._steps_complete(steps, tmp_path / "out")
+
+
+@pytest.fixture
+def installed_game(pipeline, tmp_path):
+    args, _, _ = pipeline
+    path = args.state_dir / "date=unknown" / "game.game.parquet"
+    path.parent.mkdir(parents=True)
+    pl.DataFrame(
+        [{"replay": "game", "game": "Selected"}], schema=rebuild.state_tables.TABLE_SCHEMAS["game"]
+    ).write_parquet(path)
+    content = tmp_path / "bar"
+    write_rapid_package(content, "Selected", {"units/armcom.lua": b"return {}"})
+    rebuild.run(args)
+    return content
+
+
+def test_rebuild_rejects_changed_unit_files_even_with_unchanged_package_index(
+    pipeline, installed_game
+):
+    args, paths, _ = pipeline
+    (pooled,) = (installed_game / "pool").glob("*/*.gz")
+    pooled.write_bytes(gzip.compress(b"return {armcom = {}}"))
+    with pytest.raises(ValueError, match=rf"{paths['decisions'].name}.*packages"):
+        rebuild.run(args)
+
+
+def test_installing_an_unrelated_game_does_not_invalidate_the_sample(pipeline, installed_game):
+    args, _, calls = pipeline
+    calls.clear()
+    (installed_game / "packages" / "ffff.sdp").write_bytes(gzip.compress(b""))
+    (versions,) = installed_game.glob("rapid/*/*/versions.gz")
+    with gzip.open(versions, "ab") as file:
+        file.write(b"tag,ffff,,Another Game\n")
+    assert rebuild.run(args) == 0
+    assert not calls
+
+
+def test_rebuild_checks_which_package_supplies_the_selected_game(pipeline, installed_game):
+    args, _, _ = pipeline
+    (installed_game / "packages" / "ffff.sdp").write_bytes(gzip.compress(b""))
+    (versions,) = installed_game.glob("rapid/*/*/versions.gz")
+    versions.write_bytes(gzip.compress(b"tag,ffff,,Selected\n"))
+    with pytest.raises(ValueError, match="packages"):
+        rebuild.run(args)
