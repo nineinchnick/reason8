@@ -105,13 +105,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     started = time.monotonic()
-    progress = cache.Progress()
-    kept = cache.PlanCache(cache.directory(), progress, refresh=args.no_cache)
+    plan = planned(args, cache.Progress(), refresh=args.no_cache)
+    print(render(plan, seconds=time.monotonic() - started))
+    return 1 if plan.failed else 0
+
+
+def planned(args: argparse.Namespace, progress: cache.Progress, *, refresh: bool) -> Plan:
+    """The plan from the plan's cache, which it then keeps for the next one."""
+    kept = cache.PlanCache(cache.directory(), progress, refresh=refresh)
     with cache.lent(kept):
         plan = make_plan(args, progress=progress, kept=kept)
     kept.save()
-    print(render(plan, seconds=time.monotonic() - started))
-    return 1 if plan.failed else 0
+    return plan
 
 
 def make_plan(
