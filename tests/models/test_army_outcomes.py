@@ -245,10 +245,40 @@ def test_a_unit_with_no_destroyer_named_goes_to_the_enemy_that_hurt_it_just_befo
         orient="row",
     ).with_columns(pl.lit(0.0).alias("x"), pl.lit(0.0).alias("z"))
     deaths = outcomes.Deaths.of(rows, SIDES)
+    assert deaths.unit_id.tolist() == [7, 4]
     assert deaths.frame.tolist() == [200, 9100]
     assert deaths.team.tolist() == [2, 1]
     assert deaths.by_side.tolist() == [0, 1]
     assert deaths.metal.tolist() == [80.0, 20.0]
+
+
+def test_deaths_are_found_by_unit_with_every_life_of_a_number_given_again():
+    rows = pl.DataFrame(
+        # in reverse frame order, number 9's death between number 7's two
+        [
+            (9000, 7, 2, 1, "lost", 40.0),
+            (700, 9, 0, 2, "lost", 60.0),
+            (500, 7, 2, 0, "lost", 80.0),
+        ],
+        schema=["frame", "unit_id", "team", "by_team", "how", "metal"],
+        orient="row",
+    ).with_columns(pl.lit(0.0).alias("x"), pl.lit(0.0).alias("z"))
+    deaths = outcomes.Deaths.of(rows, SIDES)
+    found = deaths.by_unit()
+    assert sorted(found) == [7, 9]
+    assert deaths.frame[found[7]].tolist() == [500, 9000]
+    assert deaths.metal[found[9]].tolist() == [60.0]
+    assert outcomes.Deaths.of(rows.clear(), SIDES).by_unit() == {}
+    # the order is by_unit's own, not the record's: frames out of order, and two deaths
+    # of one number in one frame keep their positions
+    unordered = outcomes.Deaths(
+        **{name: np.zeros(4) for name in ("x", "z", "team", "side", "by_side", "metal")},
+        unit_id=np.array([7, 7, 7, 9]),
+        frame=np.array([900, 100, 900, 50]),
+    )
+    found = unordered.by_unit()
+    assert found[7].tolist() == [1, 0, 2]
+    assert found[9].tolist() == [3]
 
 
 def test_the_exchange_is_the_net_as_a_share_of_what_was_destroyed():

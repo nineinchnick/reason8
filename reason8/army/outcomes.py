@@ -93,6 +93,7 @@ def exchange(killed: np.ndarray, lost: np.ndarray) -> np.ndarray:
 class Deaths:
     """A game's units destroyed by an enemy, in the order of their frames."""
 
+    unit_id: np.ndarray
     frame: np.ndarray
     x: np.ndarray
     z: np.ndarray
@@ -147,6 +148,7 @@ class Deaths:
         team = lost["team"].to_numpy().astype(np.int64)
         by_team = lost["by_team"].to_numpy().astype(np.int64)
         return cls(
+            unit_id=lost["unit_id"].to_numpy().astype(np.int64),
             frame=lost["frame"].to_numpy().astype(np.int64),
             x=lost["x"].to_numpy().astype(np.float64),
             z=lost["z"].to_numpy().astype(np.float64),
@@ -155,6 +157,19 @@ class Deaths:
             by_side=side_of(by_team, -2),
             metal=np.nan_to_num(lost["metal"].fill_null(0.0).to_numpy().astype(np.float64)),
         )
+
+    def by_unit(self) -> dict[int, np.ndarray]:
+        """The positions of each unit's deaths, ordered by frame and, within a frame, by
+        position: more than one when the game gave its number again to a later unit."""
+        if self.unit_id.size == 0:
+            return {}
+        # the last key sorts first; the sort is stable, so equal frames keep their rows
+        order = np.lexsort((self.frame, self.unit_id))
+        units, starts = np.unique(self.unit_id[order], return_index=True)
+        return {
+            int(unit): positions
+            for unit, positions in zip(units, np.split(order, starts[1:]), strict=True)
+        }
 
 
 @dataclass(frozen=True, kw_only=True)
