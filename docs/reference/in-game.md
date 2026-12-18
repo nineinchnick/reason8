@@ -1394,7 +1394,11 @@ counts as no sighting, and its place goes. A commander the team saw die, or
 that the team or an ally gained, is forgotten. When the army's memory hears
 that an enemy entered sight or radar, it forgets one the team sees to be
 Gaia's; it forgets a gained unit with the record. One the team gives back is
-entered again, at the place the team sees it.
+entered again, at the place the team sees it. The retreat's inputs count a
+finished aircraft until its destruction, the team's own and the enemy's in
+sight, as the training does; an ally's only while its health is above zero,
+since the AI is not told of its allies' losses, so a falling allied aircraft
+counts in training only.
 
 The general and the army's memory see only what the team sees when BARb's
 `cheating` option is off, which is the default. With it on, the engine lists

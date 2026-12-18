@@ -1737,17 +1737,17 @@ private:
 	/* What the learned retreat counts around a hit unit: the finished army of
 	 * the team and its allies, and the enemy's finished army and defences in
 	 * the team's sight, Gaia's left out. */
-	std::vector<retreat::Neighbour> RetreatNeighbours() const
+	std::vector<retreat::Neighbour> RetreatNeighbours()
 	{
 		const SSkirmishAICallback* engine = Engine();
 		std::vector<retreat::Neighbour> neighbours;
 		const auto add = [&](int unitId, bool side) {
 			const int defId = engine->Unit_getDef(Id(), unitId);
 			const retreat::UnitType& type = RetreatTypeOf(defId);
-			if (defId < 0 || (!type.army && !(type.defence && !side))) {
+			if (defId < 0 || (!type.army && !(type.defence && !side)) || engine->Unit_isBeingBuilt(Id(), unitId)) {
 				return;
 			}
-			if (engine->Unit_getHealth(Id(), unitId) <= 0.f || engine->Unit_isBeingBuilt(Id(), unitId)) {
+			if (!AliveForRetreat(unitId, side)) {
 				return;
 			}
 			float position[3];
@@ -1758,14 +1758,33 @@ private:
 		for (const int unitId : FriendlyUnits()) {
 			add(unitId, true);
 		}
-		std::vector<int> enemies(MAX_UNITS);
-		enemies.resize(std::min(engine->getEnemyUnits(Id(), enemies.data(), MAX_UNITS), MAX_UNITS));
-		for (const int enemyId : enemies) {
-			if (engine->Unit_getTeam(Id(), enemyId) != gaiaTeam) {
+		// in sight, as the training's enemy, and the neutral ones too: a crashing
+		// aircraft counts until its destruction
+		for (const int enemyId : ListedEnemies()) {
+			if (InSight(engine, Id(), enemyId) && engine->Unit_getTeam(Id(), enemyId) != gaiaTeam) {
 				add(enemyId, false);
 			}
 		}
 		return neighbours;
+	}
+
+	/* Whether a finished unit the engine lists counts for the retreat's
+	 * inputs, as the training counts one from its finish to its destruction
+	 * (learned_retreat/01_state.sql), with less than no health as a crashing
+	 * aircraft has. The enemy's destroyed ones are already out of the list;
+	 * the team's own are out of `known` on destruction. The AI is not told of
+	 * its allies' losses, so of theirs only health tells, and an ally's
+	 * crashing aircraft is left out. */
+	bool AliveForRetreat(int unitId, bool friendly) const
+	{
+		if (!friendly) {
+			return true;
+		}
+		const SSkirmishAICallback* engine = Engine();
+		if (engine->Unit_getTeam(Id(), unitId) == Team()) {
+			return known.contains(unitId);
+		}
+		return engine->Unit_getHealth(Id(), unitId) > 0.f;
 	}
 
 	/* The army the matching places: the finished army units of the control
