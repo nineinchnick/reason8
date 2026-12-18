@@ -53,7 +53,7 @@ order and what each one talks to.
   ([reference](cloud.md),
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
-`jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|collect|set-collect|logs|dispatch`
+`jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|wait|collect|set-collect|logs|dispatch`
 : The job queue on Fractal: add a job or a batch of them (`--each`,
   `--each-line FILE`, `--count N`), with what it needs (`--threads`,
   `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`), what
@@ -65,8 +65,9 @@ order and what each one talks to.
   their copies included, and resume them, with `--reason` and `--by` (agents
   give both); move queued jobs from paused or named hosts to a resumed host
   with [`rebalance`](machines.md#moving-queued-jobs); change the priority of
-  jobs by name pattern; cancel or retry jobs; collect outputs now (all, a host
-  or named jobs), recover listed files from failed jobs
+  jobs by name pattern; cancel or retry jobs; wait until jobs are done or
+  failed, through pauses (exit 1 on a failure); collect outputs now (all, a
+  host or named jobs), recover listed files from failed jobs
   (`--collect-on-failure` on `add` or `set-collect`) and declare what to
   collect for jobs already added; show a job's output; run the dispatcher
   ([reference](machines.md#the-job-queue)).
