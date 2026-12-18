@@ -21,6 +21,63 @@ def logged_grid(moment: int, values: np.ndarray) -> events.Event:
     return events.make("general_inputs", frame=moment + 1, team=3, moment=moment, grid=grid)
 
 
+# the line test_events.cpp's TestThreatLine writes
+THREAT_LINE = (
+    '{"v":1,"frame":1801,"team":1,"ai":3,"kind":"general_threat","moment":1800,'
+    '"threat_frame":1790,"own":true,"x":1000.9,"z":7300.25,"metal":2140.5,"enemies":[512,77]}'
+)
+
+
+def test_the_threats_a_general_read_come_as_rows_with_their_units():
+    lines = {
+        1: [events.parse_line(THREAT_LINE)],
+        5: [
+            events.make(
+                "general_threat",
+                frame=2402,
+                team=5,
+                moment=2400,
+                threat_frame=2380,
+                own=False,
+                x=900,
+                z=1200,
+                metal=0.0,
+                enemies=[],
+            )
+        ],
+    }
+    found = general_inputs.threat_openings(lines)
+    assert found.to_dicts() == [
+        {
+            "team": 1,
+            "frame": 1801,
+            "moment": 1800,
+            "threat_frame": 1790,
+            "own": True,
+            "x": pytest.approx(1000.9),
+            "z": 7300.25,
+            "metal": 2140.5,
+            "enemies": [512, 77],
+        },
+        {
+            "team": 5,
+            "frame": 2402,
+            "moment": 2400,
+            "threat_frame": 2380,
+            "own": False,
+            "x": 900.0,
+            "z": 1200.0,
+            "metal": 0.0,
+            "enemies": [],
+        },
+    ]
+    # an enemy at x 2200.5 is within the reach of 1,200 from the logged place, not
+    # from the place cut to whole map units
+    reach = 1200
+    assert 2200.5 - found["x"][0] <= reach < 2200.5 - int(found["x"][0])
+    assert general_inputs.threat_openings({3: []}).height == 0
+
+
 def test_a_logged_grid_decodes_to_its_half_precision_values():
     values = np.linspace(-2, 2, len(general.CHANNELS) * general.CELLS).astype(np.float32)
     decoded = general_inputs.decode(logged_grid(900, values).grid)

@@ -179,6 +179,38 @@ void TestLines()
 	std::filesystem::remove_all(folder);
 }
 
+/* The general's threat line keeps the place the size was measured from as
+ * the floating-point values the calculation used: an enemy 1,199.6 map units
+ * from (1000.9, 0) is within reach, and from (1000, 0) it would not be.
+ * tests/bot/test_general_inputs.py reads this line. */
+void TestThreatLine()
+{
+	const std::filesystem::path folder = Folder();
+	const std::filesystem::path path = folder / "game.jsonl";
+	EXPECT(events::OpenForTest(Utf8(path), 1 << 20));
+	events::Update(900);
+	{
+		Event line(3, 1, 1801, Kind::general_threat);
+		events::WriteGeneralThreat(line, {
+			.moment = 1800,
+			.threatFrame = 1790,
+			.own = true,
+			.x = 1000.9f,
+			.z = 7300.25f,
+			.metal = 2140.5,
+			.enemies = {512, 77},
+		});
+	}
+	events::Update(900 + 1200);
+	const std::vector<std::string> lines = Lines(Contents(path));
+	EXPECT(lines.size() == 1
+		&& lines[0]
+			== "{\"v\":1,\"frame\":1801,\"team\":1,\"ai\":3,\"kind\":\"general_threat\",\"moment\":1800,"
+			   "\"threat_frame\":1790,\"own\":true,\"x\":1000.9,\"z\":7300.25,\"metal\":2140.5,\"enemies\":[512,77]}");
+	events::CloseForTest();
+	std::filesystem::remove_all(folder);
+}
+
 void TestCap()
 {
 	const std::filesystem::path folder = Folder();
@@ -259,6 +291,7 @@ int main()
 	TestQuoted();
 	TestSha256();
 	TestLines();
+	TestThreatLine();
 	TestCap();
 	TestStartAndRelease();
 	if (failures > 0) {

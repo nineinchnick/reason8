@@ -30,6 +30,11 @@ joins them with the queries' enemies at the same moments (``enemy_placed`` and
 remembered or not at all. A remembered unit last seen on radar only also stands where
 each side's radar error puts it, so it can fall in another cell without either side
 being wrong.
+
+The library also logs each threat of the team's news it reads (``general_threat``): the
+size it gave the threat then and the enemy units that made it. `threat_openings` gives
+them as a table, to set the library's size of a threat against the table's
+(`reason8.context.army.threat_size`) unit by unit.
 """
 
 from __future__ import annotations
@@ -524,6 +529,42 @@ def pings_frame(pings: list[dict]) -> pl.DataFrame:
         "help": pl.Boolean,
     }
     return pl.DataFrame(pings, schema=schema)
+
+
+def threat_openings(lines_by_team: Mapping[int, Sequence[Event]]) -> pl.DataFrame:
+    """Every threat the generals read, one row each: the team that read it, the frame it
+    did (`frame`) and its state frame (`moment`), the threat's first event
+    (`threat_frame`), whether it was the team's own, its place as the size was measured
+    from it, the metal of the enemy army
+    in sight within reach (`metal`) and those units' ids (`enemies`)."""
+    rows = [
+        {
+            "team": team,
+            "frame": event.frame,
+            "moment": event.moment,
+            "threat_frame": event.threat_frame,
+            "own": bool(event.own),
+            "x": float(event.x),
+            "z": float(event.z),
+            "metal": float(event.metal),
+            "enemies": list(event.enemies),
+        }
+        for team, lines in lines_by_team.items()
+        for event in lines
+        if event.kind == "general_threat"
+    ]
+    schema = {
+        "team": pl.Int64,
+        "frame": pl.Int64,
+        "moment": pl.Int64,
+        "threat_frame": pl.Int64,
+        "own": pl.Boolean,
+        "x": pl.Float64,
+        "z": pl.Float64,
+        "metal": pl.Float64,
+        "enemies": pl.List(pl.Int64),
+    }
+    return pl.DataFrame(rows, schema=schema)
 
 
 def compare_moments(decisions: Sequence[Event], queried: pl.DataFrame, team: int) -> dict:

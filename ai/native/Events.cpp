@@ -527,4 +527,15 @@ void CloseForTest()
 	writer = Writer();
 }
 
+void WriteGeneralThreat(Event& line, const GeneralThreat& threat)
+{
+	line.Int("moment", threat.moment)
+		.Int("threat_frame", threat.threatFrame)
+		.Bool("own", threat.own)
+		.Num("x", threat.x)
+		.Num("z", threat.z)
+		.Num("metal", threat.metal)
+		.Items("enemies", threat.enemies);
+}
+
 }  // namespace reason8::events

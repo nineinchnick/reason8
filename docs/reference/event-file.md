@@ -591,3 +591,12 @@ The bot's own control of the whole army, with the AI option
   placed it, for `bot check` to compare unit by unit: `enemies`, those in
   sight or on radar, as `[unit, x, z, in sight, army]`, and `remembered` as
   `[unit, x, z, age in frames, moves, army, type known]`, flags as 0 or 1.
+
+`general_threat`
+: With `log_inputs=on`, each threat of the team's news the general reads, in
+  the frame it reads it: the state frame (`moment`), the threat's first event
+  (`threat_frame`), whether it is the team's own (`own`) or an ally's, its
+  place as the size was measured from it (`x`, `z`), the metal of the enemy
+  army and scouts in sight within reach of it (`metal`, a big threat from
+  2,000) and those units' ids (`enemies`).
+  `reason8.bot.general_inputs.threat_openings` reads them as a table.
