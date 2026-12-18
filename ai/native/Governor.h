@@ -5,7 +5,10 @@
 #ifndef REASON8_GOVERNOR_H
 #define REASON8_GOVERNOR_H
 
+#include <cstddef>
 #include <functional>
+#include <optional>
+#include <span>
 
 struct SSkirmishAICallback;
 
@@ -63,6 +66,30 @@ bool IsQueuedOrder(int topic);
  * passed on: held commands aimed at it are not sent (the engine tells its
  * destruction only to its own team's AIs). */
 void GovernorTargetLost(int skirmishAIId, int unitId);
+
+/* A command that goes into a unit's queue: the frame it went to the engine
+ * and the engine's id of the command. */
+struct SentCommand {
+	int frame = 0;
+	int commandId = 0;
+	bool operator==(const SentCommand&) const = default;
+};
+
+/* How long the governor keeps a command it sent, for the idle stretches to
+ * find it in the queue: the engine carries out an AI's command when the
+ * server sends it back, which takes more frames the faster the game runs, 3
+ * to more than 30 in a headless game early on. */
+constexpr int SENT_COMMAND_FRAMES = 150;
+
+/* How many of a unit's latest commands the governor keeps, a batch's worth. */
+constexpr std::size_t SENT_COMMANDS_KEPT = 16;
+
+/* The latest commands of the AI to `unitId` that go into its queue, oldest
+ * first, sent to the engine and taken, held ones when they are sent: those of
+ * the last SENT_COMMAND_FRAMES, at most SENT_COMMANDS_KEPT. None since the
+ * unit's id was last created, destroyed or moved team. Valid until the next
+ * command or unit event. */
+std::span<const SentCommand> GovernorSentCommands(int skirmishAIId, int unitId);
 
 /* Whether the governor holds a command to `unitId` of the AI, not sent yet. */
 bool GovernorHolds(int skirmishAIId, int unitId);

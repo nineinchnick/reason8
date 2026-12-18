@@ -85,6 +85,11 @@ void NextOrderPlayerCommand(int skirmishAIId, int unitId, int topic);
  * captured, and the order of the unit ends as given, not destroyed. */
 void NextOrderUnitCaptured(int skirmishAIId, int unitId);
 
+/* Called with every unit-given event of an AI, before the AI handles it: a
+ * unit of another team is now `newTeamId`'s, and a builder handed over with
+ * an empty queue stands idle for its new player from then. */
+void NextOrderUnitGiven(int skirmishAIId, int unitId, int newTeamId);
+
 /* Called with every unit-destroyed event of an AI, before the AI handles it:
  * the engine keeps listing a destroyed unit while its death script runs. */
 void NextOrderUnitDestroyed(int skirmishAIId, int unitId);

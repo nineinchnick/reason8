@@ -623,12 +623,20 @@ def run(args: argparse.Namespace) -> int:
             Replay(document).meta.get("map"),
             policy_dir=args.policy_table,
             policy_file=args.policy,
+            document=document,
         )
         for team, report in log["policy_inputs_by_team"].items():
             differences = report.get("global_awareness_scalars", {}).get("first_mismatch", {})
             if differences:
                 log["errors"].append(
                     f"team {team} map inputs disagree with replay: {', '.join(differences)}"
+                )
+            idle = report.get("idle_inputs", {})
+            if idle.get("first_mismatches") or idle.get("missing"):
+                log["errors"].append(
+                    f"team {team} builder idle inputs disagree with the samples' queries: "
+                    f"{len(idle['first_mismatches'])} or more of {idle['decisions']} decisions "
+                    f"differ, {idle['missing']} missing"
                 )
     state_lines = log.pop("live_state_by_team")
     if isinstance(state_lines, str):
