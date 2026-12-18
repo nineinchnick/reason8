@@ -567,6 +567,51 @@ def threat_openings(lines_by_team: Mapping[int, Sequence[Event]]) -> pl.DataFram
     return pl.DataFrame(rows, schema=schema)
 
 
+def structure_forgets(lines_by_team: Mapping[int, Sequence[Event]]) -> pl.DataFrame:
+    """Every structure the army's memory forgot as gone, one row each: the team, the
+    coverage sample (`moment`), the unit and its type, the place the team knew, the frame
+    it left sight and radar (`until`), the half side of the ground looked at (`half`),
+    whether the team saw it under water, the ground's height there, whether sonar covered
+    that ground, and the sight map's cell size and the cells read (`cells`: first column,
+    first row, last column, last row)."""
+    rows = [
+        {
+            "team": team,
+            "moment": event.moment,
+            "unit": event.unit,
+            "unit_def": event.unit_def,
+            "x": float(event.x),
+            "z": float(event.z),
+            "until": event.until,
+            "half": float(event.half),
+            "under_water": bool(event.under_water),
+            "ground": float(event.ground),
+            "sonar": bool(event.sonar),
+            "cell": float(event.cell),
+            "cells": list(event.cells),
+        }
+        for team, lines in lines_by_team.items()
+        for event in lines
+        if event.kind == "structure_forgotten"
+    ]
+    schema = {
+        "team": pl.Int64,
+        "moment": pl.Int64,
+        "unit": pl.Int64,
+        "unit_def": pl.String,
+        "x": pl.Float64,
+        "z": pl.Float64,
+        "until": pl.Int64,
+        "half": pl.Float64,
+        "under_water": pl.Boolean,
+        "ground": pl.Float64,
+        "sonar": pl.Boolean,
+        "cell": pl.Float64,
+        "cells": pl.List(pl.Int64),
+    }
+    return pl.DataFrame(rows, schema=schema)
+
+
 def compare_moments(decisions: Sequence[Event], queried: pl.DataFrame, team: int) -> dict:
     """The library's moments against the queries': ticks by frame, the moments of events
     by the stretch of `training.SETTINGS` ``debounce_frames`` they fall in, with whether

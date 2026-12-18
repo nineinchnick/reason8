@@ -27,6 +27,35 @@ THREAT_LINE = (
     '"threat_frame":1790,"own":true,"x":1000.9,"z":7300.25,"metal":2140.5,"enemies":[512,77]}'
 )
 
+# the line test_events.cpp's TestForgottenLine writes
+FORGOTTEN_LINE = (
+    '{"v":1,"frame":1801,"team":4,"ai":2,"kind":"structure_forgotten","moment":1800,'
+    '"unit":14733,"unit_def":"cormex","x":8640,"z":5648.5,"until":1500,"half":24,'
+    '"under_water":true,"ground":-82.75,"sonar":false,"cell":32,"cells":[269,175,270,177]}'
+)
+
+
+def test_each_structure_the_memory_forgot_comes_as_a_row_with_what_the_rule_read():
+    found = general_inputs.structure_forgets({4: [events.parse_line(FORGOTTEN_LINE)]})
+    assert found.to_dicts() == [
+        {
+            "team": 4,
+            "moment": 1800,
+            "unit": 14733,
+            "unit_def": "cormex",
+            "x": 8640.0,
+            "z": 5648.5,
+            "until": 1500,
+            "half": 24.0,
+            "under_water": True,
+            "ground": -82.75,
+            "sonar": False,
+            "cell": 32.0,
+            "cells": [269, 175, 270, 177],
+        }
+    ]
+    assert general_inputs.structure_forgets({4: []}).is_empty()
+
 
 def test_the_threats_a_general_read_come_as_rows_with_their_units():
     lines = {

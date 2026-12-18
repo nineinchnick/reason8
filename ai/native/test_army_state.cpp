@@ -407,6 +407,22 @@ void TestTypeOutlastsPlace()
 	EXPECT(retyped.unitId == 6 && retyped.defId == 8 && retyped.moves);
 }
 
+void TestForgottenComeByUnit()
+{
+	EnemyMemory memory;
+	for (const int unitId : {9, 3, 7, 12, 1}) {
+		memory.Seen(unitId, 100, 10.f * unitId, 10.f, true, 9, false);
+	}
+	memory.Present(std::set<int>{}, 110);
+	std::vector<EnemyMemory::Remembered> forgotten;
+	memory.ForgetGone(110, [](float, float) { return true; }, &forgotten);
+	std::vector<int> order;
+	for (const EnemyMemory::Remembered& gone : forgotten) {
+		order.push_back(gone.unitId);
+	}
+	EXPECT(order == (std::vector<int>{1, 3, 7, 9, 12}));
+}
+
 void TestEntities()
 {
 	ArmyEntities entities;
@@ -489,6 +505,7 @@ int main()
 	TestOrders();
 	TestMemory();
 	TestTypeOutlastsPlace();
+	TestForgottenComeByUnit();
 	TestEntities();
 	TestReactions();
 	if (failures > 0) {

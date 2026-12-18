@@ -574,6 +574,7 @@ public:
 		float z = 0.f;
 		int until = 0;   // the frame it left sight and radar
 		bool moves = true;
+		bool underWater = false;  // when last in sight (SeenUnderWater)
 	};
 
 	/* An enemy in sight (`inSight`) or on radar at `frame`, at (x, z); `defId`
@@ -671,14 +672,15 @@ public:
 
 	/* Forgets the remembered structures out of sight since `before` or earlier
 	 * whose place `inSight(x, z)` (or `inSight(x, z, defId, underWater)`, for a
-	 * rule that needs the ground the structure stands on) says the team sees, as the table forgets a
+	 * rule that needs the ground the structure stands on) says the team sees,
+	 * handing them to `forgotten` by unit id when given, as the table forgets a
 	 * structure destroyed out of sight at the first coverage grid of state
 	 * format 8 after its death that has its square in sight. The team cannot
 	 * know of that death and takes the structure for gone, since it is not
 	 * where the team looks; that also forgets one that still stands unseen
 	 * there, cloaked. */
 	template <typename InSight>
-	void ForgetGone(int before, InSight inSight)
+	void ForgetGone(int before, InSight inSight, std::vector<Remembered>* forgotten = nullptr)
 	{
 		for (auto entry = entries.begin(); entry != entries.end();) {
 			const Entry& seen = entry->second;
@@ -692,7 +694,17 @@ public:
 			} else {
 				gone = inSight(seen.x, seen.z);
 			}
-			entry = gone ? entries.erase(entry) : std::next(entry);
+			if (!gone) {
+				entry = std::next(entry);
+				continue;
+			}
+			if (forgotten != nullptr) {
+				forgotten->push_back({entry->first, seen.defId, seen.x, seen.z, seen.until, seen.moves, seen.underWater});
+			}
+			entry = entries.erase(entry);
+		}
+		if (forgotten != nullptr) {
+			std::ranges::sort(*forgotten, {}, &Remembered::unitId);
 		}
 	}
 
@@ -771,11 +783,15 @@ private:
  * it, and a standing one is forgotten when the team does not see it on ground in
  * sight, cloaked, stealthy to sonar or jammed under water. */
 template <typename GroundInSight>
-void ForgetGoneInSight(EnemyMemory& memory, const general::Coverage& coverage, GroundInSight groundInSight)
+void ForgetGoneInSight(EnemyMemory& memory, const general::Coverage& coverage, GroundInSight groundInSight,
+	std::vector<EnemyMemory::Remembered>* forgotten = nullptr)
 {
-	memory.ForgetGone(coverage.SampleFrame() - 1, [&coverage, &groundInSight](float x, float z, int defId, bool underWater) {
-		return coverage.InSight(x, z) && groundInSight(x, z, defId, underWater);
-	});
+	memory.ForgetGone(
+		coverage.SampleFrame() - 1,
+		[&coverage, &groundInSight](float x, float z, int defId, bool underWater) {
+			return coverage.InSight(x, z) && groundInSight(x, z, defId, underWater);
+		},
+		forgotten);
 }
 
 /* The entities of a decision point as the army table's view has them

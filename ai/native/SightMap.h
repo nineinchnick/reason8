@@ -10,6 +10,7 @@
 #include "GeneralInputs.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -59,6 +60,15 @@ public:
 		}
 		return true;
 	}
+
+	/* The cells AllInSight reads for (x, z) and `half`: first column, first row,
+	 * last column, last row. */
+	std::array<int, 4> CellsUnder(float x, float z, float half) const
+	{
+		return {Column(x - half), Row(z - half), Column(x + half), Row(z + half)};
+	}
+
+	float Cell() const { return cell; }
 
 private:
 	int Column(float x) const { return std::clamp(static_cast<int>(x / cell), 0, columns - 1); }

@@ -684,6 +684,28 @@ void TestForgetGoneFromTheSightMap()
 	}
 	forget(wet, 450);
 	EXPECT(!standing(wet, 4, 460));
+	// what was forgotten is handed back, for the input log
+	reason8::EnemyMemory logged;
+	logged.Seen(5, 100, 56.f, 96.f, true, 2, false);
+	logged.SeenUnderWater(5, true);
+	logged.Seen(6, 100, 56.f, 68.f, true, 2, false);
+	logged.Present(std::set<int>{5, 6}, 100);
+	logged.Present(std::set<int>{}, 200);
+	std::vector<reason8::EnemyMemory::Remembered> forgotten;
+	coverage.Sample(600, reason8::SquaresInSight(sight, coverage));
+	reason8::ForgetGoneInSight(
+		logged,
+		coverage,
+		[&](float x, float z, int defId, bool underWater) {
+			return reason8::GroundSeen(sight, &sonar, x, z, reason8::FootprintHalf(defId, defId), underWater);
+		},
+		&forgotten);
+	EXPECT(forgotten.size() == 1 && forgotten[0].unitId == 5 && forgotten[0].defId == 2 && forgotten[0].underWater
+		&& forgotten[0].until == 200 && Near(forgotten[0].x, 56.) && Near(forgotten[0].z, 96.));
+	EXPECT(standing(logged, 6, 610) && !standing(logged, 5, 610));
+	// the cells the rule reads, by the footprint around the place
+	const std::array<int, 4> under = sight.CellsUnder(56.f, 96.f, 8.f);
+	EXPECT(under == (std::array<int, 4>{6, 11, 8, 13}) && Near(sight.Cell(), 8.));
 }
 
 void TestEnemyStarts()
