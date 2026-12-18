@@ -164,6 +164,9 @@ public:
 	bool StartModel()
 	{
 		const SSkirmishAICallback* engine = Engine();
+		// read before the returns below: the memory logs its forgets in every mode it keeps
+		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
+		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
 		const char* option = engine->SkirmishAI_OptionValues_getValueByKey(Id(), ARMY_CONTROL_OPTION);
 		ArmyControlMode mode;
 		if (!ParseArmyControl(option, mode)) {
@@ -219,8 +222,6 @@ public:
 					.Str("text", hasReactions ? reactionsError : std::string(REACTIONS_FILE) + " missing");
 			}
 		}
-		const char* logged = engine->SkirmishAI_OptionValues_getValueByKey(Id(), LOG_INPUTS_OPTION);
-		logInputs = logged != nullptr && std::strcmp(logged, "on") == 0;
 		SetCommandObserver(Id(), [this](int frame, int topic, const void* data, bool) { CommandSent(frame, topic, data); });
 		Log("model " + network->Name() + " (the army model) from " + ARMY_FILE + ": " + std::to_string(network->Weights())
 			+ " weights, " + (loaded ? "read in " + Number(seconds) + " s, " + Number(network->Bytes() / 1e6) + " MB"
@@ -668,6 +669,29 @@ private:
 		Engine()->Log_log(Id(), line.c_str());
 	}
 
+	/* With log_inputs=on, a structure the memory forgot, with what the rule read
+	 * (events::ForgottenStructure), so a forget can be traced to its cause. */
+	void LogForgotten(const EnemyMemory::Remembered& gone, float half, const SightMap* sonar)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		const char* name = gone.defId < 0 ? nullptr : engine->UnitDef_getName(Id(), gone.defId);
+		events::Event line = Event(events::Kind::structure_forgotten);
+		events::WriteStructureForgotten(line, {
+			.moment = coverage.SampleFrame(),
+			.unit = gone.unitId,
+			.unitDef = name == nullptr ? "" : name,
+			.x = gone.x,
+			.z = gone.z,
+			.until = gone.until,
+			.half = half,
+			.underWater = gone.underWater,
+			.ground = engine->Map_getElevationAt(Id(), gone.x, gone.z),
+			.sonar = sonar != nullptr && sonar->AllInSight(gone.x, gone.z, half),
+			.cell = sightMap.Cell(),
+			.cells = sightMap.CellsUnder(gone.x, gone.z, half),
+		});
+	}
+
 	/* A line of the events at `frame`, the current one when -1. */
 	events::Event Event(events::Kind kind, int frame = -1) const
 	{
@@ -928,11 +952,21 @@ private:
 				ReadSonarMap(engine, Id(), sonarMap);
 			}
 			coverage.Sample(frame, SquaresInSight(sightMap, coverage));
-			ForgetGoneInSight(memory, coverage, [this, engine, sonarUnderWater](float x, float z, int defId, bool underWater) {
-				const float half = defId < 0 ? 0.f
-				                             : FootprintHalf(engine->UnitDef_getXSize(Id(), defId), engine->UnitDef_getZSize(Id(), defId));
-				return GroundSeen(sightMap, sonarUnderWater ? &sonarMap : nullptr, x, z, half, underWater);
-			});
+			const auto halfOf = [this, engine](int defId) {
+				return defId < 0 ? 0.f : FootprintHalf(engine->UnitDef_getXSize(Id(), defId), engine->UnitDef_getZSize(Id(), defId));
+			};
+			const SightMap* sonar = sonarUnderWater ? &sonarMap : nullptr;
+			std::vector<EnemyMemory::Remembered> forgotten;
+			ForgetGoneInSight(
+				memory,
+				coverage,
+				[this, &halfOf, sonar](float x, float z, int defId, bool underWater) {
+					return GroundSeen(sightMap, sonar, x, z, halfOf(defId), underWater);
+				},
+				logInputs ? &forgotten : nullptr);
+			for (const EnemyMemory::Remembered& gone : forgotten) {
+				LogForgotten(gone, halfOf(gone.defId), sonar);
+			}
 		}
 		if (frame % army::MASSING_STEP == 0 && !armed.empty()) {
 			double value = 0.0, sumX = 0.0, sumZ = 0.0;

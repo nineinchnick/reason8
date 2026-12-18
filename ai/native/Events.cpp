@@ -538,4 +538,20 @@ void WriteGeneralThreat(Event& line, const GeneralThreat& threat)
 		.Items("enemies", threat.enemies);
 }
 
+void WriteStructureForgotten(Event& line, const ForgottenStructure& forgotten)
+{
+	line.Int("moment", forgotten.moment)
+		.Int("unit", forgotten.unit)
+		.Str("unit_def", forgotten.unitDef)
+		.Num("x", forgotten.x)
+		.Num("z", forgotten.z)
+		.Int("until", forgotten.until)
+		.Num("half", forgotten.half)
+		.Bool("under_water", forgotten.underWater)
+		.Num("ground", forgotten.ground)
+		.Bool("sonar", forgotten.sonar)
+		.Num("cell", forgotten.cell)
+		.Items("cells", forgotten.cells);
+}
+
 }  // namespace reason8::events

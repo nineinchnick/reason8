@@ -16,6 +16,7 @@
 #ifndef REASON8_EVENTS_H
 #define REASON8_EVENTS_H
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -77,6 +78,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(army_base, "x z") \
 	KIND(threat_begins, "threat threat_kind first_frame x z reaction_s") \
 	KIND(threat_over, "threat threat_kind decisions answers") \
+	KIND(structure_forgotten, "moment unit unit_def x z until half under_water ground sonar cell cells") \
 	KIND(gesture, "open threats position answer drawn probabilities threat ms") \
 	KIND(army_inputs, "centre moment threats base has_vector vector_age numeric categorical army enemies hurt remembered " \
 		"allies") \
@@ -293,6 +295,28 @@ struct GeneralThreat {
 };
 
 void WriteGeneralThreat(Event& line, const GeneralThreat& threat);
+
+/* A structure the army's memory forgot as gone (`structure_forgotten`): the
+ * coverage sample it was forgotten at, the place and type the team knew, the
+ * frame it left sight and radar, the half side of the ground looked at, whether
+ * the team saw it under water, the ground's height at its place, whether sonar
+ * covered that ground, and the sight map's cells read: their size and first
+ * column, first row, last column, last row. */
+struct ForgottenStructure {
+	int moment = 0;
+	int unit = -1;
+	std::string unitDef;
+	float x = 0.f, z = 0.f;
+	int until = 0;
+	float half = 0.f;
+	bool underWater = false;
+	float ground = 0.f;
+	bool sonar = false;
+	float cell = 0.f;
+	std::array<int, 4> cells{};
+};
+
+void WriteStructureForgotten(Event& line, const ForgottenStructure& forgotten);
 
 /* For the tests: write into `path` without an engine, as Open would. */
 bool OpenForTest(const std::string& path, std::size_t capBytes);

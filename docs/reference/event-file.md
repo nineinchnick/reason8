@@ -462,6 +462,17 @@ The army's answers
 `threat_over`
 : `threat`, `threat_kind`, `decisions`, `answers`.
 
+`structure_forgotten`
+: With `log_inputs=on`, each enemy structure the army's memory forgot as gone,
+  at the coverage sample it did (`moment`): the unit (`unit`, `unit_def`), the
+  place the team knew (`x`, `z`), the frame it left sight and radar (`until`),
+  the half side of the ground the rule looked at (`half`), whether the team
+  saw it under water (`under_water`), the ground's height at its place
+  (`ground`), whether sonar covered that ground (`sonar`), and the sight map's
+  cell size (`cell`) and the cells it read (`cells`: first column, first row,
+  last column, last row). `reason8.bot.general_inputs.structure_forgets` reads
+  them as a table.
+
 `gesture`
 : A gesture decided at a moment: `open` (threats open), `threats`
   (`[threat, slot]` of the threats joined), `position`, `answer` (`send`,

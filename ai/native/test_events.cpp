@@ -211,6 +211,43 @@ void TestThreatLine()
 	std::filesystem::remove_all(folder);
 }
 
+/* The army's forget line names the structure, the ground read and the cells of
+ * the sight map, so a forget can be traced. tests/bot/test_general_inputs.py
+ * reads this line. */
+void TestForgottenLine()
+{
+	const std::filesystem::path folder = Folder();
+	const std::filesystem::path path = folder / "game.jsonl";
+	EXPECT(events::OpenForTest(Utf8(path), 1 << 20));
+	events::Update(900);
+	{
+		Event line(2, 4, 1801, Kind::structure_forgotten);
+		events::WriteStructureForgotten(line, {
+			.moment = 1800,
+			.unit = 14733,
+			.unitDef = "cormex",
+			.x = 8640.f,
+			.z = 5648.5f,
+			.until = 1500,
+			.half = 24.f,
+			.underWater = true,
+			.ground = -82.75f,
+			.sonar = false,
+			.cell = 32.f,
+			.cells = {269, 175, 270, 177},
+		});
+	}
+	events::Update(900 + 1200);
+	const std::vector<std::string> lines = Lines(Contents(path));
+	EXPECT(lines.size() == 1
+		&& lines[0]
+			== "{\"v\":1,\"frame\":1801,\"team\":4,\"ai\":2,\"kind\":\"structure_forgotten\",\"moment\":1800,"
+			   "\"unit\":14733,\"unit_def\":\"cormex\",\"x\":8640,\"z\":5648.5,\"until\":1500,\"half\":24,"
+			   "\"under_water\":true,\"ground\":-82.75,\"sonar\":false,\"cell\":32,\"cells\":[269,175,270,177]}");
+	events::CloseForTest();
+	std::filesystem::remove_all(folder);
+}
+
 void TestCap()
 {
 	const std::filesystem::path folder = Folder();
@@ -292,6 +329,7 @@ int main()
 	TestSha256();
 	TestLines();
 	TestThreatLine();
+	TestForgottenLine();
 	TestCap();
 	TestStartAndRelease();
 	if (failures > 0) {
