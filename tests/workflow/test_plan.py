@@ -519,3 +519,29 @@ def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case):
     else:
         expected = {Action.REUSE} if reused else {Action.RUN, Action.RESUME}
     assert decision.action in expected
+
+
+def test_a_decision_table_of_other_games_is_named(built):
+    args, _, _ = built
+    assert plan.make_plan(args).notes == {}
+    write_state(args.state_dir, "other", game="Selected")
+    games = pl.read_parquet(args.sample)
+    extra = games.with_columns(
+        match_id=pl.lit(8, games.schema["match_id"]), replay_file_name=pl.lit("other.sdfz")
+    )
+    pl.concat([games, extra]).write_parquet(args.sample)
+    made = plan.make_plan(args)
+    assert made.decisions["decisions"].reason.startswith("changed rebuild inputs (")
+    table = rebuild.names(args.suffix)["decisions"].name
+    assert made.notes == {
+        "decisions": f"{table} was made for 1 games, 1 of them among the sample's 2: "
+        "is --sample the one it was built from?"
+    }
+    assert made.notes["decisions"] in plan.render(made, seconds=0)
+
+
+def test_an_unreadable_list_of_games_leaves_out_only_the_note(built):
+    args, _, _ = built
+    games = rebuild.names(args.suffix)["decisions"] / "games.parquet"
+    games.write_bytes(b"")
+    assert plan.make_plan(args).notes == {}
