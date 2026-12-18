@@ -192,6 +192,9 @@ def _packed(tmp_path, monkeypatch, sent=0.5):
     pl.DataFrame([{"team": 0, "ally_team": 0, "x": 5800, "z": 400}]).write_parquet(
         game / "starts.parquet"
     )
+    pl.DataFrame([{"ally_team": 0, "spot": 1, "x": 400.0, "z": 9600.0}]).write_parquet(
+        game / "enemy_starts.parquet"
+    )
     pl.DataFrame(
         [
             {"team": 0, "frame": frame, "cx": 5, "cz": 0, "name": "own_army", "value": 200.0}

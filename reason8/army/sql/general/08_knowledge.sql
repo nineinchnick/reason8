@@ -449,21 +449,21 @@ join feature_lives as life
 where feature.metal > 0
 group by all;
 
--- The enemy starts (where each enemy commander was first made) the team has not yet seen
--- cleared, judged at each coverage sample: a start is cleared, for good, once within
+-- The enemy starts (`enemy_starts`: the map's start spots on the enemy's side) the team
+-- has not yet seen cleared, judged at each coverage sample: a start is cleared, for good, once within
 -- `clear_frames` the team saw `clear_coverage` of the ground within `commander_reach`
 -- of it, had a ground unit within `clear_reach` of it and saw no enemy commander within
 -- `commander_reach` of it.
 create or replace temp table start_samples as
 select
     sample.ally_team,
-    start.team as owner,
+    start.spot as owner,
     sample.frame,
     avg((sample.frame - coalesce(sample.last_seen_frame, -getvariable('clear_frames') - 1)
         <= getvariable('clear_frames'))::integer) as coverage
 from coverage_squares as sample
-join starts as start
-    on start.ally_team <> sample.ally_team
+join enemy_starts as start
+    on start.ally_team = sample.ally_team
     and pow(sample.x - start.x, 2) + pow(sample.z - start.z, 2)
         <= pow(getvariable('commander_reach'), 2)
 group by all;
@@ -517,17 +517,17 @@ commanders_placed as (
 
 select ally_team, owner, frame, bool_or(ground) as ground, bool_or(commander) as commander
 from (
-    select placed.ally_team, start.team as owner, placed.frame, true as ground, false as commander
+    select placed.ally_team, start.spot as owner, placed.frame, true as ground, false as commander
     from ground_placed as placed
-    join starts as start
-        on start.ally_team <> placed.ally_team
+    join enemy_starts as start
+        on start.ally_team = placed.ally_team
         and pow(placed.x - start.x, 2) + pow(placed.z - start.z, 2)
             <= pow(getvariable('clear_reach'), 2)
     union all
-    select placed.ally_team, start.team, placed.frame, false, true
+    select placed.ally_team, start.spot, placed.frame, false, true
     from commanders_placed as placed
-    join starts as start
-        on start.ally_team <> placed.ally_team
+    join enemy_starts as start
+        on start.ally_team = placed.ally_team
         and pow(placed.x - start.x, 2) + pow(placed.z - start.z, 2)
             <= pow(getvariable('commander_reach'), 2)
 )
@@ -566,9 +566,9 @@ select
     'enemy_starts_uncleared' as name,
     count(*) as value
 from moments as moment
-join starts as start on start.ally_team <> moment.ally_team
+join enemy_starts as start on start.ally_team = moment.ally_team
 left join starts_cleared as cleared
-    on cleared.ally_team = moment.ally_team and cleared.owner = start.team
+    on cleared.ally_team = moment.ally_team and cleared.owner = start.spot
 where coalesce(cleared.cleared_frame > moment.frame, true)
 group by all;
 

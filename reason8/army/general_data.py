@@ -13,6 +13,7 @@ from reason8.analysis.army import NEAR_BASE
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
 from reason8.context.team_views_sql import SQL_DIRECTORY as TEAM_VIEWS
+from reason8.game import maps
 from reason8.game.unitdefs import build_task, game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.replays.replay import GAME_SPEED
@@ -120,6 +121,43 @@ def run_files(connection: duckdb.DuckDBPyConnection, files: Iterable[str | Path]
             connection.execute(path.read_text())
         except duckdb.Error as error:
             raise RuntimeError(f"{path.name}: {error}") from error
+
+
+def start_spots(
+    map_name: str, teams: pl.DataFrame, match_id: int, *, map_list: Path | None = None
+) -> pl.DataFrame:
+    """The map's recommended start spots for the game's two sides (ADR 0014), numbered
+    over both sides: where a player knows the enemy may have started before seeing which
+    spot each enemy took. `teams` holds the game's ``team`` and ``ally_team``."""
+    team_size = int(teams.group_by("ally_team").len()["len"].max())
+    metadata = maps.load_map_list(map_list).get(map_name)
+    layout = (
+        metadata.start_positions.layout_for(2, team_size)
+        if metadata is not None and metadata.start_positions is not None
+        else None
+    )
+    if layout is None:
+        raise ValueError(
+            f"{map_name}: the map list has no start spots for two sides of {team_size}; "
+            "run reason8 maps fetch"
+        )
+    points = [(side, point) for side, found in enumerate(layout.sides) for point in found]
+    return pl.DataFrame(
+        {
+            "match_id": [match_id] * len(points),
+            "side": [side for side, _ in points],
+            "spot": list(range(len(points))),
+            "x": [point.x for _, point in points],
+            "z": [point.z for _, point in points],
+        },
+        schema={
+            "match_id": pl.Int64,
+            "side": pl.Int16,
+            "spot": pl.Int16,
+            "x": pl.Float32,
+            "z": pl.Float32,
+        },
+    )
 
 
 def load_sight_entries(connection: duckdb.DuckDBPyConnection, visibility: pl.DataFrame) -> None:

@@ -46,6 +46,7 @@ from reason8.army.general_data import (
     load_knowledge,
     load_sight_entries,
     run_files,
+    start_spots,
     unit_classes_sha256,
 )
 from reason8.context import army as army_table
@@ -53,6 +54,7 @@ from reason8.context import entities, policy, views_sql
 from reason8.context import table as decisions
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
+from reason8.game import maps
 from reason8.headless import tables as state_tables
 
 HELP_WORDS = ("need", "help")
@@ -152,6 +154,7 @@ def extraction_sha256(*, steps: bool = False) -> str:
             root / name
             for name in (
                 "army/general_data.py",
+                "game/maps.py",
                 "analysis/army.py",
                 "analysis/pings.py",
                 "context/army.py",
@@ -213,6 +216,8 @@ class Sources:
                 self.policy / f"{name}.parquet"
                 for name in ("unit_types", "metal_spots", "builder_types")
             ),
+            # the start spots
+            maps.map_list_path(),
         ]
         # The state and replay tables can be large. Detect replacements without reading
         # several hundred GB just to resume a stopped extract.
@@ -317,6 +322,7 @@ class Sources:
         for name, frame in lines.items():
             frame.write_parquet(self.folder / f"{name}.parquet")
         teams.write_parquet(self.folder / "teams.parquet")
+        start_spots(game["map"], teams, match_id).write_parquet(self.folder / "start_spots.parquet")
         commands.filter(col("frame").is_not_null()).select(
             stamp, col("frame").cast(pl.Int32), col("targets").alias("unit_id")
         ).explode("unit_id").drop_nulls("unit_id").with_columns(
@@ -353,6 +359,7 @@ class Sources:
             **files,
             "teams_file": str(self.folder / "teams.parquet"),
             "commanded_file": str(self.folder / "commanded.parquet"),
+            "start_spots_file": str(self.folder / "start_spots.parquet"),
             "threats_file": str(self.folder / "threats.parquet"),
             "hurt_file": str(self.folder / "hurt.parquet"),
         }
@@ -467,6 +474,7 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             "cells": read("select * from moment_cells order by team, frame"),
             "targets": read("select * from moment_targets order by team, frame, horizon"),
             "starts": read("select * from starts order by team"),
+            "enemy_starts": read("select * from enemy_starts order by ally_team, spot"),
             "events": read("select * from events order by team, frame"),
             "knowledge": read("select * from knowledge_cells order by team, frame"),
             "globals": read("select * from knowledge_globals order by team, frame"),

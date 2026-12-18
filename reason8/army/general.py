@@ -2,9 +2,9 @@
 the map should hold, above the networks that give single orders.
 
 Its examples come from ``tools/army_general_data.py`` (one directory per game: moments,
-cells, targets, starts). `pack` turns a split's games into arrays: every moment's cells
-as a sparse list of (channel, cell, value), the player's map (`STATIC`) once per player,
-and for each placed class its metal and the shares of that metal per
+cells, targets, starts, enemy starts). `pack` turns a split's games into arrays: every
+moment's cells as a sparse list of (channel, cell, value), the player's map (`STATIC`)
+once per player, and for each placed class its metal and the shares of that metal per
 cell then (`HORIZONS` 0) and later, as a sparse list too. Maps are placed on a `SIDE` x
 `SIDE` grid of cells, flipped so that the player's start is in the low corner; cells off
 the map are masked.
@@ -220,23 +220,24 @@ def mirrored(map_name: str, x: np.ndarray, z: np.ndarray, size: tuple[int, int])
     raise ValueError(f"No front known for {map_name}")
 
 
-def across_front(map_name: str, starts: pl.DataFrame, size: tuple[int, int]) -> dict[int, int]:
-    """Each team's opponent across the front: the enemy start nearest to its mirrored
-    start, paired one to one between the two ally teams."""
+def across_front(
+    map_name: str, starts: pl.DataFrame, enemy_starts: pl.DataFrame, size: tuple[int, int]
+) -> dict[int, int]:
+    """Each team's opponent across the front: of its ally team's enemy starts (the map's
+    spots on the other side, `enemy_starts`), the one nearest to the team's mirrored
+    start, paired one to one within the ally team. A team gets the spot's number."""
     pairs = {}
-    teams = starts.partition_by("ally_team", as_dict=True)
-    keys = sorted(teams)
-    if len(keys) != 2:
-        return pairs
-    first, second = teams[keys[0]], teams[keys[1]]
-    mirror_x, mirror_z = mirrored(map_name, first["x"].to_numpy(), first["z"].to_numpy(), size)
-    cost = (mirror_x[:, None] - second["x"].to_numpy()[None]) ** 2 + (
-        mirror_z[:, None] - second["z"].to_numpy()[None]
-    ) ** 2
-    rows, columns = linear_sum_assignment(cost)
-    for row, column in zip(rows, columns, strict=True):
-        one, other = int(first["team"][int(row)]), int(second["team"][int(column)])
-        pairs[one], pairs[other] = other, one
+    for (ally_team,), own in starts.partition_by("ally_team", as_dict=True).items():
+        spots = enemy_starts.filter(col("ally_team") == ally_team)
+        if spots.is_empty():
+            continue
+        mirror_x, mirror_z = mirrored(map_name, own["x"].to_numpy(), own["z"].to_numpy(), size)
+        cost = (mirror_x[:, None] - spots["x"].to_numpy()[None]) ** 2 + (
+            mirror_z[:, None] - spots["z"].to_numpy()[None]
+        ) ** 2
+        rows, columns = linear_sum_assignment(cost)
+        for row, column in zip(rows, columns, strict=True):
+            pairs[int(own["team"][int(row)])] = int(spots["spot"][int(column)])
     return pairs
 
 
@@ -510,10 +511,11 @@ def _pack_game(
     if moments.is_empty():
         return None
     starts = pl.read_parquet(directory / "starts.parquet")
+    enemy_starts = pl.read_parquet(directory / "enemy_starts.parquet")
     map_name = moments["map"][0]
     columns, rows = int(moments["columns"][0]), int(moments["rows"][0])
     size = (columns * CELL, rows * CELL)
-    across = across_front(map_name, starts, size)
+    across = across_front(map_name, starts, enemy_starts, size)
     teams = sorted(moments["team"].unique().to_list())
     team_row = {team: index for index, team in enumerate(teams)}
     spots = metal_spots.filter(col("map") == map_name)
@@ -527,7 +529,15 @@ def _pack_game(
         flip_z = own is not None and own["z"] > size[1] / 2
         flips[team] = (flip_x, flip_z)
         static[team_row[team]] = _static(
-            own, starts, across.get(team), spots, columns, rows, flips[team], ground
+            own,
+            starts,
+            enemy_starts,
+            across.get(team),
+            spots,
+            columns,
+            rows,
+            flips[team],
+            ground,
         )
     moments = moments.with_row_index("moment")
     index = moments.select("moment", "team", "frame")
@@ -762,9 +772,10 @@ def _no_answers(moments: int) -> dict:
     }
 
 
-def _static(own, starts, across, spots, columns, rows, flips, ground) -> np.ndarray:
+def _static(own, starts, enemy_starts, across, spots, columns, rows, flips, ground) -> np.ndarray:
     """A player's map: which cells are on it, where they are, how far towards the enemy,
-    the starts, the metal spots and the ground (`ground`, rows x columns x `TERRAIN`)."""
+    the starts (its team's, and the map's spots on the enemy's side), the metal spots and
+    the ground (`ground`, rows x columns x `TERRAIN`)."""
     flip_x, flip_z = flips
     planes = np.zeros((len(STATIC), SIDE, SIDE), np.float32)
     cx, cz = np.meshgrid(np.arange(columns), np.arange(rows))
@@ -787,7 +798,7 @@ def _static(own, starts, across, spots, columns, rows, flips, ground) -> np.ndar
     planes[STATIC.index("z"), :rows, :columns] = cz / SIDE
     if own is not None:
         friends = starts.filter(col("ally_team") == own["ally_team"])
-        enemies = starts.filter(col("ally_team") != own["ally_team"])
+        enemies = enemy_starts.filter(col("ally_team") == own["ally_team"])
 
         def nearest(group: pl.DataFrame) -> np.ndarray:
             return np.sqrt(
@@ -801,9 +812,9 @@ def _static(own, starts, across, spots, columns, rows, flips, ground) -> np.ndar
         place(STATIC.index("own_start"), [own["x"]], [own["z"]])
         others = friends.filter(col("team") != own["team"])
         place(STATIC.index("ally_starts"), others["x"].to_numpy(), others["z"].to_numpy())
-        opponent = enemies.filter(col("team") == across) if across is not None else enemies.head(0)
+        opponent = enemies.filter(col("spot") == across) if across is not None else enemies.head(0)
         place(STATIC.index("across_start"), opponent["x"].to_numpy(), opponent["z"].to_numpy())
-        rest = enemies.filter(col("team") != across) if across is not None else enemies
+        rest = enemies.filter(col("spot") != across) if across is not None else enemies
         place(STATIC.index("enemy_starts"), rest["x"].to_numpy(), rest["z"].to_numpy())
     for offset, name in enumerate(TERRAIN):
         grid(STATIC.index(name), ground[:rows, :columns, offset])
