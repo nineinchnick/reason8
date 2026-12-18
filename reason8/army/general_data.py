@@ -9,6 +9,7 @@ import duckdb
 import polars as pl
 
 from reason8.analysis import unit_classes as classes
+from reason8.analysis.army import NEAR_BASE
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
 from reason8.context.team_views_sql import SQL_DIRECTORY as TEAM_VIEWS
@@ -96,6 +97,8 @@ ANSWER_SETTINGS = {
     "arrived_distance": 300,
     # the bots' measure of a group order: the queue's last place moved this far
     "sent_distance": 150,
+    # a threat's size at a step: the enemy army in sight this near, as the army table's
+    "threat_reach": NEAR_BASE,
 }
 #: The kinds of buildings told apart (`building_kind`).
 BUILDING_KINDS = ("energy", "extractors", "production", "towers", "antiair")

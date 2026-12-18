@@ -48,12 +48,12 @@ def stepped_game(tmp_path, monkeypatch):
     return build(tmp_path, monkeypatch, steps=True)
 
 
-def build(tmp_path, monkeypatch, *, steps=False, handover=False):
+def build(tmp_path, monkeypatch, *, steps=False, threats=(), handover=False):
     """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
     (ally team 1) with two extractors the viewer saw once and that are destroyed at
     frame 2000, one of whose squares the viewer sees after that, and a tower seen only
-    on radar. With `handover`, team 0 sends a tank at 1510 and gives it to team 1 at
-    1530."""
+    on radar. `threats` are team 0's: frame, x, z and the enemy metal at the first
+    event. With `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -169,7 +169,7 @@ def build(tmp_path, monkeypatch, *, steps=False, handover=False):
         ),
         "threats_file": write(
             tmp_path / "threats.parquet",
-            [],
+            [(MATCH, 0, frame, "front", x, z, metal) for frame, x, z, metal in threats],
             {
                 "match_id": pl.Int64,
                 "player_slot": pl.Int32,
@@ -446,6 +446,35 @@ def test_the_main_target_is_the_centre_of_the_heaviest_block_of_destinations(ste
     assert (found["plan_x"], found["plan_z"]) == pytest.approx((1750, 500))
     assert (found["plan_cx"], found["plan_cz"], found["plan_share"]) == (1, 0, 1.0)
     assert found["second_share"] == 0
+
+
+def kinds_at(tables, frame):
+    moment = tables["moments"].filter((pl.col("team") == 0) & (pl.col("frame") == frame))
+    return moment["kinds"].to_list()[0]
+
+
+def test_a_step_sizes_a_threat_by_the_enemy_army_in_sight_at_the_step(tmp_path, monkeypatch):
+    # tank 22 (100 metal) is out of sight at 880, when the first threat opens, and in
+    # sight from 895 at (1200, 500): within reach of the first threat at the step of 900,
+    # out of reach of the second at the step of 1200 whatever its first event saw
+    monkeypatch.setitem(general_data.SETTINGS, "big_metal", 100)
+    tables = build(
+        tmp_path,
+        monkeypatch,
+        steps=True,
+        threats=[(880, 1500, 600, 0.0), (1180, 3400, 3400, 5000.0)],
+    )
+    assert "big" in kinds_at(tables, 900)
+    assert kinds_at(tables, 1200) == ["threat"]
+
+
+def test_a_tick_sizes_a_threat_by_the_enemy_army_at_its_first_event(tmp_path, monkeypatch):
+    monkeypatch.setitem(general_data.SETTINGS, "big_metal", 100)
+    tables = build(
+        tmp_path, monkeypatch, threats=[(1200, 1500, 600, 0.0), (2000, 3400, 3400, 5000.0)]
+    )
+    assert kinds_at(tables, 1200) == ["threat"]
+    assert kinds_at(tables, 2000) == ["big", "threat"]
 
 
 def test_moments_know_whether_the_side_won(game):
