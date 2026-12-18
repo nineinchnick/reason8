@@ -89,10 +89,26 @@ private:
 
 /* Whether a friendly unit (own or allied) listed by the engine is still alive:
  * not marked destroyed and with positive health (a unit playing its death
- * script has health <= 0, and allied units have no UnitDestroyed event). */
+ * script has health <= 0, and an allied unit is marked only when an AI of its
+ * team passes the engine's notice on). */
 inline bool IsAliveFriendly(int unitId, int frame, float health, const DyingUnits& dying)
 {
 	return !dying.IsDying(unitId, frame) && health > 0.f;
+}
+
+/* The engine tells a unit's destruction only to the AIs of its own team and
+ * keeps listing the unit while its death script runs; a nanoframe whose
+ * factory cancels it keeps its health meanwhile. An AI of another team in the
+ * same ally team is told by the AI that heard it, as a player sees an ally's
+ * unit go. */
+struct AiTeam {
+	int team;
+	int allyTeam;
+};
+
+inline bool HearsOfAllyLoss(AiTeam listener, AiTeam loser)
+{
+	return listener.allyTeam == loser.allyTeam && listener.team != loser.team;
 }
 
 /* Whether an enemy unit listed by the engine is still alive: not marked

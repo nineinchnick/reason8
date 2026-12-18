@@ -371,6 +371,22 @@ void BudgetRefusalStopsDecisionWithoutHoldingBack()
 	EXPECT(retry.outcome == Outcome::CHOSEN && retry.chosen.name == "corgant");
 }
 
+void AnAllysCancelledNanoframeLeavesTheAlliesCountsWhenItsTeamHearsOfIt()
+{
+	const reason8::AiTeam loser{3, 0};
+	EXPECT(reason8::HearsOfAllyLoss({1, 0}, loser));
+	EXPECT(!reason8::HearsOfAllyLoss({3, 0}, loser));  // the engine told it already
+	EXPECT(!reason8::HearsOfAllyLoss({9, 1}, loser));  // an enemy hears of it only in sight
+
+	// the nanoframe keeps its health while the engine still lists it
+	const int nanoframe = 649;
+	const float health = 180.f;
+	reason8::DyingUnits allysDying;
+	EXPECT(reason8::IsAliveFriendly(nanoframe, 11504, health, allysDying));
+	allysDying.Destroyed(nanoframe, 11504);
+	EXPECT(!reason8::IsAliveFriendly(nanoframe, 11506, health, allysDying));
+}
+
 void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 {
 	reason8::DyingUnits dying;
@@ -766,6 +782,7 @@ int main()
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	BudgetRefusalStopsDecisionWithoutHoldingBack();
+	AnAllysCancelledNanoframeLeavesTheAlliesCountsWhenItsTeamHearsOfIt();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
 	AJobTakesOnlyAFriendlyUnitStillAlive();
