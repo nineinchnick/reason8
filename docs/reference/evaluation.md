@@ -513,6 +513,21 @@ orders, so a model that leans on them can repeat itself. In the screen, the
 version without that input won 14 of 24 starts and the one with it 11, too few
 games to call a difference.
 
+What the general knew of enemy unit types was not what the game shows a
+player. The library kept a mobile enemy's type for up to two minutes after
+losing it, so a unit found again on radar in that time and lost again was
+remembered at its last radar place with the type seen before, where a player
+knows only that an unknown blip was there. In these 48 games, 15.1% of the
+remembered mobile enemy rows `army_general_v4` read carried such a type (8.6%
+of all the mobile enemy rows it read; 10.4% on All That Glitters, 15.9% on
+Rosetta and 17.6% on Supreme Isthmus). It also knew less than a player in
+another case: the game keeps a unit's type on radar while contact is unbroken
+since it was last in sight, and the general left those rows untyped, 41% of
+the radar-only mobile rows it read. The players' games it learned from have
+the same kind of gap (13.1% of remembered mobile rows in 24 of them), so it
+played on the inputs it was trained on. The milestone stays passed with this
+noted.
+
 All 384 teams of each version kept within the governor's limits. On Fractal
 and Ryzen, `v4` made 5 builder decisions and 1 placement over 50 ms, and one
 retreat check of 2.8 s; main's general made 2 builder decisions over 50 ms and
