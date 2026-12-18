@@ -614,7 +614,8 @@ public:
 			}
 		}
 		// a unit that died in sight may drop out of sight and radar and come back while its
-		// death script runs: its record ends with its window only (LiveEntities.h's Living)
+		// death script runs: its record ends with its window only, as the general's does
+		// (EnemySightings::Admitted)
 		std::erase_if(dying, [frame](const auto& entry) { return frame - entry.second > army::DYING_FRAMES; });
 	}
 
