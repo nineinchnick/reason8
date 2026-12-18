@@ -24,7 +24,6 @@ Intervals are 95% from resampling whole games (`reason8.models.evaluate`).
 from __future__ import annotations
 
 import dataclasses
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -41,6 +40,7 @@ from reason8.models.evaluate import (
     summarize,
 )
 from reason8.policy import network, samples, training
+from reason8.policy.sample_set import open_set
 
 META = [
     "match_id",
@@ -282,11 +282,12 @@ def what_scores(meta: Mapping[str, np.ndarray], found: Mapping[str, np.ndarray])
     return _scores(meta["match_id"], rank < 1, rank < 3, found["what_log_loss"])
 
 
-def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> str:
+def score(folders: Path | Sequence[Path], paths: Sequence[Path], split: str, rounds: int) -> str:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    manifest = json.loads((directory / "manifest.json").read_text())
+    sample_set = open_set(folders)
+    manifest = sample_set.manifest
     unknown = manifest["inputs"]["answers"].index("<unknown>")
-    parts = training.parts_of(directory, split)
+    parts = sample_set.parts(split)
     arms = [
         training.checkpoint_arm(torch.load(path, map_location="cpu", weights_only=False), manifest)
         for path in paths
@@ -326,7 +327,7 @@ def score(directory: Path, paths: Sequence[Path], split: str, rounds: int) -> st
         torch.cuda.empty_cache()
 
     lines = [
-        f"Samples `{directory.name}` built {manifest['built_at']}; scored on the {split} "
+        f"Samples `{sample_set.name}` built {manifest['built_at']}; scored on the {split} "
         f"split: {len(np.unique(match_ids))} games, {len(match_ids)} steps (order view). "
         f"Intervals are 95%, from {rounds} draws of whole games; differences are paired. "
         "The answer is masked to what the builder can give (ADR 0007)."

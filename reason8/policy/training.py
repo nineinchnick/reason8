@@ -39,6 +39,7 @@ from torch.nn import functional
 
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
+from reason8.policy.sample_set import open_set
 
 VECTOR = [*samples.VECTOR_ARRAYS, "mask"]
 STRATEGY = ["strategy_opening", "strategy_factories", "strategy_roles", "strategy_known"]
@@ -278,10 +279,6 @@ class ArmRows:
         if kept.all():
             return group
         return {name: array[kept] for name, array in group.items()}
-
-
-def parts_of(directory: Path, split: str) -> list[Path]:
-    return sorted(path for path in (directory / split).iterdir() if path.is_dir())
 
 
 PREFETCH_DEPTH = 8
@@ -810,13 +807,13 @@ def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
 
 
 def train(
-    directory: Path,
+    folders: Path | Sequence[Path],
     out: Path,
     config: Config,
     log=lambda message: print(message, file=sys.stderr, flush=True),
     overwrite: bool = False,
 ) -> Path:
-    """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``."""
+    """Train a policy on the samples in `folders`; write it to ``out/<name>.pt``."""
     if config.loss_weighting not in LOSS_WEIGHTINGS:
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
@@ -835,14 +832,15 @@ def train(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.set_float32_matmul_precision("high")
-    manifest = json.loads((directory / "manifest.json").read_text())
+    sample_set = open_set(folders)
+    manifest = sample_set.manifest
     config = dataclasses.replace(config, arm=config.arm or default_arm(manifest))
-    train_parts = parts_of(directory, "train")
+    train_parts = sample_set.parts("train")
     if config.training_games is not None:
         chosen = generator.permutation(len(train_parts))
         wanted = math.ceil(config.training_games / samples.GAMES_PER_CHUNK)
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
-    all_validation_parts = parts_of(directory, "validation")
+    all_validation_parts = sample_set.parts("validation")
     validation_parts = all_validation_parts[
         :: max(1, len(all_validation_parts) // config.validation_parts)
     ][: config.validation_parts]
@@ -1098,7 +1096,7 @@ def train(
             "state": {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()},
             "config": config.to_json(),
             "samples": {
-                "directory": directory.name,
+                "directory": sample_set.folders[0].name,
                 "built_at": manifest["built_at"],
                 "train_samples": train_samples,
                 "train_parts": [part.name for part in train_parts],
@@ -1129,7 +1127,7 @@ def train(
             "code": code_version,
             "config": config.to_json(),
             "samples": {
-                "directory": directory.name,
+                "directory": sample_set.folders[0].name,
                 "built_at": manifest["built_at"],
                 "train_samples": train_samples,
             },

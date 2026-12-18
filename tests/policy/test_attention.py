@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from reason8.policy import network, samples, training
+from reason8.policy import network, sample_set, samples, training
 from tests.policy.test_training import directory  # noqa: F401  the synthetic samples
 
 
@@ -28,7 +28,7 @@ def model_and_batch(
     torch.manual_seed(0)
     model = training.make_model(manifest, config).eval()
     names = training.array_names(True, True)
-    parts = training.parts_of(directory, "train")
+    parts = sample_set.parts_of(directory, "train")
     batch = next(training.batches(parts, names, 8, np.random.default_rng(0), 1, shuffle=False))
     return model, training.with_strategy_kept(batch, 1.0, 1.0), manifest
 
