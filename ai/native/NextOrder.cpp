@@ -19,6 +19,7 @@
 #include "Sha256.h"
 #include "SharingLive.h"
 #include "SiteSearch.h"
+#include "StructureMiddles.h"
 #include "Timing.h"
 
 #include "CircuitAI.h"
@@ -90,6 +91,7 @@ const char* const POLICY_FILE = "reason8/policy.r8onnx";
 /* How many units a player's factory order makes, by unit type and phase, written
  * by `reason8 bot build` (FactoryCounts.h); without it a factory order makes one. */
 const char* const FACTORY_COUNTS_FILE = "reason8/factory_counts.txt";
+const char* const STRUCTURE_MIDDLES_FILE = "reason8/structure_middles.txt";
 /* Answers listed in a decision's event. */
 constexpr std::size_t LOGGED_ANSWERS = 5;
 /* The inputs of every this many decisions of a team are logged, from the first,
@@ -386,6 +388,7 @@ struct UnitFacts {
 	float metalCost = 0.f;
 	int policyType = -1;      // its index among the policy's unit types
 	bool isExtractor = false;  // among the policy's extractors
+	BodyOffset middle;         // of a structure: its middle from its base
 };
 
 /* A feature that does not move: read once, and again when the id has another
@@ -579,9 +582,11 @@ public:
 		builder.kind = Kind(def);
 		builder.buildPower = def->GetWorkerTime();
 		builder.frame = circuit->GetLastFrame();
-		const springai::AIFloat3& position = unit->GetPos(builder.frame);
-		builder.x = position.x;
-		builder.z = position.z;
+		// where the export has it, as the entities around it are placed (PlaceOf): a
+		// factory's base, not the middle of its body
+		const MapPlace place = PlaceOf(builder.unitId, Engine()->Unit_getDef(Id(), builder.unitId));
+		builder.x = place.x;
+		builder.z = place.z;
 
 		if (const std::optional<OrderBook::Order> previous = book.TakePending(builder.unitId)) {
 			CarriedOut(*previous, builder.frame);  // its task did not end at once, and it is idle again
@@ -1394,9 +1399,8 @@ public:
 			return;
 		}
 		if (FactsOf(defId).isExtractor) {
-			float position[3];
-			engine->Unit_getPos(Id(), enemyId, position);
-			enemyExtractors.Seen(enemyId, position[0], position[2]);
+			const MapPlace place = PlaceOf(enemyId, defId);
+			enemyExtractors.Seen(enemyId, place.x, place.z);
 		} else {
 			enemyExtractors.Forget(enemyId);
 		}
@@ -1457,9 +1461,9 @@ public:
 			}
 			return;
 		}
-		float position[3];
-		Engine()->Unit_getPos(Id(), unitId, position);
-		const SiteCommand created{-Engine()->Unit_getDef(Id(), unitId), position[0], position[2]};
+		const int createdDef = Engine()->Unit_getDef(Id(), unitId);
+		const MapPlace place = PlaceOf(unitId, createdDef);
+		const SiteCommand created{-createdDef, place.x, place.z};
 		float commandParameters[3];
 		const bool building = created.id < 0 && Engine()->Unit_getCurrentCommands(Id(), builderId) > 0
 			&& Engine()->Unit_CurrentCommand_getId(Id(), builderId, 0) == created.id
@@ -2350,11 +2354,10 @@ private:
 			if (def == nullptr || !def->IsMex()) {
 				continue;
 			}
-			float position[3];
-			engine->Unit_getPos(Id(), unitId, position);
+			const MapPlace place = PlaceOf(unitId, defId);
 			StandingExtractor extractor;
-			extractor.x = OnBuildGrid(position[0]);
-			extractor.z = OnBuildGrid(position[2]);
+			extractor.x = OnBuildGrid(place.x);
+			extractor.z = OnBuildGrid(place.z);
 			extractor.extracts = def->GetExtractsM();
 			extractor.own = engine->Unit_getTeam(Id(), unitId) == team;
 			extractor.finished = !engine->Unit_isBeingBuilt(Id(), unitId);
@@ -2487,10 +2490,11 @@ private:
 			if (!anywhere && position.SqDistance2D(at) > HELP_DISTANCE * HELP_DISTANCE) {
 				continue;
 			}
+			const MapPlace place = PlaceOf(id, built->GetId());  // its base, as the policy's entities place it
 			Candidate candidate;
 			candidate.id = id;
-			candidate.x = at.x;
-			candidate.z = at.z;
+			candidate.x = place.x;
+			candidate.z = place.z;
 			candidate.what = built->GetDef()->GetName() + std::string(" ") + std::to_string(id) + " under construction";
 			candidate.kind = "under_construction";
 			candidates.push_back(candidate);
@@ -2546,10 +2550,13 @@ private:
 			if (batchTaken.Has(Pick::TARGET, id, isFeature)) {
 				return;  // an earlier order of the batch works on it
 			}
+			// a unit where the export has it, as the policy's entities place it (PlaceOf): a
+			// structure's base, not the middle of its body; `at` stays for reaching it
+			const MapPlace place = isFeature ? MapPlace{at.x, at.z} : PlaceOf(id, Engine()->Unit_getDef(Id(), id));
 			Candidate candidate;
 			candidate.id = id;
-			candidate.x = at.x;
-			candidate.z = at.z;
+			candidate.x = place.x;
+			candidate.z = place.z;
 			candidate.what = name + " " + std::to_string(id);
 			candidate.kind = isFeature ? "feature" : "unit";
 			candidates.push_back(candidate);
@@ -3678,6 +3685,7 @@ private:
 			.Str("text", logInputs ? "the AI option log_inputs" : "the AI option log_inputs is off");
 		const std::string folder = Folder();
 		LoadFactoryCounts(folder);
+		LoadStructureMiddles(folder);
 		const std::string policyPath = folder + "/" + POLICY_FILE;
 		std::string error;
 		bool loaded = false;
@@ -3724,6 +3732,21 @@ private:
 		Log(std::string("factory orders make as many units as players' orders of the unit type, from ")
 			+ FACTORY_COUNTS_FILE + ": " + std::to_string(units) + " unit types");
 		Event(events::Kind::factory_counts).Str("file", FACTORY_COUNTS_FILE).Int("unit_types", units);
+	}
+
+	void LoadStructureMiddles(const std::string& folder)
+	{
+		std::ifstream file(folder + "/" + STRUCTURE_MIDDLES_FILE);
+		if (!file.is_open()) {
+			Log(std::string("no ") + STRUCTURE_MIDDLES_FILE + ": structures stand where the engine gives their middle");
+			Event(events::Kind::notice)
+				.Str("code", "no_structure_middles")
+				.Str("text", std::string("no ") + STRUCTURE_MIDDLES_FILE);
+			return;
+		}
+		const int units = structureMiddles.Load(file);
+		Log(std::string("structures stand on their bases, from ") + STRUCTURE_MIDDLES_FILE + ": "
+			+ std::to_string(units) + " unit types off their middle");
 	}
 
 	void UsePolicy(const std::shared_ptr<const PolicyNetwork>& loaded)
@@ -4122,6 +4145,9 @@ private:
 		CCircuitDef* def = circuit->GetCircuitDef(defId);
 		facts.kind = def == nullptr ? OTHER_BUILDER : Kind(def);
 		facts.metalCost = def == nullptr ? 0.f : def->GetCostM();
+		if (!facts.moves) {
+			facts.middle = structureMiddles.Of(facts.name);
+		}
 		if (policyNetwork) {
 			facts.policyType = policyNetwork->TypeIndex(facts.name);
 			facts.isExtractor = extractorNames.contains(facts.name);
@@ -4427,10 +4453,9 @@ private:
 			unit.defId = defId;
 			unit.type = facts.policyType;
 			unit.side = engine->Unit_getTeam(Id(), id) == team ? policy::OWN : policy::ALLY;
-			float position[3];
-			engine->Unit_getPos(Id(), id, position);
-			unit.x = position[0];
-			unit.z = position[2];
+			const MapPlace place = PlaceOf(id, defId);
+			unit.x = place.x;
+			unit.z = place.z;
 			unit.finished = !engine->Unit_isBeingBuilt(Id(), id);
 			unit.moves = facts.moves;
 			unit.inSight = true;
@@ -4495,10 +4520,9 @@ private:
 			unit.defId = inSight ? defId : -1;
 			unit.side = policy::ENEMY;
 			unit.inSight = inSight;
-			float position[3];
-			engine->Unit_getPos(Id(), id, position);
-			unit.x = position[0];
-			unit.z = position[2];
+			const MapPlace place = PlaceOf(id, inSight ? defId : -1);
+			unit.x = place.x;
+			unit.z = place.z;
 			unit.finished = !(inSight && engine->Unit_isBeingBuilt(Id(), id));
 			if (inSight && defId >= 0) {
 				const UnitFacts& facts = FactsOf(defId);
@@ -4700,19 +4724,18 @@ private:
 				}
 				const int defId = engine->Unit_getDef(Id(), id);
 				const bool inSight = health >= 0.f;
-				float position[3];
-				engine->Unit_getPos(Id(), id, position);
+				const MapPlace place = PlaceOf(id, inSight ? defId : -1);
 				present.insert(id);
 				if (!inSight || defId < 0) {
 					if (whole) {
-						seen.Line(id, frame, position[0], position[2]);  // on radar only: where, no health
+						seen.Line(id, frame, place.x, place.z);  // on radar only: where, no health
 					}
 					continue;
 				}
 				if (enemy) {
 					enemiesInSight.insert(id);
 					if (FactsOf(defId).isExtractor) {
-						enemyExtractors.Seen(id, position[0], position[2]);
+						enemyExtractors.Seen(id, place.x, place.z);
 					} else {
 						enemyExtractors.Forget(id);
 					}
@@ -4722,18 +4745,18 @@ private:
 				const bool beingBuilt = engine->Unit_isBeingBuilt(Id(), id);
 				if (!FactsOf(defId).moves && !beingBuilt) {
 					if (EachSecond()) {
-						seen.Position(id, frame, position[0], position[2], HealthPercent(id, health));
+						seen.Position(id, frame, place.x, place.z, HealthPercent(id, health));
 					}
 					continue;  // finished structures are in no snapshot
 				}
 				if (!whole) {
 					if (!beingBuilt) {
-						seen.Position(id, frame, position[0], position[2], HealthPercent(id, health));
+						seen.Position(id, frame, place.x, place.z, HealthPercent(id, health));
 					}
 					continue;
 				}
 				const float progress = beingBuilt ? engine->Unit_getBuildProgress(Id(), id) : 1.f;
-				seen.Snapshot(id, frame, position[0], position[2], HealthPercent(id, health),
+				seen.Snapshot(id, frame, place.x, place.z, HealthPercent(id, health),
 					static_cast<int>(std::floor(100.f * std::max(progress, 0.f))));
 			}
 		}
@@ -4768,9 +4791,27 @@ private:
 	/* A unit line of the export with the unit's place: created, idle. */
 	void SeenLine(int unitId, int frame)
 	{
+		const MapPlace place = PlaceOf(unitId, Engine()->Unit_getDef(Id(), unitId));
+		seen.Line(unitId, frame, place.x, place.z);
+	}
+
+	/* Where a unit stands as the export writes it: the base of a structure in
+	 * sight, the middle the engine gives for any other (StructureMiddles.h). */
+	MapPlace PlaceOf(int unitId, int defId)
+	{
+		const SSkirmishAICallback* engine = Engine();
 		float position[3];
-		Engine()->Unit_getPos(Id(), unitId, position);
-		seen.Line(unitId, frame, position[0], position[2]);
+		engine->Unit_getPos(Id(), unitId, position);
+		const MapPlace middle{position[0], position[2]};
+		if (defId < 0) {
+			return middle;  // on radar only: the engine tells neither type nor facing
+		}
+		const UnitFacts& facts = FactsOf(defId);
+		if (facts.moves) {
+			return middle;
+		}
+		const int facing = engine->Unit_getBuildingFacing(Id(), unitId);
+		return facing < 0 ? middle : BaseOf(middle, facts.middle, facing);
 	}
 
 	/* One line with the policy's entities for a decision, for `reason8 bot check`
@@ -5019,6 +5060,7 @@ private:
 	// the orders of ours (ADR 0008)
 	std::unique_ptr<PlacesAndTargets> places = std::make_unique<NearestCandidate>();
 	FactoryCounts factoryCounts;  // how many units a factory order makes
+	StructureMiddles structureMiddles;  // where structures stand off their bases
 	PlannedSites<CCircuitDef*> plannedSites;  // by unit: the sites its orders marked on BARb's blocking map
 	IUnitTask* endedTask = nullptr;  // the task of the order that ended last, and its units
 	int endedUnits = 1;
