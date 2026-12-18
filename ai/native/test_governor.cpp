@@ -770,6 +770,7 @@ void CheckStaleReclaim(int topic, const void* event, bool sentWanted)
 		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
 	}
 	AdvanceTo(6);
+	assert(GovernorSentCommands(AI, 1).empty());  // a stop puts nothing in the queue
 	const long actionsBefore = total.actions;
 	SReclaimUnitUnitCommand reclaim{};
 	reclaim.unitId = LIVE;
@@ -795,7 +796,73 @@ void CheckStaleReclaim(int topic, const void* event, bool sentWanted)
 	assert(total.failed == 0);
 	assert(total.withdrawn == (sentWanted ? 0 : 1));
 	assert(total.actions - actionsBefore == (sentWanted ? 1 : 0));  // a withdrawn reclaim spends none
+	// a held command counts from when it is sent; a withdrawn one never
+	const auto reclaims = GovernorSentCommands(AI, LIVE);
+	assert(sentWanted ? std::ranges::equal(reclaims, std::vector<SentCommand>{{52, CMD_RECLAIM}}) : reclaims.empty());
+	// nor does a command that sets a state
+	SSetFireStateUnitCommand fireState{};
+	fireState.unitId = 2;
+	fireState.groupId = -1;
+	fireState.timeOut = INT_MAX;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_SET_FIRE_STATE, &fireState);
+	AdvanceTo(400);
+	assert(GovernorSentCommands(AI, 2).empty());
 	ReleaseGovernor(AI);
+}
+
+/* In every mode, a unit's sent commands are kept for SENT_COMMAND_FRAMES, at
+ * most SENT_COMMANDS_KEPT of them, and forgotten when its id begins another
+ * life or goes to another team. */
+void CheckSentCommandsForgotten()
+{
+	for (const char* mode : {"off", "count", "defer"}) {
+		frame = 0;
+		sent.clear();
+		auto engine = Engine();
+		static const char* selected;
+		selected = mode;
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
+		};
+		const auto* callback = InstallGovernor(AI, &engine);
+		const auto move = [&](int unit) {
+			SMoveUnitCommand command{};
+			command.unitId = unit;
+			command.groupId = -1;
+			command.timeOut = INT_MAX;
+			float place[3] = {static_cast<float>(frame), 0.f, 0.f};  // distinct orders
+			command.toPos_posF3 = place;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &command);
+		};
+		const auto sentNow = [](int unit) {
+			AdvanceTo(frame + 200);  // past what the budget holds
+			return GovernorSentCommands(AI, unit).size();
+		};
+		const SUnitCreatedEvent created{LIVE, 1};
+		const SUnitDestroyedEvent destroyed{LIVE, -1, -1};
+		const SUnitGivenEvent given{LIVE, TEAM, 2};
+		const SUnitCapturedEvent captured{LIVE, TEAM, 2};
+		const std::pair<int, const void*> events[] = {{EVENT_UNIT_CREATED, &created}, {EVENT_UNIT_DESTROYED, &destroyed},
+			{EVENT_UNIT_GIVEN, &given}, {EVENT_UNIT_CAPTURED, &captured}};
+		for (const auto& [topic, event] : events) {
+			move(LIVE);
+			move(LIVE + 1);
+			AdvanceTo(frame + 100);
+			const auto kept = GovernorSentCommands(AI, LIVE);
+			assert(kept.size() == 1 && kept.back().commandId == CMD_MOVE && frame - kept.back().frame <= SENT_COMMAND_FRAMES);
+			GovernorUnitEvent(AI, topic, event);
+			assert(GovernorSentCommands(AI, LIVE).empty());
+			assert(GovernorSentCommands(AI, LIVE + 1).size() == 1);  // another unit's stay
+			assert(sentNow(LIVE + 1) == 0);  // and expire
+		}
+		for (std::size_t order = 0; order < SENT_COMMANDS_KEPT + 4; ++order) {
+			move(LIVE);
+			AdvanceTo(frame + 1);
+		}
+		AdvanceTo(frame + 100);  // whatever the budget held has gone out
+		assert(GovernorSentCommands(AI, LIVE).size() == SENT_COMMANDS_KEPT);
+		ReleaseGovernor(AI);
+	}
 }
 
 }  // namespace
@@ -812,6 +879,7 @@ int main()
 	CheckTransferExemptions();
 	CheckTransferModes();
 	CheckObserverModes();
+	CheckSentCommandsForgotten();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};

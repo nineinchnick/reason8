@@ -201,6 +201,7 @@ native_sources=(
 	"$here/PlacesAndTargets.h"
 	"$here/FactoryCounts.h"
 	"$here/FactoryHelp.h"
+	"$here/IdleStretches.h"
 	"$here/SiteSearch.h"
 	"$here/Timing.h"
 	"$here/NextOrder.h"
@@ -250,7 +251,7 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::ArmyControlEnemySight' "$barb/src/AIExport.cpp"; then
+if ! grep -q 'reason8::NextOrderUnitGiven' "$barb/src/AIExport.cpp"; then
 	git -C "$barb" checkout -q src/AIExport.cpp
 	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
 fi

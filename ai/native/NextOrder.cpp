@@ -8,6 +8,7 @@
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
 #include "Governor.h"
+#include "IdleStretches.h"
 #include "LiveEntities.h"
 #include "Model.h"
 #include "ModelInputs.h"
@@ -446,6 +447,7 @@ public:
 			const bool busy = unit->second.busyFrom >= 0 && unit->second.busyFrom < frame;
 			unit = busy || circuit->GetTeamUnit(unit->first) == nullptr ? idle.erase(unit) : std::next(unit);
 		}
+		FollowIdleStretches(frame);
 		std::vector<int> retried;  // placing again the budget refused, due now
 		for (auto retry = placeRetries.begin(); retry != placeRetries.end();) {
 			if (frame < retry->second) {
@@ -484,6 +486,7 @@ public:
 	 * is the order's. */
 	void CommandFinished(int unitId, int topic)
 	{
+		exportedQueues.Looked(unitId);
 		const auto found = orders.find(unitId);
 		if (found != orders.end()) {
 			Given& given = found->second;
@@ -516,6 +519,12 @@ public:
 		}
 		const int frame = engine->Game_getCurrentFrame(Id());
 		idle[unitId] = {frame, -1};
+		exportedQueues.Looked(unitId);
+		if (EmptyingBeginsStretch(unitId)) {  // the queue as the export reads it at the idle event
+			idleStretches.QueueSeen(unitId, frame, ExportedLength(unitId), true);
+		}
+		// a second idle event while its queue held nothing: one stretch, as the samples join them
+		idleStretches.Began(unitId, IdleFrom(unitId, frame));
 		if ((policyModel != nullptr || snapshots) && circuit->IsInitialized()) {
 			// the export writes an idle line, with the unit's place, for builders and
 			// factories only
@@ -1286,8 +1295,38 @@ public:
 			sharer->UnitLost(unitId);
 		}
 		leaving = unitId;
+		idleStretches.Gone(unitId);  // the samples end a stretch with the gift
+		exportedQueues.Gone(unitId);
 		friendlyCache.frame = NO_CACHED_FRAME;
 		cachedFriendlyExtractorsFrame = NO_CACHED_FRAME;
+	}
+
+	/* Another team gave `unitId` to `newTeamId`. A builder the samples count
+	 * idle that came with nothing queued stands idle from now: its player was
+	 * handed an idle builder, as the samples have one its giver stopped. A
+	 * factory counts once it is finished, as factory_state.py starts a new
+	 * stretch for a finished one with nothing queued or under construction,
+	 * which its queue holds while it builds. */
+	void UnitGiven(int unitId, int newTeamId)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		if (!on || engine == nullptr || newTeamId != circuit->GetTeamId()) {
+			return;
+		}
+		const int defId = engine->Unit_getDef(Id(), unitId);
+		CCircuitDef* def = defId >= 0 ? circuit->GetCircuitDef(defId) : nullptr;
+		if (def == nullptr || !IdleCounted(def, Kind(def))) {
+			return;
+		}
+		const int frame = engine->Game_getCurrentFrame(Id());
+		if (engine->Unit_isBeingBuilt(Id(), unitId)) {
+			exportedQueues.Gone(unitId);
+			idleStretches.Received(unitId, frame, 0, Built::under_construction);
+			return;
+		}
+		exportedQueues.Looked(unitId);
+		exportedQueues.Arrived(unitId, frame);
+		idleStretches.Received(unitId, frame, ExportedLength(unitId), Built::finished);
 	}
 
 	/* The engine destroyed one of the team's units: it keeps listing it in
@@ -1310,6 +1349,8 @@ public:
 		startedBy.erase(unitId);
 		seen.Forget(unitId);
 		idle.erase(unitId);
+		idleStretches.Gone(unitId);
+		exportedQueues.Gone(unitId);
 	}
 
 	/* The engine destroyed an enemy in sight or on radar: it keeps listing it
@@ -1391,6 +1432,7 @@ public:
 		rezbotWaits.erase(unitId);
 		lastStarted.erase(unitId);
 		lookScheduled.erase(unitId);
+		unitFinishedAt.erase(unitId);
 		for (auto& [builder, started] : lastStarted) {
 			if (started == unitId) {
 				started = -1;  // the id of a unit it started is another unit's now
@@ -1442,6 +1484,11 @@ public:
 
 	void UnitFinished(int unitId)
 	{
+		exportedQueues.Looked(unitId);
+		if (const SSkirmishAICallback* engine = Engine(); engine != nullptr) {
+			exportedQueues.Arrived(unitId, engine->Game_getCurrentFrame(Id()));
+		}
+		NoteFactoryIdle(unitId);
 		const auto started = startedBy.find(unitId);
 		if (started == startedBy.end()) {
 			return;
@@ -3495,11 +3542,7 @@ private:
 
 	/* The frame the builder's idle stretch began, as the samples begin it; none
 	 * when it is not idle. */
-	std::optional<int> IdleSince(int unitId) const
-	{
-		const auto unit = idle.find(unitId);
-		return unit == idle.end() ? std::nullopt : std::optional(unit->second.since);
-	}
+	std::optional<int> IdleSince(int unitId) const { return idleStretches.Since(unitId); }
 
 	/* Whether a look of the samples at the builder is due: they ask whether the
 	 * player leaves a builder idle only on its kind's schedule (StaySchedule),
@@ -3829,6 +3872,113 @@ private:
 		}
 	}
 
+	/* The idle stretches the policy's samples have (IdleStretches.h), apart
+	 * from the idle of the decision table's inputs (`idle`, which a player's
+	 * order ends), looked at every frame. A factory's begins as
+	 * NoteFactoryIdle and its idle event say; only a mobile builder's begins
+	 * from its emptied queue. */
+	void FollowIdleStretches(int frame)
+	{
+		lookedThisFrame.clear();
+		for (const auto& [unitId, unit] : circuit->GetTeamUnits()) {
+			if (EmptyingBeginsStretch(unit)) {
+				idleStretches.QueueSeen(unitId, frame, ExportedLength(unitId), true);
+				lookedThisFrame.insert(unitId);
+			}
+		}
+		for (int unitId : idleStretches.Units()) {
+			if (lookedThisFrame.contains(unitId)) {
+				continue;
+			}
+			if (circuit->GetTeamUnit(unitId) == nullptr) {
+				idleStretches.Gone(unitId);
+				exportedQueues.Gone(unitId);
+				continue;
+			}
+			idleStretches.QueueSeen(unitId, frame, ExportedLength(unitId), false);
+		}
+		exportedQueues.Read();
+	}
+
+	/* Whether the unit is a mobile builder whose emptied queue begins an idle
+	 * stretch in the samples. */
+	static bool EmptyingBeginsStretch(CCircuitUnit* unit)
+	{
+		CCircuitDef* def = unit == nullptr ? nullptr : unit->GetCircuitDef();
+		return def != nullptr && def->IsMobile() && IdleCounted(def, Kind(def));
+	}
+
+	bool EmptyingBeginsStretch(int unitId) { return EmptyingBeginsStretch(circuit->GetTeamUnit(unitId)); }
+
+	/* A unit was finished: the samples have a factory idle from the frame it is
+	 * finished, or finishes a unit with nothing more queued (factory_state.py).
+	 * The engine tells a factory idle a frame after its last unit is finished,
+	 * and not when it is finished itself. */
+	void NoteFactoryIdle(int unitId)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		if (engine == nullptr) {
+			return;
+		}
+		const int frame = engine->Game_getCurrentFrame(Id());
+		for (const auto& [builderId, started] : lastStarted) {
+			if (started == unitId && IsFactory(builderId)) {
+				unitFinishedAt[builderId] = frame;
+				idleStretches.LeftFactory(unitId, frame);
+			}
+		}
+		if (!IsFactory(unitId) || engine->Unit_getTeam(Id(), unitId) != circuit->GetTeamId()
+			|| engine->Unit_getCurrentCommands(Id(), unitId) > 0) {
+			return;
+		}
+		idleStretches.Began(unitId, frame);
+	}
+
+	bool IsFactory(int unitId)
+	{
+		const int defId = Engine()->Unit_getDef(Id(), unitId);
+		return defId >= 0 && FactsOf(defId).kind == FACTORY;
+	}
+
+	/* The frame an idle event at `frame` starts the unit's idle from, as the
+	 * samples have it: for a factory, the frame before when it finished its
+	 * last unit then. A unit a factory finished in this frame begins a frame
+	 * later (IdleStretches::LeftFactory). */
+	int IdleFrom(int unitId, int frame) const
+	{
+		const auto finished = unitFinishedAt.find(unitId);
+		if (finished != unitFinishedAt.end() && finished->second == frame - 1) {
+			return finished->second;
+		}
+		return frame;
+	}
+
+	/* The unit's queue length as the samples count it (ExportedQueues), kept
+	 * for the next look. */
+	int ExportedLength(int unitId) { return exportedQueues.Seen(unitId, LookAtQueue(unitId)); }
+
+	/* The unit's queue now: its commands, how many of them the engine queued
+	 * itself, its first and last, and the player's latest commands to it. */
+	QueueLook LookAtQueue(int unitId)
+	{
+		const SSkirmishAICallback* engine = Engine();
+		QueueLook look;
+		look.frame = engine->Game_getCurrentFrame(Id());
+		look.count = engine->Unit_getCurrentCommands(Id(), unitId);
+		look.engines = EngineCommands(look.count, [&](int index) {
+			return engine->Unit_CurrentCommand_getOptions(Id(), unitId, index);
+		});
+		if (look.count > 0) {
+			look.front = engine->Unit_CurrentCommand_getId(Id(), unitId, 0);
+			look.back = engine->Unit_CurrentCommand_getId(Id(), unitId, look.count - 1);
+			look.frontTag = engine->Unit_CurrentCommand_getTag(Id(), unitId, 0);
+			look.backTag = engine->Unit_CurrentCommand_getTag(Id(), unitId, look.count - 1);
+		}
+		look.sent = GovernorSentCommands(Id(), unitId);
+		look.everyFill = IsFactory(unitId);
+		return look;
+	}
+
 	/* The unit got an order at `frame`: no longer idle for the inputs. */
 	void Busy(int unitId, int frame)
 	{
@@ -4053,6 +4203,7 @@ private:
 			inputs.Set("builder_moves", FactsOf(builderDef).moves ? 1 : 0);
 			inputs.Set("builder_build_power", FactsOf(builderDef).buildPower);
 		}
+		SetBuilderIdle(inputs, builder);
 
 		// time, and the economy of the last whole second before the order
 		inputs.Set("time_s", builder.frame / 30.0);
@@ -4172,6 +4323,21 @@ private:
 		lastVector = inputs;
 		lastVectorFrame = builder.frame - 1;
 		return inputs;
+	}
+
+	/* Whether the builder stands idle at the state frame, the frame before the
+	 * decision's, and for how many seconds, as the samples have them
+	 * (idle_scalars.sql), for the builders the samples count idle: its idle
+	 * stretch (FollowIdleStretches). */
+	void SetBuilderIdle(Inputs& inputs, const IdleBuilder& builder)
+	{
+		const std::optional<int> since = IdleSince(builder.unitId);
+		CCircuitDef* def = circuit->GetCircuitDef(builder.unit.c_str());
+		const bool counted = def != nullptr && IdleCounted(def, builder.kind);
+		const bool isIdle = counted && since && *since < builder.frame
+			&& exportedQueues.Of(builder.unitId, LookAtQueue(builder.unitId)) == 0;
+		inputs.Set("builder_idle", isIdle ? 1 : 0);
+		inputs.Set("builder_idle_seconds", isIdle ? (builder.frame - 1 - *since) / 30.0 : 0.0);
 	}
 
 	/* The policy's inputs for the builder the order is for: the vector of the
@@ -4871,6 +5037,10 @@ private:
 	int lookLagMaxFrames = 0;
 	std::unordered_map<int, StartedConstruction> startedBy;  // unfinished structure id -> site
 	std::unordered_map<int, int> lastStarted;  // by builder: the last unit it started
+	std::unordered_map<int, int> unitFinishedAt;  // by factory: when the unit it started last was finished
+	IdleStretches idleStretches;  // as the policy's samples have them (FollowIdleStretches)
+	ExportedQueues exportedQueues;  // the queues as the state export has them, for idleStretches
+	std::unordered_set<int> lookedThisFrame;  // FollowIdleStretches: the units it looked at this frame
 	int factoriesWithoutNeed = 0;  // factories JobTargets found that need no help
 	std::unordered_map<int, int> factoryRests;  // by factory: no guard until this frame (HELP_REST_FRAMES)
 	/* A rezbot that could do nothing the last times in a row. */
@@ -4940,6 +5110,14 @@ void NextOrderUnitCaptured(int skirmishAIId, int unitId)
 	const auto found = nextOrders.find(skirmishAIId);
 	if (found != nextOrders.end()) {
 		found->second->UnitLeaving(unitId);
+	}
+}
+
+void NextOrderUnitGiven(int skirmishAIId, int unitId, int newTeamId)
+{
+	const auto found = nextOrders.find(skirmishAIId);
+	if (found != nextOrders.end()) {
+		found->second->UnitGiven(unitId, newTeamId);
 	}
 }
 
