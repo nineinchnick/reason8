@@ -86,33 +86,11 @@ def test_only_the_channels_the_network_reads_are_compared():
     assert found["non_finite"] == {}
 
 
-def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, monkeypatch):
+def tiny_game(span: int, units: pl.DataFrame, positions: pl.DataFrame):
+    """A game of two teams on a map of 2,048 map units, for `GameTables.run`."""
     from types import SimpleNamespace
 
-    # level, dry, passable ground, for a test without the map's archive
-    monkeypatch.setattr(
-        general.terrain,
-        "cell_terrain",
-        lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 2] * 2, np.float32),
-    )
-
-    span = 21 * 60 * general.SECOND
-    units = pl.DataFrame(
-        {
-            "unit_id": [1, 2],
-            "team": [3, 4],
-            "unit_def": ["tank", "tank"],
-            "moves": [True, True],
-        }
-    ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1, x=10, z=10)
-    positions = pl.DataFrame(
-        {
-            "frame": [35970, span - 30] * 2,
-            "unit_id": [1, 1, 2, 2],
-            "x": [10, 1200] * 2,
-        }
-    ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
-    game = SimpleNamespace(
+    return SimpleNamespace(
         span=span,
         map_name="Map",
         timelines={
@@ -167,6 +145,33 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
         .with_columns(pl.lit("assault").alias("class"))
         .clear(),
     )
+
+
+def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path, monkeypatch):
+    # level, dry, passable ground, for a test without the map's archive
+    monkeypatch.setattr(
+        general.terrain,
+        "cell_terrain",
+        lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 2] * 2, np.float32),
+    )
+
+    span = 21 * 60 * general.SECOND
+    units = pl.DataFrame(
+        {
+            "unit_id": [1, 2],
+            "team": [3, 4],
+            "unit_def": ["tank", "tank"],
+            "moves": [True, True],
+        }
+    ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1, x=10, z=10)
+    positions = pl.DataFrame(
+        {
+            "frame": [35970, span - 30] * 2,
+            "unit_id": [1, 1, 2, 2],
+            "x": [10, 1200] * 2,
+        }
+    ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
+    game = tiny_game(span, units, positions)
     decisions = {team: [decision(span, True, [])] for team in (3, 4)}
     result = general_inputs.GameTables.run(game, tmp_path, decisions, [], {4})
     assert result["queried"]["frame"].max() == span
