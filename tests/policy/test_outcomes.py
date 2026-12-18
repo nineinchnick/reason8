@@ -296,12 +296,13 @@ def test_weighted_cross_entropy_and_bce_match_reference():
     where = labels >= 0
     weights = torch.tensor([[2.0, 0.5, 9.0, 0.0], [1.5, 0.25, 3.0, 5.0], [1.0, 1.0, 1.0, 1.0]])
 
-    loss, count = training._cross_entropy(logits, labels, where, weights)
+    loss, count, weight = training._cross_entropy(logits, labels, where, weights)
     assert int(count.item()) == int(where.sum())
     per_item = torch.nn.functional.cross_entropy(logits[where], labels[where], reduction="none")
     w_valid = weights[where]
     ref = (per_item * w_valid).sum() / w_valid.sum()
     torch.testing.assert_close(loss, ref, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(weight, w_valid.sum())
 
     (grad,) = torch.autograd.grad(loss, logits, retain_graph=True)
     (ref_grad,) = torch.autograd.grad(ref, logits)
@@ -309,13 +310,13 @@ def test_weighted_cross_entropy_and_bce_match_reference():
 
     # Constant weight 1.0 matches unweighted path identically.
     ones = torch.ones_like(weights)
-    unweighted, _ = training._cross_entropy(logits, labels, where)
-    ones_loss, _ = training._cross_entropy(logits, labels, where, ones)
+    unweighted, _, _ = training._cross_entropy(logits, labels, where)
+    ones_loss, _, _ = training._cross_entropy(logits, labels, where, ones)
     torch.testing.assert_close(ones_loss, unweighted, rtol=1e-5, atol=1e-8)
 
     # Empty mask yields 0 loss and 0 gradient.
     empty = torch.zeros_like(where)
-    empty_loss, empty_count = training._cross_entropy(logits, labels, empty, weights)
+    empty_loss, empty_count, _ = training._cross_entropy(logits, labels, empty, weights)
     assert empty_loss.item() == 0.0 and int(empty_count.item()) == 0
     (empty_grad,) = torch.autograd.grad(empty_loss, logits)
     assert torch.equal(empty_grad, torch.zeros_like(logits))
@@ -323,7 +324,7 @@ def test_weighted_cross_entropy_and_bce_match_reference():
     # Weighted binary cross entropy.
     stop_logits = torch.randn(3, 4, requires_grad=True)
     stop_labels = torch.randint(0, 2, (3, 4)).float()
-    bce, bce_count = training._binary_cross_entropy(stop_logits, stop_labels, where, weights)
+    bce, bce_count, _ = training._binary_cross_entropy(stop_logits, stop_labels, where, weights)
     assert int(bce_count.item()) == int(where.sum())
     per_bce = torch.nn.functional.binary_cross_entropy_with_logits(
         stop_logits[where], stop_labels[where], reduction="none"
@@ -347,22 +348,22 @@ def test_kl_divergence_and_combine_losses():
     # Identical logits give exactly 0 KL even with huge garbage in masked-out slots.
     noisy_current = current_logits.clone()
     noisy_current[~allowed] = 1e6
-    zero_kl, count = training._kl_divergence(noisy_current, anchor_logits, allowed, where)
+    zero_kl, count, _ = training._kl_divergence(noisy_current, anchor_logits, allowed, where)
     assert int(count.item()) == 3
     assert zero_kl.item() == pytest.approx(0.0, abs=1e-6)
 
     # Shifted logits give positive finite KL matching explicit forward KL over allowed slots.
     shifted = (anchor_logits + 0.5 * torch.randn_like(anchor_logits)).requires_grad_(True)
-    kl, _ = training._kl_divergence(shifted, anchor_logits, allowed, where)
+    kl, _, _ = training._kl_divergence(shifted, anchor_logits, allowed, where)
     assert torch.isfinite(kl) and kl.item() > 0.0
     (grad,) = torch.autograd.grad(kl, shifted)
     assert torch.isfinite(grad).all()
     assert torch.equal(grad[~where], torch.zeros_like(grad[~where]))
 
     found = {
-        "what": (torch.tensor(2.0), torch.tensor(100)),
-        "spot": (torch.tensor(4.0), torch.tensor(4)),
-        "kl": (torch.tensor(0.5), torch.tensor(100)),
+        "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(100), torch.tensor(100.0)),
+        "spot": training.HeadLoss(torch.tensor(4.0), torch.tensor(4), torch.tensor(4.0)),
+        "kl": training.HeadLoss(torch.tensor(0.5), torch.tensor(100), torch.tensor(100.0)),
     }
     combined = training.combine_losses(found, weighting="sqrt", kl_weight=0.2)
     assert torch.isclose(combined, torch.tensor(2.0 + 4.0 * 0.2 + 0.2 * 0.5))

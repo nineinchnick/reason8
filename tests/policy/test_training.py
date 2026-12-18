@@ -112,8 +112,8 @@ def test_every_loss_is_finite(directory):
     batch = training.with_strategy_kept(batch, 0.8, 0.5)
     found = training.losses(model, batch, training.mask_table(manifest, torch.device("cpu")))
     assert set(found) == set(training.HEADS)
-    for value, count in found.values():
-        assert torch.isfinite(value) and count > 0
+    for loss in found.values():
+        assert torch.isfinite(loss.mean) and loss.count > 0 and loss.weight > 0
 
 
 @pytest.mark.parametrize("entities", [True, False])
@@ -166,7 +166,7 @@ def test_masked_losses_match_indexed_reference_and_handle_empty():
     labels = torch.tensor([[1, 2, -1], [0, -1, 4], [3, 1, 2], [-1, -1, -1]])
     where = labels >= 0
 
-    loss, count = training._cross_entropy(logits, labels, where)
+    loss, count, _ = training._cross_entropy(logits, labels, where)
     assert isinstance(count, torch.Tensor) and int(count.item()) == int(where.sum())
     ref = torch.nn.functional.cross_entropy(logits[where], labels[where])
     torch.testing.assert_close(loss, ref, rtol=1e-5, atol=1e-8)
@@ -175,20 +175,20 @@ def test_masked_losses_match_indexed_reference_and_handle_empty():
     torch.testing.assert_close(grad, ref_grad, rtol=1e-5, atol=1e-8)
 
     empty = torch.zeros_like(where)
-    empty_loss, empty_count = training._cross_entropy(logits, labels, empty)
+    empty_loss, empty_count, _ = training._cross_entropy(logits, labels, empty)
     assert empty_loss.item() == 0.0 and int(empty_count.item()) == 0
     (empty_grad,) = torch.autograd.grad(empty_loss, logits)
     assert torch.equal(empty_grad, torch.zeros_like(logits))
 
     stop_logits = torch.randn(4, 3, requires_grad=True)
     stop_labels = torch.randint(0, 2, (4, 3)).float()
-    bce, bce_count = training._binary_cross_entropy(stop_logits, stop_labels, where)
+    bce, bce_count, _ = training._binary_cross_entropy(stop_logits, stop_labels, where)
     assert isinstance(bce_count, torch.Tensor) and int(bce_count.item()) == int(where.sum())
     ref_bce = torch.nn.functional.binary_cross_entropy_with_logits(
         stop_logits[where], stop_labels[where]
     )
     torch.testing.assert_close(bce, ref_bce, rtol=1e-5, atol=1e-8)
-    empty_bce, empty_bce_count = training._binary_cross_entropy(stop_logits, stop_labels, empty)
+    empty_bce, empty_bce_count, _ = training._binary_cross_entropy(stop_logits, stop_labels, empty)
     assert empty_bce.item() == 0.0 and int(empty_bce_count.item()) == 0
 
 
@@ -234,9 +234,9 @@ def test_patience_stops_early_and_keeps_lowest_answer_loss_weights(directory, tm
 
 def test_combine_losses_weights_sparse_heads():
     found = {
-        "what": (torch.tensor(2.0), torch.tensor(100)),
-        "spot": (torch.tensor(4.0), torch.tensor(4)),
-        "facing": (torch.tensor(0.0), torch.tensor(0)),
+        "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(100), torch.tensor(100.0)),
+        "spot": training.HeadLoss(torch.tensor(4.0), torch.tensor(4), torch.tensor(4.0)),
+        "facing": training.HeadLoss(torch.tensor(0.0), torch.tensor(0), torch.tensor(0.0)),
     }
     assert torch.isclose(training.combine_losses(found, "uniform"), torch.tensor(6.0))
     assert torch.isclose(
@@ -338,6 +338,25 @@ def test_sample_weight_trains_and_stays_v4_backward_compatible(directory, tmp_pa
     combined_loss = training.losses(model, v5_batch, masks)["what"][0]
     assert torch.isfinite(combined_loss)
     assert torch.isclose(combined_loss, v5_loss, atol=1e-5)
+
+
+def test_the_validation_loss_does_not_depend_on_the_batch_size(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    torch.manual_seed(0)
+    model = training.make_model(manifest, training.Config(use_entities=False))
+    masks = training.mask_table(manifest, torch.device("cpu"))
+    names = training.array_names(False, True)
+    parts = training.parts_of(directory, "validation")
+    # the weights of the samples differ, so batches of unequal weight average unequally
+    for part in parts:
+        count = np.load(part / "what.npy").shape[0]
+        np.save(part / "sample_weight.npy", np.linspace(0.1, 3.0, count).astype(np.float32))
+
+    def validation(batch: int) -> dict[str, float]:
+        return training.evaluate_losses(model, parts, names, masks, torch.device("cpu"), batch)
+
+    whole = validation(4096)
+    assert validation(7) == pytest.approx(whole, rel=1e-5)
 
 
 def test_target_groups_separates_reclaim_unit_and_reclaim_feature():

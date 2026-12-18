@@ -85,7 +85,7 @@ def test_network_learns_and_leaves_given_units_out():
         batch[name] = torch.zeros(6, dtype=torch.int16)
     found = training.losses(model, batch)
     assert set(found) == set(training.HEADS)
-    assert all(torch.isfinite(value) for value, _ in found.values())
+    assert all(torch.isfinite(loss.mean) for loss in found.values())
     out = model(batch)
     given = (batch["army_given"] > 0) & batch["army_mask"]
     assert (out["units"][given] < -1e8).all()
