@@ -270,6 +270,22 @@ def test_combine_losses_weights_sparse_heads():
         training.combine_losses(found, "bogus")
 
 
+def test_the_facing_weight_scales_only_the_facing_loss():
+    found = {
+        "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(100), torch.tensor(100.0)),
+        "facing": training.HeadLoss(torch.tensor(4.0), torch.tensor(25), torch.tensor(25.0)),
+    }
+    assert torch.isclose(
+        training.combine_losses(found, "uniform", facing_weight=0.25), torch.tensor(3.0)
+    )
+    assert torch.isclose(
+        training.combine_losses(found, "sqrt", facing_weight=0.25),
+        torch.tensor(2.0 + 4.0 * 0.5 * 0.25),
+    )
+    assert "facing_weight" not in training.Config(name="x").to_json()
+    assert training.Config(name="x", facing_weight=0.25).to_json()["facing_weight"] == 0.25
+
+
 def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shapes(directory):
     manifest = json.loads((directory / "manifest.json").read_text())
     unscaled = training.make_model(manifest, training.Config(scaled_pointers=False))
