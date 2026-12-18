@@ -2,7 +2,7 @@
 
 import pytest
 
-from reason8.analysis.unit_classes import class_rows, unit_class
+from reason8.analysis.unit_classes import class_rows, reaches_whole_map, unit_class
 from reason8.game.unitdefs import UnitDef
 
 
@@ -63,6 +63,26 @@ def test_interceptors_do_not_count(
     definition = unit(speed=speed, weapondefs=weapons)
     assert unit_class(definition) == (expected_class, None)
     assert class_rows({"test": definition})[0]["range"] == expected_range
+
+
+@pytest.mark.parametrize(
+    ("customparams", "targetable", "expected"),
+    [
+        ({"junotype": "base"}, None, True),
+        ({"nuclear": 1}, 1, True),
+        ({"nuclear": "1"}, True, True),
+        # a tactical launcher's missile does nuclear damage but no anti-nuke stops it
+        ({"nuclear": 1}, None, False),
+        ({"nuclear": 0}, 1, False),
+        ({}, 1, False),
+        ({"junotype": "mini"}, None, False),
+    ],
+)
+def test_weapons_that_strike_the_whole_map(customparams, targetable, expected):
+    missile = {"range": 72000, "customparams": customparams}
+    if targetable is not None:
+        missile["targetable"] = targetable
+    assert reaches_whole_map(unit(weapondefs={"missile": missile, **weapon(300)})) is expected
 
 
 @pytest.mark.parametrize(

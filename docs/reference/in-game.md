@@ -1335,15 +1335,17 @@ such as a ping, a sighting or a loss, it divides each class's metal among
 or radar contacts. A general of format `reason8.army-general/3` also reads
 what else the team knew (`reason8/army/sql/general/08_knowledge.sql`):
 buildings by kind, the enemy it remembers, which cells are in sight and how
-long others have been out of it, enemy towers' and anti-air's reach, wrecks,
-enemy commanders last seen, enemy starts not yet seen cleared, the armies'
-damage and second-tier share, the incomes, and each cell's height, water and
-passable ground. Fighters are a class of their own. The manifest lists the
-channels the network reads; the library computes them all and passes those. A
-general of a model trained on whole games (`last_frame` null in its settings)
-reads the game time as it is. This includes training with `--late-share` or
-`--last-minute 0`. The default training stops at 18:00. Its model caps the
-time input there unless `clamp_game_time=off`.
+long others have been out of it, enemy towers' and anti-air's reach (with the
+towers whose weapon strikes the whole map, Juno and strategic missiles, also
+apart from the others), wrecks, enemy commanders last seen, enemy starts not
+yet seen cleared, the armies' damage and second-tier share, the incomes, and
+each cell's height, water and passable ground. Fighters are a class of their
+own. The manifest lists the channels the network reads; the library computes
+them all and passes those. A general of a model trained on whole games
+(`last_frame` null in its settings) reads the game time as it is. This
+includes training with `--late-share` or `--last-minute 0`. The default
+training stops at 18:00. Its model caps the time input there unless
+`clamp_game_time=off`.
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by

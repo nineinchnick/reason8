@@ -99,6 +99,10 @@ HEALTH_CHANNELS = (
 )
 WRECK_CHANNELS = ("wreck_metal",)
 STARTS_CHANNELS = ("enemy_starts_uncleared",)
+#: The reach of enemy towers apart from Juno and strategic missiles, which strike the
+#: whole map, and of those: `enemy_tower_reach` holds both, as generals trained
+#: before read it.
+REACH_CHANNELS = ("enemy_local_tower_reach", "enemy_map_weapon_reach")
 ECONOMY = (
     "own_metal_income",
     "own_energy_income",
@@ -116,6 +120,8 @@ INPUT_GROUPS = {
     "health": HEALTH_CHANNELS,
     "wrecks": WRECK_CHANNELS,
     "starts": STARTS_CHANNELS,
+    "reach": REACH_CHANNELS,
+    "tower_reach": ("enemy_tower_reach",),
     "economy": ECONOMY,
     "terrain": TERRAIN,
 }
@@ -127,6 +133,7 @@ KNOWLEDGE_CHANNELS = (
     *HEALTH_CHANNELS,
     *WRECK_CHANNELS,
     *STARTS_CHANNELS,
+    *REACH_CHANNELS,
 )
 #: The player's own army where it stands now, and what tells where it is: hidden in part
 #: of the training examples.
@@ -159,6 +166,7 @@ LOG_METAL_CHANNELS = (
     "enemy_army_tech2",
     "enemy_tower_reach",
     "enemy_antiair_reach",
+    *REACH_CHANNELS,
     "wreck_metal",
 )
 LOG_COUNT_CHANNELS = (*COUNT_CHANNELS, "enemy_remembered_blips")

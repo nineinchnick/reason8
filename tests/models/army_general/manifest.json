@@ -141,7 +141,9 @@
    "enemy_tower_reach",
    "enemy_antiair_reach",
    "wreck_metal",
-   "enemy_starts_uncleared"
+   "enemy_starts_uncleared",
+   "enemy_local_tower_reach",
+   "enemy_map_weapon_reach"
   ],
   "static": [
    "on_map",
@@ -187,7 +189,7 @@
   "outputs": [
    "log_shares"
   ],
-  "sha256": "12ad25eb210963233d819a2d9b5af7147867dd7c8697b0d26c079484aaa6bea8"
+  "sha256": "af708242da3c960e75326674e495ec0d32cd466b222523d82417a6b629c34ed9"
  },
  "unit_classes": {
   "file": "unit_classes.json",
@@ -195,11 +197,11 @@
  },
  "maps": {
   "file": "maps.json",
-  "sha256": "3935d3ed3e6ec12fc9a1276842f63d5d90a83a78dea522fbe39b314c7d3bf5b7"
+  "sha256": "e0337c63c1ddfcd06b761f14ba87c904e76ecee40cd5d2da40690fc028b588c7"
  },
  "vectors": {
   "file": "vectors.json",
-  "sha256": "e3af20b36cb9576dbb1bc8b3b0bd080c3db72e1b1b15b7e512957ee5afe5362a",
+  "sha256": "813f1189b8454ad7daa21f6d5148a4f7bd19ce3cb04d3636d4b2aef4442db6cd",
   "tolerance": 0.0001
  }
 }

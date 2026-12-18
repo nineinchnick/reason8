@@ -123,6 +123,22 @@ def _weapons(unit: UnitDef) -> list[Mapping]:
     return found
 
 
+def reaches_whole_map(unit: UnitDef) -> bool:
+    """Whether one of the unit's weapons strikes anywhere on the map: a Juno
+    (``customparams.junotype`` "base") or a strategic missile that anti-nukes can
+    intercept (``customparams.nuclear`` and ``targetable``). Nuclear damage alone would
+    take in the short-range tactical launcher, stockpiling alone EMP and other local
+    weapons."""
+    for weapon in _weapons(unit):
+        custom = weapon.get("customparams")
+        custom = custom if isinstance(custom, Mapping) else {}
+        if custom.get("junotype") == "base":
+            return True
+        if _is_set(custom.get("nuclear")) and _is_set(weapon.get("targetable")):
+            return True
+    return False
+
+
 def _is_interceptor(weapon: Mapping) -> bool:
     return _is_set(weapon.get("interceptor"))
 

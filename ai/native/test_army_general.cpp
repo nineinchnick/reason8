@@ -405,6 +405,42 @@ void TestKnowledge()
 	EXPECT(at(globals + HIDDEN, 7) == 0.f);
 }
 
+void TestMapWeaponReach()
+{
+	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1000.f, 1000.f);
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], 1, {});
+	View view;
+	view.frame = 3000;
+	view.timeFrame = 3000;
+	Enemy tower;
+	tower.x = 2560.f;
+	tower.z = 512.f;
+	tower.moves = false;
+	tower.metal = 300.f;
+	tower.building = TOWERS;
+	tower.range = 600.f;
+	view.enemies.push_back(tower);
+	RememberedEnemy silo;  // remembered, as a silo seen once at the back of a base is
+	silo.x = 5500.f;
+	silo.z = 9500.f;
+	silo.typeKnown = true;
+	silo.moves = false;
+	silo.metal = 8000.f;
+	silo.building = TOWERS;
+	silo.range = 72000.f;
+	silo.mapWeapon = true;
+	view.remembered.push_back(silo);
+	const Grid grid = Inputs(view, layout, map);
+	const auto at = [&grid](int channel, int cell) { return grid[static_cast<std::size_t>(channel) * CELLS + cell]; };
+	const auto metal = [](float value) { return RoundToHalf(std::log1p(value / 100.f)); };
+	EXPECT(at(ENEMY_LOCAL_TOWER_REACH, 2) == metal(300.f) && at(ENEMY_MAP_WEAPON_REACH, 2) == metal(8000.f));
+	EXPECT(at(ENEMY_TOWER_REACH, 2) == metal(8300.f));
+	const int acrossTheMap = layout.CellOf(500.f, 9500.f);
+	EXPECT(at(ENEMY_LOCAL_TOWER_REACH, acrossTheMap) == 0.f && at(ENEMY_MAP_WEAPON_REACH, acrossTheMap) == metal(8000.f));
+	EXPECT(at(ENEMY_TOWER_REACH, acrossTheMap) == metal(8000.f) && at(ENEMY_ANTIAIR_REACH, acrossTheMap) == 0.f);
+}
+
 void TestGround()
 {
 	const std::vector<Start> starts = {{0, 0, 5000.f, 9000.f}, {1, 1, 1000.f, 1000.f}};
@@ -1046,6 +1082,7 @@ int main(int argc, char** argv)
 	TestStarts();
 	TestInputs();
 	TestKnowledge();
+	TestMapWeaponReach();
 	TestGround();
 	TestChannelIndex();
 	TestCoverage();
