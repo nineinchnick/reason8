@@ -177,7 +177,7 @@ def test_a_structure_destroyed_out_of_sight_is_forgotten_once_its_place_is_seen(
     bits = "".join("1" if index == square else "0" for index in range(columns * columns))
     found["coverage"] = pl.DataFrame(
         {"match_id": [1], "ally_team": [0], "frame": [300], "cell": [cell]}
-        | {"columns": [columns], "los": [f"{int(bits, 2):04x}"]},
+        | {"columns": [columns], "los": [f"{int(bits, 2):04x}"], "radar": ["0000"]},
         schema=TIMELINES["coverage"],
     )
     entities = GameEntities(found, {0: 0, 1: 1}, SPOTS, vocabulary, [])

@@ -114,14 +114,38 @@ asof left join moving_states as line
     and line.unit_id = unit.unit_id
     and line.frame <= unit.last_seen_frame;
 
+-- The lives of structures that stand under water (`submerged_structures`), and the
+-- squares the team has on radar at each sample of the coverage grid (`coverage_sonar`),
+-- which is sampled near the ground and so under water gives sonar. A caller that has
+-- neither leaves them empty, and every structure is seen gone by sight alone.
+create temp table if not exists submerged_structures (
+    match_id bigint, unit_id integer, from_frame integer
+);
+create temp table if not exists coverage_sonar (
+    match_id bigint, ally_team smallint, frame integer, radar varchar
+);
+
 -- When an ally team learns that a structure it remembers is gone: the first time after
--- the structure's end that the team has its square of the coverage grid in sight. A
--- sample of the grid has a bit per square, row by row, four to a hexadecimal digit.
+-- the structure's end that the team has its square of the coverage grid in sight, and
+-- for a structure under water on sonar too, as the engine shows one there only with
+-- sonar. A sample of the grid has a bit per square, row by row, four to a hexadecimal
+-- digit.
 create or replace temp table structures_seen_gone as
 with dead_structures as (
-    select distinct match_id, ally_team, unit_id, until_frame, created_x, created_z
-    from unseen_enemies
-    where not moves and until_frame < getvariable('never_frame')
+    select distinct
+        unit.match_id,
+        unit.ally_team,
+        unit.unit_id,
+        unit.until_frame,
+        unit.created_x,
+        unit.created_z,
+        submerged.unit_id is not null as under_water
+    from unseen_enemies as unit
+    left join submerged_structures as submerged
+        on submerged.match_id = unit.match_id
+        and submerged.unit_id = unit.unit_id
+        and submerged.from_frame = unit.from_frame
+    where not unit.moves and unit.until_frame < getvariable('never_frame')
 ),
 
 samples as (
@@ -132,6 +156,7 @@ samples as (
         structure.until_frame,
         coverage.frame,
         coverage.los,
+        if(structure.under_water, sonar.radar, null) as sonar,
         (
             floor(structure.created_z / coverage.cell) * coverage.columns
             + floor(structure.created_x / coverage.cell)
@@ -141,19 +166,27 @@ samples as (
         on coverage.match_id = structure.match_id
         and coverage.ally_team = structure.ally_team
         and coverage.frame > structure.until_frame
+    left join coverage_sonar as sonar
+        on structure.under_water
+        and sonar.match_id = coverage.match_id
+        and sonar.ally_team = coverage.ally_team
+        and sonar.frame = coverage.frame
+    where not structure.under_water or sonar.radar is not null
 ),
 
 square_digits as (
     select
         *,
-        instr('0123456789abcdef', lower(substr(los, square // 4 + 1, 1))) - 1 as digit
+        instr('0123456789abcdef', lower(substr(los, square // 4 + 1, 1))) - 1 as digit,
+        coalesce(instr('0123456789abcdef', lower(substr(sonar, square // 4 + 1, 1))) - 1, 15)
+            as sonar_digit
     from samples
     where square >= 0 and square < 4 * length(los)
 )
 
 select match_id, ally_team, unit_id, until_frame, min(frame) as seen_gone_frame
 from square_digits
-where (digit >> (3 - square % 4)) & 1 = 1
+where (digit >> (3 - square % 4)) & 1 = 1 and (sonar_digit >> (3 - square % 4)) & 1 = 1
 group by all;
 
 -- The stretches an ally team remembers each enemy: a unit that moves for

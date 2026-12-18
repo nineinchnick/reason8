@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import polars as pl
 
 from reason8.analysis import unit_classes as classes
@@ -13,7 +15,7 @@ from reason8.analysis.army import NEAR_BASE
 from reason8.context import views_sql
 from reason8.context.army_views_sql import SQL_DIRECTORY as ARMY_VIEWS
 from reason8.context.team_views_sql import SQL_DIRECTORY as TEAM_VIEWS
-from reason8.game import maps
+from reason8.game import maps, models, package, terrain, unitdefs
 from reason8.game.unitdefs import build_task, game_unit_defs
 from reason8.game.versions import current_unit_name
 from reason8.replays.replay import GAME_SPEED
@@ -174,17 +176,27 @@ def load_knowledge(
     end_frame: int,
     army_queues: pl.DataFrame,
     resources: pl.DataFrame,
+    submerged: pl.DataFrame,
 ) -> None:
     """The tables `KNOWLEDGE_FILES` read besides those of `FILES`: the timelines' places,
-    coverage, features and reclaiming (the files `variables` names), each unit's queue
-    (`queue_ends` of the state table ``army_queues``) and the teams' income (of the
-    state table ``resources``)."""
+    coverage (its sight, and its radar as ``coverage_sonar`` where it has one: without,
+    a structure under water is never seen gone), features and reclaiming
+    (the files `variables` names), each unit's queue (`queue_ends` of the state table
+    ``army_queues``), the teams' income (of the state table ``resources``) and the
+    structures under water (`submerged_structures`)."""
     for table in ("places", "coverage"):
         connection.execute(
             f"create or replace temp table {table} as select * from read_parquet(?) "
             "where match_id = ? and frame <= ?",
             [variables[f"{table}_file"], match_id, end_frame],
         )
+    columns = {row[0] for row in connection.execute("describe coverage").fetchall()}
+    if "radar" in columns:
+        connection.execute(
+            "create or replace temp table coverage_sonar as "
+            "select match_id, ally_team, frame, radar from coverage"
+        )
+    views_sql.table_of(connection, "submerged_structures", submerged)
     for table, order in (("features", "feature_order"), ("reclaim", "reclaim_order")):
         connection.execute(
             f"create or replace temp table {table} as "
@@ -234,6 +246,89 @@ def general_kinds(
         pl.col("range").fill_null(0.0),
         pl.Series("map_weapon", [found.get(name, missing)[2] for name in names], pl.Boolean),
     )
+
+
+def structure_shapes(content_dir: Path, games: Iterable[str], names: Iterable[str]) -> pl.DataFrame:
+    """The shapes (`models.Shape`) of the structures `names` from the models of `games`
+    (newest first, an older version only for the types the newer ones lack): what tells
+    whether one stands under water (`submerged_structures`)."""
+    wanted = set(names)
+    found: dict[str, models.Shape] = {}
+    for game in sorted(set(games), reverse=True):
+        units = {
+            current_unit_name(name): unit
+            for name, unit in game_unit_defs(content_dir, game).items()
+        }
+        # a type that moves in this version is no structure to look for in older ones
+        wanted -= {name for name, unit in units.items() if not unit.is_static}
+        missing = [units[name] for name in sorted(wanted & units.keys() - found.keys())]
+        if missing:
+            shapes = models.unit_shapes(content_dir, game, missing)
+            found |= {current_unit_name(name): shape for name, shape in shapes.items()}
+        # a structure of this version without an s3o model has no shape in older ones
+        wanted -= {current_unit_name(unit.name) for unit in missing}
+        if not wanted - found.keys():
+            break
+    names = sorted(found)
+    return pl.DataFrame(
+        {
+            "unit_def": names,
+            "radius": [found[name].radius for name in names],
+            "middle": [found[name].middle for name in names],
+            "waterline": [found[name].waterline for name in names],
+        },
+        schema={
+            "unit_def": pl.String,
+            "radius": pl.Float32,
+            "middle": pl.Float32,
+            "waterline": pl.Float32,
+        },
+    )
+
+
+def submerged_structures(
+    units: pl.DataFrame, shapes: pl.DataFrame, heights: np.ndarray
+) -> pl.DataFrame:
+    """The lives of the structures of `units` (the game's ``units`` timeline) that stand
+    under water (`models.under_water`) on the map's `heights` (`terrain.map_heights`),
+    by ``match_id``, ``unit_id`` and ``from_frame``. The engine shows such a structure
+    only where the team's sonar covers it too, so it is seen gone only there."""
+    structures = units.filter(~pl.col("moves")).join(shapes, on="unit_def")
+    ground = _ground_height(heights, structures["x"].to_numpy(), structures["z"].to_numpy())
+    rows = structures.select("match_id", "unit_id", "from_frame", "radius", "middle", "waterline")
+    submerged = [
+        models.under_water(models.Shape(radius, middle, waterline), float(height))
+        for (radius, middle, waterline), height in zip(
+            rows.select("radius", "middle", "waterline").iter_rows(), ground, strict=True
+        )
+    ]
+    return rows.filter(pl.Series(submerged, dtype=pl.Boolean)).select(
+        "match_id", "unit_id", "from_frame"
+    )
+
+
+def _ground_height(heights: np.ndarray, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """The ground's height at each place, as the engine reads the ground under a unit
+    (`CGround::GetHeightReal`): each square of the height map is two triangles split
+    along the diagonal from its corner on the right at the top to the one on the left at
+    the bottom, and the height lies on the plane of the triangle holding the place. These
+    are the map's heights as made, where the engine reads the ground as building has
+    levelled it."""
+    rows, columns = heights.shape
+    column = np.clip(np.asarray(x, np.float64) / terrain.HEIGHT_SQUARE, 0, columns - 1)
+    row = np.clip(np.asarray(z, np.float64) / terrain.HEIGHT_SQUARE, 0, rows - 1)
+    left = np.minimum(column.astype(int), columns - 2)
+    top = np.minimum(row.astype(int), rows - 2)
+    across, down = column - left, row - top
+    top_left, top_right = heights[top, left], heights[top, left + 1]
+    bottom_left, bottom_right = heights[top + 1, left], heights[top + 1, left + 1]
+    near_top_left = top_left + (top_right - top_left) * across + (bottom_left - top_left) * down
+    near_bottom_right = (
+        bottom_right
+        + (bottom_left - bottom_right) * (1 - across)
+        + (top_right - bottom_right) * (1 - down)
+    )
+    return np.where(across + down < 1, near_top_left, near_bottom_right)
 
 
 def tech_level(unit) -> int:
@@ -326,6 +421,35 @@ def _last_place(queue: list, commands: frozenset) -> tuple[float | None, float |
         if order["command"] in commands and len(params) >= 3:
             return float(params[0]), float(params[2])
     return None, None
+
+
+def cached_structure_shapes(
+    path: Path, names: Iterable[str], *, content: Path, games: Iterable[str]
+) -> pl.DataFrame:
+    """`structure_shapes`, kept in `path` for the other builds of the same samples:
+    reading the models of many game versions takes minutes."""
+    versions = sorted(set(games))
+    wanted = sorted(set(names))
+    # the code that reads the shapes and the unit files, and each version's package index,
+    # which names the content of the files read
+    digest = hashlib.sha256()
+    for module in (__file__, models.__file__, unitdefs.__file__, package.__file__):
+        digest.update(Path(module).read_bytes())
+    digest.update(json.dumps([versions, wanted]).encode())
+    for version, index in sorted(package.game_packages(content, set(versions)).items()):
+        digest.update(f"{version} {index.name} {index.stat().st_size}\n".encode())
+    signature = digest.hexdigest()
+    if path.exists():
+        if pl.read_parquet_metadata(path).get("reason8.shapes") != signature:
+            raise ValueError(f"{path}: structure shapes changed or unknown, use a fresh directory")
+        return pl.read_parquet(path)
+    shapes = structure_shapes(content, versions, wanted)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # builds of other games may write it at the same time: each writes all of it
+    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    shapes.write_parquet(temporary, metadata={"reason8.shapes": signature})
+    temporary.replace(path)
+    return shapes
 
 
 def cached_general_kinds(

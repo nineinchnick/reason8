@@ -43,10 +43,12 @@ from reason8.army.general_data import (
     SQL,
     STEP_FRAMES,
     cached_general_kinds,
+    cached_structure_shapes,
     load_knowledge,
     load_sight_entries,
     run_files,
     start_spots,
+    submerged_structures,
     unit_classes_sha256,
 )
 from reason8.context import army as army_table
@@ -54,7 +56,7 @@ from reason8.context import entities, policy, views_sql
 from reason8.context import table as decisions
 from reason8.context.army_loader import CLASS_INDEX
 from reason8.context.army_views_sql import set_numbering
-from reason8.game import maps
+from reason8.game import maps, terrain
 from reason8.headless import tables as state_tables
 
 HELP_WORDS = ("need", "help")
@@ -155,6 +157,8 @@ def extraction_sha256(*, steps: bool = False) -> str:
             for name in (
                 "army/general_data.py",
                 "game/maps.py",
+                "game/models.py",
+                "game/terrain.py",
                 "analysis/army.py",
                 "analysis/pings.py",
                 "context/army.py",
@@ -189,6 +193,7 @@ class Sources:
         self.policy = policy_dir or data / "datasets" / army_analysis.POLICY_TABLE
         self.state = state or data / "state-v8"
         self.tables = data / "tables"
+        self.maps = data / "bar" / "maps"
         self.work = out / "work"
         self.folder = None
         self.games = self._clean_games(clean)
@@ -196,6 +201,12 @@ class Sources:
         self.kinds = cached_general_kinds(
             out / "unit_kinds.parquet",
             army_analysis.army_classes(data, self.policy),
+            content=data / "bar",
+            games=pl.read_parquet(self.policy / "games.parquet", columns=["game"])["game"],
+        )
+        self.shapes = cached_structure_shapes(
+            out / "structure_shapes.parquet",
+            self.kinds["unit_def"],
             content=data / "bar",
             games=pl.read_parquet(self.policy / "games.parquet", columns=["game"])["game"],
         )
@@ -216,8 +227,9 @@ class Sources:
                 self.policy / f"{name}.parquet"
                 for name in ("unit_types", "metal_spots", "builder_types")
             ),
-            # the start spots
+            # the start spots and the heights under the structures
             maps.map_list_path(),
+            self.maps / terrain.archive_name(game["map"]),
         ]
         # The state and replay tables can be large. Detect replacements without reading
         # several hundred GB just to resume a stopped extract.
@@ -321,6 +333,9 @@ class Sources:
         self.folder.mkdir(parents=True, exist_ok=True)
         for name, frame in lines.items():
             frame.write_parquet(self.folder / f"{name}.parquet")
+        submerged_structures(
+            lines["units"], self.shapes, terrain.map_heights(game["map"], self.maps)
+        ).write_parquet(self.folder / "submerged.parquet")
         teams.write_parquet(self.folder / "teams.parquet")
         start_spots(game["map"], teams, match_id).write_parquet(self.folder / "start_spots.parquet")
         commands.filter(col("frame").is_not_null()).select(
@@ -349,6 +364,9 @@ class Sources:
             col("metal").cast(pl.Float32),
             "moves",
         ).write_parquet(self.folder / "hurt.parquet")
+
+    def submerged(self):
+        return pl.read_parquet(self.folder / "submerged.parquet")
 
     def variables(self):
         files = {
@@ -436,6 +454,7 @@ def build_game(sources, game, threads=4, whole_games=False, *, steps=False):
             variables["end_frame"],
             army_queues=pl.read_parquet(sources.state_file(game["replay"], "army_queues")),
             resources=pl.read_parquet(sources.state_file(game["replay"], "resources")),
+            submerged=sources.submerged(),
         )
         run_files(connection, KNOWLEDGE_FILES + BIRTH_FILES + (ANSWER_FILES if steps else ()))
 

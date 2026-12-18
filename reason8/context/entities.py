@@ -151,6 +151,8 @@ COVERAGE_SCHEMA = {
     "cell": pl.Int32,  # the size of a square, in map units
     "columns": pl.Int16,
     "los": pl.String,  # a bit per square, row by row, four to a hex digit
+    # the same for radar, sampled near the ground, so under water it is sonar
+    "radar": pl.String,
 }
 WORK_SCHEMA = {
     "match_id": pl.Int64,

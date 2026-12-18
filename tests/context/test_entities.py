@@ -100,7 +100,7 @@ def test_sighted_since_reads_the_coverage_grid():
     found = tables()
     found["coverage"] = pl.DataFrame(
         {"match_id": [1, 1], "ally_team": [0, 0], "frame": [150, 300]}
-        | {"cell": [100, 100], "columns": [4, 4], "los": ["82", "00"]},
+        | {"cell": [100, 100], "columns": [4, 4], "los": ["82", "00"], "radar": ["00", "00"]},
         schema=TIMELINES["coverage"],
     )
     game = GameEntities(found, {0: 0}, SPOTS, VOCABULARY, [])
