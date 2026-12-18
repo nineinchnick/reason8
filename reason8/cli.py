@@ -265,7 +265,8 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             (
                 "plan",
                 CommandTarget("reason8.workflow.plan"),
-                "print what a build would run and reuse, and check it can, changing nothing",
+                "print what a build would run and reuse, and check it can, changing nothing but "
+                "its cache",
             ),
         ],
     ),

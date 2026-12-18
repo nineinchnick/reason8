@@ -425,7 +425,8 @@ On 60 games the five steps took 25 minutes, each with one or two processes.
 
 Before a rebuild, and to see what a finished build would redo.
 `reason8 workflow plan` takes the options of `context rebuild` and plans that
-run, then the steps after it up to the bot folder. It changes nothing.
+run, then the steps after it up to the bot folder. It changes nothing but its
+own cache.
 
 ```sh
 uv run reason8 workflow plan --memory 19 --workers 6
@@ -439,12 +440,9 @@ runs too. If its output is still there, it is refused until it is moved aside.
 The plan reads the same `rebuild.json` records as the rebuild and the same
 fingerprints of the inputs. Of the tables it reads only small files: the
 games' `game` tables and the lists of games and players. With everything built
-and nothing changed it ends with `nothing to do`. It took 5 s for 100 games
-and 46 s for the 5,520 games of the rebuild of 2026-12-18, most of it reading
-each game's `game` table and hashing the unit files of 191 game versions, as
-the rebuild does. The steps after the samples (trainings, health report,
-exports, bot build) record no inputs yet. They are listed as
-`not tracked yet`, with their commands and what they read and write.
+and nothing changed it ends with `nothing to do`. The steps after the samples
+(trainings, health report, exports, bot build) record no inputs yet. They are
+listed as `not tracked yet`, with their commands and what they read and write.
 
 For each step to build, it gives the processes `--memory` allows, the time,
 the memory, the most disk the step holds at once and what it leaves. A refused
@@ -456,6 +454,25 @@ number nobody measured reads `unknown`. `+ main` marks a step whose own
 process was not measured. The decision and army tables' disk peaks were not
 measured either. They read as twice the size, marked `*`, because a table's
 parts stay on disk while its split files are written.
+
+While it works, it says on stderr what it reads, how many games, game versions
+or days, how long it took and how much came from its cache. The plan itself
+goes to stdout.
+
+The plan keeps what it read in `data/cache/workflow-plan/`: each game's `game`
+table, the hash of the unit files of a set of game versions and each day's
+list of parsed replays. Each result is keyed by its file's path, size,
+modification time and change time, the same as the rebuild's fingerprints of
+large files. A file that is new or has another key is read again. A game
+version's files sit in the pool under their checksum, so for them the cache
+checks only that each is there with its size. A cache file is ignored and
+written anew when it cannot be read, fails its checksum, or was written by
+other code of the plan or the rebuild or for another data directory. On the
+5,520 games of the rebuild of 2026-12-18, on a busy machine, a plan took 33 s
+with an empty cache and 3 s with a full one, 2 s of it loading the code. The
+cache misses a file rewritten with other content but the same size and times.
+Only a clock set back or a disk with coarse times can do that. `--no-cache`
+reads everything again and writes the cache anew.
 
 It exits with 1, naming what failed, when:
 

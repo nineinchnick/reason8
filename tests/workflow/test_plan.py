@@ -11,7 +11,7 @@ import pytest
 from reason8.context import rebuild, rebuild_cache
 from reason8.headless import tables as state_tables
 from reason8.replays import tables as replay_tables
-from reason8.workflow import checks, plan
+from reason8.workflow import cache, checks, plan
 from reason8.workflow.records import Action
 from tests import synthetic
 from tests.workflow.conftest import write_state
@@ -36,18 +36,30 @@ def test_a_finished_build_has_nothing_to_do(built, capsys):
     assert not calls
 
 
-def test_the_plan_writes_nothing(data, tmp_path):
+def test_the_plan_writes_nothing_but_its_cache(data, tmp_path, capsys):
     args, _, _ = data
+    kept = cache.directory()
 
     def listing():
         return sorted(
-            (path, path.stat().st_mtime_ns) for path in tmp_path.rglob("*") if path.is_file()
-        ) + sorted(path for path in tmp_path.rglob("*") if path.is_dir())
+            (path, path.stat().st_mtime_ns)
+            for path in tmp_path.rglob("*")
+            if path.is_file() and not path.is_relative_to(kept)
+        ) + sorted(
+            path
+            for path in tmp_path.rglob("*")
+            if path.is_dir() and path != kept.parent and not path.is_relative_to(kept)
+        )
 
     before = listing()
-    made = plan.make_plan(args)
-    assert set(actions(made).values()) == {Action.RUN}
+    assert plan.run(args) == 0
+    assert "ready to run" in capsys.readouterr().out
     assert listing() == before
+    assert sorted(path.name for path in kept.iterdir()) == [
+        cache.GAME_STATES_FILE,
+        cache.REPLAY_DAYS_FILE,
+        cache.UNIT_FILES_FILE,
+    ]
 
 
 @pytest.mark.parametrize(
