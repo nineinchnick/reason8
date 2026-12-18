@@ -118,6 +118,16 @@ order and what each one talks to.
   (`--memory`, `--workers`, `--suffix` for a trial on a sample)
   ([workflow](workflows.md#rebuilding-the-tables-from-state-format-8)).
 
+`workflow plan`
+: Print what a build from the re-simulated games would do, changing nothing:
+  per step of `context rebuild` (same options) whether it is reused, runs,
+  resumes or is refused, and why, with the estimated time, memory and disk
+  peak of the steps that run, and the steps after the samples as not tracked
+  yet. Check the game versions, the games' state tables, each step's inputs,
+  the separate data disk's mount and the host's disk floors (`--host`). Exit
+  with 1 when a check fails or the rebuild would stop at a step
+  ([workflow](workflows.md#planning-a-build)).
+
 `context queues`
 : Count how many of the units the policy and army tables give an order took it
   in their queues (state format 8), and which took it that the tables lack
