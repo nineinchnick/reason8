@@ -1232,6 +1232,7 @@ private:
 				continue;  // dying, or Gaia's
 			}
 			Enemy enemy;
+			enemy.unitId = enemyId;
 			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			enemy.x = ExportPlace(position[0]);
@@ -1259,6 +1260,7 @@ private:
 		for (const EnemyMemory::Remembered& seen : ArmyRemembered(Id(), frame, stateFrame)) {
 			const Kind& kind = KindOf(seen.defId);
 			RememberedEnemy enemy;
+			enemy.unitId = seen.unitId;
 			enemy.x = ExportPlace(seen.x);
 			enemy.z = ExportPlace(seen.z);
 			// a unit that moves where the export last placed it while the team saw it
@@ -1378,8 +1380,39 @@ private:
 				bytes.push_back(static_cast<std::uint8_t>(bits & 0xffu));
 				bytes.push_back(static_cast<std::uint8_t>(bits >> 8));
 			}
-			Event(events::Kind::general_inputs, frame).Int("moment", stateFrame).Str("grid", Base64(bytes));
+			events::Event logged = Event(events::Kind::general_inputs, frame);
+			logged.Int("moment", stateFrame).Str("grid", Base64(bytes));
+			LogEnemies(logged, view);
 		}
+	}
+
+	/* Each enemy of the view as the library placed it, for `bot check` to compare unit by
+	 * unit: in sight or on radar [id, x, z, in sight, army], remembered [id, x, z, age
+	 * in frames, moves, army]. */
+	static void LogEnemies(events::Event& logged, const View& view)
+	{
+		logged.Array("enemies");
+		for (const Enemy& enemy : view.enemies) {
+			logged.Array(nullptr)
+				.Item(enemy.unitId)
+				.Item(static_cast<int>(enemy.x))
+				.Item(static_cast<int>(enemy.z))
+				.Item(enemy.inSight ? 1 : 0)
+				.Item(enemy.mobileArmy ? 1 : 0)
+				.End();
+		}
+		logged.End().Array("remembered");
+		for (const RememberedEnemy& enemy : view.remembered) {
+			logged.Array(nullptr)
+				.Item(enemy.unitId)
+				.Item(static_cast<int>(enemy.x))
+				.Item(static_cast<int>(enemy.z))
+				.Item(enemy.ageFrames)
+				.Item(enemy.moves ? 1 : 0)
+				.Item(enemy.mobileArmy ? 1 : 0)
+				.End();
+		}
+		logged.End();
 	}
 
 	void RecordFailure(int since, int frame)

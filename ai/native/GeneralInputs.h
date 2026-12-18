@@ -547,6 +547,7 @@ struct Enemy {
 	int tech = 1;
 	float range = 0.f;   // its weapons' reach
 	float health = 1.f;
+	int unitId = -1;  // for the logged inputs only
 };
 
 /* An enemy the team saw and sees no more, where it last saw it
@@ -560,6 +561,7 @@ struct RememberedEnemy {
 	int building = -1;
 	float range = 0.f;
 	int ageFrames = 0;
+	int unitId = -1;  // for the logged inputs only
 };
 
 /* A unit of the team or its allies hurt by the enemy: hit, damaged or lost. */
