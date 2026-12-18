@@ -9,7 +9,11 @@
 
 #include "Governor.cpp"  // inspect action frames without exposing the throttle to the AI
 
+#include <algorithm>
 #include <cassert>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <tuple>
 
 namespace {
@@ -25,6 +29,8 @@ int rejection;
 using Delivery = std::tuple<int, int, int>;  // frame, unit, topic
 std::vector<Delivery> sent;
 std::vector<Delivery> observed;
+std::string aiFolder;               // the AI's data folder the engine names
+std::vector<std::string> logged;  // the engine log's lines
 
 SSkirmishAICallback Engine()
 {
@@ -32,11 +38,13 @@ SSkirmishAICallback Engine()
 	engine.Engine_Version_getNormal = [](int) { return REASON8_ENGINE_TAG; };
 	engine.Game_getCurrentFrame = [](int) { return frame; };
 	engine.SkirmishAI_getTeamId = [](int) { return TEAM; };
-	engine.SkirmishAI_Info_getValueByKey = [](int, const char*) { return "Reason8"; };
+	engine.SkirmishAI_Info_getValueByKey = [](int, const char* key) {
+		return std::strcmp(key, SKIRMISH_AI_PROPERTY_DATA_DIR) == 0 ? aiFolder.c_str() : "Reason8";
+	};
 	engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
 		return std::strcmp(key, "command_budget") == 0 ? "defer" : "off";
 	};
-	engine.Log_log = [](int, const char*) {};
+	engine.Log_log = [](int, const char* line) { logged.emplace_back(line); };
 	engine.Unit_getDef = [](int, int) { return 1; };
 	engine.UnitDef_isBuilder = [](int, int) { return true; };
 	engine.UnitDef_getSpeed = [](int, int) { return 1.f; };
@@ -552,10 +560,57 @@ void CheckRecipients()
 	assert(RecipientOf(UnitClass::SCOUT) == SCOUT);
 }
 
+/* BARb sets its flag from CheatingOn alone: only a folder with the marker of
+ * a limits-only build takes the AI option `cheating`, whatever the folder is
+ * called; Reason8 without its policy, with a corrupt one, or with an empty or
+ * unreadable marker does not. No request takes it, and writes no notice. */
+void CheckCheatingOn()
+{
+	namespace fs = std::filesystem;
+	std::string pattern = (fs::temp_directory_path() / "reason8_test_governor_XXXXXX").string();
+	const fs::path root = ::mkdtemp(pattern.data());
+	const auto write = [&](const std::string& folder, const std::string& file, const std::string& text) {
+		fs::create_directories((root / folder / file).parent_path());
+		std::ofstream(root / folder / file) << text;
+	};
+	write("Reason8", "reason8/policy.r8onnx", "R8ONNX01");
+	write("Reason8NoPolicy", "reason8/general/manifest.json", "{}");
+	write("Reason8CorruptPolicy", "reason8/policy.r8onnx", "not a policy");
+	write("MyLimited", CHEATING_MARKER, "BARbLimited\n");
+	write("EmptyMarker", CHEATING_MARKER, "");
+	fs::create_directories(root / "MarkerIsAFolder" / CHEATING_MARKER);
+	const std::vector<std::pair<std::string, bool>> folders = {
+		{"Reason8", false},
+		{"Reason8NoPolicy", false},
+		{"Reason8CorruptPolicy", false},
+		{"MyLimited", true},
+		{"EmptyMarker", false},
+		{"MarkerIsAFolder", false},
+	};
+	for (const auto& [folder, honoured] : folders) {
+		for (const bool requested : {false, true}) {
+			aiFolder = (root / folder).string();
+			frame = 0;
+			const auto engine = Engine();
+			InstallGovernor(AI, &engine);
+			logged.clear();
+			assert(CheatingOn(AI, requested) == (requested && honoured));
+			const auto notices = std::ranges::count_if(
+				logged, [](const std::string& line) { return line.find("cheating is ignored") != std::string::npos; });
+			assert(notices == (requested && !honoured ? 1 : 0));
+			ReleaseGovernor(AI);
+		}
+	}
+	aiFolder.clear();
+	assert(!CheatingOn(AI, true));  // no governor: no folder to read the marker from
+	fs::remove_all(root);
+}
+
 }  // namespace
 
 int main()
 {
+	CheckCheatingOn();
 	CheckInterceptorClasses();
 	CheckRecipients();
 	CheckArmyMoveExpiry();

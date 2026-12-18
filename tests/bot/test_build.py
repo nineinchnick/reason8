@@ -94,6 +94,7 @@ def make_inputs(tmp_path: Path, stock_factory_hash: str) -> dict:
     source_dir = tmp_path / "source"
     (source_dir / "script" / "hard" / "manager").mkdir(parents=True)
     (source_dir / "AIInfo.lua").write_bytes((SOURCE / "AIInfo.lua").read_bytes())
+    (source_dir / "AIOptions.lua").write_bytes((SOURCE / "AIOptions.lua").read_bytes())
     (source_dir / "script" / "hard" / "manager" / "factory.as").write_text("// ours\n")
     replaced = {"script/hard/manager/factory.as": stock_factory_hash}
     (source_dir / "base.json").write_text(json.dumps({"replaced": replaced}))
@@ -144,6 +145,63 @@ def test_assemble_limits_only(tmp_path):
     inputs = make_inputs(tmp_path / "without_policy", stock_hash)
     _, facts = build.assemble(**(inputs | {"policy": None}), limits_only=True)
     assert facts["policy"] is None
+
+
+@pytest.mark.parametrize("short_name", [None, "Custom"])
+def test_only_the_limits_only_build_offers_and_takes_cheating(tmp_path, short_name):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    reason8, _ = build.assemble(
+        **make_inputs(tmp_path / "reason8", stock_hash), short_name=short_name
+    )
+    limited, _ = build.assemble(
+        **make_inputs(tmp_path / "limited", stock_hash), short_name=short_name, limits_only=True
+    )
+    # Reason8 sees only what its team sees (ADR 0004); BARbLimited plays as BARb plays
+    assert "key = 'cheating'" not in reason8["AIOptions.lua"].decode()
+    assert "key = 'cheating'" in limited["AIOptions.lua"].decode()
+    for options in (reason8["AIOptions.lua"], limited["AIOptions.lua"]):
+        assert b"BARbLimited only:" not in options and b"key = 'command_budget'" in options
+    assert build.CHEATING_MARKER not in reason8
+    assert limited[build.CHEATING_MARKER].strip()  # the library takes an empty marker for none
+
+
+def test_a_marker_in_the_source_reaches_no_reason8_build(tmp_path):
+    stock_hash = hashlib.sha256(b"// stock factory\n").hexdigest()
+    inputs = make_inputs(tmp_path, stock_hash)
+    marker = inputs["source_dir"] / build.CHEATING_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"left over\n")
+    reason8, _ = build.assemble(**inputs)
+    limited, _ = build.assemble(**inputs, limits_only=True)
+    assert build.CHEATING_MARKER not in reason8
+    assert limited[build.CHEATING_MARKER] != b"left over\n"  # written afresh
+
+
+def test_the_library_and_the_build_name_one_cheating_marker():
+    governor = (Path(__file__).parents[2] / "ai" / "native" / "Governor.h").read_text()
+    assert f'CHEATING_MARKER = "{build.CHEATING_MARKER}";' in governor
+
+
+def test_barb_takes_cheating_from_the_library_alone():
+    """The patch sets BARb's flag from `CheatingOn` and nothing else: a dropped or a
+    reversed call would leave the option to BARb, whose flag the native test cannot see.
+    The line's exact spelling is pinned on purpose. Should BARb's source change so that
+    the patch no longer applies, `ai/native/build.sh` stops: `patch` fails under
+    `set -e`, and every build applies it again until `reason8::CheatingOn` is in."""
+    native_dir = Path(__file__).parents[2] / "ai" / "native"
+    patch = (native_dir / "Cheating.patch").read_text()
+    added = [line[1:].strip() for line in patch.splitlines() if line.startswith("+\t")]
+    assert added == [
+        "isCheating = reason8::CheatingOn(skirmishAIId, StringToBool(value));  // Reason8"
+    ]
+    assert (
+        'patch -s -d "$barb" -p1 <"$here/Cheating.patch"' in (native_dir / "build.sh").read_text()
+    )
+
+
+def test_ai_options_need_the_limits_only_markers():
+    with pytest.raises(SystemExit, match="BARbLimited's only"):
+        build.ai_options("local options = {}\n", limits_only=False)
 
 
 def test_assemble_stops_when_the_stock_script_changed(tmp_path):

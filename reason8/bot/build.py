@@ -90,6 +90,11 @@ REACTION_TABLE = "reason8/reaction_table.as"
 NEXT_ORDER_TABLE = "reason8/next_order_table.as"
 FACTORY_COUNTS = "reason8/factory_counts.txt"  # read by our library (ai/native/FactoryCounts.h)
 POLICY = "reason8/policy.r8onnx"  # ONNX Runtime neural policy bundle
+# in the limits-only build only: lets our library take BARb's AI option `cheating`
+# (CHEATING_MARKER in ai/native/Governor.h); without it the library ignores the option
+CHEATING_MARKER = "reason8/honours_cheating"
+# around the AI options that only BARbLimited's menu has, in ai/Reason8/AIOptions.lua
+LIMITS_ONLY_OPTIONS = ("\t-- BARbLimited only: begin\n", "\t-- BARbLimited only: end\n")
 # in <REASON8_DATA_DIR>/models/: the policy the bot plays, required for a build. It is made
 # from players' data and not published: `reason8 policy train` trains it and
 # `reason8 policy export` writes this file (docs/reference/workflows.md)
@@ -311,6 +316,18 @@ def file_sha256(path: Path) -> str | None:
     return sha256(path.read_bytes()) if path.is_file() else None
 
 
+def ai_options(text: str, limits_only: bool) -> str:
+    """The AI's options: BARbLimited keeps the lines that only its menu has, Reason8 drops
+    them."""
+    begin, end = LIMITS_ONLY_OPTIONS
+    start, stop = text.find(begin), text.find(end)
+    if start < 0 or stop < start:
+        raise SystemExit("AIOptions.lua has no lines marked as BARbLimited's only")
+    if limits_only:
+        return text[:start] + text[start + len(begin) : stop] + text[stop + len(end) :]
+    return text[:start] + text[stop + len(end) :]
+
+
 def set_short_name(ai_info: str, short_name: str) -> str:
     """AIInfo.lua with another short name, and the same human readable name: the engine
     prefixes the AI's log lines with the name, so that `reason8 bot check` tells it apart
@@ -386,6 +403,7 @@ def assemble(
             NEXT_ORDER_NAME,
             REACTIONS_NAME,
             FACTORY_COUNTS_NAME,
+            CHEATING_MARKER,  # written by the limits-only build alone, never copied
         ):
             continue
         if name in stock:
@@ -400,8 +418,12 @@ def assemble(
             + ", ".join(drifted)
             + f". Carry the changes over and update {BASE_NAME} (or pass --allow-base-drift)."
         )
+    files["AIOptions.lua"] = ai_options(files["AIOptions.lua"].decode("utf-8"), limits_only).encode(
+        "utf-8"
+    )
     if limits_only:
         short_name = short_name or LIMITS_ONLY_NAME
+        files[CHEATING_MARKER] = b"BARbLimited: our library takes BARb's AI option cheating\n"
     if short_name:
         files["AIInfo.lua"] = set_short_name(
             files["AIInfo.lua"].decode("utf-8"), short_name

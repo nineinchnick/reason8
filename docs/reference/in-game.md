@@ -365,8 +365,14 @@ Our changes to BARb's own files
   started, and each command-finished event, for the commands that reached
   their units). `InitScript.cpp` registers the live state and the next order.
   `OrderEvents.patch` passes structure finishes and player commands from
-  `CircuitAI.cpp` and intercepts movement recovery in `UnitTask.cpp`. These
-  patches live in `ai/native`.
+  `CircuitAI.cpp` and intercepts movement recovery in `UnitTask.cpp`.
+  `Cheating.patch` has `CircuitAI.cpp` take BARb's AI option `cheating`, which
+  shows the AI every unit of the map, only when the governor says so: in a
+  folder with the marker `reason8/honours_cheating`, which only
+  `bot build --limits-only` installs, so that BARbLimited plays as BARb plays.
+  Reason8, and any folder without a readable marker (an empty one counts as
+  none), ignores the option and writes the notice `cheating_ignored`. Only
+  BARbLimited's menu offers it. These patches live in `ai/native`.
 
 [Governor measurements](../research/command-governor.md).
 

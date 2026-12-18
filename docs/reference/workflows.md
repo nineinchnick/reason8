@@ -588,9 +588,12 @@ uv run reason8 bot build --data-dir /mnt/c/<folder>/bar \
 ```
 
 `--limits-only` builds `BARbLimited`, stock BARb under Reason8's limits: it
-has no model, so BARb decides every order. `--library stock` keeps the
-engine's own library, with which the model cannot decide either. To play
-another policy next to the default one, build it under another short name:
+has no model, so BARb decides every order. Only this build installs the marker
+`reason8/honours_cheating`, which lets the library take BARb's option
+`cheating`; a `BARbLimited` folder built before the marker existed ignores the
+option until it is built again. `--library stock` keeps the engine's own
+library, with which the model cannot decide either. To play another policy
+next to the default one, build it under another short name:
 `--policy NAME --short-name Reason8Other`, and check its games with
 `reason8 bot check --ai Reason8Other`.
 

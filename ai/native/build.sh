@@ -247,9 +247,11 @@ if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.c
 	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
 fi
 if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.cpp" ||
-	! grep -q 'reason8::NextOrderPlayerCommand' "$barb/src/circuit/CircuitAI.cpp"; then
+	! grep -q 'reason8::NextOrderPlayerCommand' "$barb/src/circuit/CircuitAI.cpp" ||
+	! grep -q 'reason8::CheatingOn' "$barb/src/circuit/CircuitAI.cpp"; then
 	git -C "$barb" checkout -q src/circuit/task/UnitTask.cpp src/circuit/CircuitAI.cpp
 	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"
+	patch -s -d "$barb" -p1 <"$here/Cheating.patch"
 fi
 
 # 4. the tests of the parts that need no engine (test.sh), with the same

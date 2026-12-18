@@ -1,0 +1,12 @@
+diff --git a/src/circuit/CircuitAI.cpp b/src/circuit/CircuitAI.cpp
+--- a/src/circuit/CircuitAI.cpp
++++ b/src/circuit/CircuitAI.cpp
+@@ -9,2 +9,3 @@
+ #include "scheduler/Scheduler.h"
++#include "../Governor.h"  // Reason8
+ #include "script/ScriptManager.h"
+@@ -1701,3 +1702,3 @@
+ 	if (value != nullptr) {
+-		isCheating = StringToBool(value);
++		isCheating = reason8::CheatingOn(skirmishAIId, StringToBool(value));  // Reason8
+ 	}

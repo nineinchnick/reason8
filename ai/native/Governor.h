@@ -88,6 +88,20 @@ void SetCommandObserver(int skirmishAIId, CommandObserver observer, CommandRejec
  * InstallGovernor. */
 const SSkirmishAICallback* EngineCallback(int skirmishAIId);
 
+/* The file in the AI's folder that lets our library take BARb's AI option
+ * `cheating`, which shows the AI every unit of the map. Only `reason8 bot build
+ * --limits-only` installs it: BARbLimited keeps BARb's option. Reason8 sees only
+ * what its team sees (ADR 0004), and so does any folder without the file or
+ * with one that cannot be read. */
+inline constexpr const char* CHEATING_MARKER = "reason8/honours_cheating";
+
+/* Whether the AI plays with the engine's cheats when its option `cheating`
+ * reads `requested`: only when requested and the AI's folder holds
+ * CHEATING_MARKER. A request it does not take writes the notice
+ * `cheating_ignored`. BARb sets its flag from this answer alone, where it
+ * reads its options (Cheating.patch), before it enables the cheats. */
+bool CheatingOn(int skirmishAIId, bool requested);
+
 }  // namespace reason8
 
 #endif  // REASON8_GOVERNOR_H
