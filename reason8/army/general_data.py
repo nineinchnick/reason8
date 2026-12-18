@@ -163,16 +163,20 @@ def general_kinds(
 ) -> pl.DataFrame:
     """What the general counts each unit type as (`unit_classes`: the army table's unit
     classes): its class, with fighters (`FIGHTER`) apart from other aircraft, its metal,
-    whether it is an extractor, its kind of building (`building_kind`), its tech level
-    and its weapons' reach, from the unit files of `games` (newest first, an older
-    version only for the types the newer ones lack)."""
+    whether it is an extractor, its kind of building (`building_kind`), its tech level,
+    its weapons' reach and whether it is a tower whose weapon strikes the whole map
+    (`classes.reaches_whole_map`), from the unit files of `games` (newest first, an
+    older version only for the types the newer ones lack)."""
     names = unit_classes["unit_def"].to_list()
-    found: dict[str, tuple[str | None, int]] = {}
+    found: dict[str, tuple[str | None, int, bool]] = {}
     for game in sorted(set(games), reverse=True):
         for name, unit in game_unit_defs(content_dir, game).items():
-            found.setdefault(current_unit_name(name), (building_kind(unit), tech_level(unit)))
+            building = building_kind(unit)
+            map_weapon = building == "towers" and classes.reaches_whole_map(unit)
+            found.setdefault(current_unit_name(name), (building, tech_level(unit), map_weapon))
         if set(names) <= found.keys():
             break
+    missing = (None, 1, False)
     return unit_classes.select(
         "unit_def",
         pl.when((pl.col("class") == classes.AIR) & (pl.col("detail") == FIGHTER))
@@ -181,9 +185,10 @@ def general_kinds(
         .alias("class"),
         "metal",
         "extractor",
-        pl.Series("building", [found.get(name, (None, 1))[0] for name in names], pl.String),
-        pl.Series("tech", [found.get(name, (None, 1))[1] for name in names], pl.Int8),
+        pl.Series("building", [found.get(name, missing)[0] for name in names], pl.String),
+        pl.Series("tech", [found.get(name, missing)[1] for name in names], pl.Int8),
         pl.col("range").fill_null(0.0),
+        pl.Series("map_weapon", [found.get(name, missing)[2] for name in names], pl.Boolean),
     )
 
 
@@ -215,7 +220,7 @@ def building_kind(unit) -> str | None:
 
 
 def unit_classes_json(kinds: pl.DataFrame) -> str:
-    extra = [name for name in ("building", "tech", "range") if name in kinds.columns]
+    extra = [name for name in ("building", "tech", "range", "map_weapon") if name in kinds.columns]
     classes = {
         row["unit_def"]: {
             "class": row["class"],
@@ -284,6 +289,7 @@ def cached_general_kinds(
 ) -> pl.DataFrame:
     versions = sorted(set(games))
     digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(Path(classes.__file__).read_bytes())  # the weapons' flags
     digest.update(json.dumps(versions).encode())
     digest.update(unit_classes.sort("unit_def").write_json().encode())
     signature = digest.hexdigest()

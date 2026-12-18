@@ -121,6 +121,8 @@ SAMPLED = frozenset(
         "enemy_army_tech2",
         "enemy_tower_reach",
         "enemy_antiair_reach",
+        "enemy_local_tower_reach",
+        "enemy_map_weapon_reach",
         "enemy_starts_uncleared",
         "event_ping",
         "event_help",
@@ -250,6 +252,7 @@ def bundle_kinds(bundle: Path) -> pl.DataFrame:
                 "building": kind.get("building"),
                 "tech": kind.get("tech", 1),
                 "range": kind.get("range", 0.0),
+                "map_weapon": kind.get("map_weapon", False),
             }
             for name, kind in sorted(classes.items())
         ],
@@ -261,6 +264,7 @@ def bundle_kinds(bundle: Path) -> pl.DataFrame:
             "building": pl.String,
             "tech": pl.Int8,
             "range": pl.Float64,
+            "map_weapon": pl.Boolean,
         },
     )
 

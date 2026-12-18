@@ -234,6 +234,7 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
                 "building": [None],
                 "tech": [1],
                 "range": [300.0],
+                "map_weapon": [False],
             },
             schema_overrides={"building": pl.String, "tech": pl.Int8},
         ),

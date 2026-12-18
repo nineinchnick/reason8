@@ -81,7 +81,7 @@ inline constexpr std::array<const char*, 5> BUILDING_NAMES = {"energy", "extract
 enum BuildingKind { ENERGY, EXTRACTORS, PRODUCTION, TOWERS, ANTIAIR, BUILDING_KINDS };
 /* Every channel the library can make (reason8.army.general.CHANNELS); a network reads
  * those of them its manifest names. */
-inline const std::array<const char*, 84> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
+inline const std::array<const char*, 86> CELL_CHANNEL_NAMES = {"own_army", "own_scouts", "ally_army",
 	"ally_structures", "enemy_army", "enemy_structures", "lost_metal", "own_structures", "ally_extractors", "damaged",
 	"enemy_radar", "enemy_players", "own_builders", "own_commander", "own_extractors", "own_share", "event_ping",
 	"event_help", "event_threat", "event_ally_threat", "event_big", "event_loss", "event_sighting", "event_arrival",
@@ -96,7 +96,8 @@ inline const std::array<const char*, 84> CELL_CHANNEL_NAMES = {"own_army", "own_
 	"enemy_remembered_buildings_production", "enemy_remembered_buildings_towers", "enemy_remembered_buildings_antiair",
 	"enemy_remembered_blips", "in_sight", "unseen_age", "enemy_remembered_army", "enemy_remembered_age",
 	"enemy_army_before", "enemy_commanders", "own_heading", "own_army_damage", "enemy_army_damage", "own_army_tech2",
-	"enemy_army_tech2", "enemy_tower_reach", "enemy_antiair_reach", "wreck_metal", "enemy_starts_uncleared"};
+	"enemy_army_tech2", "enemy_tower_reach", "enemy_antiair_reach", "wreck_metal", "enemy_starts_uncleared",
+	"enemy_local_tower_reach", "enemy_map_weapon_reach"};
 inline const std::array<const char*, 12> STATIC_NAMES = {"on_map", "x", "z", "front", "own_start", "ally_starts",
 	"across_start", "enemy_starts", "metal_spots", "height", "water", "passable"};
 inline const std::array<const char*, 18> GLOBAL_NAMES = {"minute", "army_metal", "army_units", "scout_metal", "tick",
@@ -139,8 +140,11 @@ enum KnowledgeChannel {
 	ENEMY_REMEMBERED_BLIPS = ENEMY_REMEMBERED_BUILDINGS + BUILDING_KINDS, IN_SIGHT, UNSEEN_AGE, ENEMY_REMEMBERED_ARMY,
 	ENEMY_REMEMBERED_AGE, ENEMY_ARMY_BEFORE, ENEMY_COMMANDERS, OWN_HEADING, OWN_ARMY_DAMAGE, ENEMY_ARMY_DAMAGE,
 	OWN_ARMY_TECH2, ENEMY_ARMY_TECH2, ENEMY_TOWER_REACH, ENEMY_ANTIAIR_REACH, WRECK_METAL, ENEMY_STARTS_UNCLEARED,
+	// the reach of towers apart from those that strike the whole map (Juno, strategic
+	// missiles), and of those; ENEMY_TOWER_REACH holds both, as generals trained before read it
+	ENEMY_LOCAL_TOWER_REACH, ENEMY_MAP_WEAPON_REACH,
 };
-static_assert(ENEMY_STARTS_UNCLEARED + 1 == CELL_CHANNELS);
+static_assert(ENEMY_MAP_WEAPON_REACH + 1 == CELL_CHANNELS);
 /* The channels holding metal (log1p of hundreds) and counts (log1p); the others hold
  * their values as they are (reason8.army.general.LOG_METAL_CHANNELS). */
 constexpr int LAST_METAL_CHANNEL = OWN_STRUCTURES;
@@ -161,6 +165,8 @@ inline bool HoldsMetal(int channel)
 		case ENEMY_ARMY_TECH2:
 		case ENEMY_TOWER_REACH:
 		case ENEMY_ANTIAIR_REACH:
+		case ENEMY_LOCAL_TOWER_REACH:
+		case ENEMY_MAP_WEAPON_REACH:
 		case WRECK_METAL:
 			return true;
 		default:
@@ -546,6 +552,7 @@ struct Enemy {
 	int building = -1;   // among BUILDING_NAMES, for a building in sight
 	int tech = 1;
 	float range = 0.f;   // its weapons' reach
+	bool mapWeapon = false;  // a tower whose weapon strikes the whole map
 	float health = 1.f;
 	int unitId = -1;  // for the logged inputs only
 };
@@ -560,6 +567,7 @@ struct RememberedEnemy {
 	float metal = 0.f;
 	int building = -1;
 	float range = 0.f;
+	bool mapWeapon = false;
 	int ageFrames = 0;
 	int unitId = -1;  // for the logged inputs only
 };
@@ -741,13 +749,20 @@ inline Grid Inputs(const View& view, const Layout& layout, const StaticPlanes& m
 		}
 		const double x = seen != nullptr ? seen->x : remembered->x, z = seen != nullptr ? seen->z : remembered->z;
 		const double metal = seen != nullptr ? seen->metal : remembered->metal;
+		const bool mapWeapon = seen != nullptr ? seen->mapWeapon : remembered->mapWeapon;
 		for (int row = 0; row < layout.rows; ++row) {
 			for (int column = 0; column < layout.columns; ++column) {
 				// how far the tower is from the cell's square, 0 within it
 				const double dx = std::max<double>({static_cast<double>(column) * CELL - x, 0, x - (column + 1.) * CELL});
 				const double dz = std::max<double>({static_cast<double>(row) * CELL - z, 0, z - (row + 1.) * CELL});
 				if (dx * dx + dz * dz <= range * range) {
-					cells[building == TOWERS ? ENEMY_TOWER_REACH : ENEMY_ANTIAIR_REACH][layout.Canonical(column, row)] += metal;
+					const int cell = layout.Canonical(column, row);
+					if (building == ANTIAIR) {
+						cells[ENEMY_ANTIAIR_REACH][cell] += metal;
+						continue;
+					}
+					cells[ENEMY_TOWER_REACH][cell] += metal;
+					cells[mapWeapon ? ENEMY_MAP_WEAPON_REACH : ENEMY_LOCAL_TOWER_REACH][cell] += metal;
 				}
 			}
 		}

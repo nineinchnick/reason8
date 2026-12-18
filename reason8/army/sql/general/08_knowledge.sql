@@ -10,14 +10,18 @@
 -- enemy army in sight `past_frames` before, the enemy commanders where last seen.
 -- `starts`: the enemy starts the team has not yet seen cleared.
 -- `heading`: where the player's army is heading. `health`: how hurt the armies are,
--- their metal of the second tech level and up, the reach of enemy towers. `wrecks`:
+-- their metal of the second tech level and up, the reach of enemy towers. `reach`: the
+-- reach of enemy towers apart from those whose weapon strikes the whole map (Juno,
+-- strategic missiles), and of those; `enemy_tower_reach` of `health` keeps both, as the
+-- generals trained before it read it. `wrecks`:
 -- metal in wrecks. `economy`: income and the largest enemy army seen so far.
 create or replace temp table knowledge_lives as
 select
     general.*,
     kind.building,
     coalesce(kind.tech, 1) as tech,
-    coalesce(kind.range, 0)::float as range
+    coalesce(kind.range, 0)::float as range,
+    coalesce(kind.map_weapon, false) as map_weapon
 from general_lives as general
 join lives as life on life.unit_id = general.unit_id and life.from_frame = general.from_frame
 join unit_types using (type)
@@ -31,6 +35,7 @@ select
     coalesce(kind.metal, 0)::float as metal,
     kind.building,
     coalesce(kind.range, 0)::float as range,
+    coalesce(kind.map_weapon, false) as map_weapon,
     coalesce(kind.class in (select unnest(getvariable('army_classes'))) or kind.class = 'scout', false)
         as mobile_army
 from unit_types
@@ -63,6 +68,7 @@ select
     life.metal,
     cell_of(life.created_x, life.created_z) as cell,
     life.range,
+    life.map_weapon,
     life.created_x as x,
     life.created_z as z
 from enemies_in_view as sighted
@@ -78,6 +84,7 @@ select
     kind.metal,
     cell_of(remembered.x, remembered.z),
     kind.range,
+    kind.map_weapon,
     remembered.x,
     remembered.z
 from view_remembered as remembered
@@ -359,7 +366,11 @@ reaching as (
         tower.frame,
         grid.cx,
         grid.cz,
-        if(tower.building = 'towers', 'enemy_tower_reach', 'enemy_antiair_reach') as name,
+        unnest(case
+            when tower.building = 'antiair' then ['enemy_antiair_reach']
+            when tower.map_weapon then ['enemy_tower_reach', 'enemy_map_weapon_reach']
+            else ['enemy_tower_reach', 'enemy_local_tower_reach']
+        end) as name,
         tower.metal
     from enemy_buildings as tower
     join grid

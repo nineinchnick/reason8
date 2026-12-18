@@ -48,12 +48,14 @@ def stepped_game(tmp_path, monkeypatch):
     return build(tmp_path, monkeypatch, steps=True)
 
 
-def build(tmp_path, monkeypatch, *, steps=False, threats=(), handover=False):
+def build(tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, handover=False):
     """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
     (ally team 1) with two extractors the viewer saw once and that are destroyed at
     frame 2000, one of whose squares the viewer sees after that, and a tower seen only
     on radar. `threats` are team 0's: frame, x, z and the enemy metal at the first
-    event. With `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530."""
+    event. With `towers`, the viewer also sees from frame 100 to 1000 a tower of team 1
+    at (3600, 3600) and a silo whose missiles strike the whole map at (3600, 600). With
+    `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -74,6 +76,11 @@ def build(tmp_path, monkeypatch, *, steps=False, threats=(), handover=False):
             (MATCH, 25, "tank", 0, 500, 500, 1000, 1500, 1530, True),
             (MATCH, 25, "tank", 1, 500, 500, 1530, 1500, NEVER, True),
         ]
+    if towers:
+        units += [
+            (MATCH, 30, "tower", 1, 3600, 3600, 0, 0, NEVER, False),
+            (MATCH, 31, "silo", 1, 3600, 600, 0, 0, NEVER, False),
+        ]
     sight = [
         (MATCH, 22, 0, "los", 790, 820),
         (MATCH, 22, 0, "los", 895, 1250),
@@ -82,6 +89,8 @@ def build(tmp_path, monkeypatch, *, steps=False, threats=(), handover=False):
         (MATCH, 11, 0, "los", 100, 400),
         (MATCH, 12, 0, "radar", 100, 400),
     ]
+    if towers:
+        sight += [(MATCH, 30, 0, "los", 100, 1000), (MATCH, 31, 0, "los", 100, 1000)]
     # the viewer sees the start of team 2 from frame 3000, with the tank there
     coverage = [
         coverage_row(frame, [0] if frame < 2100 else [0, 3] if frame < 3000 else [0, 3, 9, 12, 13])
@@ -278,13 +287,14 @@ def build(tmp_path, monkeypatch, *, steps=False, threats=(), handover=False):
     }
     kinds = pl.DataFrame(
         {
-            "unit_def": ["tank", "com", "mex", "tower"],
-            "class": ["assault", "commander", "structure", "defence"],
-            "metal": [100.0, 1000.0, 50.0, 300.0],
-            "extractor": [False, False, True, False],
-            "building": [None, None, "extractors", "towers"],
-            "tech": [1, 1, 1, 1],
-            "range": [300.0, 300.0, 0.0, 600.0],
+            "unit_def": ["tank", "com", "mex", "tower", "silo"],
+            "class": ["assault", "commander", "structure", "defence", "defence"],
+            "metal": [100.0, 1000.0, 50.0, 300.0, 8000.0],
+            "extractor": [False, False, True, False, False],
+            "building": [None, None, "extractors", "towers", "towers"],
+            "tech": [1, 1, 1, 1, 2],
+            "range": [300.0, 300.0, 0.0, 600.0, 72000.0],
+            "map_weapon": [False, False, False, False, True],
         },
         schema_overrides={"tech": pl.Int8},
     )
@@ -336,6 +346,23 @@ def test_a_radar_blip_has_no_type(game):
     assert cells_named(game, "enemy_tower_reach", 900) == []
 
     assert cells_named(game, "enemy_remembered_blips", 4500) == []
+
+
+def test_a_weapon_that_strikes_the_whole_map_is_counted_apart_from_local_towers(
+    tmp_path, monkeypatch
+):
+    game = build(tmp_path, monkeypatch, towers=True)
+    everywhere = [(cx, cz) for cx in range(4) for cz in range(4)]
+    near_tower = [(2, 3), (3, 2), (3, 3)]
+
+    local = cells_named(game, "enemy_local_tower_reach", 900)
+    assert local == [(*cell, 300.0) for cell in near_tower]
+    assert cells_named(game, "enemy_map_weapon_reach", 900) == [
+        (*cell, 8000.0) for cell in everywhere
+    ]
+    assert cells_named(game, "enemy_tower_reach", 900) == [
+        (*cell, 8300.0 if cell in near_tower else 8000.0) for cell in everywhere
+    ]
 
 
 def test_reentry_resets_the_enemy_position_and_health(game):

@@ -106,6 +106,7 @@ struct Kind {
 	int building = -1;     // among BUILDING_NAMES
 	int tech = 1;
 	float range = 0.f;     // its weapons' reach
+	bool mapWeapon = false;  // a tower whose weapon strikes the whole map
 };
 
 /* What the controller learned of a friendly unit: where its life began. */
@@ -611,6 +612,7 @@ private:
 				}
 				kind.tech = entry["tech"].isNumeric() ? entry["tech"].asInt() : 1;
 				kind.range = entry["range"].isNumeric() ? entry["range"].asFloat() : 0.f;
+				kind.mapWeapon = entry["map_weapon"].isBool() && entry["map_weapon"].asBool();
 				kind.builder = className == "builder";
 				kind.commander = className == "commander";
 				kind.structure = className == "factory" || className == "structure" || className == "defence";
@@ -1289,6 +1291,7 @@ private:
 				enemy.building = kind.building;
 				enemy.tech = kind.tech;
 				enemy.range = kind.range;
+				enemy.mapWeapon = kind.mapWeapon;
 				enemy.health = enemy.mobileArmy ? HealthAt(enemyId, 0) : 1.f;
 			}
 			view.enemies.push_back(enemy);
@@ -1309,6 +1312,7 @@ private:
 			enemy.metal = kind.metal;
 			enemy.building = kind.building;
 			enemy.range = kind.range;
+			enemy.mapWeapon = kind.mapWeapon;
 			enemy.ageFrames = stateFrame - seen.until;
 			view.remembered.push_back(enemy);
 		}
