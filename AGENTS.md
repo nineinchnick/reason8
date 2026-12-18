@@ -39,6 +39,13 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   it reviewed by an agent that did not write it, and fix what it finds or list
   it in the description. The library runs inside the game's process, and the
   maintainer cannot read every line.
+- A review comes from a different model than the one that wrote the change:
+  the same model shares the author's blind spots. Passing checks do not
+  replace it.
+- Say in every PR description which model wrote the change and which model
+  reviewed it, each with its effort setting, or that nobody reviewed it. Write
+  it as one plain line, such as `Written by <model>, reviewed by <model>.`
+  This line is the one exception to the rule against attribution above.
 - End a PR description with what to look at: the one or two choices in the
   change that deserve the reviewer's attention.
 - Do refactors (renames, moves, reformatting existing files) in separate
