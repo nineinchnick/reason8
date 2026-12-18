@@ -397,6 +397,7 @@ KINDS: dict[str, tuple[str, ...]] = {
         "max_ms",
     ),
     "general_retreat_inputs": ("moment", "unit", "risk", "inputs"),
+    "general_threat": ("moment", "threat_frame", "own", "x", "z", "metal", "enemies"),
     "slow_retreat": (
         "ms",
         "units_ms",

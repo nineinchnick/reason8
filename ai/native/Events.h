@@ -102,6 +102,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(general_decision, "moment tick kinds clamped army_metal army_units classes orders " \
 		"kept on_the_way reassigned first_orders sent_elsewhere sent_again sent held ms") \
 	KIND(general_inputs, "moment grid enemies remembered") \
+	KIND(general_threat, "moment threat_frame own x z metal enemies") \
 	KIND(general_gesture_resolved, "decision gesture held sent_later replaced gone") \
 	KIND(general_minute, "minute units metal_own_half metal_middle metal_enemy_half class_units class_metal_own_half " \
 		"class_metal_middle class_metal_enemy_half never_ordered never_placed idle_60s decisions ticks events gestures " \
@@ -277,6 +278,21 @@ double WriteMilliseconds();
 
 /* The file, empty when there is none. */
 std::string Path();
+
+/* A threat the general read (`general_threat`): its state frame, the
+ * threat's first event, whether it is the team's own, its place as the size
+ * was measured from it, the metal of the enemy army in sight within reach and
+ * those units. */
+struct GeneralThreat {
+	int moment = 0;
+	int threatFrame = 0;
+	bool own = false;
+	float x = 0.f, z = 0.f;
+	double metal = 0.0;
+	std::vector<int> enemies;
+};
+
+void WriteGeneralThreat(Event& line, const GeneralThreat& threat);
 
 /* For the tests: write into `path` without an engine, as Open would. */
 bool OpenForTest(const std::string& path, std::size_t capBytes);

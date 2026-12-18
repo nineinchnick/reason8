@@ -945,8 +945,21 @@ private:
 			}
 			const bool own = threat.team == Team();
 			Happened(own ? THREAT : ALLY_THREAT, threat.frame, threat.x, threat.z, stateFrame);
-			if (EnemyArmyNear(ListedEnemies(), threat.x, threat.z) >= BIG_METAL) {
+			const ArmyNear around = EnemyArmyNear(ListedEnemies(), threat.x, threat.z, logInputs);
+			if (around.metal >= BIG_METAL) {
 				Happened(BIG, threat.frame, threat.x, threat.z, stateFrame);
+			}
+			if (logInputs) {
+				events::Event line = Event(events::Kind::general_threat);
+				events::WriteGeneralThreat(line, {
+					.moment = stateFrame,
+					.threatFrame = threat.frame,
+					.own = own,
+					.x = threat.x,
+					.z = threat.z,
+					.metal = around.metal,
+					.enemies = around.units,
+				});
 			}
 		}
 		for (const news::Ping& ping : board.pings) {
@@ -976,14 +989,20 @@ private:
 		return Engine()->Unit_getTeam(Id(), unitId) == gaiaTeam || (defId >= 0 && KindOf(defId).critter);
 	}
 
+	struct ArmyNear {
+		double metal = 0.;
+		std::vector<int> units;  // in the order the engine lists them
+	};
+
 	/* The enemy army in the team's sight within THREAT_REACH of a place: a
 	 * threat's size when it opens (reason8.context.army.threat_size). As there,
 	 * a unit counts at its full metal from its creation to its destruction:
-	 * one still being built, a plant's aircraft or a crashing one too. */
-	double EnemyArmyNear(std::span<const int> enemies, float x, float z) const
+	 * one still being built, a plant's aircraft or a crashing one too. The
+	 * units that make it are kept when `withUnits`, for the input log. */
+	ArmyNear EnemyArmyNear(std::span<const int> enemies, float x, float z, bool withUnits) const
 	{
 		const SSkirmishAICallback* engine = Engine();
-		double metal = 0.;
+		ArmyNear found;
 		for (const int enemyId : enemies) {
 			const int defId = engine->Unit_getDef(Id(), enemyId);
 			if (defId < 0 || !InSight(engine, Id(), enemyId) || IsGaia(enemyId, defId)) {
@@ -993,10 +1012,13 @@ private:
 			float position[3];
 			engine->Unit_getPos(Id(), enemyId, position);
 			if ((kind.army || kind.scout) && std::hypot(position[0] - x, position[2] - z) <= THREAT_REACH) {
-				metal += kind.metal;
+				found.metal += kind.metal;
+				if (withUnits) {
+					found.units.push_back(enemyId);
+				}
 			}
 		}
-		return metal;
+		return found;
 	}
 
 	/* The enemy units in sight or on radar now, without those the team saw
