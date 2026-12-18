@@ -10,6 +10,7 @@
 #include "ExternalAI/Interface/AISCommands.h"
 #include "ExternalAI/Interface/AISEvents.h"
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
+#include "ExternalAI/Interface/SSkirmishAILibrary.h"
 #include "Sim/Misc/GlobalConstants.h"
 #include "Sim/Units/CommandAI/CommandQueue.h"
 
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -855,6 +857,41 @@ const SSkirmishAICallback* EngineCallback(int skirmishAIId)
 {
 	const auto found = governors.find(skirmishAIId);
 	return found == governors.end() ? nullptr : found->second->inner;
+}
+
+namespace {
+
+/* A directory or an empty file at the marker's path opens on Linux but holds
+ * no line: neither counts. */
+bool MarkerReadable(const std::string& path)
+{
+	std::ifstream marker(path);
+	std::string line;
+	return static_cast<bool>(std::getline(marker, line));
+}
+
+}  // namespace
+
+bool CheatingOn(int skirmishAIId, bool requested)
+{
+	if (!requested) {
+		return false;
+	}
+	const auto found = governors.find(skirmishAIId);
+	if (found == governors.end()) {
+		return false;  // no folder to read the marker from: Reason8's default
+	}
+	const Governor& governor = *found->second;
+	const char* folder = governor.inner->SkirmishAI_Info_getValueByKey(skirmishAIId, SKIRMISH_AI_PROPERTY_DATA_DIR);
+	if (folder != nullptr && MarkerReadable(std::string(folder) + "/" + CHEATING_MARKER)) {
+		return true;  // BARbLimited: BARb's own play under the limits, as BARb plays it
+	}
+	const std::string text = "the AI option cheating is ignored: Reason8 sees only what its team sees";
+	Log(governor, text);
+	events::Event(skirmishAIId, governor.teamId, governor.inner->Game_getCurrentFrame(skirmishAIId), events::Kind::notice)
+		.Str("code", "cheating_ignored")
+		.Str("text", text);
+	return false;
 }
 
 }  // namespace reason8

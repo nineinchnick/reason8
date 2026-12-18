@@ -211,7 +211,10 @@ order and what each one talks to.
   pass `--army-general MODEL` with the
   [combined export](../research/learned-retreat.md). The default army
   controller remains BARb. `--limits-only` builds `BARbLimited`, stock BARb
-  under the bot's limits, without a policy
+  under the bot's limits, without a policy, and with the marker
+  `reason8/honours_cheating` that lets it take BARb's option `cheating`. A
+  `BARbLimited` folder built before the marker existed ignores the option with
+  the current library until it is built again with `--limits-only`
   ([workflow](workflows.md#exporting-for-the-bot-and-building-it),
   [`policy-file.md`](policy-file.md#in-the-bot)).
 

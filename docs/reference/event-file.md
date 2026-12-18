@@ -178,8 +178,9 @@ The file and the AIs:
 : A message with `code` and `text`. The codes include `no_model`,
   `policy_unreadable`, `no_factory_counts`, `army_off`, `army_missing`,
   `army_unreadable`, `army_control_unknown`, `no_reaction_delays`,
-  `engine_mismatch`, `inputs_on`, `inputs_off` (the AI option `log_inputs`),
-  and the army general's `general_missing`, `general_unknown`,
+  `engine_mismatch`, `cheating_ignored` (BARb's AI option `cheating`, which
+  only BARbLimited takes), `inputs_on`, `inputs_off` (the AI option
+  `log_inputs`), and the army general's `general_missing`, `general_unknown`,
   `general_unreadable`, `general_no_spots`, `general_no_start`,
   `general_no_front`, `general_no_ground`, `general_ground_mismatch`,
   `general_failed`, `general_retreat_unreadable` and `general_retreat_unknown`

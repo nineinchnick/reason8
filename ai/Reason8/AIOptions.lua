@@ -5,6 +5,13 @@
 --                        only copy; the game archive has none for this AI.
 --   profile     = hard   The only profile the variant is built with.
 --
+-- BARb's `cheating`, which shows the AI the whole map, is only in the menu of
+-- BARbLimited (`reason8 bot build --limits-only`), which plays as BARb plays:
+-- the build drops the lines between the two `BARbLimited only` comments for
+-- Reason8, which sees only what its team sees (ADR 0004). Our library takes
+-- the key only in a folder the limits-only build marked, also when a start
+-- script sets it.
+--
 -- These are Reason8's own, read by our BARb library:
 --   command_budget       How the AI keeps to the action budget of ADR 0004.
 --   reaction_delays      Whether idle units wait as long as a player takes
@@ -41,14 +48,16 @@ local options = {
 		desc = 'These settings may be relevant for both CPU usage and AI difficulty.',
 		type = 'section',
 	},
+	-- BARbLimited only: begin
 	{
 		key = 'cheating',
 		name = 'LOS vision',
-		desc = 'Enable global sight. Reason8 is meant to play without it.',
+		desc = 'Enable global sight',
 		type = 'bool',
 		section = 'performance',
 		def = false,
 	},
+	-- BARbLimited only: end
 	{
 		key = 'comm_merge',
 		name = 'Merge neighbour AIs',
