@@ -94,6 +94,7 @@ from reason8.analysis import unit_classes as classes
 from reason8.analysis.player_objectives import _lives
 from reason8.context import policy
 from reason8.context import table as decision_table
+from reason8.context.rebuild_cache import record_chunk
 from reason8.evaluation import breakdown
 from reason8.game.unitdefs import game_unit_defs
 from reason8.game.versions import current_unit_name
@@ -1657,6 +1658,7 @@ def _chunk(path: Path, games: Sequence[dict], settings: dict) -> dict[str, Any]:
         ).write_parquet(staging / f"{name}.parquet")
     (staging / "failed.json").write_text(json.dumps(failed))
     (staging / "sizes.json").write_text(json.dumps(_chunk_sizes(staging)) + "\n")
+    record_chunk(staging, destination=path)
     staging.rename(path)
     return {"games": len(games), "failed": failed, "seconds": time.monotonic() - started}
 
