@@ -161,7 +161,7 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
     found = names(args.suffix)
     decisions, tables = found["decisions"], found["policy"]
     out, cache = found["army"], found["army samples"]
-    classes = data_dir() / army_analysis.OUT / "unit_classes.parquet"
+    classes = army_analysis.prepare_classes(data_dir(), tables)
     inputs = army_inputs(tables, classes)
     if complete(out, inputs, table=True):
         log(f"{out} is complete")
@@ -177,12 +177,7 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
         workers = workers_for("army", args.memory, args.workers)
         log(f"building {out} with {workers} processes")
         army.build(out, data=data_dir(), policy_dir=tables, workers=workers, log=log)
-        # On the first build army.build creates the shared class table itself.
-        current = army_inputs(tables, classes)
-        generated = {}
-        if "classes" not in inputs and "classes" in current:
-            generated["classes"] = current.pop("classes")
-        finish(out, current, generated=generated)
+        finish(out, army_inputs(tables, classes))
     inputs = sample_inputs("army samples", out)
     if complete(cache, inputs, table=False):
         log(f"{cache} is complete")
@@ -259,8 +254,9 @@ def policy_inputs(decisions: Path, states: Path, sample: pl.DataFrame) -> dict[s
 
 def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
     games = pl.read_parquet(tables / "games.parquet", columns=["replay"])
-    inputs = {
+    return {
         "code": _code("army"),
+        "classes": fingerprint([classes], contents=True),
         "policy": fingerprint([tables / MARKER], contents=True),
         "games": fingerprint([clean.dataset_dir() / clean.GAMES_FILE], contents=True),
         "state": _state(
@@ -269,9 +265,6 @@ def army_inputs(tables: Path, classes: Path) -> dict[str, str]:
             ("hits", "events", "damage", "visibility", *army.OUTCOME_TABLES),
         ),
     }
-    if classes.is_file():
-        inputs["classes"] = fingerprint([classes], contents=True)
-    return inputs
 
 
 def sample_inputs(step: str, table: Path) -> dict[str, str]:
