@@ -23,6 +23,13 @@ moments of events by the 5 s stretch they fall in.
 Radar blips stand where radar's error puts them: the engine's error in the game, the
 queries' own error (``radar_error.sql``) in the training, so ``enemy_radar`` differs in
 place where the enemy is on radar only.
+
+The inputs lines also list the enemies of the general's view with their ids. `compare_units`
+joins them with the queries' enemies at the same moments (``enemy_placed`` and
+``view_remembered``) and counts how each side holds a unit: in sight, on radar,
+remembered or not at all. A remembered unit last seen on radar only also stands where
+each side's radar error puts it, so it can fall in another cell without either side
+being wrong.
 """
 
 from __future__ import annotations
@@ -51,6 +58,20 @@ from reason8.context.army_views_sql import set_numbering
 from reason8.headless import tables
 from reason8.paths import data_dir
 
+#: Each enemy as either side holds it at a moment, for `compare_units`.
+UNIT_SCHEMA = {
+    "frame": pl.Int32,
+    "unit_id": pl.Int32,
+    "state": pl.String,
+    "cx": pl.Int32,
+    "cz": pl.Int32,
+    "age": pl.Int32,
+    "moves": pl.Boolean,
+    "army": pl.Boolean,
+    # whether the side knows the unit's type: in sight always, on radar alone never;
+    # null for a remembered unit of an older log, which said nothing of it
+    "typed": pl.Boolean,
+}
 #: The game every table of the check is keyed by.
 MATCH = 0
 #: The library's pings that ask for help (``ai/native/TeamPings.h``).
@@ -194,12 +215,17 @@ def compare_game(
     read = bundle_channels(bundle) if bundle else list(general.CHANNELS)
     with TemporaryDirectory() as temporary:
         built = game.run(Path(temporary), decisions, pings, unclamped)
+    cells = (
+        int(game.teams["map_x"][0]) // training.CELL,
+        int(game.teams["map_z"][0]) // training.CELL,
+    )
     return {
         team: {
             "moments": compare_moments(decisions[team], built["queried"], team),
             "inputs": compare_inputs(
                 logged[team], built["inputs"], built["frames"], team, channels=read
             ),
+            "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
         }
         for team in logged
     }
@@ -436,6 +462,22 @@ class GameTables:
                 resources=self.resources,
             )
             training.run_files(connection, training.KNOWLEDGE_FILES)
+            units = {
+                "enemies": read(
+                    connection,
+                    "select team, frame, unit_id, in_sight, mobile_army, cell.cx as cx, "
+                    "cell.cz as cz from enemy_placed",
+                ),
+                "remembered": read(
+                    connection,
+                    "select remembered.team, remembered.frame, remembered.unit_id, remembered.x, "
+                    "remembered.z, remembered.age, remembered.moves, "
+                    "remembered.class >= 0 as typed, "
+                    "coalesce(remembered.class >= 0 and kind.mobile_army, false) as mobile_army "
+                    "from view_remembered as remembered "
+                    "left join type_kinds as kind on kind.type = remembered.type",
+                ),
+            }
             moments = read(
                 connection,
                 "select moment.team, moment.frame, moment.tick, moment.kinds, army.metal, "
@@ -447,6 +489,7 @@ class GameTables:
                     "queried": queried,
                     "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
                     "frames": moments.select("team", "frame"),
+                    "units": units,
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -469,7 +512,7 @@ class GameTables:
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
-        return {"queried": queried, "inputs": inputs, "frames": frames}
+        return {"queried": queried, "inputs": inputs, "frames": frames, "units": units}
 
 
 def pings_frame(pings: list[dict]) -> pl.DataFrame:
@@ -521,6 +564,212 @@ def compare_moments(decisions: Sequence[Event], queried: pl.DataFrame, team: int
             "first_extra": [live_events[key] for key in extra[:3]],
         },
     }
+
+
+def compare_units(
+    logged: Sequence[Event],
+    units: Mapping[str, pl.DataFrame],
+    frames: pl.DataFrame,
+    team: int,
+    cells: tuple[int, int],
+) -> dict | None:
+    """The library's enemies against the queries', unit by unit, at the moments both
+    have: how each side holds each unit (in sight, on radar, remembered or not at all),
+    over all units and over those either side remembers as structures, whether the two
+    place a unit both see or both remember in the same cell, and by how many frames the
+    remembered ages differ (the library's less the queries'). A unit either side lists
+    twice at a moment is counted under ``duplicates``, by side and as the distinct keys
+    left out (``excluded``), and left out of both sides, so
+    that it pairs with nothing and counts as held by neither; units both hold but class
+    differently, as a structure, by whether they know its type or, where both know it,
+    as army, are counted under ``classes``.
+    ``moments`` counts the moments compared and those only one side has. These are
+    diagnostics: the check's verdict comes from the grids (`comparison_errors`). None
+    for a game whose inputs lines list no enemies."""
+    listed = [event for event in logged if event.enemies is not None]
+    if not listed:
+        return None
+    queried = set(frames.filter(pl.col("team") == team)["frame"].to_list())
+    logged_frames = {int(event.moment) for event in listed}
+    moments = logged_frames & queried
+    mine = _library_units(listed, moments, cells)
+    theirs = _queries_units(units, team, moments, cells)
+    keys = ["frame", "unit_id"]
+    repeated = pl.concat([_repeated(mine), _repeated(theirs)]).unique()
+    # `excluded` counts each key once, also one both sides list twice
+    duplicates = {
+        "library": _duplicates(mine),
+        "queries": _duplicates(theirs),
+        "excluded": repeated.height,
+    }
+    both = mine.join(repeated, on=keys, how="anti").join(
+        theirs.join(repeated, on=keys, how="anti"),
+        on=keys,
+        how="full",
+        coalesce=True,
+        suffix="_queries",
+    )
+    held = both.with_columns(
+        pl.col("state").fill_null("not held"),
+        pl.col("state_queries").fill_null("not held"),
+        # a structure for either side; an enemy in sight or on radar logs no mobility
+        (pl.col("moves").not_() | pl.col("moves_queries").not_())
+        .fill_null(False)
+        .alias("structure"),
+    )
+    same = held.filter(pl.col("state") == pl.col("state_queries"))
+    gaps = same.filter(pl.col("state") == "remembered").select(
+        (pl.col("age") - pl.col("age_queries")).alias("gap")
+    )["gap"]
+    matched = held.filter(pl.col("state") != "not held", pl.col("state_queries") != "not held")
+    # older logs say nothing of the library's knowledge of a remembered unit's type
+    known = matched.filter(pl.col("typed").is_not_null(), pl.col("typed_queries").is_not_null())
+    # army where both know the type; a remembered unit of an older log counts as known
+    typed = matched.filter(pl.col("typed").fill_null(True), pl.col("typed_queries"))
+    return {
+        "moments": {
+            "compared": len(moments),
+            "library_only": len(logged_frames - queried),
+            "queries_only": len(queried - logged_frames),
+        },
+        "states": _states(held),
+        "states_structures": _states(held.filter("structure")),
+        "places": {
+            state: {
+                "units": group.height,
+                "same_cell": group.filter(
+                    (pl.col("cx") == pl.col("cx_queries")) & (pl.col("cz") == pl.col("cz_queries"))
+                ).height,
+            }
+            for state in ("in sight", "remembered")
+            for group in [same.filter(pl.col("state") == state)]
+        },
+        "age_gap": {
+            "units": len(gaps),
+            "equal": int((gaps == 0).sum()),
+            "median": float(gaps.median()) if len(gaps) else None,
+            "quantiles": [float(gaps.quantile(q)) for q in (0.1, 0.9)] if len(gaps) else None,
+        },
+        "duplicates": duplicates,
+        "classes": {
+            "moves_differ": matched.filter(pl.col("moves") != pl.col("moves_queries")).height,
+            "typed_differ": known.filter(pl.col("typed") != pl.col("typed_queries")).height,
+            "army_differ": typed.filter(pl.col("army") != pl.col("army_queries")).height,
+        },
+    }
+
+
+def _library_units(
+    listed: Sequence[Event], moments: set[int], cells: tuple[int, int]
+) -> pl.DataFrame:
+    columns, rows = cells
+    seen = [
+        {
+            "frame": int(event.moment),
+            "unit_id": unit,
+            "state": "in sight" if in_sight else "on radar",
+            "cx": cell_index(x, columns),
+            "cz": cell_index(z, rows),
+            "age": None,
+            "moves": None,
+            "army": bool(army),
+            "typed": bool(in_sight),
+        }
+        for event in listed
+        if int(event.moment) in moments
+        for unit, x, z, in_sight, army in event.enemies
+    ]
+    remembered = [
+        {
+            "frame": int(event.moment),
+            "unit_id": unit,
+            "state": "remembered",
+            "cx": cell_index(x, columns),
+            "cz": cell_index(z, rows),
+            "age": age,
+            "moves": bool(moves),
+            "army": bool(army),
+            "typed": bool(typed[0]) if typed else None,
+        }
+        for event in listed
+        if int(event.moment) in moments
+        for unit, x, z, age, moves, army, *typed in event.remembered or []
+    ]
+    return pl.DataFrame(seen + remembered, schema=UNIT_SCHEMA)
+
+
+def _queries_units(
+    units: Mapping[str, pl.DataFrame], team: int, moments: set[int], cells: tuple[int, int]
+) -> pl.DataFrame:
+    columns, rows = cells
+    at_moments = [pl.col("team") == team, pl.col("frame").is_in(moments)]
+    enemies = (
+        units["enemies"]
+        .filter(*at_moments)
+        .select(
+            "frame",
+            "unit_id",
+            pl.when("in_sight")
+            .then(pl.lit("in sight"))
+            .otherwise(pl.lit("on radar"))
+            .alias("state"),
+            "cx",
+            "cz",
+            pl.lit(None, pl.Int32).alias("age"),
+            pl.lit(None, pl.Boolean).alias("moves"),
+            pl.col("mobile_army").alias("army"),
+            pl.col("in_sight").alias("typed"),
+        )
+    )
+    remembered = (
+        units["remembered"]
+        .filter(*at_moments)
+        .select(
+            "frame",
+            "unit_id",
+            pl.lit("remembered").alias("state"),
+            (pl.col("x") // training.CELL).clip(0, columns - 1).alias("cx"),
+            (pl.col("z") // training.CELL).clip(0, rows - 1).alias("cz"),
+            "age",
+            "moves",
+            pl.col("mobile_army").alias("army"),
+            "typed",
+        )
+    )
+    return pl.concat([part.cast(UNIT_SCHEMA) for part in (enemies, remembered)])
+
+
+def _duplicates(units: pl.DataFrame) -> dict[str, int]:
+    """The units listed more than once at a moment, by the states they are listed in."""
+    repeated = units.filter(pl.len().over("frame", "unit_id") > 1)
+    return {
+        " and ".join(states): count
+        for states, count in repeated.group_by("frame", "unit_id")
+        .agg(pl.col("state").sort())
+        .group_by("state")
+        .len()
+        .sort("state")
+        .iter_rows()
+    }
+
+
+def _repeated(units: pl.DataFrame) -> pl.DataFrame:
+    return units.filter(pl.len().over("frame", "unit_id") > 1).select("frame", "unit_id")
+
+
+def _states(held: pl.DataFrame) -> dict[str, int]:
+    return {
+        f"queries {theirs_state}, library {mine_state}": count
+        for mine_state, theirs_state, count in held.group_by("state", "state_queries")
+        .len()
+        .sort("state_queries", "state")
+        .iter_rows()
+    }
+
+
+def cell_index(coordinate: float, cells: int) -> int:
+    """The cell of a map coordinate, clamped to the map as `cell_of` clamps it."""
+    return min(max(int(coordinate // training.CELL), 0), cells - 1)
 
 
 def compare_inputs(
