@@ -5,7 +5,9 @@
 -- A unit's destination is the last place in its queue while the unit is more than
 -- `arrived_distance` from it, else where the unit stands: a unit the player holds there.
 -- A unit is sent anew when the last place of its queue moves by more than
--- `sent_distance` in the `step_frames` up to the moment.
+-- `sent_distance` in the `step_frames` up to the moment, by an order of the player: a
+-- command the replay holds to the unit (`commanded`) at most `command_frames` before the
+-- change, or its factory's order in the `factory_frames` after it was finished.
 
 create or replace temp table answer_units as
 select
@@ -52,10 +54,31 @@ with changes as (
 )
 
 select unit_id, frame
-from changes
+from changes as change
 where end_x is not null
     and (before_x is null
-        or sqrt((end_x - before_x) ^ 2 + (end_z - before_z) ^ 2) > getvariable('sent_distance'));
+        or sqrt((end_x - before_x) ^ 2 + (end_z - before_z) ^ 2) > getvariable('sent_distance'))
+    and (
+        exists (
+            select 1
+            from read_parquet(getvariable('commanded_file')) as command
+            where command.match_id = getvariable('game') and command.unit_id = change.unit_id
+                and command.frame between change.frame - getvariable('command_frames')
+                    and change.frame
+        )
+        -- the factory's order reaches only the life it made: a transfer keeps the
+        -- finish frame for the new owner, and a unit id can come back for a later unit
+        or exists (
+            select 1
+            from general_lives as life
+            where life.unit_id = change.unit_id
+                and life.from_frame <= life.finished_frame
+                and change.frame >= life.from_frame
+                and change.frame < life.until_frame
+                and change.frame between life.finished_frame
+                    and life.finished_frame::bigint + getvariable('factory_frames')
+        )
+    );
 
 -- Each class's metal per cell where the player had sent it.
 create or replace temp table moment_destinations as

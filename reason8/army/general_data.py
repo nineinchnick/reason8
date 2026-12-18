@@ -97,6 +97,12 @@ ANSWER_SETTINGS = {
     "arrived_distance": 300,
     # the bots' measure of a group order: the queue's last place moved this far
     "sent_distance": 150,
+    # a send is the player's when a command of the replay reached the unit this many
+    # frames before it or less (as many as 30 find the same sends), or when it is the
+    # factory's order within `factory_frames` of the unit being finished; the engine
+    # cycling a patrol, repeat or fight queue sends units with neither behind them
+    "command_frames": 3,
+    "factory_frames": 3 * SECOND,
     # a threat's size at a step: the enemy army in sight this near, as the army table's
     "threat_reach": NEAR_BASE,
 }

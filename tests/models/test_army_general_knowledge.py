@@ -49,7 +49,19 @@ def stepped_game(tmp_path, monkeypatch):
 
 
 def build(
-    tmp_path, monkeypatch, *, steps=False, threats=(), towers=False, handover=False, contacts=False
+    tmp_path,
+    monkeypatch,
+    *,
+    steps=False,
+    threats=(),
+    towers=False,
+    handover=False,
+    contacts=False,
+    cycled=False,
+    patrol_ordered=False,
+    given_unordered=False,
+    command_lag=0,
+    factory_lag=10,
 ):
     """Team 0 (the viewer, ally team 0) with one tank and two new tanks later; team 1
     (ally team 1) with two extractors the viewer saw once and that are destroyed at
@@ -59,7 +71,14 @@ def build(
     at (3600, 3600) and a silo whose missiles strike the whole map at (3600, 600). With
     `handover`, team 0 sends a tank at 1510 and gives it to team 1 at 1530. With
     `contacts`, a tank of team 1 at (2560, 512) is in sight from 100 to 200 and on radar
-    until 800, then on radar only from 1000 to 1100."""
+    until 800, then on radar only from 1000 to 1100. With `cycled`, tank 1's queue moves
+    on at 1620 with no command of the player behind it, as a patrol does. The player's
+    commands reach every other queue change the frame it is made, but that of tank 21,
+    `factory_lag` frames after it is finished at 1600, which is its factory's. With
+    `patrol_ordered`, a command of the player is behind the patrol too; with
+    `given_unordered`, none is behind team 1's first order to tank 20, given to it 20
+    frames after it was finished. The commands reach the queues `command_lag` frames
+    before their changes (after them when negative)."""
     units = [
         (MATCH, 1, "tank", 0, 500, 500, 0, 0, NEVER, True),
         (MATCH, 2, "com", 0, 600, 600, 0, 0, NEVER, True),
@@ -112,10 +131,20 @@ def build(
         (100, 1, 0, "set", None, orders((3000, 500))),
         (1510, 20, 0, "set", None, orders((2500, 2500))),
         (1520, 20, 1, "set", None, orders((3000, 3000))),
-        (1610, 21, 0, "set", None, orders((700, 500))),
+        (1600 + factory_lag, 21, 0, "set", None, orders((700, 500))),
     ]
     if handover:
         queues.append((1510, 25, 0, "set", None, orders((2000, 2000))))
+    if cycled:
+        queues.append((1620, 1, 0, "set", None, orders((500, 3500))))
+    unordered = {(1600 + factory_lag, 21)}
+    unordered |= {(1620, 1)} if not patrol_ordered else set()
+    unordered |= {(1520, 20)} if given_unordered else set()
+    commanded = [
+        (MATCH, unit_id, frame - command_lag)
+        for frame, unit_id, *_ in queues
+        if (frame, unit_id) not in unordered
+    ]
     files = {
         "units_file": write(
             tmp_path / "units.parquet",
@@ -176,6 +205,11 @@ def build(
                 "from_frame": pl.Int32,
                 "until_frame": pl.Int32,
             },
+        ),
+        "commanded_file": write(
+            tmp_path / "commanded.parquet",
+            commanded,
+            {"match_id": pl.Int64, "unit_id": pl.Int32, "frame": pl.Int32},
         ),
         "teams_file": write(
             tmp_path / "teams.parquet",
@@ -474,6 +508,49 @@ def test_a_unit_sent_by_its_previous_owner_is_not_sent_by_the_new_one(tmp_path, 
     # team 1 holds tanks 20 (it sent at 1520), 22 and 25 (team 0 sent it at 1510)
     tables = build(tmp_path, monkeypatch, steps=True, handover=True)
     assert answer(tables, 1650, team=1)["sent_share"] == pytest.approx(1 / 3)
+
+
+def test_a_unit_given_soon_after_it_was_finished_has_no_factorys_order(tmp_path, monkeypatch):
+    # tank 20 is team 1's from 1520, 20 frames after it was finished: its order then is
+    # no factory's, and without a command behind it team 1 sent none of its three tanks
+    tables = build(tmp_path, monkeypatch, steps=True, handover=True, given_unordered=True)
+    assert answer(tables, 1650, team=1)["sent_share"] == 0
+
+
+def test_a_queue_moving_on_without_the_players_order_sends_nothing(tmp_path, monkeypatch):
+    # tank 1's patrol moves on at 1620: still team 0's two tanks, one sent anew (tank 21,
+    # by its factory), as without the patrol
+    tables = build(tmp_path, monkeypatch, steps=True, cycled=True)
+    assert answer(tables, 1650)["sent_share"] == pytest.approx(1 / 2)
+
+
+@pytest.mark.parametrize(("command_lag", "sent_share"), [(3, 1.0), (4, 0.5), (-1, 0.5)])
+def test_a_send_is_the_players_when_their_command_reached_the_unit_just_before(
+    tmp_path, monkeypatch, command_lag, sent_share
+):
+    # tank 1's patrol moves on at 1620 with a command of the player behind it
+    tables = build(
+        tmp_path,
+        monkeypatch,
+        steps=True,
+        cycled=True,
+        patrol_ordered=True,
+        command_lag=command_lag,
+    )
+    assert answer(tables, 1650)["sent_share"] == pytest.approx(sent_share)
+
+
+@pytest.mark.parametrize(("factory_lag", "sent"), [(90, True), (91, False)])
+def test_a_factorys_order_counts_for_three_seconds_after_the_unit_is_finished(
+    tmp_path, monkeypatch, factory_lag, sent
+):
+    tables = build(tmp_path, monkeypatch, steps=True, factory_lag=factory_lag)
+    assert (answer(tables, 1800)["sent_share"] > 0) is sent
+
+
+def test_a_new_units_first_order_is_its_factorys(stepped_game):
+    # tank 21, finished at 1600, has no command of the player behind its order at 1610
+    assert answer(stepped_game, 1650)["sent_share"] > 0
 
 
 def test_a_unit_near_the_end_of_its_queue_is_held_where_it_stands(stepped_game):
