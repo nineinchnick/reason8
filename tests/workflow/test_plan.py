@@ -262,6 +262,8 @@ def test_an_output_on_a_disk_that_is_not_mounted_fails(data, tmp_path, monkeypat
 @pytest.mark.parametrize(("spare_gb", "failed"), [(0.001, False), (-0.001, True)])
 def test_a_disk_must_keep_its_floor_through_the_steps_peaks(data, monkeypatch, spare_gb, failed):
     args, _, _ = data
+    # one disk: where the tests run, the Linux disk's file on /mnt/c would count as a second
+    monkeypatch.setattr(checks, "DISK_FILES", {})
     hosts = checks.Path(plan.default_root() / "hosts.toml")
     hosts.parent.mkdir(parents=True, exist_ok=True)
     floor_path = args.state_dir.parent
