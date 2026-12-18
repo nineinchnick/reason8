@@ -2396,11 +2396,19 @@ private:
 		std::vector<Command>& commands)
 	{
 		CCircuitDef* def = unit->GetCircuitDef();
+		const float radius = def->IsMobile() ? JOB_RADIUS : def->GetBuildDistance() * 0.9f;
+		JobTargetsAround(unit, what, unit->GetPos(circuit->GetLastFrame()), radius, candidates, commands);
+	}
+
+	/* The targets of the job `what` within `radius` of `position` that the unit
+	 * can work on, as JobTargets finds them around the unit. */
+	void JobTargetsAround(CCircuitUnit* unit, const std::string& what, const springai::AIFloat3& position,
+		float radius, std::vector<Candidate>& candidates, std::vector<Command>& commands)
+	{
+		CCircuitDef* def = unit->GetCircuitDef();
 		const bool mobile = def->IsMobile();
 		const int frame = circuit->GetLastFrame();
-		const springai::AIFloat3& position = unit->GetPos(frame);
 		const float buildDistance = def->GetBuildDistance();
-		const float radius = mobile ? JOB_RADIUS : buildDistance * 0.9f;
 		circuit::CTerrainManager* terrain = circuit->GetTerrainManager();
 		auto add = [&](int id, const springai::AIFloat3& at, const std::string& name, Command command) {
 			const bool isFeature = command == Command::RECLAIM || command == Command::RESURRECT;
