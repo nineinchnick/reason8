@@ -15,6 +15,7 @@
 #pragma once
 
 #include "LiveEntities.h"
+#include "SightMap.h"
 
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 
@@ -87,6 +88,16 @@ inline bool InSight(const SSkirmishAICallback* engine, int ai, int unitId)
 inline bool IsGaiaInSight(const SSkirmishAICallback* engine, int ai, int unitId)
 {
 	return engine->Unit_getTeam(ai, unitId) == engine->Game_getTeams(ai) - 1;  // BAR appends Gaia last
+}
+
+/* Whether a unit the team has in sight, of type `defId` and with its middle at
+ * `middleHeight` (Unit_getPos gives the middle), is under water as the engine
+ * decides it for the mod rule requireSonarUnderWater (UnderWater). The radius is
+ * its model's, as UnitDef_getRadius gives it: a script that changed the unit's
+ * radius moves the engine's line and not this one. */
+inline bool IsUnderWater(const SSkirmishAICallback* engine, int ai, int defId, float middleHeight)
+{
+	return UnderWater(middleHeight, engine->UnitDef_getRadius(ai, defId));
 }
 
 }  // namespace reason8

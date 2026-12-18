@@ -16,6 +16,7 @@
 #include "Model.h"
 #include "TeamNews.h"
 #include "TeamPings.h"
+#include "TeamSight.h"
 #include "UnitClasses.h"
 
 #include "CircuitAI.h"
@@ -144,6 +145,8 @@ public:
 		if (!neutralListed) {
 			Log("an alliance goes one way: the army's memory takes in no neutral enemy units");
 		}
+		coverage.Size(
+			static_cast<float>(Engine()->Map_getWidth(Id()) * 8), static_cast<float>(Engine()->Map_getHeight(Id()) * 8));
 		answering = StartModel();
 		if (answering) {
 			eachSecond = network->EachSecond();
@@ -475,6 +478,9 @@ public:
 		// health does not tell sight: a crashing aircraft in sight has less than none
 		const bool sighted = InSight(engine, Id(), enemyId);
 		memory.Seen(enemyId, frame, position[0], position[2], sighted, defId, facts == nullptr || facts->moves);
+		if (sighted && defId >= 0) {
+			memory.SeenUnderWater(enemyId, IsUnderWater(engine, Id(), defId, position[1]));
+		}
 		// a sighting: enemy army entering sight or radar near the team's structures,
 		// when the team knows what it is
 		// on radar only the team does not know it is army (reason8.context.army.SIGHTED_SENSES)
@@ -887,6 +893,9 @@ private:
 				continue;  // a destroyed unit the engine still lists: no enemy any more
 			}
 			memory.Seen(id, frame, position[0], position[2], inSight, defId, facts == nullptr || facts->moves);
+			if (inSight && defId >= 0) {
+				memory.SeenUnderWater(id, IsUnderWater(engine, Id(), defId, position[1]));
+			}
 			radarPlaces[id] = {position[0], position[2]};
 			if (inSight && facts != nullptr && classes.IsArmy(facts->unitClass) && facts->unitClass != classes.scout) {
 				armed.emplace_back(position[0], position[2]);
@@ -906,18 +915,23 @@ private:
 			return;
 		}
 		if (eachSecond || general) {
-			// the game no longer shows a structure gone from a place the team sees
-			// again (the general's remembered buildings, as the army model of state
-			// format 8 has them). BARb refreshes its sight map every 10 frames at best, so a
-			// structure that left sight is looked for only a snapshot later
-			const circuit::CMapManager* sight = circuit->GetMapManager();
-			circuit::CMap* map = circuit->GetMap();
-			const float width = static_cast<float>(circuit::CTerrainManager::GetTerrainWidth());
-			const float height = static_cast<float>(circuit::CTerrainManager::GetTerrainHeight());
-			memory.ForgetGone(frame - SNAPSHOT_FRAMES, [&](float x, float z) {
-				// the sight map is read unchecked: only a place on the map
-				return x >= 0.f && z >= 0.f && x < width && z < height
-					&& sight->IsInLOS(springai::AIFloat3(x, map->GetElevationAt(x, z), z));
+			// a structure gone from a place the team sees again is forgotten (the
+			// general's remembered buildings, as the army model of state format 8 has
+			// them) at the export's coverage sample, as the tables forget one destroyed
+			// out of sight: at the first sample after its death with its square in
+			// sight, and here with the ground it stood on in sight too, and in sonar
+			// for one under water, which the engine shows only there
+			static_assert(SNAPSHOT_FRAMES == general::COVERAGE_FRAMES, "a whole snapshot is a coverage sample");
+			ReadSightMap(engine, Id(), sightMap);
+			const bool sonarUnderWater = engine->Mod_getRequireSonarUnderWater(Id());
+			if (sonarUnderWater) {
+				ReadSonarMap(engine, Id(), sonarMap);
+			}
+			coverage.Sample(frame, SquaresInSight(sightMap, coverage));
+			ForgetGoneInSight(memory, coverage, [this, engine, sonarUnderWater](float x, float z, int defId, bool underWater) {
+				const float half = defId < 0 ? 0.f
+				                             : FootprintHalf(engine->UnitDef_getXSize(Id(), defId), engine->UnitDef_getZSize(Id(), defId));
+				return GroundSeen(sightMap, sonarUnderWater ? &sonarMap : nullptr, x, z, half, underWater);
 			});
 		}
 		if (frame % army::MASSING_STEP == 0 && !armed.empty()) {
@@ -2033,6 +2047,9 @@ private:
 	EnemyMemory memory;
 	bool enemyLeft = false;
 	std::unordered_map<int, std::pair<float, float>> radarPlaces;  // the enemy at the last snapshot
+	general::Coverage coverage;  // the team's sight on the export's grid, at the last whole snapshot
+	SightMap sightMap;           // the engine's, at the last whole snapshot
+	SightMap sonarMap;           // the engine's sonar, at the last whole snapshot
 	std::map<int, ThreatState> states;      // by threat
 	int lastMoment = -1;                    // the frame of the last moment
 	int happenedAt = -1;                    // the first event since that makes the team decide again

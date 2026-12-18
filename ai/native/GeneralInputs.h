@@ -1028,6 +1028,20 @@ public:
 
 	int SampleFrame() const { return sampleFrame; }
 
+	/* Whether the square that holds (x, z) was in sight at the last sample; not
+	 * before the first sample, nor off the grid. */
+	bool InSight(float x, float z) const
+	{
+		if (sampleFrame < 0 || x < 0.f || z < 0.f) {
+			return false;
+		}
+		const int column = static_cast<int>(x) / square, row = static_cast<int>(z) / square;
+		if (column >= columns || row >= rows) {
+			return false;
+		}
+		return seen[static_cast<std::size_t>(row) * columns + column];
+	}
+
 	/* Per cell of the grid at the last sample: the share of its squares in sight, and
 	 * how long ago they were last in sight on average, as a share of UNSEEN_FRAMES (a
 	 * square never seen: one). The squares below the grid's last row are left out, as

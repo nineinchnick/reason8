@@ -24,6 +24,7 @@
 #define REASON8_ARMY_STATE_H
 
 #include "ArmyModel.h"
+#include "GeneralInputs.h"
 #include "LiveEntities.h"
 
 #include <algorithm>
@@ -36,6 +37,7 @@
 #include <numeric>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -589,7 +591,9 @@ public:
 		if (inSight && defId >= 0) {
 			entry.defId = defId;
 			entry.moves = moves;
-			types[unitId] = {defId, moves};
+			Type& type = types[unitId];
+			type.defId = defId;
+			type.moves = moves;
 			return;
 		}
 		if (entry.defId >= 0) {
@@ -599,7 +603,22 @@ public:
 		if (learned != types.end()) {
 			entry.defId = learned->second.defId;
 			entry.moves = learned->second.moves;
+			entry.underWater = learned->second.underWater;
 		}
+	}
+
+	/* Whether `unitId`, in sight as Seen was told, is under water: the engine
+	 * shows such a unit only where sonar covers it too, so where it stood is not
+	 * seen by sight alone (ForgetGone). Kept with the type for radar contacts, and
+	 * set anew at every sighting, since the engine gives the id of a unit that
+	 * died unseen to another. */
+	void SeenUnderWater(int unitId, bool underWater)
+	{
+		const auto entry = entries.find(unitId);
+		if (entry != entries.end()) {
+			entry->second.underWater = underWater;
+		}
+		types[unitId].underWater = underWater;
 	}
 
 	/* The enemies in sight or radar at `frame` are `present`: the others it saw
@@ -651,7 +670,8 @@ public:
 	}
 
 	/* Forgets the remembered structures out of sight since `before` or earlier
-	 * whose place `inSight(x, z)` says the team sees, as the table forgets a
+	 * whose place `inSight(x, z)` (or `inSight(x, z, defId, underWater)`, for a
+	 * rule that needs the ground the structure stands on) says the team sees, as the table forgets a
 	 * structure destroyed out of sight at the first coverage grid of state
 	 * format 8 after its death that has its square in sight. The team cannot
 	 * know of that death and takes the structure for gone, since it is not
@@ -662,7 +682,16 @@ public:
 	{
 		for (auto entry = entries.begin(); entry != entries.end();) {
 			const Entry& seen = entry->second;
-			const bool gone = !seen.visible && !seen.moves && seen.until <= before && inSight(seen.x, seen.z);
+			if (seen.visible || seen.moves || seen.until > before) {
+				entry = std::next(entry);
+				continue;
+			}
+			bool gone = false;
+			if constexpr (std::is_invocable_v<InSight, float, float, int, bool>) {
+				gone = inSight(seen.x, seen.z, seen.defId, seen.underWater);
+			} else {
+				gone = inSight(seen.x, seen.z);
+			}
 			entry = gone ? entries.erase(entry) : std::next(entry);
 		}
 	}
@@ -710,10 +739,12 @@ private:
 		float z = 0.f;
 		int frame = 0;
 		int until = 0;
+		bool underWater = false;  // SeenUnderWater
 	};
 	struct Type {
 		int defId = -1;
 		bool moves = true;
+		bool underWater = false;
 	};
 	std::unordered_map<int, Entry> entries;
 	// the type of each enemy once in sight, kept when its place is forgotten, until the
@@ -725,6 +756,27 @@ private:
 	std::unordered_map<int, Type> types;
 	std::unordered_map<int, int> dying;  // seen destroyed, and perhaps still listed by the engine: the frame
 };
+
+/* Forgets the structures the team finds gone at `coverage`'s last sample, as the
+ * tables do (structures_seen_gone): out of sight before the sample, in a square in
+ * sight at it. The tables know the structure died; the team knows only that it
+ * does not see the structure where it stood, so the ground it stood on must be in
+ * sight too (`groundInSight(x, z, defId, underWater)`, the engine's sight map at
+ * that sample, and its sonar map for a structure under water).
+ * A square's middle in sight does not show the whole square, and the engine gives
+ * an AI an enemy's middle where the export records its base, so the ground is
+ * the structure's whole footprint around the place the team knows. This only
+ * comes near what the team can know: a destroyed structure by the edge of a
+ * square or of what the team sees can be forgotten later than the tables forget
+ * it, and a standing one is forgotten when the team does not see it on ground in
+ * sight, cloaked, stealthy to sonar or jammed under water. */
+template <typename GroundInSight>
+void ForgetGoneInSight(EnemyMemory& memory, const general::Coverage& coverage, GroundInSight groundInSight)
+{
+	memory.ForgetGone(coverage.SampleFrame() - 1, [&coverage, &groundInSight](float x, float z, int defId, bool underWater) {
+		return coverage.InSight(x, z) && groundInSight(x, z, defId, underWater);
+	});
+}
 
 /* The entities of a decision point as the army table's view has them
  * (reason8.context.army_loader.ArmyView), before they are encoded. */

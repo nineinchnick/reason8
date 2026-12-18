@@ -43,6 +43,23 @@ public:
 		return cells[Index(Column(x), Row(z))] > 0;
 	}
 
+	/* Whether every cell under the ground from (x - half, z - half) to (x + half,
+	 * z + half) is in sight. */
+	bool AllInSight(float x, float z, float half) const
+	{
+		if (cells.empty()) {
+			return false;
+		}
+		for (int row = Row(z - half); row <= Row(z + half); ++row) {
+			for (int column = Column(x - half); column <= Column(x + half); ++column) {
+				if (cells[Index(column, row)] <= 0) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
 private:
 	int Column(float x) const { return std::clamp(static_cast<int>(x / cell), 0, columns - 1); }
 
@@ -55,6 +72,35 @@ private:
 	int rows = 0;
 	float cell = 8.f;
 };
+
+/* Half the side of the ground a structure of `xSquares` by `zSquares` engine squares
+ * (8 map units each) could stand on, turned either way: half its longer side, in map
+ * units. */
+inline float FootprintHalf(int xSquares, int zSquares)
+{
+	return static_cast<float>(std::max(xSquares, zSquares) * 4);
+}
+
+/* Whether a unit with its middle at `middleHeight` and of `radius` is under water
+ * as the engine decides it (CSolidObject::UpdatePhysicalState): its top below the
+ * water, whose level the engine keeps at 0 on every map. */
+inline bool UnderWater(float middleHeight, float radius)
+{
+	return middleHeight + radius < 0.f;
+}
+
+/* Whether the team sees the whole ground a structure stood on, `half` around
+ * (x, z): in `sight`, and for one under water in `sonar` too, where the engine
+ * shows a unit under water only (CLosHandler::InLos); `sonar` null when the game
+ * shows units under water by sight alone (requireSonarUnderWater off). BARb's
+ * old test asked for sonar from 40 map units under water at one point. */
+inline bool GroundSeen(const SightMap& sight, const SightMap* sonar, float x, float z, float half, bool underWater)
+{
+	if (!sight.AllInSight(x, z, half)) {
+		return false;
+	}
+	return !underWater || sonar == nullptr || sonar->AllInSight(x, z, half);
+}
 
 /* Which squares of `coverage` the team has in sight, row by row: `sight` at each
  * square's middle, as the export samples them. */

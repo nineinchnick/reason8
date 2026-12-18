@@ -1202,12 +1202,26 @@ The inputs
   ([By the model's state format](#the-entities)) units are placed each second,
   structures in sight have their health, the enemy is followed each second
   (where radar shows a blip and where a remembered enemy was last seen), and a
-  remembered structure is forgotten once the team sees its place without it,
-  looked for at each snapshot in BARb's sight map when it has been out of
-  sight for 5 s or more. The table forgets a structure destroyed out of sight
-  at the first 5 s coverage grid that has its square in sight; the library
-  cannot know of that death, only that the place is in sight and the structure
-  is not, so it also forgets one that stands there cloaked.
+  remembered structure is forgotten once the team sees its place without it.
+  The table forgets a structure destroyed out of sight at the first 5 s sample
+  of the export's coverage grid after its death that has its square in sight,
+  and the library looks at the same samples and squares, read from the
+  engine's sight map. The library cannot know of that death, only that the
+  structure is not where it stood, so it forgets one only when the engine's
+  sight map also shows all the ground it could stand on: its footprint, by its
+  longer side, around the place the library knows. A square's middle in sight
+  does not show the whole square, and the engine gives an AI a structure's
+  middle where the table places it at its base. A destroyed structure by the
+  edge of a square or of what the team sees can therefore be forgotten later
+  than the table forgets it. When the game requires sonar under water, as BAR
+  does, the engine shows a structure under water only where sonar covers it
+  too: its middle plus its radius below the water, with the radius of the
+  unit's model, which a script can change for the engine and not for the
+  library. The library then forgets one it saw under water only when the
+  team's sonar map also covers its footprint. A standing one is still
+  forgotten when it stands there cloaked, stealthy to sonar or under a sonar
+  jammer. The table forgets by sight alone, and under water it can forget a
+  destroyed structure earlier than the library does.
 
 The answer
 : Gestures, one after the other, each one action: an answer drawn from the
