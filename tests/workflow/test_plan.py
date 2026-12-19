@@ -1,6 +1,8 @@
 """Tests for the plan of a build (`reason8.workflow.plan`), on tiny data directories made by
 the rebuild's own steps with their builders replaced (`tests.context.test_rebuild`)."""
 
+import argparse
+import dataclasses
 import os
 import shutil
 from collections import namedtuple
@@ -11,7 +13,7 @@ import pytest
 from reason8.context import rebuild, rebuild_cache
 from reason8.headless import tables as state_tables
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, plan
+from reason8.workflow import cache, checks, plan, rebuild_steps
 from reason8.workflow.records import Action
 from tests import synthetic
 from tests.workflow.conftest import write_state
@@ -526,19 +528,39 @@ RECORD_CASES = {
 def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case):
     """`records.decide` repeats the rules of `rebuild_cache.complete` without its writes;
     this holds the two together, run on copies of one folder."""
-    step, make = RECORD_CASES[case]
+    name, make = RECORD_CASES[case]
     for side in ("plan", "rebuild"):
         make(tmp_path / side / "out")
-    decision = plan.records.decide(step, tmp_path / "plan" / "out", INPUTS)
+    step = _written_to(name, tmp_path / "plan" / "out")
+    decision = plan.records.decide(step, INPUTS)
     try:
+        # the rebuild builds its tables beside their outputs, its samples in them
         reused = rebuild_cache.complete(
-            tmp_path / "rebuild" / "out", INPUTS, table=not step.endswith("samples")
+            tmp_path / "rebuild" / "out", INPUTS, table=name != "army samples"
         )
     except ValueError, OSError:
         expected = {Action.REFUSE}
     else:
         expected = {Action.REUSE} if reused else {Action.RUN, Action.RESUME}
     assert decision.action in expected
+
+
+def _written_to(name, output):
+    """The rebuild's step `name`, writing to `output`."""
+    options = argparse.Namespace(
+        memory=1,
+        workers=1,
+        sample=output / "sample.parquet",
+        state_dir=output / "state",
+        suffix="",
+        inputs=None,
+        only=None,
+    )
+    found = next(
+        step for step in rebuild_steps.declared(options, pl.DataFrame()) if step.name == name
+    )
+    building = output.with_name(output.name + ".building") if found.building_in else None
+    return dataclasses.replace(found, writes=(output,), building_in=building)
 
 
 def test_a_decision_table_of_other_games_is_named(built):
