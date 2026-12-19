@@ -21,14 +21,17 @@ Default paths are under the data directory (``REASON8_DATA_DIR``, or ``data/`` i
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +48,7 @@ from reason8.replays.codes import (
 from reason8.replays.replay import FORMAT
 from reason8.replays.sdfz import GAME_SPEED, RawCommandPacket, read_command_packets_file
 
-PARSER_VERSION = "5.15.1"
+PARSER_VERSION, PARSER_SHA256 = Path(__file__).with_name("parser.pin").read_text().split()
 COMMAND_PACKET_NAMES = ("COMMAND", "AICOMMAND", "AICOMMANDS")
 
 # Packet types we ask the parser for. Everything else (frame/sync/ping noise,
@@ -399,15 +402,32 @@ def default_parser() -> Path:
 
 def parse_replay(parser: Path, replay: Path) -> tuple[dict[str, Any], int]:
     """Parse one replay. Returns the compact document and the size of the parser's JSON."""
+    if parser.parent == Path("."):
+        executable = shutil.which(parser.name)
+        if executable is None:
+            raise FileNotFoundError(f"parser not found on PATH: {parser}")
+        parser = Path(executable).absolute()
+    stat = parser.stat()
+    label = _parser_label(parser, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
     parser_output = run_parser(parser, replay)
     parsed = json.loads(parser_output)
     raw = read_command_packets_file(replay)
     source = {
         "file": replay.name,
         "bytes": replay.stat().st_size,
-        "parser": f"sdfz-demo-parser {PARSER_VERSION}",
+        "parser": label,
     }
     return compact(parsed, raw, source), len(parser_output)
+
+
+@lru_cache
+def _parser_label(parser: Path, device: int, inode: int, changed_ns: int) -> str:
+    # Each worker hashes the executable once unless it changes between replays.
+    with parser.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    if digest == PARSER_SHA256:
+        return f"sdfz-demo-parser {PARSER_VERSION}"
+    return f"custom {parser.name} sha256:{digest}"
 
 
 def parse_into(parser: Path, replay: Path, staging: Path) -> dict[str, Any]:
