@@ -188,6 +188,7 @@ class _Shards:
             order = pool[torch.randperm(len(pool), device=self.device)]
             for begin in range(0, len(order), batch):
                 yield data, order[begin : begin + batch]
+            del data, pool, order
 
 
 def _fit(arguments, device, train_splits, heldout) -> None:
@@ -208,7 +209,11 @@ def _fit(arguments, device, train_splits, heldout) -> None:
         per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
     if first.unit_classes_sha256 != heldout.unit_classes_sha256:
         raise ValueError("Training and held-out unit classes differ")
+    unit_classes_sha256 = first.unit_classes_sha256
     placed_classes = first.class_metal.shape[1]
+    if sharded:
+        # a shard held here would stay on the device beside the one being learned from
+        del first
     channels = input_channels(arguments.without)
     model = general.ArmyOrders(
         arguments.width,
@@ -261,6 +266,8 @@ def _fit(arguments, device, train_splits, heldout) -> None:
             totals += parts.detach().double()
             if done % PROGRESS_BATCHES == 0:
                 _report_progress(epoch, done, arguments.batch, started)
+            # let the shard go before the pass loads the next, so two never share the device
+            del data, moments, parts, loss
         model.eval()
         # sharded, the training games scored are those of the shard last on the device
         sampled = shards.loaded[1] if sharded else first
@@ -274,6 +281,8 @@ def _fit(arguments, device, train_splits, heldout) -> None:
             **_named("heldout", _mean_losses(model, heldout, heldout_pool)),
             "seconds": time.monotonic() - started,
         }
+        if device.type == "cuda":
+            record["device_peak_gb"] = torch.cuda.max_memory_reserved(device) / 1e9
         history.append(record)
         print(json.dumps(record), flush=True)
         if arguments.own_share:
@@ -293,7 +302,7 @@ def _fit(arguments, device, train_splits, heldout) -> None:
         torch.save(
             {
                 "settings": run_settings(
-                    arguments, first, model, placed_classes, channels, epoch + 1
+                    arguments, unit_classes_sha256, model, placed_classes, channels, epoch + 1
                 )
                 | {"train_steps": train_steps, "heldout_steps": len(heldout_pool)},
                 "state": model.state_dict(),
@@ -301,7 +310,9 @@ def _fit(arguments, device, train_splits, heldout) -> None:
             arguments.run / f"model-epoch{epoch + 1}.pt",
         )
     arguments.run.mkdir(parents=True, exist_ok=True)
-    settings = run_settings(arguments, first, model, placed_classes, channels, len(history))
+    settings = run_settings(
+        arguments, unit_classes_sha256, model, placed_classes, channels, len(history)
+    )
     settings |= {"train_steps": train_steps, "heldout_steps": len(heldout_pool)}
     torch.save({"settings": settings, "state": model.state_dict()}, arguments.run / "model.pt")
     (arguments.run / "history.json").write_text(
@@ -330,10 +341,10 @@ def _rose(history: Sequence[dict]) -> bool:
     return total[-1] > min(total[:-1])
 
 
-def run_settings(arguments, train, model, placed_classes, channels, epochs) -> dict:
+def run_settings(arguments, unit_classes_sha256, model, placed_classes, channels, epochs) -> dict:
     return {
         "placed_classes": placed_classes,
-        "unit_classes_sha256": train.unit_classes_sha256,
+        "unit_classes_sha256": unit_classes_sha256,
         "width": arguments.width,
         "blocks": arguments.blocks,
         "epochs": epochs,
