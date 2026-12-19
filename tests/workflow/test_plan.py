@@ -73,6 +73,19 @@ def test_a_changed_earlier_folder_refuses_the_tables_numbered_as_it(data, tmp_pa
         rebuild.run(args)
 
 
+def test_a_missing_earlier_folder_is_named_and_builds_once_it_is_there(data, tmp_path):
+    args, paths, _ = data
+    args.numbering_from = tmp_path / "cache" / "policy_samples_v6-earlier"
+    made = plan.make_plan(args)
+    assert made.failed
+    assert str(args.numbering_from / "manifest.json") in plan.render(made, seconds=0)
+    with pytest.raises(FileNotFoundError, match="no manifest.json of an earlier sample folder"):
+        rebuild.run(args)
+    assert not paths["decisions"].exists()
+    numbered_earlier(tmp_path)
+    build(args)
+
+
 @pytest.mark.parametrize("numbered_first", [True, False], ids=["then without", "then with"])
 def test_plan_and_rebuild_agree_when_the_numbering_is_added_or_dropped(
     data, tmp_path, numbered_first

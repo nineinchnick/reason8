@@ -61,7 +61,10 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
             keeps_record=True,
             building_in=_building(outputs["decisions"]),
             on_unfinished_work=_parts_go_on,
-            required_files=lambda _played: _decisions_need(definition),
+            required_files=lambda _played: [
+                *_decisions_need(definition),
+                *(path for paths in numbering.values() for path in paths),
+            ],
             reads={
                 "code": _CODE,
                 "dependencies": (REPO_ROOT / "uv.lock",),

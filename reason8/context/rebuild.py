@@ -99,6 +99,13 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     found = names(args.suffix)
     decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
     sample = pl.read_parquet(args.sample)
+    if args.numbering_from is not None and not (args.numbering_from / "manifest.json").is_file():
+        # before any record is written: an unfinished record of a missing numbering would
+        # refuse the retry once the folder is found
+        raise FileNotFoundError(
+            f"--numbering-from {args.numbering_from}: no manifest.json of an earlier sample "
+            "folder there"
+        )
     inputs = decision_inputs(args, sample)
     if complete(decisions, inputs, table=True):
         log(f"{decisions} is complete")
