@@ -251,9 +251,35 @@ def through_queue(
 ) -> bool:
     """Adds the rebuild to the job queue as a job of this host, on this commit, and waits
     for it to be done; whether it was."""
+    estimates = [
+        made.estimates[step.name]
+        for step in made.steps
+        if step.keeps_record and step.name in made.estimates
+    ]
+    return queue_and_wait(
+        made,
+        _job_name(args),
+        command,
+        earlier,
+        threads=max((estimate.processes for estimate in estimates), default=1),
+        memory_gb=max((_with_main_process(estimate) for estimate in estimates), default=0.0),
+    )
+
+
+def queue_and_wait(
+    made: Plan,
+    name: str,
+    command: list[str],
+    earlier: Job | None,
+    *,
+    threads: int,
+    memory_gb: float,
+) -> bool:
+    """Adds `command` to the job queue as job `name` of this host, on this commit, and waits
+    for it to be done, or for `earlier`, the same job an earlier run added; whether it was."""
     if made.host is None:
         print(
-            f"no host of {default_root() / 'hosts.toml'} runs here, so the rebuild cannot go "
+            f"no host of {default_root() / 'hosts.toml'} runs here, so job {name} cannot go "
             "through the job queue: give --host, or run it here with --in-place",
             flush=True,
         )
@@ -261,7 +287,7 @@ def through_queue(
     host = load_hosts(default_root() / "hosts.toml")[made.host]
     if not host.is_local:
         print(
-            f"the rebuild reads and writes the data folder of this machine, and host "
+            f"job {name} reads and writes the data folder of this machine, and host "
             f"{made.host} is another one: run it there, or here with --in-place",
             flush=True,
         )
@@ -274,7 +300,6 @@ def through_queue(
         )
         return False
     queue = JobQueue(default_root())
-    name = _job_name(args)
     if earlier is not None:
         if earlier.commit != commit() or earlier.command != _job_command(command):
             print(
@@ -285,17 +310,12 @@ def through_queue(
             return False
         print(f"job {earlier.id} of an earlier run has not ended; waiting for it", flush=True)
         return waiting.wait(queue, earlier.id).done
-    estimates = [
-        made.estimates[step.name]
-        for step in made.steps
-        if step.keeps_record and step.name in made.estimates
-    ]
     job = Job(
         id=new_job_id(name, 0, time.time()),
         name=name,
         command=_job_command(command),
-        threads=max((estimate.processes for estimate in estimates), default=1),
-        memory_gb=max((_with_main_process(estimate) for estimate in estimates), default=0.0),
+        threads=threads,
+        memory_gb=memory_gb,
         hosts=[made.host],
         commit=commit(),
         submitted=round(time.time(), 3),
@@ -309,7 +329,7 @@ def _job_name(args: argparse.Namespace) -> str:
     return f"{JOB_NAME}{args.suffix}"
 
 
-def _unfinished(root: Path) -> Job | None:
+def _unfinished(root: Path, prefix: str = JOB_NAME) -> Job | None:
     """The rebuild an earlier run added that has not ended, as a run stopped while it waited
     leaves it, whatever its suffix: the rebuilds of all suffixes read the one clean games
     table and unit classes. A job is in no folder for a moment while it moves or gets a new
@@ -322,7 +342,7 @@ def _unfinished(root: Path) -> Job | None:
             time.sleep(waiting.MISSING_SECONDS)
         for state in ("queued", "running", "queued"):
             for job in queue.jobs(state):
-                if job.name.startswith(JOB_NAME):
+                if job.name.startswith(prefix):
                     return job
     return None
 
