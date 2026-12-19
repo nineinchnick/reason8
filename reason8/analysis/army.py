@@ -315,6 +315,16 @@ class Game:
             self._army[key] = (lives, *self.places(lives, frame))
         return self._army[key]
 
+    def target_seen(self, life: int, ally_team: int, frame: int) -> str:
+        stretches = (self.sight_unit == self.life_id[life]) & (self.sight_ally == ally_team)
+        stretches &= self.sight_from <= frame
+        now = stretches & (self.sight_until > frame)
+        if (now & self.sight_los).any():
+            return "los"
+        if now.any():
+            return "radar"
+        return "seen_before" if stretches.any() else "never"
+
     def visible_enemies(self, ally_team: int, frame: int) -> tuple:
         """The enemy units in `ally_team`'s sight or radar at `frame` (cached per second):
         life indices, x, z, and whether in sight (not radar only)."""
@@ -690,18 +700,7 @@ def resolve_gestures(
                         target_status[row] = "gaia"
                     else:
                         target_status[row] = "enemy"
-                        rows = (game.sight_unit == target) & (game.sight_ally == ally_team)
-                        rows &= game.sight_from <= state
-                        if not rows.any():
-                            target_seen[row] = "never"
-                        else:
-                            now = rows & (game.sight_until > state)
-                            if (now & game.sight_los).any():
-                                target_seen[row] = "los"
-                            elif now.any():
-                                target_seen[row] = "radar"
-                            else:
-                                target_seen[row] = "seen_before"
+                        target_seen[row] = game.target_seen(life, ally_team, state)
         elif n_params[row] >= 3:
             target_kind[row] = "area" if n_params[row] == 4 and name != "BUILD" else "place"
             tx, tz = place_x[row], place_z[row]
