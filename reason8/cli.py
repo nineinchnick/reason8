@@ -273,6 +273,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 "print what a build would run and reuse, and check it can, changing nothing but "
                 "its cache",
             ),
+            (
+                "run",
+                CommandTarget("reason8.workflow.run"),
+                "build what the plan finds out of date, the rebuild through the job queue",
+            ),
         ],
     ),
     (

@@ -130,6 +130,13 @@ order and what each one talks to.
   fails or the rebuild would stop at a step
   ([workflow](workflows.md#planning-a-build)).
 
+`workflow run`
+: Build what `workflow plan` (same options) finds out of date: clean games
+  here, then `context rebuild` as a job of the queue on this host, waited for
+  through pauses (`--in-place` runs it here). Start nothing and exit with 1
+  when the plan fails a check; say `nothing to do` when everything is built
+  ([workflow](workflows.md#running-a-build)).
+
 `context queues`
 : Count how many of the units the policy and army tables give an order took it
   in their queues (state format 8), and which took it that the tables lack
