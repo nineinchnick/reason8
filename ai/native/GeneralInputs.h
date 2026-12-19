@@ -343,6 +343,82 @@ inline std::optional<MirroredStart> Mirrored(std::string_view map, float width, 
 	return std::nullopt;
 }
 
+/* The pairs of rows and columns of `cost` (rows x columns, finite) with the least total
+ * cost, each row and column in at most one pair: the side with fewer entries is matched
+ * in full (O(N^3) Hungarian assignment). Element `row` is the row's column, -1 for a
+ * row left out; empty when the costs leave no assignment. */
+inline std::vector<int> LeastCostPairs(const std::vector<std::vector<double>>& cost)
+{
+	const std::size_t firstCount = cost.size();
+	const std::size_t secondCount = firstCount == 0 ? 0 : cost.front().size();
+	const bool transposed = firstCount > secondCount;
+	const std::size_t rows = transposed ? secondCount : firstCount;
+	const std::size_t columns = transposed ? firstCount : secondCount;
+	const auto at = [&](std::size_t row, std::size_t column) { return transposed ? cost[column][row] : cost[row][column]; };
+	std::vector<double> rowPotential(rows + 1, 0.);
+	std::vector<double> columnPotential(columns + 1, 0.);
+	std::vector<int> match(columns + 1, 0);
+	std::vector<int> previousColumnByColumn(columns + 1, 0);
+	for (std::size_t row = 1; row <= rows; ++row) {
+		match[0] = static_cast<int>(row);
+		std::size_t currentColumn = 0;
+		std::vector<double> minimumSlack(columns + 1, std::numeric_limits<double>::infinity());
+		std::vector<bool> used(columns + 1, false);
+		do {
+			used[currentColumn] = true;
+			const std::size_t currentRow = static_cast<std::size_t>(match[currentColumn]);
+			double delta = std::numeric_limits<double>::infinity();
+			std::size_t nextColumn = 0;
+			for (std::size_t column = 1; column <= columns; ++column) {
+				if (used[column]) {
+					continue;
+				}
+				const double reducedCost = at(currentRow - 1, column - 1)
+					- rowPotential[currentRow] - columnPotential[column];
+				if (reducedCost < minimumSlack[column]) {
+					minimumSlack[column] = reducedCost;
+					previousColumnByColumn[column] = static_cast<int>(currentColumn);
+				}
+				if (minimumSlack[column] < delta) {
+					delta = minimumSlack[column];
+					nextColumn = column;
+				}
+			}
+			if (!std::isfinite(delta) || nextColumn == 0) {
+				return {};
+			}
+			for (std::size_t column = 0; column <= columns; ++column) {
+				if (used[column]) {
+					rowPotential[static_cast<std::size_t>(match[column])] += delta;
+					columnPotential[column] -= delta;
+				} else {
+					minimumSlack[column] -= delta;
+				}
+			}
+			currentColumn = nextColumn;
+		} while (match[currentColumn] != 0);
+		do {
+			const std::size_t previousColumn = static_cast<std::size_t>(previousColumnByColumn[currentColumn]);
+			match[currentColumn] = match[previousColumn];
+			currentColumn = previousColumn;
+		} while (currentColumn != 0);
+	}
+	std::vector<int> pairs(firstCount, -1);
+	for (std::size_t column = 1; column <= columns; ++column) {
+		if (match[column] <= 0) {
+			continue;
+		}
+		const auto row = static_cast<std::size_t>(match[column] - 1);
+		// a row of the smaller side holds its best column of the other
+		if (transposed) {
+			pairs[column - 1] = static_cast<int>(row);
+		} else {
+			pairs[row] = static_cast<int>(column - 1);
+		}
+	}
+	return pairs;
+}
+
 /* Each team's opponent across the front: the enemy start nearest its mirrored start,
  * paired one to one between the two ally teams with the least total squared distance
  * (reason8.army.general.across_front). Empty with other than two ally teams or on a
@@ -377,75 +453,14 @@ inline std::map<int, int> AcrossFront(std::string_view map, std::span<const Star
 			cost[row][column] = squared;
 		}
 	}
-	// the side with fewer teams is matched in full via O(N^3) Hungarian assignment
-	const bool transposed = first.size() > second.size();
-	const std::size_t rows = transposed ? second.size() : first.size();
-	const std::size_t columns = transposed ? first.size() : second.size();
-	const auto at = [&](std::size_t row, std::size_t column) { return transposed ? cost[column][row] : cost[row][column]; };
-	std::vector<double> rowPotential(rows + 1, 0.);
-	std::vector<double> columnPotential(columns + 1, 0.);
-	std::vector<int> match(columns + 1, 0);
-	std::vector<int> previousColumnByColumn(columns + 1, 0);
-	for (std::size_t row = 1; row <= rows; ++row) {
-		match[0] = static_cast<int>(row);
-		std::size_t currentColumn = 0;
-		std::vector<double> minimumSlack(columns + 1, std::numeric_limits<double>::infinity());
-		std::vector<bool> used(columns + 1, false);
-		do {
-			used[currentColumn] = true;
-			const std::size_t currentRow = static_cast<std::size_t>(match[currentColumn]);
-			double delta = std::numeric_limits<double>::infinity();
-			std::size_t nextColumn = 0;
-			for (std::size_t column = 1; column <= columns; ++column) {
-				if (used[column]) {
-					continue;
-				}
-				const double reducedCost = at(currentRow - 1, column - 1)
-					- rowPotential[currentRow] - columnPotential[column];
-				if (reducedCost < minimumSlack[column]) {
-					minimumSlack[column] = reducedCost;
-					previousColumnByColumn[column] = static_cast<int>(currentColumn);
-				}
-				if (minimumSlack[column] < delta) {
-					delta = minimumSlack[column];
-					nextColumn = column;
-				}
-			}
-			if (!std::isfinite(delta) || nextColumn == 0) {
-				return pairs;
-			}
-			for (std::size_t column = 0; column <= columns; ++column) {
-				if (used[column]) {
-					rowPotential[static_cast<std::size_t>(match[column])] += delta;
-					columnPotential[column] -= delta;
-				} else {
-					minimumSlack[column] -= delta;
-				}
-			}
-			currentColumn = nextColumn;
-		} while (match[currentColumn] != 0);
-		do {
-			const std::size_t previousColumn = static_cast<std::size_t>(previousColumnByColumn[currentColumn]);
-			match[currentColumn] = match[previousColumn];
-			currentColumn = previousColumn;
-		} while (currentColumn != 0);
-	}
-	std::vector<int> best(rows, -1);
-	for (std::size_t column = 1; column <= columns; ++column) {
-		if (match[column] > 0) {
-			best[static_cast<std::size_t>(match[column] - 1)] = static_cast<int>(column - 1);
-		}
-	}
-	for (std::size_t row = 0; row < rows; ++row) {
+	const std::vector<int> best = LeastCostPairs(cost);
+	for (std::size_t row = 0; row < best.size(); ++row) {
 		if (best[row] < 0) {
 			continue;
 		}
-		// a row is a team of the smaller side, its best column one of the other
-		const std::size_t column = static_cast<std::size_t>(best[row]);
-		const Start& one = transposed ? first[column] : first[row];
-		const Start& other = transposed ? second[row] : second[column];
-		pairs[one.team] = other.team;
-		pairs[other.team] = one.team;
+		const Start& other = second[static_cast<std::size_t>(best[row])];
+		pairs[first[row].team] = other.team;
+		pairs[other.team] = first[row].team;
 	}
 	return pairs;
 }
