@@ -263,6 +263,11 @@ evaluation funnel.
 - Report the failed operation and the affected resource. Preserve distinctions
   that change recovery. Share duplicated logic only when callers follow the
   same rule.
+- Declare what is specific to one part in that part, once: what a step is made
+  from, the files it writes, the command that runs it. Shared code asks for it
+  through a small interface and keeps no list of the parts it serves. When
+  adding a part means editing shared code in several places, add the interface
+  first.
 - When order affects a decision, a file or a test, define the order and how to
   break ties. Do not rely on the iteration order of Python sets or C++
   unordered containers. Prefer immutable values when the data should stay
