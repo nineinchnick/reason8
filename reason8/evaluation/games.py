@@ -460,7 +460,7 @@ def _ai_files(folder: Path, digest: Callable[[Path], str]) -> dict[str, str]:
     return files
 
 
-def _installed_content(
+def installed_content(
     engine_dir: Path,
     data_dir: Path,
     game: str,
@@ -553,7 +553,9 @@ def _game_inputs(
     return layout, script, identity
 
 
-def _resume(game_dir: Path, identity: dict) -> dict | None:
+def verified_result(
+    game_dir: Path, identity: dict, *, fields: Sequence[str], measurements: str
+) -> dict | None:
     result_path = game_dir / RESULT_NAME
     if not game_dir.exists() or (game_dir.is_dir() and not any(game_dir.iterdir())):
         return None
@@ -573,13 +575,17 @@ def _resume(game_dir: Path, identity: dict) -> dict | None:
             f"Cannot resume {game_dir}. Changed inputs: {', '.join(changed)}. {advice}"
         )
     if (
-        any(result.get(key) != identity[key] for key in ("map", "seed", "ais"))
+        any(result.get(key) != identity[key] for key in fields)
         or not isinstance(result.get("run"), dict)
         or not isinstance(result.get("ok"), bool)
-        or (result["ok"] and not result.get("teams"))
+        or (result["ok"] and not result.get(measurements))
     ):
         raise SystemExit(f"Inconsistent result in {result_path}. {advice}")
     return result
+
+
+def _resume(game_dir: Path, identity: dict) -> dict | None:
+    return verified_result(game_dir, identity, fields=("map", "seed", "ais"), measurements="teams")
 
 
 def play_game(
@@ -601,7 +607,7 @@ def play_game(
     """Play one game (unless it was played) and measure its teams. `options` are AI options
     of the evaluated AI, whichever ally team it plays in this game."""
     engine_dir = engine_dir or headless_run.find_engine(data_dir, None)
-    content = _installed_content(engine_dir, data_dir, game, map_name, spec.ais)
+    content = installed_content(engine_dir, data_dir, game, map_name, spec.ais)
     if expected_content is not None and content != expected_content:
         raise SystemExit(f"Installed files changed before playing {spec.name}. Use a fresh output.")
     layout, script_text, identity = _game_inputs(
@@ -642,7 +648,7 @@ def play_game(
         target=str(script),
     )
     played = headless_run.play(run_args)
-    if content != _installed_content(engine_dir, data_dir, game, map_name, spec.ais):
+    if content != installed_content(engine_dir, data_dir, game, map_name, spec.ais):
         raise SystemExit(f"Installed files changed while playing {game_dir}. Use a fresh output.")
     result: dict = {
         "identity": identity,
@@ -964,7 +970,7 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
         game_dir = (task.out_dir / spec.name).resolve()
         if game_dir in content_by_game:
             raise SystemExit(f"Multiple games target {game_dir}. Check --seeds and --map.")
-        content = _installed_content(
+        content = installed_content(
             task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
         )
         content_by_game[game_dir] = content
