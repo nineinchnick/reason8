@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import filecmp
+import hashlib
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path
 
 from reason8.replays import sdfz
@@ -188,61 +190,129 @@ def desyncs(infolog: Path) -> tuple[int, int | None]:
     return len(frames), (min(frames) if frames else None)
 
 
-def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None = None) -> dict:
-    data_dir = Path(args.data_dir).resolve()
-    target = Path(args.target).resolve()
-    is_replay = target.suffix.lower() in (".sdfz", ".sdf")
+@dataclass(frozen=True, kw_only=True)
+class LaunchRequest:
+    target: Path
+    data_dir: Path
+    engine_dir: Path
+    run_dir: Path | None
+    keep: bool
+    out: Path | None
+    timeout: float
+    cpu_affinity: Collection[int] | str | None
+    header: sdfz.DemoHeader | None
+    script: str | None
+    widgets: tuple[Path, ...]
+    settings: dict[str, str | int]
 
+    def game_identity(self) -> dict:
+        if self.script is None:
+            raise ValueError("A replay has no launch script")
+        return {
+            "timeout": self.timeout,
+            "script_sha256": hashlib.sha256(self.script.encode()).hexdigest(),
+            "settings": self.settings,
+        }
+
+
+def parse_settings(items: Collection[str]) -> tuple[tuple[str, str], ...]:
+    return tuple((key, value) for key, _, value in (item.partition("=") for item in items))
+
+
+def prepare(
+    target: Path,
+    *,
+    data_dir: Path,
+    engine_dir: Path | None = None,
+    run_dir: Path | None = None,
+    keep: bool = False,
+    out: Path | None = None,
+    timeout: float = 3600,
+    cpu_affinity: Collection[int] | str | None = None,
+    script: str | None = None,
+    variables: Collection[tuple[str, str]] = (),
+    speed: float = 100,
+    threads: int = 0,
+    snapshots: bool = False,
+    snapshot_seconds: float = 5,
+    max_frame: int = 0,
+    extra_widgets: Collection[Path] = (),
+    overrides: Collection[tuple[str, str]] = (),
+) -> LaunchRequest:
+    data_dir = data_dir.resolve()
+    target = target.resolve()
+    is_replay = target.suffix.lower() in (".sdfz", ".sdf")
     header = sdfz.read_header(target) if is_replay else None
-    engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
     if engine_dir is None:
         engine_dir = find_engine(data_dir, header.engine_version if header else None)
-
-    if args.run_dir:
-        run_dir = Path(args.run_dir).resolve()
-        run_dir.mkdir(parents=True, exist_ok=True)
     else:
-        runs = data_dir.parent / "runs"
-        runs.mkdir(parents=True, exist_ok=True)
-        run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+        engine_dir = engine_dir.resolve()
 
     settings = dict(BASE_SETTINGS)
-    widgets = [Path(widget).resolve() for widget in args.widget]
-    if is_replay:
+    widgets = [Path(widget).resolve() for widget in extra_widgets]
+    if header is not None:
         # the replay's own script decides the mod options, so the widget sets the speed
         widgets.append(STATE_WIDGET)
-        settings["Reason8SnapshotFrames"] = int(args.snapshot_seconds * 30) if args.snapshots else 0
-        settings["Reason8Events"] = 1 if args.snapshots else 0
-        settings["Reason8Speed"] = int(args.speed)
-        max_frame = args.max_frame
+        settings["Reason8SnapshotFrames"] = int(snapshot_seconds * 30) if snapshots else 0
+        settings["Reason8Events"] = 1 if snapshots else 0
+        settings["Reason8Speed"] = int(speed)
         if not max_frame and header.frames:
             max_frame = header.frames + 30
         settings["Reason8MaxFrame"] = int(max_frame or 0)
         # a replay is served on UDP port 8452 by default, so a second playback on the
         # same machine dies with "bind: Address already in use"; 0 = any free port
         settings["HostPortDefault"] = 0
-        launch = target
+        script = None
     else:
-        script = target.read_text(encoding="utf-8")
-        for item in args.var:
-            name, _, value = item.partition("=")
+        if script is None:
+            script = target.read_text(encoding="utf-8")
+        for name, value in variables:
             script = script.replace("$" + name, value)
-        if args.speed:
-            script = with_speed(script, args.speed)
-        launch = run_dir / "script.txt"
-        launch.write_text(script, encoding="utf-8")
-        if args.snapshots:
+        if speed:
+            script = with_speed(script, speed)
+        if snapshots:
             # the host spectates; the widget records the game as it is played, and the
             # script's own mod options end it and set its speed
             widgets.append(STATE_WIDGET)
-            settings["Reason8SnapshotFrames"] = int(args.snapshot_seconds * 30)
+            settings["Reason8SnapshotFrames"] = int(snapshot_seconds * 30)
             settings["Reason8Events"] = 1
-    if args.threads:
-        settings["WorkerThreadCount"] = args.threads
-    for item in args.set:
-        key, _, value = item.partition("=")
-        settings[key] = value
+    if threads:
+        settings["WorkerThreadCount"] = threads
+    settings.update(overrides)
 
+    return LaunchRequest(
+        target=target,
+        data_dir=data_dir,
+        engine_dir=engine_dir,
+        run_dir=run_dir.resolve() if run_dir else None,
+        keep=keep,
+        out=out,
+        timeout=timeout,
+        cpu_affinity=cpu_affinity,
+        header=header,
+        script=script,
+        widgets=tuple(widgets),
+        settings=settings,
+    )
+
+
+def play(request: LaunchRequest) -> dict:
+    data_dir = request.data_dir
+    engine_dir = request.engine_dir
+    header = request.header
+    widgets = request.widgets
+    if request.run_dir:
+        run_dir = request.run_dir
+        run_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        runs = data_dir.parent / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+
+    launch = request.target
+    if request.script is not None:
+        launch = run_dir / "script.txt"
+        launch.write_text(request.script, encoding="utf-8")
     if widgets:
         widget_dir = run_dir / "LuaUI" / "Widgets"
         widget_dir.mkdir(parents=True, exist_ok=True)
@@ -253,7 +323,7 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
             config.parent.mkdir(parents=True, exist_ok=True)
             config.write_text(widget_config(widgets), encoding="utf-8")
     (run_dir / "springsettings.cfg").write_text(
-        "".join(f"{key} = {value}\n" for key, value in settings.items()), encoding="utf-8"
+        "".join(f"{key} = {value}\n" for key, value in request.settings.items()), encoding="utf-8"
     )
     # the archive scan of a big pool takes seconds; reuse the shared cache when there is one
     cache = data_dir / "cache"
@@ -275,10 +345,7 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
     environment = {**os.environ, "SPRING_DATADIR": str(data_dir)}
     if windows:
         environment["WSLENV"] = wslenv_with(environment.get("WSLENV", ""), "SPRING_DATADIR/p")
-    requested_affinity = (
-        cpu_affinity if cpu_affinity is not None else getattr(args, "cpu_affinity", None)
-    )
-    target_cpus = None if windows else resolve_cpu_affinity(requested_affinity)
+    target_cpus = None if windows else resolve_cpu_affinity(request.cpu_affinity)
 
     def prepare_engine() -> None:
         if target_cpus:
@@ -298,7 +365,7 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
             preexec_fn=None if windows else prepare_engine,
         )
         peak_threads = 0
-        deadline = start_time + args.timeout
+        deadline = start_time + request.timeout
         while True:
             try:
                 # wait4 gives the child's own CPU time and peak memory
@@ -334,8 +401,8 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
     desync_count, first_desync = desyncs(infolog)
     minutes, widget_seconds = widget_timing(infolog, load_seconds)
     result = {
-        "target": target.name,
-        "kind": "replay" if is_replay else "script",
+        "target": request.target.name,
+        "kind": "replay" if header else "script",
         "engine": engine_dir.name,
         "exit_code": process.returncode,
         "timed_out": timed_out,
@@ -369,14 +436,14 @@ def play(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None
         result["state_bytes"] = state.stat().st_size
     if process.returncode != 0 or frames <= 0:
         result["errors"] = log_errors(infolog) or log_errors(run_dir / "stdout.txt")
-    if args.out and state.is_file():
-        out_path = Path(args.out)
+    if request.out and state.is_file():
+        out_path = request.out
         out_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(state, out_path)
         result["state_file"] = str(out_path.resolve())
     if process.returncode == 0 and not timed_out:
         share_archive_cache(run_dir / "cache", cache)
-    if not args.keep and not args.run_dir:
+    if not request.keep and not request.run_dir:
         shutil.rmtree(run_dir, ignore_errors=True)
         result["run_dir"] = None
     return result
@@ -440,7 +507,7 @@ def stop_windows_engine(run_dir: Path) -> None:
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], check=False)
 
 
-def widget_config(widgets: list[Path]) -> str:
+def widget_config(widgets: Collection[Path]) -> str:
     """BAR's widget handler config (LuaUI/Config/BYAR.lua) with our widgets switched on.
 
     Game versions before late 2026 do not enable a new user widget by itself,
@@ -552,7 +619,25 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, *, cpu_affinity: Collection[int] | str | None = None) -> int:
-    result = play(args, cpu_affinity=cpu_affinity)
+    request = prepare(
+        Path(args.target),
+        data_dir=Path(args.data_dir),
+        engine_dir=Path(args.engine_dir) if args.engine_dir else None,
+        run_dir=Path(args.run_dir) if args.run_dir else None,
+        keep=args.keep,
+        out=Path(args.out) if args.out else None,
+        timeout=args.timeout,
+        cpu_affinity=cpu_affinity if cpu_affinity is not None else args.cpu_affinity,
+        variables=parse_settings(args.var),
+        speed=args.speed,
+        threads=args.threads,
+        snapshots=args.snapshots,
+        snapshot_seconds=args.snapshot_seconds,
+        max_frame=args.max_frame,
+        extra_widgets=tuple(map(Path, args.widget)),
+        overrides=parse_settings(args.set),
+    )
+    result = play(request)
     print(json.dumps(result, indent=1))
     ok = result["exit_code"] == 0 and not result["timed_out"] and not result["desyncs"]
     return 0 if ok else 1

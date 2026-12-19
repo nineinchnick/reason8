@@ -498,6 +498,14 @@ def installed_content(
     }
 
 
+@dataclass(frozen=True, kw_only=True)
+class GameInputs:
+    layout: Layout
+    script: str
+    request: headless_run.LaunchRequest
+    identity: dict
+
+
 def _game_inputs(
     spec: GameSpec,
     *,
@@ -509,7 +517,10 @@ def _game_inputs(
     full_game: bool,
     deathmode: str | None,
     content: dict,
-) -> tuple[Layout, str, dict]:
+    game_dir: Path,
+    data_dir: Path,
+    engine_dir: Path,
+) -> GameInputs:
     layout = team_game_layout(map_name)
     frames = round(minutes * FRAMES_PER_MINUTE)
     mode = deathmode or ("com" if full_game else "neverend")
@@ -528,7 +539,19 @@ def _game_inputs(
         full_game=full_game,
         deathmode=mode,
     )
-    launch = headless_run.with_speed(script, SPEED)
+    request = headless_run.prepare(
+        game_dir / "script.txt",
+        script=script,
+        data_dir=data_dir,
+        engine_dir=engine_dir,
+        run_dir=game_dir / "run",
+        out=game_dir / "state.jsonl",
+        timeout=timeout,
+        speed=SPEED,
+        threads=WORKER_THREADS,
+        snapshots=True,
+        snapshot_seconds=SNAPSHOT_SECONDS,
+    )
     identity = {
         "game": game,
         "map": map_name,
@@ -540,17 +563,10 @@ def _game_inputs(
         "frames": frames,
         "full_game": full_game,
         "deathmode": mode,
-        "timeout": timeout,
-        "script_sha256": hashlib.sha256(launch.encode()).hexdigest(),
-        "settings": {
-            **headless_run.BASE_SETTINGS,
-            "WorkerThreadCount": WORKER_THREADS,
-            "Reason8SnapshotFrames": SNAPSHOT_SECONDS * 30,
-            "Reason8Events": 1,
-        },
+        **request.game_identity(),
         **content,
     }
-    return layout, script, identity
+    return GameInputs(layout=layout, script=script, request=request, identity=identity)
 
 
 def verified_result(
@@ -610,8 +626,12 @@ def play_game(
     content = installed_content(engine_dir, data_dir, game, map_name, spec.ais)
     if expected_content is not None and content != expected_content:
         raise SystemExit(f"Installed files changed before playing {spec.name}. Use a fresh output.")
-    layout, script_text, identity = _game_inputs(
+    game_dir = out_dir / spec.name
+    inputs = _game_inputs(
         spec,
+        game_dir=game_dir,
+        data_dir=data_dir,
+        engine_dir=engine_dir,
         map_name=map_name,
         game=game,
         minutes=minutes,
@@ -621,37 +641,19 @@ def play_game(
         deathmode=deathmode,
         content=content,
     )
-    game_dir = out_dir / spec.name
     result_path = game_dir / RESULT_NAME
-    existing = _resume(game_dir, identity)
+    existing = _resume(game_dir, inputs.identity)
     if existing is not None:
         return existing
     game_dir.mkdir(parents=True, exist_ok=True)
     script = game_dir / "script.txt"
-    script.write_text(script_text, encoding="utf-8")
+    script.write_text(inputs.script, encoding="utf-8")
     state = game_dir / "state.jsonl"
-    run_args = argparse.Namespace(
-        data_dir=str(data_dir),
-        engine_dir=str(engine_dir),
-        run_dir=str(game_dir / "run"),
-        keep=True,
-        speed=SPEED,
-        threads=WORKER_THREADS,
-        timeout=timeout,
-        widget=[],
-        set=[],
-        var=[],
-        snapshots=True,
-        snapshot_seconds=SNAPSHOT_SECONDS,
-        max_frame=0,
-        out=str(state),
-        target=str(script),
-    )
-    played = headless_run.play(run_args)
+    played = headless_run.play(inputs.request)
     if content != installed_content(engine_dir, data_dir, game, map_name, spec.ais):
         raise SystemExit(f"Installed files changed while playing {game_dir}. Use a fresh output.")
     result: dict = {
-        "identity": identity,
+        "identity": inputs.identity,
         "game": spec.name,
         "map": map_name,
         "seed": spec.seed,
@@ -667,7 +669,7 @@ def play_game(
         tables.convert(game_dir / STATE_NAME)
         measures = team_measures(game_dir / STATE_NAME, unit_defs)
         teams = []
-        for team, (ally_team, position) in enumerate(team_positions(layout)):
+        for team, (ally_team, position) in enumerate(team_positions(inputs.layout)):
             if team in measures:
                 teams.append(
                     {
@@ -974,15 +976,18 @@ def _run_tasks(args: argparse.Namespace, data_dir: Path, scheduled: Sequence[Com
             task.engine_dir, data_dir, args.game, spec.map_name, spec.ais, digest
         )
         content_by_game[game_dir] = content
-        _, _, identity = _game_inputs(
+        inputs = _game_inputs(
             spec,
+            game_dir=game_dir,
+            data_dir=data_dir,
+            engine_dir=task.engine_dir,
             map_name=spec.map_name,
             game=args.game,
             options=task.options,
             content=content,
             **timing,
         )
-        existing = _resume(game_dir, identity)
+        existing = _resume(game_dir, inputs.identity)
         if existing is not None:
             resumed[game_dir] = existing
 

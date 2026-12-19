@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import json
 import shutil
 import statistics
@@ -482,6 +481,7 @@ def measure(
 class ScenarioGame:
     folder: Path
     script: str
+    request: headless_run.LaunchRequest
     identity: dict
     existing: dict | None
 
@@ -519,25 +519,7 @@ def play_game(
     script = game_dir / "script.txt"
     script.write_text(task.script, encoding="utf-8")
     state = game_dir / "state.jsonl"
-    played = headless_run.play(
-        argparse.Namespace(
-            data_dir=str(data_dir),
-            engine_dir=str(engine_dir),
-            run_dir=str(run_dir),
-            keep=True,
-            speed=SPEED,
-            threads=WORKER_THREADS,
-            timeout=identity["timeout"],
-            widget=[str(ORDERS_WIDGET)],
-            set=[f"{ORDERS_SETTING}={identity['settings'][ORDERS_SETTING]}"],
-            var=[],
-            snapshots=True,
-            snapshot_seconds=SNAPSHOT_SECONDS,
-            max_frame=0,
-            out=str(state),
-            target=str(script),
-        )
-    )
+    played = headless_run.play(task.request)
     check_install()
     result = {key: identity[key] for key in RESULT_FIELDS}
     result.update(identity=identity, run=played)
@@ -792,9 +774,23 @@ def _prepare_games(
     tasks = []
     for seed in seeds:
         script = scenario_script(scenario, game=args.game, ai=args.ai, seed=seed, options=options)
-        launch = headless_run.with_speed(script, SPEED)
         for repeat in range(1, args.repeats + 1):
             folder = out_dir / f"{seed:03d}-{repeat}"
+            request = headless_run.prepare(
+                folder / "script.txt",
+                script=script,
+                data_dir=data_dir,
+                engine_dir=engine_dir,
+                run_dir=folder / "run",
+                out=folder / "state.jsonl",
+                timeout=args.timeout,
+                speed=SPEED,
+                threads=WORKER_THREADS,
+                snapshots=True,
+                snapshot_seconds=SNAPSHOT_SECONDS,
+                extra_widgets=(ORDERS_WIDGET,),
+                overrides=((ORDERS_SETTING, orders_setting(scenario)),),
+            )
             identity = {
                 "scenario": scenario.name,
                 "game": folder.name,
@@ -803,21 +799,14 @@ def _prepare_games(
                 "options": options,
                 "version": args.game,
                 "map": scenario.map_name,
-                "timeout": args.timeout,
-                "script_sha256": hashlib.sha256(launch.encode()).hexdigest(),
-                "settings": {
-                    **headless_run.BASE_SETTINGS,
-                    "WorkerThreadCount": WORKER_THREADS,
-                    "Reason8SnapshotFrames": SNAPSHOT_SECONDS * FRAMES_PER_SECOND,
-                    "Reason8Events": 1,
-                    ORDERS_SETTING: orders_setting(scenario),
-                },
+                **request.game_identity(),
                 "content": content,
             }
             tasks.append(
                 ScenarioGame(
                     folder=folder,
                     script=script,
+                    request=request,
                     identity=identity,
                     existing=_saved_game(folder, identity),
                 )
