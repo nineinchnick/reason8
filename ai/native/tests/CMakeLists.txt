@@ -39,6 +39,10 @@ function(add_native_test target)
 	add_test(NAME ${target} COMMAND ${target} ${ARG_ARGS} WORKING_DIRECTORY "${OUTPUT_DIR}")
 endfunction()
 
+if(NOT WIN32)
+	add_test(NAME test_onnxruntime COMMAND bash "${CMAKE_CURRENT_LIST_DIR}/test_onnxruntime.sh")
+endif()
+
 add_native_test(test_budget)
 add_native_test(test_next_order USES_JSON)
 add_native_test(test_own_orders)
