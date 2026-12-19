@@ -10,6 +10,9 @@ memory_floor_gb = 8
 # file fills up, so that drive is watched too.
 disk_floor_gb = { "/" = 50, "/mnt/c" = 25 }
 disk_stop_gb = { "/" = 20, "/mnt/c" = 10 }
+# the file each WSL disk lives in: what the plan writes on it counts on the Windows drive
+# only as far as the file can still grow
+disk_files = { "/" = "/mnt/c/WSL/Ubuntu/ext4.vhdx" }
 gpu = true
 nvidia_smi = "/usr/lib/wsl/lib/nvidia-smi"
 work_directory = "~/src/reason8/data/jobs-work"

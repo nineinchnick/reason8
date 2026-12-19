@@ -548,8 +548,10 @@ It exits with 1, naming what failed, when:
   the largest `disk_floor_gb` or `disk_stop_gb` in `data/jobs/hosts.toml` of
   the paths on that disk, for the local host or `--host`. A path with a floor
   that cannot be found fails too. A table is written into its `.building`
-  folder and the policy samples' saved steps into `data/scratch`. What is
-  written on `/` counts on `/mnt/c` too, where the Linux disk's file grows;
+  folder and the policy samples' saved steps into `data/scratch`. A disk whose
+  file system is a file on another drive, named in the host's `disk_files`,
+  charges that drive only with what the file can still grow, up to the file
+  system's size: deleting files never shrinks it;
 - `context rebuild` would refuse a step. Besides the records it checks what
   the rebuild checks before a step: the unit classes of the army table, the
   players and saved steps of the policy samples, and the targets of the army

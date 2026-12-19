@@ -322,8 +322,6 @@ def test_an_output_on_a_disk_that_is_not_mounted_fails(data, tmp_path, monkeypat
 @pytest.mark.parametrize(("spare_gb", "failed"), [(0.001, False), (-0.001, True)])
 def test_a_disk_must_keep_its_floor_through_the_steps_peaks(data, monkeypatch, spare_gb, failed):
     args, _, _ = data
-    # one disk: where the tests run, the Linux disk's file on /mnt/c would count as a second
-    monkeypatch.setattr(checks, "DISK_FILES", {})
     hosts = checks.Path(plan.default_root() / "hosts.toml")
     hosts.parent.mkdir(parents=True, exist_ok=True)
     floor_path = args.state_dir.parent
@@ -342,25 +340,39 @@ def test_a_disk_must_keep_its_floor_through_the_steps_peaks(data, monkeypatch, s
     assert "during the army samples" in disk.detail
 
 
-def test_writes_on_the_linux_disk_count_against_the_drive_of_its_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("file_gb", "drive_lowest_gb"),
+    [(0, 20), (196, 26), (200, 30), (205, 30)],
+    ids=["file that can grow", "file near its size", "file at its size", "file above it"],
+)
+def test_writes_on_the_linux_disk_count_on_the_drive_as_far_as_its_file_grows(
+    tmp_path, monkeypatch, file_gb, drive_lowest_gb
+):
     linux, drive = tmp_path / "linux", tmp_path / "drive"
     linux.mkdir()
     drive.mkdir()
-    real_ismount = os.path.ismount
-    monkeypatch.setattr(
-        checks.os.path, "ismount", lambda path: path in (linux, drive) or real_ismount(path)
+    disk_file = drive / "ext4.vhdx"
+    disk_file.write_bytes(b"")
+    os.truncate(disk_file, file_gb * GB)
+    mounted_at(monkeypatch, linux, drive)
+    usage = {linux: Usage(200 * GB, 0, 100 * GB), drive: Usage(0, 0, 30 * GB)}
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: usage[path])
+    host = checks.Host(
+        name="here",
+        disk_floor_gb={str(linux): 50, str(drive): 25},
+        disk_files={str(linux): str(disk_file)},
     )
-    monkeypatch.setattr(checks, "DISK_FILES", {linux: drive})
-    free = {linux: 100 * GB, drive: 30 * GB}
-    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, free[path]))
-    host = checks.Host(name="here", disk_floor_gb={str(linux): 50, str(drive): 25})
-    writes = [checks.Write(step="table", target=linux / "table", peak_gb=10, size_gb=6)]
+    writes = [
+        checks.Write(step="table", target=linux / "table", peak_gb=10, size_gb=6),
+        checks.Write(step="samples", target=linux / "samples", peak_gb=0, size_gb=0),
+    ]
     found = {check.subject: check for check in checks.disks(writes, host)}
     assert not found[f"disk {linux}"].failed
-    assert found[f"disk {drive}"].failed
-    assert found[f"disk {drive}"].detail == (
-        "20 GB free at the lowest, during the table; floor 25 GB"
-    )
+    assert found[f"disk {drive}"].detail.startswith(f"{drive_lowest_gb} GB free at the lowest")
+    assert found[f"disk {drive}"].failed is (drive_lowest_gb < 25)
+    # with no disk file named, the drive is not charged
+    without = checks.Host(name="here", disk_floor_gb=host.disk_floor_gb)
+    assert f"disk {drive}" not in {check.subject for check in checks.disks(writes, without)}
 
 
 def test_planning_an_interrupted_policy_samples_build_writes_no_marker(built, tmp_path):

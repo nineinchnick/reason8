@@ -18,9 +18,6 @@ from reason8.jobs.hosts import Host
 #: Folders that are disks of their own, mounted by hand: a write into one that is not
 #: mounted lands on the disk under it.
 SEPARATE_DISKS = (Path("/mnt/wsl/reason8-data"),)
-#: Under WSL the Linux disk is a file on a Windows drive, which grows as the disk fills:
-#: what is written on "/" takes room on "/mnt/c" too.
-DISK_FILES = {Path("/"): Path("/mnt/c")}
 GB = 1024**3
 
 
@@ -116,19 +113,31 @@ def disks(writes: list[Write], host: Host | None) -> list[Check]:
     """Whether each disk keeps its host's floor while the steps run in order: the steps
     before leave their size, the running one holds its peak."""
     floors, checks = _floors(host)
+    files = _disk_files(host)
     left: dict[Path, float] = {}
     unknown: dict[Path, list[str]] = {}
     lowest: dict[Path, tuple[float, str]] = {}
+    # what each disk file can still grow: a file at its full size takes nothing more
+    growth: dict[Path, float] = {}
     for write in writes:
-        for disk in _disks_of(write.target):
-            free = left.setdefault(disk, shutil.disk_usage(disk).free / GB)
-            if write.peak_gb is None:
-                unknown.setdefault(disk, []).append(write.step)
+        disk = _mount_point(write.target.resolve())
+        size = write.size_gb if write.size_gb is not None else write.peak_gb
+        charges = [(disk, write.peak_gb, size, write.freed_gb)]
+        if disk in files and write.peak_gb is not None and size is not None:
+            room = growth.setdefault(disk, _growth_gb(disk, files[disk]))
+            # deleting on the Linux disk does not shrink its file
+            charges.append(
+                (_mount_point(files[disk]), min(write.peak_gb, room), min(size, room), 0)
+            )
+            growth[disk] = room - min(size, room)
+        for found, peak_gb, size_gb, freed_gb in charges:
+            free = left.setdefault(found, shutil.disk_usage(found).free / GB)
+            if peak_gb is None or size_gb is None:
+                unknown.setdefault(found, []).append(write.step)
                 continue
-            if disk not in lowest or free - write.peak_gb < lowest[disk][0]:
-                lowest[disk] = (free - write.peak_gb, write.step)
-            size = write.size_gb if write.size_gb is not None else write.peak_gb
-            left[disk] = free - size + write.freed_gb
+            if found not in lowest or free - peak_gb < lowest[found][0]:
+                lowest[found] = (free - peak_gb, write.step)
+            left[found] = free - size_gb + freed_gb
     for disk, (free_gb, step) in sorted(lowest.items()):
         floor = floors.get(disk, 0.0)
         detail = f"{free_gb:.0f} GB free at the lowest, during the {step}; floor {floor:.0f} GB"
@@ -171,14 +180,24 @@ def _floors(host: Host | None) -> tuple[dict[Path, float], list[Check]]:
     return floors, unavailable
 
 
-def _disks_of(target: Path) -> list[Path]:
-    """The disks a write to `target` takes room on, links followed."""
-    disk = _mount_point(target.resolve())
-    found = [disk]
-    holder = DISK_FILES.get(disk)
-    if holder is not None and holder.exists() and _mount_point(holder) != disk:
-        found.append(_mount_point(holder))
-    return found
+def _disk_files(host: Host | None) -> dict[Path, Path]:
+    """The disks whose file system is a file on another disk (`disk_files` of the host), by
+    their mount point."""
+    if host is None:
+        return {}
+    return {
+        _mount_point(Path(disk).expanduser()): Path(file).expanduser()
+        for disk, file in sorted(host.disk_files.items())
+    }
+
+
+def _growth_gb(disk: Path, file: Path) -> float:
+    """How much the file holding `disk` can still grow: up to the file system's size."""
+    try:
+        held = file.stat().st_size
+    except FileNotFoundError:
+        return 0.0
+    return max(0.0, (shutil.disk_usage(disk).total - held) / GB)
 
 
 def _mount_point(path: Path) -> Path:
