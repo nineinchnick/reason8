@@ -73,6 +73,7 @@ uv run reason8 jobs pause fractal   # before playing on Fractal; resume it after
 uv run reason8 jobs status      # host health and progress by batch
 uv run reason8 jobs status -v   # individual jobs, attempts, PIDs and full failure IDs
 uv run reason8 jobs collect orb   # before the MacBook leaves: its finished outputs come now
+uv run reason8 jobs wait JOB    # until it is done (exit 0) or failed (exit 1), through pauses
 ```
 
 `jobs status` puts higher priorities first. Each running batch gets one row

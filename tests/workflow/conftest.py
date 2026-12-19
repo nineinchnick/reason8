@@ -5,8 +5,11 @@ import polars as pl
 import pytest
 
 from reason8.context import rebuild
+from reason8.context import table as decision_table
 from reason8.headless import tables as state_tables
+from reason8.openings import clean_games_step
 from reason8.replays import tables as replay_tables
+from reason8.workflow import steps
 from tests import synthetic
 from tests.bot.test_build import write_rapid_package
 from tests.context.test_rebuild import pipeline  # noqa: F401  (a fixture)
@@ -42,6 +45,8 @@ def built(data):
     args, paths, calls = data
     assert rebuild.run(args) == 0
     calls.clear()
+    clean_games = clean_games_step.declared(args.state_dir, decision_table.state_dir())
+    steps.remember(clean_games.output, steps.fingerprints_of(clean_games))
     return args, paths, calls
 
 

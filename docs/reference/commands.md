@@ -53,7 +53,7 @@ order and what each one talks to.
   ([reference](cloud.md),
   [ADR 0013](../decisions/0013-re-simulate-in-bulk-on-spot-instances.md)).
 
-`jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|collect|set-collect|logs|dispatch`
+`jobs add|status|pause|resume|rebalance|reprioritize|cancel|retry|wait|collect|set-collect|logs|dispatch`
 : The job queue on Fractal: add a job or a batch of them (`--each`,
   `--each-line FILE`, `--count N`), with what it needs (`--threads`,
   `--memory-gb`, `--engines`, `--gpu`, `--host`, `--commit`, `--result`), what
@@ -65,8 +65,9 @@ order and what each one talks to.
   their copies included, and resume them, with `--reason` and `--by` (agents
   give both); move queued jobs from paused or named hosts to a resumed host
   with [`rebalance`](machines.md#moving-queued-jobs); change the priority of
-  jobs by name pattern; cancel or retry jobs; collect outputs now (all, a host
-  or named jobs), recover listed files from failed jobs
+  jobs by name pattern; cancel or retry jobs; wait until jobs are done or
+  failed, through pauses (exit 1 on a failure); collect outputs now (all, a
+  host or named jobs), recover listed files from failed jobs
   (`--collect-on-failure` on `add` or `set-collect`) and declare what to
   collect for jobs already added; show a job's output; run the dispatcher
   ([reference](machines.md#the-job-queue)).
@@ -128,6 +129,13 @@ order and what each one talks to.
   disk's mount and the host's disk floors (`--host`). Exit with 1 when a check
   fails or the rebuild would stop at a step
   ([workflow](workflows.md#planning-a-build)).
+
+`workflow run`
+: Build what `workflow plan` (same options) finds out of date: clean games
+  here, then `context rebuild` as a job of the queue on this host, waited for
+  through pauses (`--in-place` runs it here). Start nothing and exit with 1
+  when the plan fails a check; say `nothing to do` when everything is built
+  ([workflow](workflows.md#running-a-build)).
 
 `context queues`
 : Count how many of the units the policy and army tables give an order took it

@@ -1,6 +1,8 @@
 """Tests for the plan of a build (`reason8.workflow.plan`), on tiny data directories made by
 the rebuild's own steps with their builders replaced (`tests.context.test_rebuild`)."""
 
+import argparse
+import dataclasses
 import os
 import shutil
 from collections import namedtuple
@@ -11,7 +13,7 @@ import pytest
 from reason8.context import rebuild, rebuild_cache
 from reason8.headless import tables as state_tables
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, plan
+from reason8.workflow import cache, checks, plan, rebuild_steps
 from reason8.workflow.records import Action
 from tests import synthetic
 from tests.workflow.conftest import write_state
@@ -379,6 +381,26 @@ def test_the_army_state_is_checked_where_the_army_reads_it(data, tmp_path):
     assert not failures(plan.make_plan(args))
 
 
+def test_the_army_state_is_checked_for_the_same_games_not_as_many(data, tmp_path):
+    args, _, _ = data
+    games = pl.read_parquet(args.sample)
+    extra = games.with_columns(
+        match_id=pl.lit(8, games.schema["match_id"]), replay_file_name=pl.lit("other.sdfz")
+    )
+    pl.concat([games, extra]).write_parquet(args.sample)
+    other = tmp_path / "trial-state"
+    shutil.copytree(args.state_dir, other)
+    shutil.rmtree(args.state_dir)
+    write_state(args.state_dir, "other", game="Selected")
+    args.state_dir = other
+    assert (
+        f"army state {tmp_path / 'state-v8'}: 1 of the games re-simulated in {other} "
+        "have no state here, where the army table reads it"
+    ) in failures(plan.make_plan(args))
+    args.only = "policy"
+    assert not [problem for problem in failures(plan.make_plan(args)) if "army" in problem]
+
+
 def test_only_policy_does_not_need_the_army_disk(data, tmp_path, monkeypatch):
     args, paths, _ = data
     args.only = "policy"
@@ -506,19 +528,39 @@ RECORD_CASES = {
 def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case):
     """`records.decide` repeats the rules of `rebuild_cache.complete` without its writes;
     this holds the two together, run on copies of one folder."""
-    step, make = RECORD_CASES[case]
+    name, make = RECORD_CASES[case]
     for side in ("plan", "rebuild"):
         make(tmp_path / side / "out")
-    decision = plan.records.decide(step, tmp_path / "plan" / "out", INPUTS)
+    step = _written_to(name, tmp_path / "plan" / "out")
+    decision = plan.records.decide(step, INPUTS)
     try:
+        # the rebuild builds its tables beside their outputs, its samples in them
         reused = rebuild_cache.complete(
-            tmp_path / "rebuild" / "out", INPUTS, table=not step.endswith("samples")
+            tmp_path / "rebuild" / "out", INPUTS, table=name != "army samples"
         )
     except ValueError, OSError:
         expected = {Action.REFUSE}
     else:
         expected = {Action.REUSE} if reused else {Action.RUN, Action.RESUME}
     assert decision.action in expected
+
+
+def _written_to(name, output):
+    """The rebuild's step `name`, writing to `output`."""
+    options = argparse.Namespace(
+        memory=1,
+        workers=1,
+        sample=output / "sample.parquet",
+        state_dir=output / "state",
+        suffix="",
+        inputs=None,
+        only=None,
+    )
+    found = next(
+        step for step in rebuild_steps.declared(options, pl.DataFrame()) if step.name == name
+    )
+    building = output.with_name(output.name + ".building") if found.building_in else None
+    return dataclasses.replace(found, writes=(output,), building_in=building)
 
 
 def test_a_decision_table_of_other_games_is_named(built):

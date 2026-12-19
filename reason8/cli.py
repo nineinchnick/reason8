@@ -160,6 +160,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
             ),
             ("cancel", CommandTarget("reason8.jobs.cancel"), "cancel queued or running jobs"),
             (
+                "wait",
+                CommandTarget("reason8.jobs.wait"),
+                "wait until jobs are done or failed, saying where they are",
+            ),
+            (
                 "retry",
                 CommandTarget("reason8.jobs.cancel", run="run_retry", doc_attr="run_retry"),
                 "put failed jobs back in the queue",
@@ -267,6 +272,11 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 CommandTarget("reason8.workflow.plan"),
                 "print what a build would run and reuse, and check it can, changing nothing but "
                 "its cache",
+            ),
+            (
+                "run",
+                CommandTarget("reason8.workflow.run"),
+                "build what the plan finds out of date, the rebuild through the job queue",
             ),
         ],
     ),

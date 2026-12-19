@@ -424,14 +424,29 @@ On 60 games the five steps took 25 minutes, each with one or two processes.
 ## Planning a build
 
 Before a rebuild, and to see what a finished build would redo.
-`reason8 workflow plan` takes the options of `context rebuild` and plans that
-run, then the steps after it up to the bot folder. It changes nothing but its
-own cache.
+
+A step's record is a small file next to its output. It says what the output
+was made from: a hash of the step's code, of its settings and of each input,
+and the names, sizes and times of the files the step left. A step whose record
+still matches is reused. `context rebuild` writes the records of its steps
+itself (`rebuild.json`). For clean games the workflow writes `workflow.json`
+around `reason8 clean-games --state-only`, which writes none. It removes the
+old record before the command starts and writes the new one after the command
+succeeded, so a step stopped halfway has no record. A record holds hashes of
+the inputs, not the inputs. It cannot notice a change that leaves a file's
+size and times as they were, or an input the step reads that its record does
+not name. `reason8 workflow plan` takes the options of `context rebuild` and
+plans that run, then the steps after it up to the bot folder. It changes
+nothing but its own cache.
 
 ```sh
 uv run reason8 workflow plan --memory 19 --workers 6
 uv run reason8 workflow plan --sample games.parquet --suffix=-sample   # a trial
 ```
+
+Under each step the plan lists what each of its inputs reads, from what the
+step declares about itself (`reason8/workflow/steps.py`). For a tracked step
+these are the inputs its record holds, so the plan shows what it compares.
 
 Each step is `reuse`, `run`, `resume` or `refuse`, with the reason: which
 recorded input changed, or which leftover is in the way. `refuse` means that
@@ -442,9 +457,25 @@ fingerprints of the inputs. Of the tables it reads only small files: the
 games' `game` tables and the lists of games and players. With everything built
 and nothing changed it ends with `nothing to do`. If the decision table was
 made for other games than `--sample` names, a line under it says how many it
-shares with the sample. The steps after the samples (trainings, health report,
-exports, bot build) record no inputs yet. They are listed as
-`not tracked yet`, with their commands and what they read and write.
+shares with the sample.
+
+Clean games is reused while its code, the unit classes, the events tables of
+the re-simulated games and its own files are as recorded. A table without a
+record yet runs once, which takes minutes: it is built, not adopted. Without
+the unit classes, which the rebuild makes from the policy table, it waits: the
+next plan after the rebuild runs it. When clean games runs again, the steps
+after it are reused only if its files came out byte for byte as before, since
+the rebuild's records hold the content of those files. Otherwise they are
+refused until moved aside, like any step whose inputs changed. The steps after
+the samples (trainings, health report, exports, bot build) record no inputs
+yet. They are listed as `not tracked yet`, with their commands and what they
+read and write.
+
+The rebuild makes the unit classes that clean games needs only after the
+policy samples, and the policy samples need every game's state checked by
+clean games. With no unit classes yet, newly re-simulated games therefore
+would stop the build at the policy samples, after the tables before them. The
+plan refuses then, with the number of such games and one of them.
 
 For each step to build, it gives the processes `--memory` allows, the time,
 the memory, the most disk the step holds at once and what it leaves. A refused
@@ -499,6 +530,81 @@ It exits with 1, naming what failed, when:
 
 A resumed step counts its whole size again, so the disk check is on the safe
 side then.
+
+## Running a build
+
+`reason8 workflow run` takes the options of `workflow plan`, makes the same
+plan and builds what it finds out of date. When the plan fails a check it
+starts nothing and exits with 1. With nothing to do it says so in seconds,
+from the plan's cache.
+
+```sh
+uv run reason8 workflow run --memory 19 --workers 6             # the rebuild through the queue
+uv run reason8 workflow run --memory 19 --workers 6 --in-place  # the rebuild here
+```
+
+It runs the steps with [doit](https://pydoit.org/), each only when a fresh
+plan still finds it out of date, and keeps doit's own file in
+`data/cache/workflow-run/`. The records decide, not that file.
+
+Clean games runs here
+: `clean-games --state-only` takes minutes. The run takes the fingerprints of
+  its inputs, removes the old record, and writes the new one after the command
+  succeeded. An events table that changes while it runs therefore makes the
+  next plan run it again. The command removes the old table just before it
+  renames the new one into place. A run killed between the two loses the
+  table, and the next plan refuses until `reason8 clean-games` builds it in
+  full.
+
+The rebuild goes through the job queue
+: `context rebuild` takes hours. The run adds it as one job for this machine,
+  on the commit checked out, and waits for it as `reason8 jobs wait` does. A
+  pause of the host stops the job and the queue starts it again, and the
+  rebuild goes on from the steps it finished. A pause fails the build in one
+  case: between a table's final rename and the record the rebuild writes after
+  it. The next attempt then refuses the table until it is moved aside. The job
+  asks for the most processes and memory of the steps the plan builds. It runs
+  the committed code, so the run refuses while a tracked file differs from it.
+  It also refuses a `--host` that is another machine: the plan checked this
+  machine's data folder. A run started again while its job has not ended waits
+  for that job instead of adding another, if it runs the same commit and
+  command. It waits before any step runs, since clean games changes what the
+  rebuild reads, and refuses for a job of another commit or command, also one
+  of another `--suffix`: all suffixes read one clean games table. `--in-place`
+  runs the rebuild here instead, and refuses while such a job has not ended,
+  since that job does not hold the run's lock.
+
+One run at a time
+: The run holds a lock in `data/cache/workflow-run/` while it lasts, and the
+  steps it started inherit it. Killing the run leaves a step in place running,
+  and the next run refuses until that step has ended too, so two never write
+  the same table.
+
+After the steps ran it plans again, up to three times. It ends with 0 when a
+plan finds nothing left to do, and with 1 when a step failed or work is still
+left after three rounds. Clean games stopped halfway, even by killing the run,
+leaves no record, so the next run builds it again. With `--only policy` the
+rebuild makes no unit classes, so without them clean games stays left out and
+the run still ends with `nothing to do`.
+
+### Tracking another step
+
+A step is a `Step` (`reason8/workflow/steps.py`), declared in the package that
+makes it, as clean games is in `reason8/openings/clean_games_step.py`. It
+holds the step's name and title, its command, what each input reads, the
+folder it writes, the fingerprints of its inputs, and what keeps it from being
+built yet (`in_the_way`). A step with fingerprints is tracked. List it in
+`chain()` (`reason8/workflow/chain.py`) and give it a measured run there, so
+that the plan can check the disk. One `context rebuild` runs all of its steps,
+so a step whose record the workflow writes goes before them or after them, not
+between. The plan and the run then treat it as they treat clean games, and the
+workflow's code stays as it is. A step of the rebuild also says the folder it
+builds in (`building_in`), the files it needs (`required_files`), what it does
+with unfinished work (`on_unfinished_work`) and what refuses it once its
+records have decided (`in_the_way_after_record`), as the five in
+`reason8/workflow/rebuild_steps.py` do; `upstream` names the earlier step
+whose record an input reads. Keep the step out of the files a record hashes: a
+change to one of those makes every output built from it out of date.
 
 ## Building the decision table
 
