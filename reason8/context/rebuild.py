@@ -374,6 +374,11 @@ def _code(step: str) -> str:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    add_build_options(parser)
+
+
+def add_build_options(parser: argparse.ArgumentParser) -> None:
+    """The options of what is built, which `workflow plan` takes too."""
     parser.add_argument(
         "--only",
         choices=("policy",),
