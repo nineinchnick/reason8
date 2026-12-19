@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from reason8.models.evaluate import (
+    TrainingCounts,
     choose_model,
     fit_models,
     fit_raw,
@@ -65,7 +66,19 @@ def test_choose_and_report():
     assert set(fitted) >= {"uniform", "trigram, faction", "trigram, faction, map and position"}
     best = choose_model(fitted, held_out)
     assert isinstance(fitted[best], NgramModel) and best != "uniform"
-    text = report(fitted, held_out, "validation", best, (fit_raw(training), held_out), rounds=20)
+    fitted["uniform"].training.clear()
+    text = report(
+        fitted,
+        held_out,
+        "validation",
+        best,
+        TrainingCounts.from_openings(training),
+        raw=(fit_raw(training), held_out),
+        rounds=20,
+    )
+    assert text.startswith(
+        "Trained on 6 games (12 openings), scored on the validation split: 2 games, 2 openings"
+    )
     assert "## All models" in text
     assert "### Test Valley 1.0" in text
     assert "| P2 |" in text

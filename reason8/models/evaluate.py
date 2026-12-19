@@ -255,11 +255,22 @@ def choose_model(fitted: Mapping[str, Model], validation: Sequence[OpeningSteps]
     return min(losses, key=lambda name: (losses[name], name))
 
 
+@dataclass(frozen=True)
+class TrainingCounts:
+    games: int
+    openings: int
+
+    @classmethod
+    def from_openings(cls, openings: Sequence[OpeningSteps]) -> TrainingCounts:
+        return cls(games=len({opening.match_id for opening in openings}), openings=len(openings))
+
+
 def report(
     fitted: Mapping[str, Model],
     held_out: Sequence[OpeningSteps],
     split: str,
     best: str,
+    training: TrainingCounts,
     raw: tuple[NgramModel, Sequence[OpeningSteps]] | None = None,
     rounds: int = BOOTSTRAP_ROUNDS,
 ) -> str:
@@ -269,11 +280,9 @@ def report(
     `raw` is `REFERENCE_MODEL` fitted on raw orders (`fit_raw`) and the held-out openings
     as raw orders, for one comparison row.
     """
-    any_model = next(iter(fitted.values()))
-    trained = any_model.frequencies if isinstance(any_model, RepeatModel) else any_model
     games = len({opening.match_id for opening in held_out})
     lines = [
-        f"Trained on {trained.training['games']} games ({trained.training['openings']} "
+        f"Trained on {training.games} games ({training.openings} "
         f"openings), scored on the {split} split: {games} games, {len(held_out)} openings, "
         f"the first {SCORED_STEPS} steps of each. Intervals are 95%, from resampling games.",
         "",
@@ -411,8 +420,11 @@ def run(args: argparse.Namespace) -> int:
     # of it briefly takes several GB.
     training = load_sequences(train_dataset, ["train"])
     raw_model = fit_raw(load_openings(train_dataset, "train", merge=False, frame=training))
-    fitted = fit_models(load_openings(train_dataset, "train", frame=training))
+    openings = load_openings(train_dataset, "train", frame=training)
     del training
+    counts = TrainingCounts.from_openings(openings)
+    fitted = fit_models(openings)
+    del openings
     validation = load_openings(args.dataset, "validation")
     best = choose_model(fitted, validation)
     held_out = validation if args.split == "validation" else load_openings(args.dataset, "test")
@@ -424,7 +436,7 @@ def run(args: argparse.Namespace) -> int:
     if args.train_dataset:
         trained_on = json.loads((train_dataset / "manifest.json").read_text())
         print(f"Trained on `{trained_on['name']}` built {trained_on['built_at']}.\n")
-    print(report(fitted, held_out, args.split, best, raw, args.rounds))
+    print(report(fitted, held_out, args.split, best, counts, raw, args.rounds))
     if args.train_dataset:
         return 0  # a comparison, not the model to keep
     chosen = fitted[best]
