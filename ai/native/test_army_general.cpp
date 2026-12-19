@@ -1,9 +1,10 @@
 /* Tests of the army's general (tools/export_army_general.py,
- * docs/reference/army-general-file.md): its network against the test vectors
- * through ONNX Runtime (OnnxModel.h), and its inputs, moments and
- * matching (GeneralInputs.h). ai/native/test.sh compiles and runs it on
- * tests/models/army_general, a small random network; give it the folder of a
- * real export to check that one too:
+ * tools/export_army_orders.py, docs/reference/army-general-file.md): its
+ * networks against the test vectors through ONNX Runtime (OnnxModel.h,
+ * ArmyOrders.h), and its inputs, moments and matching (GeneralInputs.h).
+ * ai/native/test.sh compiles and runs it on tests/models/army_general and
+ * tests/models/army_orders, small random networks of formats 3 and 4; give it
+ * the folder of a real export to check that one too:
  *
  *   ./test_army_general tests/models/army_general <data dir>/models/army_general_v4
  *
@@ -13,6 +14,7 @@
  *
  * GPL-2.0-or-later. */
 
+#include "ArmyOrders.h"
 #include "ArmyState.h"
 #include "GeneralInputs.h"
 #include "SightMap.h"
@@ -28,6 +30,7 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <random>
 #include <set>
 #include <span>
@@ -176,6 +179,239 @@ void TestExport(const std::string& folder)
 		Fail(folder + ": ONNX Runtime differs from PyTorch by " + std::to_string(worst));
 	}
 	std::printf("test_army_general: %s: largest difference %.2g, slowest run %.2f ms\n", folder.c_str(), worst, slowest);
+}
+
+std::vector<std::uint8_t> Mask(const Json::Value& tensor)
+{
+	std::vector<std::uint8_t> values;
+	for (const Json::Value& value : tensor["values"]) {
+		values.push_back(static_cast<std::uint8_t>(value.asInt()));
+	}
+	return values;
+}
+
+/* The largest difference of `actual` from `expected` on the map, relative to
+ * values above one; false in `valid` when a value off the map is not minus
+ * infinity in `actual` and missing in `expected`. */
+double Difference(std::span<const float> actual, std::span<const float> expected, std::span<const std::uint8_t> onMap,
+	bool& valid)
+{
+	double worst = 0.;
+	if (actual.size() != expected.size()) {
+		valid = false;
+		return worst;
+	}
+	const std::size_t rows = onMap.size() / CELLS;
+	for (std::size_t index = 0; index < expected.size(); ++index) {
+		const std::size_t row = index / (expected.size() / rows);
+		if (!onMap[row * CELLS + index % CELLS]) {
+			valid = valid && std::isnan(expected[index]) && std::isinf(actual[index]) && actual[index] < 0.f;
+			continue;
+		}
+		valid = valid && std::isfinite(expected[index]) && std::isfinite(actual[index]);
+		worst = std::max(worst, std::fabs(actual[index] - expected[index]) / std::max(1., std::fabs(double(expected[index]))));
+	}
+	return worst;
+}
+
+/* A plain difference relative to values above one, of values that are all finite. */
+double Difference(std::span<const float> actual, std::span<const float> expected, bool& valid)
+{
+	double worst = 0.;
+	valid = valid && actual.size() == expected.size();
+	for (std::size_t index = 0; index < std::min(actual.size(), expected.size()); ++index) {
+		valid = valid && std::isfinite(expected[index]) && std::isfinite(actual[index]);
+		worst = std::max(worst, std::fabs(actual[index] - expected[index]) / std::max(1., std::fabs(double(expected[index]))));
+	}
+	return worst;
+}
+
+/* A format 4 export: the body against the vectors, then the destinations from the
+ * body's own features, as the player runs them, at the vectors' two main targets. */
+void TestOrdersExport(const std::string& folder, const Json::Value& manifest, const Json::Value& vectors)
+{
+	reason8::ArmyOrders network;
+	std::string error;
+	if (!network.Load(folder, manifest, error)) {
+		Fail("cannot load the army orders network: " + error);
+		return;
+	}
+	const double tolerance = manifest["vectors"]["tolerance"].asDouble();
+	const Json::Value& pairs = vectors["destinations"];
+	EXPECT(!vectors["body"].empty() && pairs.size() == 2 * vectors["body"].size());
+	std::map<std::string, double> worst{{"when", 0.}, {"plan", 0.}, {"features", 0.}, {"destinations", 0.}};
+	double ignored = std::numeric_limits<double>::infinity();
+	double slowestBody = 0., slowestDestinations = 0.;
+	int comparedTargets = 0;
+	bool valid = true;
+	for (Json::ArrayIndex index = 0; index < vectors["body"].size() && 2 * index + 1 < pairs.size(); ++index) {
+		const Json::Value& item = vectors["body"][index];
+		const std::vector<float> inputs = Values(item["inputs"]);
+		const std::vector<std::uint8_t> onMap = Mask(item["on_map"]);
+		const auto batch = item["inputs"]["shape"][0].asInt64();
+		reason8::ArmyOrders::Reading reading;
+		auto started = std::chrono::steady_clock::now();
+		if (!network.Read(inputs, onMap, batch, reading, error)) {
+			Fail("the body did not run: " + error);
+			continue;
+		}
+		slowestBody = std::max(slowestBody, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+		worst["when"] = std::max(worst["when"], Difference(reading.When(), Values(item["when"]), valid));
+		worst["plan"] = std::max(worst["plan"], Difference(reading.Plan(), Values(item["plan"]), onMap, valid));
+		worst["features"] = std::max(worst["features"], Difference(reading.Features(), Values(item["features"]), valid));
+		const Json::Value& first = pairs[2 * index];
+		const Json::Value& distant = pairs[2 * index + 1];
+		if (first["reading"].asString() != "first_choice" || distant["reading"].asString() != "distant"
+			|| first["plan_cell"]["values"] == distant["plan_cell"]["values"]) {
+			Fail(folder + ": the destination vectors of a moment are not its first choice and a distant target");
+			continue;
+		}
+		std::vector<float> atFirst;
+		for (const Json::Value* target : {&first, &distant}) {
+			std::vector<std::int64_t> cells;
+			for (const Json::Value& cell : (*target)["plan_cell"]["values"]) {
+				cells.push_back(cell.asInt64());
+			}
+			std::vector<float> logShares;
+			started = std::chrono::steady_clock::now();
+			if (!network.Destinations(reading, cells, onMap, logShares, error)) {
+				Fail("the destinations did not run: " + error);
+				break;
+			}
+			slowestDestinations = std::max(slowestDestinations,
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+			const std::vector<float> expected = Values((*target)["destinations"]);
+			worst["destinations"] = std::max(worst["destinations"], Difference(logShares, expected, onMap, valid));
+			if (target == &first) {
+				atFirst = logShares;
+				continue;
+			}
+			// a library that answered at the first choice where the distant target was asked
+			bool unused = true;
+			ignored = std::min(ignored, Difference(atFirst, expected, onMap, unused));
+			++comparedTargets;
+		}
+	}
+	EXPECT(valid);
+	EXPECT(comparedTargets == static_cast<int>(vectors["body"].size()));
+	for (const auto& [answer, difference] : worst) {
+		if (!(difference <= tolerance)) {
+			Fail(folder + ": ONNX Runtime's " + answer + " differs from PyTorch by " + std::to_string(difference));
+		}
+	}
+	if (!(ignored > tolerance)) {
+		Fail(folder + ": the vectors cannot tell a library that ignores the main target");
+	}
+	std::printf("test_army_general: %s: largest differences when %.2g, plan %.2g, features %.2g, destinations %.2g; "
+				"slowest body %.2f ms, destinations %.2f ms\n",
+		folder.c_str(), worst["when"], worst["plan"], worst["features"], worst["destinations"], slowestBody,
+		slowestDestinations);
+}
+
+/* What the loader refuses: another format or classes, malformed entries, a graph
+ * that is not its manifest's, and graphs named with other inputs or outputs. */
+void TestOrdersRefusals(const std::string& folder, const Json::Value& manifest)
+{
+	const auto refused = [&](const auto& change) {
+		Json::Value changed = manifest;
+		change(changed);
+		reason8::ArmyOrders network;
+		std::string error;
+		return !network.Load(folder, changed, error) && !error.empty();
+	};
+	EXPECT(!refused([](Json::Value&) {}));
+	EXPECT(refused([](Json::Value& changed) { changed["format"] = "reason8.army-general/3"; }));
+	EXPECT(refused([](Json::Value& changed) { changed.removeMember("answers"); }));
+	EXPECT(refused([](Json::Value& changed) { changed["classes"][0] = "fighter"; }));
+	EXPECT(refused([](Json::Value& changed) { changed["channels"]["global"] = 3; }));
+	EXPECT(refused([](Json::Value& changed) { changed["networks"] = Json::Value(Json::arrayValue); }));
+	EXPECT(refused([](Json::Value& changed) { changed["networks"]["body"]["file"] = Json::Value(Json::objectValue); }));
+	for (const char* graph : {"body", "destinations"}) {
+		EXPECT(refused([&](Json::Value& changed) { changed["networks"][graph]["sha256"] = std::string(64, '0'); }));
+		EXPECT(refused([&](Json::Value& changed) { changed["networks"][graph]["inputs"].append("tick"); }));
+		EXPECT(refused([&](Json::Value& changed) { changed["networks"][graph]["outputs"][0] = "log_shares"; }));
+	}
+	EXPECT(refused([](Json::Value& changed) {
+		changed["networks"]["destinations"]["inputs"][1] = "on_map";
+		changed["networks"]["destinations"]["inputs"][2] = "plan_cell";
+	}));
+	// the destinations graph, named and hashed as the body: its own inputs give it away
+	EXPECT(refused([](Json::Value& changed) {
+		changed["networks"]["body"]["file"] = changed["networks"]["destinations"]["file"];
+		changed["networks"]["body"]["sha256"] = changed["networks"]["destinations"]["sha256"];
+	}));
+}
+
+/* What reading and the destinations refuse: inputs that are not whole moments, and
+ * main targets off their moment's map; and that each row keeps its own map. */
+void TestOrdersCalls(const std::string& folder, const Json::Value& manifest, const Json::Value& vectors)
+{
+	reason8::ArmyOrders network;
+	std::string error;
+	if (!network.Load(folder, manifest, error)) {
+		Fail("cannot load the army orders network: " + error);
+		return;
+	}
+	const Json::Value& item = vectors["body"][0];
+	const std::vector<float> inputs = Values(item["inputs"]);
+	std::vector<std::uint8_t> onMap = Mask(item["on_map"]);
+	const auto batch = item["inputs"]["shape"][0].asInt64();
+	EXPECT(batch == 2);
+	reason8::ArmyOrders::Reading reading;
+	std::vector<float> longer = inputs;
+	longer.push_back(0.f);
+	EXPECT(!network.Read(inputs, onMap, 0, reading, error));
+	EXPECT(!network.Read(inputs, onMap, std::numeric_limits<std::int64_t>::max(), reading, error));
+	EXPECT(!network.Read(longer, onMap, batch, reading, error));
+	EXPECT(!network.Read(inputs, std::span(onMap).first(onMap.size() - 1), batch, reading, error));
+	// the second moment's map loses a cell the first keeps
+	int dropped = -1;
+	for (int cell = 0; cell < CELLS; ++cell) {
+		if (onMap[cell] && onMap[CELLS + cell]) {
+			dropped = cell;
+		}
+	}
+	if (dropped < 0) {
+		Fail(folder + ": the first vectors' two moments share no cell of their maps");
+		return;
+	}
+	onMap[CELLS + dropped] = 0;
+	if (!network.Read(inputs, onMap, batch, reading, error)) {
+		Fail("the body did not read moments of two maps: " + error);
+		return;
+	}
+	EXPECT(std::isfinite(reading.Plan()[dropped]) && std::isinf(reading.Plan()[CELLS + dropped]));
+	std::vector<float> logShares;
+	std::int64_t inside = 0;
+	while (inside < CELLS && !(onMap[inside] && onMap[CELLS + inside])) {
+		++inside;
+	}
+	EXPECT(inside < CELLS);
+	const std::vector<std::int64_t> valid{inside, inside};
+	EXPECT(network.Destinations(reading, valid, onMap, logShares, error));
+	for (const std::int64_t wrong : {std::int64_t{-1}, std::int64_t{CELLS}, std::int64_t{dropped}}) {
+		const std::vector<std::int64_t> cells{inside, wrong};
+		EXPECT(!network.Destinations(reading, cells, onMap, logShares, error));
+	}
+	const std::vector<std::int64_t> one{inside};
+	EXPECT(!network.Destinations(reading, one, onMap, logShares, error));
+	reason8::ArmyOrders::Reading none;
+	EXPECT(!network.Destinations(none, {}, {}, logShares, error));
+}
+
+void TestFolder(const std::string& folder)
+{
+	Json::Value manifest, vectors;
+	if (!ReadJson(folder + "/manifest.json", manifest) || !ReadJson(folder + "/vectors.json", vectors)) {
+		return;
+	}
+	if (manifest["format"].asString() != reason8::ArmyOrders::FORMAT) {
+		TestExport(folder);
+		return;
+	}
+	TestOrdersRefusals(folder, manifest);
+	TestOrdersCalls(folder, manifest, vectors);
+	TestOrdersExport(folder, manifest, vectors);
 }
 
 void TestHalf()
@@ -1221,7 +1457,7 @@ int main(int argc, char** argv)
 	TestGuards();
 	TestMoveThreat();
 	for (int index = 1; index < argc; ++index) {
-		TestExport(argv[index]);
+		TestFolder(argv[index]);
 	}
 	if (failures > 0) {
 		std::fprintf(stderr, "test_army_general: %d failures\n", failures);

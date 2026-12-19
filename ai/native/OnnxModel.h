@@ -156,7 +156,46 @@ public:
 		return true;
 	}
 
+	/* The names of the graph's inputs and outputs, in its order; empty before a load. */
+	std::vector<std::string> InputNames() const { return Names(true); }
+	std::vector<std::string> OutputNames() const { return Names(false); }
+
 private:
+	std::vector<std::string> Names(bool inputs) const
+	{
+		std::vector<std::string> names;
+		if (session == nullptr) {
+			return names;
+		}
+		const OrtApi* api = runtime->Api();
+		OrtAllocator* allocator = nullptr;
+		std::size_t count = 0;
+		if (OrtStatus* status = api->GetAllocatorWithDefaultOptions(&allocator); status != nullptr) {
+			api->ReleaseStatus(status);
+			return names;
+		}
+		OrtStatus* status = inputs ? api->SessionGetInputCount(session.get(), &count)
+								   : api->SessionGetOutputCount(session.get(), &count);
+		if (status != nullptr) {
+			api->ReleaseStatus(status);
+			return names;
+		}
+		for (std::size_t index = 0; index < count; ++index) {
+			char* name = nullptr;
+			status = inputs ? api->SessionGetInputName(session.get(), index, allocator, &name)
+							: api->SessionGetOutputName(session.get(), index, allocator, &name);
+			if (status != nullptr) {
+				api->ReleaseStatus(status);
+				return {};
+			}
+			names.emplace_back(name);
+			if (OrtStatus* freed = api->AllocatorFree(allocator, name); freed != nullptr) {
+				api->ReleaseStatus(freed);
+			}
+		}
+		return names;
+	}
+
 	static std::size_t ShapeAndCount(const OrtApi* api, OrtValue* value, std::vector<std::int64_t>& shape)
 	{
 		shape.clear();
