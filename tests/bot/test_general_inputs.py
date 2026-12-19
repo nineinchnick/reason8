@@ -351,10 +351,28 @@ def test_the_sampled_channels_are_inputs_and_leave_out_the_map():
     assert "enemy_starts_uncleared" in general_inputs.SAMPLED
 
 
-def test_a_kind_judged_over_the_game_leaves_the_channel_limits():
+def test_the_threats_leave_the_channel_limits_and_unit_positions_keep_them():
     empty = {"moments": 3, "difference_share": None}
     found = {"own_army": empty, "event_big": empty, "wreck_metal": empty}
-    assert general_inputs.beyond_tolerance(found, 20) == ["wreck_metal"]
+    assert general_inputs.beyond_tolerance(found, 20) == ["own_army", "wreck_metal"]
+
+
+def one_unit(cell: int | None) -> np.ndarray:
+    """A grid with 200 metal of the player's army in `cell`, or none."""
+    grid = np.zeros(len(general.CHANNELS) * general.CELLS, np.float32)
+    if cell is not None:
+        grid[general.CHANNELS.index("own_army") * general.CELLS + cell] = np.log1p(2.0)
+    return grid
+
+
+@pytest.mark.parametrize(("mine_cell", "accepted"), [(1, True), (None, False)])
+def test_a_unit_in_the_next_cell_is_a_position_and_a_missing_one_fails(mine_cell, accepted):
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    found = general_inputs.compare_inputs(
+        [logged_grid(900, one_unit(mine_cell))], one_unit(0)[None], frames, 3
+    )
+    assert found["kinds"]["unit positions"] == int(accepted)
+    assert found["beyond_tolerance"] == ([] if accepted else ["own_army"])
 
 
 def test_the_kinds_judged_over_the_game_and_their_limits():
@@ -387,9 +405,13 @@ def test_the_notes_count_each_moment_once_per_kind_and_only_read_channels():
     size = len(general.CHANNELS) * general.CELLS
     theirs = np.full(size, np.log1p(0.9), np.float32)
     mine = theirs.copy()
-    for name in ("own_army", "ally_raider", "event_threat", "big", "event_ally_threat", "damaged"):
+    for name in ("event_threat", "big", "event_ally_threat", "damaged"):
         channel = general.CHANNELS.index(name)
         mine[channel * general.CELLS : (channel + 1) * general.CELLS] = np.log1p(1.8)
+    # a unit of each counted one cell over: the channel's total stays the same
+    for name in ("own_army", "ally_raider"):
+        start = general.CHANNELS.index(name) * general.CELLS
+        mine[start : start + 2] = [0.0, np.log1p(1.8)]
     frames = pl.DataFrame({"team": [3], "frame": [900]})
     read = [name for name in general.CHANNELS if name != "damaged"]
     found = general_inputs.compare_inputs(

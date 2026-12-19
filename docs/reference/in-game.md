@@ -1397,8 +1397,9 @@ losses, two on a fusion reactor on a cell's edge (its own energy buildings
 The two sides read different points of a unit. The library reads the middle of
 its body, the only point the engine's interface for AIs gives, and the export
 and the training read its base. A unit near a cell's edge can then count in
-the next cell. The check accepts these unit positions when they differ in at
-most 25% of the game's team-moments, and prints the count.
+the next cell. When a channel's total stays the same, the check counts the
+moment as a unit position, accepted in up to 25% of the game's team-moments
+and printed. A total that changes is judged by the channel's own limit.
 
 A threat that only one side opens differs whole for as long as it lasts. So
 the threat channels are judged over the whole game too: they fail when they

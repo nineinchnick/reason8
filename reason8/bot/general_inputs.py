@@ -957,12 +957,25 @@ def compare_inputs(
             mine = np.where(valid, mine, 0)
             theirs = np.where(valid, theirs, 0)
         gap = np.abs(mine - theirs)
-        wrong = gap > ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(theirs)
+        tolerance = ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(theirs)
+        wrong = gap > tolerance
         # judged in metal and counts, not in the logarithms the network reads, which
         # would make twice the metal look like a small difference
         mine_units, theirs_units = in_units(mine), in_units(theirs)
+        # a unit counted one cell over keeps the channel's total within the cells' rounding;
+        # a total that differs is judged by the channel's own limit
+        rounding = (in_units(theirs + tolerance) - theirs_units).sum(axis=1)
+        moved = [
+            channel
+            for channel in kind_rows["unit positions"]
+            if wrong[channel].any()
+            and abs(mine_units[channel].sum() - theirs_units[channel].sum()) <= rounding[channel]
+        ]
+        wrong[moved] = False
+        kinds["unit positions"] += bool(moved)
         for kind, rows in kind_rows.items():
-            kinds[kind] += bool(wrong[rows].any())
+            if kind != "unit positions":
+                kinds[kind] += bool(wrong[rows].any())
         gaps += np.where(wrong, np.abs(mine_units - theirs_units), 0).sum(axis=1)
         totals += np.abs(theirs_units).sum(axis=1)
         for channel, name in enumerate(names):
@@ -1042,8 +1055,8 @@ def kind_notes(inputs_by_team: Mapping[int, dict]) -> list[str]:
 
 def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:
     """The channels of `compare_inputs` that differ beyond their group's limit, in the
-    order of `channels_differ`; those of `KIND_LIMITS` are judged by `kind_errors`."""
-    judged_by_kind = {name for kind in KIND_LIMITS for name in ACCEPTED_KINDS[kind]}
+    order of `channels_differ`; the threats are judged by `kind_errors`."""
+    judged_by_kind = {*ACCEPTED_KINDS["own threats"], *ACCEPTED_KINDS["allies' threats"]}
     failed = []
     for name, found in channels_differ.items():
         if name in judged_by_kind:
