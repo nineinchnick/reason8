@@ -31,7 +31,7 @@ if [ ${#compiler[@]} = 0 ]; then
 	exit 1
 fi
 here=$(dirname "$(realpath "$0")")
-models=$(realpath -m "$here/../../tests/models")
+fixture_root=$(realpath -m "$here/../../tests/models")
 ort_platform=linux
 ort_lib=libonnxruntime.so.1
 run=1
@@ -57,15 +57,8 @@ if ! cmp -s "$ort_dir/$ort_lib" "$work_dir/$ort_lib"; then
 	cp "$ort_dir/$ort_lib" "$work_dir/$ort_lib"
 fi
 
-policy_vec_1=$models/policy_vectors.json
-policy_vec_2=$models/policy_attention_vectors.json
-army_vec=$models/army_vectors.json
-army_general=$models/army_general
 if [ -n "$windows" ] && [ -n "$run" ]; then
-	policy_vec_1=$(wslpath -w "$policy_vec_1")
-	policy_vec_2=$(wslpath -w "$policy_vec_2")
-	army_vec=$(wslpath -w "$army_vec")
-	army_general=$(wslpath -w "$army_general")
+	fixture_root=$(wslpath -m "$fixture_root")
 fi
 
 cxx=${compiler[0]}
@@ -83,9 +76,7 @@ cmake_args=(
 	"-DJSON_LIB=$json_lib"
 	"-DORT_INCLUDE=$ort_dir/include"
 	"-DOUTPUT_DIR=$work_dir"
-	"-DPOLICY_VECTORS=$policy_vec_1;$policy_vec_2"
-	"-DARMY_VECTORS=$army_vec"
-	"-DARMY_GENERAL=$army_general"
+	"-DFIXTURE_ROOT=$fixture_root"
 	"-DTEST_POLICY_ASAN_OPTIONS=${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 )
 if [ -n "$cxx_flags" ]; then
