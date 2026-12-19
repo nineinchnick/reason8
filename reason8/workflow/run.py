@@ -73,7 +73,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     area = data_dir() / DOIT_AREA
     area.mkdir(parents=True, exist_ok=True)
-    with _only_run(area / "lock") as held:
+    with only_run(area / "lock") as held:
         if not held:
             print(
                 f"another workflow run, or a step one started, still runs on {data_dir()}: "
@@ -280,7 +280,7 @@ def execute(command: list[str]) -> int:
 
 
 @contextlib.contextmanager
-def _only_run(path: Path) -> Iterator[bool]:
+def only_run(path: Path) -> Iterator[bool]:
     """Holds the workflow's lock of the data directory while the run lasts, unless another
     run or a step it started holds it; whether it does. The lock belongs to the open file,
     which the steps inherit, so it lasts until the last of them ends."""

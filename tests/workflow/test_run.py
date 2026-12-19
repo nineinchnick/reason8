@@ -377,7 +377,7 @@ def test_a_second_run_waits_for_the_first_to_end(built, commands, capsys):
     args, _, _ = built
     make_clean_games_out_of_date()
     (data_dir() / run.DOIT_AREA).mkdir(parents=True)
-    with run._only_run(data_dir() / run.DOIT_AREA / "lock") as held:
+    with run.only_run(data_dir() / run.DOIT_AREA / "lock") as held:
         assert held
         assert running(args) == 1
     assert "another workflow run" in capsys.readouterr().out

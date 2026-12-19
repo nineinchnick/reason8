@@ -137,6 +137,19 @@ order and what each one talks to.
   when the plan fails a check; say `nothing to do` when everything is built
   ([workflow](workflows.md#running-a-build)).
 
+`workflow restamp`
+: Renew the records of the rebuild's steps (same options) after a change of
+  code or `uv.lock`, given `--base`, the commit whose code built them (by
+  default the one the decision table's manifest names, when that build had no
+  uncommitted changes). When the decision or the policy table's code changed,
+  it is built on 20 games spread over maps and game versions (`--games`) with
+  the base's code and with this code, and renewed when the two builds are
+  equal; a change of the other steps' code is refused. A `uv.lock` that only
+  adds packages is renewed. A step whose only change is the renewed record
+  before it is renewed too. Refuse at the first difference, naming it, and on
+  any other change
+  ([workflow](workflows.md#renewing-records-after-a-change-that-changes-no-rows)).
+
 `context queues`
 : Count how many of the units the policy and army tables give an order took it
   in their queues (state format 8), and which took it that the tables lack

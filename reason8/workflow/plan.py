@@ -309,13 +309,7 @@ def _decide(
     *,
     clean_games_runs: bool,
 ) -> dict[str, Decision]:
-    inputs: dict[str, Callable[[], dict[str, str]]] = {
-        "decisions": lambda: rebuild.decision_inputs(args, sample),
-        "policy": lambda: rebuild.policy_inputs(outputs["decisions"], args.state_dir, sample),
-        "policy samples": lambda: rebuild.sample_inputs("policy samples", outputs["policy"]),
-        "army": lambda: rebuild.army_inputs(outputs["policy"], _classes()),
-        "army samples": lambda: rebuild.sample_inputs("army samples", outputs["army"]),
-    }
+    inputs = step_inputs(args, outputs, sample)
     titles = {step.name: step.title for step in steps}
     upstream = {step.name: before for step in steps for before in step.after if before in inputs}
     decisions: dict[str, Decision] = {}
@@ -334,6 +328,28 @@ def _decide(
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
             decisions[step] = _checked(step, outputs, decision, clean_games_runs=clean_games_runs)
     return decisions
+
+
+def step_inputs(
+    args: argparse.Namespace, outputs: dict[str, Path], sample: pl.DataFrame
+) -> dict[str, Callable[[], dict[str, str]]]:
+    """How the rebuild fingerprints each step's inputs now, as its records hold them."""
+    return {
+        "decisions": lambda: rebuild.decision_inputs(args, sample),
+        "policy": lambda: rebuild.policy_inputs(outputs["decisions"], args.state_dir, sample),
+        "policy samples": lambda: rebuild.sample_inputs("policy samples", outputs["policy"]),
+        "army": lambda: rebuild.army_inputs(outputs["policy"], _classes()),
+        "army samples": lambda: rebuild.sample_inputs("army samples", outputs["army"]),
+    }
+
+
+def reuse_problem(step: str, outputs: dict[str, Path]) -> str | None:
+    """What the rebuild checks besides a step's record before it reuses the step: the army
+    table's unit classes, the policy samples' players and the army samples' targets."""
+    if step == "army" and (refused := _classes_problem(outputs)):
+        return refused.reason
+    checked = _checked(step, outputs, Decision(Action.REUSE, ""), clean_games_runs=False)
+    return checked.reason if checked.action is Action.REFUSE else None
 
 
 def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
