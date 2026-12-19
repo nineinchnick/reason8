@@ -1199,25 +1199,48 @@ class ArmyOrders(nn.Module):
         target, or the most likely cell of the network's own `plan` without it."""
         if len(self.channels) != len(CHANNELS):
             inputs = inputs.index_select(1, self.channel_index)
-        batch = len(inputs)
         if self.standing:
             if standing is None:
                 raise ValueError("This network reads the standing orders' target")
             inputs = torch.cat([inputs, _standing_planes(standing, inputs.dtype)], dim=1)
-        features = torch.relu(self.blocks(self.stem(inputs)))
-        pooled = torch.cat([features.mean(dim=(2, 3)), features.amax(dim=(2, 3))], dim=1)
-        when = self.when_head(pooled).squeeze(1)
+        features = self.read(inputs)
         if not self.target:
+            when = self.when(features)
             destinations = self._destinations(features, on_map)
             plans = torch.logsumexp(destinations, dim=1) - math.log(self.placed_classes)
             return when, plans, destinations
-        plans = self.plan_head(features).view(batch, CELLS)
-        plans = torch.log_softmax(plans.masked_fill(~on_map, float("-inf")), dim=1)
+        when, plans = self.when_and_plan(features, on_map)
         chosen = plans.argmax(1) if plan is None else plan
-        target = torch.zeros(batch, 1, CELLS, device=inputs.device, dtype=features.dtype)
-        target[torch.arange(batch, device=inputs.device), 0, chosen] = 1
+        return when, plans, self.destinations_at(features, chosen, on_map)
+
+    def read(self, inputs: torch.Tensor) -> torch.Tensor:
+        """The body's features of inputs that hold only the network's `channels`, in their
+        order, as the library gives them, and the standing planes after them."""
+        return torch.relu(self.blocks(self.stem(inputs)))
+
+    def when(self, features: torch.Tensor) -> torch.Tensor:
+        pooled = torch.cat([features.mean(dim=(2, 3)), features.amax(dim=(2, 3))], dim=1)
+        return self.when_head(pooled).squeeze(1)
+
+    def when_and_plan(
+        self, features: torch.Tensor, on_map: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """`when` and the log-shares of the main target's cell, of a network with `target`."""
+        # `when` first, as training always ran it: the order its gradients add up in
+        when = self.when(features)
+        plans = self.plan_head(features).view(len(features), CELLS)
+        return when, torch.log_softmax(plans.masked_fill(~on_map, float("-inf")), dim=1)
+
+    def destinations_at(
+        self, features: torch.Tensor, plan: torch.Tensor, on_map: torch.Tensor
+    ) -> torch.Tensor:
+        """Each class's log-shares per cell given the main target's cell `plan`, of a
+        network with `target`."""
+        batch = len(features)
+        target = torch.zeros(batch, 1, CELLS, device=features.device, dtype=features.dtype)
+        target[torch.arange(batch, device=features.device), 0, plan] = 1
         given = features + self.plan_embedding(target.view(batch, 1, SIDE, SIDE))
-        return when, plans, self._destinations(given, on_map)
+        return self._destinations(given, on_map)
 
     def _destinations(self, features: torch.Tensor, on_map: torch.Tensor) -> torch.Tensor:
         heads = self.destination_head(torch.relu(self.destination_block(features)))
