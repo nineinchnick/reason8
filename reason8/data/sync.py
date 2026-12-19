@@ -22,8 +22,8 @@ same relative paths on both sides. The areas are:
     the cached match dumps (``.parquet``) and other downloaded ``.json``;
 ``models``
     the trained networks and baselines of ``models/``, at any depth: ``.pt``, ``.r8onnx``,
-    ``.r8army`` and ``.json`` files (the inputs-and-answers definition, the vectors files, the
-    counting baselines), but not the ``.checkpoint.pt`` files of trainings that did not finish;
+    ``.r8army`` and ``.json`` files and the files named by model manifests, excluding the
+    ``.checkpoint.pt`` files of trainings that did not finish;
 ``datasets``
     the derived tables: of each table the code builds (`dataset_families`: the decision,
     policy, army and openings tables), the newest complete version, ``datasets/<name>_v<n>``,
@@ -75,9 +75,11 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import json
 import re
 import sys
 import threading
+import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
@@ -182,6 +184,29 @@ class Area:
     #: as the code names them, relative to the data directory and the same in the bucket;
     #: ``None`` for the one directory of the area's name.
     families: Callable[[], tuple[str, ...]] | None = None
+    referenced_files: Callable[[Iterable[str], Callable[[str], bytes]], set[str]] | None = None
+
+
+def model_payloads(paths: Iterable[str], read: Callable[[str], bytes]) -> set[str]:
+    from reason8.bot.build import ARMY_GENERAL_MANIFEST, model_files
+
+    payloads = set()
+    for path in paths:
+        manifest = PurePosixPath(path)
+        if manifest.name != ARMY_GENERAL_MANIFEST or not all(map(safe_file_name, manifest.parts)):
+            continue
+        try:
+            contents = json.loads(read(path))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            warnings.warn(f"cannot discover model files from {path}: {error}", stacklevel=2)
+            continue
+        if not isinstance(contents, dict):
+            continue
+        for entry in model_files(contents):
+            name = entry["file"]
+            if isinstance(name, str) and safe_file_name(name):
+                payloads.add((manifest.parent / name).as_posix())
+    return payloads
 
 
 #: Data files at any depth, for the areas whose layout their own code decides.
@@ -199,6 +224,7 @@ AREAS = {
         ("*.pt", "*.r8onnx", "*.r8army", "*.json"),
         nested=True,
         excluded=(*UNFINISHED, "*.checkpoint.pt"),
+        referenced_files=model_payloads,
     ),
     "datasets": Area(EVERY_FILE, nested=True, families=dataset_families),
     "samples": Area(EVERY_FILE, nested=True, families=sample_families),
@@ -278,12 +304,12 @@ class SyncSummary:
     merged: list[str] = field(default_factory=list)
 
 
-def is_data_name(name: str, area: Area) -> bool:
+def is_data_name(name: str, area: Area, *, referenced: bool = False) -> bool:
     """Whether a file name is one of the area's data files (wherever it lies)."""
     return (
         name not in area.merged_files
         and safe_file_name(name)
-        and any(fnmatch.fnmatchcase(name, pattern) for pattern in area.patterns)
+        and (referenced or any(fnmatch.fnmatchcase(name, pattern) for pattern in area.patterns))
         and not any(fnmatch.fnmatchcase(name, pattern) for pattern in area.excluded)
     )
 
@@ -294,6 +320,8 @@ def is_data_file(
     match: str | None = None,
     since: date | None = None,
     until: date | None = None,
+    *,
+    referenced: bool = False,
 ) -> bool:
     """Whether a path relative to the area's directory is a data file in its place, and
     selected.
@@ -315,7 +343,7 @@ def is_data_file(
         in_place = parent == "." and since is None and until is None
     return (
         in_place
-        and is_data_name(name, area)
+        and is_data_name(name, area, referenced=referenced)
         and (match is None or fnmatch.fnmatchcase(name, match))
     )
 
@@ -378,8 +406,22 @@ def sync_area(
         source_sizes, destination_sizes = (
             (local_sizes, bucket_sizes) if direction == PUSH else (bucket_sizes, local_sizes)
         )
+        referenced = set()
+        if area.referenced_files and since is None and until is None:
+            folders = {
+                path.parent
+                for path in map(PurePosixPath, source_sizes)
+                if (match is None or fnmatch.fnmatchcase(path.name, match))
+                and not is_data_name(path.name, area)
+                and is_data_name(path.name, area, referenced=True)
+            }
+            candidates = (path for path in source_sizes if PurePosixPath(path).parent in folders)
+            read = source_reader(bucket, direction, root, directory)
+            referenced = area.referenced_files(candidates, read)
         paths = sorted(
-            path for path in source_sizes if is_data_file(path, area, match, since, until)
+            path
+            for path in source_sizes
+            if is_data_file(path, area, match, since, until, referenced=path in referenced)
         )
         changed = [path for path in paths if destination_sizes.get(path) != source_sizes[path]]
         summary.files += len(paths)
@@ -400,6 +442,20 @@ def sync_area(
             summary.merged.append(name)
             log(f"{'would merge' if dry_run else 'merged'} {area_name}/{name} ({direction})")
     return summary
+
+
+def source_reader(
+    bucket: Bucket, direction: str, root: Path, directory: str
+) -> Callable[[str], bytes]:
+    def read(path: str) -> bytes:
+        if direction == PUSH:
+            return (root / directory / path).read_bytes()
+        contents = bucket.read(f"{directory}/{path}")
+        if contents is None:
+            raise FileNotFoundError(f"missing {directory}/{path} in the bucket")
+        return contents
+
+    return read
 
 
 def copy_files(
