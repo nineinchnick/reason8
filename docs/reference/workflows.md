@@ -606,6 +606,55 @@ records have decided (`in_the_way_after_record`), as the five in
 whose record an input reads. Keep the step out of the files a record hashes: a
 change to one of those makes every output built from it out of date.
 
+## Renewing records after uv.lock only gained packages
+
+A step's record holds a fingerprint of `uv.lock`, so adding a dependency makes
+the plan read the decision table and clean games as stale, and the rebuild
+refuses everything after them, although no table would come out otherwise.
+`reason8 workflow restamp` renews such records. It takes the options of
+`context rebuild` and `--dry-run`, which says what it would renew and writes
+no record (it takes the run's lock as every restamp does, which makes the lock
+file when there is none):
+
+```sh
+uv run reason8 workflow restamp --suffix=-v6 --dry-run
+uv run reason8 workflow restamp --suffix=-v6
+```
+
+It goes through clean games and the rebuild's steps in order and says for each
+which inputs changed and what it checked:
+
+- A step whose record matches is left as it is.
+- A step whose only changed input is `uv.lock` is renewed when the lock file
+  only gained packages. Restamp finds the lock file the record was made with
+  among the commits git holds, by the fingerprint the record keeps, and
+  compares the two: every package the earlier one locked is locked with the
+  same entries, the lock file's own fields are the same, and the project's own
+  entry still declares every dependency it declared, with its extras, markers
+  and version range. It says which packages were added.
+- A step whose only changed input is the record of the step before it, renewed
+  by restamp, is renewed too: the files it read are the same. The `uv.lock`
+  restamp compares is the one whose fingerprint it writes; it refuses one
+  changed while it ran.
+- Any other change, of the code, the games, the state or the settings, is
+  refused with the input that changed, since that is a rebuild. Restamp stops
+  at the first step it refuses. The steps before it stay renewed, and a second
+  restamp goes on from there.
+
+A renewed record holds the new fingerprints, the same files and, under
+`previous`, the fingerprints of the records it replaced. That is how the step
+after it knows its changed input was renewed. Restamp writes records only,
+never a table's files. It refuses while a workflow run holds the lock; a
+`context rebuild` started by hand does not take the lock, so start restamp
+only when none runs. Clean games without a record yet is left to the plan,
+which builds it.
+
+What it cannot notice: a package that changes what a step computes merely by
+being installed, without any step importing it, such as a plugin another
+package finds and loads by itself. Such packages are rare in a project's own
+dependencies and would show in the review of the change that adds one, so the
+rule accepts that risk instead of rebuilding tables for every new dependency.
+
 ## Building the decision table
 
 After a batch of the context sample has played. The decision table joins every

@@ -137,6 +137,13 @@ order and what each one talks to.
   when the plan fails a check; say `nothing to do` when everything is built
   ([workflow](workflows.md#running-a-build)).
 
+`workflow restamp`
+: Renew the records of clean games and the rebuild's steps (same options)
+  whose only change is a `uv.lock` that gained packages, and those after them
+  whose only change is that renewed record. Refuse any other change, naming
+  it, and write no table's files; `--dry-run` writes no record
+  ([workflow](workflows.md#renewing-records-after-uvlock-only-gained-packages)).
+
 `context queues`
 : Count how many of the units the policy and army tables give an order took it
   in their queues (state format 8), and which took it that the tables lack
