@@ -34,28 +34,21 @@ commands and what they write.
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import polars as pl
 
-from reason8.army import samples as army_samples
-from reason8.context import inputs_and_answers, rebuild
+from reason8.context import rebuild
 from reason8.context import table as decision_table
-from reason8.game.metal_spots import archive_name
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import default_root
-from reason8.openings import clean
-from reason8.openings import dataset as openings
 from reason8.paths import data_dir
-from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 from reason8.workflow import cache, checks, records
 from reason8.workflow.chain import chain
-from reason8.workflow.rebuild_steps import POLICY_STEPS, REBUILD_STEPS
+from reason8.workflow.rebuild_steps import POLICY_STEPS
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Measured, Step, fingerprints_of, shown
 
@@ -128,8 +121,6 @@ def make_plan(
 ) -> Plan:
     """The plan; with `kept` lent to the rebuild's code (`cache.lent`), from its cache."""
     progress = progress or cache.Progress()
-    definition = args.inputs or inputs_and_answers.default_path()
-    in_run = [step for step in REBUILD_STEPS if args.only != "policy" or step in POLICY_STEPS]
     host = _host(args.host)
     found: list[checks.Check] = []
     if args.sample.is_file():
@@ -139,7 +130,11 @@ def make_plan(
         sample = pl.DataFrame(schema={"replay_file_name": pl.String, "map": pl.String})
     steps = chain(args, sample)
     measured = {step.name: step.measured for step in steps}
+    by_name = {step.name: step for step in steps}
     outputs = {step.name: step.output for step in steps if step.tracked}
+    # the steps of ``context rebuild``, and those of them its options run
+    rebuilt = [step.name for step in steps if step.keeps_record]
+    in_run = [step for step in rebuilt if args.only != "policy" or step in POLICY_STEPS]
     replays = sample["replay_file_name"].str.strip_suffix(".sdfz")
     states = decision_table.game_states(args.state_dir, replays)
     found.extend(_state_checks(args, replays, army="army" in in_run))
@@ -158,25 +153,23 @@ def make_plan(
         decisions = _decide(steps, in_run, progress)
     else:
         decisions = {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
-    for step in REBUILD_STEPS:
+    for step in rebuilt:
         decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
     notes = {}
     if decisions["decisions"].action is not Action.REUSE and args.sample.is_file():
         if note := _other_games(outputs["decisions"], sample):
             notes["decisions"] = note
     played = sample.filter(replays.is_in(states["replay"].implode()))
-    for step in in_run:
-        if decisions[step].builds:
-            found.extend(checks.files_present(step, _required(step, definition, played)))
+    for step in steps:
+        if step.name in in_run and decisions[step.name].builds:
+            found.extend(checks.files_present(step.name, step.required_files(played)))
     estimates = {
         step: _estimate(step, measured[step], len(sample), args.memory, args.workers)
         for step in in_run
         if decisions[step].builds
     }
     writes = [
-        write
-        for step, estimate in estimates.items()
-        for write in _writes(step, outputs[step], estimate)
+        write for step, estimate in estimates.items() for write in _writes(by_name[step], estimate)
     ]
     reached = [*(outputs[step] for step in in_run), *(write.target for write in writes)]
     found.extend(checks.mounts([*reached, args.state_dir, args.sample]))
@@ -290,24 +283,23 @@ def _state_checks(
 def _decide(steps: list[Step], in_run: list[str], progress: cache.Progress) -> dict[str, Decision]:
     """What becomes of each step of `in_run`, in order, from what the step declares."""
     by_name = {step.name: step for step in steps}
-    outputs = {step.name: step.output for step in steps if step.tracked}
     decisions: dict[str, Decision] = {}
     for name in in_run:
         step = by_name[name]
-        before = next((before for before in step.after if before in decisions), None)
+        before = next((before for before in step.upstream.values() if before in decisions), None)
         if before is not None and decisions[before].action is not Action.REUSE:
             # its record names the earlier output of the step before, about to be replaced
-            decisions[name] = records.after_rerun(name, step.output, by_name[before].title)
+            decisions[name] = records.after_rerun(step, by_name[before].title)
             continue
         if refused := step.in_the_way():
             decisions[name] = refused
             continue
         with progress.part(f"inputs and records of the {step.title}"):
             try:
-                decision = records.decide(name, step.output, fingerprints_of(step))
+                decision = records.decide(step, fingerprints_of(step))
             except FileNotFoundError as error:
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
-            decisions[name] = _checked(name, outputs, decision)
+            decisions[name] = _checked(step, decision, decisions)
     return decisions
 
 
@@ -328,85 +320,14 @@ def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
     )
 
 
-def _checked(step: str, outputs: dict[str, Path], decision: Decision) -> Decision:
-    """The checks the rebuild makes besides the records before it reuses, builds or goes on
-    with a sample step: the policy samples' players and saved steps, and the army samples'
-    targets."""
+def _checked(step: Step, decision: Decision, decisions: dict[str, Decision]) -> Decision:
+    """The checks the step makes besides its records before it is reused, built or goes on,
+    given the decisions of the steps before it."""
     if decision.action not in (Action.REUSE, Action.RUN, Action.RESUME):
         return decision
-    match step:
-        case "policy samples":
-            problem = _policy_samples_problem(outputs, decision)
-        case "army samples":
-            held = army_samples.targets_of(outputs[step])
-            wanted = army_samples.TARGETS[0]
-            problem = None if held in (None, wanted) else f"holds the targets {held!r}"
-        case _:
-            problem = None
-    return decision if problem is None else Decision(Action.REFUSE, problem)
-
-
-def _policy_samples_problem(outputs: dict[str, Path], decision: Decision) -> str | None:
-    cache = outputs["policy samples"]
-    steps = data_dir() / "scratch" / f"{cache.name}-steps"
-    directories = [cache] if decision.action is Action.REUSE else [cache, steps]
-    try:
-        if problem := _selection_problem(outputs["policy"], directories):
-            return problem
-    except ValueError as error:
-        return str(error)
-    if decision.action is Action.REUSE or not any(steps.glob("part-*.parquet")):
-        return None
-    if decision.action is Action.RUN:
-        return f"{steps} holds the saved steps of an earlier attempt: move it aside"
-    try:
-        policy_samples._steps_complete(steps, cache)
-    except ValueError as error:
-        return str(error)
-    return None
-
-
-def _selection_problem(policy_table: Path, directories: list[Path]) -> str | None:
-    """`reason8.policy.samples.check_player_selection` without writing the marker it leaves
-    where none is."""
-    games = pl.read_parquet(policy_table / "games.parquet", columns=["match_id"])["match_id"]
-    players = clean.clean_player_keys(games, resimulated=True)
-    selection = hashlib.sha256(json.dumps(sorted(players)).encode()).hexdigest()
-    for directory in directories:
-        marker = directory / "selection.sha256"
-        if marker.is_file() and marker.read_text().strip() == selection:
-            continue
-        if (
-            (directory / "manifest.json").is_file()
-            or any(directory.glob("part-*.parquet"))
-            or any(directory.glob("*/part-*"))
-        ):
-            return f"{directory}: unknown or changed players"
-    return None
-
-
-def _required(step: str, definition: Path, played: pl.DataFrame) -> list[Path]:
-    """The inputs `step` cannot be built without; `played` holds the re-simulated games."""
-    match step:
-        case "decisions":
-            source = openings.dataset_dir()
-            return [
-                definition,
-                source / "manifest.json",
-                *(source / f"{split}.parquet" for split, _ in openings.SPLITS),
-                data_dir() / "bar",
-            ]
-        case "policy":
-            maps = sorted(set(played["map"]))
-            return [data_dir() / "bar" / "maps" / archive_name(name) for name in maps]
-        case "policy samples":
-            return [
-                clean.dataset_dir() / clean.GAMES_FILE,
-                clean.dataset_dir() / clean.PLAYERS_FILE,
-            ]
-        case "army" | "army samples":
-            return [clean.dataset_dir() / clean.GAMES_FILE]
-    raise ValueError(f"no rebuild step {step!r}")
+    if problem := step.in_the_way_after_record(decision, decisions):
+        return Decision(Action.REFUSE, problem)
+    return decision
 
 
 def _estimate(step: str, measured: Measured, games: int, memory_gb: float, most: int) -> Estimate:
@@ -432,20 +353,21 @@ def _estimate(step: str, measured: Measured, games: int, memory_gb: float, most:
     )
 
 
-def _writes(step: str, output: Path, estimate: Estimate) -> list[checks.Write]:
-    """Where `step` writes: a table into the work folder beside its output, which it renames
-    at the end, a sample step into its output, and the policy samples' saved steps into
-    data/scratch, removed when they are done."""
-    target = output if step.endswith("samples") else output.with_name(output.name + ".building")
+def _writes(step: Step, estimate: Estimate) -> list[checks.Write]:
+    """Where `step` writes: the folder it builds in, and the scratch folder it fills."""
     found = [
         checks.Write(
-            step=step, target=target, peak_gb=estimate.peak_disk_gb, size_gb=estimate.size_gb
+            step=step.name,
+            target=step.work,
+            peak_gb=estimate.peak_disk_gb,
+            size_gb=estimate.size_gb,
         )
     ]
-    if estimate.scratch_gb is not None:
-        scratch = data_dir() / "scratch" / f"{output.name}-steps"
+    if estimate.scratch_gb is not None and step.scratch is not None:
         found.append(
-            checks.Write(step=step, target=scratch, peak_gb=estimate.scratch_gb, size_gb=0.0)
+            checks.Write(
+                step=step.name, target=step.scratch, peak_gb=estimate.scratch_gb, size_gb=0.0
+            )
         )
     return found
 

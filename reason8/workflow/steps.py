@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+import polars as pl
+
 from reason8.paths import data_dir
-from reason8.workflow.records import Decision
+from reason8.workflow.records import Action, Decision
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,18 @@ def _nothing_in_the_way() -> Decision | None:
     return None
 
 
+def _goes_on(work: Path) -> Decision:
+    return Decision(Action.RESUME, f"goes on in {work.name}")
+
+
+def _nothing_after_record(_decision: Decision, _decisions: Mapping[str, Decision]) -> None:
+    return None
+
+
+def _no_files(_played: pl.DataFrame) -> list[Path]:
+    return []
+
+
 @dataclass(frozen=True, kw_only=True)
 class Step:
     name: str
@@ -66,13 +80,33 @@ class Step:
     reads: Mapping[str, tuple[Path | str, ...]]
     #: what the step writes; a tracked step writes one folder, its record in it
     writes: tuple[Path | str, ...]
-    #: the steps whose output it reads, before it in the chain
+    #: for each input that is the record of an earlier step, that step's name
+    upstream: Mapping[str, str] = field(default_factory=dict)
+    #: the steps it comes after without reading their records, such as the untracked
+    #: steps, whose output has none
     after: tuple[str, ...] = ()
     #: the fingerprints of the inputs, by the names of `reads`; none while no record says
     #: what the step was made from
     fingerprints: Callable[[], dict[str, str]] | None = None
     #: a refusal or a reason to leave the step out before its record is compared
     in_the_way: Callable[[], Decision | None] = _nothing_in_the_way
+    #: what a step that keeps its record does with the unfinished work its work folder
+    #: holds, given that folder, once the work's record matches
+    on_unfinished_work: Callable[[Path], Decision] = _goes_on
+    #: a refusal, given the decision its records made and those of the steps before it,
+    #: of a step to be reused, run or resumed
+    in_the_way_after_record: Callable[[Decision, Mapping[str, Decision]], str | None] = (
+        _nothing_after_record
+    )
+    #: the files it cannot be built without, given the games of the sample that were
+    #: re-simulated; the plan checks them when the step builds
+    required_files: Callable[[pl.DataFrame], list[Path]] = _no_files
+    #: the folder it writes while it builds, when not its output: it renames it to the
+    #: output at the end; the plan checks the disk there, else in the output
+    building_in: Path | None = None
+    #: a folder it fills while it runs and empties when done; the plan checks the disk
+    #: there for `Measured.scratch_gb`
+    scratch: Path | None = None
     #: whether the command writes the step's record itself, as ``context rebuild`` does
     keeps_record: bool = False
     #: what a run of it took, attached by the chain; a step not measured is "unknown"
@@ -95,6 +129,11 @@ class Step:
             case (Path() as folder,):
                 return folder
         raise ValueError(f"{self.name} writes {self.writes}, not one folder")
+
+    @property
+    def work(self) -> Path:
+        """The folder it writes while it builds."""
+        return self.building_in or self.output
 
     @property
     def shown_command(self) -> str:
