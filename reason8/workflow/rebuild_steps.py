@@ -173,7 +173,7 @@ def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
     classes = clean.default_unit_classes()
     if classes.is_file():
         try:
-            army_analysis.check_classes(classes, outputs["policy"])
+            army_analysis.check_classes(classes, outputs["policy"], data_dir() / "bar")
         except ValueError as error:
             return Decision(Action.REFUSE, str(error))
         return None
