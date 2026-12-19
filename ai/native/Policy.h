@@ -399,26 +399,30 @@ public:
 			api->ReleaseStatus(status);
 			return encoded;
 		}
-		onnx_runtime::CopyFloats(api, outputValues[0].get(), encoded.torso, onnx->torsoSize);
-		onnx_runtime::CopyFloats(
-			api, outputValues[1].get(), encoded.anchorEntities, static_cast<std::size_t>(policy::ANCHORS) * onnx->entitySize);
-		onnx_runtime::CopyFloats(
-			api, outputValues[2].get(), encoded.targetKeys, static_cast<std::size_t>(policy::TARGETS) * onnx->querySize);
-		onnx_runtime::CopyFloats(
-			api, outputValues[3].get(), encoded.spotKeys, static_cast<std::size_t>(policy::MAX_SPOTS) * onnx->querySize);
-		onnx_runtime::CopyFloats(
-			api, outputValues[4].get(), encoded.anchorKeys, static_cast<std::size_t>(policy::ANCHORS) * onnx->querySize);
-		onnx_runtime::CopyBools(api, outputValues[5].get(), encoded.targetPresent.data(), policy::TARGETS);
-		onnx_runtime::CopyBools(api, outputValues[6].get(), encoded.spotPresentBytes.data(), policy::MAX_SPOTS);
-		onnx_runtime::CopyBools(api, outputValues[7].get(), encoded.anchorStaticValid.data(), policy::ANCHORS);
-		onnx_runtime::CopyFloatsTo(
-			api, outputValues[8].get(), encoded.targetOffsets.data(), encoded.targetOffsets.size());
+		// an output of another shape fails the whole encoding, as a failed run does: no torso,
+		// so no order is evaluated from it
+		std::vector<float> leave;
+		const bool copied
+			= onnx_runtime::CopyFloats(api, outputValues[0].get(), encoded.torso, onnx->torsoSize)
+			&& onnx_runtime::CopyFloats(api, outputValues[1].get(), encoded.anchorEntities,
+				static_cast<std::size_t>(policy::ANCHORS) * onnx->entitySize)
+			&& onnx_runtime::CopyFloats(api, outputValues[2].get(), encoded.targetKeys,
+				static_cast<std::size_t>(policy::TARGETS) * onnx->querySize)
+			&& onnx_runtime::CopyFloats(api, outputValues[3].get(), encoded.spotKeys,
+				static_cast<std::size_t>(policy::MAX_SPOTS) * onnx->querySize)
+			&& onnx_runtime::CopyFloats(api, outputValues[4].get(), encoded.anchorKeys,
+				static_cast<std::size_t>(policy::ANCHORS) * onnx->querySize)
+			&& onnx_runtime::CopyBools(api, outputValues[5].get(), encoded.targetPresent.data(), policy::TARGETS)
+			&& onnx_runtime::CopyBools(api, outputValues[6].get(), encoded.spotPresentBytes.data(), policy::MAX_SPOTS)
+			&& onnx_runtime::CopyBools(api, outputValues[7].get(), encoded.anchorStaticValid.data(), policy::ANCHORS)
+			&& onnx_runtime::CopyFloatsTo(
+				api, outputValues[8].get(), encoded.targetOffsets.data(), encoded.targetOffsets.size())
+			&& (!hasLeave || onnx_runtime::CopyFloats(api, outputValues[9].get(), leave, 1));
+		if (!copied) {
+			return Encoded();
+		}
 		if (hasLeave) {
-			// an output of another shape leaves the question unanswered, not at an even chance
-			std::vector<float> leave;
-			if (onnx_runtime::CopyFloats(api, outputValues[9].get(), leave, 1)) {
-				encoded.leave = leave[0];
-			}
+			encoded.leave = leave[0];
 		}
 		return encoded;
 	}
@@ -470,8 +474,10 @@ public:
 			api->ReleaseStatus(status);
 			return result;
 		}
-		onnx_runtime::CopyFloats(api, outputValues[0].get(), result.state, onnx->torsoSize);
-		onnx_runtime::CopyFloats(api, outputValues[1].get(), result.what, answers.size());
+		if (!onnx_runtime::CopyFloats(api, outputValues[0].get(), result.state, onnx->torsoSize)
+			|| !onnx_runtime::CopyFloats(api, outputValues[1].get(), result.what, answers.size())) {
+			return OrderEvaluation();
+		}
 		return result;
 	}
 
@@ -541,23 +547,24 @@ public:
 			api->ReleaseStatus(status);
 			return result;
 		}
-		onnx_runtime::CopyFloats(api, outputValues[0].get(), result.given, onnx->torsoSize);
+		// an output of another shape fails all the heads, as a failed run does
 		std::vector<float> stopOutput;
-		onnx_runtime::CopyFloats(api, outputValues[1].get(), stopOutput, 1);
-		result.stop = stopOutput.empty() ? 0.f : stopOutput[0];
-		onnx_runtime::CopyFloats(api, outputValues[2].get(), result.facing, 4);
-		onnx_runtime::CopyFloats(api, outputValues[3].get(), result.targets, policy::TARGETS);
-		onnx_runtime::CopyFloats(api, outputValues[4].get(), result.spots, policy::MAX_SPOTS);
-		onnx_runtime::CopyFloats(api, outputValues[5].get(), result.anchors, policy::ANCHORS);
+		std::vector<float> areaOutput;
+		const bool copied = onnx_runtime::CopyFloats(api, outputValues[0].get(), result.given, onnx->torsoSize)
+			&& onnx_runtime::CopyFloats(api, outputValues[1].get(), stopOutput, 1)
+			&& onnx_runtime::CopyFloats(api, outputValues[2].get(), result.facing, 4)
+			&& onnx_runtime::CopyFloats(api, outputValues[3].get(), result.targets, policy::TARGETS)
+			&& onnx_runtime::CopyFloats(api, outputValues[4].get(), result.spots, policy::MAX_SPOTS)
+			&& onnx_runtime::CopyFloats(api, outputValues[5].get(), result.anchors, policy::ANCHORS)
+			&& (!HasAreaHeads()
+				|| (onnx_runtime::CopyFloats(api, outputValues[6].get(), areaOutput, 1)
+					&& onnx_runtime::CopyFloats(api, outputValues[7].get(), result.radius, areaRadii.size())));
+		if (!copied) {
+			return HeadsEvaluation();
+		}
+		result.stop = stopOutput[0];
 		if (HasAreaHeads()) {
-			// an output of another shape gives no area at all, not a zero logit's even chance of one
-			std::vector<float> areaOutput;
-			const bool area = onnx_runtime::CopyFloats(api, outputValues[6].get(), areaOutput, 1)
-				&& onnx_runtime::CopyFloats(api, outputValues[7].get(), result.radius, areaRadii.size());
-			result.area = area ? areaOutput[0] : policy::NEGATIVE;
-			if (!area) {
-				result.radius.clear();
-			}
+			result.area = areaOutput[0];
 		}
 		return result;
 	}
@@ -595,7 +602,9 @@ public:
 			api->ReleaseStatus(status);
 			return result;
 		}
-		onnx_runtime::CopyFloats(api, outputValue.get(), result, policy::CELLS);
+		if (!onnx_runtime::CopyFloats(api, outputValue.get(), result, policy::CELLS)) {
+			return {};
+		}
 		return result;
 	}
 

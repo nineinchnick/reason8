@@ -19,6 +19,7 @@
 #include "LiveEntities.h"
 #include "Policy.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -454,6 +455,45 @@ void TestMalformedFiles(const std::string& path)
 	}
 }
 
+/* A model of another shape gives outputs of other sizes: only an output of exactly the
+ * size the library reads is copied, and a failed copy leaves nothing behind that could
+ * pass for an answer. */
+void TestTensorCopies()
+{
+	namespace ort = reason8::onnx_runtime;
+	std::string error;
+	const ort::OrtRuntime* runtime = ort::OrtRuntime::Instance(error);
+	if (runtime == nullptr) {
+		Fail("no ONNX Runtime for the copy tests: " + error);
+		return;
+	}
+	const OrtApi* api = runtime->Api();
+	const std::vector<float> floats = {1.f, 2.f, 3.f, 4.f, 5.f};
+	const std::vector<std::uint8_t> bools = {1, 0, 1, 1, 0};
+	for (const std::size_t count : {3u, 4u, 5u}) {
+		const bool exact = count == 4;
+		const ort::UniqueValue floatValue = ort::WrapTensor(
+			*runtime, floats.data(), count, {1, static_cast<std::int64_t>(count)});
+		std::vector<float> copied = {9.f};
+		EXPECT(ort::CopyFloats(api, floatValue.get(), copied, 4) == exact);
+		EXPECT(exact ? copied == std::vector<float>(floats.begin(), floats.begin() + 4) : copied.empty());
+
+		std::array<float, 4> copiedTo = {9.f, 9.f, 9.f, 9.f};
+		EXPECT(ort::CopyFloatsTo(api, floatValue.get(), copiedTo.data(), 4) == exact);
+		EXPECT(copiedTo[3] == (exact ? 4.f : 0.f));
+
+		const ort::UniqueValue boolValue = ort::WrapBoolTensor(
+			*runtime, bools.data(), count, {1, static_cast<std::int64_t>(count)});
+		std::array<std::uint8_t, 4> copiedBools = {7, 7, 7, 7};
+		EXPECT(ort::CopyBools(api, boolValue.get(), copiedBools.data(), 4) == exact);
+		EXPECT(copiedBools[3] == (exact ? 1 : 0));
+	}
+	std::vector<float> wrongType = {9.f};
+	const ort::UniqueValue boolValue = ort::WrapBoolTensor(*runtime, bools.data(), 4, {1, 4});
+	EXPECT(!ort::CopyFloats(api, boolValue.get(), wrongType, 4));
+	EXPECT(wrongType.empty());
+}
+
 /* Checks the policy of the vectors at `vectorsPath` against them, and reports
  * what loading it and deciding take; false when it cannot be read. */
 bool CheckVectors(const std::string& vectorsPath)
@@ -539,6 +579,7 @@ int main(int argc, char** argv)
 	}
 	TestFeatureEligibility();
 	TestLiveEntities();
+	TestTensorCopies();
 	for (int index = 1; index < argc; ++index) {
 		if (!CheckVectors(argv[index])) {
 			return 2;

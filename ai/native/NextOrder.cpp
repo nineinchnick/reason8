@@ -259,6 +259,9 @@ public:
 		float previousZ = 0.f;
 		std::vector<float> state;
 		std::vector<Heads> heads;  // of the answers tried for this order
+		// an output of this order the network could not give: its heads or cells for an answer
+		// the policy has; what it decides is then no evidence for any place or target
+		bool failed = false;
 	};
 
 	PolicyModel(std::shared_ptr<const PolicyNetwork> network, Gather gather)
@@ -293,6 +296,7 @@ public:
 		PolicyNetwork::OrderEvaluation order = network->EvaluateOrder(decision.encoded, position, previous);
 		decision.state = std::move(order.state);
 		decision.heads.clear();
+		decision.failed = false;
 		const std::vector<float>& logits = order.what;
 		if (logits.empty() || logits.size() != network->Answers().size()) {
 			return {};
@@ -327,6 +331,7 @@ public:
 		PolicyNetwork::HeadsEvaluation evaluated = network->EvaluateHeads(decision.encoded, decision.state, index, decision.previous);
 		if (evaluated.given.empty() || evaluated.facing.size() < 4 || evaluated.targets.size() != policy::TARGETS
 			|| evaluated.spots.size() != policy::MAX_SPOTS || evaluated.anchors.size() != policy::ANCHORS) {
+			decision.failed = true;
 			return nullptr;
 		}
 		Heads heads;
@@ -343,10 +348,17 @@ public:
 		return &decision.heads.back();
 	}
 
-	std::vector<float> Cells(const Heads& heads, int anchor) const
+	std::vector<float> Cells(const Heads& heads, int anchor)
 	{
-		return network->Cells(decision.encoded, heads.given, anchor);
+		std::vector<float> cells = network->Cells(decision.encoded, heads.given, anchor);
+		if (cells.size() != policy::CELLS) {
+			decision.failed = true;
+		}
+		return cells;
 	}
+
+	/* Whether an output the current order needed could not be evaluated. */
+	bool Failed() const { return decision.failed; }
 
 	/* The probability that the player leaves the builder as it is, before any
 	 * order of the batch; none for a policy that has no leave output or did not
@@ -1677,7 +1689,7 @@ private:
 				+ (candidates.size() == 1 ? "" : "s");
 		}
 		if (chosen < 0 || chosen >= static_cast<int>(candidates.size())) {
-			reason = none;
+			reason = policyModel != nullptr && policyModel->Failed() ? "the policy could not evaluate the order" : none;
 			return false;
 		}
 		const Candidate& candidate = candidates[chosen];
@@ -1712,6 +1724,9 @@ private:
 		const std::string count = std::to_string(candidates.size()) + " " + PickName(pick)
 			+ (candidates.size() == 1 ? "" : "s");
 		const PolicyModel::Heads* heads = policyModel->HeadsFor(request.answer);
+		if (policyModel->Failed()) {
+			return -1;  // the nearest would be a target the player never chose
+		}
 		const EntitySlots& slots = policyModel->Current().slots;
 		if (heads != nullptr && pick != Pick::SITE) {
 			const bool spot = pick == Pick::SPOT;
@@ -1788,6 +1803,9 @@ private:
 			order.placed.candidates = static_cast<int>(candidates.size());
 		} else if (heads != nullptr) {
 			const std::vector<RankedPlace> ranked = RankPlaces(*heads);
+			if (policyModel->Failed()) {
+				return -1;
+			}
 			if (!ranked.empty()) {
 				PlaceRequest atPlace = request;
 				atPlace.x = ranked.front().x;
@@ -2016,6 +2034,10 @@ private:
 	{
 		const PolicyModel::Heads* heads = policyModel->HeadsFor(order.answer);
 		const std::vector<RankedPlace> ranked = heads == nullptr ? std::vector<RankedPlace>() : RankPlaces(*heads);
+		if (policyModel->Failed()) {
+			reason = "the policy could not evaluate the area's place";
+			return false;
+		}
 		if (ranked.empty()) {
 			reason = "the policy has no place for the area";
 			return false;
@@ -2131,11 +2153,15 @@ private:
 	{
 		const PolicyModel::Heads* heads = policyModel->HeadsFor(order.answer);
 		if (heads == nullptr) {
-			reason = "an answer the policy does not have";
+			reason = policyModel->Failed() ? "the policy could not evaluate the heads" : "an answer the policy does not have";
 			return false;
 		}
 		order.facing = static_cast<int>(std::ranges::max_element(heads->facing) - heads->facing.begin());
 		order.ranked = RankPlaces(*heads);
+		if (policyModel->Failed()) {
+			reason = "the policy could not evaluate the cells";
+			return false;
+		}
 		return PlaceRanked(unit, built, order, reason);
 	}
 

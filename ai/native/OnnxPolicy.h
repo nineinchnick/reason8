@@ -177,6 +177,9 @@ inline UniqueValue WrapBoolTensor(
 	return UniqueValue(raw, ValueDeleter{runtime.Api()});
 }
 
+/* Whether `value` is a tensor of `expectedType` with exactly `expectedCount` elements: a
+ * longer one comes from a model of another shape, which reading its first elements would
+ * hide. */
 inline bool CheckTensorOutput(
 	const OrtApi* api, OrtValue* value, ONNXTensorElementDataType expectedType, std::size_t expectedCount)
 {
@@ -203,13 +206,13 @@ inline bool CheckTensorOutput(
 		api->ReleaseStatus(countStatus);
 		return false;
 	}
-	return actualType == expectedType && actualCount >= expectedCount;
+	return actualType == expectedType && actualCount == expectedCount;
 }
 
 inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& destination, std::size_t count)
 {
 	if (!CheckTensorOutput(api, value, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, count)) {
-		destination.assign(count, 0.f);
+		destination.clear();
 		return false;
 	}
 	float* data = nullptr;
@@ -218,7 +221,7 @@ inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& d
 		if (status != nullptr) {
 			api->ReleaseStatus(status);
 		}
-		destination.assign(count, 0.f);
+		destination.clear();
 		return false;
 	}
 	destination.assign(data, data + count);
