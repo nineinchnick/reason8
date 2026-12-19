@@ -49,12 +49,26 @@ public:
 
 	bool Load(const std::string& path, std::string& error)
 	{
+		std::vector<char> bytes;
+		return Read(path, bytes, error) && Load(bytes, path, error);
+	}
+
+	/* The bytes of the file at `path`; false with `error` when it cannot be opened. */
+	static bool Read(const std::string& path, std::vector<char>& bytes, std::string& error)
+	{
 		std::ifstream file(path, std::ios::binary);
 		if (!file) {
 			error = "cannot open " + path;
 			return false;
 		}
-		const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+		return true;
+	}
+
+	/* The graph in `bytes`, named `name` in errors: a caller that checks the bytes
+	 * runs the graph it checked. */
+	bool Load(const std::vector<char>& bytes, const std::string& name, std::string& error)
+	{
 		onnx_runtime::OrtRuntime* loadedRuntime = onnx_runtime::OrtRuntime::Instance(error);
 		if (loadedRuntime == nullptr) {
 			return false;
@@ -76,7 +90,7 @@ public:
 		OrtSession* rawSession = nullptr;
 		if (!onnx_runtime::CheckStatus(api,
 				api->CreateSessionFromArray(loadedRuntime->Env(), bytes.data(), bytes.size(), options.get(), &rawSession),
-				path.c_str(), error)) {
+				name.c_str(), error)) {
 			return false;
 		}
 		runtime = loadedRuntime;
