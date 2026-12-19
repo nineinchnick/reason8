@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 from reason8.army import samples
@@ -54,8 +55,23 @@ INPUTS_HELP = (
     "the definition of the inputs and answers the models share "
     f"(default: <models>/{inputs_and_answers.RELATIVE_PATH})"
 )
+
+
+@dataclass(kw_only=True)
+class GroupOptions:
+    use_enemies: bool = True
+    use_remembered: bool = True
+    use_hurt: bool = True
+
+    def excluded_groups(self) -> set[str]:
+        return {group for group, flag in GROUP_FLAGS.items() if not getattr(self, flag)}
+
+    def group_flags(self) -> dict[str, bool]:
+        return {flag: getattr(self, flag) for flag in GROUP_FLAGS.values()}
+
+
 #: The groups of entities a model can be trained without.
-LEAVE_OUT = ("enemies", "remembered", "hurt")
+GROUP_FLAGS = {field.name.removeprefix("use_"): field.name for field in fields(GroupOptions)}
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -112,7 +128,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     trainer.add_argument("--batch", type=int, default=None)
     trainer.add_argument("--learning-rate", type=float, default=None)
     trainer.add_argument("--training-games", type=int, default=None)
-    trainer.add_argument("--without", action="append", choices=LEAVE_OUT, default=[])
+    trainer.add_argument("--without", action="append", choices=GROUP_FLAGS, default=[])
     trainer.add_argument("--seed", type=int, default=None)
     trainer.add_argument(
         "--patience",
@@ -282,7 +298,9 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "train":
         from reason8.army import training
 
-        config = training.Config(name=args.name)
+        config = training.Config(
+            name=args.name, **{GROUP_FLAGS[group]: False for group in args.without}
+        )
         for option in (
             "epochs",
             "batch",
@@ -295,8 +313,6 @@ def run(args: argparse.Namespace) -> int:
             value = getattr(args, option)
             if value is not None:
                 setattr(config, option, value)
-        for group in args.without:
-            setattr(config, f"use_{group}", False)
         print(training.train(args.samples, args.out, config))
         return 0
     if args.action == "rollout":

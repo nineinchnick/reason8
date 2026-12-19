@@ -67,16 +67,13 @@ HEADS = ("what", "threat", "units", "anchor", "cell", "command")
 
 
 @dataclass
-class Config:
+class Config(command.GroupOptions):
     name: str = command.NAME
     epochs: float = 4.0
     batch: int = 1024
     learning_rate: float = 1e-3
     weight_decay: float = 1e-4
     warmup_steps: int = 1000
-    use_enemies: bool = True
-    use_remembered: bool = True
-    use_hurt: bool = True
     scaled_pointers: bool = False
     loss_weighting: str = "uniform"
     training_games: int | None = None  # None: every training game
@@ -222,10 +219,8 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.ArmyModel
         numeric=len(inputs["numeric"]),
         categories=tuple(len(values) + 1 for values in inputs["categorical"].values()),
         threat=len(manifest["settings"]["moment_features"]),
-        use_enemies=config.use_enemies,
-        use_remembered=config.use_remembered,
-        use_hurt=config.use_hurt,
         scaled_pointers=config.scaled_pointers,
+        **config.group_flags(),
     )
     return network.ArmyModel(shape, type_classes(inputs))
 
