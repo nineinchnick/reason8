@@ -101,10 +101,26 @@ def names(suffix: str) -> dict[str, Path]:
 
 
 def rebuild_policy(args: argparse.Namespace, log) -> None:
-    os.environ.setdefault("POLARS_MAX_THREADS", "4")
-    found = names(args.suffix)
-    decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
+    paths = names(args.suffix)
     sample = pl.read_parquet(args.sample)
+    build_decisions(args, paths, sample, log)
+    build_policy_table(args, paths, sample, log)
+    build_policy_samples(args, paths, log)
+
+
+def rebuild_army(args: argparse.Namespace, log) -> None:
+    paths = names(args.suffix)
+    build_army_table(args, paths, army_analysis.prepare_classes(data_dir(), paths["policy"]), log)
+    build_army_samples(args, paths, log)
+
+
+def build_decisions(
+    args: argparse.Namespace, paths: dict[str, Path], sample: pl.DataFrame, log
+) -> None:
+    """Each step of the rebuild, into `paths` (`names`): it is reused when complete, goes on
+    when stopped, and with ``--replace`` is built apart from an output of other inputs."""
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
+    decisions = paths["decisions"]
     inputs = decision_inputs(args, sample)
     built = built_in(decisions, inputs, replace=args.replace)
     if complete(built, inputs, table=True):
@@ -125,6 +141,13 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
         )
         finish(built, decision_inputs(args, sample))
     swap_in(built, decisions)
+
+
+def build_policy_table(
+    args: argparse.Namespace, paths: dict[str, Path], sample: pl.DataFrame, log
+) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
+    decisions, tables = paths["decisions"], paths["policy"]
     inputs = policy_inputs(decisions, args.state_dir, sample)
     built = built_in(tables, inputs, replace=args.replace)
     if complete(built, inputs, table=True):
@@ -147,6 +170,11 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
         )
         finish(built, policy_inputs(decisions, args.state_dir, sample))
     swap_in(built, tables)
+
+
+def build_policy_samples(args: argparse.Namespace, paths: dict[str, Path], log) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
+    decisions, tables, cache = paths["decisions"], paths["policy"], paths["policy samples"]
     inputs = sample_inputs("policy samples", tables)
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
     built = built_in(cache, inputs, replace=args.replace)
@@ -172,12 +200,11 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     swap_in(built, cache)
 
 
-def rebuild_army(args: argparse.Namespace, log) -> None:
+def build_army_table(args: argparse.Namespace, paths: dict[str, Path], classes: Path, log) -> None:
+    """The army table from the unit classes `classes`, which `rebuild_army` prepares for
+    the policy table and its record holds."""
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
-    found = names(args.suffix)
-    decisions, tables = found["decisions"], found["policy"]
-    out, cache = found["army"], found["army samples"]
-    classes = army_analysis.prepare_classes(data_dir(), tables)
+    tables, out = paths["policy"], paths["army"]
     inputs = army_inputs(tables, classes)
     built = built_in(out, inputs, replace=args.replace)
     if complete(built, inputs, table=True):
@@ -197,6 +224,11 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
         army.build(built, data=data_dir(), policy_dir=tables, workers=workers, log=log)
         finish(built, army_inputs(tables, classes))
     swap_in(built, out)
+
+
+def build_army_samples(args: argparse.Namespace, paths: dict[str, Path], log) -> None:
+    os.environ.setdefault("POLARS_MAX_THREADS", "4")
+    decisions, out, cache = paths["decisions"], paths["army"], paths["army samples"]
     inputs = sample_inputs("army samples", out)
     built = built_in(cache, inputs, replace=args.replace)
     if complete(built, inputs, table=False):
