@@ -29,9 +29,9 @@ def test_the_policy_table_leaves_room_for_its_heaviest_chunk():
     assert rebuild.workers_for("policy", largest + 2 * peak - 0.1, 8) == 2
     assert rebuild.workers_for("policy", largest, 8) == 1
     assert rebuild.workers_for("policy", 1, 8) == 1
-    # under the documented 19 GB the processes fit with the heaviest chunk among them
-    workers = rebuild.workers_for("policy", 19, 6)
-    assert largest + (workers - 1) * peak <= 19
+    # under the documented 24 GB the processes fit with the heaviest chunk among them
+    workers = rebuild.workers_for("policy", 24, 6)
+    assert largest + (workers - 1) * peak <= 24
 
 
 @pytest.fixture

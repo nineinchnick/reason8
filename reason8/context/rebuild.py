@@ -76,9 +76,9 @@ PEAK_GB = {
     "army samples": 2.5,
 }
 #: What the one heaviest chunk of a step took, where it is far above `PEAK_GB`: the policy
-#: table's memory grows with a chunk's rows, and one chunk of 10 games of the 2,986 has
-#: 1.34 million rows where the next has 0.6 million and the median 0.25 million.
-LARGEST_GB = {"policy": 14.0}
+#: table's memory grows with a chunk's rows, and one game of the 5,520 of the -v6 sample
+#: has 1.13 million rows, where the next has 0.51 million; its chunk took 20.8 GB.
+LARGEST_GB = {"policy": 21.0}
 
 
 def workers_for(step: str, memory_gb: float, most: int) -> int:
