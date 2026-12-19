@@ -1080,6 +1080,8 @@ def train(
             log(
                 f"step {step}/{total_steps} epoch {record['epoch']}: validation "
                 + ", ".join(f"{head} {value:.4f}" for head, value in validation.items())
+                + "; training "
+                + ", ".join(f"{head} {value:.4f}" for head, value in train_losses.items())
                 + f"; {record['samples_per_second']:.0f} samples/s"
             )
             if (

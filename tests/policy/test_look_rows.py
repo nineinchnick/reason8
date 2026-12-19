@@ -134,3 +134,5 @@ def test_a_training_reads_both_folders_and_validates_on_each(folders, tmp_path):
     assert shape.leave_answer == STAY
     # 2 training games of 40 steps less their 10 checkpoints, and 2 of 40 looks
     assert any("140 samples" in line for line in logged)
+    # the training's losses beside the held-out ones, to read how far apart they are
+    assert any("; training leave " in line and "validation leave " in line for line in logged)
