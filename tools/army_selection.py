@@ -1,17 +1,14 @@
 """One candidate per owned army unit before a player's MOVE, for offline scoring."""
 
-import json
 from pathlib import Path
 
 import polars as pl
 from polars import col
 
-from reason8 import paths
 from reason8.analysis.unit_classes import ARMY
-from reason8.army.orders import FORMAT, resolve_recipients
+from reason8.army import orders
 from reason8.context import views_sql
 from reason8.context.army import FORMATION
-from reason8.openings.dataset import split_of
 from reason8.replays.replay import GAME_SPEED
 
 END = 20 * 60 * GAME_SPEED
@@ -89,7 +86,7 @@ def examples(connection, packets, *, finished_only=False):
     points, gestures = _gestures(packets)
     views_sql.table_of(connection, "move_points", points)
     views_sql.table_of(connection, "gestures", gestures)
-    resolve_recipients(
+    orders.resolve_recipients(
         connection,
         gestures.select(
             col("gesture_seq").alias("seq"),
@@ -117,25 +114,14 @@ def examples(connection, packets, *, finished_only=False):
 
 def load(directory: Path, *, finished_only=False):
     """Restrict the small CPU comparison to the two development splits."""
-    manifest = json.loads((directory / "manifest.json").read_text())
-    if manifest["format"] != FORMAT:
-        raise ValueError("Expected player army orders")
-    datasets = paths.data_dir() / "datasets"
-    policy = datasets / manifest["policy_table"]["name"]
-    if (
-        json.loads((policy / "manifest.json").read_text())["built_at"]
-        != manifest["policy_table"]["built_at"]
-    ):
-        raise ValueError("The order table and unit timelines use different builds")
+    manifest = orders.read_manifest(directory)
+    policy = orders.policy_table(manifest)
     types = (
-        pl.read_parquet(datasets / manifest["army_table"] / "unit_classes.parquet")
+        orders.read_unit_classes(manifest)
         .filter(col("class").is_in(ARMY))
         .select("unit_def", "class", "metal", "range", "speed")
     )
-    games = pl.read_parquet(directory / "games.parquet")
-    if games["match_id"].n_unique() != len(games) or set(games["split"]) != {"train", "validation"}:
-        raise ValueError("Use unique training and validation matches only")
-
+    games = orders.read_development_games(directory)
     if types["unit_def"].n_unique() != len(types):
         raise ValueError("Duplicate army unit definitions")
     with views_sql.temporary_database(threads=4) as connection:
@@ -159,17 +145,9 @@ def _split(connection, directory, policy, games, split, finished_only):
     for kind in ("units", "positions"):
         timeline = policy / "timelines" / kind / f"{split}.parquet"
         connection.execute(f"set variable {kind}_file = ?", [str(timeline)])
-    for game in games.sort("match_id").iter_rows(named=True):
+    for game in games.iter_rows(named=True):
         match = game["match_id"]
-        if split_of(match) != split:
-            raise ValueError(f"Incorrect split for {match}")
-        packets = pl.read_parquet(directory / split / f"{match}.parquet")
-        if (
-            packets.is_empty()
-            or not (packets["match_id"] == match).all()
-            or not (packets["split"] == split).all()
-        ):
-            raise ValueError(f"Incorrect order file for {match}")
+        packets = orders.read_packets(directory, split, match)
         connection.execute("set variable game = ?", [match])
         connection.execute((SQL / "timelines.sql").read_text())
         steps, rows = examples(connection, packets, finished_only=finished_only)
