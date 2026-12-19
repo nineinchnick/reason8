@@ -39,6 +39,51 @@ PACKET = (
 )
 
 
+def read_manifest(directory: Path) -> dict:
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if manifest.get("format") != FORMAT:
+        raise ValueError(f"Expected player army orders in {directory}")
+    return manifest
+
+
+def policy_table(manifest: dict) -> Path:
+    reference = manifest["policy_table"]
+    policy = paths.data_dir() / "datasets" / reference["name"]
+    if json.loads((policy / "manifest.json").read_text())["built_at"] != reference["built_at"]:
+        raise ValueError(f"The order table and unit timelines use different builds of {policy}")
+    return policy
+
+
+def read_unit_classes(manifest: dict) -> pl.DataFrame:
+    table = paths.data_dir() / "datasets" / manifest["army_table"]
+    return pl.read_parquet(table / "unit_classes.parquet")
+
+
+def read_development_games(directory: Path) -> pl.DataFrame:
+    games = read_games(directory)
+    if games["match_id"].n_unique() != len(games) or set(games["split"]) != {"train", "validation"}:
+        raise ValueError(f"Expected unique training and validation matches in {directory}")
+    return games.sort("match_id")
+
+
+def read_games(directory: Path) -> pl.DataFrame:
+    return pl.read_parquet(directory / "games.parquet")
+
+
+def read_packets(directory: Path, split: str, match: int) -> pl.DataFrame:
+    if split_of(match) != split:
+        raise ValueError(f"Incorrect split for {match}")
+    path = directory / split / f"{match}.parquet"
+    packets = pl.read_parquet(path)
+    if (
+        packets.is_empty()
+        or not (packets["match_id"] == match).all()
+        or not (packets["split"] == split).all()
+    ):
+        raise ValueError(f"Incorrect army orders in {path}")
+    return packets
+
+
 def resolve_recipients(connection, requests: pl.DataFrame) -> None:
     """Match one game's requests to its units and eligible types before each order."""
     views_sql.table_of(connection, "requests", requests)
