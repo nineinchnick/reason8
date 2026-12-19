@@ -1,9 +1,65 @@
+import json
 from argparse import Namespace
 
 import duckdb
 import polars as pl
+import pytest
 
 from tools import learned_retreat_data as data
+
+
+@pytest.mark.parametrize("prefix", ["", "map/"])
+def test_shorter_rerun_uses_only_selected_games_in_evaluation_order(tmp_path, prefix):
+    root = tmp_path / "games"
+    with duckdb.connect() as connection:
+        for seed in (1, 2, 3):
+            folder = root / f"{prefix}{seed:03d}-a"
+            folder.mkdir(parents=True)
+            write_game(connection, folder, 10)
+    chosen = [f"{prefix}003-a", f"{prefix}001-a"]
+    failed = f"{prefix}004-a"
+    (root / failed).mkdir()
+    (root / failed / "result.json").write_text(json.dumps({"ok": False}))
+    (root / "games.json").write_text(json.dumps([*chosen, failed]))
+    pl.DataFrame(
+        {
+            "map": ["Map", "Map"],
+            "seed": [1, 3],
+            "game": ["a", "a"],
+            "team": [1, 1],
+            "ai": ["Other", "Reason8"],
+        }
+    ).write_parquet(root / "teams.parquet")
+
+    games, teams = data.bot_games(Namespace(results=str(tmp_path)))
+
+    assert games["prefix"].to_list() == [str(root / name / "state.") for name in chosen]
+    assert teams.filter(pl.col("team") == 1).select("game", "role").rows() == [
+        (0, "Reason8"),
+        (1, "Other"),
+    ]
+
+    (root / "games.json").write_text(json.dumps([failed]))
+    with pytest.raises(ValueError, match="no successful evaluation games"):
+        data.bot_games(Namespace(results=str(tmp_path)))
+
+    (root / failed / "result.json").write_text(json.dumps({"ok": True}))
+    with pytest.raises(FileNotFoundError, match="004-a/state.positions.parquet"):
+        data.bot_games(Namespace(results=str(tmp_path)))
+
+
+@pytest.mark.parametrize("ids", [[1, 1], [9], []])
+def test_retreat_rejects_ambiguous_or_unmatched_team_roles(tmp_path, ids):
+    folder = tmp_path / "games" / "001-a"
+    folder.mkdir(parents=True)
+    with duckdb.connect() as connection:
+        write_game(connection, folder, 10)
+    pl.DataFrame(
+        {"map": "Map", "seed": 1, "game": "a", "team": ids, "ai": "Reason8"},
+        schema_overrides={"team": pl.Int32},
+    ).write_parquet(folder.parent / "teams.parquet")
+    with pytest.raises(ValueError, match="001-a.*team roles"):
+        data.bot_games(Namespace(results=str(tmp_path)))
 
 
 def test_reused_ids_and_transfers_start_new_histories_in_each_result_folder(tmp_path):
@@ -152,8 +208,6 @@ def write_game(connection, folder, damage, *, capture_into_ally=False, attacker=
 
 
 def test_training_requires_complete_batches_and_unchanged_sources(tmp_path, monkeypatch):
-    import pytest
-
     prefix = str(tmp_path / "game.")
     games = pl.DataFrame({"game": [1, 2], "prefix": [prefix, prefix]})
     teams = pl.DataFrame({"game": [1, 2], "team": [0, 0]})

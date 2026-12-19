@@ -316,13 +316,13 @@ def read_outcome(state_path: Path, ais: Sequence[str] | None = None) -> dict | N
     }
 
 
-def result_paths(out_dir: Path) -> list[Path]:
-    """The last requested games, or both layouts of a historical run without a selection."""
+def result_paths(out_dir: Path, *, filename: str = RESULT_NAME) -> list[Path]:
+    """The requested file of each selected game, or both historical layouts without a selection."""
     selection = out_dir / SELECTION_NAME
     if selection.is_file():
         names = json.loads(selection.read_text(encoding="utf-8"))
-        return [out_dir / name / RESULT_NAME for name in names]
-    found = list(out_dir.glob(f"*/{RESULT_NAME}")) + list(out_dir.glob(f"*/*/{RESULT_NAME}"))
+        return [out_dir / name / filename for name in names]
+    found = list(out_dir.glob(f"*/{filename}")) + list(out_dir.glob(f"*/*/{filename}"))
     return sorted(found)
 
 

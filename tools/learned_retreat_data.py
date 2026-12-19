@@ -22,6 +22,7 @@ import polars as pl
 
 from reason8 import paths
 from reason8.analysis import army
+from reason8.evaluation.games import RESULT_NAME, TEAMS_NAME, result_paths
 
 SQL = Path(__file__).parent / "sql" / "learned_retreat"
 FILES = ("01_state.sql", "02_seconds.sql")
@@ -130,13 +131,16 @@ def bot_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
     teams = []
     with duckdb.connect() as connection:
         for folder in sorted(Path(name) for name in glob.glob(args.results)):
-            roles = pl.read_parquet(folder / "games" / "teams.parquet")
+            directory = folder / "games"
+            roles = pl.read_parquet(directory / TEAMS_NAME)
             # games/<map>/<seed>-<side>, or games/<seed>-<side> when one map was played
-            found = (folder / "games").glob("*/state.positions.parquet")
-            for game_folder in sorted(
-                path.parent
-                for path in [*found, *(folder / "games").glob("*/*/state.positions.parquet")]
-            ):
+            for positions in result_paths(directory, filename="state.positions.parquet"):
+                game_folder = positions.parent
+                result = game_folder / RESULT_NAME
+                if result.is_file() and not json.loads(result.read_text(encoding="utf-8"))["ok"]:
+                    continue
+                if not positions.is_file():
+                    raise FileNotFoundError(f"Missing selected game positions: {positions}")
                 index = len(rows)
                 replay, map_name = connection.sql(
                     f"select replay, map from '{game_folder}/state.game.parquet'"
@@ -157,9 +161,16 @@ def bot_games(args) -> tuple[pl.DataFrame, pl.DataFrame]:
                     & (pl.col("seed") == int(seed))
                     & (pl.col("game") == side)
                 )
+                playing = game_teams(connection, rows[-1]["prefix"])
                 ais = dict(zip(game_roles["team"], game_roles["ai"], strict=True))
-                for team in game_teams(connection, rows[-1]["prefix"]):
+                if not ais or ais.keys() - {team["team"] for team in playing}:
+                    raise ValueError(f"{game_folder}: team roles do not match the game")
+                if len(ais) != game_roles.height or not all(ais.values()):
+                    raise ValueError(f"{game_folder}: duplicate or missing team roles")
+                for team in playing:
                     teams.append({**team, "game": index, "role": ais.get(team["team"])})
+    if not rows:
+        raise ValueError(f"{args.results}: no successful evaluation games")
     games = pl.DataFrame(rows).with_row_index("game")
     return games.with_columns(pl.col("game").cast(pl.Int64)), pl.DataFrame(teams)
 
