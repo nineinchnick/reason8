@@ -32,13 +32,13 @@ namespace reason8 {
 
 /* The stay_idle answer (the player leaves the builder or factory idle) and
  * the reclaim_unit answer (reclaim an own structure). A builder left idle
- * waits until the next look of the policy file's schedule
- * (policy::StaySchedule), when it is decided for again. */
+ * waits until the next look of the policy file's grid
+ * (policy::LookGrid), when it is decided for again. */
 inline const char* const STAY_IDLE_ANSWER = "stay_idle";
 inline const char* const RECLAIM_UNIT_ANSWER = "reclaim_unit";
 /* At most this many builders left idle are looked at again in one frame: a
  * limit on the work of a frame, not on when the player looks. Looks are due
- * on the policy file's schedule and checked every frame; a team that left
+ * on the policy file's grid and checked every frame; a team that left
  * dozens idle at the same moment spreads their decisions over the next frames,
  * and the decision times count each look this limit held back
  * (`looks_held`). */
@@ -588,7 +588,7 @@ inline bool AreaRepairTakes(bool canRepair, bool canAssist, MoveState moveState,
 }
 
 /* Whether `order` is a builder the policy left idle (stay_idle), which is
- * looked at again on the policy file's schedule (FirstLooks). */
+ * looked at again on the policy file's grid (FirstLooks). */
 inline bool IsLeftIdle(const OwnOrder& order)
 {
 	return order.command == Command::WAIT && order.answer == STAY_IDLE_ANSWER;

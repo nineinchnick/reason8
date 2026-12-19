@@ -62,40 +62,60 @@ constexpr int ANCHOR_UNITS = 2;
 constexpr int ANCHOR_SPOTS = ANCHOR_UNITS + MAX_UNITS;
 constexpr int ANCHORS = ANCHOR_SPOTS + MAX_SPOTS;
 
-/* When the samples ask again whether the player leaves an idle builder idle,
- * in frames from the moment it went idle: first after `firstFrames`, then
- * every `everyFrames` (the policy file's settings.stay_idle). */
-struct StaySchedule {
-	int firstFrames = 0;
+/* When the samples look at an idle builder and ask whether the player leaves
+ * it idle, in frames from the moment it went idle: at each of `firstFrames`,
+ * then every `everyFrames` after the last of them (the policy file's
+ * settings.looks, or the one first look of settings.stay_idle of format 2). */
+struct LookGrid {
+	std::vector<int> firstFrames;  // rising, at least one
 	int everyFrames = 0;
 
 	/* Whether a look is due by `now` for a builder idle since `idleFrame`: the
 	 * samples ask nothing of a builder before its first look. */
-	bool Asks(int idleFrame, int now) const { return now >= idleFrame + firstFrames; }
+	bool Asks(int idleFrame, int now) const { return now >= idleFrame + firstFrames.front(); }
 
 	/* The frames from `now` to the first look at a builder idle since
 	 * `idleFrame`, 0 once it is due. */
-	int FirstLookWait(int idleFrame, int now) const { return std::max(0, idleFrame + firstFrames - now); }
+	int FirstLookWait(int idleFrame, int now) const
+	{
+		return std::max(0, idleFrame + firstFrames.front() - now);
+	}
+
+	/* The frame of look `index` (0 for the first) at a builder idle since `idleFrame`. */
+	int LookFrame(int idleFrame, int index) const
+	{
+		const int last = static_cast<int>(firstFrames.size()) - 1;
+		if (index <= last) {
+			return idleFrame + firstFrames[index];
+		}
+		return idleFrame + firstFrames.back() + (index - last) * everyFrames;
+	}
+
+	/* The index of the last look at or before `now` at a builder idle since
+	 * `idleFrame`; -1 before the first. */
+	int LookIndex(int idleFrame, int now) const
+	{
+		const int idle = now - idleFrame;
+		const auto after = std::ranges::upper_bound(firstFrames, idle);
+		const int index = static_cast<int>(after - firstFrames.begin()) - 1;
+		if (after != firstFrames.end()) {
+			return index;
+		}
+		return index + (idle - firstFrames.back()) / everyFrames;
+	}
 
 	/* The first of these looks after `now`, for a builder idle since `idleFrame`. */
-	int NextLook(int idleFrame, int now) const
-	{
-		const int first = idleFrame + firstFrames;
-		if (now < first) {
-			return first;
-		}
-		return first + ((now - first) / everyFrames + 1) * everyFrames;
-	}
+	int NextLook(int idleFrame, int now) const { return LookFrame(idleFrame, LookIndex(idleFrame, now) + 1); }
 };
 
-/* The longest wait a stay schedule may name, an hour of game time: one
- * longer is no schedule a player keeps, and frames up to it added to any
- * frame of a game stay far inside an int. */
-constexpr int MAX_STAY_FRAMES = 60 * 60 * 30;
+/* The longest wait a look grid may name, an hour of game time: one longer is
+ * no grid a player keeps, and frames up to it added to any frame of a game
+ * stay far inside an int. */
+constexpr int MAX_LOOK_FRAMES = 60 * 60 * 30;
 
-/* A file of format 1 names no schedule; its factories' stay_idle checkpoints
+/* A file of format 1 names no looks; its factories' stay_idle checkpoints
  * were those of policy_samples_v5: from 15 s idle, every 30 s. */
-constexpr StaySchedule FORMAT_1_FACTORY_STAY = {15 * 30, 30 * 30};
+inline const LookGrid FORMAT_1_FACTORY_LOOKS = {{15 * 30}, 30 * 30};
 
 /* Flags of a unit, its health when not known, sides, metal spot states. */
 constexpr int UNIT_PRESENT = 1;
@@ -302,10 +322,10 @@ public:
 	bool HasAreaHeads() const { return !areaRadii.empty(); }
 	/* The radius of an area order of each bin of the radius head, in map units. */
 	const std::vector<float>& AreaRadii() const { return areaRadii; }
-	const policy::StaySchedule& FactoryStay() const { return factoryStay; }
-	/* When mobile builders are looked at again; none in a file of format 1,
-	 * whose mobile builders never stay idle. */
-	const std::optional<policy::StaySchedule>& MobileStay() const { return mobileStay; }
+	const policy::LookGrid& FactoryLooks() const { return factoryLooks; }
+	/* When mobile builders are looked at; none in a file of format 1, whose
+	 * mobile builders never stay idle. */
+	const std::optional<policy::LookGrid>& MobileLooks() const { return mobileLooks; }
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -666,7 +686,7 @@ private:
 				error = "the policy file's sizes are not the library's";
 				return false;
 			}
-			if (!ReadStaySchedules(header, error) || !ReadAreaRadii(header, error)) {
+			if (!ReadLookGrids(header, error) || !ReadAreaRadii(header, error)) {
 				return false;
 			}
 			name = header["name"].asString();
@@ -716,15 +736,15 @@ private:
 	}
 
 	/* When a builder the policy leaves idle is looked at again: settings.stay_idle
-	 * of format 2, the samples' schedule of format 1 for factories. */
-	bool ReadStaySchedules(const Json::Value& header, std::string& error)
+	 * of format 2, the samples' grid of format 1 for factories. */
+	bool ReadLookGrids(const Json::Value& header, std::string& error)
 	{
 		const Json::Value& stay = header["settings"]["stay_idle"];
 		if (header["format"].asString() == POLICY_ONNX_FORMAT_1) {
-			factoryStay = policy::FORMAT_1_FACTORY_STAY;
+			factoryLooks = policy::FORMAT_1_FACTORY_LOOKS;
 			return true;
 		}
-		const auto read = [&](const char* kind, policy::StaySchedule& schedule) {
+		const auto read = [&](const char* kind, policy::LookGrid& grid) {
 			const Json::Value& entry = stay[kind];
 			if (!entry.isObject() || !entry.isMember("first_frames") || !entry.isMember("every_frames")) {
 				error = std::string("the policy file says not when to look again at an idle ") + kind;
@@ -733,24 +753,25 @@ private:
 			const auto frames = [&](const char* field, int least, int& value) {
 				const Json::Value& number = entry[field];
 				if (!number.isIntegral() || number.asLargestInt() < least
-					|| number.asLargestInt() > policy::MAX_STAY_FRAMES) {
+					|| number.asLargestInt() > policy::MAX_LOOK_FRAMES) {
 					std::string written = number.toStyledString();
 					written.erase(written.find_last_not_of('\n') + 1);
 					error = std::string("the policy file's settings.stay_idle.") + kind + "." + field + " is "
 						+ written.substr(0, 40) + ", not a whole number from " + std::to_string(least) + " to "
-						+ std::to_string(policy::MAX_STAY_FRAMES) + " frames";
+						+ std::to_string(policy::MAX_LOOK_FRAMES) + " frames";
 					return false;
 				}
 				value = static_cast<int>(number.asLargestInt());
 				return true;
 			};
-			return frames("first_frames", 0, schedule.firstFrames) && frames("every_frames", 1, schedule.everyFrames);
+			grid.firstFrames = {0};
+			return frames("first_frames", 0, grid.firstFrames[0]) && frames("every_frames", 1, grid.everyFrames);
 		};
-		policy::StaySchedule mobile;
-		if (!read("factory", factoryStay) || !read("mobile", mobile)) {
+		policy::LookGrid mobile;
+		if (!read("factory", factoryLooks) || !read("mobile", mobile)) {
 			return false;
 		}
-		mobileStay = mobile;
+		mobileLooks = mobile;
 		return true;
 	}
 
@@ -924,8 +945,8 @@ private:
 	int attentionSpots = 0;    // of those, the nearest metal spots first
 	bool hasLeave = false;     // "leave it" is the encode subgraph's output of its own
 	std::vector<float> areaRadii;  // map units, per bin of the radius head; empty without area heads
-	policy::StaySchedule factoryStay;
-	std::optional<policy::StaySchedule> mobileStay;
+	policy::LookGrid factoryLooks;
+	std::optional<policy::LookGrid> mobileLooks;
 	std::unique_ptr<OnnxBackend> onnx;
 };
 

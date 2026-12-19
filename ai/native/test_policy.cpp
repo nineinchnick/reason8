@@ -320,18 +320,18 @@ std::vector<char> Changed(const std::string& path, const std::function<void(Json
 }
 
 /* When builders left idle are looked at again, and the radii of area orders:
- * from the file of format 2, the samples' factory schedule for one of format 1,
+ * from the file of format 2, the samples' factory grid for one of format 1,
  * whose mobile builders never stay idle. */
 void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& network)
 {
-	using reason8::policy::FORMAT_1_FACTORY_STAY;
+	using reason8::policy::FORMAT_1_FACTORY_LOOKS;
 	std::string error;
 	const auto first = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
 		header["format"] = reason8::POLICY_ONNX_FORMAT_1;
 		header["settings"].removeMember("stay_idle");
 	}), error);
-	EXPECT(first != nullptr && !first->MobileStay().has_value());
-	EXPECT(first != nullptr && first->FactoryStay().everyFrames == FORMAT_1_FACTORY_STAY.everyFrames);
+	EXPECT(first != nullptr && !first->MobileLooks().has_value());
+	EXPECT(first != nullptr && first->FactoryLooks().everyFrames == FORMAT_1_FACTORY_LOOKS.everyFrames);
 	const auto second = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
 		header["format"] = reason8::POLICY_ONNX_FORMAT;
 		header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
@@ -339,8 +339,8 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 		header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
 		header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
 	}), error);
-	EXPECT(second != nullptr && second->MobileStay().has_value() && second->MobileStay()->everyFrames == 300);
-	EXPECT(second != nullptr && second->FactoryStay().firstFrames == 30);
+	EXPECT(second != nullptr && second->MobileLooks().has_value() && second->MobileLooks()->everyFrames == 300);
+	EXPECT(second != nullptr && second->FactoryLooks().firstFrames == std::vector<int>{30});
 	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> changes = {
 		{"memories", [](Json::Value& header) { header["shape"]["memories"] = true; }},
 		{"spot levels", [](Json::Value& header) { header["shape"]["spot_levels"] = true; }},
@@ -400,7 +400,7 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 		EXPECT(otherRadii != nullptr && (otherRadii->AreaRadii() == std::vector<float>{80.f, 30.f, 600.f}));
 	}
 	// looks fall on the samples' grid from the moment the builder went idle
-	const reason8::policy::StaySchedule mobile = {30, 300};
+	const reason8::policy::LookGrid mobile = {{30}, 300};
 	EXPECT(mobile.NextLook(1000, 1000) == 1030);
 	EXPECT(mobile.NextLook(1000, 1029) == 1030);
 	EXPECT(mobile.NextLook(1000, 1030) == 1330);
@@ -409,6 +409,17 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 	EXPECT(mobile.FirstLookWait(1000, 1000) == 30);
 	EXPECT(mobile.FirstLookWait(1000, 1012) == 18);
 	EXPECT(mobile.FirstLookWait(1000, 1030) == 0 && mobile.FirstLookWait(1000, 1400) == 0);
+	// several first looks, then a look every `everyFrames` after the last of them
+	const reason8::policy::LookGrid looks = {{30, 90, 150}, 300};
+	EXPECT(looks.LookIndex(1000, 1029) == -1 && looks.LookIndex(1000, 1030) == 0);
+	EXPECT(looks.LookIndex(1000, 1089) == 0 && looks.LookIndex(1000, 1090) == 1);
+	EXPECT(looks.LookIndex(1000, 1150) == 2 && looks.LookIndex(1000, 1449) == 2);
+	EXPECT(looks.LookIndex(1000, 1450) == 3 && looks.LookIndex(1000, 1750) == 4);
+	EXPECT(looks.LookFrame(1000, 0) == 1030 && looks.LookFrame(1000, 2) == 1150);
+	EXPECT(looks.LookFrame(1000, 3) == 1450 && looks.LookFrame(1000, 4) == 1750);
+	EXPECT(looks.NextLook(1000, 1000) == 1030 && looks.NextLook(1000, 1030) == 1090);
+	EXPECT(looks.NextLook(1000, 1100) == 1150 && looks.NextLook(1000, 1150) == 1450);
+	EXPECT(looks.NextLook(1000, 1460) == 1750);
 }
 
 /* A complete ONNX policy bundle whose header is wrong in one way is refused

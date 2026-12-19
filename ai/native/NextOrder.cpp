@@ -1237,7 +1237,7 @@ public:
 			return -1;
 		}
 		const int now = circuit->GetLastFrame();
-		return StayScheduleOf(kind)->FirstLookWait(IdleSince(unit->GetId()).value_or(now), now);
+		return LookGridOf(kind)->FirstLookWait(IdleSince(unit->GetId()).value_or(now), now);
 	}
 
 	/* Whether `unit` should proactively hand off to BARb's retreat task
@@ -1946,8 +1946,8 @@ private:
 		const PlaceRequest request = RequestFor(unit, answer);
 		CCircuitDef* def = unit->GetCircuitDef();
 		if (answer == STAY_IDLE_ANSWER) {
-			const std::optional<policy::StaySchedule> schedule = StayScheduleOf(Kind(def));
-			if (!schedule) {
+			const policy::LookGrid* grid = LookGridOf(Kind(def));
+			if (grid == nullptr) {
 				reason = "the policy leaves no builder of this kind idle";
 				return std::nullopt;
 			}
@@ -1955,7 +1955,7 @@ private:
 			// on their grid from the moment it went idle
 			const int idleFrame = IdleSince(unit->GetId()).value_or(order.givenFrame);
 			order.command = Command::WAIT;
-			order.untilFrame = schedule->NextLook(idleFrame, order.givenFrame);
+			order.untilFrame = grid->NextLook(idleFrame, order.givenFrame);
 			order.place = "left idle until frame " + std::to_string(order.untilFrame);
 			return order;
 		}
@@ -3478,7 +3478,7 @@ private:
 				continue;
 			}
 			if (IsLeftIdle(order)) {
-				continue;  // looked at again on the schedule, every frame (LookAgain)
+				continue;  // looked at again on the grid, every frame (LookAgain)
 			}
 			if (order.untilFrame >= 0 && frame >= order.untilFrame) {
 				ending.emplace_back(unit, End::TIMED_OUT);
@@ -3625,14 +3625,14 @@ private:
 	std::optional<int> IdleSince(int unitId) const { return idleStretches.Since(unitId); }
 
 	/* Whether a look of the samples at the builder is due: they ask whether the
-	 * player leaves a builder idle only on its kind's schedule (StaySchedule),
+	 * player leaves a builder idle only on its kind's grid (LookGrid),
 	 * whether a policy decides it apart from the order (LeavesIdle) or as one
 	 * of its answers (Choose, FallBack). */
 	bool StayLookDue(const IdleBuilder& builder) const
 	{
-		const std::optional<policy::StaySchedule> schedule = StayScheduleOf(builder.kind);
+		const policy::LookGrid* grid = LookGridOf(builder.kind);
 		const std::optional<int> since = IdleSince(builder.unitId);
-		return schedule && since && schedule->Asks(*since, builder.frame);
+		return grid != nullptr && since && grid->Asks(*since, builder.frame);
 	}
 
 	/* The choice from the last decision's answers, without what the builder can
@@ -5019,7 +5019,7 @@ private:
 	 * idle (IdleCounted), when the policy file says when to look at it again. */
 	bool CanLeaveIdle(const CCircuitDef* def, const std::string& kind) const
 	{
-		return StayScheduleOf(kind) && IdleCounted(def, kind);
+		return LookGridOf(kind) && IdleCounted(def, kind);
 	}
 
 	/* The builders the samples count idle and ask whether the player leaves them
@@ -5033,13 +5033,17 @@ private:
 	/* When a builder of `kind` the policy leaves idle is looked at again; none
 	 * when the policy leaves none of that kind idle (a tower, or a mobile
 	 * builder under a file of format 1). */
-	std::optional<policy::StaySchedule> StayScheduleOf(const std::string& kind) const
+	const policy::LookGrid* LookGridOf(const std::string& kind) const
 	{
 		if (policyModel == nullptr || kind == TOWER) {
-			return std::nullopt;
+			return nullptr;
 		}
 		const PolicyNetwork& network = policyModel->Network();
-		return kind == FACTORY ? std::optional(network.FactoryStay()) : network.MobileStay();
+		if (kind == FACTORY) {
+			return &network.FactoryLooks();
+		}
+		const std::optional<policy::LookGrid>& mobile = network.MobileLooks();
+		return mobile ? &*mobile : nullptr;
 	}
 
 	struct Idle {
