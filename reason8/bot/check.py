@@ -580,6 +580,7 @@ def run(args: argparse.Namespace) -> int:
         )
         for team, report in log["general_inputs_by_team"].items():
             log["errors"].extend(general_inputs.comparison_errors(team, report["inputs"]))
+            log["notes"].extend(general_inputs.comparison_notes(team, report["inputs"]))
     definition_path = args.inputs or inputs_and_answers.default_path()
     if args.state and not reason and not definition_path.is_file():
         log["model_inputs_by_team"] = (

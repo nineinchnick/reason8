@@ -41,8 +41,10 @@ them as a table, to set the library's size of a threat against the table's
 from __future__ import annotations
 
 import base64
+import functools
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -178,6 +180,20 @@ ARMY_UNITS = general.CHANNELS.index("army_units")
 MOMENT_FILES = 6
 #: The live moments, in place of the queries' own, for the queries after `MOMENT_FILES`.
 LIVE_MOMENTS = Path(__file__).parent / "sql" / "general_live_moments.sql"
+#: The friendly units at the library's moments near a cell edge, with what each adds to
+#: the cells (`explained_by_middles`).
+FRIENDLY_PARTS = Path(__file__).parent / "sql" / "general_friendly_parts.sql"
+#: How far each unit type's middle lies from its base, in map units along x or z, as one
+#: game measured it. The library reads a unit's middle (the engine's interface for AIs
+#: gives no other point), the state export its base.
+UNIT_MIDDLES = Path(__file__).parent / "unit_middles.json"
+#: The choices of units to move `explained_by_middles` tries in full before it gives up:
+#: every unit that can take part is moved across one of its edges or kept, so the choices
+#: grow as two to four to the power of those units.
+CROSSING_SEARCH = 20_000
+#: The most units near an edge `explained_by_middles` searches over at a moment; with
+#: more it explains nothing.
+CROSSING_UNITS = 64
 
 
 def compare_game(
@@ -232,7 +248,18 @@ def compare_game(
         team: {
             "moments": compare_moments(decisions[team], built["queried"], team),
             "inputs": compare_inputs(
-                logged[team], built["inputs"], built["frames"], team, channels=read
+                logged[team],
+                built["inputs"],
+                built["frames"],
+                team,
+                channels=read,
+                middles=Middles(
+                    near_edges=built["units"]["friendly"].filter(pl.col("team") == team),
+                    totals=built["units"]["friendly_totals"].filter(pl.col("team") == team),
+                    gaps=unit_middles(),
+                    flips=built["flips"].get(team, (False, False)),
+                    grid=cells,
+                ),
             ),
             "units": compare_units(logged[team], built["units"], built["frames"], team, cells),
         }
@@ -483,7 +510,27 @@ class GameTables:
                 submerged=self.submerged,
             )
             training.run_files(connection, training.KNOWLEDGE_FILES)
+            connection.execute("set variable edge_reach = ?", [max(unit_middles().values()) + 1])
+            training.run_files(connection, [FRIENDLY_PARTS])
+            unmatched = read(
+                connection, "select * from friendly_parts_unmatched order by all limit 3"
+            )
+            if not unmatched.is_empty():
+                raise ValueError(
+                    f"{FRIENDLY_PARTS.name}: the units do not add up to the training's cells, "
+                    f"first {unmatched.to_dicts()}"
+                )
             units = {
+                "friendly": read(
+                    connection,
+                    "select team, frame, unit_id, unit_def, x, z, cx, cz, name, value "
+                    "from friendly_near_edges order by team, frame, name, unit_id",
+                ),
+                "friendly_totals": read(
+                    connection,
+                    "select team, frame, cx, cz, name, value "
+                    "from friendly_edge_totals order by team, frame, name, cx, cz",
+                ),
                 "enemies": read(
                     connection,
                     "select team, frame, unit_id, in_sight, mobile_army, cell.cx as cx, "
@@ -511,6 +558,7 @@ class GameTables:
                     "inputs": np.empty((0, len(general.CHANNELS) * general.CELLS), np.float32),
                     "frames": moments.select("team", "frame"),
                     "units": units,
+                    "flips": {},
                 }
             directory = temporary / "game"
             directory.mkdir()
@@ -534,7 +582,17 @@ class GameTables:
         on_cpu = general.OnDevice(packed, torch.device("cpu"))
         inputs = on_cpu.inputs(torch.arange(on_cpu.size)).reshape(on_cpu.size, -1).numpy()
         frames = packed.moments.select("team", "frame")
-        return {"queried": queried, "inputs": inputs, "frames": frames, "units": units}
+        flips = {
+            int(team): (bool(flip & 1), bool(flip & 2))
+            for team, flip in packed.moments.select("team", "flips").unique().iter_rows()
+        }
+        return {
+            "queried": queried,
+            "inputs": inputs,
+            "frames": frames,
+            "units": units,
+            "flips": flips,
+        }
 
 
 def pings_frame(pings: list[dict]) -> pl.DataFrame:
@@ -882,12 +940,16 @@ def compare_inputs(
     team: int,
     *,
     channels: Sequence[str] = general.CHANNELS,
+    middles: Middles | None = None,
 ) -> dict:
     """Per channel of `channels`, the moments where a cell of the library's grid differs
     from the queries' and by how much: the largest difference, and the differences summed
     over all moments and cells, in metal or counts, as a share of the queries' values
     summed (``difference_share``, None where the queries' are all zero), with the first
-    such moment's cells."""
+    such moment's cells. With `middles`, a moment whose differences units standing across
+    a cell's edge by their middles explain (`explained_by_middles`) is counted under
+    ``accepted`` instead, with the units moved, and the types of units near the edges of
+    a differing moment's cells that have no measured middle under ``unmeasured``."""
     index = {
         (int(row_team), int(frame)): row for row, (row_team, frame) in enumerate(frames.iter_rows())
     }
@@ -898,6 +960,10 @@ def compare_inputs(
     totals = np.zeros(len(names))
     first: dict[str, dict] = {}
     non_finite: dict[str, int] = {}
+    accepted: dict[str, dict[str, int]] = {}
+    unmeasured: dict[str, set[str]] = {}
+    near_edges = middles.by_moment() if middles is not None else {}
+    cell_totals = middles.totals_by_moment() if middles is not None else {}
     compared = 0
     for event in logged:
         row = index.get((team, int(event.moment)))
@@ -918,6 +984,37 @@ def compare_inputs(
         # judged in metal and counts, not in the logarithms the network reads, which
         # would make twice the metal look like a small difference
         mine_units, theirs_units = in_units(mine), in_units(theirs)
+        parts = [part for part in near_edges.get(int(event.moment), []) if part["name"] in channels]
+        judged = sorted({part["name"] for part in parts})
+        rows = [names.index(name) for name in judged]
+        differing = [name for name, row in zip(judged, rows, strict=True) if wrong[row].any()]
+        # a value the library or the queries could not give, or one past what a float
+        # holds in metal, is never explained
+        readable = (
+            valid[rows].all()
+            and np.isfinite(mine_units[rows]).all()
+            and np.isfinite(theirs_units[rows]).all()
+        )
+        if differing and readable:
+            explanation = explained_by_middles(
+                {name: mine[row] for name, row in zip(judged, rows, strict=True)},
+                {
+                    name: cell_totals.get(int(event.moment), {}).get(name, np.zeros(general.CELLS))
+                    for name in judged
+                },
+                {name: wrong[row] for name, row in zip(judged, rows, strict=True)},
+                parts,
+                middles,
+            )
+            for name in differing:
+                if name not in explanation.moved:
+                    continue
+                found = accepted.setdefault(name, {"moments": 0, "units": 0})
+                found["moments"] += 1
+                found["units"] += explanation.moved[name]
+                wrong[names.index(name)] = False
+            for name, types in explanation.unmeasured.items():
+                unmeasured.setdefault(name, set()).update(types)
         gaps += np.where(wrong, np.abs(mine_units - theirs_units), 0).sum(axis=1)
         totals += np.abs(theirs_units).sum(axis=1)
         for channel, name in enumerate(names):
@@ -952,7 +1049,278 @@ def compare_inputs(
         "non_finite": non_finite,
         "channels_differ": channels_differ,
         "beyond_tolerance": beyond_tolerance(channels_differ, compared),
+        "accepted": accepted,
+        "unmeasured": {name: sorted(types) for name, types in unmeasured.items() if types},
     }
+
+
+@dataclass(frozen=True, kw_only=True)
+class Middles:
+    """What `compare_inputs` needs to tell a unit the library counts one cell over by its
+    middle: the team's friendly units near a cell's edge (``friendly_near_edges`` of
+    `FRIENDLY_PARTS`, map cells ``cx`` and ``cz``), the training's cells of the channels
+    and moments they count in before they are logged (``friendly_edge_totals``), the
+    measured gaps by unit type, the team's flips of the grid (x, z) and the map's columns
+    and rows."""
+
+    near_edges: pl.DataFrame
+    totals: pl.DataFrame
+    gaps: Mapping[str, float]
+    flips: tuple[bool, bool]
+    grid: tuple[int, int]
+
+    def by_moment(self) -> dict[int, list[dict]]:
+        found: dict[int, list[dict]] = {}
+        for part in self.near_edges.iter_rows(named=True):
+            found.setdefault(int(part["frame"]), []).append(part)
+        return found
+
+    def totals_by_moment(self) -> dict[int, dict[str, np.ndarray]]:
+        """Per moment and channel, the training's grid in metal or counts."""
+        found: dict[int, dict[str, np.ndarray]] = {}
+        for row in self.totals.iter_rows(named=True):
+            grids = found.setdefault(int(row["frame"]), {})
+            grid = grids.setdefault(row["name"], np.zeros(general.CELLS))
+            grid[self.cell(row["cx"], row["cz"])] += row["value"]
+        return found
+
+    def cell(self, column: int, row: int) -> int:
+        """The grid's cell of a map cell, flipped as `reason8.army.general.pack` flips it."""
+        columns, rows = self.grid
+        flip_x, flip_z = self.flips
+        x = columns - 1 - column if flip_x else column
+        z = rows - 1 - row if flip_z else row
+        return z * general.SIDE + x
+
+
+@dataclass(frozen=True)
+class Explanation:
+    """The channels whose differences `explained_by_middles` explains, each with the units
+    moved across an edge that count in it (empty when none is explained), and per channel
+    left unexplained the unit types it could not judge, having no measured middle."""
+
+    moved: Mapping[str, int]
+    unmeasured: Mapping[str, frozenset[str]]
+
+
+@dataclass(frozen=True)
+class _Crossing:
+    """A unit near an edge: its value per channel, the grid cell it stands in by its base
+    and the cells across the edges its middle can lie beyond."""
+
+    values: Mapping[str, float]
+    source: int
+    targets: tuple[int, ...]
+
+
+def explained_by_middles(
+    logged: Mapping[str, np.ndarray],
+    queried: Mapping[str, np.ndarray],
+    wrong: Mapping[str, np.ndarray],
+    parts: Sequence[dict],
+    middles: Middles,
+) -> Explanation:
+    """Which channels whose cells differ (`wrong`: per channel, the library's grid
+    `logged`, in the logarithms it logs, beyond `TOLERANCE` of the queries', whose cells
+    are `queried` in metal or counts before they are logged) agree once units of `parts`
+    are moved into the next cell across one edge, each standing by its base, as the export
+    truncates it, within its type's measured gap of that edge. A unit moves whole and to
+    the same cell in every channel of `logged` it counts in, so that one middle gives all
+    the grids. The queries' metal with the units moved is logged as the samples log it,
+    so that rounding cannot leave metal behind, and compared with the library's as
+    before: every cell the moves change has to agree in every channel, and a channel is
+    explained when no cell differs any more. `TOLERANCE` can then still hide a small unit
+    that vanished beside much metal: 40 metal more on 5,500 passes. The choice of units
+    that explains the most channels counts. Only the channels of `friendly_cells` and the
+    friendly classes of `class_cells` take part (`FRIENDLY_PARTS`); those made from them,
+    such as ``own_share``, and the knowledge channels keep the plain comparison. This finds
+    a possible explanation: a library one cell late at such an edge gives the same grids.
+    The search gives up, explaining nothing, after `CROSSING_SEARCH` choices or with more
+    than `CROSSING_UNITS` units."""
+    crossings, unmeasured = _crossings(wrong, parts, middles)
+    differing = [name for name in logged if wrong[name].any()]
+    moved_in = {name: np.zeros(len(values)) for name, values in queried.items()}
+    best: tuple[int, tuple[int | None, ...]] = (0, ())
+    choices = 0
+
+    def explained() -> list[str] | None:
+        """The differing channels the moves made explain, None when a cell they change
+        differs in any channel."""
+        found = []
+        for name in logged:
+            changed = moved_in[name] != 0
+            if not changed.any():
+                continue
+            now = wrong[name].copy()
+            now[changed] = _differs(
+                logged[name][changed], queried[name][changed] + moved_in[name][changed], name
+            )
+            if now[changed].any():
+                return None
+            if name in differing and not now.any():
+                found.append(name)
+        return found
+
+    def move(crossing: _Crossing, target: int, sign: int) -> None:
+        for name, value in crossing.values.items():
+            moved_in[name][crossing.source] -= sign * value
+            moved_in[name][target] += sign * value
+
+    chosen: list[int | None] = []
+    # depth first, without recursion: each level holds the targets of its unit left to
+    # try, the unit kept last
+    pending: list[list[int | None]] = []
+    if crossings and differing and len(crossings) <= CROSSING_UNITS:
+        pending.append([*crossings[0].targets, None][::-1])
+    while pending:
+        level = len(pending) - 1
+        if len(chosen) > level:
+            undone = chosen.pop()
+            if undone is not None:
+                move(crossings[level], undone, -1)
+        if not pending[-1]:
+            pending.pop()
+            continue
+        target = pending[-1].pop()
+        chosen.append(target)
+        if target is not None:
+            move(crossings[level], target, 1)
+        if len(chosen) < len(crossings):
+            pending.append([*crossings[len(chosen)].targets, None][::-1])
+            continue
+        choices += 1
+        channels = explained() or []
+        if len(channels) > best[0]:
+            best = (len(channels), tuple(chosen))
+        if len(channels) == len(differing):
+            break
+        if choices >= CROSSING_SEARCH:
+            best = (0, ())
+            break
+    for name in moved_in:
+        moved_in[name][:] = 0
+    if not best[0]:
+        return Explanation(moved={}, unmeasured=unmeasured)
+    for crossing, target in zip(crossings, best[1], strict=True):
+        if target is not None:
+            move(crossing, target, 1)
+    moved = dict.fromkeys(explained() or [], 0)
+    for crossing, target in zip(crossings, best[1], strict=True):
+        for name in crossing.values:
+            if target is not None and name in moved:
+                moved[name] += 1
+    left_unmeasured = {name: types for name, types in unmeasured.items() if name not in moved}
+    return Explanation(moved=moved, unmeasured=left_unmeasured)
+
+
+def _differs(logged: np.ndarray, queried: np.ndarray, name: str) -> np.ndarray:
+    """Whether the library's logged values differ from the queries' metal or counts, logged
+    as the samples log them (`reason8.army.general.logged_cells` in single precision, then
+    half), as `compare_inputs` judges a cell. Less than nothing, which a unit taken from a
+    cell that did not hold it would leave, is logged with its sign and differs."""
+    single = queried.astype(np.float32)
+    logged_magnitude = np.array(
+        [_logged_as_trained(name, value) for value in np.abs(single).tolist()]
+    )
+    expected = (np.sign(single) * logged_magnitude).astype(np.float16).astype(np.float64)
+    return np.abs(logged - expected) > ABSOLUTE_TOLERANCE + TOLERANCE * np.abs(expected)
+
+
+@functools.cache
+def _logged_as_trained(name: str, value: float) -> float:
+    """A cell's metal or count of channel `name` as `reason8.army.general.logged_cells`
+    logs it in the training, in single precision. The search asks for the same sums
+    again and again."""
+    # Polars rounds the logarithm of a frame of one row otherwise than of the training's
+    # many: a row of padding keeps the cell on the training's path
+    rows = pl.DataFrame(
+        {"name": [name, name], "value": [value, 0.0]},
+        schema={"name": pl.String, "value": pl.Float32},
+    )
+    return float(rows.select(general.logged_cells()).to_series()[0])
+
+
+def _crossings(
+    wrong: Mapping[str, np.ndarray], parts: Sequence[dict], middles: Middles
+) -> tuple[list[_Crossing], dict[str, frozenset[str]]]:
+    """The units of `parts` that can take part in explaining a difference, by unit id: those
+    with a measured gap that reaches a neighbouring cell, standing in or reaching a differing
+    cell of a channel they count in, or a cell such a unit stands in or reaches, so that a
+    row of units each crossing into the next one's cell is found. Also the types without a
+    measured gap of the units that stand in a differing cell, per channel."""
+    by_unit: dict[int, list[dict]] = {}
+    for part in parts:
+        by_unit.setdefault(int(part["unit_id"]), []).append(part)
+    reachable: dict[int, _Crossing] = {}
+    unmeasured: dict[str, set[str]] = {}
+    for unit_id in sorted(by_unit):
+        unit = by_unit[unit_id]
+        first = unit[0]
+        source = middles.cell(first["cx"], first["cz"])
+        gap = middles.gaps.get(first["unit_def"])
+        if gap is None:
+            for part in unit:
+                if wrong[part["name"]][source]:
+                    unmeasured.setdefault(part["name"], set()).add(first["unit_def"])
+            continue
+        if targets := _cells_across_edges(first, gap, middles):
+            values = {part["name"]: float(part["value"]) for part in unit}
+            reachable[unit_id] = _Crossing(values=values, source=source, targets=tuple(targets))
+    cells = {
+        (name, cell) for name, differs in wrong.items() for cell in np.flatnonzero(differs).tolist()
+    }
+    included: set[int] = set()
+    while True:
+        added = {
+            unit_id
+            for unit_id, crossing in reachable.items()
+            if unit_id not in included
+            and any(
+                (name, cell) in cells
+                for name in crossing.values
+                for cell in (crossing.source, *crossing.targets)
+            )
+        }
+        if not added:
+            break
+        included |= added
+        cells |= {
+            (name, cell)
+            for unit_id in added
+            for name in reachable[unit_id].values
+            for cell in (reachable[unit_id].source, *reachable[unit_id].targets)
+        }
+    crossings = [reachable[unit_id] for unit_id in sorted(included)]
+    return crossings, {name: frozenset(types) for name, types in unmeasured.items()}
+
+
+def _cells_across_edges(part: dict, gap: float, middles: Middles) -> list[int]:
+    """The grid cells next to a unit's map cell across an edge its middle can lie beyond.
+    The export truncates the base: a middle past the cell's upper edge E puts the base
+    above E - gap, so the truncated base within gap + 1 below E; past the lower edge E
+    puts the base less than gap above E, and so the truncated base."""
+    columns, rows = middles.grid
+    column, row = part["cx"], part["cz"]
+    x, z = part["x"], part["z"]
+    lower_x, lower_z = column * training.CELL, row * training.CELL
+    across = []
+    if column > 0 and x - lower_x < gap:
+        across.append(middles.cell(column - 1, row))
+    if column < columns - 1 and lower_x + training.CELL - x < gap + 1:
+        across.append(middles.cell(column + 1, row))
+    if row > 0 and z - lower_z < gap:
+        across.append(middles.cell(column, row - 1))
+    if row < rows - 1 and lower_z + training.CELL - z < gap + 1:
+        across.append(middles.cell(column, row + 1))
+    return across
+
+
+def unit_middles() -> dict[str, float]:
+    """`UNIT_MIDDLES`: each measured unit type's gap between middle and base."""
+    gaps = json.loads(UNIT_MIDDLES.read_text())["gaps"]
+    if not gaps:
+        raise ValueError(f"{UNIT_MIDDLES} holds no measured gaps: measure them again")
+    return gaps
 
 
 def comparison_errors(team: int, inputs: dict) -> list[str]:
@@ -964,7 +1332,24 @@ def comparison_errors(team: int, inputs: dict) -> list[str]:
     ]
     if failed := inputs["beyond_tolerance"]:
         errors.append(f"team {team} general inputs differ beyond tolerance: {', '.join(failed)}")
+        for name in failed:
+            if types := inputs["unmeasured"].get(name):
+                errors.append(
+                    f"team {team} general input {name}: units of {', '.join(types)} stand near "
+                    f"the edge of a differing cell, and {UNIT_MIDDLES.name} has no measured "
+                    "gap between their middle and base: measure them before looking for a lag"
+                )
     return errors
+
+
+def comparison_notes(team: int, inputs: dict) -> list[str]:
+    """The differences `compare_inputs` accepted as units counted across a cell's edge by
+    their middle, per channel, so that a count that grows is seen."""
+    return [
+        f"team {team} general input {name}: accepted moments {found['moments']}, "
+        f"units moved in the explanations found {found['units']}"
+        for name, found in inputs["accepted"].items()
+    ]
 
 
 def beyond_tolerance(channels_differ: Mapping[str, dict], compared: int) -> list[str]:

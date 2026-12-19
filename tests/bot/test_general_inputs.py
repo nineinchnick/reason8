@@ -185,17 +185,19 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     span = 21 * 60 * general.SECOND
     units = pl.DataFrame(
         {
-            "unit_id": [1, 2],
-            "team": [3, 4],
-            "unit_def": ["tank", "tank"],
-            "moves": [True, True],
+            "unit_id": [1, 2, 3],
+            "team": [3, 4, 3],
+            "unit_def": ["tank", "tank", "tank"],
+            "moves": [True, True, True],
         }
     ).with_columns(match_id=0, from_frame=0, finished_frame=0, until_frame=span + 1, x=10, z=10)
     positions = pl.DataFrame(
         {
-            "frame": [35970, span - 30] * 2,
-            "unit_id": [1, 1, 2, 2],
-            "x": [10, 1200] * 2,
+            "frame": [35970, span - 30] * 3,
+            "unit_id": [1, 1, 2, 2, 3, 3],
+            # the late place 3 map units past the edge of the first cell; unit 3 waits in
+            # the middle of the second cell, far from its edges
+            "x": [10, 1027] * 2 + [1500, 1500],
         }
     ).with_columns(match_id=0, z=10, health_pct=pl.lit(None, pl.Int16))
     game = SimpleNamespace(
@@ -274,6 +276,18 @@ def test_late_positions_keep_moving_when_only_the_time_input_is_clamped(tmp_path
     )
     army = grids[:, general.CHANNELS.index("own_army")]
     assert (army[:, 0] == 0).all() and (army[:, 1] > 0).all()
+    near = result["units"]["friendly"].filter(pl.col("team") == 3)
+    assert near.sort("name").select("unit_id", "x", "cx", "name", "value").rows() == [
+        (1, 1027, 1, "own_army", 100.0),
+        (1, 1027, 1, "own_assault", 100.0),
+    ]
+    # the training's cells of the channels the unit near an edge counts in, unlogged,
+    # with the unit far from the edges in them too
+    totals = result["units"]["friendly_totals"].filter(pl.col("team") == 3)
+    assert totals.sort("name").select("cx", "name", "value").rows() == [
+        (1, "own_army", 200.0),
+        (1, "own_assault", 200.0),
+    ]
 
     missing = tmp_path / "missing"
     missing.mkdir()
@@ -602,3 +616,518 @@ def test_units_are_not_compared_without_logged_enemies():
     frames = pl.DataFrame({"team": [3], "frame": [300]})
 
     assert general_inputs.compare_units(logged, queried, frames, 3, (4, 4)) is None
+
+
+def commander_grids(queries_cell: int, library_cell: int) -> tuple[np.ndarray, np.ndarray]:
+    """The library's and the queries' grids with one own commander, each in its cell."""
+    size = len(general.CHANNELS) * general.CELLS
+    channel = general.CHANNELS.index("own_commander") * general.CELLS
+    mine, theirs = np.zeros(size, np.float32), np.zeros(size, np.float32)
+    mine[channel + library_cell] = np.log1p(1)
+    theirs[channel + queries_cell] = np.log1p(1)
+    return mine, as_packed(theirs)
+
+
+def near_edges(*units: tuple) -> pl.DataFrame:
+    """Friendly parts near edges at frame 900 of team 3: (unit id, type, x, z, channel,
+    value) each."""
+    rows = [
+        {
+            "team": 3,
+            "frame": 900,
+            "unit_id": unit_id,
+            "unit_def": unit_def,
+            "x": x,
+            "z": z,
+            "cx": int(x // 1024),
+            "cz": int(z // 1024),
+            "name": name,
+            "value": value,
+        }
+        for unit_id, unit_def, x, z, name, value in units
+    ]
+    return pl.DataFrame(rows)
+
+
+def training_totals(*cells: tuple[str, int, float]) -> pl.DataFrame:
+    """The training's cells at frame 900 of team 3, unflipped: (channel, grid cell, metal
+    or count) each."""
+    rows = [
+        {
+            "team": 3,
+            "frame": 900,
+            "cx": cell % general.SIDE,
+            "cz": cell // general.SIDE,
+            "name": name,
+            "value": value,
+        }
+        for name, cell, value in cells
+    ]
+    return pl.DataFrame(
+        rows,
+        schema={
+            "team": pl.Int64,
+            "frame": pl.Int64,
+            "cx": pl.Int64,
+            "cz": pl.Int64,
+            "name": pl.String,
+            "value": pl.Float64,
+        },
+    )
+
+
+def as_packed(grid: np.ndarray) -> np.ndarray:
+    """The grid in the half precision the samples hold."""
+    return grid.astype(np.float16).astype(np.float32)
+
+
+def commander_middles(x, z, unit_def="armcom", flips=(False, False), grid=(12, 12), gap=3.0):
+    """The commander where the export has it, in map cell (1, 8), armcom's middle measured
+    `gap` map units from its base."""
+    return general_inputs.Middles(
+        near_edges=near_edges((7, unit_def, x, z, "own_commander", 1.0)),
+        totals=training_totals(("own_commander", 8 * general.SIDE + 1, 1.0)),
+        gaps={"armcom": gap},
+        flips=flips,
+        grid=grid,
+    )
+
+
+def compare_commander(library_cell: int, middles, queries_cell: int | None = None) -> dict:
+    # the export has the commander at map cell (1, 8) unless told otherwise
+    queries_cell = middles.cell(1, 8) if queries_cell is None else queries_cell
+    mine, theirs = commander_grids(queries_cell, library_cell)
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    return general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, middles=middles
+    )
+
+
+def test_a_unit_within_its_gap_of_an_edge_is_accepted_and_counted():
+    # 2 map units below the edge at x 2048 that armcom's middle, 3 away, can cross:
+    # map cell (1, 8) is grid cell 8 * 12 + 1, the next one over 8 * 12 + 2
+    middles = commander_middles(2046, 8404)
+    found = compare_commander(98, middles, queries_cell=97)
+    assert found["channels_differ"] == {}
+    assert found["accepted"] == {"own_commander": {"moments": 1, "units": 1}}
+    assert general_inputs.comparison_notes(3, found) == [
+        "team 3 general input own_commander: accepted moments 1, "
+        "units moved in the explanations found 1"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flips", "queries_cell", "library_cell"),
+    [
+        # a map 5 cells wide and 10 deep; the commander's map cell (1, 8), the next (2, 8),
+        # with x flipped grid columns 3 and 2, with z flipped grid rows 1 and 1
+        ((True, False), 8 * 12 + 3, 8 * 12 + 2),
+        ((False, True), 1 * 12 + 1, 1 * 12 + 2),
+    ],
+)
+def test_a_flipped_grid_moves_the_unit_to_the_flipped_cell(flips, queries_cell, library_cell):
+    middles = commander_middles(2046, 8404, flips=flips, grid=(5, 10))
+    found = compare_commander(library_cell, middles, queries_cell=queries_cell)
+    assert found["accepted"] == {"own_commander": {"moments": 1, "units": 1}}
+
+
+def test_the_truncated_base_lets_a_middle_reach_one_more_unit_past_the_upper_edge():
+    # a base truncated to 2046 is below 2047; a middle 1.2 further reaches 2048
+    middles = commander_middles(2046, 8404, gap=1.2)
+    found = compare_commander(98, middles, queries_cell=97)
+    assert found["accepted"] == {"own_commander": {"moments": 1, "units": 1}}
+    beyond = compare_commander(98, commander_middles(2045, 8404, gap=1.2), queries_cell=97)
+    assert beyond["accepted"] == {}
+
+
+def test_a_unit_on_the_lower_edge_is_accepted_within_its_gap():
+    # 2 map units above the edge at z 8192: the middle, 3 away, can lie below it
+    middles = commander_middles(1500, 8194)
+    found = compare_commander(7 * 12 + 1, middles, queries_cell=97)
+    assert found["accepted"] == {"own_commander": {"moments": 1, "units": 1}}
+
+
+@pytest.mark.parametrize(("z", "gap"), [(8195, 3.0), (8192, 0.0)])
+def test_a_base_its_gap_above_the_lower_edge_cannot_cross_it(z, gap):
+    # the base lies at or above z; a middle at most the gap below stays on the edge or above
+    middles = commander_middles(1500, z, gap=gap)
+    found = compare_commander(7 * 12 + 1, middles, queries_cell=97)
+    assert found["accepted"] == {}
+
+
+def test_a_unit_one_cell_over_but_far_from_the_edge_fails():
+    middles = commander_middles(1500, 8404)
+    found = compare_commander(98, middles, queries_cell=97)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_commander"]
+    assert general_inputs.comparison_errors(3, found) == [
+        "team 3 general inputs differ beyond tolerance: own_commander"
+    ]
+
+
+def test_a_unit_two_cells_over_fails():
+    middles = commander_middles(2046, 8404)
+    found = compare_commander(99, middles, queries_cell=97)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_commander"]
+
+
+def test_a_unit_of_a_type_never_measured_fails_and_is_named():
+    middles = commander_middles(2046, 8404, unit_def="armnewcom")
+    found = compare_commander(98, middles, queries_cell=97)
+    assert found["accepted"] == {}
+    assert found["unmeasured"] == {"own_commander": ["armnewcom"]}
+    errors = general_inputs.comparison_errors(3, found)
+    assert errors[1].startswith(
+        "team 3 general input own_commander: units of armnewcom stand near the edge"
+    )
+
+
+def compare_grids(
+    mine: np.ndarray, theirs: tuple[tuple[str, int, float], ...], units: pl.DataFrame
+) -> dict:
+    """The library's grid `mine` against the training's cells `theirs` (channel, grid
+    cell, metal or count), packed as the samples pack them."""
+    middles = general_inputs.Middles(
+        near_edges=units,
+        totals=training_totals(*theirs),
+        gaps={"armpw": 3.0},
+        flips=(False, False),
+        grid=(12, 12),
+    )
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    return general_inputs.compare_inputs(
+        [logged_grid(900, mine.reshape(-1))],
+        as_packed(trained(*theirs)).reshape(1, -1),
+        frames,
+        3,
+        middles=middles,
+    )
+
+
+def trained(*cells: tuple[str, int, float]) -> np.ndarray:
+    """A grid with metal in the given channels and cells, logged as the training logs
+    them, many rows to a frame."""
+    rows = pl.DataFrame(
+        {
+            "name": [name for name, _, _ in cells] + ["own_army"],
+            "value": [m for *_, m in cells] + [0],
+        },
+        schema={"name": pl.String, "value": pl.Float32},
+    )
+    logged = rows.select(general.logged_cells()).to_series().to_numpy()
+    grid = np.zeros((len(general.CHANNELS), general.CELLS), np.float32)
+    for (name, cell, _), value in zip(cells, logged, strict=False):
+        grid[general.CHANNELS.index(name), cell] = value
+    return grid
+
+
+def army(*cells: tuple[str, int, float]) -> np.ndarray:
+    """A grid with metal in the given channels and cells, as the library logs them."""
+    grid = np.zeros((len(general.CHANNELS), general.CELLS), np.float32)
+    for name, cell, metal in cells:
+        # in single precision, as the training logs its cells
+        scale = np.float32(general_inputs.LOG_SCALES[name])
+        grid[general.CHANNELS.index(name), cell] = np.log1p(np.float32(metal) / scale)
+    return grid
+
+
+def test_a_move_does_not_hide_a_difference_in_a_cell_no_unit_moved():
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 100.0))
+    theirs = (("own_army", 97, 100.0), ("own_army", 30, 100.0))
+    mine = army(("own_army", 98, 100.0), ("own_army", 30, 101.0))
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_army"]
+    alone = compare_grids(mine, (("own_army", 97, 100.0), ("own_army", 30, 101.0)), units)
+    assert alone["accepted"] == {"own_army": {"moments": 1, "units": 1}}
+
+
+def test_the_units_that_explain_a_difference_are_found_whatever_their_order():
+    # 100 metal moved from map cell (1, 8) to (2, 8): the unit worth 100, not the one
+    # worth 40, whichever the queries list first
+    for first, second in [(40.0, 100.0), (100.0, 40.0)]:
+        units = near_edges(
+            (7, "armpw", 2046, 8404, "own_army", first),
+            (8, "armpw", 2046, 8500, "own_army", second),
+        )
+        theirs = (("own_army", 97, 140.0),)
+        mine = army(("own_army", 97, 40.0), ("own_army", 98, 100.0))
+        assert compare_grids(mine, theirs, units)["accepted"] == {
+            "own_army": {"moments": 1, "units": 1}
+        }
+
+
+def test_a_unit_moves_to_the_same_cell_in_every_channel_it_counts_in():
+    # near the corner of map cell (1, 8): east in own_army, north in own_assault, or only
+    # in one channel, is no one middle
+    corner = near_edges(
+        (7, "armpw", 2046, 9214, "own_army", 100.0),
+        (7, "armpw", 2046, 9214, "own_assault", 100.0),
+    )
+    theirs = (("own_army", 97, 100.0), ("own_assault", 97, 100.0))
+    both_east = army(("own_army", 98, 100.0), ("own_assault", 98, 100.0))
+    apart = army(("own_army", 98, 100.0), ("own_assault", 109, 100.0))
+    one_only = army(("own_army", 98, 100.0), ("own_assault", 97, 100.0))
+    assert compare_grids(both_east, theirs, corner)["accepted"] == {
+        "own_army": {"moments": 1, "units": 1},
+        "own_assault": {"moments": 1, "units": 1},
+    }
+    assert compare_grids(apart, theirs, corner)["accepted"] == {}
+    assert compare_grids(one_only, theirs, corner)["accepted"] == {}
+
+
+def test_a_difference_in_a_channel_the_unit_does_not_count_in_stays_apart():
+    # the commander counts in own_commander only: its move explains that channel, and a
+    # difference in own_army where no unit stands neither blocks it nor is hidden
+    units = near_edges(
+        (7, "armpw", 2046, 8404, "own_commander", 1.0),
+        (8, "armpw", 1500, 8500, "own_army", 100.0),
+    )
+    theirs = (("own_army", 30, 100.0), ("own_commander", 97, 1.0))
+    mine = army(("own_army", 30, 101.0))
+    mine[general.CHANNELS.index("own_commander"), 98] = np.log1p(1)
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {"own_commander": {"moments": 1, "units": 1}}
+    assert list(found["channels_differ"]) == ["own_army"]
+
+
+def test_a_row_of_units_crossing_through_cells_that_agree_is_found():
+    # map cells (1, 8) to (4, 8): each unit crosses into the next one's cell, so the two
+    # middle cells hold one unit on both sides, and the middle unit touches no cell that
+    # differs
+    units = near_edges(
+        (7, "armpw", 2046, 8404, "own_army", 100.0),
+        (8, "armpw", 3070, 8404, "own_army", 100.0),
+        (9, "armpw", 4094, 8404, "own_army", 100.0),
+    )
+    theirs = tuple(("own_army", cell, 100.0) for cell in (97, 98, 99))
+    mine = army(*[("own_army", cell, 100.0) for cell in (98, 99, 100)])
+    assert compare_grids(mine, theirs, units)["accepted"] == {
+        "own_army": {"moments": 1, "units": 3}
+    }
+
+
+@pytest.mark.parametrize(("assault", "raider"), [(7, 8), (8, 7)])
+def test_the_choice_that_explains_the_differing_channels_wins(assault, raider):
+    # either unit's move explains own_army; only the raider's explains own_raider too. The
+    # assault unit's move keeps own_assault and own_support within tolerance of their
+    # 50,000, so a search that credited channels which agree would choose it. The scout's
+    # channel is never explained, so the search tries every choice.
+    units = near_edges(
+        (assault, "armpw", 2046, 8404, "own_army", 100.0),
+        (assault, "armpw", 2046, 8404, "own_assault", 100.0),
+        (assault, "armpw", 2046, 8404, "own_support", 100.0),
+        (raider, "armpw", 2046, 8500, "own_army", 100.0),
+        (raider, "armpw", 2046, 8500, "own_raider", 100.0),
+        (9, "armpw", 7166, 2548, "own_scouts", 50.0),
+    )
+    background = [
+        (name, cell, 50000.0) for name in ("own_assault", "own_support") for cell in (97, 98)
+    ]
+    theirs = (
+        ("own_army", 97, 200.0),
+        ("own_raider", 97, 100.0),
+        ("own_scouts", 30, 50.0),
+        *background,
+    )
+    mine = army(
+        ("own_army", 97, 100.0),
+        ("own_army", 98, 100.0),
+        ("own_raider", 98, 100.0),
+        ("own_scouts", 30, 77.0),
+        *background,
+    )
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {
+        "own_army": {"moments": 1, "units": 1},
+        "own_raider": {"moments": 1, "units": 1},
+    }
+    assert list(found["channels_differ"]) == ["own_scouts"]
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered in expm1:RuntimeWarning")
+def test_a_value_beyond_what_a_float_holds_is_never_explained():
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 100.0))
+    theirs = (("own_army", 97, 100.0),)
+    mine = army()
+    mine[general.CHANNELS.index("own_army"), 98] = 1000.0
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert "own_army" in found["channels_differ"]
+
+
+def test_units_swapped_across_an_edge_explain_no_difference():
+    # one unit each side of the edge at x 2048, each able to cross it: the swap changes
+    # neither cell, so a difference in both stays
+    units = near_edges(
+        (7, "armpw", 2046, 8404, "own_army", 100.0),
+        (8, "armpw", 2049, 8404, "own_army", 100.0),
+    )
+    theirs = (("own_army", 97, 100.0), ("own_army", 98, 100.0))
+    mine = army(("own_army", 97, 101.0), ("own_army", 98, 101.0))
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_army"]
+
+
+def test_many_units_crossing_together_are_found_without_trying_every_choice(monkeypatch):
+    # 14 units have 2 ** 14 choices; the first one tried explains the channel, and a
+    # channel that agrees, of a type never measured, does not keep the search going
+    monkeypatch.setattr(general_inputs, "CROSSING_SEARCH", 100)
+    units = near_edges(
+        *[(unit_id, "armpw", 2046, 8404, "own_army", 100.0) for unit_id in range(14)],
+        (99, "armsolar", 2046, 8300, "own_structures", 150.0),
+    )
+    theirs = (("own_army", 97, 1400.0), ("own_structures", 97, 150.0))
+    mine = army(("own_army", 98, 1400.0), ("own_structures", 97, 150.0))
+    assert compare_grids(mine, theirs, units)["accepted"] == {
+        "own_army": {"moments": 1, "units": 14}
+    }
+
+
+def test_a_search_past_its_limit_explains_nothing(monkeypatch):
+    # the unit worth 100 is the one that crossed: the choices are tried with both moved,
+    # the first alone, then the second alone; cut short after two, nothing is accepted
+    monkeypatch.setattr(general_inputs, "CROSSING_SEARCH", 2)
+    units = near_edges(
+        (7, "armpw", 2046, 8404, "own_army", 40.0),
+        (8, "armpw", 2046, 8500, "own_army", 100.0),
+    )
+    theirs = (("own_army", 97, 140.0),)
+    mine = army(("own_army", 97, 40.0), ("own_army", 98, 100.0))
+    assert compare_grids(mine, theirs, units)["accepted"] == {}
+
+
+def test_a_gain_in_both_cells_is_no_crossing():
+    # the library holds 150 more metal in each cell: moving a unit of 40 leaves more than
+    # the comparison's tolerance in the cell it leaves
+    units = near_edges(
+        (7, "armpw", 2046, 8404, "own_army", 40.0),
+        (7, "armpw", 2046, 8404, "own_raider", 40.0),
+    )
+    channels = ("own_army", "own_raider")
+    theirs = tuple((name, cell, 5500.0) for name in channels for cell in (97, 98))
+    mine = army(*[(name, cell, 5650.0) for name in channels for cell in (97, 98)])
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert sorted(found["channels_differ"]) == ["own_army", "own_raider"]
+
+
+def test_a_unit_that_vanished_is_no_crossing():
+    # the unit is gone from its cell and the next cell holds no more
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 100.0))
+    theirs = (("own_army", 97, 100.0), ("own_army", 98, 5500.0))
+    mine = army(("own_army", 98, 5500.0))
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_army"]
+
+
+def test_a_crossing_of_all_a_cells_metal_leaves_nothing_behind():
+    # packed, 1,400 metal reads back as 1,401.4: the move is made in the training's metal,
+    # so the cell it leaves holds nothing
+    units = near_edges(
+        *[(unit_id, "armpw", 2046, 8404, "own_army", 100.0) for unit_id in range(14)]
+    )
+    found = compare_grids(army(("own_army", 98, 1400.0)), (("own_army", 97, 1400.0),), units)
+    assert found["accepted"] == {"own_army": {"moments": 1, "units": 14}}
+
+
+def test_a_unit_that_vanished_beside_metal_the_packing_rounds_is_no_crossing():
+    # 4,485 metal after the move packs one step above the 4,445 the library logged, though
+    # the packed 4,445 read back and moved would agree with it
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 40.0))
+    theirs = (("own_army", 97, 40.0), ("own_army", 98, 4445.0))
+    found = compare_grids(army(("own_army", 98, 4445.0)), theirs, units)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_army"]
+
+
+def test_a_unit_that_vanished_is_judged_in_the_trainings_single_precision():
+    # 58,484 metal after the move logs as 6.375 in single precision, the training's, and
+    # beyond the tolerance of the library's 57,584 (6.359375); in double precision it
+    # would log as 6.37109375, within it
+    after = np.log1p(np.float32(58484) / np.float32(100)).astype(np.float16)
+    library = np.log1p(np.float32(57584) / np.float32(100)).astype(np.float16)
+    assert (float(after), float(library)) == (6.375, 6.359375)
+    assert float(np.log1p(584.84).astype(np.float16)) == 6.37109375
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 900.0))
+    theirs = (("own_army", 97, 900.0), ("own_army", 98, 57584.0))
+    found = compare_grids(army(("own_army", 98, 57584.0)), theirs, units)
+    assert found["accepted"] == {}
+    assert list(found["channels_differ"]) == ["own_army"]
+
+
+@pytest.mark.parametrize(("library", "accepted"), [(268483.0, False), (258483.0, True)])
+def test_a_crossing_is_judged_by_the_trainings_logarithm(library, accepted):
+    # 263,483 metal after the move: the training's logarithm packs it as 7.875 and
+    # NumPy's as 7.87890625. The library's 268,483 (7.89453125) lies beyond the
+    # tolerance of the first and 258,483 (7.859375) within it, the other way round for
+    # the second.
+    after = pl.DataFrame(
+        {"name": ["own_army"] * 2, "value": [263483.0, 0.0]},
+        schema={"name": pl.String, "value": pl.Float32},
+    )
+    logged = after.select(general.logged_cells()).to_series().to_numpy().astype(np.float16)
+    assert float(logged[0]) == 7.875
+    assert float(np.log1p(np.float32(263483) / np.float32(100)).astype(np.float16)) == 7.87890625
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 40.0))
+    theirs = (("own_army", 97, 40.0), ("own_army", 98, 263443.0))
+    found = compare_grids(army(("own_army", 98, library)), theirs, units)
+    assert found["accepted"] == ({"own_army": {"moments": 1, "units": 1}} if accepted else {})
+
+
+def test_a_small_unit_that_vanished_beside_much_metal_passes_within_the_tolerance():
+    # the comparison's tolerance, not the search, decides: 5,540 metal logs within it of
+    # 5,500, so a unit of 40 that vanished there reads as one that crossed
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 40.0))
+    theirs = (("own_army", 97, 40.0), ("own_army", 98, 5500.0))
+    found = compare_grids(army(("own_army", 98, 5500.0)), theirs, units)
+    assert found["accepted"] == {"own_army": {"moments": 1, "units": 1}}
+
+
+def test_a_moment_with_a_value_the_library_could_not_give_is_never_explained():
+    units = near_edges((7, "armpw", 2046, 8404, "own_army", 100.0))
+    theirs = (("own_army", 97, 100.0),)
+    mine = army(("own_army", 98, 100.0))
+    mine[general.CHANNELS.index("own_army"), 30] = np.nan
+    found = compare_grids(mine, theirs, units)
+    assert found["accepted"] == {}
+    assert found["non_finite"] == {"own_army": 900}
+
+
+def test_the_limit_counts_whole_choices():
+    # 13 units of 40 and the one of 100 that crossed, last in the search: each unit is
+    # moved before it is kept, so its choice is the 16,383rd of 16,384 whole choices,
+    # within the limit, though the search passes some 32,000 partial ones on the way
+    units = near_edges(
+        *[(unit_id, "armpw", 2046, 8404, "own_army", 40.0) for unit_id in range(13)],
+        (99, "armpw", 2046, 8500, "own_army", 100.0),
+    )
+    theirs = (("own_army", 97, 620.0),)
+    mine = army(("own_army", 97, 520.0), ("own_army", 98, 100.0))
+    assert compare_grids(mine, theirs, units)["accepted"] == {
+        "own_army": {"moments": 1, "units": 1}
+    }
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_too_many_units_near_edges_explain_nothing(extra):
+    # as many units as the limit, each worth one metal, cross together; one more and the
+    # search does not start
+    count = general_inputs.CROSSING_UNITS + extra
+    units = near_edges(
+        *[(unit_id, "armpw", 2046, 8404, "own_army", 1.0) for unit_id in range(count)]
+    )
+    theirs = (("own_army", 97, float(count)),)
+    mine = army(("own_army", 98, float(count)))
+    accepted = compare_grids(mine, theirs, units)["accepted"]
+    assert accepted == ({} if extra else {"own_army": {"moments": 1, "units": count}})
+
+
+def test_the_measured_gaps_are_small_and_cover_the_commanders():
+    gaps = general_inputs.unit_middles()
+    assert gaps["armcom"] == 3.01
+    assert {"armcom", "corcom"} <= gaps.keys()
+    assert all(0 < gap < 10 for gap in gaps.values())
