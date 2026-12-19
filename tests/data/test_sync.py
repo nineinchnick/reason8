@@ -493,7 +493,8 @@ def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
     assert f"would push {newest}/train/part-000000/units.npy" in planned
     assert cli.main(["sync", "push", "datasets", "samples", "--s3-uri", uri]) == 0
     capsys.readouterr()
-    assert keys() == sorted(expensive + rebuildable)
+    records = [f".sync/{directory}.sha256" for directory in (*datasets, newest, *samples[1:])]
+    assert keys() == sorted(expensive + rebuildable + records)
     # the hard-linked array is in the bucket in full
     assert bucket.read(f"{newest}/train/part-000000/units.npy") == b"train/part-000000/units.npy"
 
@@ -512,7 +513,7 @@ def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
     assert pulled() == sorted(expensive)
     assert cli.main(["sync", "pull", "datasets", "samples", "--s3-uri", uri]) == 0
     capsys.readouterr()
-    assert pulled() == sorted(expensive + rebuildable)
+    assert pulled() == sorted(expensive + rebuildable + records)
     pulled_units = elsewhere / newest / "train" / "part-000000" / "units.npy"
     assert (pulled_units.read_bytes(), pulled_units.stat().st_nlink) == (
         b"train/part-000000/units.npy",
@@ -520,6 +521,200 @@ def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
     )
     assert cli.main(["sync", "pull", "--s3-uri", uri]) == 0
     assert f"total: {len(expensive)} files, 0 copied" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+@pytest.mark.parametrize("area", ["datasets", "samples"])
+def test_failed_transfer_keeps_the_previous_version_visible(
+    direction, area, bucket, tmp_path, monkeypatch
+):
+    previous = (dataset_families() if area == "datasets" else sample_families())[0]
+    newest = next_version(previous)
+    build(tmp_path / previous, "train.parquet")
+    sync(bucket, tmp_path, area, PUSH)
+    if direction == PUSH:
+        build(tmp_path / newest, "a.parquet", "train.parquet")
+    else:
+        for name in ("manifest.json", "a.parquet", "train.parquet"):
+            put(bucket, f"{newest}/{name}", name.encode())
+
+    method = "upload_files" if direction == PUSH else "download_files"
+    transfer = getattr(bucket, method)
+
+    def interrupted(files, jobs, done):
+        for pair in files:
+            if str(pair[0]).endswith("train.parquet"):
+                raise OSError("interrupted payload")
+            transfer([pair], jobs, done)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bucket, method, interrupted)
+        with pytest.raises(OSError, match="interrupted payload"):
+            sync(bucket, tmp_path, area, direction, jobs=1)
+
+    marker = f"{newest}/manifest.json"
+    if direction == PUSH:
+        assert not bucket.exists(marker)
+    else:
+        assert not (tmp_path / marker).exists()
+    reverse = PULL if direction == PUSH else PUSH
+    previous_only = sync(bucket, tmp_path, area, reverse, dry_run=True)
+    assert (previous_only.files, previous_only.copied) == (2, 0)
+    assert sync(bucket, tmp_path, area, direction).copied == 2
+    assert sync(bucket, tmp_path, area, reverse).copied == 0
+    for name in ("manifest.json", "a.parquet", "train.parquet"):
+        assert bucket.read(f"{newest}/{name}") == (tmp_path / newest / name).read_bytes()
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_filtered_transfers_do_not_publish_a_version(direction, bucket, tmp_path):
+    directory = sample_families()[0]
+    build(tmp_path / directory, "train/units.npy", "train/manifest.json")
+    if direction == PULL:
+        sync(bucket, tmp_path, "samples", PUSH)
+        tmp_path = tmp_path / "restored"
+
+    partial = sync(bucket, tmp_path, "samples", direction, match="manifest.json")
+    assert partial.copied == 1
+    marker = f"{directory}/manifest.json"
+    if direction == PUSH:
+        assert not bucket.exists(marker)
+    else:
+        assert not (tmp_path / marker).exists()
+    planned = sync(bucket, tmp_path, "samples", direction, dry_run=True)
+    assert planned.copied == 2
+    assert sync(bucket, tmp_path, "samples", direction) == planned
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_a_published_version_cannot_be_partly_overwritten(direction, bucket, tmp_path):
+    directory = dataset_families()[0]
+    build(tmp_path / directory, "train.parquet")
+    sync(bucket, tmp_path, "datasets", PUSH)
+    train = f"{directory}/train.parquet"
+    if direction == PUSH:
+        (tmp_path / train).write_bytes(b"replacement table")
+        (tmp_path / directory / "manifest.json").write_bytes(b"different build")
+    else:
+        put(bucket, train, b"replacement table")
+        put(bucket, f"{directory}/manifest.json", b"different build")
+
+    with pytest.raises(LayoutError, match=directory):
+        sync(bucket, tmp_path, "datasets", direction)
+    original = bucket.read(train) if direction == PUSH else (tmp_path / train).read_bytes()
+    assert original == b"train.parquet"
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_an_old_manifest_first_transfer_can_resume_only_for_the_same_build(
+    direction, bucket, tmp_path
+):
+    directory = dataset_families()[0]
+    marker = f"{directory}/manifest.json"
+    train = f"{directory}/train.parquet"
+    write_file(tmp_path / marker, b"build A")
+    put(bucket, marker, b"build B")
+    if direction == PUSH:
+        write_file(tmp_path / train, b"rows")
+    else:
+        put(bucket, train, b"rows")
+
+    with pytest.raises(LayoutError, match=directory):
+        sync(bucket, tmp_path, "datasets", direction)
+    put(bucket, marker, b"build A")
+    assert sync(bucket, tmp_path, "datasets", direction).copied == 1
+    assert (tmp_path / train).read_bytes() == bucket.read(train) == b"rows"
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_a_partial_copy_cannot_supply_same_size_files_to_another_build(direction, bucket, tmp_path):
+    directory = dataset_families()[0]
+    marker, train = f"{directory}/manifest.json", f"{directory}/train.parquet"
+    if direction == PUSH:
+
+        def supply(data):
+            write_file(tmp_path / marker, data)
+            write_file(tmp_path / train, data)
+    else:
+
+        def supply(data):
+            put(bucket, marker, data)
+            put(bucket, train, data)
+
+    supply(b"A")
+    assert sync(bucket, tmp_path, "datasets", direction, match="*.parquet").copied == 1
+    supply(b"B")
+    with pytest.raises(LayoutError, match=directory):
+        sync(bucket, tmp_path, "datasets", direction)
+    supply(b"A")
+    assert sync(bucket, tmp_path, "datasets", direction).copied == 1
+    assert (tmp_path / train).read_bytes() == bucket.read(train) == b"A"
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_sync_repairs_a_truncated_file_for_the_same_build(direction, bucket, tmp_path):
+    directory = dataset_families()[0]
+    build(tmp_path / directory, "train.parquet")
+    sync(bucket, tmp_path, "datasets", PUSH)
+    train = f"{directory}/train.parquet"
+    if direction == PUSH:
+        put(bucket, train, b"short")
+    else:
+        (tmp_path / train).write_bytes(b"short")
+    assert sync(bucket, tmp_path, "datasets", direction).copied == 1
+    assert (tmp_path / train).read_bytes() == bucket.read(train) == b"train.parquet"
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_an_extra_sample_shard_blocks_publication(direction, bucket, tmp_path):
+    directory = sample_families()[0]
+    build(tmp_path / directory, "train/part-0000/complete")
+    extra = f"{directory}/train/part-0001/complete"
+    marker = f"{directory}/manifest.json"
+    if direction == PUSH:
+        put(bucket, extra, b"old shard")
+    else:
+        sync(bucket, tmp_path, "samples", PUSH)
+        tmp_path = tmp_path / "restored"
+        write_file(tmp_path / extra, b"old shard")
+
+    with pytest.raises(LayoutError, match="extra file train/part-0001/complete"):
+        sync(bucket, tmp_path, "samples", direction)
+    if direction == PUSH:
+        assert not bucket.exists(marker)
+    else:
+        assert not (tmp_path / marker).exists()
+
+
+def test_an_unmarked_legacy_payload_is_not_reused_by_size(bucket, tmp_path):
+    directory = dataset_families()[0]
+    build(tmp_path / directory, "train.parquet", "test.parquet")
+    put(bucket, f"{directory}/train.parquet", b"x" * len("train.parquet"))
+    sync(bucket, tmp_path, "datasets", PUSH, match="test.parquet")
+    sync(bucket, tmp_path, "datasets", PUSH)
+    assert bucket.read(f"{directory}/train.parquet") == b"train.parquet"
+
+
+def test_competing_upload_cannot_claim_a_version_after_listing_it(bucket, tmp_path, monkeypatch):
+    directory = dataset_families()[0]
+    first, second = tmp_path / "first", tmp_path / "second"
+    for root in (first, second):
+        build(root / directory, "train.parquet")
+        write_file(root / directory / "manifest.json", root.name.encode())
+        write_file(root / directory / "train.parquet", root.name.encode())
+
+    claim = bucket.write_once
+
+    def finish_first_writer(path, value):
+        monkeypatch.setattr(bucket, "write_once", claim)
+        sync(bucket, first, "datasets", PUSH)
+        return claim(path, value)
+
+    monkeypatch.setattr(bucket, "write_once", finish_first_writer)
+    with pytest.raises(LayoutError, match=directory):
+        sync(bucket, second, "datasets", PUSH)
+    assert bucket.read(f"{directory}/manifest.json") == b"first"
+    assert bucket.read(f"{directory}/train.parquet") == b"first"
 
 
 def test_newest_complete_version():

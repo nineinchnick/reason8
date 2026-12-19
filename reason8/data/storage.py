@@ -220,6 +220,18 @@ class Bucket:
     def write(self, relative_path: str, data: bytes) -> None:
         self.client.put_object(Bucket=self.name, Key=self.key(relative_path), Body=data)
 
+    def write_once(self, relative_path: str, data: bytes) -> bool:
+        """Return whether this writer created the object."""
+        try:
+            self.client.put_object(
+                Bucket=self.name, Key=self.key(relative_path), Body=data, IfNoneMatch="*"
+            )
+        except ClientError as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] == 412:
+                return False
+            raise
+        return True
+
     def copy(self, source_path: str, destination_path: str) -> None:
         """Copy an object to another key inside S3, without downloading it."""
         self.client.copy(
