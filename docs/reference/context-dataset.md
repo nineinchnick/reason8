@@ -704,7 +704,8 @@ and game versions in `data/bar` (`7z` reads the map archives). `policy_v2` is
 14 GB for the 2,986 games, most of it the positions, built in 15 minutes with
 6 processes, 10 games at a time in each (`--games-per-chunk`). A chunk's
 memory grows with its rows: 2.4 GB for the median chunk, at most 4.5 GB for
-all but one, and 14 GB for the heaviest
+all but one, and 14 GB for the heaviest; among the 5,520 games of the `-v6`
+sample, the chunk with a game of 1.13 million rows took 20.8 GB
 ([`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild));
 the chunks are kept until the build is done.
 

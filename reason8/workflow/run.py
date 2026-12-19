@@ -2,8 +2,8 @@
 
 Usage::
 
-    uv run reason8 workflow run --memory 19 --workers 6       # the rebuild through the queue
-    uv run reason8 workflow run --memory 19 --workers 6 --in-place
+    uv run reason8 workflow run --memory 24 --workers 6       # the rebuild through the queue
+    uv run reason8 workflow run --memory 24 --workers 6 --in-place
 
 It takes the options of ``reason8 workflow plan``, makes the same plan and runs the same
 checks first: when the plan refuses, it starts nothing and exits with 1; when there is

@@ -380,8 +380,8 @@ the army table and the army model's samples, each from the tables before it
 
 ```sh
 # a hard memory bound for all of it; --memory sizes the steps' processes in it
-systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 \
-    uv run reason8 context rebuild --memory 19 --workers 6
+systemd-run --user --scope -p MemoryMax=30G -p MemorySwapMax=0 \
+    uv run reason8 context rebuild --memory 24 --workers 6
 # then the checks
 uv run reason8 context check --table data/datasets/context_v4
 uv run reason8 context queues
@@ -414,10 +414,10 @@ For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
 was measured to take (at most 4.5 GB, the policy table's); the policy table
 gets as many processes as fit beside its one heaviest chunk of games, which
-takes 14 GB, so 2 in 19 GB. What the command's own process takes besides has
-not been measured; leave a few GB more under the system's limit. The limit
-counts the files just written as well, so the rebuild may reach it without
-harm. The sizes and times of each step are in
+takes 21 GB, so 1 in 24 GB and 2 in 26 GB. What the command's own process
+takes besides has not been measured; leave a few GB more under the system's
+limit. The limit counts the files just written as well, so the rebuild may
+reach it without harm. The sizes and times of each step are in
 [`tables-of-format-8.md`](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild).
 On 60 games the five steps took 25 minutes, each with one or two processes.
 
@@ -440,7 +440,7 @@ plans that run, then the steps after it up to the bot folder. It changes
 nothing but its own cache.
 
 ```sh
-uv run reason8 workflow plan --memory 19 --workers 6
+uv run reason8 workflow plan --memory 24 --workers 6
 uv run reason8 workflow plan --sample games.parquet --suffix=-sample   # a trial
 ```
 
@@ -572,8 +572,8 @@ rebuild job, which reads those records. A run stopped halfway leaves the
 records it renewed, and the next run renews the rest.
 
 ```sh
-uv run reason8 workflow run --memory 19 --workers 6             # the rebuild through the queue
-uv run reason8 workflow run --memory 19 --workers 6 --in-place  # the rebuild here
+uv run reason8 workflow run --memory 24 --workers 6             # the rebuild through the queue
+uv run reason8 workflow run --memory 24 --workers 6 --in-place  # the rebuild here
 ```
 
 It runs the steps with [doit](https://pydoit.org/), each only when a fresh
