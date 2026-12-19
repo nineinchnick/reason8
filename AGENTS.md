@@ -74,6 +74,9 @@ Keep this file as `AGENTS.md` with no `CLAUDE.md`, `.claude/CLAUDE.md` or
   which. Being questioned is not a reason to reverse it.
 - Before opening a pull request, ask the open questions it raises first. Don't
   leave them in the PR description to be found later.
+- A choice put to the maintainer states, for each option, how long it takes,
+  what compute it needs and which other work waits for it. Say what an
+  estimate rests on.
 
 ## The bot is the player
 
