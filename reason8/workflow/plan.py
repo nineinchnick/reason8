@@ -7,8 +7,10 @@ Usage::
     uv run reason8 workflow plan --suffix=-v6 --sample games.parquet --only policy
 
 It takes the options of ``reason8 context rebuild`` and plans the run that command would
-make with them, then the steps after it. Per step it says whether the step is reused or
-runs, and why: which recorded input changed, or what is left of an earlier attempt. For
+make with them, then the steps after it. Per step it says whether the step is reused,
+renewed or runs, and why: which recorded input changed, or what is left of an earlier
+attempt. A step is renewed when every input that changed still makes the same output, as
+the step declares (`reason8.workflow.renewals`): the run then writes its record anew. For
 the steps to build it gives the processes, time, memory and disk peak, scaled by the
 number of games from the measured runs (`reason8.workflow.chain.MEASURED`), or "unknown".
 
@@ -47,7 +49,7 @@ from reason8.jobs.queue import default_root
 from reason8.openings import clean
 from reason8.paths import data_dir
 from reason8.replays import tables as replay_tables
-from reason8.workflow import cache, checks, records
+from reason8.workflow import cache, checks, records, renewals
 from reason8.workflow.chain import chain
 from reason8.workflow.rebuild_steps import POLICY_STEPS
 from reason8.workflow.records import Action, Decision
@@ -86,7 +88,10 @@ class Plan:
 
     @property
     def nothing_to_do(self) -> bool:
-        return not self.failed and not any(decision.builds for decision in self.decisions.values())
+        return not self.failed and not any(
+            decision.builds or decision.action is Action.RENEW
+            for decision in self.decisions.values()
+        )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -158,10 +163,11 @@ def make_plan(
             log=lambda message: None,
         ).stored
     found.append(checks.replays_parsed(set(states["replay"]), parsed))
+    notes: dict[str, str] = {}
     if args.sample.is_file():
-        decisions = _decide(steps, built, progress)
+        decisions = _decide(steps, built, progress, notes)
     else:
-        decisions = _decide(steps, own, progress)
+        decisions = _decide(steps, own, progress, notes)
         decisions |= {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
     for step in rebuilt:
         decisions.setdefault(step, Decision(Action.LEFT_OUT, "--only policy"))
@@ -171,10 +177,9 @@ def make_plan(
         and decisions["policy samples"].builds
     ):
         found.extend(_unchecked_games(sample))
-    notes = {}
-    if decisions["decisions"].action is not Action.REUSE and args.sample.is_file():
+    if decisions["decisions"].action not in (Action.REUSE, Action.RENEW) and args.sample.is_file():
         if note := _other_games(outputs["decisions"], sample):
-            notes["decisions"] = note
+            notes["decisions"] = "\n".join(filter(None, (notes.get("decisions"), note)))
     played = sample.filter(replays.is_in(states["replay"].implode()))
     for step in steps:
         if step.name in in_run and decisions[step.name].builds:
@@ -210,7 +215,7 @@ def render(plan: Plan, *, seconds: float) -> str:
     for step in plan.steps:
         decision = plan.decisions[step.name]
         lines.append(f"{step.title:<{width}}  {decision.action.value:<15}  {decision.reason}")
-        if note := plan.notes.get(step.name):
+        for note in plan.notes.get(step.name, "").splitlines():
             lines.append(f"{'':<{width}}    {note}")
         lines.append(f"{'':<{width}}    reads {_reads(step)}")
         if step.tracked:
@@ -296,8 +301,11 @@ def _state_checks(
     return found
 
 
-def _decide(steps: list[Step], in_run: list[str], progress: cache.Progress) -> dict[str, Decision]:
-    """What becomes of each step of `in_run`, in order, from what the step declares."""
+def _decide(
+    steps: list[Step], in_run: list[str], progress: cache.Progress, notes: dict[str, str]
+) -> dict[str, Decision]:
+    """What becomes of each step of `in_run`, in order, from what the step declares; why a
+    changed input of a step does not count as the same goes into `notes`."""
     by_name = {step.name: step for step in steps}
     decisions: dict[str, Decision] = {}
     for name in in_run:
@@ -311,13 +319,20 @@ def _decide(steps: list[Step], in_run: list[str], progress: cache.Progress) -> d
         with progress.part(f"inputs and records of the {step.title}"):
             try:
                 inputs = fingerprints_of(step)
-                if step.keeps_record:
+                renewal = renewals.check(step, inputs, decisions, by_name)
+                if renewal.note:
+                    notes[name] = renewal.note
+                if renewal.decision is not None:
+                    decision = renewal.decision
+                elif step.keeps_record:
                     decision = records.decide(step, inputs)
                 else:
                     decision = reuse_or_run(step, inputs)
             except FileNotFoundError as error:
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
-            decisions[name] = _checked(step, decision, decisions)
+            decisions[name] = _checked(
+                step, _resumed_after_renewal(step, decision, decisions, by_name), decisions
+            )
     return decisions
 
 
@@ -332,9 +347,28 @@ def _rebuilt_before(
     for before in step.upstream.values():
         if before not in decisions or not by_name[before].keeps_record:
             continue
-        if decisions[before].action is not Action.REUSE:
+        if decisions[before].action not in (Action.REUSE, Action.RENEW):
             return before
     return None
+
+
+def _resumed_after_renewal(
+    step: Step, decision: Decision, decisions: dict[str, Decision], by_name: dict[str, Step]
+) -> Decision:
+    """Refuses to go on with unfinished work made from an earlier step's record that the run
+    renews: the renewed record is another input than the one the work holds, so the rebuild
+    would refuse the work after the renewal, and the hours it holds would be lost."""
+    if decision.action is not Action.RESUME:
+        return decision
+    for before in step.upstream.values():
+        if decisions[before].action is Action.RENEW:
+            return Decision(
+                Action.REFUSE,
+                f"{decision.reason}, made from the {by_name[before].title}'s record, which the "
+                "run would renew: finish it with the inputs it was started with, or move it "
+                "aside",
+            )
+    return decision
 
 
 def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
@@ -357,7 +391,7 @@ def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
 def _checked(step: Step, decision: Decision, decisions: dict[str, Decision]) -> Decision:
     """The checks the step makes besides its records before it is reused, built or goes on,
     given the decisions of the steps before it."""
-    if decision.action not in (Action.REUSE, Action.RUN, Action.RESUME):
+    if decision.action not in (Action.REUSE, Action.RENEW, Action.RUN, Action.RESUME):
         return decision
     if problem := step.in_the_way_after_record(decision, decisions):
         return Decision(Action.REFUSE, problem)

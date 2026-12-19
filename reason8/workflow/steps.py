@@ -25,12 +25,17 @@ from pathlib import Path
 
 import polars as pl
 
-from reason8.context.rebuild_cache import fingerprint, read_record, write_record
+from reason8.context.rebuild_cache import MARKER, fingerprint, read_record, write_record
 from reason8.paths import data_dir
+from reason8.workflow import records
 from reason8.workflow.records import Action, Decision
 
 #: The record the workflow writes for a step whose command writes none.
 RECORD = "workflow.json"
+
+
+class NotTheSame(Exception):
+    """A changed input that does not count as the same, with what changed."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +134,10 @@ class Step:
     #: whether the command writes the step's record itself, as ``context rebuild`` does;
     #: the workflow writes the record of any other tracked step around its command
     keeps_record: bool = False
+    #: for an input whose fingerprint can change while what the step makes stays the same,
+    #: given the recorded and the current fingerprint, why it counts as the same; it
+    #: raises `NotTheSame` with what else changed
+    still_the_same: Mapping[str, Callable[[str | None, str], str]] = field(default_factory=dict)
     #: what a run of it took, attached by the chain; a step not measured is "unknown"
     measured: Measured = Measured(sources=())
 
@@ -149,6 +158,17 @@ class Step:
             case (Path() as folder,):
                 return folder
         raise ValueError(f"{self.name} writes {self.writes}, not one folder")
+
+    @property
+    def record(self) -> Path:
+        """The record of what its output was made from."""
+        return self.output / (MARKER if self.keeps_record else RECORD)
+
+    def recorded_files(self) -> str:
+        """The fingerprint of its files, as its record holds it."""
+        if self.keeps_record:
+            return records.output_files(self.output)
+        return output_files(self.output)
 
     @property
     def work(self) -> Path:

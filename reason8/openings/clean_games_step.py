@@ -15,6 +15,7 @@ from pathlib import Path
 from reason8.context.rebuild_cache import fingerprint
 from reason8.openings import clean
 from reason8.paths import REPO_ROOT
+from reason8.workflow import lock_changes
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Step
 
@@ -55,6 +56,7 @@ def declared(state_dir: Path, default: Path) -> Step:
             "state": tuple(states),
         },
         fingerprints=lambda: _inputs(states),
+        still_the_same={"dependencies": lock_changes.only_gained_packages},
         in_the_way=lambda: _in_the_way(output),
     )
 

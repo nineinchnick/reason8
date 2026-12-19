@@ -7,7 +7,8 @@ Usage::
 
 It takes the options of ``reason8 workflow plan``, makes the same plan and runs the same
 checks first: when the plan refuses, it starts nothing and exits with 1; when there is
-nothing to do, it says so in seconds, from the plan's cache. Otherwise doit runs the
+nothing to do, it says so in seconds, from the plan's cache. It renews the records the
+plan marks to renew (`reason8.workflow.renewals`) and plans again. Otherwise doit runs the
 tracked steps in the order of the chain, each only when a fresh plan still finds it out of
 date:
 
@@ -49,7 +50,7 @@ from reason8.jobs import wait as waiting
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, new_job_id
 from reason8.paths import REPO_ROOT, data_dir
-from reason8.workflow import cache, plan, rebuild_steps, steps
+from reason8.workflow import cache, plan, rebuild_steps, records, renewals, steps
 from reason8.workflow.plan import Plan
 
 #: The plans a run makes at most: one more after the rebuild made the unit classes, one
@@ -99,6 +100,11 @@ def _rounds(args: argparse.Namespace, area: Path) -> int:
             return 1
         if made.nothing_to_do:
             return 0
+        if _renews(made) and not _earlier_rebuild_ended(args):
+            return 1
+        if renew_records(made):
+            print("records renewed; planning again", flush=True)
+            continue
         if round_number == ROUNDS:
             break
         if not run_steps(args, progress, area, made):
@@ -107,6 +113,28 @@ def _rounds(args: argparse.Namespace, area: Path) -> int:
         print(f"round {round_number + 1} done; planning again", flush=True)
     print(f"still work to do after {ROUNDS} rounds: a step changes what its record does not hold")
     return 1
+
+
+def renew_records(made: Plan) -> bool:
+    """Renews, in the order of the chain, the records the plan found only changed in ways
+    that count as the same; whether it renewed any. Each is checked again from what is on
+    disk now, not from the plan's foresight, so that a record is renewed only after the
+    ones before it were."""
+    by_name = {step.name: step for step in made.steps}
+    renewed = False
+    for step in made.steps:
+        decision = made.decisions.get(step.name)
+        if decision is None or decision.action is not records.Action.RENEW:
+            continue
+        inputs = steps.fingerprints_of(step)
+        renewal = renewals.check(step, inputs, {}, by_name)
+        if renewal.decision is None:
+            print(f"{step.title}: not renewed, {renewal.note or 'it changed since the plan'}")
+            continue
+        renewals.renew(step, inputs)
+        print(f"{step.title}: record renewed", flush=True)
+        renewed = True
+    return renewed
 
 
 def run_steps(args: argparse.Namespace, progress: cache.Progress, area: Path, made: Plan) -> bool:
@@ -173,6 +201,10 @@ def _own_task(name: str, fresh: Callable[[], Plan]) -> dict:
         "actions": [lambda: run_recorded(name, fresh())],
         "uptodate": [lambda: not fresh().decisions[name].builds],
     }
+
+
+def _renews(made: Plan) -> bool:
+    return any(decision.action is records.Action.RENEW for decision in made.decisions.values())
 
 
 def _rebuilds(made: Plan) -> bool:

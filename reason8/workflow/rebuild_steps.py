@@ -30,7 +30,7 @@ from reason8.paths import REPO_ROOT, data_dir
 from reason8.policy import samples as policy_samples
 from reason8.policy.samples import WRITING
 from reason8.replays import tables as replay_tables
-from reason8.workflow import records
+from reason8.workflow import lock_changes, records
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Step
 
@@ -73,6 +73,7 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
                 "packages": (data_dir() / "bar",),
             },
             fingerprints=lambda: rebuild.decision_inputs(args, sample),
+            still_the_same={"dependencies": lock_changes.only_gained_packages},
         ),
         Step(
             name="policy",
