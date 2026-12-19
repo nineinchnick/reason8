@@ -10,7 +10,7 @@ import pytest
 
 from reason8.context import rebuild
 from reason8.context import table as decision_table
-from reason8.context.rebuild_cache import MARKER, fingerprint, read_record
+from reason8.context.rebuild_cache import MARKER, fingerprint, read_record, staged
 from reason8.openings import clean_games_step
 from reason8.paths import data_dir
 from reason8.workflow import cache, lock_changes, plan, renewals, steps
@@ -154,17 +154,21 @@ def test_a_changed_package_entry_still_builds(stored, commands, capsys):  # noqa
     lock = repository / "uv.lock"
     lock.write_text(lock.read_text().replace('version = "1.0.0"', 'version = "1.0.1"'))
     made = plan.make_plan(args)
-    assert made.decisions["decisions"].action is Action.REFUSE
-    assert made.decisions["decisions"].reason == "changed rebuild inputs (dependencies)"
+    assert made.decisions["decisions"].action is Action.RUN
+    assert made.decisions["decisions"].reason.startswith(
+        "changed rebuild inputs (dependencies): builds in .replacing/"
+    )
     assert made.decisions["clean games"].action is Action.RUN
     assert not any(made.decisions[step].action is Action.RENEW for step in STEPS)
     shown = plan.render(made, seconds=0)
     assert shown.count("not renewed: dependencies changed: uv.lock: polars is locked") == 2
     before = records(outputs)
-    assert running(args) == 1
+    assert running(args) == 0
     assert "record renewed" not in capsys.readouterr().out
-    assert commands == [] and not calls
-    assert records(outputs) == before
+    assert ["context", "rebuild"] in [command[:2] for command in commands]
+    assert staged(outputs["decisions"]) in calls
+    after = records(outputs)
+    assert all(after[step] != before[step] for step in STEPS)
 
 
 @pytest.mark.parametrize(
@@ -223,7 +227,7 @@ def test_a_lock_that_did_more_than_gain_packages_is_not_renewed(stored, change, 
     lock = repository / "uv.lock"
     lock.write_text(change(lock.read_text()))
     made = plan.make_plan(args)
-    assert made.decisions["decisions"].action is Action.REFUSE
+    assert made.decisions["decisions"].action is Action.RUN
     assert problem in made.notes["decisions"]
     assert problem in made.notes["clean games"]
 
@@ -259,12 +263,12 @@ def test_a_lock_edited_while_it_was_read_is_not_renewed(stored, monkeypatch):
     # clean games, first in the chain, took the lock's fingerprint before the edit
     assert "uv.lock changed while it was read: plan again" in made.notes["clean games"]
     assert made.decisions["clean games"].action is Action.RUN
-    assert made.decisions["decisions"].action is Action.REFUSE
+    assert made.decisions["decisions"].action is Action.RUN
 
 
 @pytest.mark.parametrize("change", ["code", "state", "sample"])
-def test_another_changed_input_is_not_renewed(stored, monkeypatch, commands, change):  # noqa: F811
-    args, outputs, repository, calls = stored
+def test_another_changed_input_is_not_renewed(stored, monkeypatch, change):
+    args, _, repository, _ = stored
     add_package(repository)
     original = rebuild.decision_inputs
     monkeypatch.setattr(
@@ -273,14 +277,12 @@ def test_another_changed_input_is_not_renewed(stored, monkeypatch, commands, cha
         lambda *given: {**original(*given), change: original(*given)[change] + "-changed"},
     )
     made = plan.make_plan(args)
-    assert made.decisions["decisions"].action is Action.REFUSE
+    # another sample is refused, any other change builds beside the old table
+    expected = Action.REFUSE if change == "sample" else Action.RUN
+    assert made.decisions["decisions"].action is expected
     assert made.decisions["clean games"].action is Action.RENEW
     assert made.notes["decisions"].startswith("dependencies changed, but uv.lock only gained doit")
     assert made.notes["decisions"].endswith(f"not renewed, as {change} changed too")
-    before = records(outputs)
-    assert running(args) == 1
-    assert commands == [] and not calls
-    assert records(outputs) == before
 
 
 def test_changed_files_are_not_renewed(stored):
@@ -288,7 +290,7 @@ def test_changed_files_are_not_renewed(stored):
     add_package(repository)
     (outputs["decisions"] / "games.parquet").write_bytes(b"other")
     made = plan.make_plan(args)
-    assert made.decisions["decisions"].reason == "changed rebuild inputs (dependencies)"
+    assert made.decisions["decisions"].reason.startswith("changed rebuild inputs (dependencies):")
     assert made.decisions["clean games"].action is Action.RENEW
 
 
@@ -307,7 +309,7 @@ def test_a_record_with_other_previous_records_is_not_renewed(stored):
     record = json.loads(marker.read_text())
     marker.write_text(json.dumps({**record, "previous": "one"}))
     add_package(repository)
-    assert actions(args)["decisions"] is Action.REFUSE
+    assert actions(args)["decisions"] is Action.RUN
 
 
 def test_a_missing_clean_games_record_builds_clean_games_and_renews_the_rest(stored):

@@ -21,6 +21,7 @@ from reason8.analysis import army as army_analysis
 from reason8.army import samples as army_samples
 from reason8.context import inputs_and_answers, rebuild
 from reason8.context import table as decision_table
+from reason8.context.rebuild_cache import staged
 from reason8.context.sample import description_path
 from reason8.game.maps import map_list_path
 from reason8.game.metal_spots import archive_name
@@ -73,6 +74,8 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
                 "packages": (data_dir() / "bar",),
             },
             fingerprints=lambda: rebuild.decision_inputs(args, sample),
+            # other games than those of the table are another table, of another --suffix
+            arguments=("sample",),
             still_the_same={"dependencies": lock_changes.only_gained_packages},
         ),
         Step(
@@ -141,8 +144,8 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
             upstream={"table": "army"},
             keeps_record=True,
             on_unfinished_work=_samples_go_on,
-            in_the_way_after_record=lambda _decision, _decisions: _targets_problem(
-                outputs["army samples"]
+            in_the_way_after_record=lambda decision, _decisions: _targets_problem(
+                outputs["army samples"], decision
             ),
             required_files=lambda _played: [games],
             reads={"code": _CODE, "table": (outputs["army"],), "selection": (games,)},
@@ -159,6 +162,7 @@ def command(args: argparse.Namespace) -> tuple[str, ...]:
         f"--sample={args.sample.absolute()}",
         f"--state-dir={args.state_dir.absolute()}",
         f"--suffix={args.suffix}",
+        "--replace",
     ]
     if args.inputs is not None:
         options.append(f"--inputs={args.inputs.absolute()}")
@@ -195,6 +199,12 @@ def _building(output: Path) -> Path:
     """Where a table is built: beside its output, renamed to it at the end. A sample step
     publishes one chunk at a time in its output."""
     return output.with_name(output.name + ".building")
+
+
+def _written(cache: Path) -> Path:
+    """The samples the rebuild goes on with: those it stages to replace `cache`, once begun."""
+    found = staged(cache)
+    return found if found.is_dir() else cache
 
 
 def _saved_steps(cache: Path) -> Path:
@@ -259,8 +269,11 @@ def _maps_of(played: pl.DataFrame) -> list[Path]:
     return [data_dir() / "bar" / "maps" / archive_name(name) for name in sorted(set(played["map"]))]
 
 
-def _targets_problem(cache: Path) -> str | None:
-    held = army_samples.targets_of(cache)
+def _targets_problem(cache: Path, decision: Decision) -> str | None:
+    if decision.action is Action.RUN:
+        # a run starts the samples in a folder of their own
+        return None
+    held = army_samples.targets_of(_written(cache))
     wanted = army_samples.TARGETS[0]
     return None if held in (None, wanted) else f"holds the targets {held!r}"
 
@@ -273,7 +286,8 @@ def _policy_samples_problem(
     verdicts they come from, and the next plan checks them."""
     cache = outputs["policy samples"]
     steps = _saved_steps(cache)
-    directories = [cache] if decision.action is Action.REUSE else [cache, steps]
+    written = _written(cache)
+    directories = [cache] if decision.action is Action.REUSE else [written, steps]
     try:
         if players and (problem := _selection_problem(outputs["policy"], directories)):
             return problem
@@ -284,7 +298,7 @@ def _policy_samples_problem(
     if decision.action is Action.RUN:
         return f"{steps} holds the saved steps of an earlier attempt: move it aside"
     try:
-        policy_samples._steps_complete(steps, cache)
+        policy_samples._steps_complete(steps, written)
     except ValueError as error:
         return str(error)
     return None

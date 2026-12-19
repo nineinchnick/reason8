@@ -42,7 +42,16 @@ from reason8.analysis import army as army_analysis
 from reason8.army import samples as army_samples
 from reason8.context import army, inputs_and_answers, policy
 from reason8.context import table as decision_table
-from reason8.context.rebuild_cache import MARKER, check_chunk, complete, fingerprint, finish, stale
+from reason8.context.rebuild_cache import (
+    MARKER,
+    built_in,
+    check_chunk,
+    complete,
+    fingerprint,
+    finish,
+    stale,
+    swap_in,
+)
 from reason8.context.sample import description_path, sample_file
 from reason8.game.maps import map_list_path
 from reason8.game.metal_spots import archive_name
@@ -97,13 +106,14 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
     decisions, tables, cache = found["decisions"], found["policy"], found["policy samples"]
     sample = pl.read_parquet(args.sample)
     inputs = decision_inputs(args, sample)
-    if complete(decisions, inputs, table=True):
-        log(f"{decisions} is complete")
+    built = built_in(decisions, inputs, replace=args.replace)
+    if complete(built, inputs, table=True):
+        log(f"{built} is complete")
     else:
         workers = workers_for("decisions", args.memory, args.workers)
-        log(f"building {decisions} with {workers} processes")
+        log(f"building {built} with {workers} processes")
         decision_table.build_table(
-            decisions,
+            built,
             sample,
             source=openings.dataset_dir(),
             states=args.state_dir,
@@ -113,18 +123,20 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             workers=workers,
             log=log,
         )
-        finish(decisions, decision_inputs(args, sample))
+        finish(built, decision_inputs(args, sample))
+    swap_in(built, decisions)
     inputs = policy_inputs(decisions, args.state_dir, sample)
-    if complete(tables, inputs, table=True):
-        log(f"{tables} is complete")
+    built = built_in(tables, inputs, replace=args.replace)
+    if complete(built, inputs, table=True):
+        log(f"{built} is complete")
     else:
-        for chunk in tables.with_name(tables.name + ".building").glob("parts/part-*"):
+        for chunk in built.with_name(built.name + ".building").glob("parts/part-*"):
             if not chunk.name.endswith(".tmp"):
                 check_chunk(chunk)
         workers = workers_for("policy", args.memory, args.workers)
-        log(f"building {tables} with {workers} processes")
+        log(f"building {built} with {workers} processes")
         policy.build_policy_table(
-            tables,
+            built,
             decisions=decisions,
             source=openings.dataset_dir(),
             states=args.state_dir,
@@ -133,28 +145,31 @@ def rebuild_policy(args: argparse.Namespace, log) -> None:
             workers=workers,
             log=log,
         )
-        finish(tables, policy_inputs(decisions, args.state_dir, sample))
+        finish(built, policy_inputs(decisions, args.state_dir, sample))
+    swap_in(built, tables)
     inputs = sample_inputs("policy samples", tables)
     steps = data_dir() / "scratch" / f"{cache.name}-steps"
-    if complete(cache, inputs, table=False):
-        policy_samples.check_player_selection(tables, cache)
-        log(f"{cache} is complete")
+    built = built_in(cache, inputs, replace=args.replace)
+    if complete(built, inputs, table=False):
+        policy_samples.check_player_selection(tables, built)
+        log(f"{built} is complete")
     else:
-        _check_samples(cache)
+        _check_samples(built)
         workers = workers_for("policy samples", args.memory, args.workers)
-        log(f"writing {cache} with {workers} processes (steps in {steps})")
+        log(f"writing {built} with {workers} processes (steps in {steps})")
         policy_samples.prepare(
             decisions,
             tables,
             args.inputs,
-            cache,
+            built,
             workers,
             steps_dir=steps,
             verified_chunks=True,
             log=log,
             states=args.state_dir,
         )
-        finish(cache, sample_inputs("policy samples", tables))
+        finish(built, sample_inputs("policy samples", tables))
+    swap_in(built, cache)
 
 
 def rebuild_army(args: argparse.Namespace, log) -> None:
@@ -164,10 +179,11 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
     out, cache = found["army"], found["army samples"]
     classes = army_analysis.prepare_classes(data_dir(), tables)
     inputs = army_inputs(tables, classes)
-    if complete(out, inputs, table=True):
-        log(f"{out} is complete")
+    built = built_in(out, inputs, replace=args.replace)
+    if complete(built, inputs, table=True):
+        log(f"{built} is complete")
     else:
-        for chunk in out.with_name(out.name + ".building").glob("parts/*"):
+        for chunk in built.with_name(built.name + ".building").glob("parts/*"):
             if chunk.name.endswith(".tmp"):
                 continue
             check_chunk(chunk)
@@ -177,18 +193,21 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
             for path in chunk.glob("*.parquet"):
                 pl.read_parquet_schema(path)
         workers = workers_for("army", args.memory, args.workers)
-        log(f"building {out} with {workers} processes")
-        army.build(out, data=data_dir(), policy_dir=tables, workers=workers, log=log)
-        finish(out, army_inputs(tables, classes))
+        log(f"building {built} with {workers} processes")
+        army.build(built, data=data_dir(), policy_dir=tables, workers=workers, log=log)
+        finish(built, army_inputs(tables, classes))
+    swap_in(built, out)
     inputs = sample_inputs("army samples", out)
-    if complete(cache, inputs, table=False):
-        log(f"{cache} is complete")
+    built = built_in(cache, inputs, replace=args.replace)
+    if complete(built, inputs, table=False):
+        log(f"{built} is complete")
     else:
-        _check_samples(cache)
+        _check_samples(built)
         workers = workers_for("army samples", args.memory, args.workers)
-        log(f"writing {cache} with {workers} processes")
-        army_samples.prepare(out, decisions, cache, workers, log=log)
-        finish(cache, sample_inputs("army samples", out))
+        log(f"writing {built} with {workers} processes")
+        army_samples.prepare(out, decisions, built, workers, log=log)
+        finish(built, sample_inputs("army samples", out))
+    swap_in(built, cache)
 
 
 def _check_samples(cache: Path) -> None:
@@ -365,6 +384,12 @@ def _code(step: str) -> str:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     add_build_options(parser)
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="build an output made from other inputs anew beside it, and replace it when "
+        "the new one is complete",
+    )
 
 
 def add_build_options(parser: argparse.ArgumentParser) -> None:

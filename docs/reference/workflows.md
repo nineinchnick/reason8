@@ -451,7 +451,18 @@ these are the inputs its record holds, so the plan shows what it compares.
 Each step is `reuse`, `run`, `resume` or `refuse`, with the reason: which
 recorded input changed, or which leftover is in the way. `refuse` means that
 `context rebuild` would stop at the step. A step after a step that runs again
-runs too. If its output is still there, it is refused until it is moved aside.
+runs too.
+
+A step whose output was made from other inputs runs again apart from it, in
+`.replacing/` next to it, and the new output takes the old one's place once it
+is complete; a table with failed games never does. The run passes `--replace`
+to the rebuild for this; a `context rebuild` started by hand without it
+refuses the step, as before. Until the swap the old output stays as it was,
+and the disk check counts both, with what the step writes to scratch. Nothing
+may read the old folder when the swap happens: the run cannot see a training
+that does. A changed `--sample` is refused, not replaced: other games make
+another table, for another `--suffix`.
+
 The plan reads the same `rebuild.json` records as the rebuild and the same
 fingerprints of the inputs. Of the tables it reads only small files: the
 games' `game` tables and the lists of games and players. With everything built
@@ -481,11 +492,11 @@ record yet runs once, which takes minutes: it is built, not adopted. Without
 the unit classes, which the rebuild makes from the policy table, it waits: the
 next plan after the rebuild runs it. When clean games runs again, the steps
 after it are reused only if its files came out byte for byte as before, since
-the rebuild's records hold the content of those files. Otherwise they are
-refused until moved aside, like any step whose inputs changed. The steps after
-the samples (trainings, health report, exports, bot build) record no inputs
-yet. They are listed as `not tracked yet`, with their commands and what they
-read and write.
+the rebuild's records hold the content of those files. Otherwise they run
+again apart from their outputs, like any step whose inputs changed. The steps
+after the samples (trainings, health report, exports, bot build) record no
+inputs yet. They are listed as `not tracked yet`, with their commands and what
+they read and write.
 
 The rebuild makes the unit classes that clean games needs only after the
 policy samples, and the policy samples need every game's state checked by

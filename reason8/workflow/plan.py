@@ -44,6 +44,7 @@ import polars as pl
 
 from reason8.context import rebuild
 from reason8.context import table as decision_table
+from reason8.context.rebuild_cache import MARKER, read_record
 from reason8.jobs.hosts import Host, load_hosts
 from reason8.jobs.queue import default_root
 from reason8.openings import clean
@@ -190,7 +191,9 @@ def make_plan(
         if decisions[step].builds
     }
     writes = [
-        write for step, estimate in estimates.items() for write in _writes(by_name[step], estimate)
+        write
+        for step, estimate in estimates.items()
+        for write in _writes(by_name[step], estimate, decisions[step])
     ]
     reached = [*(outputs[step] for step in built), *(write.target for write in writes)]
     found.extend(checks.mounts([*reached, args.state_dir, args.sample]))
@@ -459,12 +462,13 @@ def _estimate(step: str, measured: Measured, games: int, memory_gb: float, most:
     )
 
 
-def _writes(step: Step, estimate: Estimate) -> list[checks.Write]:
-    """Where `step` writes: the folder it builds in, and the scratch folder it fills."""
+def _writes(step: Step, estimate: Estimate, decision: Decision) -> list[checks.Write]:
+    """Where `step` writes: the folder it builds in, and the scratch folder it fills. An
+    output the rebuild replaces stays until the new one is complete, and is freed last."""
     found = [
         checks.Write(
             step=step.name,
-            target=step.work,
+            target=step.staged_folders[0] if _replaced(step, decision) else step.work,
             peak_gb=estimate.peak_disk_gb,
             size_gb=estimate.size_gb,
         )
@@ -475,7 +479,33 @@ def _writes(step: Step, estimate: Estimate) -> list[checks.Write]:
                 step=step.name, target=step.scratch, peak_gb=estimate.scratch_gb, size_gb=0.0
             )
         )
+    if _replaced(step, decision):
+        found.append(
+            checks.Write(
+                step=step.name,
+                target=step.output,
+                peak_gb=0.0,
+                size_gb=0.0,
+                freed_gb=_size_gb(step.output),
+            )
+        )
     return found
+
+
+def _replaced(step: Step, decision: Decision) -> bool:
+    """Whether the rebuild puts a new output in the place of a complete old one; an output
+    it goes on with in place is not freed."""
+    if not step.keeps_record or decision.action not in (Action.RUN, Action.RESUME):
+        return False
+    try:
+        return "files" in read_record(step.output / MARKER)
+    except ValueError:
+        return False
+
+
+def _size_gb(folder: Path) -> float:
+    files = folder.resolve().rglob("*")
+    return sum(path.stat().st_size for path in files if path.is_file()) / checks.GB
 
 
 def _host(name: str | None) -> Host | None:
