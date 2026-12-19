@@ -1116,8 +1116,10 @@ class Source:
     def scan(self, table: str, replays: Iterable[str] | None = None) -> pl.LazyFrame:
         """A lazy frame of one table: the rows of the source's replays, or of `replays`
         only (then read from the files of their days only)."""
+        if table not in self.files:
+            raise ValueError(f"Cannot scan replay table {table!r}: it was not requested")
+        files = self.files[table]
         names = self.stored if replays is None else self.stored & set(replays)
-        files = self.files.get(table) or []
         if replays is not None:
             days = {partition(name) for name in names}
             files = [path for path in files if path.parent.name in days]

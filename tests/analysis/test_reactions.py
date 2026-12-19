@@ -70,7 +70,7 @@ def test_idle_records_need_format_4(tmp_path):
     assert idle_records(old) == ({}, [])
 
 
-def test_measure_reads_the_replays_from_the_tables(tmp_path):
+def test_measure_reads_the_replays_from_the_tables(tmp_path, capsys):
     out, state = tmp_path / "tables", tmp_path / "state"
     events = [select(0, 0, 5), click(100, 0), widget(40, 1, 6), click(200, 0)]
     replay = make_replay(events)
@@ -86,12 +86,14 @@ def test_measure_reads_the_replays_from_the_tables(tmp_path):
         ("2026-11-02_game", [header, *idle]),
         ("2026-11-02_unparsed", [header, *idle]),
         ("2026-11-03_quiet", [header]),
+        ("2026-11-04_unparsed", [header, *idle]),
     ):
         directory = state / f"date={name[:10]}"
         directory.mkdir(parents=True, exist_ok=True)
         with gzip.open(directory / f"{name}.jsonl.gz", "wt") as file:
             file.write("".join(json.dumps(record) + "\n" for record in records))
     frame = measure(state, {}, jobs=2, tables_dir=out)
+    assert "skipped 2 games whose replay is not parsed" in capsys.readouterr().out
     assert frame.select("replay", "unit_id", "clicked_frame", "any_frame").rows() == [
         ("2026-11-01_game", 5, 100, 100),
         ("2026-11-01_game", 6, None, 40),
