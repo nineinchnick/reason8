@@ -261,16 +261,21 @@ The command governor
   settings BARb submits while cleaning up the old task. It accepts orders
   again when the team receives the unit or creates a new one with that id. A
   newly created unit cannot inherit held commands from a previous unit with
-  the same id. Orders to other units stay queued, even when they target the
-  lost unit. A large formation can exceed 1,024 units even though it takes
-  just one action. The governor keeps all pending orders, with a list per
-  priority and an index for each unit. A new move replaces only that unit's
-  pending orders that it supersedes. Spending is paced: each window also has a
-  bucket of a quarter of its cap that refills at the rate that spends the rest
-  evenly, so a busy AI acts every second or two instead of spending a window's
-  cap at once and then waiting. The logic is in `Budget.h`, which knows
-  nothing of the engine; `test_budget.cpp` tests it and `build.sh` runs the
-  test with the same compiler before every build.
+  the same id. A held order to another unit that is aimed at a unit, such as a
+  repair, guard, attack or reclaim, is withdrawn at its turn when its target
+  is no longer the unit it was given for: one the team saw die, or whose id a
+  new unit took, or an allied unit an allied Reason8 reported lost; a reclaim
+  is also withdrawn once its target left the team. An enemy that died out of
+  sight is not known to be gone, and the order is sent. A large formation can
+  exceed 1,024 units even though it takes just one action. The governor keeps
+  all pending orders, with a list per priority and an index for each unit. A
+  new move replaces only that unit's pending orders that it supersedes.
+  Spending is paced: each window also has a bucket of a quarter of its cap
+  that refills at the rate that spends the rest evenly, so a busy AI acts
+  every second or two instead of spending a window's cap at once and then
+  waiting. The logic is in `Budget.h`, which knows nothing of the engine;
+  `test_budget.cpp` tests it and `build.sh` runs the test with the same
+  compiler before every build.
 
 What it reports
 
@@ -284,14 +289,15 @@ What it reports
   ```
 
   `collapsed` commands were replaced by a newer order while held. `withdrawn`
-  counts unsent commands removed on unit loss or id reuse. `expired` counts
-  direct army moves discarded after their deadline. These cost no action.
-  `dropped` records evictions in older logs and stays zero with the growing
-  queue. `failed` counts held commands the engine refused at dispatch. Any
-  action charged for the attempt still counts. `held` is what was still
-  waiting when the game ended. The AI option `command_budget` (in the start
-  script's `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`;
-  `defer` is the default.
+  counts unsent commands removed on the loss, id reuse or new owner of the
+  unit they go to, or of the unit they are aimed at. `expired` counts direct
+  army moves discarded after their deadline. These cost no action. `dropped`
+  records evictions in older logs and stays zero with the growing queue.
+  `failed` counts held commands the engine refused at dispatch. Any action
+  charged for the attempt still counts. `held` is what was still waiting when
+  the game ended. The AI option `command_budget` (in the start script's
+  `[OPTIONS]` of the AI) switches it to `count` (log only) or `off`; `defer`
+  is the default.
 
 The live state
 
@@ -578,17 +584,52 @@ Carrying it out
     under construction (help build it) or a factory of the team that is the
     bottleneck (guard it, below); to reclaim, a feature with metal or energy
     in it (a rock, a wreck or a tree); to reclaim a unit (`reclaim_unit`,
-    neural policy only, commanders and construction units only, and only when
-    `reclaim_unit` is already the policy's top pre-holdback choice — never in
-    fallback, redraws, batches, or low-probability draws), an own reclaimable
-    structure (never a mobile unit, commander, or ally/enemy unit) that the
-    policy sees; to resurrect, a wreck. A feature is reclaimed or resurrected
-    by one order at a time. When the player orders a specific wreck revived,
-    the bot adds the game's unit limit to the wreck ID as it sends the order.
+    neural policy only, every builder but a factory that can reclaim, as the
+    samples allow it), the own reclaimable structure (never a mobile unit,
+    commander, or ally/enemy unit) the policy's pointer scores highest among
+    those it sees; one it does not see is never reclaimed. It is drawn as any
+    answer is, at any order of a batch, and orders may follow it; only the
+    fallback below the threshold never tries it, since a structure reclaimed
+    cannot be had back. The governor sends a reclaim it held back only while
+    its target is still the team's same unit, not one given away or whose id
+    another unit took since; it withdraws any other without spending an
+    action. To resurrect, a wreck. A feature is reclaimed or resurrected by
+    one order at a time. When the player orders a specific wreck revived, the
+    bot adds the game's unit limit to the wreck ID as it sends the order.
     Recoil adds that offset itself for reclaim. Target selection, reservations
-    and logs all use the original wreck ID. A T1 factory (`cost < 1500` metal)
-    may also choose `stay_idle` under the neural policy, waiting 30 s before
-    deciding again without recording an order in history.
+    and logs all use the original wreck ID. With a policy that has area heads,
+    the player gives a mobile builder's reclaim, repair or resurrection on an
+    area when it draws one from the area head, with its probability as the
+    stop answer is drawn: the area's middle is the place the anchor and cell
+    heads find most likely, as for a structure, and its radius the middle of
+    the bin drawn from the radius head (the policy file's `area_radii`). No
+    radius is fixed by the library. The engine goes from target to target in
+    the area by itself and the order is done when none is left; the builder is
+    at work anywhere within the area. An area holding no target the engine's
+    area command would take, looked for in the area itself at any distance
+    from the builder, cannot be given, and the choice is drawn again. A target
+    is in the area as Recoil finds one: within the radius plus its own radius,
+    measured on the ground. A repair on an area also takes what is under
+    construction, to help build it, as the engine's does: an ally's only for a
+    builder that roams, and a factory's new unit not for one that holds its
+    position. A repair on an area is the engine's repair command with a place
+    and a radius (a custom command, held by the governor as any other). Orders
+    of the batch may follow it. The player may also leave the builder idle
+    (`stay_idle`): a factory, and with a policy file of format 2 a commander,
+    a construction builder or a resurrection bot, as the samples ask it of
+    those. A policy with the `leave` output decides it before the first order
+    of the batch, drawn with its probability, and its answers never give
+    `stay_idle`; an older policy gives it as one answer of the first order.
+    Nothing enters the order history. The player is asked, either way, only
+    when the samples ask, on the grid of the file's `stay_idle` schedule from
+    the moment the builder went idle: a player who gets to a builder before
+    its first look (1 s) orders it without being asked, and one who gets to it
+    later, after the reaction delay, is asked then. A builder left idle is
+    looked at again in the frame its next look is due. At most 2 builders left
+    idle are looked at again in one frame, those due longest first and then by
+    unit id: a limit on a frame's work, not on when the player looks, whose
+    held looks the decision times count (`looks_held`, with the frames from
+    each look to its decision, [`event-file.md`](event-file.md)).
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It
@@ -1066,6 +1107,24 @@ Units
   finished, in sight and of a type that moves. An unfinished unit gets its
   place and progress from the last snapshot, at most 150 frames old.
 
+Places
+: The engine's interface for AIs gives a unit's place as the middle of its
+  body, where the export has its base. A structure in sight is put back on its
+  base with the offset of its type, turned by its facing
+  (`StructureMiddles.h`). The table,
+  `ai/Reason8/reason8/structure_middles.txt`, comes from
+  `tools/structure_middles.py`, which places every structure type in the four
+  facings in one headless game: 39 of the 306 types stand off their middle, by
+  up to 16 map units. Measure it again after a game version that changes
+  models or collision volumes. A unit that moves keeps its middle: it leans
+  with the ground in a way the interface does not tell, 3 map units or less
+  off for nine in ten. A structure on radar only is where radar puts it. The
+  builder a decision is for is placed the same way, so that a factory's own
+  place, the entities' offsets from it and the places the policy answers with
+  are all from its base, as in the samples. So is the target of a job, which
+  the order history keeps as the previous order's place; whether a builder can
+  reach it is still judged from its middle.
+
 By the model's state format
 : A model's file names the state format of the entities it was trained on
   (`state_format` in its settings, [`policy-file.md`](policy-file.md)), and
@@ -1113,6 +1172,56 @@ Checked against training
   the same place, and counts per team (`policy_inputs_by_team`) how many of
   the units and features logged are in the expected slots, how often each of
   their fields and each metal spot's state and worth agree.
+
+#### Checking the asked builder's idle
+
+A policy that reads `builder_idle` and `builder_idle_seconds` gets them from
+the idle stretches the library follows as the samples have them
+(`IdleStretches.h`): a builder is idle from its idle event, from its whole
+queue emptying, or from its arrival with an empty queue when another team
+gives it finished (one given unfinished is idle only after its finish), until
+its queue holds a command the player gave, which the library looks at every
+frame. An order rejected before it stood in the queue, and a second idle event
+while it stands idle, leave the stretch as it was. The queue is the one the
+state export last wrote: the export reads it when a command is given to the
+unit or done and when the unit is finished, idle or given, so a move the
+engine queues itself without any of these, such as the one that takes a unit
+out of a factory's blocked exit, counts only from the next of them. A mobile
+builder's queue that fills counts only when the player filled it: with one of
+the latest commands the library sent it, as the governor records each that
+goes into a queue, when that command first stands first or last in the queue
+within five seconds of sending it, or with the orders it came with when it was
+finished or given, in the frame it arrived or the next. Each command the
+library sent counts once, in the first queue that holds it, whether the queue
+counted already or not. A queue changes when its length, the command at either
+end or that command's tag does, so a move that replaces another of the same
+kind is a change, as the export tells them by their parameters. Within a
+frame, the queue's change comes after the idle event, as the samples order
+them: a queue filled from empty in the frame of the idle event leaves the
+builder busy. The engine carries out the library's command when the server
+sends it back, up to 30 frames later and more the faster the game runs, and
+the demo has the frame it was carried out in; meanwhile the engine can put a
+move of its own in the queue, which is not the player's. A move no player
+gave, the engine's own or one of synced Lua such as BAR's "Builder buggeroff",
+leaves the builder idle, and so do the commands after it until the player
+gives one or the queue empties. An idle event in the frame a factory finished
+the unit begins its stretch a frame later when the factory gave it orders,
+since the export writes them in its queue in that frame; the library sees them
+at its look in the next frame, and a unit given none, such as an air
+constructor without a rally point, is idle from its idle event. These
+stretches are apart from the idle build power of the decision table's inputs,
+which a player's order ends as the decision table has it. A factory is idle
+from the frame it finished its last unit, a frame before its idle event, from
+its own finish, or from its arrival when another team gives it finished with
+nothing queued. They count for factories, commanders, construction builders
+and resurrection bots, as in the samples. The check runs the samples' own
+queries on the state export (`idle_builders.sql`, `idle_scalars.sql`, a
+factory's idle from its played-back queue), with the commands of the game's
+demo, at every logged decision's state frame and reports per team
+(`idle_inputs`) how often each agrees. It checks every team whose policy reads
+these inputs, as the policy file's inputs say when no line logs one: a line
+leaves zeros out. A decision that differs, or a missing value, fails the
+check; `first_mismatches` lists the first of them.
 
 #### Checking map inputs
 
@@ -1751,15 +1860,16 @@ and their errors. Per team it reports what came of the model's decisions
 (`next_order_by_team`, see [When the model decides](#when-the-model-decides)).
 It also checks each team's command governor (`governor_by_team`): the library
 ran in the engine it was built for, every command the AI gave was sent,
-replaced by a newer order to the same unit, withdrawn on unit loss or id
-reuse, expired before dispatch, or still held at the end (none dropped), the
-minutes add up, and the logged actions kept every window of the budget. With
-`--state` too it compares the live state the script logged with the export
-(`live_state_by_team`). `reaction_waits_by_team` tells how often each team's
-idle factories and builders waited out a reaction delay, for how long in all
-and at most: a bot whose units stand idle shows there. Each team also gets
-`replay_budget`: its commands in the replay counted as actions, and the most
-in each window, a cross-check that is not part of the verdict (see
+replaced by a newer order to the same unit, withdrawn on the loss or id reuse
+of its unit or its target, expired before dispatch, or still held at the end
+(none dropped), the minutes add up, and the logged actions kept every window
+of the budget. With `--state` too it compares the live state the script logged
+with the export (`live_state_by_team`). `reaction_waits_by_team` tells how
+often each team's idle factories and builders waited out a reaction delay, for
+how long in all and at most: a bot whose units stand idle shows there. Each
+team also gets `replay_budget`: its commands in the replay counted as actions,
+and the most in each window, a cross-check that is not part of the verdict
+(see
 [`command-governor.md`](../research/command-governor.md#the-replay-as-a-check)).
 
 When two AIs built by `reason8 bot build` play in one game, the engine logs

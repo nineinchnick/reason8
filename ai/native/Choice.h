@@ -91,19 +91,6 @@ inline Answers Mask(const Answers& answers, const std::function<bool(const std::
 	return kept;
 }
 
-/* Whether `target` is the highest-probability answer (and at least `threshold`)
- * under `canGive` alone, before holdbacks remove failed answers and rescale the
- * remainder. Used so irreversible destructive answers (`reclaim_unit`) require
- * the policy's top choice instead of a low-probability random draw or holdback
- * promotion. */
-inline bool IsTopChoiceBeforeHoldback(const Answers& answers,
-	const std::function<bool(const std::string&)>& canGive,
-	const std::string& target, float threshold = CHOICE_THRESHOLD)
-{
-	const Answers base = Mask(answers, canGive);
-	return !base.empty() && base.front().name == target && base.front().probability >= threshold;
-}
-
 /* The choice for one idle builder. `uniform` is a random number in [0, 1).
  * The answers drawn among are those of at least `threshold`. */
 inline Choice Choose(const Answers& answers, const std::function<bool(const std::string&)>& canGive,

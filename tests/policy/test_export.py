@@ -260,7 +260,7 @@ def test_policy_export_raises_when_recorded_samples_missing(
 
 
 @pytest.mark.parametrize("arm", training.ARMS)
-def test_policy_export_refuses_the_inputs_and_outputs_the_file_cannot_hold(
+def test_policy_export_writes_the_arms_the_file_holds_and_refuses_the_new_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str
 ) -> None:
     monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
@@ -277,9 +277,9 @@ def test_policy_export_refuses_the_inputs_and_outputs_the_file_cannot_hold(
     out = tmp_path / "policy.r8onnx"
     missing = {
         training.SHIPPED: [],
-        training.ANSWERS: ["area and radius"],
-        training.NEW: ["remembered and lost", "levels of the extractors", "area and radius"],
-        training.LEAVE_APART: ["area and radius", "'leave it'"],
+        training.ANSWERS: [],
+        training.NEW: ["remembered and lost", "levels of the extractors"],
+        training.LEAVE_APART: [],
     }[arm]
 
     if not missing:

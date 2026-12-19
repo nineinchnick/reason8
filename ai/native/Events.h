@@ -50,14 +50,14 @@ constexpr int SCHEMA_VERSION = 1;
 		"energy_expense standing") \
 	KIND(reaction_wait, "unit frames") \
 	KIND(contact, "contact_frame what") \
-	KIND(decision, "unit unit_def builder_kind x z again outcome answer p candidates possible answers top held_back") \
+	KIND(decision, "unit unit_def builder_kind x z again outcome answer p candidates possible answers top held_back leave") \
 	KIND(batch_choice, "unit unit_def builder_kind position outcome answer p") \
 	KIND(batch_follows, "unit position follows dx dz placed stop ends") \
 	KIND(batch_ended, "unit position answer why reason") \
 	KIND(not_carried_out, "unit unit_def builder_kind answer reason code then") \
 	KIND(not_tried, "unit answer draws") \
 	KIND(fell_back, "unit unit_def builder_kind answer p tried possible") \
-	KIND(order, "unit unit_def builder_kind answer position command built units x z target spot place") \
+	KIND(order, "unit unit_def builder_kind answer position command built units x z target spot radius place") \
 	KIND(order_wait, "unit unit_def builder_kind frames") \
 	KIND(tower_on_fight, "unit unit_def builder_kind") \
 	KIND(rezbot_woken, "unit unit_def builder_kind") \
@@ -71,7 +71,8 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(inputs, "unit unit_def builder_kind inputs") \
 	KIND(entities, "unit unit_def builder_kind centre units features spots") \
 	KIND(decision_times, "final decisions median_ms p99_ms max_ms frames frame_median_ms frame_p99_ms frame_max_ms " \
-		"search_places search_ms empty_ring_places empty_ring_ms search_refused searches_skipped") \
+		"search_places search_ms empty_ring_places empty_ring_ms search_refused searches_skipped looks looks_held " \
+		"look_lag_mean_frames look_lag_max_frames") \
 	KIND(policy_times, "gather_ms network_ms decisions") \
 	KIND(slow_decision, "unit unit_def builder_kind ms ended_ms decided_ms prepared_ms fell_back_ms batched_ms given_ms " \
 		"search_ms search_places write_ms draws answer") \

@@ -9,10 +9,11 @@
  * regardless of the engine's working directory or DLL search path.
  *
  * Each .r8onnx bundle holds four self-contained ONNX subgraphs:
- *   1. encode: runs once per builder decision (entities, attention, pooling, keys);
+ *   1. encode: runs once per builder decision (entities, attention, pooling, keys,
+ *              and with a leave output whether the player leaves the builder);
  *   2. order:  runs per order in a batch (torso + previous order -> state, what);
  *   3. heads:  runs per tried answer (state + answer -> given, stop, facing,
- *              target, spot, anchor);
+ *              target, spot, anchor, and with area heads area and radius);
  *   4. cell:   runs per tried anchor (given + anchor_entities + anchor -> cell).
  *
  * Sessions use single-threaded intra-op execution (1 thread) with ORT_ENABLE_ALL
@@ -33,7 +34,12 @@
 
 namespace reason8 {
 
-inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/1";
+/* Format 2 adds when to look again at a builder the policy leaves idle, for
+ * a policy with area heads the area and radius outputs of `heads`, and for one
+ * that decides "leave it" apart from the order the leave output of `encode`;
+ * the library reads format 1 too. */
+inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/2";
+inline const char* const POLICY_ONNX_FORMAT_1 = "reason8.neural-policy-onnx/1";
 inline const char* const POLICY_ONNX_MAGIC = "R8ONNX01";
 
 namespace onnx_runtime {
@@ -171,6 +177,9 @@ inline UniqueValue WrapBoolTensor(
 	return UniqueValue(raw, ValueDeleter{runtime.Api()});
 }
 
+/* Whether `value` is a tensor of `expectedType` with exactly `expectedCount` elements: a
+ * longer one comes from a model of another shape, which reading its first elements would
+ * hide. */
 inline bool CheckTensorOutput(
 	const OrtApi* api, OrtValue* value, ONNXTensorElementDataType expectedType, std::size_t expectedCount)
 {
@@ -197,13 +206,13 @@ inline bool CheckTensorOutput(
 		api->ReleaseStatus(countStatus);
 		return false;
 	}
-	return actualType == expectedType && actualCount >= expectedCount;
+	return actualType == expectedType && actualCount == expectedCount;
 }
 
 inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& destination, std::size_t count)
 {
 	if (!CheckTensorOutput(api, value, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, count)) {
-		destination.assign(count, 0.f);
+		destination.clear();
 		return false;
 	}
 	float* data = nullptr;
@@ -212,7 +221,7 @@ inline bool CopyFloats(const OrtApi* api, OrtValue* value, std::vector<float>& d
 		if (status != nullptr) {
 			api->ReleaseStatus(status);
 		}
-		destination.assign(count, 0.f);
+		destination.clear();
 		return false;
 	}
 	destination.assign(data, data + count);

@@ -1,4 +1,4 @@
-/* Tests of PlacesAndTargets.h, OwnOrders.h, FactoryCounts.h and FactoryHelp.h without the engine. ai/native/build.sh
+/* Tests of PlacesAndTargets.h, OwnOrders.h, FactoryCounts.h, FactoryHelp.h and StructureMiddles.h without the engine. ai/native/build.sh
  * compiles and runs it before it builds the library:
  *
  *   g++ -std=c++20 -I ai/native ai/native/test_own_orders.cpp -o test_own_orders && ./test_own_orders
@@ -8,9 +8,11 @@
 #include "Budget.h"
 #include "FactoryCounts.h"
 #include "FactoryHelp.h"
+#include "IdleStretches.h"
 #include "OwnOrders.h"
 #include "PlacesAndTargets.h"
 #include "SiteSearch.h"
+#include "StructureMiddles.h"
 #include "Timing.h"
 
 #include <cmath>
@@ -621,6 +623,32 @@ void AFactoryOrderMakesAsManyAsAPlayersOrder()
 	EXPECT(std::abs(total / 1000.0 - 1.37) < 1e-9);
 }
 
+void AStructureStandsOnItsBaseInEveryFacing()
+{
+	std::istringstream table("# a comment\ncorlab 3.239 -2.001\n");
+	reason8::StructureMiddles middles;
+	EXPECT(middles.Load(table) == 1);
+	const reason8::BodyOffset lab = middles.Of("corlab");
+	// the game's own middles and bases of four labs, one in each facing
+	const struct {
+		int facing;
+		reason8::MapPlace middle, base;
+	} labs[] = {
+		{0, {1676.76f, 3118.f}, {1680.f, 3120.f}},
+		{1, {1838.f, 3123.24f}, {1840.f, 3120.f}},
+		{2, {2003.2369f, 3122.0049f}, {2000.f, 3120.f}},
+		{3, {2162.f, 3116.76f}, {2160.f, 3120.f}},
+	};
+	for (const auto& placed : labs) {
+		const reason8::MapPlace base = reason8::BaseOf(placed.middle, lab, placed.facing);
+		EXPECT(std::abs(base.x - placed.base.x) < 0.01f);
+		EXPECT(std::abs(base.z - placed.base.z) < 0.01f);
+	}
+	// a type the table does not list stands on its middle
+	const reason8::MapPlace turret = reason8::BaseOf({100.f, 200.f}, middles.Of("corllt"), 1);
+	EXPECT(turret.x == 100.f && turret.z == 200.f);
+}
+
 struct FakePosition {
 	float x, z;
 	float SqDistance2D(const FakePosition& other) const { return (x - other.x) * (x - other.x) + (z - other.z) * (z - other.z); }
@@ -1083,14 +1111,14 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	EXPECT(std::string(reason8::CommandName(reason8::Command::RECLAIM_UNIT)) == "reclaim unit");
 	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM_UNIT, 0) == 90);
 	EXPECT(reason8::EngineCommandId(reason8::Command::RECLAIM, 0) == 90);
-	EXPECT(reason8::STAY_IDLE_WAIT_FRAMES == 900);
 
 	OwnOrder reclaimUnit;
 	reclaimUnit.command = reason8::Command::RECLAIM_UNIT;
 	reclaimUnit.x = 200.f;
 	reclaimUnit.z = 200.f;
 	reclaimUnit.targetRadius = 48.f;
-	EXPECT(reason8::EndsBatch(reclaimUnit) && !reason8::BatchTakes(reclaimUnit));
+	// a player queues orders after reclaiming a structure, and the samples hold them
+	EXPECT(!reason8::EndsBatch(reclaimUnit) && reason8::BatchTakes(reclaimUnit));
 	EXPECT(reason8::WithinWorkReach(350.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
 	EXPECT(!reason8::WithinWorkReach(450.f, 200.f, reclaimUnit.x, reclaimUnit.z, 128.f, reclaimUnit.targetRadius, 32.f));
 
@@ -1098,9 +1126,434 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	stayIdle.command = reason8::Command::WAIT;
 	stayIdle.answer = reason8::STAY_IDLE_ANSWER;
 	stayIdle.givenFrame = 1000;
-	stayIdle.untilFrame = stayIdle.givenFrame + reason8::STAY_IDLE_WAIT_FRAMES;
+	stayIdle.untilFrame = stayIdle.givenFrame + 300;
 	EXPECT(reason8::EndsBatch(stayIdle) && !reason8::BatchTakes(stayIdle));
 	EXPECT(reason8::EngineCommandId(stayIdle.command, 0) == 0);
+	EXPECT(reason8::IsLeftIdle(stayIdle));
+	OwnOrder nothing = stayIdle;
+	nothing.answer = "";  // the model chose nothing: a wait, not a builder left idle
+	EXPECT(!reason8::IsLeftIdle(nothing));
+}
+
+void AreaJobsTakeTheRadiusTheirHeadDraws()
+{
+	using reason8::Command;
+	EXPECT(reason8::AreaCommand("reclaim") == Command::RECLAIM);
+	EXPECT(reason8::AreaCommand("repair") == Command::REPAIR);
+	EXPECT(reason8::AreaCommand("resurrect") == Command::RESURRECT);
+	EXPECT(!reason8::AreaCommand("assist") && !reason8::AreaCommand("reclaim_unit") && !reason8::AreaCommand("armmex"));
+	const std::vector<float> radii = {50.f, 125.f, 175.f};
+	// one bin with nearly all of the probability: drawn whatever the number
+	const std::vector<float> sure = {-30.f, 10.f, -30.f};
+	EXPECT(reason8::DrawRadius(sure, radii, 0.001f) == 125.f);
+	EXPECT(reason8::DrawRadius(sure, radii, 0.999f) == 125.f);
+	// equal logits: each bin a third of the numbers, in the order of the bins
+	const std::vector<float> even = {0.f, 0.f, 0.f};
+	EXPECT(reason8::DrawRadius(even, radii, 0.1f) == 50.f);
+	EXPECT(reason8::DrawRadius(even, radii, 0.5f) == 125.f);
+	EXPECT(reason8::DrawRadius(even, radii, 0.9f) == 175.f);
+	EXPECT(reason8::DrawRadius(even, {50.f, 125.f}, 0.5f) == 0.f);  // a head that is not the file's
+	EXPECT(reason8::DrawRadius({}, {}, 0.5f) == 0.f);
+	// the engine's area repair helps build what is under construction, as it repairs what is damaged
+	using reason8::AreaRepairTakes;
+	using reason8::MoveState;
+	const MoveState maneuver = MoveState::MANEUVER;
+	EXPECT(AreaRepairTakes(true, true, maneuver, {.damaged = true, .team = true}));
+	EXPECT(!AreaRepairTakes(true, true, maneuver, {.damaged = false, .team = true}));
+	EXPECT(!AreaRepairTakes(false, true, maneuver, {.damaged = true, .team = true}));
+	EXPECT(AreaRepairTakes(true, true, maneuver, {.damaged = true}));  // an ally's damaged unit
+	EXPECT(AreaRepairTakes(false, true, maneuver, {.damaged = true, .beingBuilt = true, .team = true}));
+	EXPECT(!AreaRepairTakes(true, false, maneuver, {.damaged = true, .beingBuilt = true, .team = true}));
+	// an ally's construction only when roaming; a factory's new unit not when holding position
+	EXPECT(!AreaRepairTakes(true, true, maneuver, {.damaged = true, .beingBuilt = true}));
+	EXPECT(AreaRepairTakes(true, true, MoveState::ROAM, {.damaged = true, .beingBuilt = true}));
+	const reason8::AreaRepairTarget newTank{.damaged = true, .beingBuilt = true, .team = true, .hasMoveDef = true};
+	EXPECT(!AreaRepairTakes(true, true, MoveState::HOLD_POSITION, newTank));
+	EXPECT(AreaRepairTakes(true, true, maneuver, newTank));
+	EXPECT(AreaRepairTakes(true, true, MoveState::HOLD_POSITION,
+		{.damaged = true, .beingBuilt = true, .team = true, .hasMoveDef = false}));
+	OwnOrder area;
+	area.command = Command::RECLAIM;
+	area.areaRadius = 400.f;
+	// orders may follow an area, as players queue them after one
+	EXPECT(!reason8::EndsBatch(area) && reason8::BatchTakes(area));
+	EXPECT(reason8::EngineCommandId(Command::REPAIR, 0) == 40);
+}
+
+/* A builder's idle stretches as the samples have them, through an idle event,
+ * the commands its queue gets and the next decision's look at it. */
+void IdleStretchesFollowTheWholeQueue()
+{
+	reason8::IdleStretches stretches;
+	const int builder = 5;
+	stretches.QueueSeen(builder, 10, 2, true);  // finished with the factory's orders: busy
+	EXPECT(!stretches.Since(builder));
+	stretches.QueueSeen(builder, 99, 0, true);  // its queue emptied a frame before its idle event
+	stretches.Began(builder, 100);
+	EXPECT(stretches.Since(builder) == 99);
+	stretches.Began(builder, 160);  // a second idle event goes on the same stretch
+	EXPECT(stretches.Since(builder) == 99);
+	stretches.QueueSeen(builder, 200, 0, true);  // an order rejected before it reached the queue
+	EXPECT(stretches.Since(builder) == 99);
+	stretches.QueueSeen(builder, 250, 3, true);  // a command in its queue, whoever gave it
+	EXPECT(!stretches.Since(builder));
+	stretches.QueueSeen(builder, 300, 1, true);  // one done: still busy
+	EXPECT(!stretches.Since(builder));
+	stretches.QueueSeen(builder, 400, 0, true);  // the whole queue emptied without an idle event
+	EXPECT(stretches.Since(builder) == 400);
+	// the decision at 461 reads the state frame 460: idle for (460 - 400) / 30 = 2 s
+	EXPECT((461 - 1 - *stretches.Since(builder)) / 30.0 == 2.0);
+	// an idle event and a fill in one frame: the samples put the queue's line
+	// after the idle line, so it ends the frame busy, whichever came first
+	const int fresh = 6;
+	stretches.QueueSeen(fresh, 490, 0, true);
+	stretches.Began(fresh, 501);
+	stretches.QueueSeen(fresh, 501, 1, true);
+	EXPECT(!stretches.Since(fresh));
+	stretches.QueueSeen(fresh, 502, 0, true);  // emptied the next frame: idle from then
+	EXPECT(stretches.Since(fresh) == 502);
+	const int other = 9;
+	stretches.QueueSeen(other, 590, 0, true);
+	stretches.QueueSeen(other, 601, 1, true);
+	stretches.Began(other, 601);
+	EXPECT(!stretches.Since(other));
+	stretches.QueueSeen(other, 602, 0, true);
+	EXPECT(stretches.Since(other) == 602);
+	// a queue that already held commands in the frame of the idle event is no line of that frame
+	const int holding = 10;
+	stretches.QueueSeen(holding, 690, 2, true);
+	stretches.Began(holding, 701);
+	stretches.QueueSeen(holding, 701, 2, true);
+	EXPECT(stretches.Since(holding) == 701);
+	// a factory's queue never begins a stretch on its own
+	const int factory = 8;
+	stretches.QueueSeen(factory, 600, 2, false);
+	stretches.QueueSeen(factory, 601, 0, false);
+	EXPECT(!stretches.Since(factory));
+	stretches.Gone(builder);
+	stretches.Gone(other);
+	stretches.Gone(holding);
+	EXPECT(!stretches.Since(builder) && stretches.Units() == std::vector<int>{fresh});
+}
+
+// the engine's ids of the commands in a unit's queue (CMD_MOVE and so on)
+constexpr int MOVE_ID = 10;
+constexpr int REPAIR_ID = 40;
+constexpr int RECLAIM_ID = 90;
+constexpr int RESURRECT_ID = 125;
+
+/* A new unit goes idle while the factory's orders still stand in its queue,
+ * which empties a frame later, as the export writes them; then the factory's
+ * blocked exit queues a move of the engine's own with no event the export
+ * reads the queue on: the unit stays idle from its idle event, as the samples
+ * have it, until the player gives it a command. */
+void AUnitIdleBeforeItsQueueEmptiesIsIdleFromItsIdleEvent()
+{
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int ship = 7;
+	stretches.LeftFactory(ship, 10245);
+	queues.Arrived(ship, 10245);
+	stretches.QueueSeen(ship, 10246, queues.Seen(ship, {.frame = 10246, .count = 2}), true);  // the factory's orders
+	stretches.QueueSeen(ship, 10250, queues.Seen(ship, {.frame = 10250, .count = 2}), true);
+	EXPECT(!stretches.Since(ship));
+	stretches.Began(ship, 10250);  // its idle event, five frames after it was finished
+	queues.Looked(ship);
+	stretches.QueueSeen(ship, 10251, queues.Seen(ship, {.frame = 10251}), true);
+	queues.Read();
+	EXPECT(stretches.Since(ship) == 10250);
+	const short options[] = {reason8::INTERNAL_ORDER_OPTION};
+	const int engines = reason8::EngineCommands(1, [&](int index) { return options[index]; });
+	EXPECT(engines == 1);
+	const reason8::QueueLook moved{.frame = 10260, .count = 1, .engines = engines};
+	stretches.QueueSeen(ship, 10260, queues.Seen(ship, moved), true);  // the move out of the way
+	EXPECT(stretches.Since(ship) == 10250);
+	EXPECT(queues.Of(ship, moved) == 0);
+	// the decision at 10272 reads the state frame 10271: idle for 0.7 s
+	EXPECT((10272 - 1 - *stretches.Since(ship)) / 30.0 == 0.7);
+	const reason8::SentCommand repair[] = {{10290, REPAIR_ID}};
+	const reason8::QueueLook commanded{
+		.frame = 10292, .count = 2, .engines = engines, .front = MOVE_ID, .back = REPAIR_ID, .sent = repair};
+	stretches.QueueSeen(ship, 10292, queues.Seen(ship, commanded), true);  // and the player's command
+	EXPECT(!stretches.Since(ship));
+}
+
+/* A move no player gave fills an idle builder's empty queue: the engine's own,
+ * or one of synced Lua such as BAR's "Builder buggeroff", which the export
+ * writes when it reads the queue on an event, a command done among them. The
+ * samples leave out the fill and the lines after it: the builder stays idle
+ * until the player gives it a command or the queue empties. */
+void AMoveNoPlayerGaveLeavesTheBuilderIdle()
+{
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int rezbot = 31542;
+	stretches.QueueSeen(rezbot, 13000, queues.Seen(rezbot, {.frame = 13000}), true);
+	stretches.Began(rezbot, 13000);
+	queues.Looked(rezbot);  // a move given from Lua, which the export reads
+	stretches.QueueSeen(rezbot, 13815, queues.Seen(rezbot, {.frame = 13815, .count = 1}), true);
+	queues.Read();
+	EXPECT(stretches.Since(rezbot) == 13000);
+	queues.Looked(rezbot);  // the move done and a second one queued: still none of the player's
+	stretches.QueueSeen(rezbot, 13830, queues.Seen(rezbot, {.frame = 13830, .count = 1}), true);
+	queues.Read();
+	EXPECT(stretches.Since(rezbot) == 13000);
+	// a command the player sent long before does not cause it either
+	const reason8::SentCommand longBefore[] = {{13831 - reason8::SENT_COMMAND_FRAMES - 1, MOVE_ID}};
+	const reason8::QueueLook old{.frame = 13831, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .sent = longBefore};
+	EXPECT(queues.Of(rezbot, old) == 0);
+	// the player's command, while the move stands: the queue counts from then
+	const reason8::SentCommand resurrect[] = {{13898, RESURRECT_ID}};
+	const reason8::QueueLook commanded{.frame = 13900, .count = 2, .front = MOVE_ID, .back = RESURRECT_ID, .sent = resurrect};
+	stretches.QueueSeen(rezbot, 13900, queues.Seen(rezbot, commanded), true);
+	EXPECT(!stretches.Since(rezbot));
+	// and on, while it holds commands, though no new one comes
+	EXPECT(queues.Seen(rezbot, {.frame = 14000, .count = 1, .front = RESURRECT_ID, .back = RESURRECT_ID, .sent = resurrect})
+		== 1);
+	// emptied, it begins a stretch, and the next fill is judged afresh
+	queues.Looked(rezbot);  // its last command done
+	stretches.QueueSeen(rezbot, 14100, queues.Seen(rezbot, {.frame = 14100, .sent = resurrect}), true);
+	queues.Read();
+	EXPECT(stretches.Since(rezbot) == 14100);
+	queues.Looked(rezbot);
+	stretches.QueueSeen(
+		rezbot, 14200, queues.Seen(rezbot, {.frame = 14200, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .sent = resurrect}),
+		true);
+	queues.Read();
+	EXPECT(stretches.Since(rezbot) == 14100);
+	// a factory's queue counts whoever filled it, as the samples' factories do
+	EXPECT(queues.Of(rezbot, {.frame = 14201, .count = 1, .everyFill = true}) == 1);
+	// a unit given to the team comes with its orders
+	queues.Gone(rezbot);
+	queues.Arrived(rezbot, 14300);
+	EXPECT(queues.Of(rezbot, {.frame = 14301, .count = 1, .engines = 1}) == 1);
+	// in the frame of its arrival or the next, and no later: a move from Lua
+	// first seen two frames after an empty arrival is none of the player's
+	EXPECT(queues.Of(rezbot, {.frame = 14300 + reason8::ARRIVAL_FRAMES + 1, .count = 1, .engines = 1}) == 0);
+}
+
+/* The engine carries out the library's command frames after it was sent, as
+ * the commander's wind turbine at 1806 reached its queue at 1810: the fill
+ * counts, and only that one. A move from Lua soon after the queue empties
+ * leaves the builder idle, and the next command counts only once it is in
+ * the queue. */
+void ACommandFillsOneQueueWhateverItsLag()
+{
+	constexpr int WIND = -249;  // a build's command id is minus the unit type's
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int commander = 18284;
+	stretches.QueueSeen(commander, 1726, queues.Seen(commander, {.frame = 1726}), true);
+	stretches.Began(commander, 1726);
+	const reason8::SentCommand wind[] = {{1806, WIND}};
+	for (int frame = 1807; frame < 1810; ++frame) {
+		stretches.QueueSeen(commander, frame, queues.Seen(commander, {.frame = frame, .sent = wind}), true);
+	}
+	EXPECT(stretches.Since(commander) == 1726);
+	const reason8::QueueLook building{.frame = 1810, .count = 1, .front = WIND, .back = WIND, .frontTag = 1, .backTag = 1, .sent = wind};
+	stretches.QueueSeen(commander, 1810, queues.Seen(commander, building), true);
+	EXPECT(!stretches.Since(commander));
+	queues.Looked(commander);  // built at once
+	stretches.QueueSeen(commander, 1820, queues.Seen(commander, {.frame = 1820, .sent = wind}), true);
+	queues.Read();
+	EXPECT(stretches.Since(commander) == 1820);
+	queues.Looked(commander);
+	const reason8::QueueLook moved{.frame = 1825, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 2, .backTag = 2, .sent = wind};
+	stretches.QueueSeen(commander, 1825, queues.Seen(commander, moved), true);
+	queues.Read();
+	EXPECT(stretches.Since(commander) == 1820);
+	// the player's next command, until it reaches the queue, leaves the move as it was
+	const reason8::SentCommand windAgain[] = {{1806, WIND}, {1828, WIND}};
+	const reason8::QueueLook before{.frame = 1830, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 2, .backTag = 2, .sent = windAgain};
+	stretches.QueueSeen(commander, 1830, queues.Seen(commander, before), true);
+	EXPECT(stretches.Since(commander) == 1820);
+	// and then the queue holds it in place of the move
+	const reason8::QueueLook built{.frame = 1840, .count = 1, .front = WIND, .back = WIND, .frontTag = 3, .backTag = 3, .sent = windAgain};
+	stretches.QueueSeen(commander, 1840, queues.Seen(commander, built), true);
+	EXPECT(!stretches.Since(commander));
+	// a command reaches the queue at most SENT_COMMAND_FRAMES after it was sent
+	queues.Gone(commander);
+	const int late = 1840 + reason8::SENT_COMMAND_FRAMES + 1;
+	const reason8::SentCommand move[] = {{1840, MOVE_ID}};
+	EXPECT(queues.Of(commander, {.frame = late, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .sent = move}) == 0);
+	// the rezbot's area reclaim reached its queue 30 frames after it was sent,
+	// after a move of the engine's that it is not
+	const int rezbot = 16675;
+	stretches.Began(rezbot, 3121);
+	stretches.QueueSeen(rezbot, 3121, queues.Seen(rezbot, {.frame = 3121}), true);
+	const reason8::SentCommand reclaim[] = {{3119, RECLAIM_ID}};
+	const reason8::QueueLook exit{.frame = 3130, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .sent = reclaim};
+	stretches.QueueSeen(rezbot, 3130, queues.Seen(rezbot, exit), true);
+	EXPECT(stretches.Since(rezbot) == 3121);
+	const reason8::QueueLook reclaiming{.frame = 3149, .count = 2, .front = RECLAIM_ID, .back = RECLAIM_ID, .sent = reclaim};
+	stretches.QueueSeen(rezbot, 3149, queues.Seen(rezbot, reclaiming), true);
+	EXPECT(!stretches.Since(rezbot));
+}
+
+/* The engine took two commands of a batch and dropped the last: the earlier
+ * one, in the queue, counts. A command added to a queue that already counts
+ * is used up there, so a move from Lua after the queue empties is not taken
+ * for it. */
+void EachCommandTheQueueHoldsCountsOnce()
+{
+	constexpr int WIND = -249;
+	constexpr int SOLAR = -250;
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int builder = 40;
+	stretches.QueueSeen(builder, 100, queues.Seen(builder, {.frame = 100}), true);
+	stretches.Began(builder, 100);
+	const reason8::SentCommand batch[] = {{120, WIND}, {120, SOLAR}};  // the solar never reached the queue
+	const reason8::QueueLook wind{.frame = 125, .count = 1, .front = WIND, .back = WIND, .frontTag = 1, .backTag = 1, .sent = batch};
+	stretches.QueueSeen(builder, 125, queues.Seen(builder, wind), true);
+	EXPECT(!stretches.Since(builder));
+	// a move added behind the wind turbine, while the queue counts
+	const reason8::SentCommand thenMove[] = {{120, WIND}, {120, SOLAR}, {130, MOVE_ID}};
+	const reason8::QueueLook moveAdded{
+		.frame = 133, .count = 2, .front = WIND, .back = MOVE_ID, .frontTag = 1, .backTag = 2, .sent = thenMove};
+	EXPECT(queues.Seen(builder, moveAdded) == 2);
+	queues.Looked(builder);
+	stretches.QueueSeen(builder, 140, queues.Seen(builder, {.frame = 140, .sent = thenMove}), true);
+	queues.Read();
+	EXPECT(stretches.Since(builder) == 140);
+	// Lua's move a frame later: the player's move was used up behind the turbine
+	queues.Looked(builder);
+	const reason8::QueueLook nudged{.frame = 141, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 3, .backTag = 3, .sent = thenMove};
+	stretches.QueueSeen(builder, 141, queues.Seen(builder, nudged), true);
+	queues.Read();
+	EXPECT(stretches.Since(builder) == 140);
+}
+
+/* Lua's move replaced by the player's: the same count and command id at both
+ * ends, another command by its tag, as the export tells them by their
+ * parameters. */
+void APlayersMoveInPlaceOfLuasCounts()
+{
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int builder = 41;
+	stretches.QueueSeen(builder, 200, queues.Seen(builder, {.frame = 200}), true);
+	stretches.Began(builder, 200);
+	queues.Looked(builder);
+	const reason8::QueueLook nudged{.frame = 210, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 7, .backTag = 7};
+	stretches.QueueSeen(builder, 210, queues.Seen(builder, nudged), true);
+	queues.Read();
+	EXPECT(stretches.Since(builder) == 200);
+	const reason8::SentCommand move[] = {{212, MOVE_ID}};
+	const reason8::QueueLook sameLooking{.frame = 214, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 7, .backTag = 7, .sent = move};
+	stretches.QueueSeen(builder, 214, queues.Seen(builder, sameLooking), true);
+	EXPECT(stretches.Since(builder) == 200);  // not there yet
+	const reason8::QueueLook replaced{.frame = 215, .count = 1, .front = MOVE_ID, .back = MOVE_ID, .frontTag = 8, .backTag = 8, .sent = move};
+	stretches.QueueSeen(builder, 215, queues.Seen(builder, replaced), true);
+	EXPECT(!stretches.Since(builder));
+}
+
+/* The engine's own repair of what a resurrection raised follows it in the
+ * queue: the run of lines the player's command began counts on, busy until it
+ * is done. */
+void TheEnginesCommandAfterThePlayersCounts()
+{
+	reason8::IdleStretches stretches;
+	reason8::ExportedQueues queues;
+	const int rezbot = 10;
+	const reason8::SentCommand resurrect[] = {{14813, RESURRECT_ID}};
+	stretches.QueueSeen(rezbot, 14814,
+		queues.Seen(rezbot, {.frame = 14814, .count = 1, .front = RESURRECT_ID, .back = RESURRECT_ID, .sent = resurrect}), true);
+	queues.Looked(rezbot);
+	stretches.QueueSeen(rezbot, 15207, queues.Seen(rezbot, {.frame = 15207, .count = 1, .engines = 1, .sent = resurrect}), true);
+	queues.Read();
+	EXPECT(!stretches.Since(rezbot));
+	queues.Looked(rezbot);
+	stretches.QueueSeen(rezbot, 15476, queues.Seen(rezbot, {.frame = 15476, .sent = resurrect}), true);
+	EXPECT(stretches.Since(rezbot) == 15476);
+	queues.Gone(rezbot);
+	// a unit seen for the first time: its whole queue, when the player filled it
+	const reason8::SentCommand repair[] = {{15499, REPAIR_ID}};
+	EXPECT(queues.Of(rezbot, {.frame = 15500, .count = 1, .engines = 1, .front = REPAIR_ID, .back = REPAIR_ID, .sent = repair})
+		== 1);
+}
+
+/* The export writes a new unit's queue with the factory's orders in the frame
+ * it is finished, and the samples let that queue outweigh an idle event in the
+ * same frame: idle a frame later, whichever of the two events comes first.
+ * The library sees those orders only at its next look; a unit the factory
+ * gave none, as an air constructor without a rally point, is idle from its
+ * idle event. */
+void AUnitIdleTheFrameAFactoryFinishedItIsIdleFromTheNext()
+{
+	reason8::IdleStretches stretches;
+	const int first = 3;
+	stretches.LeftFactory(first, 13631);
+	stretches.Began(first, 13631);
+	EXPECT(stretches.Since(first) == 13632);
+	const int second = 4;
+	stretches.Began(second, 13631);
+	stretches.LeftFactory(second, 13631);
+	EXPECT(stretches.Since(second) == 13632);
+	stretches.QueueSeen(first, 13632, 2, true);  // the factory's orders
+	EXPECT(stretches.Since(first) == 13632);
+	stretches.QueueSeen(first, 13633, 0, true);
+	EXPECT(stretches.Since(first) == 13632);
+	stretches.QueueSeen(second, 13632, 0, true);  // none: the queue was never written
+	EXPECT(stretches.Since(second) == 13631);
+	stretches.QueueSeen(second, 13633, 0, true);
+	EXPECT(stretches.Since(second) == 13631);
+	// an idle event in a later frame begins it then
+	const int later = 5;
+	stretches.LeftFactory(later, 13631);
+	stretches.Began(later, 13640);
+	EXPECT(stretches.Since(later) == 13640);
+	stretches.Gone(later);
+	stretches.Began(later, 14000);  // the factory's frame is forgotten with the unit
+	EXPECT(stretches.Since(later) == 14000);
+}
+
+/* A builder another team gives the team is idle for its new player from its
+ * arrival when its queue is empty, and from when its queue empties otherwise;
+ * what the team knew of it before it left counts for nothing. One given
+ * before it is finished is idle only after its finish. */
+void ABuilderHandedOverIdleIsIdleFromItsArrival()
+{
+	reason8::IdleStretches stretches;
+	const int stopped = 1330;
+	stretches.Received(stopped, 16138, 0, reason8::Built::finished);
+	EXPECT(stretches.Since(stopped) == 16138);
+	stretches.Began(stopped, 16190);  // its new player's stop: the same stretch
+	EXPECT(stretches.Since(stopped) == 16138);
+	// the decision at 16160 reads the state frame 16159: idle for 0.7 s
+	EXPECT((16160 - 1 - *stretches.Since(stopped)) / 30.0 == 0.7);
+	const int busy = 14009;
+	stretches.Began(busy, 100);  // idle while it was the team's before
+	stretches.Received(busy, 12868, 1, reason8::Built::finished);
+	EXPECT(!stretches.Since(busy));
+	stretches.QueueSeen(busy, 12869, 1, true);
+	stretches.QueueSeen(busy, 12900, 0, true);  // its orders done
+	EXPECT(stretches.Since(busy) == 12900);
+	// one handed over unfinished, a builder or a factory, is not idle until
+	// after it is finished, though its queue is empty
+	const int nanoframe = 20000;
+	stretches.Began(nanoframe, 100);  // what the team knew of it before counts for nothing
+	stretches.Received(nanoframe, 15000, 0, reason8::Built::under_construction);
+	EXPECT(!stretches.Since(nanoframe));
+	stretches.QueueSeen(nanoframe, 15001, 0, true);
+	EXPECT(!stretches.Since(nanoframe));
+	stretches.Began(nanoframe, 15400);  // its idle event once finished
+	EXPECT(stretches.Since(nanoframe) == 15400);
+}
+
+void BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime()
+{
+	using reason8::DueLook;
+	const std::vector<DueLook> due = {{1330, 7}, {1030, 9}, {1030, 4}, {1630, 1}};
+	EXPECT((reason8::FirstLooks(due, 2) == std::vector<int>{4, 9}));
+	EXPECT((reason8::FirstLooks(due, 8) == std::vector<int>{4, 9, 7, 1}));
+	EXPECT(reason8::FirstLooks({}, 8).empty());
+	std::vector<DueLook> many;
+	for (int unit = 0; unit < 20; ++unit) {
+		many.push_back({1000, 100 - unit});
+	}
+	EXPECT(reason8::FirstLooks(many, reason8::STAY_LOOKS_PER_FRAME).size() == reason8::STAY_LOOKS_PER_FRAME);
+	EXPECT(reason8::FirstLooks(many, reason8::STAY_LOOKS_PER_FRAME).front() == 81);
 }
 
 }  // namespace
@@ -1130,6 +1583,7 @@ int main()
 	PlacingAgainByTheNearestEndsWithIt();
 	ABatchUsesUpAsManyAsItStarted();
 	AFactoryOrderMakesAsManyAsAPlayersOrder();
+	AStructureStandsOnItsBaseInEveryFacing();
 	TheNearestSectorWhereItCanStandIsFound();
 	SiteSearchIsBudgetedInPlacesExamined();
 	ASiteSearchRunsInBudgetedRings();
@@ -1146,6 +1600,17 @@ int main()
 	ProactiveRetreatMatchesBarbRecoveryGuards();
 	ABuilderWorkingOnALargeTargetIsNotStuck();
 	ReclaimUnitAndStayIdleOrdersAreTrackedCleanly();
+	BuildersLeftIdleAreLookedAtOldestFirstAFewAtATime();
+	IdleStretchesFollowTheWholeQueue();
+	AUnitIdleBeforeItsQueueEmptiesIsIdleFromItsIdleEvent();
+	AMoveNoPlayerGaveLeavesTheBuilderIdle();
+	TheEnginesCommandAfterThePlayersCounts();
+	ACommandFillsOneQueueWhateverItsLag();
+	EachCommandTheQueueHoldsCountsOnce();
+	APlayersMoveInPlaceOfLuasCounts();
+	AUnitIdleTheFrameAFactoryFinishedItIsIdleFromTheNext();
+	ABuilderHandedOverIdleIsIdleFromItsArrival();
+	AreaJobsTakeTheRadiusTheirHeadDraws();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

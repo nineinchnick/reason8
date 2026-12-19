@@ -72,6 +72,9 @@ struct HeldCommand {
 	std::vector<int> ints;             // what its int pointer points to
 	std::ptrdiff_t floatsAt = -1;      // offset of the float pointer in the struct
 	std::ptrdiff_t intsAt = -1;        // offset of the int pointer in the struct
+	int target = -1;                   // the unit it is aimed at, if any (TargetOf)
+	unsigned targetChanges = 0;        // and its changes when the AI gave it (Governor::unitChanges)
+	bool ownTarget = false;            // a reclaim: aimed at a unit of the team, and only while it is
 
 	/* The struct, with its pointers set to the copies. */
 	void* Data()
@@ -115,6 +118,87 @@ HeldCommand WithPosition(int topic, const void* data, float* Command::*position)
 	}
 	held.floatsAt = OffsetOf(command, position);
 	return held;
+}
+
+/* The wrapper has no area repair, so the player gives one as a custom command
+ * with the engine's CMD_REPAIR id; it replaces a queue as a repair does. */
+bool IsCustomRepair(int topic, const void* data)
+{
+	return topic == COMMAND_UNIT_CUSTOM && static_cast<const SCustomUnitCommand*>(data)->cmdId == CMD_REPAIR;
+}
+
+/* The unit a command is aimed at: the one it repairs, guards, attacks,
+ * captures, reclaims or boards, given by its struct or, as a custom command,
+ * by its one parameter. None for one aimed at a place or at nothing. */
+std::optional<int> TargetOf(int topic, const void* data)
+{
+	switch (topic) {
+		case COMMAND_UNIT_REPAIR: return static_cast<const SRepairUnitCommand*>(data)->toRepairUnitId;
+		case COMMAND_UNIT_GUARD: return static_cast<const SGuardUnitCommand*>(data)->toGuardUnitId;
+		case COMMAND_UNIT_ATTACK: return static_cast<const SAttackUnitCommand*>(data)->toAttackUnitId;
+		case COMMAND_UNIT_CAPTURE: return static_cast<const SCaptureUnitCommand*>(data)->toCaptureUnitId;
+		case COMMAND_UNIT_RECLAIM_UNIT: return static_cast<const SReclaimUnitUnitCommand*>(data)->toReclaimUnitId;
+		case COMMAND_UNIT_LOAD_ONTO: return static_cast<const SLoadOntoUnitCommand*>(data)->transporterUnitId;
+		case COMMAND_UNIT_D_GUN: return static_cast<const SDGunUnitCommand*>(data)->toAttackUnitId;
+		case COMMAND_UNIT_CUSTOM: {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			const bool aimed = custom->cmdId == CMD_REPAIR || custom->cmdId == CMD_GUARD || custom->cmdId == CMD_ATTACK
+				|| custom->cmdId == CMD_CAPTURE || custom->cmdId == CMD_RECLAIM || custom->cmdId == CMD_LOAD_ONTO;
+			if (!aimed || custom->params == nullptr || custom->params_size != 1) {
+				return std::nullopt;
+			}
+			return static_cast<int>(custom->params[0]);
+		}
+		default:
+			return std::nullopt;
+	}
+}
+
+/* The engine's id of the command a unit command puts in the unit's queue, as
+ * Unit_CurrentCommand_getId gives it (toInternalUnitCommandTopic of the
+ * engine's AISCommands.cpp): none for one that sets a state of the unit,
+ * stops it or takes a command out of its queue. */
+std::optional<int> QueuedCommandId(int topic, const void* data)
+{
+	switch (topic) {
+		case COMMAND_UNIT_BUILD: return -static_cast<const SBuildUnitCommand*>(data)->toBuildUnitDefId;
+		case COMMAND_UNIT_WAIT: return CMD_WAIT;
+		case COMMAND_UNIT_WAIT_TIME: return CMD_TIMEWAIT;
+		case COMMAND_UNIT_WAIT_DEATH: return CMD_DEATHWAIT;
+		case COMMAND_UNIT_WAIT_SQUAD: return CMD_SQUADWAIT;
+		case COMMAND_UNIT_WAIT_GATHER: return CMD_GATHERWAIT;
+		case COMMAND_UNIT_MOVE: return CMD_MOVE;
+		case COMMAND_UNIT_PATROL: return CMD_PATROL;
+		case COMMAND_UNIT_FIGHT: return CMD_FIGHT;
+		case COMMAND_UNIT_ATTACK: case COMMAND_UNIT_ATTACK_AREA: return CMD_ATTACK;
+		case COMMAND_UNIT_GUARD: return CMD_GUARD;
+		case COMMAND_UNIT_REPAIR: return CMD_REPAIR;
+		case COMMAND_UNIT_LOAD_UNITS: case COMMAND_UNIT_LOAD_UNITS_AREA: return CMD_LOAD_UNITS;
+		case COMMAND_UNIT_LOAD_ONTO: return CMD_LOAD_ONTO;
+		case COMMAND_UNIT_UNLOAD_UNITS_AREA: return CMD_UNLOAD_UNITS;
+		case COMMAND_UNIT_UNLOAD_UNIT: return CMD_UNLOAD_UNIT;
+		case COMMAND_UNIT_RECLAIM_UNIT: case COMMAND_UNIT_RECLAIM_FEATURE: case COMMAND_UNIT_RECLAIM_AREA:
+			return CMD_RECLAIM;
+		case COMMAND_UNIT_D_GUN: case COMMAND_UNIT_D_GUN_POS: return CMD_MANUALFIRE;
+		case COMMAND_UNIT_RESTORE_AREA: return CMD_RESTORE;
+		case COMMAND_UNIT_RESURRECT: case COMMAND_UNIT_RESURRECT_AREA: return CMD_RESURRECT;
+		case COMMAND_UNIT_CAPTURE: case COMMAND_UNIT_CAPTURE_AREA: return CMD_CAPTURE;
+		case COMMAND_UNIT_CUSTOM: {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			if (custom->cmdId == CMD_INSERT) {  // the inserted command's id, after its position
+				if (custom->params == nullptr || custom->params_size < 2) {
+					return std::nullopt;
+				}
+				return static_cast<int>(custom->params[1]);
+			}
+			if (custom->cmdId == CMD_REMOVE || custom->cmdId == CMD_STOP) {
+				return std::nullopt;
+			}
+			return custom->cmdId;
+		}
+		default:
+			return std::nullopt;
+	}
 }
 
 }  // namespace
@@ -239,12 +323,14 @@ struct Governor {
 	int minute = 0;
 	std::unique_ptr<Throttle<HeldCommand>> throttle;
 	std::unordered_set<int> lostUnits;        // until this team acquires the id again
+	std::unordered_map<int, unsigned> unitChanges;  // by unit id: how often it was created, lost or moved team
 	std::unordered_map<int, bool> mobileDefs;   // unit def -> can move
 	std::unordered_map<int, bool> economyDefs;  // unit def -> builder or factory
 	std::unordered_map<int, Recipient> recipientDefs;  // unit def -> its class in the minute records
 	std::map<int, long> topics;                // command topic -> commands, for the totals
 	long unknownTopics = 0;                    // sent unheld: not a unit command we can copy
 	std::function<void(int)> retryTransfer;
+	std::unordered_map<int, std::vector<SentCommand>> sentCommands;  // by unit: its latest commands that fill a queue
 	CommandObserver observer;                  // told of every unit command sent to the engine
 	CommandRejected rejected;
 	bool marking = false;                      // the commands given now are marked (MarkCommands)
@@ -252,13 +338,33 @@ struct Governor {
 	std::unordered_set<int> possibleWait;
 };
 
-/* Tells the observer of a unit command that goes to the engine now. */
+/* Adds `command` to a unit's latest commands, dropping those sent more than
+ * SENT_COMMAND_FRAMES before it and the oldest beyond SENT_COMMANDS_KEPT. */
+void Keep(std::vector<SentCommand>& commands, SentCommand command)
+{
+	std::erase_if(commands, [&](const SentCommand& kept) { return command.frame - kept.frame > SENT_COMMAND_FRAMES; });
+	if (commands.size() >= SENT_COMMANDS_KEPT) {
+		commands.erase(commands.begin());
+	}
+	commands.push_back(command);
+}
+
+/* Tells the observer of a unit command that goes to the engine now, and
+ * keeps one the engine took (GovernorSentCommands). */
 void Observe(Governor& governor, int topic, const void* data, bool marked, int result)
 {
-	if (!governor.observer || data == nullptr) {
+	if (data == nullptr) {
 		return;
 	}
 	const int frame = governor.inner->Game_getCurrentFrame(governor.skirmishAIId);
+	const std::optional<int> queued = QueuedCommandId(topic, data);
+	if (result == 0 && queued) {
+		// every unit command struct starts with the unit's id
+		Keep(governor.sentCommands[static_cast<const SStopUnitCommand*>(data)->unitId], {frame, *queued});
+	}
+	if (!governor.observer) {
+		return;
+	}
 	if (marked && result != 0 && governor.rejected) {
 		governor.rejected(frame, topic, data);
 		return;
@@ -272,6 +378,51 @@ void Log(const Governor& governor, const std::string& text)
 {
 	const std::string line = "Reason8 governor: team " + std::to_string(governor.teamId) + ": " + text;
 	governor.inner->Log_log(governor.skirmishAIId, line.c_str());
+}
+
+/* A unit was created, lost or moved team: an id held commands target may be
+ * another unit's now, or no longer the team's. */
+void CountChange(Governor& governor, int topic, const void* data)
+{
+	switch (topic) {
+		case EVENT_UNIT_DESTROYED: {
+			const int unit = static_cast<const SUnitDestroyedEvent*>(data)->unit;
+			++governor.unitChanges[unit];
+			break;
+		}
+		case EVENT_UNIT_CREATED: ++governor.unitChanges[static_cast<const SUnitCreatedEvent*>(data)->unit]; break;
+		case EVENT_UNIT_CAPTURED: ++governor.unitChanges[static_cast<const SUnitCapturedEvent*>(data)->unitId]; break;
+		case EVENT_UNIT_GIVEN: ++governor.unitChanges[static_cast<const SUnitGivenEvent*>(data)->unitId]; break;
+		case EVENT_ENEMY_DESTROYED: ++governor.unitChanges[static_cast<const SEnemyDestroyedEvent*>(data)->enemy]; break;
+		case EVENT_ENEMY_CREATED: ++governor.unitChanges[static_cast<const SEnemyCreatedEvent*>(data)->enemy]; break;
+		default: break;
+	}
+}
+
+/* Whether a held command aimed at a unit may still go to the engine: its
+ * target is the unit it was when the AI gave it, as far as the team has heard,
+ * and a reclaim's still the team's. A deferred command could otherwise repair
+ * or attack a unit that took over the id of a dead one, or reclaim a
+ * structure given to an ally since. The team hears of its own units, of
+ * enemies that die or appear in sight or on radar, and of allied units an
+ * allied Reason8 passes on (GovernorTargetLost); an enemy that died unseen
+ * is not known to be gone. A command aimed at no unit passes. */
+bool StillAimed(Governor& governor, const HeldCommand& held)
+{
+	if (held.target < 0) {
+		return true;
+	}
+	const auto changes = governor.unitChanges.find(held.target);
+	const unsigned now = changes == governor.unitChanges.end() ? 0 : changes->second;
+	const bool same = now == held.targetChanges;
+	if (same && (!held.ownTarget || governor.inner->Unit_getTeam(governor.skirmishAIId, held.target) == governor.teamId)) {
+		return true;
+	}
+	int unit = -1;  // every unit command struct starts with the unit's id
+	std::memcpy(&unit, held.bytes.data(), sizeof(unit));
+	Log(governor, "not sending a command to unit " + std::to_string(unit) + " aimed at unit "
+		+ std::to_string(held.target) + ": " + (same ? "no longer the team's" : "no longer the unit it was when given"));
+	return false;
 }
 
 std::string Describe(const Tally& tally, std::size_t held)
@@ -491,6 +642,11 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 		return 0;
 	}
 	held.marked = governor.marking;
+	if (const std::optional<int> target = TargetOf(topic, data); target && *target >= 0) {
+		held.target = *target;
+		held.targetChanges = governor.unitChanges[*target];
+		held.ownTarget = topic == COMMAND_UNIT_RECLAIM_UNIT;
+	}
 	// Every unit command struct starts with `int unitId; int groupId; short options;`.
 	const auto* common = static_cast<const SStopUnitCommand*>(data);
 	if (common->unitId < 0) {  // a group command: BARb gives none
@@ -508,7 +664,7 @@ int CALLING_CONV GovernedHandleCommand(int skirmishAIId, int toId, int commandId
 	}
 	// Orders to a factory add to its queue even without shift, so only a mobile
 	// unit's orders replace each other.
-	const bool collapsible = IsQueuedOrder(topic) && IsMobile(governor, common->unitId);
+	const bool collapsible = (IsQueuedOrder(topic) || IsCustomRepair(topic, data)) && IsMobile(governor, common->unitId);
 	const bool supersedes = collapsible && (common->options & UNIT_COMMAND_OPTION_SHIFT_KEY) == 0;
 	// Recoil replaces the live route even when the new MOVE will time out
 	// immediately. Only direct army moves in defer mode get this deadline.
@@ -612,13 +768,15 @@ const SSkirmishAICallback* InstallGovernor(int skirmishAIId, const SSkirmishAICa
 		windows = Band30To40();
 	}
 	governor->throttle = std::make_unique<Throttle<HeldCommand>>(
-		ActionCounter(windows), [governor](HeldCommand& held) {
+		ActionCounter(windows),
+		[governor](HeldCommand& held) {
 			void* data = held.Data();
 			const int result = governor->inner->Engine_handleCommand(
 				governor->skirmishAIId, COMMAND_TO_ID_ENGINE, -1, held.topic, data);
 			Observe(*governor, held.topic, data, held.marked, result);
 			return result;
-		});
+		},
+		[governor](const HeldCommand& held) { return StillAimed(*governor, held); });
 	return &governor->governed;
 }
 
@@ -737,13 +895,31 @@ bool SendTransfer(int skirmishAIId, int unitId, int recipient)
 	return true;
 }
 
+/* A unit created, destroyed, captured or given, to or from the team: the
+ * commands sent to its id before were another unit's, or another player's,
+ * in every mode. */
+void ForgetSentCommands(Governor& governor, int topic, const void* data)
+{
+	switch (topic) {
+		case EVENT_UNIT_CREATED: governor.sentCommands.erase(static_cast<const SUnitCreatedEvent*>(data)->unit); break;
+		case EVENT_UNIT_DESTROYED: governor.sentCommands.erase(static_cast<const SUnitDestroyedEvent*>(data)->unit); break;
+		case EVENT_UNIT_CAPTURED: governor.sentCommands.erase(static_cast<const SUnitCapturedEvent*>(data)->unitId); break;
+		case EVENT_UNIT_GIVEN: governor.sentCommands.erase(static_cast<const SUnitGivenEvent*>(data)->unitId); break;
+		default: break;
+	}
+}
+
 void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 {
 	const auto found = governors.find(skirmishAIId);
-	if (found == governors.end() || !found->second->throttle) {
+	if (found == governors.end()) {
 		return;
 	}
 	Governor& governor = *found->second;
+	ForgetSentCommands(governor, topic, data);
+	if (!governor.throttle) {
+		return;
+	}
 	if (topic == EVENT_UNIT_FINISHED) {
 		governor.throttle->Finished(static_cast<const SUnitFinishedEvent*>(data)->unit,
 			governor.inner->Game_getCurrentFrame(skirmishAIId));
@@ -761,6 +937,7 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 		}
 		return event.oldTeamId == governor.teamId ? event.unitId : -1;
 	};
+	CountChange(governor, topic, data);
 	int unitId;
 	switch (topic) {
 		case EVENT_UNIT_DESTROYED:
@@ -791,6 +968,14 @@ void GovernorUnitEvent(int skirmishAIId, int topic, const void* data)
 	if (governor.throttle->Holds(unitId)) {
 		CloseMinutes(governor, governor.inner->Game_getCurrentFrame(skirmishAIId));
 		governor.throttle->Withdraw(unitId);
+	}
+}
+
+void GovernorTargetLost(int skirmishAIId, int unitId)
+{
+	const auto found = governors.find(skirmishAIId);
+	if (found != governors.end()) {
+		++found->second->unitChanges[unitId];
 	}
 }
 
@@ -842,6 +1027,19 @@ void MarkCommands(int skirmishAIId, bool on)
 	if (found != governors.end()) {
 		found->second->marking = on;
 	}
+}
+
+std::span<const SentCommand> GovernorSentCommands(int skirmishAIId, int unitId)
+{
+	const auto governor = governors.find(skirmishAIId);
+	if (governor == governors.end()) {
+		return {};
+	}
+	const auto sent = governor->second->sentCommands.find(unitId);
+	if (sent == governor->second->sentCommands.end()) {
+		return {};
+	}
+	return sent->second;
 }
 
 void SetCommandObserver(int skirmishAIId, CommandObserver observer, CommandRejected rejected)

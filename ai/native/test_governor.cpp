@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -606,6 +607,264 @@ void CheckCheatingOn()
 	fs::remove_all(root);
 }
 
+/* An area repair goes as a custom command with the engine's repair id: held
+ * by the budget, it reaches the engine with its place and radius, and
+ * replaces an order to the same unit held before it as a repair does. */
+void CheckAreaRepair()
+{
+	frame = 0;
+	sent.clear();
+	observed.clear();
+	static std::vector<float> parameters;
+	parameters.clear();
+	auto engine = Engine();
+	engine.Engine_handleCommand = [](int, int, int, int topic, void* data) {
+		const int unit = static_cast<SStopUnitCommand*>(data)->unitId;
+		sent.emplace_back(frame, unit, topic);
+		if (topic == COMMAND_UNIT_CUSTOM) {
+			const auto* custom = static_cast<const SCustomUnitCommand*>(data);
+			assert(custom->cmdId == CMD_REPAIR);
+			parameters.assign(custom->params, custom->params + custom->params_size);
+		}
+		return 0;
+	};
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	SStopUnitCommand before{};
+	before.unitId = LIVE;
+	before.groupId = -1;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &before);
+	float area[4] = {1200.f, 40.f, 900.f, 350.f};
+	SCustomUnitCommand repair{};
+	repair.unitId = LIVE;
+	repair.groupId = -1;
+	repair.timeOut = INT_MAX;
+	repair.cmdId = CMD_REPAIR;
+	repair.params = area;
+	repair.params_size = 4;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_CUSTOM, &repair);
+	area[3] = 0.f;  // the caller's memory is gone by the time it is sent
+	assert(GovernorHolds(AI, LIVE) && total.collapsed == 1);
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	assert(sent.back() == Delivery(52, LIVE, COMMAND_UNIT_CUSTOM));
+	assert((parameters == std::vector<float>{1200.f, 40.f, 900.f, 350.f}));
+	ReleaseGovernor(AI);
+}
+
+/* Gives LIVE a command of `topic` aimed at `target`, as the AI's struct has it. */
+template <typename Command>
+void GiveAimed(const SSkirmishAICallback* callback, int topic, int Command::*aimedAt, int target)
+{
+	Command command{};
+	command.unitId = LIVE;
+	command.groupId = -1;
+	command.timeOut = INT_MAX;
+	command.*aimedAt = target;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, &command);
+}
+
+enum class TargetFate {
+	stays,
+	own_unit_destroyed,
+	enemy_destroyed_and_id_reused,
+	ally_loss_passed_on,
+};
+
+/* A held command aimed at a unit goes out only while its target is the unit
+ * it was when given, as far as the team heard: one whose target died, of the
+ * team, an enemy in sight or an ally whose loss an allied player passed on,
+ * is withdrawn and spends no action. Each kind of command aimed at a unit. */
+void CheckHeldCommandAimedAt(int topic, TargetFate fate)
+{
+	frame = 0;
+	sent.clear();
+	auto engine = Engine();
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	const long actionsBefore = total.actions;
+	static float parameter;
+	parameter = static_cast<float>(LOST);
+	switch (topic) {
+		case COMMAND_UNIT_REPAIR: GiveAimed(callback, topic, &SRepairUnitCommand::toRepairUnitId, LOST); break;
+		case COMMAND_UNIT_GUARD: GiveAimed(callback, topic, &SGuardUnitCommand::toGuardUnitId, LOST); break;
+		case COMMAND_UNIT_ATTACK: GiveAimed(callback, topic, &SAttackUnitCommand::toAttackUnitId, LOST); break;
+		case COMMAND_UNIT_CAPTURE: GiveAimed(callback, topic, &SCaptureUnitCommand::toCaptureUnitId, LOST); break;
+		case COMMAND_UNIT_LOAD_ONTO: GiveAimed(callback, topic, &SLoadOntoUnitCommand::transporterUnitId, LOST); break;
+		case COMMAND_UNIT_D_GUN: GiveAimed(callback, topic, &SDGunUnitCommand::toAttackUnitId, LOST); break;
+		case COMMAND_UNIT_CUSTOM: {  // a repair of one unit given by its id
+			SCustomUnitCommand repair{};
+			repair.unitId = LIVE;
+			repair.groupId = -1;
+			repair.timeOut = INT_MAX;
+			repair.cmdId = CMD_REPAIR;
+			repair.params = &parameter;
+			repair.params_size = 1;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, topic, &repair);
+			break;
+		}
+		default: assert(false);
+	}
+	assert(GovernorHolds(AI, LIVE));
+	switch (fate) {
+		case TargetFate::stays: break;
+		case TargetFate::own_unit_destroyed: {
+			const SUnitDestroyedEvent died{LOST, -1, -1};
+			GovernorUnitEvent(AI, EVENT_UNIT_DESTROYED, &died);
+			break;
+		}
+		case TargetFate::enemy_destroyed_and_id_reused: {
+			const SEnemyDestroyedEvent died{LOST, -1};
+			GovernorUnitEvent(AI, EVENT_ENEMY_DESTROYED, &died);
+			const SEnemyCreatedEvent reused{LOST};
+			GovernorUnitEvent(AI, EVENT_ENEMY_CREATED, &reused);
+			break;
+		}
+		case TargetFate::ally_loss_passed_on: GovernorTargetLost(AI, LOST); break;
+	}
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	const bool sentWanted = fate == TargetFate::stays;
+	assert((std::ranges::count(sent, Delivery(52, LIVE, topic)) == 1) == sentWanted);
+	assert(total.withdrawn == (sentWanted ? 0 : 1));
+	assert(total.actions - actionsBefore == (sentWanted ? 1 : 0));
+	ReleaseGovernor(AI);
+}
+
+/* A reclaim of an own structure the budget holds goes out only while its
+ * target is the same unit and still the team's: one lost, given away or
+ * whose id another unit took is withdrawn, and spends no action. */
+void CheckStaleReclaim(int topic, const void* event, bool sentWanted)
+{
+	frame = 0;
+	rejection = 0;
+	sent.clear();
+	observed.clear();
+	static int targetTeam;
+	targetTeam = TEAM;
+	auto engine = Engine();
+	engine.Unit_getTeam = [](int, int unit) { return unit == LOST ? targetTeam : TEAM; };
+	const auto* callback = InstallGovernor(AI, &engine);
+	const auto& total = governors.at(AI)->throttle->Total();
+	for (int unit = 1; unit <= 5; ++unit) {  // the opening burst
+		SStopUnitCommand stop{};
+		stop.unitId = unit;
+		stop.groupId = -1;
+		stop.options = static_cast<short>(unit);  // distinct orders
+		callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_STOP, &stop);
+	}
+	AdvanceTo(6);
+	assert(GovernorSentCommands(AI, 1).empty());  // a stop puts nothing in the queue
+	const long actionsBefore = total.actions;
+	SReclaimUnitUnitCommand reclaim{};
+	reclaim.unitId = LIVE;
+	reclaim.groupId = -1;
+	reclaim.timeOut = INT_MAX;
+	reclaim.toReclaimUnitId = LOST;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_RECLAIM_UNIT, &reclaim);
+	assert(GovernorHolds(AI, LIVE));
+	if (event != nullptr) {
+		GovernorUnitEvent(AI, topic, event);
+		if (topic == EVENT_UNIT_GIVEN) {
+			targetTeam = 2;
+		}
+		if (topic == EVENT_UNIT_DESTROYED) {  // and its id goes to a new unit of the team
+			const SUnitCreatedEvent created{LOST, 1};
+			GovernorUnitEvent(AI, EVENT_UNIT_CREATED, &created);
+		}
+	}
+	AdvanceTo(103);
+	assert(!GovernorHolds(AI, LIVE));
+	const bool reclaimSent = std::ranges::count(sent, Delivery(52, LIVE, COMMAND_UNIT_RECLAIM_UNIT)) == 1;
+	assert(reclaimSent == sentWanted);
+	assert(total.failed == 0);
+	assert(total.withdrawn == (sentWanted ? 0 : 1));
+	assert(total.actions - actionsBefore == (sentWanted ? 1 : 0));  // a withdrawn reclaim spends none
+	// a held command counts from when it is sent; a withdrawn one never
+	const auto reclaims = GovernorSentCommands(AI, LIVE);
+	assert(sentWanted ? std::ranges::equal(reclaims, std::vector<SentCommand>{{52, CMD_RECLAIM}}) : reclaims.empty());
+	// nor does a command that sets a state
+	SSetFireStateUnitCommand fireState{};
+	fireState.unitId = 2;
+	fireState.groupId = -1;
+	fireState.timeOut = INT_MAX;
+	callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_SET_FIRE_STATE, &fireState);
+	AdvanceTo(400);
+	assert(GovernorSentCommands(AI, 2).empty());
+	ReleaseGovernor(AI);
+}
+
+/* In every mode, a unit's sent commands are kept for SENT_COMMAND_FRAMES, at
+ * most SENT_COMMANDS_KEPT of them, and forgotten when its id begins another
+ * life or goes to another team. */
+void CheckSentCommandsForgotten()
+{
+	for (const char* mode : {"off", "count", "defer"}) {
+		frame = 0;
+		sent.clear();
+		auto engine = Engine();
+		static const char* selected;
+		selected = mode;
+		engine.SkirmishAI_OptionValues_getValueByKey = [](int, const char* key) {
+			return std::strcmp(key, "command_budget") == 0 ? selected : "off";
+		};
+		const auto* callback = InstallGovernor(AI, &engine);
+		const auto move = [&](int unit) {
+			SMoveUnitCommand command{};
+			command.unitId = unit;
+			command.groupId = -1;
+			command.timeOut = INT_MAX;
+			float place[3] = {static_cast<float>(frame), 0.f, 0.f};  // distinct orders
+			command.toPos_posF3 = place;
+			callback->Engine_handleCommand(AI, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_MOVE, &command);
+		};
+		const auto sentNow = [](int unit) {
+			AdvanceTo(frame + 200);  // past what the budget holds
+			return GovernorSentCommands(AI, unit).size();
+		};
+		const SUnitCreatedEvent created{LIVE, 1};
+		const SUnitDestroyedEvent destroyed{LIVE, -1, -1};
+		const SUnitGivenEvent given{LIVE, TEAM, 2};
+		const SUnitCapturedEvent captured{LIVE, TEAM, 2};
+		const std::pair<int, const void*> events[] = {{EVENT_UNIT_CREATED, &created}, {EVENT_UNIT_DESTROYED, &destroyed},
+			{EVENT_UNIT_GIVEN, &given}, {EVENT_UNIT_CAPTURED, &captured}};
+		for (const auto& [topic, event] : events) {
+			move(LIVE);
+			move(LIVE + 1);
+			AdvanceTo(frame + 100);
+			const auto kept = GovernorSentCommands(AI, LIVE);
+			assert(kept.size() == 1 && kept.back().commandId == CMD_MOVE && frame - kept.back().frame <= SENT_COMMAND_FRAMES);
+			GovernorUnitEvent(AI, topic, event);
+			assert(GovernorSentCommands(AI, LIVE).empty());
+			assert(GovernorSentCommands(AI, LIVE + 1).size() == 1);  // another unit's stay
+			assert(sentNow(LIVE + 1) == 0);  // and expire
+		}
+		for (std::size_t order = 0; order < SENT_COMMANDS_KEPT + 4; ++order) {
+			move(LIVE);
+			AdvanceTo(frame + 1);
+		}
+		AdvanceTo(frame + 100);  // whatever the budget held has gone out
+		assert(GovernorSentCommands(AI, LIVE).size() == SENT_COMMANDS_KEPT);
+		ReleaseGovernor(AI);
+	}
+}
+
 }  // namespace
 
 int main()
@@ -620,6 +879,7 @@ int main()
 	CheckTransferExemptions();
 	CheckTransferModes();
 	CheckObserverModes();
+	CheckSentCommandsForgotten();
 	const SUnitDestroyedEvent death{LOST, -1, -1};
 	const SUnitCapturedEvent capture{LOST, TEAM, 2};
 	const SUnitGivenEvent gift{LOST, TEAM, 2};
@@ -630,4 +890,17 @@ int main()
 	CheckLoss(EVENT_UNIT_CREATED, &reused);
 	CheckLoss(0, nullptr, -3);
 	CheckLoss(0, nullptr, -5);
+	const SUnitDestroyedEvent targetDied{LOST, -1, -1};
+	const SUnitGivenEvent targetGiven{LOST, TEAM, 2};
+	CheckAreaRepair();
+	CheckStaleReclaim(0, nullptr, true);
+	CheckStaleReclaim(EVENT_UNIT_DESTROYED, &targetDied, false);
+	CheckStaleReclaim(EVENT_UNIT_GIVEN, &targetGiven, false);
+	for (const int topic : {COMMAND_UNIT_REPAIR, COMMAND_UNIT_GUARD, COMMAND_UNIT_ATTACK, COMMAND_UNIT_CAPTURE,
+			 COMMAND_UNIT_LOAD_ONTO, COMMAND_UNIT_D_GUN, COMMAND_UNIT_CUSTOM}) {
+		for (const TargetFate fate : {TargetFate::stays, TargetFate::own_unit_destroyed,
+				 TargetFate::enemy_destroyed_and_id_reused, TargetFate::ally_loss_passed_on}) {
+			CheckHeldCommandAimedAt(topic, fate);
+		}
+	}
 }

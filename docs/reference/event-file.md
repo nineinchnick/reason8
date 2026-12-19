@@ -228,7 +228,9 @@ The command governor
   without Shift as `expired` in the minute it discards the move, even if the
   AI gave the order in an earlier minute. It costs no action. The reader
   treats missing `withdrawn` and `expired` fields in older files as zero.
-  `withdrawn` also counts the held orders of a unit the bot's own army control
+  `withdrawn` counts held orders not sent because the unit they go to, or the
+  unit they are aimed at, was lost, given away or replaced by a new unit with
+  its id; it also counts the held orders of a unit the bot's own army control
   takes from BARb (`control_taken_late`). `by_recipient` splits the minute by
   the class of the unit a command goes to (`army`, `scout`, `builder`,
   `factory`, `commander`, `other`, told from the unit def as
@@ -275,7 +277,10 @@ gone only `unit`:
   `answer` and `p` (the one chosen, or the most likely below the threshold);
   `candidates` (answers at 5% or more), `possible` (after the mask), `answers`
   (all); `top` (the five most likely possible, `[answer, p]`); `held_back`
-  (answers it could not carry out lately).
+  (answers it could not carry out lately). With a policy that decides "leave
+  it" apart from the order, `leave` is its probability that the player leaves
+  the builder as it is: when the player did, the event has `answer`
+  `stay_idle` with `p` the same and nothing else.
 
 `batch_choice`
 : A later order of a batch: `position` (2 for the second), `outcome`,
@@ -288,7 +293,7 @@ gone only `unit`:
 
 `batch_ended`
 : The batch ends before `position`: `answer`, `why` (`not_given`, with
-  `reason`, `guard`, `wait`, or `reclaim_unit`).
+  `reason`, `guard`, or `wait`).
 
 `not_carried_out`
 : An order that cannot be given or did not turn into work: `answer`, `reason`
@@ -306,14 +311,14 @@ gone only `unit`:
 : An order given (`position` 1) or queued after it (2, 3, ...): `answer`,
   `command` (`build`, `help_build`, `repair`, `reclaim`, `reclaim_unit`,
   `resurrect`, `guard`), `built`, `units` (a factory's), `x`, `z`, `target`,
-  `spot`, and `place`: how the place or target was chosen, with `pick`
-  (`target`, `spot`, `site`), `what` (`usual_spot`, `metal_spot`,
-  `geothermal_vent`, `site`, `unit`, `feature`, `under_construction`,
-  `factory`), `by` (`policy`, `nearest_unseen`, `nearest_to_policy_place`,
-  `policy_cell`, `site_near_policy`, `site_where_it_stands`, `factory_counts`,
-  or `nearest` for the nearest candidate), `rank` (from 1), `p`, `seen`,
-  `candidates`, `cells`, `usual_rank`, `mean` (a factory order: what players'
-  orders make).
+  `spot`, `radius` (a job on an area around `x`, `z`), and `place`: how the
+  place or target was chosen, with `pick` (`target`, `spot`, `site`), `what`
+  (`usual_spot`, `metal_spot`, `geothermal_vent`, `site`, `unit`, `feature`,
+  `under_construction`, `factory`, `area`), `by` (`policy`, `nearest_unseen`,
+  `nearest_to_policy_place`, `policy_cell`, `site_near_policy`,
+  `site_where_it_stands`, `factory_counts`, or `nearest` for the nearest
+  candidate), `rank` (from 1), `p`, `seen`, `candidates`, `cells`,
+  `usual_rank`, `mean` (a factory order: what players' orders make).
 
 `order_wait`
 : The model chose nothing or `stay_idle`: the builder waits `frames`.
@@ -373,7 +378,10 @@ gone only `unit`:
   decisions once, including the latest frame. They use the sum of decision
   times in that frame up to the report. The site search fields are
   `search_places`, `search_ms`, `empty_ring_places`, `empty_ring_ms`,
-  `search_refused` and `searches_skipped`.
+  `search_refused` and `searches_skipped`. The looks at builders the player
+  left idle: `looks`, of them `looks_held` past their frame by the limit of
+  looks a frame, and `look_lag_mean_frames` and `look_lag_max_frames` from
+  when each was due to its decision.
 
 `policy_times`
 : `gather_ms`, `network_ms` (means), `decisions`.

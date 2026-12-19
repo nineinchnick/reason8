@@ -19,6 +19,7 @@
 #include "LiveEntities.h"
 #include "Policy.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -250,7 +251,9 @@ void Compare(const std::string& what, const std::vector<float>& found, const Jso
 	}
 	for (Json::ArrayIndex index = 0; index < expected.size(); ++index) {
 		const double wanted = expected[index].asDouble();
-		if (std::fabs(found[index] - wanted) > tolerance * std::max(1.0, std::fabs(wanted))) {
+		// asked as "close enough", which is false for NaN, so that a NaN fails
+		const bool close = std::fabs(found[index] - wanted) <= tolerance * std::max(1.0, std::fabs(wanted));
+		if (!close) {
 			Fail(what + "[" + std::to_string(index) + "]: " + std::to_string(found[index]) + ", expected "
 				+ std::to_string(wanted));
 			return;
@@ -273,6 +276,11 @@ PreviousOrder CheckOrder(const PolicyNetwork& network, const PolicyNetwork::Enco
 	Compare(where + " spot", heads.spots, order["spot"], tolerance);
 	Compare(where + " anchors", heads.anchors, order["anchors"], tolerance);
 	Compare(where + " cell", network.Cells(encoded, heads.given, order["anchor"].asInt()), order["cell"], tolerance);
+	Expect(network.HasAreaHeads() == order.isMember("radius"), where + ": area heads as the vectors have them", __LINE__);
+	if (order.isMember("radius")) {
+		Compare(where + " area", {heads.area}, order["area"], tolerance);
+		Compare(where + " radius", heads.radius, order["radius"], tolerance);
+	}
 	PreviousOrder next;
 	next.answer = answer;
 	next.dx = static_cast<std::int16_t>(order["dx"].asInt());
@@ -311,6 +319,95 @@ std::vector<char> Changed(const std::string& path, const std::function<void(Json
 	return result;
 }
 
+/* When builders left idle are looked at again, and the radii of area orders:
+ * from the file of format 2, the samples' factory schedule for one of format 1,
+ * whose mobile builders never stay idle. */
+void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& network)
+{
+	using reason8::policy::FORMAT_1_FACTORY_STAY;
+	std::string error;
+	const auto first = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["format"] = reason8::POLICY_ONNX_FORMAT_1;
+		header["settings"].removeMember("stay_idle");
+	}), error);
+	EXPECT(first != nullptr && !first->MobileStay().has_value());
+	EXPECT(first != nullptr && first->FactoryStay().everyFrames == FORMAT_1_FACTORY_STAY.everyFrames);
+	const auto second = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["format"] = reason8::POLICY_ONNX_FORMAT;
+		header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
+		header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
+		header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
+		header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
+	}), error);
+	EXPECT(second != nullptr && second->MobileStay().has_value() && second->MobileStay()->everyFrames == 300);
+	EXPECT(second != nullptr && second->FactoryStay().firstFrames == 30);
+	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> changes = {
+		{"memories", [](Json::Value& header) { header["shape"]["memories"] = true; }},
+		{"spot levels", [](Json::Value& header) { header["shape"]["spot_levels"] = true; }},
+		{"no schedule of mobile builders", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["stay_idle"] = Json::Value(Json::objectValue);
+			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
+		}},
+		{"looks again every 0 frames", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 0;
+			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
+		}},
+		{"a first look past an hour", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["stay_idle"]["mobile"]["first_frames"] = std::numeric_limits<int>::max();
+			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
+			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
+		}},
+		{"looks again in a fraction of a frame", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
+			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
+			header["settings"]["stay_idle"]["factory"]["every_frames"] = 0.5;
+		}},
+		{"area heads without radii", [](Json::Value& header) {
+			header["shape"]["area_heads"] = true;
+			header["settings"].removeMember("area_radii");
+		}},
+	};
+	for (const auto& [what, change] : changes) {
+		error.clear();
+		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
+		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
+	}
+	const auto pastAnHour = std::ranges::find(changes, std::string("a first look past an hour"),
+		&std::pair<std::string, std::function<void(Json::Value&)>>::first);
+	error.clear();
+	PolicyNetwork::FromBytes(Changed(path, pastAnHour->second), error);
+	EXPECT(error.find("settings.stay_idle.mobile.first_frames") != std::string::npos);  // names the field
+	if (network.HasAreaHeads()) {
+		// every bin's middle of the samples' radius edges, as reason8.policy.export.area_radii gives them
+		const std::vector<float> radii = {50.f, 125.f, 175.f, 250.f, 350.f, 450.f, 575.f, 725.f, 900.f, 1150.f, 1500.f,
+			1950.f, 2450.f};
+		EXPECT(network.AreaRadii() == radii);
+		const auto otherRadii = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+			header["settings"]["area_radii"] = Json::Value(Json::arrayValue);
+			for (float radius : {80.f, 30.f, 600.f}) {
+				header["settings"]["area_radii"].append(radius);
+			}
+		}), error);
+		EXPECT(otherRadii != nullptr && (otherRadii->AreaRadii() == std::vector<float>{80.f, 30.f, 600.f}));
+	}
+	// looks fall on the samples' grid from the moment the builder went idle
+	const reason8::policy::StaySchedule mobile = {30, 300};
+	EXPECT(mobile.NextLook(1000, 1000) == 1030);
+	EXPECT(mobile.NextLook(1000, 1029) == 1030);
+	EXPECT(mobile.NextLook(1000, 1030) == 1330);
+	EXPECT(mobile.NextLook(1000, 1400) == 1630);
+	EXPECT(!mobile.Asks(1000, 1029) && mobile.Asks(1000, 1030) && mobile.Asks(1000, 1400));
+}
+
 /* A complete ONNX policy bundle whose header is wrong in one way is refused
  * when it is loaded. */
 void TestMalformedFiles(const std::string& path)
@@ -340,6 +437,7 @@ void TestMalformedFiles(const std::string& path)
 	const auto eachSecond = PolicyNetwork::FromBytes(
 		Changed(path, [](Json::Value& header) { header["settings"]["state_format"] = 8; }), error);
 	EXPECT(eachSecond != nullptr && eachSecond->StateFormat() == 8 && eachSecond->EachSecond());
+	TestStayAndAreaSettings(path, *valid);
 	if (plain == nullptr || plain->AttentionLayers() == 0) {
 		return;
 	}
@@ -355,6 +453,45 @@ void TestMalformedFiles(const std::string& path)
 		const bool refused = PolicyNetwork::FromBytes(Changed(path, change), error) == nullptr;
 		Expect(refused && !error.empty(), "a policy file with " + what + " is refused", __LINE__);
 	}
+}
+
+/* A model of another shape gives outputs of other sizes: only an output of exactly the
+ * size the library reads is copied, and a failed copy leaves nothing behind that could
+ * pass for an answer. */
+void TestTensorCopies()
+{
+	namespace ort = reason8::onnx_runtime;
+	std::string error;
+	const ort::OrtRuntime* runtime = ort::OrtRuntime::Instance(error);
+	if (runtime == nullptr) {
+		Fail("no ONNX Runtime for the copy tests: " + error);
+		return;
+	}
+	const OrtApi* api = runtime->Api();
+	const std::vector<float> floats = {1.f, 2.f, 3.f, 4.f, 5.f};
+	const std::vector<std::uint8_t> bools = {1, 0, 1, 1, 0};
+	for (const std::size_t count : {3u, 4u, 5u}) {
+		const bool exact = count == 4;
+		const ort::UniqueValue floatValue = ort::WrapTensor(
+			*runtime, floats.data(), count, {1, static_cast<std::int64_t>(count)});
+		std::vector<float> copied = {9.f};
+		EXPECT(ort::CopyFloats(api, floatValue.get(), copied, 4) == exact);
+		EXPECT(exact ? copied == std::vector<float>(floats.begin(), floats.begin() + 4) : copied.empty());
+
+		std::array<float, 4> copiedTo = {9.f, 9.f, 9.f, 9.f};
+		EXPECT(ort::CopyFloatsTo(api, floatValue.get(), copiedTo.data(), 4) == exact);
+		EXPECT(copiedTo[3] == (exact ? 4.f : 0.f));
+
+		const ort::UniqueValue boolValue = ort::WrapBoolTensor(
+			*runtime, bools.data(), count, {1, static_cast<std::int64_t>(count)});
+		std::array<std::uint8_t, 4> copiedBools = {7, 7, 7, 7};
+		EXPECT(ort::CopyBools(api, boolValue.get(), copiedBools.data(), 4) == exact);
+		EXPECT(copiedBools[3] == (exact ? 1 : 0));
+	}
+	std::vector<float> wrongType = {9.f};
+	const ort::UniqueValue boolValue = ort::WrapBoolTensor(*runtime, bools.data(), 4, {1, 4});
+	EXPECT(!ort::CopyFloats(api, boolValue.get(), wrongType, 4));
+	EXPECT(wrongType.empty());
 }
 
 /* Checks the policy of the vectors at `vectorsPath` against them, and reports
@@ -388,6 +525,12 @@ bool CheckVectors(const std::string& vectorsPath)
 	for (Json::ArrayIndex number = 0; number < decisions.size(); ++number) {
 		const PolicyInputs inputs = ReadInputs(decisions[number]["inputs"]);
 		const PolicyNetwork::Encoded encoded = network->Encode(inputs);
+		const std::string decision = network->Name() + ": decision " + std::to_string(number);
+		Expect(encoded.leave.has_value() == decisions[number].isMember("leave"),
+			decision + ": a leave output as the vectors have it", __LINE__);
+		if (encoded.leave && decisions[number].isMember("leave")) {
+			Compare(decision + " leave", {*encoded.leave}, decisions[number]["leave"], tolerance);
+		}
 		PreviousOrder previous;
 		const Json::Value& given = decisions[number]["orders"];
 		for (Json::ArrayIndex position = 0; position < given.size(); ++position) {
@@ -436,6 +579,7 @@ int main(int argc, char** argv)
 	}
 	TestFeatureEligibility();
 	TestLiveEntities();
+	TestTensorCopies();
 	for (int index = 1; index < argc; ++index) {
 		if (!CheckVectors(argv[index])) {
 			return 2;

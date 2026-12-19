@@ -371,6 +371,22 @@ void BudgetRefusalStopsDecisionWithoutHoldingBack()
 	EXPECT(retry.outcome == Outcome::CHOSEN && retry.chosen.name == "corgant");
 }
 
+void AnAllysCancelledNanoframeLeavesTheAlliesCountsWhenItsTeamHearsOfIt()
+{
+	const reason8::AiTeam loser{3, 0};
+	EXPECT(reason8::HearsOfAllyLoss({1, 0}, loser));
+	EXPECT(!reason8::HearsOfAllyLoss({3, 0}, loser));  // the engine told it already
+	EXPECT(!reason8::HearsOfAllyLoss({9, 1}, loser));  // an enemy hears of it only in sight
+
+	// the nanoframe keeps its health while the engine still lists it
+	const int nanoframe = 649;
+	const float health = 180.f;
+	reason8::DyingUnits allysDying;
+	EXPECT(reason8::IsAliveFriendly(nanoframe, 11504, health, allysDying));
+	allysDying.Destroyed(nanoframe, 11504);
+	EXPECT(!reason8::IsAliveFriendly(nanoframe, 11506, health, allysDying));
+}
+
 void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 {
 	reason8::DyingUnits dying;
@@ -431,6 +447,21 @@ void DyingUnitsAreExcludedFromCountsBuildPowerAndEntities()
 	EXPECT(dying.Size() == 1 && dying.IsDying(20, 150));
 	dying.Prune(std::set<int>{}, 160);
 	EXPECT(dying.Size() == 0);
+}
+
+/* A job on an area or around a builder takes a friendly unit only while it is
+ * alive as the counts have it: not one playing its death script, and not an
+ * ally's nanoframe its factory cancelled once an allied player passed that on,
+ * though the engine still lists it with health. */
+void AJobTakesOnlyAFriendlyUnitStillAlive()
+{
+	reason8::DyingUnits dying;
+	const int damagedAlly = 30;
+	EXPECT(reason8::IsAliveFriendly(damagedAlly, 900, 12.f, dying));
+	EXPECT(!reason8::IsAliveFriendly(31, 900, 0.f, dying));  // its death script runs
+	const int cancelled = 32;
+	dying.Destroyed(cancelled, 899);
+	EXPECT(!reason8::IsAliveFriendly(cancelled, 900, 180.f, dying));
 }
 
 void EnemyExtractorsAreRememberedOnMetalSpots()
@@ -575,37 +606,23 @@ void ReclaimAndReclaimUnitScoreSeparateTargetSlots()
 	EXPECT(unseenUnit.chosen == -1);
 	EXPECT(unseenUnit.seen == 0);
 
-	// "reclaim_unit" rejects rank > 1 candidates so filtered-out top units never spill onto other own structures
-	const reason8::TargetChoice spillUnit = reason8::ScorePolicyTargets(
+	// "reclaim_unit" takes the own structure the pointer scores highest among those it may
+	// reclaim, as the samples label it, even when the pointer's best unit is no candidate
+	const reason8::TargetChoice secondUnit = reason8::ScorePolicyTargets(
 		"reclaim_unit", logits, slots, {99}, {false});
-	EXPECT(spillUnit.chosen == -1);
-	EXPECT(spillUnit.seen == 1);
-	EXPECT(spillUnit.rank == 0);
+	EXPECT(secondUnit.chosen == 0);
+	EXPECT(secondUnit.seen == 1);
+	EXPECT(secondUnit.rank == 2);
 
-	// Tail rolls, holdbacks, and non-finite inputs must not trigger reclaim_unit;
-	// only a top-1 pre-holdback choice passes IsTopChoiceBeforeHoldback.
-	const reason8::Answers tailAnswers = {
-		{"assist", 0.55f}, {"reclaim_unit", 0.15f}, {"armwin", 0.30f},
-	};
-	EXPECT(!reason8::IsTopChoiceBeforeHoldback(tailAnswers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
-	const reason8::Answers topAnswers = {
-		{"reclaim_unit", 0.45f}, {"assist", 0.35f}, {"armwin", 0.20f},
-	};
-	EXPECT(reason8::IsTopChoiceBeforeHoldback(topAnswers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
-	const reason8::Answers maskedOutTop = {
-		{"armalab", 0.70f}, {"reclaim_unit", 0.20f}, {"armwin", 0.10f},
-	};
-	EXPECT(reason8::IsTopChoiceBeforeHoldback(
-		maskedOutTop, [](const std::string& name) { return name != "armalab"; }, "reclaim_unit", 0.05f));
+	// answers with numbers that are no probability are never drawn
 	const reason8::Answers badNumbers = {
 		{"armwin", std::numeric_limits<float>::infinity()},
 		{"assist", std::numeric_limits<float>::quiet_NaN()},
 		{"reclaim_unit", -0.2f},
+		{"armmex", 0.1f},
 	};
-	EXPECT(!reason8::IsTopChoiceBeforeHoldback(badNumbers, [](const std::string&) { return true; },
-		"reclaim_unit", 0.05f));
+	const reason8::Answers kept = reason8::Mask(badNumbers, [](const std::string&) { return true; });
+	EXPECT(kept.size() == 1 && kept.front().name == "armmex");
 }
 
 void V5ScalarsAndHistoryNormalizationMatchPython()
@@ -765,8 +782,10 @@ int main()
 	AnAnswerNeverTriedIsNotHeldBack();
 	AChoiceIsDrawnAgainWithoutWhatCannotBeGiven();
 	BudgetRefusalStopsDecisionWithoutHoldingBack();
+	AnAllysCancelledNanoframeLeavesTheAlliesCountsWhenItsTeamHearsOfIt();
 	DyingUnitsAreExcludedFromCountsBuildPowerAndEntities();
 	EnemyExtractorsAreRememberedOnMetalSpots();
+	AJobTakesOnlyAFriendlyUnitStillAlive();
 	NearestMatchesStableSortIncludingTiesAndLargeInputs();
 	ReclaimAndReclaimUnitScoreSeparateTargetSlots();
 	V5ScalarsAndHistoryNormalizationMatchPython();

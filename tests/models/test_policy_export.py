@@ -1,10 +1,11 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import onnx
 import pytest
 
-from reason8.policy import export
+from reason8.policy import export, network, samples
 
 
 def test_vectors_hold_for_their_file():
@@ -29,7 +30,9 @@ def test_file_evaluates_to_the_same_logits(tmp_path, attention, skill_quantiles)
             written["orders"],
         )
         for expected_order, actual_order in zip(written["orders"], got, strict=True):
-            for head in ("what", "stop", "facing", "target", "spot", "anchors", "cell"):
+            heads = [*export.VECTOR_HEADS, *(export.AREA_OUTPUTS if attention else ())]
+            assert set(heads) <= set(actual_order)
+            for head in heads:
                 np.testing.assert_allclose(
                     actual_order[head],
                     expected_order[head],
@@ -38,6 +41,13 @@ def test_file_evaluates_to_the_same_logits(tmp_path, attention, skill_quantiles)
                     equal_nan=False,
                     err_msg=head,
                 )
+        if attention:
+            leave = policy.encode(
+                {name: batch[name][sample : sample + 1] for name in export.SAMPLE_ARRAYS}
+            )[export.LEAVE_OUTPUT]
+            np.testing.assert_allclose(leave, written[export.LEAVE_OUTPUT], rtol=1e-3, atol=1e-3)
+        else:
+            assert export.LEAVE_OUTPUT not in written
 
 
 def test_header_names_the_inputs(tmp_path):
@@ -79,8 +89,59 @@ def test_header_names_the_state_format_of_the_entities(tmp_path):
     assert export.read_header(tmp_path / "new.r8onnx")["settings"]["state_format"] == 8
 
 
+def test_header_says_when_to_look_again_and_the_radii_of_areas(tmp_path):
+    model, inputs = export.synthetic_model(attention=True)
+    path = tmp_path / "policy.r8onnx"
+    export.write_file(path, model, inputs, {"name": "test", "skill_quantiles": {}})
+    settings = export.read_header(path)["settings"]
+    assert settings["stay_idle"]["mobile"] == {
+        "first_frames": samples.MOBILE_STAY_START,
+        "every_frames": samples.MOBILE_STAY_INTERVAL,
+    }
+    assert settings["stay_idle"]["factory"]["every_frames"] > 0
+    radii = settings["area_radii"]
+    assert len(radii) == samples.RADIUS_BINS
+    # every radius falls in its own bin, so that the head's bin is what the library gives
+    assert [samples.radius_bin(radius) for radius in radii] == list(range(samples.RADIUS_BINS))
+    assert export.read_header(path)["shape"]["leave_answer"] == inputs["answers"].index(
+        samples.STAY_IDLE
+    )
+    plain, plain_inputs = export.synthetic_model()
+    export.write_file(tmp_path / "plain.r8onnx", plain, plain_inputs, {"name": "plain"})
+    assert "area_radii" not in export.read_header(tmp_path / "plain.r8onnx")["settings"]
+
+
+def test_radii_are_the_middles_of_their_bins():
+    assert export.area_radii((100, 200, 400)) == [50.0, 150.0, 300.0, 500.0]
+
+
+@pytest.mark.parametrize("name", ["memories", "spot_levels"])
+def test_inputs_the_library_does_not_gather_are_refused(tmp_path, name):
+    model, inputs = export.synthetic_model()
+    model = network.Policy(replace(model.shape, **{name: True}))
+    with pytest.raises(ValueError, match="no place for"):
+        export.write_file(tmp_path / "policy.r8onnx", model, inputs, {"name": "test"})
+
+
 def test_attention_vectors_hold_for_their_file():
     assert export.read_header(export.ATTENTION_VECTORS.with_suffix(export.SUFFIX))["shape"][
         "attention_layers"
     ]
     assert export.check_vectors(export.ATTENTION_VECTORS)
+    orders = json.loads(export.ATTENTION_VECTORS.read_text())["decisions"][0]["orders"]
+    assert len(orders[0]["radius"]) == samples.RADIUS_BINS and len(orders[0]["area"]) == 1
+
+
+def test_look_again_schedule_is_the_samples_own():
+    settings = {
+        "stay_idle": {"start_offset_frames": 450, "interval_frames": 900},
+        "mobile_stay": {"start_offset_frames": 30, "interval_frames": 300},
+    }
+    assert export.stay_idle_schedule(settings) == {
+        "factory": {"first_frames": 450, "every_frames": 900},
+        "mobile": {"first_frames": 30, "every_frames": 300},
+    }
+    assert export.stay_idle_schedule(None)["mobile"] == {
+        "first_frames": samples.MOBILE_STAY_START,
+        "every_frames": samples.MOBILE_STAY_INTERVAL,
+    }

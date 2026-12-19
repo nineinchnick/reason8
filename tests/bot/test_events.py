@@ -251,6 +251,56 @@ def test_a_game_without_its_event_file_is_not_checked_and_does_not_fail(tmp_path
     assert found["errors"] == []  # no evidence of a problem: nothing fails
 
 
+def test_a_check_of_inputs_on_a_game_without_its_event_file_says_why_it_was_not_made(
+    tmp_path, monkeypatch, capsys
+):
+    import argparse
+    import json
+
+    from reason8.bot import check
+    from reason8.bot.check import NOT_CHECKED
+
+    log = tmp_path / "infolog.txt"
+    prefix = "[t=00:00:01.000000][f=-000001] Skirmish AI <Reason8-0.1>: "
+    log.write_text(
+        "".join(
+            prefix + line + "\n"
+            for line in (
+                "Load script: /engine/AI/Skirmish/Reason8/0.1/script/hard/main.as",
+                "Reason8 library: team 1: no event file (the AI option event_file)",
+            )
+        ),
+        encoding="utf-8",
+    )
+    document = {
+        "meta": {},
+        "ais": [{"teamId": 1, "shortName": "Reason8", "faction": "Armada"}],
+        "events": [],
+    }
+    monkeypatch.setattr(check, "parse_replay", lambda parser, replay: (document, None))
+    parser = argparse.ArgumentParser()
+    check.add_arguments(parser)
+    arguments = parser.parse_args(
+        [
+            str(tmp_path / "game.sdfz"),
+            "--parser",
+            str(tmp_path / "parser"),
+            "--infolog",
+            str(log),
+            "--state",
+            str(tmp_path / "state.jsonl.gz"),
+            "--policy",
+            str(tmp_path / "policy.r8onnx"),
+        ]
+    )
+
+    assert check.run(arguments) == 0
+    found = json.loads(capsys.readouterr().out)["log"]
+    for name in ("model_inputs_by_team", "policy_inputs_by_team", "policy_stops_by_team"):
+        assert found[name] == NOT_CHECKED
+    assert found["notes"] == [] and found["inputs_off_teams"] == []
+
+
 def test_a_team_not_checked_does_not_fail_the_replay_check():
     from reason8.bot.check import NOT_CHECKED, check_replay
     from reason8.replays.replay import Replay

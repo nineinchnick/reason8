@@ -36,7 +36,7 @@ import numpy as np
 import polars as pl
 from sklearn.neighbors import KDTree
 
-from reason8.bot import engine_log
+from reason8.bot import engine_log, model_inputs
 from reason8.bot.events import Event
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
 from reason8.openings.dataset import (
@@ -334,6 +334,7 @@ POLICY_PLACES = (
     "nearest_to_policy_place",
     "policy_cell",
     "site_near_policy",
+    "policy_area",
 )
 SPOT_PLACES = ("usual_spot", "metal_spot", "geothermal_vent")
 #: The builder of a record written once its unit was gone, which gives no unit type (the
@@ -353,9 +354,11 @@ ANSWER_KINDS = (*JOBS, "extractor", "factory", "other structure", "unit")
 
 def answer_kind(answer: str, builder_kind: str, tasks: Mapping[str, str]) -> str:
     """What kind of order `answer` is for a builder of `builder_kind`: a job, a unit a factory
-    makes, or a structure by BARb's task for it (``tasks``, as in ``next_order.json``)."""
-    if answer in JOBS:
-        return answer
+    makes, or a structure by BARb's task for it (``tasks``, as in ``next_order.json``). A
+    reclaim of an own unit counts as the reclaim the decision tables record it as."""
+    job = model_inputs.RECORDED_AS.get(answer, answer)
+    if job in JOBS:
+        return job
     if builder_kind == "factory":
         return "unit"
     task = tasks.get(answer)
@@ -434,6 +437,7 @@ def new_policy() -> dict:
         "targets": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
         "spots": {"policy": 0, "its_first": 0, "nearest_unseen": 0},
         "places": {"policy_cell": 0, "its_first": 0, "site_finder": 0, "cells_rank": []},
+        "areas": 0,  # jobs given on an area around the policy's place
         "entities_logged": 0,
         "gather_ms": None,  # the mean over the team's decisions, the last time it was logged
         "network_ms": None,
@@ -461,6 +465,8 @@ def count_place(counts: dict, place: Mapping[str, Any]) -> None:
         policy["places"]["cells_rank"].append(place.get("rank"))
     elif by == "site_near_policy":
         policy["places"]["site_finder"] += 1
+    elif by == "policy_area":
+        policy["areas"] += 1
 
 
 #: Guards are also counted in the first minutes of the game, where a builder that guards

@@ -201,7 +201,9 @@ native_sources=(
 	"$here/PlacesAndTargets.h"
 	"$here/FactoryCounts.h"
 	"$here/FactoryHelp.h"
+	"$here/IdleStretches.h"
 	"$here/SiteSearch.h"
+	"$here/StructureMiddles.h"
 	"$here/Timing.h"
 	"$here/NextOrder.h"
 	"$here/NextOrder.cpp"
@@ -250,21 +252,8 @@ if [ "$(cat "$barb/src/Reason8Build.h" 2>/dev/null)" != "$build_header" ]; then
 	fi
 	echo "$build_header" >"$barb/src/Reason8Build.h"
 fi
-if ! grep -q 'reason8::ArmyControlEnemySight' "$barb/src/AIExport.cpp"; then
-	git -C "$barb" checkout -q src/AIExport.cpp
-	patch -s -d "$barb" -p1 <"$here/AIExport.patch"
-fi
-if ! grep -q 'reason8::RegisterNextOrder' "$barb/src/circuit/script/InitScript.cpp"; then
-	git -C "$barb" checkout -q src/circuit/script/InitScript.cpp
-	patch -s -d "$barb" -p1 <"$here/InitScript.patch"
-fi
-if ! grep -q 'reason8::NextOrderRecoverBuild' "$barb/src/circuit/task/UnitTask.cpp" ||
-	! grep -q 'reason8::NextOrderPlayerCommand' "$barb/src/circuit/CircuitAI.cpp" ||
-	! grep -q 'reason8::CheatingOn' "$barb/src/circuit/CircuitAI.cpp"; then
-	git -C "$barb" checkout -q src/circuit/task/UnitTask.cpp src/circuit/CircuitAI.cpp
-	patch -s -d "$barb" -p1 <"$here/OrderEvents.patch"
-	patch -s -d "$barb" -p1 <"$here/Cheating.patch"
-fi
+"$here/stage_patches.sh" "$barb" "$here/AIExport.patch" "$here/InitScript.patch" \
+	"$here/OrderEvents.patch" "$here/Cheating.patch"
 
 # 4. the tests of the parts that need no engine (test.sh), with the same
 #    compiler and BARb's jsoncpp; then the engine tree configured for the AI

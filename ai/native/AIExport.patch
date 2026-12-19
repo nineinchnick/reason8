@@ -32,7 +32,7 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
  
  		circuit::CProfiler::GetInstance().ReleaseNames(skirmishAIId);
  
-@@ -77,6 +85,64 @@
+@@ -77,6 +85,67 @@
  	int ret = ERROR_SHIFT + 1;
  
  	try {
@@ -64,9 +64,12 @@ diff --git a/src/AIExport.cpp b/src/AIExport.cpp
 +		if (topic == EVENT_UNIT_FINISHED)  // Reason8: the bot's own army control counts the army
 +			reason8::ArmyControlUnitChanged(skirmishAIId, static_cast<const SUnitFinishedEvent*>(data)->unit,
 +				reason8::UnitChange::FINISHED);
-+		if (topic == EVENT_UNIT_GIVEN)
++		if (topic == EVENT_UNIT_GIVEN) {  // Reason8: a builder handed over idle is idle from then
++			reason8::NextOrderUnitGiven(skirmishAIId, static_cast<const SUnitGivenEvent*>(data)->unitId,
++				static_cast<const SUnitGivenEvent*>(data)->newTeamId);
 +			reason8::ArmyControlUnitChanged(skirmishAIId, static_cast<const SUnitGivenEvent*>(data)->unitId,
 +				reason8::UnitChange::RECEIVED);
++		}
 +		if (topic == EVENT_UNIT_DESTROYED) {  // Reason8: dying units; threats to the team
 +			reason8::NextOrderUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data)->unit);
 +			reason8::ArmyUnitDestroyed(skirmishAIId, static_cast<const SUnitDestroyedEvent*>(data));

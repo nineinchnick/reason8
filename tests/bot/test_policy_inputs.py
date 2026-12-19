@@ -236,3 +236,162 @@ def test_map_input_support_is_decided_per_team_even_when_all_counts_are_zero():
     assert policy_inputs.uses_map_awareness(
         [legacy, zero, events.make("inputs", inputs={"ally_air": 1})]
     )
+
+
+def test_compare_idle_inputs_with_the_samples_queries():
+    from reason8.context import factory_state
+
+    # constructor 5 is finished at frame 10, idle from its idle line at 100 until its queue
+    # gets two commands at 400; the first done at 500 leaves one, the second at 600 none,
+    # and it is idle again from then, through a move no player gave at 700 and its end at
+    # 720; factory 8 stands idle from frame 200 by its played-back queue
+    raw_game = {
+        "game": pl.DataFrame({"game": ["test-1"], "last_frame": [1000]}),
+        "events": pl.DataFrame(
+            {
+                "frame": [10, 100],
+                "kind": ["finished", "idle"],
+                "unit_id": [5, 5],
+                "unit_def": ["armck", "armck"],
+                "team": [0, 0],
+            }
+        ),
+        "queues": pl.DataFrame(
+            {
+                "replay": ["r"] * 5,
+                "frame": [400, 500, 600, 700, 720],
+                "unit_id": [5] * 5,
+                "change": ["set", "drop", "drop", "set", "drop"],
+                "dropped": [None, 1, 1, None, 1],
+                "orders": [[{"id": 1}, {"id": 2}], [], [], [{"id": 10}], []],
+            },
+        ),
+    }
+    builder_types = pl.DataFrame(
+        {
+            "game": ["older"],
+            "unit_def": ["armck"],
+            "builder_unit": ["armck"],
+            "builder_kind": ["construction"],
+            "build_power": [80.0],
+            "can_resurrect": [False],
+        }
+    )
+    timeline = factory_state.FactoryTimeline(
+        team_frames={},
+        team_counts={},
+        idle_intervals=[],
+        factory_frames={8: [50, 200]},
+        factory_states={8: [(0, 1), (0, 2)]},
+    )
+    lines = [
+        # idle for (250 - 100) / 30 = 5 s at the state frame
+        "frame 251: armck 5 construction: inputs builder_idle=1; builder_idle_seconds=5",
+        # busy from its command at 400: zeros are left out of the line
+        "frame 451: armck 5 construction: inputs metal=1",
+        # still busy with one order left after the change at 500, which adds none
+        "frame 551: armck 5 construction: inputs metal=1",
+        # idle from its emptied queue at 600, without an idle line
+        "frame 661: armck 5 construction: inputs builder_idle=1; builder_idle_seconds=2",
+        # and while the move no player gave stands in its queue
+        "frame 711: armck 5 construction: inputs builder_idle=1; builder_idle_seconds=3.6666667",
+        # the factory's 3 s, logged as 4: a difference
+        "frame 291: armlab 8 factory: inputs builder_idle=1; builder_idle_seconds=4",
+    ]
+    commands = pl.DataFrame({"frame": [400], "unit_id": [5]})
+    found = policy_inputs.compare_idle_inputs(lines, raw_game, 0, builder_types, timeline, commands)
+    assert found["decisions"] == 6
+    assert found["missing"] == 0
+    assert found["builder_idle"]["equal"] == 6
+    assert found["builder_idle_seconds"]["equal"] == 5
+    assert found["builder_idle_seconds"]["max_diff"] == 1.0
+    assert [row["builder_id"] for row in found["first_mismatches"]] == [8]
+
+
+def test_idle_inputs_are_checked_when_every_logged_value_is_zero(monkeypatch, tmp_path):
+    from reason8.bot import events
+    from reason8.context import factory_state
+    from reason8.policy import export
+
+    # a policy that reads the idle inputs, whose lines leave out every zero
+    zero = events.make("inputs", inputs={"metal": 1.0})
+    policy = tmp_path / "policy.r8onnx"
+    monkeypatch.setattr(
+        export,
+        "read_header",
+        lambda path: {"inputs": {"numeric": ["metal", *policy_inputs.IDLE_INPUTS]}},
+    )
+    assert not policy_inputs.uses_idle_inputs([zero])
+    assert policy_inputs.uses_idle_inputs([zero], policy)
+    monkeypatch.setattr(export, "read_header", lambda path: {"inputs": {"numeric": ["metal"]}})
+    assert not policy_inputs.uses_idle_inputs([zero], policy)
+
+    # the samples have constructor 5 idle from frame 100, the library logged it busy
+    raw_game = {
+        "game": pl.DataFrame({"game": ["test-1"], "last_frame": [1000]}),
+        "events": pl.DataFrame(
+            {
+                "frame": [10, 100],
+                "kind": ["finished", "idle"],
+                "unit_id": [5, 5],
+                "unit_def": ["armck", "armck"],
+                "team": [0, 0],
+            }
+        ),
+        "queues": pl.DataFrame(
+            schema={
+                "replay": pl.String,
+                "frame": pl.Int64,
+                "unit_id": pl.Int64,
+                "change": pl.String,
+                "dropped": pl.Int64,
+                "orders": pl.List(pl.Struct({"id": pl.Int64})),
+            }
+        ),
+    }
+    builder_types = pl.DataFrame(
+        {
+            "game": ["test-1"],
+            "unit_def": ["armck"],
+            "builder_unit": ["armck"],
+            "builder_kind": ["construction"],
+            "build_power": [80.0],
+            "can_resurrect": [False],
+        }
+    )
+    timeline = factory_state.FactoryTimeline(
+        team_frames={}, team_counts={}, idle_intervals=[], factory_frames={}, factory_states={}
+    )
+    lines = ["frame 251: armck 5 construction: inputs metal=1"]
+    no_commands = pl.DataFrame(schema={"frame": pl.Int32, "unit_id": pl.Int32})
+    found = policy_inputs.compare_idle_inputs(
+        lines, raw_game, 0, builder_types, timeline, no_commands
+    )
+    assert found["decisions"] == 1
+    assert found["builder_idle"]["equal"] == 0
+    assert [row["builder_id"] for row in found["first_mismatches"]] == [5]
+
+
+def test_idle_inputs_all_missing_report_no_mismatch_and_count_them():
+    from reason8.bot import events
+
+    # the library did not compute them: null in the event file
+    missing = events.make(
+        "inputs", unit=5, frame=251, inputs={"builder_idle": None, "builder_idle_seconds": None}
+    )
+    found = policy_inputs.compare_idle_inputs(
+        [missing], {}, 0, pl.DataFrame(), None, pl.DataFrame()
+    )
+    assert found == {"decisions": 0, "missing": 1, "first_mismatches": []}
+
+
+def test_recorded_commands_come_from_the_demo_as_the_samples_take_them():
+    from tests import synthetic
+
+    # the commander of team 0 gets its pregame queue at 5 and the factory orders from 60,
+    # through the selection the player made; another unit gets none
+    document = synthetic.command_replay().doc
+    found = policy_inputs.recorded_commands(document, pl.Series([100, 555], dtype=pl.Int32))
+    assert found["unit_id"].unique().to_list() == [100]
+    assert found["frame"].to_list()[:2] == [5, 60]
+    assert found.columns == ["frame", "unit_id"]

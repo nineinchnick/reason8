@@ -215,6 +215,7 @@ def test_model_orders_that_ended_at_once_by_kind_of_answer():
 def test_answer_kinds():
     tasks = {"armmex": "mex", "armlab": "factory", "armwin": "energy"}
     assert next_order.answer_kind("reclaim", "commander", tasks) == "reclaim"
+    assert next_order.answer_kind("reclaim_unit", "construction", tasks) == "reclaim"
     assert next_order.answer_kind("armmex", "commander", tasks) == "extractor"
     assert next_order.answer_kind("armlab", "construction", tasks) == "factory"
     assert next_order.answer_kind("armwin", "construction", tasks) == "other structure"
@@ -600,3 +601,12 @@ def test_slow_decisions_are_counted_with_worst_breakdown():
     }
     empty = next_order.summary(next_order.new_team())
     assert empty["slow_decisions"] == {"count": 0, "max_ms": None, "worst": None}
+
+
+def test_an_area_order_is_counted_apart_from_the_cells_of_structures():
+    counts = {"policy": None}
+    next_order.count_place(counts, {"pick": "site", "what": "area", "by": "policy_area", "p": 0.2})
+    next_order.count_place(counts, {"pick": "site", "what": "site", "by": "policy_cell", "rank": 2})
+    policy = counts["policy"]
+    assert policy["areas"] == 1
+    assert policy["places"]["policy_cell"] == 1 and policy["places"]["cells_rank"] == [2]
