@@ -622,3 +622,37 @@ def test_a_file_edited_after_patching_is_put_back(barb, tmp_path):
     assert (barb / "src/AIExport.cpp").read_text() == (
         "init();\nreason8::NextOrderUnitGiven();\nrelease();\n"
     )
+
+
+def test_a_build_stopped_halfway_puts_back_what_it_patched(barb, tmp_path):
+    unwritable = barb / "src/CircuitAI.cpp"
+    unwritable.chmod(0o444)
+    # AIExport.cpp is patched first, then copying CircuitAI.cpp fails
+    with pytest.raises(subprocess.CalledProcessError):
+        stage(barb, THIS_BRANCH, tmp_path / "this")
+    assert "NextOrderUnitGiven" in (barb / "src/AIExport.cpp").read_text()
+    unwritable.chmod(0o644)
+    stage(barb, {"circuit.patch": THIS_BRANCH["circuit.patch"]}, tmp_path / "circuit")
+    assert (barb / "src/AIExport.cpp").read_text() == UPSTREAM["src/AIExport.cpp"]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "--- /dev/null\n+++ b/src/New.cpp\n@@ -0,0 +1 @@\n+new();\n",
+        "--- a/src/CircuitAI.cpp\n+++ /dev/null\n@@ -1 +0,0 @@\n-start();\n",
+    ],
+    ids=["creates", "deletes"],
+)
+def test_a_patch_that_creates_or_deletes_a_file_is_refused(barb, tmp_path, patch):
+    with pytest.raises(subprocess.CalledProcessError):
+        stage(barb, {"file.patch": patch}, tmp_path / "patches")
+    assert (barb / "src/CircuitAI.cpp").read_text() == UPSTREAM["src/CircuitAI.cpp"]
+    assert not (barb / "src/New.cpp").exists()
+
+
+def test_staging_no_patches_is_refused(barb, tmp_path):
+    stage(barb, THIS_BRANCH, tmp_path / "this")
+    with pytest.raises(subprocess.CalledProcessError):
+        stage(barb, {}, tmp_path / "none")
+    assert (barb / ".reason8-patched").read_text() == "src/AIExport.cpp\nsrc/CircuitAI.cpp\n"
