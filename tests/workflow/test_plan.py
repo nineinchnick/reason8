@@ -379,6 +379,26 @@ def test_the_army_state_is_checked_where_the_army_reads_it(data, tmp_path):
     assert not failures(plan.make_plan(args))
 
 
+def test_the_army_state_is_checked_for_the_same_games_not_as_many(data, tmp_path):
+    args, _, _ = data
+    games = pl.read_parquet(args.sample)
+    extra = games.with_columns(
+        match_id=pl.lit(8, games.schema["match_id"]), replay_file_name=pl.lit("other.sdfz")
+    )
+    pl.concat([games, extra]).write_parquet(args.sample)
+    other = tmp_path / "trial-state"
+    shutil.copytree(args.state_dir, other)
+    shutil.rmtree(args.state_dir)
+    write_state(args.state_dir, "other", game="Selected")
+    args.state_dir = other
+    assert (
+        f"army state {tmp_path / 'state-v8'}: 1 of the games re-simulated in {other} "
+        "have no state here, where the army table reads it"
+    ) in failures(plan.make_plan(args))
+    args.only = "policy"
+    assert not [problem for problem in failures(plan.make_plan(args)) if "army" in problem]
+
+
 def test_only_policy_does_not_need_the_army_disk(data, tmp_path, monkeypatch):
     args, paths, _ = data
     args.only = "policy"
