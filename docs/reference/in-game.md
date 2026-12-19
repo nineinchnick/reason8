@@ -207,11 +207,17 @@ Pinned downloads
 
 The tests
 
-: The parts of the library that need no engine have tests (`test_*.cpp`).
-  [`ai/native/test.sh`](../../ai/native/test.sh) names each one with what it
-  is compiled with and the vectors it reads, and takes the compiler's command:
-  `build.sh` runs it with the compiler of the library before every build, for
-  Windows too (the programs run only where Windows programs do, under WSL).
+: [CMake](../../ai/native/tests/CMakeLists.txt) lists the tests, their
+  dependencies and the model examples they read. Before every build,
+  `build.sh` runs [`test.sh`](../../ai/native/test.sh) with the library's
+  compiler. Windows programs run only where the host supports them, such as
+  under WSL.
+
+  The default suite needs no engine headers. To include the governor,
+  empty-wait and enemy-unit tests, run
+  `TEST_RECOIL_DIR=~/native/recoil ai/native/build.sh ~/native` on Linux. The
+  build stages the engine headers and generates the build tag before these
+  tests run. They do not start a game.
 
 In CI
 
@@ -219,8 +225,8 @@ In CI
   g++, and again under the address and undefined behaviour sanitizers
   ([`ci.yml`](../../.github/workflows/ci.yml)). When a file under `ai/` or
   `.github/` changed, it also builds the whole library with `build.sh`, for
-  Linux and for Windows. Otherwise CI skips both builds. A run started by hand
-  builds both.
+  Linux and for Windows. The Linux build includes the tests with engine
+  headers. Otherwise CI skips both builds. A run started by hand builds both.
 
   On a cold build the runner spends most of its time compiling BARb. Each
   native job keeps a separate `ccache` of compiler outputs. When files in
