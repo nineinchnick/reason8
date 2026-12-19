@@ -662,6 +662,7 @@ private:
 		int taken = -1;       // when units were first taken
 		int decisions = 0;
 		int answers = 0;
+		long news = -1;  // the news it opened with, -1 when nobody subscribes
 	};
 
 	const SSkirmishAICallback* Engine() const { return EngineCallback(Id()); }
@@ -845,17 +846,21 @@ private:
 			}
 		}
 		if (!began) {
+			if (threat->StartsAt(frame)) {
+				TellEarlierStart(*threat);
+			}
 			return;
 		}
+		ThreatState& state = states[threat->id];
 		if (auto* board = news::Subscribers(allyTeam)) {
 			news::Threat told;
 			told.team = circuit->GetTeamId();
 			told.frame = threat->First();
 			told.x = x;
 			told.z = z;
+			state.news = board->Next();
 			board->Post(told);
 		}
-		ThreatState& state = states[threat->id];
 		state.kind = kind;
 		std::uniform_real_distribution<double> uniform(0.0, 1.0);
 		state.reactionAt = threat->First() + reactions.Draw(kind, uniform(random));
@@ -870,6 +875,24 @@ private:
 			.Num("x", x)
 			.Num("z", z)
 			.Num("reaction_s", (state.reactionAt - threat->First()) / static_cast<double>(army::SECOND));
+	}
+
+	/* Tells the team that an event learned late is the threat's first now, so
+	 * that its teammates' generals and its own date it as the training does. */
+	void TellEarlierStart(const Threat& threat)
+	{
+		const auto state = states.find(threat.id);
+		auto* board = news::Subscribers(allyTeam);
+		if (board == nullptr || state == states.end() || state->second.news < 0) {
+			return;
+		}
+		news::Threat told;
+		told.team = circuit->GetTeamId();
+		told.frame = threat.First();
+		told.x = threat.xs.front();
+		told.z = threat.zs.front();
+		told.opened = state->second.news;
+		board->Post(told);
 	}
 
 	/* The snapshot at the end of `frame`, as the state export takes it: health

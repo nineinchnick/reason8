@@ -847,6 +847,13 @@ void TestMoments()
 	clock.Heard(0, 1530, 1529);
 	EXPECT(!clock.Due(1529, tick, kinds));
 	EXPECT(clock.Due(1530, tick, kinds) && kinds == 1u);
+	// a big fight that joined a tick, heard again at its threat's earlier first event in
+	// the stretch before, makes that stretch's moment once it is known
+	clock.Heard(3, 1800, 1800);
+	EXPECT(clock.Due(1800, tick, kinds) && tick && kinds == 0);
+	clock.Heard(3, 1770, 1805);
+	EXPECT(!clock.Due(1804, tick, kinds));
+	EXPECT(clock.Due(1805, tick, kinds) && !tick && kinds == (1u << 3));
 }
 
 void TestArrivals()
@@ -1146,6 +1153,45 @@ void TestGuards()
 
 }  // namespace
 
+void TestMoveThreat()
+{
+	// the threat of news 5 and its big fight, an ally's of news 7 and its big fight, a
+	// ping without news
+	std::vector<Happening> happenings{
+		{900, THREAT, 100.f, 200.f, 5},
+		{900, BIG, 100.f, 200.f, 5},
+		{910, ALLY_THREAT, 300.f, 300.f, 7},
+		{910, BIG, 300.f, 300.f, 7},
+		{920, PING, 400.f, 400.f},
+	};
+	const auto same = [](const Happening& happening, int frame, int kind, float x, float z, long news) {
+		return happening.frame == frame && happening.kind == kind && happening.x == x && happening.z == z
+			&& happening.news == news;
+	};
+	// the threat and its big fight move together, the others stay
+	EXPECT(MoveThreat(happenings, 5, 870, 90.f, 180.f));
+	EXPECT(happenings.size() == 5);
+	EXPECT(same(happenings[0], 870, THREAT, 90.f, 180.f, 5));
+	EXPECT(same(happenings[1], 870, BIG, 90.f, 180.f, 5));
+	EXPECT(same(happenings[2], 910, ALLY_THREAT, 300.f, 300.f, 7));
+	EXPECT(same(happenings[3], 910, BIG, 300.f, 300.f, 7));
+	EXPECT(same(happenings[4], 920, PING, 400.f, 400.f, -1));
+	// moved again, earlier still
+	EXPECT(MoveThreat(happenings, 5, 860, 80.f, 170.f) && happenings.size() == 5);
+	EXPECT(same(happenings[0], 860, THREAT, 80.f, 170.f, 5));
+	EXPECT(same(happenings[1], 860, BIG, 80.f, 170.f, 5));
+	// an ally's threat moves as the player's does
+	EXPECT(MoveThreat(happenings, 7, 880, 290.f, 310.f) && happenings.size() == 5);
+	EXPECT(same(happenings[2], 880, ALLY_THREAT, 290.f, 310.f, 7));
+	EXPECT(same(happenings[3], 880, BIG, 290.f, 310.f, 7));
+	// news of a threat already forgotten moves nothing
+	EXPECT(!MoveThreat(happenings, 6, 800, 0.f, 0.f) && happenings.size() == 5);
+	EXPECT(same(happenings[0], 860, THREAT, 80.f, 170.f, 5));
+	// a big fight left without its threat is not the threat
+	std::vector<Happening> bigOnly{{900, BIG, 100.f, 200.f, 5}};
+	EXPECT(!MoveThreat(bigOnly, 5, 870, 90.f, 180.f));
+}
+
 int main(int argc, char** argv)
 {
 	TestHalf();
@@ -1173,6 +1219,7 @@ int main(int argc, char** argv)
 	TestPlacesAddUp();
 	TestPlacing();
 	TestGuards();
+	TestMoveThreat();
 	for (int index = 1; index < argc; ++index) {
 		TestExport(argv[index]);
 	}

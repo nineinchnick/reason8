@@ -201,6 +201,9 @@ struct Threat {
 		}
 		return frame <= std::min(frames[known - 1] + army::OPEN_AFTER, First() + army::OPEN_LONGEST);
 	}
+	/* Whether the event at `frame`, just added, is now its first: one learned late
+	 * that happened before the first known. */
+	bool StartsAt(int frame) const { return frames.size() > 1 && frames[0] == frame && frames[1] > frame; }
 	/* Whether no event can join it after `frame`: the next of its kind starts another. */
 	bool Over(int frame) const { return frame - Last() > army::EPISODE_GAP; }
 };

@@ -32,7 +32,8 @@ each side's radar error puts it, so it can fall in another cell without either s
 being wrong.
 
 The library also logs each threat of the team's news it reads (``general_threat``): the
-size it gave the threat then and the enemy units that made it. `threat_openings` gives
+size it measured then and the enemy units that made it, the threat's size when it opens
+and a later look when its first event moved earlier. `threat_openings` gives
 them as a table, to set the library's size of a threat against the table's
 (`reason8.context.army.threat_size`) unit by unit.
 """
@@ -548,11 +549,11 @@ def pings_frame(pings: list[dict]) -> pl.DataFrame:
 
 
 def threat_openings(lines_by_team: Mapping[int, Sequence[Event]]) -> pl.DataFrame:
-    """Every threat the generals read, one row each: the team that read it, the frame it
-    did (`frame`) and its state frame (`moment`), the threat's first event
-    (`threat_frame`), whether it was the team's own, its place as the size was measured
-    from it, the metal of the enemy army
-    in sight within reach (`metal`) and those units' ids (`enemies`)."""
+    """Every threat news the generals read, one row each, an opening or a first event
+    that moved earlier: the team that read it, the frame it did (`frame`) and its state
+    frame (`moment`), the threat's first event (`threat_frame`), whether it was the team's
+    own, its place as the size was measured from it, the metal of the enemy army in sight
+    within reach (`metal`) and those units' ids (`enemies`)."""
     rows = [
         {
             "team": team,

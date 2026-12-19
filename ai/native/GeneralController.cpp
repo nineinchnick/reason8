@@ -961,10 +961,10 @@ private:
 		}
 	}
 
-	/* An event the player knows of from `known` on. */
-	void Happened(int kind, int frame, float x, float z, int known)
+	/* An event the player knows of from `known` on, of the threat news `news` told of. */
+	void Happened(int kind, int frame, float x, float z, int known, long news = -1)
 	{
-		happenings.push_back({frame, kind, x, z});
+		happenings.push_back({frame, kind, x, z, news});
 		moments.Heard(MomentKindOf(kind), frame, known);
 		++eventCounts[kind];
 	}
@@ -979,10 +979,30 @@ private:
 				continue;
 			}
 			const bool own = threat.team == Team();
-			Happened(own ? THREAT : ALLY_THREAT, threat.frame, threat.x, threat.z, stateFrame);
+			const int kind = own ? THREAT : ALLY_THREAT;
+			const bool moved = threat.opened >= 0;
+			const long opened = moved ? threat.opened : threat.id;
+			if (!moved) {
+				Happened(kind, threat.frame, threat.x, threat.z, stateFrame, opened);
+			} else if (MoveThreat(happenings, opened, threat.frame, threat.x, threat.z)) {
+				// heard again at its first event, as the training has it; a decision the
+				// opening made or queued stays
+				moments.Heard(MomentKindOf(kind), threat.frame, stateFrame);
+				const bool big = std::ranges::any_of(happenings, [opened](const Happening& happening) {
+					return happening.news == opened && happening.kind == BIG;
+				});
+				if (big) {
+					moments.Heard(MomentKindOf(BIG), threat.frame, stateFrame);
+				}
+			} else {
+				continue;  // already forgotten: nothing is read or logged
+			}
+			if (moved && !logInputs) {
+				continue;  // a moved threat keeps its opening's size: measured only for the log
+			}
 			const ArmyNear around = EnemyArmyNear(ListedEnemies(), threat.x, threat.z, logInputs);
-			if (around.metal >= BIG_METAL) {
-				Happened(BIG, threat.frame, threat.x, threat.z, stateFrame);
+			if (!moved && around.metal >= BIG_METAL) {
+				Happened(BIG, threat.frame, threat.x, threat.z, stateFrame, opened);
 			}
 			if (logInputs) {
 				events::Event line = Event(events::Kind::general_threat);
