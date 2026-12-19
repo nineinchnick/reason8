@@ -59,7 +59,7 @@ def test_header_names_the_inputs(tmp_path):
     assert data[:8] == export.MAGIC
     length = int.from_bytes(data[8:12], "little")
     header = json.loads(data[12 : 12 + length])
-    assert header["format"] == export.FORMAT
+    assert header["format"] == export.FORMAT_2  # a policy trained without looks
     assert header["inputs"]["answers"] == inputs["answers"]
     assert set(header["models"]) == {"encode", "order", "heads", "cell"}
     payload = data[12 + length :]

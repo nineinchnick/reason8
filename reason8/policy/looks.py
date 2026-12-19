@@ -17,6 +17,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+import numpy as np
 import polars as pl
 
 from reason8.context.factory_state import FactoryTimeline, IdleCheckpoint
@@ -62,6 +63,16 @@ class LookGrid:
             return self.first_frames[bisect.bisect_right(self.first_frames, idle_frames) - 1]
         past = (idle_frames - self.first_frames[-1]) // self.every_frames
         return self.first_frames[-1] + past * self.every_frames
+
+    def nearest_looks(self, idle_frames: np.ndarray) -> np.ndarray:
+        """The index of the look nearest to each of `idle_frames` after going idle."""
+        frames = np.asarray(idle_frames, dtype=np.float64)
+        first = np.asarray(self.first_frames, dtype=np.float64)
+        later = len(first) - 1 + np.rint((frames - first[-1]) / self.every_frames)
+        upper = np.clip(np.searchsorted(first, frames), 1, len(first) - 1)
+        nearer_lower = frames - first[upper - 1] < first[upper] - frames
+        early = np.where(nearer_lower, upper - 1, upper)
+        return np.where(frames > first[-1], later, early).astype(np.int64)
 
     def to_json(self) -> dict[str, object]:
         return {"first_frames": list(self.first_frames), "every_frames": self.every_frames}

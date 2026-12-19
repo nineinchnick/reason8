@@ -34,11 +34,14 @@
 
 namespace reason8 {
 
-/* Format 2 adds when to look again at a builder the policy leaves idle, for
- * a policy with area heads the area and radius outputs of `heads`, and for one
- * that decides "leave it" apart from the order the leave output of `encode`;
- * the library reads format 1 too. */
-inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/2";
+/* Format 3 replaces when to look again with the samples' looks and what
+ * players did there (settings.looks). Format 2 adds when to look again at a
+ * builder the policy leaves idle, for a policy with area heads the area and
+ * radius outputs of `heads`, and for one that decides "leave it" apart from
+ * the order the leave output of `encode`; the library reads formats 2 and 1
+ * too. */
+inline const char* const POLICY_ONNX_FORMAT = "reason8.neural-policy-onnx/3";
+inline const char* const POLICY_ONNX_FORMAT_2 = "reason8.neural-policy-onnx/2";
 inline const char* const POLICY_ONNX_FORMAT_1 = "reason8.neural-policy-onnx/1";
 inline const char* const POLICY_ONNX_MAGIC = "R8ONNX01";
 

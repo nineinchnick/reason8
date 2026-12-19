@@ -2,7 +2,7 @@
 
 The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), without PyTorch.
 `export` writes a trained network (`reason8.policy.training`) to a single ``.r8onnx`` bundle
-(format ``reason8.neural-policy-onnx/2``, ``docs/reference/policy-file.md``):
+(format ``reason8.neural-policy-onnx/3``, ``docs/reference/policy-file.md``):
 
 - the magic bytes ``R8ONNX01``, then the length of the header as a little-endian 32-bit
   number;
@@ -11,8 +11,9 @@ The library evaluates the network via ONNX Runtime (``ai/native/Policy.h``), wit
   work tasks), the samples' sizes and the state format of their entities
   (``state_format``, `reason8.context.entities.state_format`: the library gives the model
   the entities of that format; a file without it is of format 7), when the samples look
-  again at an idle builder the player leaves idle (``stay_idle``, from the samples'
-  settings), the radius of each bin of the radius head (``area_radii``, with
+  at an idle builder and what players did there (``looks``, from the training's folder
+  of looks, `players_looks`; ``stay_idle`` of format 2 for a policy trained without
+  one), the radius of each bin of the radius head (``area_radii``, with
   `Shape.area_heads`), the skill quantiles of
   training, the weight count, and for each of the four ONNX subgraphs (``encode``,
   ``order``, ``heads``, ``cell``) its byte offset and size;
@@ -43,18 +44,28 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from reason8.context import factory_state, inputs_and_answers
+from reason8.context import builders, factory_state, inputs_and_answers
 from reason8.context.entities import RADAR_BLIP, state_format
 from reason8.headless.tables import WORK_TASKS
 from reason8.paths import data_dir
-from reason8.policy import network, samples, training
+from reason8.policy import looks, network, sample_set, samples, training
 from reason8.policy.sample_set import check_model_numbering
 
-#: Format 2 adds ``stay_idle`` and ``area_radii`` to the settings, with `Shape.area_heads`
-#: the ``area`` and ``radius`` outputs of ``heads``, and with `Shape.leave_answer` the
-#: ``leave`` output of ``encode``; the library still reads format 1, whose factories alone
-#: are left idle, as one answer of ``what``.
-FORMAT = "reason8.neural-policy-onnx/2"
+#: Format 3 replaces ``stay_idle`` with ``looks`` for a policy that learned "leave it" at
+#: looks on a grid. Format 2 adds ``stay_idle`` and ``area_radii`` to the settings, with
+#: `Shape.area_heads` the ``area`` and ``radius`` outputs of ``heads``, and with
+#: `Shape.leave_answer` the ``leave`` output of ``encode``; the library still reads format
+#: 2, and format 1, whose factories alone are left idle, as one answer of ``what``.
+FORMAT = "reason8.neural-policy-onnx/3"
+FORMAT_2 = "reason8.neural-policy-onnx/2"
+#: The kinds of builder a player leaves idle, each with players' looks of its own.
+LOOK_KINDS = (builders.FACTORY, builders.COMMANDER, builders.CONSTRUCTION, builders.OTHER_BUILDER)
+#: The order time after a look is carried as this many quantiles, from the least to the most.
+ORDER_TIME_QUANTILES = 21
+#: The share left at the first look is also carried for each of this many game minutes,
+#: the last also for every later minute, so that `bot check` can compare a game with
+#: players' looks of the same span of the game.
+LOOK_MINUTES = 60
 MAGIC = b"R8ONNX01"
 SUFFIX = ".r8onnx"
 ONNX_OPSET = 18
@@ -120,6 +131,108 @@ def stay_idle_schedule(settings: Mapping[str, Any] | None = None) -> dict[str, d
     return found
 
 
+def players_looks(folders: Sequence[Path]) -> dict[str, Any]:
+    """What players did at the looks of the training games of the look `folders`: the
+    samples' grid, and for each kind of builder (`LOOK_KINDS`) one entry per first look
+    of the grid, the last also for every later look, with how many looks there were, the
+    share the player left idle until the next look and the quantiles of the frames from
+    the look to the player's order when they ordered before then. The library draws its
+    order's time from those, and `bot check` compares its own looks with them. For each
+    kind also the first looks and the share left there by game minute (`LOOK_MINUTES`).
+
+    The look of a row is the grid's look nearest to the builder's idle time, an input
+    stored as float16 of log1p(seconds) and read a frame before the look."""
+    grids = {json.dumps(_look_grid_of(folder).to_json()) for folder in folders}
+    if len(grids) != 1:
+        raise ValueError(f"the look folders {', '.join(map(str, folders))} differ in their grid")
+    grid = _look_grid_of(folders[0])
+    rows = len(grid.first_frames)
+    found, first_looks_by_minute = {}, {}
+    kinds, indices, left, ordered_after, minutes = _read_looks(folders, grid)
+    for kind in LOOK_KINDS:
+        of_kind = kinds == samples.BUILDER_KINDS.index(kind)
+        found[kind] = [
+            _looks_of(of_kind & (np.minimum(indices, rows - 1) == row), left, ordered_after)
+            for row in range(rows)
+        ]
+        first_looks_by_minute[kind] = [
+            _left_of(left[of_kind & (indices == 0) & (minutes == minute)])
+            for minute in range(LOOK_MINUTES)
+        ]
+    return {**grid.to_json(), "kinds": found, "first_looks_by_minute": first_looks_by_minute}
+
+
+def _look_grid_of(folder: Path) -> looks.LookGrid:
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if manifest.get("rows") != samples.LOOK_ROWS:
+        raise ValueError(f"{folder}: not a folder of looks ({samples.LOOK_ROWS})")
+    return looks.LookGrid.from_json(manifest["looks"])
+
+
+def _read_looks(
+    folders: Sequence[Path], grid: looks.LookGrid
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    kinds, indices, left, ordered_after, minutes = [], [], [], [], []
+    for folder in folders:
+        numeric = json.loads((folder / "manifest.json").read_text())["inputs"]["numeric"]
+        seconds_column = numeric.index("builder_idle_seconds")
+        time_column = numeric.index("time_s")
+        for part in sample_set.parts_of(folder, "train"):
+            if not (part / f"{samples.LOOK_ORDERED_AFTER}.npy").is_file():
+                raise ValueError(
+                    f"{part}: written before the looks kept when the player ordered; "
+                    "pass a folder of looks built since (--looks)"
+                )
+            numeric_part = np.load(part / "numeric.npy", mmap_mode="r")
+            idle = numeric_part[:, seconds_column]
+            idle_frames = np.expm1(idle.astype(np.float64)) * looks.GAME_SPEED + 1
+            indices.append(grid.nearest_looks(idle_frames))
+            game_seconds = np.expm1(numeric_part[:, time_column].astype(np.float64))
+            minutes.append(np.minimum(game_seconds // 60, LOOK_MINUTES - 1).astype(np.int64))
+            kinds.append(np.load(part / "builder_kind.npy"))
+            left.append(np.load(part / f"{samples.LOOK_LEFT}.npy").astype(bool))
+            ordered_after.append(np.load(part / f"{samples.LOOK_ORDERED_AFTER}.npy"))
+    return tuple(
+        np.concatenate(arrays) for arrays in (kinds, indices, left, ordered_after, minutes)
+    )
+
+
+def _left_of(left: np.ndarray) -> dict[str, Any]:
+    return {"looks": len(left), "left": round(float(left.mean()), 4) if len(left) else None}
+
+
+def _looks_of(chosen: Any, left: Any, ordered_after: Any) -> dict[str, Any]:
+    left_there = np.asarray(left)[chosen]
+    ordered = np.asarray(ordered_after)[chosen][~left_there]
+    quantiles = (
+        np.quantile(ordered, np.linspace(0, 1, ORDER_TIME_QUANTILES)) if len(ordered) else []
+    )
+    return {
+        "looks": len(left_there),
+        "left": round(float(left_there.mean()), 4) if len(left_there) else None,
+        "ordered_after": [round(float(frames), 1) for frames in quantiles],
+    }
+
+
+def look_folders(document: Mapping[str, Any], given: Sequence[Path] | None = None) -> list[Path]:
+    """The folders of looks a policy checkpoint learned "leave it" from: `given`, else
+    those among its sample folders, found where the training read them or next to the
+    folder it numbered its inputs by. None for a policy trained without looks."""
+    if given:
+        return list(given)
+    recorded = document.get("samples") or {}
+    paths = [Path(path) for path in recorded.get("folder_paths") or []]
+    if not paths and recorded.get("path"):
+        paths = [Path(recorded["path"]).parent / name for name in recorded.get("folders") or []]
+    missing = [path for path in paths if not (path / "manifest.json").is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"the training's sample folders {', '.join(map(str, missing))} are not here; "
+            "pass its folder of looks (--looks)"
+        )
+    return [path for path in paths if sample_set.rows_of(path) == samples.LOOK_ROWS]
+
+
 def area_radii(edges: Sequence[float] = samples.RADIUS_EDGES) -> list[float]:
     """The radius the library gives an area order of each bin of the radius head: the
     middle of the bin's edges, the first bin's from zero, the last bin as wide as the one
@@ -134,9 +247,10 @@ def _header(
     extra: Mapping[str, Any],
     entities_format: int | None = None,
     sample_settings: Mapping[str, Any] | None = None,
+    players: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     header: dict[str, Any] = {
-        "format": FORMAT,
+        "format": FORMAT if players is not None else FORMAT_2,
         "shape": model.shape.to_json(),
         "inputs": {
             "answers": list(inputs["answers"]),
@@ -155,10 +269,13 @@ def _header(
             "grid": samples.GRID,
             "cell": samples.CELL,
             "distance_scale": network.DISTANCE_SCALE,
-            "stay_idle": stay_idle_schedule(sample_settings),
         },
         **extra,
     }
+    if players is not None:
+        header["settings"]["looks"] = dict(players)
+    else:
+        header["settings"]["stay_idle"] = stay_idle_schedule(sample_settings)
     if model.shape.area_heads:
         edges = (sample_settings or {}).get("radius_edges") or samples.RADIUS_EDGES
         header["settings"]["area_radii"] = area_radii(edges)
@@ -546,11 +663,14 @@ def write_file(
     extra: Mapping[str, Any],
     entities_format: int | None = None,
     sample_settings: Mapping[str, Any] | None = None,
+    players: Mapping[str, Any] | None = None,
 ) -> int:
     """Write `model` with its `inputs` (``Inputs`` of the samples' manifest) as an ONNX
     Runtime bundle (``.r8onnx``) to `path`, its entities of the state format
-    `entities_format` (not said: format 7) and its look-again schedule and area radii from
-    the samples' `sample_settings` (not given: the code's); returns bytes written."""
+    `entities_format` (not said: format 7), its area radii from the samples'
+    `sample_settings` (not given: the code's), and what players did at its looks
+    (`players_looks`) or, for a policy trained without looks, the samples' look-again
+    schedule; returns bytes written."""
     validate_inputs(model.shape, inputs)
     subgraphs = _onnx_subgraphs(model)
     models_meta: dict[str, dict[str, int]] = {}
@@ -558,7 +678,7 @@ def write_file(
     for name, raw in subgraphs.items():
         models_meta[name] = {"offset": len(payload), "size": len(raw)}
         payload.extend(raw)
-    header = _header(model, inputs, extra, entities_format, sample_settings)
+    header = _header(model, inputs, extra, entities_format, sample_settings, players)
     header["weights"] = network.weights(model)
     header["models"] = models_meta
     header["model_bytes"] = len(payload)
@@ -584,10 +704,13 @@ def export(
     samples_dir: Path | None,
     out: Path,
     inputs_file: Path | None = None,
+    looks_dirs: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
     """Write the policy `model_path` (with the inputs of the samples in `samples_dir`,
-    defaulting to the directory recorded in the checkpoint, and the skill quantiles of
-    `inputs_file`, by default the one the models share) to `out`; what was written."""
+    defaulting to the directory recorded in the checkpoint, the skill quantiles of
+    `inputs_file`, by default the one the models share, and what players did at the looks
+    of `looks_dirs`, by default the training's folders of looks) to `out`; what was
+    written."""
     model, document = training.load(model_path, torch.device("cpu"))
     missing = parts_the_file_cannot_hold(model.shape)
     if missing:
@@ -609,14 +732,17 @@ def export(
         },
     }
     entities_format = table_state_format(manifest["policy_table"])
+    folders = look_folders(document, looks_dirs)
+    players = players_looks(folders) if folders else None
     size = write_file(
-        out, model, manifest["inputs"], extra, entities_format, manifest.get("settings")
+        out, model, manifest["inputs"], extra, entities_format, manifest.get("settings"), players
     )
     return {
         "file": str(out),
         "bytes": size,
         "weights": network.weights(model),
         "state_format": entities_format,
+        "looks": [str(folder) for folder in folders],
     }
 
 

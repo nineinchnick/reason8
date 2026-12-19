@@ -1,5 +1,5 @@
 /* Reason8 neural policy: the network of ADR 0006, read from its ONNX Runtime
- * bundle (format reason8.neural-policy-onnx/2 or /1, docs/reference/policy-file.md)
+ * bundle (format reason8.neural-policy-onnx/3, /2 or /1, docs/reference/policy-file.md)
  * and evaluated via ONNX Runtime's C API (OnnxPolicy.h). GPL-2.0-or-later.
  *
  * A decision has two parts:
@@ -106,6 +106,36 @@ struct LookGrid {
 
 	/* The first of these looks after `now`, for a builder idle since `idleFrame`. */
 	int NextLook(int idleFrame, int now) const { return LookFrame(idleFrame, LookIndex(idleFrame, now) + 1); }
+};
+
+/* When players ordered a builder of one kind after each look, in frames from
+ * the look: quantiles from the least to the most, one list per first look of
+ * the grid, the last also for every later look (the policy file's
+ * settings.looks.kinds; none in a file of format 2 or 1, where the order is
+ * given at the look). */
+struct OrderTimes {
+	std::vector<std::vector<float>> quantiles;
+
+	/* The frames after look `index` at which the player orders, drawn with
+	 * `chance` in [0, 1) between the quantiles; 0 when players never ordered
+	 * there. */
+	int Draw(int index, double chance) const
+	{
+		if (quantiles.empty()) {
+			return 0;
+		}
+		const std::vector<float>& row = quantiles[std::min<std::size_t>(index, quantiles.size() - 1)];
+		if (row.empty()) {
+			return 0;
+		}
+		if (row.size() == 1) {
+			return static_cast<int>(std::lround(row.front()));
+		}
+		const double place = std::clamp(chance, 0.0, 1.0) * static_cast<double>(row.size() - 1);
+		const std::size_t below = std::min(static_cast<std::size_t>(place), row.size() - 2);
+		const double between = place - static_cast<double>(below);
+		return static_cast<int>(std::lround(row[below] + between * (row[below + 1] - row[below])));
+	}
 };
 
 /* The longest wait a look grid may name, an hour of game time: one longer is
@@ -326,6 +356,14 @@ public:
 	/* When mobile builders are looked at; none in a file of format 1, whose
 	 * mobile builders never stay idle. */
 	const std::optional<policy::LookGrid>& MobileLooks() const { return mobileLooks; }
+	/* When players ordered a builder of `kind` after a look; none drawn for a
+	 * kind the file names no times of. */
+	const policy::OrderTimes& OrderTimesOf(const std::string& kind) const
+	{
+		static const policy::OrderTimes none;
+		const auto found = orderTimes.find(kind);
+		return found == orderTimes.end() ? none : found->second;
+	}
 	/* The index of a unit type, the radar blip's for a type it does not know (as
 	 * reason8.context.entities.GameEntities does); -1 for none. */
 	int TypeIndex(const std::string& unit) const
@@ -735,12 +773,17 @@ private:
 		return true;
 	}
 
-	/* When a builder the policy leaves idle is looked at again: settings.stay_idle
-	 * of format 2, the samples' grid of format 1 for factories. */
+	/* When a builder the policy leaves idle is looked at: settings.looks of
+	 * format 3, settings.stay_idle of format 2, the samples' grid of format 1
+	 * for factories. */
 	bool ReadLookGrids(const Json::Value& header, std::string& error)
 	{
+		const std::string format = header["format"].asString();
+		if (format == POLICY_ONNX_FORMAT) {
+			return ReadLooks(header["settings"]["looks"], error);
+		}
 		const Json::Value& stay = header["settings"]["stay_idle"];
-		if (header["format"].asString() == POLICY_ONNX_FORMAT_1) {
+		if (format == POLICY_ONNX_FORMAT_1) {
 			factoryLooks = policy::FORMAT_1_FACTORY_LOOKS;
 			return true;
 		}
@@ -772,6 +815,65 @@ private:
 			return false;
 		}
 		mobileLooks = mobile;
+		return true;
+	}
+
+	/* The samples' looks, the same for every kind of builder, and when players
+	 * ordered after each look, by kind. */
+	bool ReadLooks(const Json::Value& looks, std::string& error)
+	{
+		const auto frames = [](const Json::Value& number, int least) {
+			return number.isIntegral() && number.asLargestInt() >= least
+				&& number.asLargestInt() <= policy::MAX_LOOK_FRAMES;
+		};
+		const Json::Value& first = looks["first_frames"];
+		policy::LookGrid grid;
+		if (!first.isArray() || first.empty() || !frames(looks["every_frames"], 1)) {
+			error = "the policy file's settings.looks names not its first looks and the frames between later ones";
+			return false;
+		}
+		for (const Json::Value& look : first) {
+			if (!frames(look, 1) || (!grid.firstFrames.empty() && look.asInt() <= grid.firstFrames.back())) {
+				error = "the policy file's settings.looks.first_frames do not rise from 1 to "
+					+ std::to_string(policy::MAX_LOOK_FRAMES) + " frames";
+				return false;
+			}
+			grid.firstFrames.push_back(look.asInt());
+		}
+		grid.everyFrames = looks["every_frames"].asInt();
+		factoryLooks = grid;
+		mobileLooks = grid;
+		orderTimes.clear();
+		const Json::Value& kinds = looks["kinds"];
+		if (!kinds.isObject()) {
+			error = "the policy file's settings.looks names not what players did by kind";
+			return false;
+		}
+		for (const std::string& kind : kinds.getMemberNames()) {
+			const Json::Value& rows = kinds[kind];
+			if (!rows.isArray() || rows.size() != first.size()) {
+				error = "the policy file's settings.looks.kinds." + kind + " has not one entry per first look";
+				return false;
+			}
+			policy::OrderTimes& times = orderTimes[kind];
+			for (const Json::Value& row : rows) {
+				const Json::Value& quantiles = row["ordered_after"];
+				if (!quantiles.isArray()) {
+					error = "the policy file's settings.looks.kinds." + kind + " names not when players ordered";
+					return false;
+				}
+				std::vector<float>& written = times.quantiles.emplace_back();
+				for (const Json::Value& quantile : quantiles) {
+					if (!quantile.isNumeric() || quantile.asDouble() < 0 || quantile.asDouble() > policy::MAX_LOOK_FRAMES
+						|| (!written.empty() && quantile.asFloat() < written.back())) {
+						error = "the policy file's settings.looks.kinds." + kind
+							+ " names order times that do not rise from 0 frames";
+						return false;
+					}
+					written.push_back(quantile.asFloat());
+				}
+			}
+		}
 		return true;
 	}
 
@@ -831,9 +933,9 @@ private:
 		const char* const subgraphNames[4] = {"encode", "order", "heads", "cell"};
 		try {
 			const std::string format = header["format"].asString();
-			if (format != POLICY_ONNX_FORMAT && format != POLICY_ONNX_FORMAT_1) {
-				error = "an ONNX policy file of format " + format + ", not " + POLICY_ONNX_FORMAT + " or "
-					+ POLICY_ONNX_FORMAT_1;
+			if (format != POLICY_ONNX_FORMAT && format != POLICY_ONNX_FORMAT_2 && format != POLICY_ONNX_FORMAT_1) {
+				error = "an ONNX policy file of format " + format + ", not " + POLICY_ONNX_FORMAT + ", "
+					+ POLICY_ONNX_FORMAT_2 + " or " + POLICY_ONNX_FORMAT_1;
 				return false;
 			}
 			parsedStateFormat = header["settings"].get("state_format", network::SNAPSHOT_STATE_FORMAT).asInt();
@@ -947,6 +1049,7 @@ private:
 	std::vector<float> areaRadii;  // map units, per bin of the radius head; empty without area heads
 	policy::LookGrid factoryLooks;
 	std::optional<policy::LookGrid> mobileLooks;
+	std::map<std::string, policy::OrderTimes> orderTimes;  // by kind of builder; none before format 3
 	std::unique_ptr<OnnxBackend> onnx;
 };
 

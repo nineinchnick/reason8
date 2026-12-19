@@ -259,6 +259,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="samples directory for the model's inputs (default: recorded in the checkpoint)",
     )
     exporter.add_argument("--inputs", type=Path, default=None, help=INPUTS_HELP)
+    exporter.add_argument(
+        "--looks",
+        type=Path,
+        action="append",
+        default=None,
+        help="a folder of looks to take players' looks from, repeatable "
+        "(default: the training's folders of looks)",
+    )
     exporter.add_argument("--out", type=Path, default=None, help="default: next to the model")
 
     vectors = commands.add_parser("vectors", help="write test vectors for the library")
@@ -406,7 +414,7 @@ def run(args: argparse.Namespace) -> int:
             out = args.out or args.model.with_suffix(export.SUFFIX)
             print(
                 json.dumps(
-                    export.export(args.model, args.samples, out, args.inputs),
+                    export.export(args.model, args.samples, out, args.inputs, args.looks),
                     indent=1,
                 )
             )

@@ -319,9 +319,39 @@ std::vector<char> Changed(const std::string& path, const std::function<void(Json
 	return result;
 }
 
+/* The settings.looks of a file of format 3: looks at 1 s and 2 s, then every
+ * 10 s; players ordered factories 2 to 20 frames after the first look and 100
+ * to 200 after the later ones, and commanders never. */
+Json::Value Looks()
+{
+	Json::Value looks;
+	looks["first_frames"].append(30);
+	looks["first_frames"].append(60);
+	looks["every_frames"] = 300;
+	Json::Value factory(Json::arrayValue);
+	for (const std::vector<double>& quantiles : {std::vector<double>{2, 6, 20}, std::vector<double>{100, 150, 200}}) {
+		Json::Value row;
+		row["looks"] = 10;
+		row["left"] = 0.5;
+		row["ordered_after"] = Json::Value(Json::arrayValue);
+		for (double frames : quantiles) {
+			row["ordered_after"].append(frames);
+		}
+		factory.append(row);
+	}
+	looks["kinds"]["factory"] = factory;
+	Json::Value never;
+	never["looks"] = 3;
+	never["left"] = 1.0;
+	never["ordered_after"] = Json::Value(Json::arrayValue);
+	looks["kinds"]["commander"].append(never);
+	looks["kinds"]["commander"].append(never);
+	return looks;
+}
+
 /* When builders left idle are looked at again, and the radii of area orders:
- * from the file of format 2, the samples' factory grid for one of format 1,
- * whose mobile builders never stay idle. */
+ * from the file of format 3 or 2, the samples' factory grid for one of format
+ * 1, whose mobile builders never stay idle. */
 void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& network)
 {
 	using reason8::policy::FORMAT_1_FACTORY_LOOKS;
@@ -333,7 +363,7 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 	EXPECT(first != nullptr && !first->MobileLooks().has_value());
 	EXPECT(first != nullptr && first->FactoryLooks().everyFrames == FORMAT_1_FACTORY_LOOKS.everyFrames);
 	const auto second = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
-		header["format"] = reason8::POLICY_ONNX_FORMAT;
+		header["format"] = reason8::POLICY_ONNX_FORMAT_2;
 		header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
 		header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
 		header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
@@ -341,36 +371,69 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 	}), error);
 	EXPECT(second != nullptr && second->MobileLooks().has_value() && second->MobileLooks()->everyFrames == 300);
 	EXPECT(second != nullptr && second->FactoryLooks().firstFrames == std::vector<int>{30});
+	EXPECT(second != nullptr && second->OrderTimesOf("factory").Draw(0, 0.5) == 0);
+	const auto third = PolicyNetwork::FromBytes(Changed(path, [](Json::Value& header) {
+		header["format"] = reason8::POLICY_ONNX_FORMAT;
+		header["settings"]["looks"] = Looks();
+	}), error);
+	EXPECT(third != nullptr && third->FactoryLooks().firstFrames == (std::vector<int>{30, 60}));
+	EXPECT(third != nullptr && third->MobileLooks().has_value() && third->MobileLooks()->everyFrames == 300);
+	if (third != nullptr) {
+		const reason8::policy::OrderTimes& factory = third->OrderTimesOf("factory");
+		EXPECT(factory.Draw(0, 0.0) == 2 && factory.Draw(0, 0.5) == 6 && factory.Draw(0, 0.75) == 13);
+		EXPECT(factory.Draw(0, 1.0) == 20);
+		// the last entry is for every later look
+		EXPECT(factory.Draw(1, 0.5) == 150 && factory.Draw(7, 0.5) == 150);
+		// a look where players never ordered gives the order at the look
+		EXPECT(third->OrderTimesOf("commander").Draw(0, 0.5) == 0);
+		EXPECT(third->OrderTimesOf("tower").Draw(0, 0.5) == 0);
+	}
 	const std::vector<std::pair<std::string, std::function<void(Json::Value&)>>> changes = {
 		{"memories", [](Json::Value& header) { header["shape"]["memories"] = true; }},
 		{"spot levels", [](Json::Value& header) { header["shape"]["spot_levels"] = true; }},
 		{"no schedule of mobile builders", [](Json::Value& header) {
-			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["format"] = reason8::POLICY_ONNX_FORMAT_2;
 			header["settings"]["stay_idle"] = Json::Value(Json::objectValue);
 			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
 		}},
 		{"looks again every 0 frames", [](Json::Value& header) {
-			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["format"] = reason8::POLICY_ONNX_FORMAT_2;
 			header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 0;
 			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
 		}},
 		{"a first look past an hour", [](Json::Value& header) {
-			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["format"] = reason8::POLICY_ONNX_FORMAT_2;
 			header["settings"]["stay_idle"]["mobile"]["first_frames"] = std::numeric_limits<int>::max();
 			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
 			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["factory"]["every_frames"] = 900;
 		}},
 		{"looks again in a fraction of a frame", [](Json::Value& header) {
-			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["format"] = reason8::POLICY_ONNX_FORMAT_2;
 			header["settings"]["stay_idle"]["mobile"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["mobile"]["every_frames"] = 300;
 			header["settings"]["stay_idle"]["factory"]["first_frames"] = 30;
 			header["settings"]["stay_idle"]["factory"]["every_frames"] = 0.5;
 		}},
+		{"looks that do not rise", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["looks"] = Looks();
+			header["settings"]["looks"]["first_frames"][1] = 30;
+		}},
+		{"order times for fewer looks than the grid's", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["looks"] = Looks();
+			header["settings"]["looks"]["kinds"]["factory"].resize(1);
+		}},
+		{"order times that fall", [](Json::Value& header) {
+			header["format"] = reason8::POLICY_ONNX_FORMAT;
+			header["settings"]["looks"] = Looks();
+			header["settings"]["looks"]["kinds"]["factory"][0]["ordered_after"][0] = 30;
+		}},
+		{"format 3 without looks", [](Json::Value& header) { header["format"] = reason8::POLICY_ONNX_FORMAT; }},
 		{"area heads without radii", [](Json::Value& header) {
 			header["shape"]["area_heads"] = true;
 			header["settings"].removeMember("area_radii");
