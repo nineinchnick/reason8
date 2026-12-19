@@ -22,6 +22,7 @@ import argparse
 import itertools
 import json
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -98,6 +99,11 @@ def main(argv=None):
         "--train-games", type=int, help="learn from the first this many training games"
     )
     fitting.add_argument("--checkpoint", type=Path)
+    fitting.add_argument(
+        "--stop-after-rise",
+        action="store_true",
+        help="end once an epoch's held-out loss is above the lowest of those before it",
+    )
     scoring = commands.add_parser("score")
     scoring.add_argument("packed", type=Path)
     scoring.add_argument("run", type=Path)
@@ -117,11 +123,92 @@ def fit(arguments) -> None:
         raise ValueError("--own-share feeds the standing target: it needs --standing")
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
+    shards = training_shards(arguments.packed)
     heldout = general.OnDevice(general.Packed.load(arguments.packed / "heldout"), device)
-    if train.unit_classes_sha256 != heldout.unit_classes_sha256:
+    if len(shards) == 1:
+        train = general.OnDevice(general.Packed.load(shards[0]), device)
+        _fit(arguments, device, [train], heldout)
+        return
+    if arguments.train_games:
+        raise ValueError(f"{arguments.packed}: --train-games needs one training split")
+    if arguments.own_share:
+        raise ValueError(f"{arguments.packed}: --own-share needs one training split")
+    _fit(arguments, device, shards, heldout)
+
+
+def training_shards(packed: Path) -> list[Path]:
+    """The training split of `packed`: ``train``, or the shards ``train-0``, ``train-1``
+    and on, packed apart when the games do not fit the device together."""
+    if (packed / "train").is_dir():
+        return [packed / "train"]
+    shards = sorted(packed.glob("train-*"), key=lambda path: int(path.name.split("-")[1]))
+    if not shards:
+        raise ValueError(f"{packed}: no training split")
+    return shards
+
+
+class _Shards:
+    """Training shards held on the device one at a time: each pass visits them in a new
+    order and takes each one's steps in a new order, so that every step is seen once a
+    pass, though a batch holds the steps of one shard's games only."""
+
+    def __init__(self, shards: Sequence[Path], device: torch.device, seed: int) -> None:
+        self.paths = list(shards)
+        self.device = device
+        self.seed = seed
+        self.loaded: tuple[int, general.OnDevice] | None = None
+        self.sizes = []
+        hashes = set()
+        for path in self.paths:
+            packed = general.Packed.load(path)
+            self.sizes.append(int((~np.isnan(np.asarray(packed.answer_sent))).sum()))
+            hashes.add(packed.unit_classes_sha256)
+        if len(hashes) != 1:
+            raise ValueError(f"{self.paths[0].parent}: unit classes differ between shards")
+
+    def on_device(self, index: int) -> general.OnDevice:
+        if self.loaded is not None and self.loaded[0] == index:
+            return self.loaded[1]
+        self.loaded = None
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+        data = general.OnDevice(general.Packed.load(self.paths[index]), self.device)
+        self.loaded = (index, data)
+        return data
+
+    def batches_per_pass(self, batch: int) -> int:
+        return sum((size + batch - 1) // batch for size in self.sizes)
+
+    def one_pass(self, epoch: int, batch: int):
+        """(the shard on the device, a batch of its moments), for one pass."""
+        generator = torch.Generator().manual_seed(self.seed * 1000 + epoch)
+        for index in torch.randperm(len(self.paths), generator=generator).tolist():
+            data = self.on_device(index)
+            pool = data.steps(torch.arange(data.size, device=self.device))
+            order = pool[torch.randperm(len(pool), device=self.device)]
+            for begin in range(0, len(order), batch):
+                yield data, order[begin : begin + batch]
+
+
+def _fit(arguments, device, train_splits, heldout) -> None:
+    """Fit on one training split held whole on the device (an `OnDevice` in
+    `train_splits`), or on shards loaded one at a time (paths)."""
+    sharded = not isinstance(train_splits[0], general.OnDevice)
+    if sharded:
+        shards = _Shards(train_splits, device, arguments.seed)
+        first = shards.on_device(0)
+        train_steps = sum(shards.sizes)
+        per_pass = shards.batches_per_pass(arguments.batch)
+    else:
+        first = train_splits[0]
+        train_pool = first.steps(torch.arange(first.size, device=device))
+        if arguments.train_games:
+            train_pool = train_pool[first.of_first_games(arguments.train_games)[train_pool]]
+        train_steps = len(train_pool)
+        per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
+    if first.unit_classes_sha256 != heldout.unit_classes_sha256:
         raise ValueError("Training and held-out unit classes differ")
-    placed_classes = train.class_metal.shape[1]
+    placed_classes = first.class_metal.shape[1]
     channels = input_channels(arguments.without)
     model = general.ArmyOrders(
         arguments.width,
@@ -133,13 +220,9 @@ def fit(arguments) -> None:
         headed=arguments.headed,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=arguments.rate, weight_decay=1e-4)
-    train_pool = train.steps(torch.arange(train.size, device=device))
-    if arguments.train_games:
-        train_pool = train_pool[train.of_first_games(arguments.train_games)[train_pool]]
     heldout_pool = heldout.steps(torch.arange(heldout.size, device=device))
-    if not len(train_pool) or not len(heldout_pool):
+    if not train_steps or not len(heldout_pool):
         raise ValueError(f"{arguments.packed}: no player's steps; build with --steps")
-    per_pass = (len(train_pool) + arguments.batch - 1) // arguments.batch
     schedule = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, arguments.rate, total_steps=arguments.epochs * per_pass
     )
@@ -153,15 +236,22 @@ def fit(arguments) -> None:
         torch.manual_seed(arguments.seed * 1000 + first_epoch)
     own = None
     if arguments.own_share and first_epoch > 0:
-        own = _own_targets(model, train, train_pool, arguments.seed * 1000 + first_epoch)
-    batches = _batches(train_pool, arguments.batch)
+        own = _own_targets(model, first, train_pool, arguments.seed * 1000 + first_epoch)
+    if not sharded:
+        batches = _batches(train_pool, arguments.batch)
     for epoch in range(first_epoch, arguments.epochs):
+        if arguments.stop_after_rise and _rose(history):
+            break
         started = time.monotonic()
         model.train()
         totals = torch.zeros(3, dtype=torch.float64, device=device)
-        for done in range(1, per_pass + 1):
+        if sharded:
+            passing = shards.one_pass(epoch, arguments.batch)
+        else:
+            passing = ((first, next(batches)) for _ in range(per_pass))
+        for done, (data, moments) in enumerate(passing, start=1):
             parts = losses(
-                model, train, next(batches), own, arguments.own_share, arguments.redirect_weight
+                model, data, moments, own, arguments.own_share, arguments.redirect_weight
             )
             loss = parts.sum()
             optimizer.zero_grad()
@@ -172,17 +262,22 @@ def fit(arguments) -> None:
             if done % PROGRESS_BATCHES == 0:
                 _report_progress(epoch, done, arguments.batch, started)
         model.eval()
+        # sharded, the training games scored are those of the shard last on the device
+        sampled = shards.loaded[1] if sharded else first
+        sample_pool = sampled.steps(torch.arange(sampled.size, device=device))
+        if not sharded:
+            sample_pool = train_pool
         record = {
             "epoch": epoch + 1,
             **_named("train", totals / per_pass),
-            **_named("train_sample", _mean_losses(model, train, train_pool, len(heldout_pool))),
+            **_named("train_sample", _mean_losses(model, sampled, sample_pool, len(heldout_pool))),
             **_named("heldout", _mean_losses(model, heldout, heldout_pool)),
             "seconds": time.monotonic() - started,
         }
         history.append(record)
         print(json.dumps(record), flush=True)
         if arguments.own_share:
-            own = _own_targets(model, train, train_pool, arguments.seed * 1000 + epoch + 1)
+            own = _own_targets(model, first, train_pool, arguments.seed * 1000 + epoch + 1)
         if arguments.checkpoint is not None:
             state = {
                 "model": model.state_dict(),
@@ -198,16 +293,16 @@ def fit(arguments) -> None:
         torch.save(
             {
                 "settings": run_settings(
-                    arguments, train, model, placed_classes, channels, epoch + 1
+                    arguments, first, model, placed_classes, channels, epoch + 1
                 )
-                | {"train_steps": len(train_pool), "heldout_steps": len(heldout_pool)},
+                | {"train_steps": train_steps, "heldout_steps": len(heldout_pool)},
                 "state": model.state_dict(),
             },
             arguments.run / f"model-epoch{epoch + 1}.pt",
         )
     arguments.run.mkdir(parents=True, exist_ok=True)
-    settings = run_settings(arguments, train, model, placed_classes, channels, arguments.epochs)
-    settings |= {"train_steps": len(train_pool), "heldout_steps": len(heldout_pool)}
+    settings = run_settings(arguments, first, model, placed_classes, channels, len(history))
+    settings |= {"train_steps": train_steps, "heldout_steps": len(heldout_pool)}
     torch.save({"settings": settings, "state": model.state_dict()}, arguments.run / "model.pt")
     (arguments.run / "history.json").write_text(
         json.dumps({"settings": settings, "history": history}, indent=2) + "\n"
@@ -224,6 +319,15 @@ def _report_progress(epoch, batches, batch, started) -> None:
         "steps_per_second": batches * batch / seconds,
     }
     print(json.dumps(progress), flush=True)
+
+
+def _rose(history: Sequence[dict]) -> bool:
+    """Whether the last epoch's held-out loss, the three answers summed, is above the
+    lowest of the epochs before it."""
+    if len(history) < 2:
+        return False
+    total = [r["heldout_when"] + r["heldout_plan"] + r["heldout_destinations"] for r in history]
+    return total[-1] > min(total[:-1])
 
 
 def run_settings(arguments, train, model, placed_classes, channels, epochs) -> dict:
