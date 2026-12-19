@@ -1,7 +1,8 @@
 /*
  * Reason8 reaction delays (docs/decisions/0004): an idle factory or builder
  * waits as long as a player of the bot's band takes to notice it and give it
- * orders, and one look gives it as much work as a player's look does. The
+ * orders, unless the policy times its idle itself, and one look gives it as
+ * much work as a player's look does. The
  * delays and batches are data in reaction_table.as, which reason8/bot/build.py
  * generates from ai/Reason8/reactions.json.
  *
@@ -107,7 +108,10 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 	if (busy < 0)
 		return 0;
 	busyUnits.removeAt(busy);
-	const int frames = DrawReaction(ReactionKind(unit, isFactory));
+	// Where the policy times the unit's idle itself, its "leave it" already holds the
+	// idle time the delays were measured from: it waits only for the samples' first look.
+	const int firstLook = FirstLookWait(unit);
+	const int frames = firstLook >= 0 ? firstLook : DrawReaction(ReactionKind(unit, isFactory));
 	if (frames <= 0)
 		return 0;
 	waitingUnits.insertLast(unit.id);

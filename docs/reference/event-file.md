@@ -259,7 +259,8 @@ The scripts:
   team's finished units by name).
 
 `reaction_wait`
-: An idle unit waits its reaction delay: `unit`, `frames`.
+: An idle unit waits its reaction delay, or until its first look when the
+  policy times its idle: `unit`, `frames`.
 
 `contact`
 : The team's first contact: `contact_frame`, `what` (`armck by corak`).

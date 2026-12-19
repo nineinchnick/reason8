@@ -439,7 +439,12 @@ Reaction delays
   what players start between two idle events: about six units for a factory,
   one or two structures for a builder. If a builder finishes only part of a
   construction queue, only the finished sites count towards its next delay. A
-  retreat or the loss of the builder schedules no wait. The AI option
+  retreat or the loss of the builder schedules no wait. A unit whose idle the
+  policy times itself, one it may leave idle with its `leave` output, draws no
+  delay: it waits only until its first look, 1 s after it went idle, and its
+  "leave it" answers hold it idle from there. Its decision comes at the next
+  idle hook after that look: BARb's idle task holds a unit whose wait ended
+  for 20 frames before it asks for a task again. The AI option
   `reaction_delays=off` gives idle units their next task at once.
   `reason8 bot build --limits-only` builds `BARbLimited`, stock BARb under the
   same limits: it has no model in its folder, so BARb decides every order.
@@ -630,12 +635,14 @@ Carrying it out
     when the samples ask, on the grid of the file's `stay_idle` schedule from
     the moment the builder went idle: a player who gets to a builder before
     its first look (1 s) orders it without being asked, and one who gets to it
-    later, after the reaction delay, is asked then. A builder left idle is
-    looked at again in the frame its next look is due. At most 2 builders left
-    idle are looked at again in one frame, those due longest first and then by
-    unit id: a limit on a frame's work, not on when the player looks, whose
-    held looks the decision times count (`looks_held`, with the frames from
-    each look to its decision, [`event-file.md`](event-file.md)).
+    later, after the reaction delay, is asked then. With the `leave` output
+    the unit draws no reaction delay and is asked at its first look, or at the
+    idle hook up to 20 frames after it. A builder left idle is looked at again
+    in the frame its next look is due. At most 2 builders left idle are looked
+    at again in one frame, those due longest first and then by unit id: a
+    limit on a frame's work, not on when the player looks, whose held looks
+    the decision times count (`looks_held`, with the frames from each look to
+    its decision, [`event-file.md`](event-file.md)).
 
   Guarding a factory makes sense, as a player judges it, only when there is
   too little build power: the factory is the bottleneck (`FactoryHelp.h`). It

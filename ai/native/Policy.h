@@ -73,6 +73,10 @@ struct StaySchedule {
 	 * samples ask nothing of a builder before its first look. */
 	bool Asks(int idleFrame, int now) const { return now >= idleFrame + firstFrames; }
 
+	/* The frames from `now` to the first look at a builder idle since
+	 * `idleFrame`, 0 once it is due. */
+	int FirstLookWait(int idleFrame, int now) const { return std::max(0, idleFrame + firstFrames - now); }
+
 	/* The first of these looks after `now`, for a builder idle since `idleFrame`. */
 	int NextLook(int idleFrame, int now) const
 	{

@@ -1216,6 +1216,30 @@ public:
 		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
+	/* How long the scripts hold an idle unit before its first decision when the
+	 * policy times its idle itself (CanLeaveIdle): until the samples' first look
+	 * at it, with no reaction delay (reaction.as) drawn on top. The samples ask
+	 * "leave it" from that look on, so the policy's leaves already hold the idle
+	 * time players take, the time the reaction delays were measured from
+	 * (ADR 0004). -1 when the policy does not time it: the scripts draw the
+	 * delay. */
+	int FirstLookWait(CCircuitUnit* unit) const
+	{
+		if (!on || unit == nullptr || policyModel == nullptr || !policyModel->Network().HasLeaveOutput()) {
+			return -1;
+		}
+		const CCircuitDef* def = unit->GetCircuitDef();
+		if (def == nullptr) {
+			return -1;
+		}
+		const std::string kind = Kind(def);
+		if (!CanLeaveIdle(def, kind)) {
+			return -1;
+		}
+		const int now = circuit->GetLastFrame();
+		return StayScheduleOf(kind)->FirstLookWait(IdleSince(unit->GetId()).value_or(now), now);
+	}
+
 	/* Whether `unit` should proactively hand off to BARb's retreat task
 	 * instead of waiting or continuing an order, matching CRetreatTask's
 	 * recovery guards so BARb will not immediately recover it again. */
@@ -5312,6 +5336,8 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, Seat));
 	registerBinding("bool Reason8ShouldRetreat(CCircuitUnit@)",
 		asMETHOD(NextOrders, ShouldRetreat));
+	registerBinding("int Reason8FirstLookWait(CCircuitUnit@)",
+		asMETHOD(NextOrders, FirstLookWait));
 	registerBinding("void Reason8LogStart(float, float, int, int, int)",
 		asMETHOD(NextOrders, LogStart));
 	StartArmy(circuit, object);

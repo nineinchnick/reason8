@@ -406,6 +406,9 @@ void TestStayAndAreaSettings(const std::string& path, const PolicyNetwork& netwo
 	EXPECT(mobile.NextLook(1000, 1030) == 1330);
 	EXPECT(mobile.NextLook(1000, 1400) == 1630);
 	EXPECT(!mobile.Asks(1000, 1029) && mobile.Asks(1000, 1030) && mobile.Asks(1000, 1400));
+	EXPECT(mobile.FirstLookWait(1000, 1000) == 30);
+	EXPECT(mobile.FirstLookWait(1000, 1012) == 18);
+	EXPECT(mobile.FirstLookWait(1000, 1030) == 0 && mobile.FirstLookWait(1000, 1400) == 0);
 }
 
 /* A complete ONNX policy bundle whose header is wrong in one way is refused
