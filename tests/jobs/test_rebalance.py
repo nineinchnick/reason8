@@ -97,6 +97,38 @@ def test_a_claim_during_staging_wins(queue, hosts, monkeypatch):
     assert not queue.jobs("queued")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo resim-job.sh",
+        "bash other.sh resim-job.sh bar state",
+        "bash ~/copy-resim-job.sh part.txt bar state",
+        "bash -c 'echo resim-job.sh'",
+    ],
+)
+def test_runner_name_as_data_moves_without_replay_settings(queue, hosts, command):
+    job = add_job(queue, command, hosts=["away"])
+    assert run(queue, "--to", "idle", job.id) == 0
+    assert state_of(queue, job) == ("queued", replace(job, hosts=["idle"]))
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        ("part.txt bar", "expected resim-job"),
+        ("part.txt bar state", "one collection file list"),
+        ("'part.txt bar state", "cannot parse replay command"),
+    ],
+)
+def test_invalid_runner_stops_the_whole_move(queue, hosts, arguments, error):
+    other = add_job(queue, "true", name="other", hosts=["away"])
+    job = add_job(queue, f"bash 'old runner/resim-job.sh' {arguments}", hosts=["away"])
+    with pytest.raises(SystemExit, match=f"{job.id}: .*{error}"):
+        run(queue, "--to", "idle", "*")
+    for original in (other, job):
+        assert state_of(queue, original) == ("queued", original)
+
+
 @pytest.fixture
 def batch(queue, tmp_path):
     runner = tmp_path / "new runner"
@@ -125,7 +157,7 @@ state = "{runner}/state"
     (base / "lists/part.txt").write_text(f"/old/replays/{relative}\n")
     job = add_job(
         queue,
-        "bash ~/resim-job.sh /old/part.txt ~/bar ~/state",
+        "bash 'old runner/resim-job.sh' /old/part.txt ~/bar ~/state",
         hosts=["away"],
         attempt=1,
         history=[{"host": "away", "attempt": 1}],
