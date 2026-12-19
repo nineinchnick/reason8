@@ -15,13 +15,15 @@ task a script can create.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from reason8.game.package import find_game_package, read_package
+from reason8.game.package import find_game_package, game_packages, read_package
 
 UNITS_PREFIX = "units/"
 
@@ -213,3 +215,15 @@ def game_unit_defs(data_dir: Path, game: str) -> dict[str, UnitDef]:
     """The unit definitions of an installed game version."""
     package = find_game_package(data_dir, game)
     return read_unit_defs(read_package(data_dir, package, UNITS_PREFIX))
+
+
+def unit_files_sha256(content: Path, games: set[str]) -> str:
+    packages = game_packages(content, games)
+    digest = hashlib.sha256()
+    for game, package in sorted(packages.items()):
+        files = read_package(content, package, UNITS_PREFIX)
+        for name, contents in sorted(files.items()):
+            if name.lower().endswith(".lua"):
+                digest.update(json.dumps([game, name]).encode())
+                digest.update(hashlib.sha256(contents).digest())
+    return digest.hexdigest()
