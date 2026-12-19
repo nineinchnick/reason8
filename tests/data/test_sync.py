@@ -1,11 +1,15 @@
 """Tests for ``reason8 sync`` against moto's in-memory S3 (no network, no real AWS)."""
 
+import json
+import shutil
 from datetime import UTC, date, datetime
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from reason8 import cli
+from reason8.bot.build import army_general_files
 from reason8.data.download import MANIFEST_NAME, manifest_bytes, merge_manifests, read_manifest
 from reason8.data.storage import MULTIPART_SIZE, Bucket, configured_bucket
 from reason8.data.sync import (
@@ -349,6 +353,65 @@ def build(directory, *files):
 def next_version(directory):
     stem, _, version = directory.rpartition("_v")
     return f"{stem}_v{int(version) + 1}"
+
+
+@pytest.mark.parametrize("network", ["general.onnx", "renamed.network"])
+def test_model_sync_restores_every_file_the_installer_needs(bucket, tmp_path, network):
+    fixture = Path(__file__).parents[1] / "models" / "army_general"
+    export = tmp_path / "source/models/run/export"
+    shutil.copytree(fixture, export)
+    if network != "general.onnx":
+        (export / "general.onnx").rename(export / network)
+        manifest = export / "manifest.json"
+        contents = json.loads(manifest.read_bytes())
+        contents["general"]["file"] = network
+        manifest.write_text(json.dumps(contents))
+    (export / "unused.onnx").write_bytes(b"other experiment")
+
+    sync(bucket, tmp_path / "source", "models", PUSH)
+    sync(bucket, tmp_path / "restored", "models", PULL)
+
+    restored = tmp_path / "restored/models/run/export"
+    assert army_general_files(restored) == army_general_files(export)
+    assert not (restored / "unused.onnx").exists()
+    assert bucket.read("models/run/export/unused.onnx") is None
+
+
+@pytest.mark.parametrize("direction", [PUSH, PULL])
+def test_a_filtered_checkpoint_does_not_read_unrelated_manifests(
+    direction, bucket, tmp_path, monkeypatch
+):
+    files = {"models/experiment/manifest.json": b"{", "models/finished.pt": b"trained"}
+    for path, data in files.items():
+        if direction == PUSH:
+            write_file(tmp_path / path, data)
+        else:
+            put(bucket, path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bucket, "read", Mock(side_effect=PermissionError))
+        patch.setattr(Path, "read_bytes", Mock(side_effect=PermissionError))
+        summary = sync(bucket, tmp_path, "models", direction, match="*.pt")
+    assert summary.copied == 1
+    assert (tmp_path / "models/finished.pt").read_bytes() == bucket.read("models/finished.pt")
+
+
+def test_model_manifest_respects_match_and_file_exclusions(bucket, tmp_path):
+    export = tmp_path / "models" / "run"
+    names = ["expected.onnx", "other.onnx", "half.checkpoint.pt", "x.tmp", ".hidden", "../outside"]
+    for name in names:
+        write_file(export / name, b"data")
+    manifest = {str(i): {"file": name, "sha256": "unused"} for i, name in enumerate(names)}
+    write_file(export / "manifest.json", json.dumps(manifest).encode())
+
+    sync(bucket, tmp_path, "models", PUSH, match="expected.*")
+    assert bucket.list_files("models") == {"run/expected.onnx": 4}
+    sync(bucket, tmp_path, "models", PUSH)
+    assert set(bucket.list_files("models")) == {
+        "run/manifest.json",
+        "run/expected.onnx",
+        "run/other.onnx",
+    }
 
 
 def test_default_copies_what_is_expensive_and_named_areas_the_newest_versions(
