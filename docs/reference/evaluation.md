@@ -506,7 +506,7 @@ sides played under default human limits with commander victory. Every draw at
 45:00 counts as a non-win. Reason8 used `army_control=general`, learned
 retreat at 0.80, zero tilt and the `neural_policy_v4_attention_stage2_opt1_v4`
 builder policy. `army_general_v4` reads what else the team knew besides its
-units (in [`in-game.md`](in-game.md#placing-the-army-by-class)). It is not
+units (in [`army-general-file.md`](army-general-file.md#format-3)). It is not
 told where the army's units are already going: the destinations of the
 player's own last orders (`own_heading`). In a game those are the model's own
 orders, so a model that leans on them can repeat itself. In the screen, the

@@ -1,5 +1,5 @@
 /* Tests of the army's general (tools/export_army_general.py,
- * docs/reference/in-game.md): its network against the test vectors
+ * docs/reference/army-general-file.md): its network against the test vectors
  * through ONNX Runtime (OnnxModel.h), and its inputs, moments and
  * matching (GeneralInputs.h). ai/native/test.sh compiles and runs it on
  * tests/models/army_general, a small random network; give it the folder of a

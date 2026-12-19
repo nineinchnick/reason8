@@ -5,7 +5,7 @@
 
 RUN is a run of ``tools.army_general_train fit`` (``model.pt``, ``history.json``), PACKED
 its packed examples, whose held-out moments give the test vectors. OUT gets, format
-``reason8.army-general/3`` (docs/reference/in-game.md):
+``reason8.army-general/3`` (docs/reference/army-general-file.md):
 
 - ``general.onnx``: the network (`reason8.army.general.General`), one moment per batch
   row: ``inputs`` (batch x channels x 12 x 12, the channels the manifest names) and

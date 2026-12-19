@@ -1340,25 +1340,8 @@ scouts separately from the player's army in the inputs and the combined army
 score. The retreat trees do not rate scouts. Every 30 seconds and after events
 such as a ping, a sighting or a loss, it divides each class's metal among
 1024-unit cells. It reads the team's units, allies, recent events and visible
-or radar contacts. A general of format `reason8.army-general/3` also reads
-what else the team knew (`reason8/army/sql/general/08_knowledge.sql`):
-buildings by kind, the enemy it remembers, which cells are in sight and how
-long others have been out of it, enemy towers' and anti-air's reach (with the
-towers whose weapon strikes the whole map, Juno and strategic missiles, also
-apart from the others), wrecks, enemy commanders last seen, enemy starts not
-yet seen cleared, the armies' damage and second-tier share, the incomes, and
-each cell's height, water and passable ground. Fighters are a class of their
-own. A general whose manifest gives `"starts": "map_spots"` places the enemy
-starts as its training did: the map's recommended start spots on the side the
-ally team does not hold, from the bundle's `maps.json`, with the spot across
-the front paired to the player as `reason8.army.general.across_front` pairs
-it. Which spot each enemy took is known only once seen. A general without the
-rule reads the enemy teams' starts of the start script, as it trained. The
-manifest lists the channels the network reads; the library computes them all
-and passes those. A general of a model trained on whole games (`last_frame`
-null in its settings) reads the game time as it is. This includes training
-with `--late-share` or `--last-minute 0`. The default training stops at 18:00.
-Its model caps the time input there unless `clamp_game_time=off`.
+or radar contacts. What a general's file holds and what the library reads from
+it is in [`army-general-file.md`](army-general-file.md).
 
 `reason8 bot check --state STATE --general FOLDER` compares the live inputs
 with those the training queries make from the game's state export, channel by
@@ -1467,12 +1450,6 @@ history, resume checks input paths, sizes and modification times. Run
 extraction again before packing to check those files. Packing also checks for
 incomplete games, changed calculations and overlap between training and
 validation. A checkpoint belongs to its pack of games.
-
-For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
-`tools.export_army_general`. This table includes the fighter class the general
-learned. The
-[training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings)
-uses the same unit definitions for placement and retreat.
 
 The controller rounds each class's shares to whole units by largest remainder.
 It uses the Hungarian algorithm to assign units to those places with the least

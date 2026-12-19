@@ -107,7 +107,7 @@ ARMY_MODEL_SUFFIX = ".r8army"
 ARMY_GENERAL_MANIFEST = "manifest.json"
 # the test vectors stay out of the AI folder: only the build's checks read them
 ARMY_GENERAL_VECTORS = "vectors"
-ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/in-game.md)
+ARMY_GENERAL = "reason8/army_general"  # the army's general (docs/reference/army-general-file.md)
 ARMY_GENERAL_FORMAT = "reason8.army-general/3"
 NO_MODEL = "none"
 LIMITS_ONLY_NAME = "BARbLimited"
