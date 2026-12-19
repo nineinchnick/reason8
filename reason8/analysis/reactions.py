@@ -189,7 +189,9 @@ def replay_name_of(state_path: Path) -> str:
     return state_path.name.removesuffix(STATE_SUFFIX)
 
 
-def day_reactions(source: tables.Source, state_paths: Sequence[Path]) -> tuple[list[dict], int]:
+def day_reactions(
+    source: tables.Source | None, state_paths: Sequence[Path]
+) -> tuple[list[dict], int]:
     """The rows of `game_reactions` for the state files of one day, and how many games with
     idle events were skipped because their replay is not in the source."""
     idle_of = {}
@@ -201,6 +203,8 @@ def day_reactions(source: tables.Source, state_paths: Sequence[Path]) -> tuple[l
             continue
         if idle:
             idle_of[replay_name_of(state_path)] = names, idle
+    if source is None or not idle_of:
+        return [], len(idle_of)
     headers = tables.replay_headers(
         source.scan(tables.GAMES, idle_of).collect(),
         source.scan(tables.PLAYERS, idle_of).collect(),
@@ -247,7 +251,6 @@ def measure(
             for state_paths in state_paths_of.values()
             for state_path in state_paths
         ],
-        tables=(tables.GAMES, tables.PLAYERS, tables.COMMANDS, tables.SELECTIONS),
     )
     sources = {partition(next(iter(day.stored))): day for day in source.by_day()}
     rows = []
@@ -256,7 +259,7 @@ def measure(
         days = sorted(state_paths_of)
         for day_rows, day_unparsed in pool.map(
             day_reactions,
-            [sources.get(day, tables.Source({})) for day in days],
+            [sources.get(day) for day in days],
             [state_paths_of[day] for day in days],
         ):
             rows += day_rows

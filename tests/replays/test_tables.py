@@ -5,6 +5,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from reason8.analysis.apm import end_frames, event_stream, order_kind, player_actions
 from reason8.replays import parse, tables
@@ -308,6 +309,15 @@ def test_write_scan_and_read_build_orders(tmp_path):
     assert sorted(path.name for path in out.iterdir()) == [f"date={DAY}", "date=2026-11-02"]
 
 
+def test_empty_source_distinguishes_requested_tables_from_omitted_tables(tmp_path):
+    source = tables.open_source(tmp_path, tables=[tables.COMMANDS])
+    assert_frame_equal(
+        source.scan(tables.COMMANDS).collect(), pl.DataFrame(schema=tables.SCHEMAS[tables.COMMANDS])
+    )
+    with pytest.raises(ValueError, match="games.*not requested"):
+        source.scan(tables.GAMES, [])
+
+
 def test_open_source_reads_the_days_of_the_current_layout(tmp_path, monkeypatch):
     out = tmp_path / "tables"
     replay, fixture = synthetic.command_replay(), load_replay(FIXTURE)
@@ -328,7 +338,9 @@ def test_open_source_reads_the_days_of_the_current_layout(tmp_path, monkeypatch)
         [later],
     ]
     assert source.scan(tables.GAMES, [later, NAME]).collect()["replay"].to_list() == [NAME]
-    assert source.scan(tables.GAMES, []).collect().is_empty()
+    assert_frame_equal(
+        source.scan(tables.GAMES, []).collect(), pl.DataFrame(schema=tables.SCHEMAS[tables.GAMES])
+    )
     games = source.scan(tables.GAMES).collect()
     headers = tables.replay_headers(games, source.scan(tables.PLAYERS).collect())
     assert headers[other].teams() == fixture.teams()
@@ -336,8 +348,8 @@ def test_open_source_reads_the_days_of_the_current_layout(tmp_path, monkeypatch)
     # only some replays and tables
     source = tables.open_source(out, replays=[later, NAME], tables=[tables.GAMES])
     assert source.scan(tables.GAMES).collect()["replay"].to_list() == [NAME, later]
-    assert source.scan(tables.COMMANDS).collect().is_empty()
-    assert tables.open_source(tmp_path / "none").scan(tables.GAMES).collect().is_empty()
+    with pytest.raises(ValueError, match="commands.*not requested"):
+        source.scan(tables.COMMANDS)
 
     # a day of another layout, or with a table missing, is left out
     (out / "date=2026-11-02" / "2026-11-02.chat.parquet").unlink()
