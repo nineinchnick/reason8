@@ -33,6 +33,10 @@ class Host:
     disk_floor_gb: dict[str, float] = field(default_factory=dict)
     # path -> free GB under which the host's running jobs are stopped and queued again
     disk_stop_gb: dict[str, float] = field(default_factory=dict)
+    # mount point -> the file its file system lives in on another disk, such as WSL's disk
+    # file on the Windows drive: what is written there takes room on that drive only while
+    # the file can still grow (`reason8 workflow plan`)
+    disk_files: dict[str, str] = field(default_factory=dict)
     max_engines: int | None = None
     threads: int | None = None
     gpu: bool = False
