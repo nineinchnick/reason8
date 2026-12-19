@@ -215,6 +215,7 @@ def test_model_orders_that_ended_at_once_by_kind_of_answer():
 def test_answer_kinds():
     tasks = {"armmex": "mex", "armlab": "factory", "armwin": "energy"}
     assert next_order.answer_kind("reclaim", "commander", tasks) == "reclaim"
+    assert next_order.answer_kind("reclaim_unit", "construction", tasks) == "reclaim"
     assert next_order.answer_kind("armmex", "commander", tasks) == "extractor"
     assert next_order.answer_kind("armlab", "construction", tasks) == "factory"
     assert next_order.answer_kind("armwin", "construction", tasks) == "other structure"

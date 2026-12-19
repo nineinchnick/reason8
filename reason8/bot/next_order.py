@@ -36,7 +36,7 @@ import numpy as np
 import polars as pl
 from sklearn.neighbors import KDTree
 
-from reason8.bot import engine_log
+from reason8.bot import engine_log, model_inputs
 from reason8.bot.events import Event
 from reason8.game.unitdefs import UnitDef, build_task, game_unit_defs
 from reason8.openings.dataset import (
@@ -354,9 +354,11 @@ ANSWER_KINDS = (*JOBS, "extractor", "factory", "other structure", "unit")
 
 def answer_kind(answer: str, builder_kind: str, tasks: Mapping[str, str]) -> str:
     """What kind of order `answer` is for a builder of `builder_kind`: a job, a unit a factory
-    makes, or a structure by BARb's task for it (``tasks``, as in ``next_order.json``)."""
-    if answer in JOBS:
-        return answer
+    makes, or a structure by BARb's task for it (``tasks``, as in ``next_order.json``). A
+    reclaim of an own unit counts as the reclaim the decision tables record it as."""
+    job = model_inputs.RECORDED_AS.get(answer, answer)
+    if job in JOBS:
+        return job
     if builder_kind == "factory":
         return "unit"
     task = tasks.get(answer)
