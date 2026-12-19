@@ -7,8 +7,8 @@ from pathlib import Path
 import polars as pl
 from polars import col
 
-from reason8 import paths
 from reason8.analysis.unit_classes import ARMY
+from reason8.army import orders as army_orders
 from reason8.context import views_sql
 from tools.army_clock import END, SQL, WIDTH
 
@@ -24,21 +24,13 @@ def attach(connection, rows):
 
 def build(orders, windows, out):
     manifest = json.loads((orders / "manifest.json").read_text())
-    root = paths.data_dir() / "datasets"
-    policy = root / manifest["policy_table"]["name"]
-    if (
-        json.loads((policy / "manifest.json").read_text())["built_at"]
-        != manifest["policy_table"]["built_at"]
-    ):
-        raise ValueError("Mismatched policy timelines")
+    policy = army_orders.policy_table(manifest)
     classes = (
-        pl.read_parquet(root / manifest["army_table"] / "unit_classes.parquet")
-        .filter(col("class").is_in(ARMY))
-        .select("unit_def")
+        army_orders.read_unit_classes(manifest).filter(col("class").is_in(ARMY)).select("unit_def")
     )
     if classes["unit_def"].n_unique() != len(classes):
         raise ValueError("Duplicate army units")
-    games = pl.read_parquet(orders / "games.parquet")
+    games = army_orders.read_games(orders)
     out.mkdir(parents=True)
     with views_sql.temporary_database(threads=4) as connection:
         views_sql.table_of(connection, "army", classes)
