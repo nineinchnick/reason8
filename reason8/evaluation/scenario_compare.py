@@ -32,7 +32,7 @@ from pathlib import Path
 import polars as pl
 
 from reason8.evaluation import fights
-from reason8.evaluation.scenario import MEASURES, RESULT_NAME, collect
+from reason8.evaluation.scenario import MEASURES, RESULT_NAME, SELECTION_NAME, collect
 from reason8.markdown import table
 
 #: The games a build plays of a scenario in a comparison.
@@ -109,12 +109,14 @@ def scenario_folders(folder: Path) -> dict[str, Path]:
     games (the key is then empty), else its folders that do (`reason8 eval scenario all`)."""
     if not folder.is_dir():
         raise SystemExit(f"{folder} is not a folder")
-    if any(folder.glob(f"*/{RESULT_NAME}")):
+
+    def holds_games(path: Path) -> bool:
+        return (path / SELECTION_NAME).is_file() or any(path.glob(f"*/{RESULT_NAME}"))
+
+    if holds_games(folder):
         return {"": folder}
     return {
-        path.name: path
-        for path in sorted(folder.iterdir())
-        if path.is_dir() and any(path.glob(f"*/{RESULT_NAME}"))
+        path.name: path for path in sorted(folder.iterdir()) if path.is_dir() and holds_games(path)
     }
 
 

@@ -1,6 +1,7 @@
 """Tests for `reason8 eval scenario` (no engine needed)."""
 
 import argparse
+import gzip
 import json
 import re
 import shutil
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from reason8.bot import events
-from reason8.evaluation import scenario
+from reason8.evaluation import games, scenario, scenario_compare
 from reason8.evaluation.scenario import (
     BOT_TEAM,
     ENEMY_TEAM,
@@ -27,6 +28,7 @@ from reason8.evaluation.scenario import (
 from reason8.game.maps import decode_option
 from reason8.game.unitdefs import UnitDef
 from reason8.headless import run as headless_run
+from tests.evaluation.test_games import install_fake_ai
 from tests.openings.test_contact import write_state
 
 TEXT = """
@@ -320,33 +322,143 @@ def test_measure_of_a_game_where_nothing_happened(tmp_path):
     assert measures["commander_health"] is None
 
 
-def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(tmp_path):
-    parsed = parse_scenario("two-raiders", TEXT)
-    game_dir = tmp_path / "001-1"
-    (game_dir / "run").mkdir(parents=True)
-    (game_dir / "run" / "infolog.txt").write_text("", encoding="utf-8")
-    write_state(
-        game_dir / scenario.STATE_NAME,
+@pytest.fixture
+def scenario_args(tmp_path, monkeypatch):
+    engine = tmp_path / "engine" / "recoil_test"
+    for ai in ("Reason8", "Other", "NullAI"):
+        folder = install_fake_ai(engine, ai).parent
+        (folder / "libSkirmishAI.so").write_text(ai)
+    (engine / "spring-headless").write_text("engine")
+    (tmp_path / "maps").mkdir()
+    (tmp_path / "maps/some_map_1.0.sd7").write_text("map")
+    package = tmp_path / "game.sdp"
+    package.write_text("game")
+    monkeypatch.setattr(games, "find_game_package", lambda data_dir, game: package)
+    monkeypatch.setattr(headless_run, "play", launch_game)
+    parser = argparse.ArgumentParser()
+    scenario.add_arguments(parser)
+    return parser.parse_args(
         [
-            {"t": "header", "v": 8, "unitdefs": UNIT_NAMES, "static": [1, 2], "builders": [0, 3]},
-            destroyed(700, BOT_TEAM, "armmex"),
-        ],
+            "raid",
+            "--data-dir",
+            str(tmp_path),
+            "--game",
+            "Game 1",
+            "--seeds",
+            "1",
+            "--out",
+            str(tmp_path / "out"),
+            "--free-memory",
+            "0",
+        ]
     )
-    before = {"game": "001-1", "ok": True, "measures": {"extractors_lost": 0}}
-    (game_dir / scenario.RESULT_NAME).write_text(json.dumps(before), encoding="utf-8")
-    arguments = {
-        "game": "Game 1",
-        "ai": "Reason8",
-        "seed": 1,
-        "data_dir": tmp_path,
-        "engine_dir": None,
-        "timeout": 1,
-        "unit_defs": UNIT_DEFS,
-    }
-    assert scenario.play_game(parsed, game_dir, **arguments) == before
-    again = scenario.play_game(parsed, game_dir, **arguments, measure_again=True)
+
+
+def launch_game(args):
+    run = Path(args.run_dir)
+    run.mkdir()
+    (run / "infolog.txt").write_text(
+        "[GodModeAction] god-mode enabled (all teams)\n" + "[R8] scenario order: given\n" * 3
+    )
+    Path(args.out).write_bytes(gzip.decompress(state(run, []).read_bytes()))
+    return {"exit_code": 0, "timed_out": False, "frames": 3600}
+
+
+def test_a_game_played_before_is_not_played_again_but_can_be_measured_again(
+    scenario_args, monkeypatch
+):
+    args = scenario_args
+    parsed = parse_scenario("raid", TEXT)
+    assert not scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    monkeypatch.setattr(headless_run, "play", lambda args: pytest.fail("unexpected launch"))
+    state(args.out / "001-1", [destroyed(700, BOT_TEAM, "armmex")])
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    assert scenario.collect(args.out)[0]["measures"]["extractors_lost"] == 0
+    args.measure_again = True
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    again = scenario.collect(args.out)[0]
     assert again["measures"]["extractors_lost"] == 1 and list(again["measures"]) == list(MEASURES)
-    assert scenario.collect(tmp_path) == [again]
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ("ai", "ai"),
+        ("options", "options"),
+        ("orders", "settings"),
+        ("units", "script_sha256"),
+        ("library", "content"),
+        ("widget", "content"),
+        ("timeout", "timeout"),
+        ("legacy", "identity"),
+    ],
+)
+def test_changed_inputs_stop_before_launch_or_remeasurement(
+    scenario_args, change, field, monkeypatch
+):
+    args = scenario_args
+    scenario.play_scenario(parse_scenario("raid", TEXT), args.out, args, UNIT_DEFS)
+    path = args.out / "001-1" / scenario.RESULT_NAME
+    text = TEXT
+    match change:
+        case "ai":
+            args.ai = "Other"
+        case "options":
+            args.ai_option = ["army_control=threats"]
+        case "orders":
+            text = TEXT.replace("second = 10", "second = 11")
+        case "units":
+            text = TEXT.replace("1040", "1050")
+        case "library":
+            library = "engine/recoil_test/AI/Skirmish/Reason8/0.1/libSkirmishAI.so"
+            (Path(args.data_dir) / library).write_text("new")
+        case "widget":
+            monkeypatch.setattr(scenario, "ORDERS_WIDGET", Path(args.data_dir) / "game.sdp")
+        case "timeout":
+            args.timeout += 1
+        case "legacy":
+            path.write_text("{}")
+    before = path.read_bytes()
+    args.seeds = "2,1"
+    for args.measure_again in (False, True):
+        with pytest.raises(SystemExit, match=field):
+            scenario.play_scenario(parse_scenario("raid", text), args.out, args, UNIT_DEFS)
+    assert path.read_bytes() == before
+    assert not (args.out / "002-1").exists()
+
+
+def test_shorter_run_selects_only_requested_games_for_spread_and_compare(scenario_args, capsys):
+    args = scenario_args
+    parsed = parse_scenario("raid", TEXT)
+    args.seeds = "3"
+    args.repeats = 2
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    args.seeds = "3,1"
+    args.repeats = 1
+    scenario.play_scenario(parsed, args.out, args, UNIT_DEFS)
+    assert [game["game"] for game in scenario.collect(args.out)] == ["003-1", "001-1"]
+    assert (args.out / "002-2" / scenario.RESULT_NAME).exists()
+    table = json.loads((args.out / scenario.SPREAD_NAME).read_text())
+    assert table["extractors_lost"]["games"] == 2
+    other = args.out.parent / "other"
+    scenario.play_scenario(parsed, other, args, UNIT_DEFS)
+    capsys.readouterr()
+    scenario_compare.run(argparse.Namespace(first=args.out, second=other, games=10))
+    assert "out: 2 games; other: 2 games" in capsys.readouterr().out
+
+
+def test_comparison_refuses_a_missing_selection_or_replaced_game(scenario_args):
+    args = scenario_args
+    scenario.play_scenario(parse_scenario("raid", TEXT), args.out, args, UNIT_DEFS)
+    path = args.out / "001-1" / scenario.RESULT_NAME
+    result = json.loads(path.read_text())
+    result["identity"]["timeout"] += 1
+    path.write_text(json.dumps(result))
+    with pytest.raises(SystemExit, match="Changed inputs: timeout"):
+        scenario.collect(args.out)
+    (args.out / scenario.SELECTION_NAME).unlink()
+    with pytest.raises(SystemExit, match="Missing .*selection.json"):
+        scenario.collect(args.out)
 
 
 def test_commander_lost(tmp_path):
@@ -405,21 +517,12 @@ def test_spread_leaves_out_failed_games_and_missing_values():
     )
 
 
-def test_play_scenario_parallel_jobs_and_memory_guard(tmp_path, monkeypatch):
+def test_play_scenario_parallel_jobs_and_memory_guard(scenario_args, monkeypatch):
+    args = scenario_args
     parsed = parse_scenario("two-raiders", TEXT)
-    out_dir = tmp_path / "out"
+    out_dir = args.out
     # Pre-populate seed 1 so only seeds 2, 3, 4 trigger wait_for_memory.
-    existing_dir = out_dir / "001-1"
-    existing_dir.mkdir(parents=True)
-    existing_result = {
-        "scenario": parsed.name,
-        "game": "001-1",
-        "ok": True,
-        "run": {"wall_seconds": 1.0, "peak_rss_mb": 100},
-        "measures": dict.fromkeys(MEASURES, 0),
-    }
-    (existing_dir / scenario.RESULT_NAME).write_text(json.dumps(existing_result), encoding="utf-8")
-
+    scenario.play_scenario(parsed, out_dir, args, UNIT_DEFS)
     memory_checks: list[float] = []
     monkeypatch.setattr(scenario, "wait_for_memory", lambda gb: memory_checks.append(gb))
 
@@ -428,47 +531,25 @@ def test_play_scenario_parallel_jobs_and_memory_guard(tmp_path, monkeypatch):
     max_active = 0
     state_lock = threading.Lock()
 
-    def fake_play_game(sc, game_dir, *, seed, **kwargs):
+    def fake_play_game(args):
         nonlocal active, max_active
-        result_path = game_dir / scenario.RESULT_NAME
-        if result_path.is_file():
-            return json.loads(result_path.read_text(encoding="utf-8"))
         with state_lock:
             active += 1
             max_active = max(max_active, active)
         try:
             # Verify all 3 unplayed games run concurrently when jobs=3.
             barrier.wait()
-            game_dir.mkdir(parents=True, exist_ok=True)
-            ok = seed != 3
-            result = {
-                "scenario": sc.name,
-                "game": game_dir.name,
-                "ok": ok,
-                "run": {"wall_seconds": 2.0, "peak_rss_mb": 200},
-                "measures": dict.fromkeys(MEASURES, seed),
-            }
-            result_path.write_text(json.dumps(result), encoding="utf-8")
+            result = launch_game(args)
+            result["timed_out"] = Path(args.target).parent.name == "003-1"
             return result
         finally:
             with state_lock:
                 active -= 1
 
-    monkeypatch.setattr(scenario, "play_game", fake_play_game)
-
-    args = argparse.Namespace(
-        data_dir=str(tmp_path),
-        game="Game 1",
-        engine_dir=None,
-        ai="Reason8",
-        seeds="4",
-        repeats=1,
-        jobs=3,
-        timeout=10,
-        free_memory=8,
-        measure_again=False,
-        ai_option=[],
-    )
+    monkeypatch.setattr(headless_run, "play", fake_play_game)
+    args.jobs = 3
+    args.seeds = "4"
+    args.free_memory = 8
     failed = scenario.play_scenario(parsed, out_dir, args, UNIT_DEFS)
     assert failed == ["two-raiders 003-1"]
     assert max_active == 3

@@ -39,9 +39,9 @@ only for those orders. The host also writes the state export, as in `reason8 eva
 **What is measured**, per game, from the state export and the bot's event file
 (`MEASURES`): what the bot lost and killed, when it first saw and first hit the enemy, and
 whether and when its army model answered. Each game's folder keeps its start script, engine
-log, replay, state file and event file, and ``result.json``; a game that has one is not
-played again. The table printed at the end has each measure's mean and spread over the
-games of the folder: the spread between games of one setup is what a difference between two
+log, replay, state file and event file, and ``result.json``; only a game with matching inputs
+can be resumed. The table printed at the end has each measure's mean and spread over the
+selected games: the spread between games of one setup is what a difference between two
 builds has to beat, and `reason8 eval scenario-compare` says whether two folders differ.
 The seed does not make two games alike (the bot draws its orders anew in every game), so a
 comparison is 10 games a build, whatever their seeds.
@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import shutil
 import statistics
@@ -64,7 +65,13 @@ from pathlib import Path
 
 from reason8.bot import events as bot_events
 from reason8.bot.game import FRAMES_PER_MINUTE, SIDES, ai_fields, ai_options, parse_options
-from reason8.evaluation.games import available_gigabytes, parse_seeds
+from reason8.evaluation.games import (
+    _sha256,
+    available_gigabytes,
+    installed_content,
+    parse_seeds,
+    verified_result,
+)
 from reason8.game.maps import encode_option
 from reason8.game.unitdefs import UnitDef, game_unit_defs
 from reason8.headless import run as headless_run
@@ -75,6 +82,11 @@ ORDERS_WIDGET = headless_run.STATE_WIDGET.with_name("reason8_scenario_orders.lua
 ORDERS_SETTING = "Reason8ScenarioOrders"
 STATE_NAME = "state.jsonl.gz"
 RESULT_NAME = "result.json"
+SELECTION_NAME = "selection.json"
+RESULT_FIELDS = ("scenario", "game", "seed", "ai", "options")
+SPEED = 100
+WORKER_THREADS = 1
+SNAPSHOT_SECONDS = 5
 SPREAD_NAME = "spread.json"
 #: In place of a scenario's name: every scenario of the repo.
 ALL = "all"
@@ -466,66 +478,69 @@ def measure(
     return {name: measures[name] for name in MEASURES}
 
 
+@dataclass(frozen=True, kw_only=True)
+class ScenarioGame:
+    folder: Path
+    script: str
+    identity: dict
+    existing: dict | None
+
+
 def play_game(
     scenario: Scenario,
-    game_dir: Path,
+    task: ScenarioGame,
     *,
-    game: str,
-    ai: str,
-    seed: int,
     data_dir: Path,
-    engine_dir: Path | None,
-    timeout: float,
+    engine_dir: Path,
     unit_defs: Mapping[str, UnitDef],
-    options: Mapping[str, str] | None = None,
-    measure_again: bool = False,
+    measure_again: bool,
 ) -> dict:
-    """Play one game of the scenario into `game_dir` (unless it was played) and measure it;
-    with `measure_again`, a game played before is measured again from the files it kept."""
+    """Play one game of the scenario, or measure a verified game from its saved files."""
+    game_dir = task.folder
+    identity = task.identity
+    ai = identity["ai"]
     result_path = game_dir / RESULT_NAME
     run_dir = game_dir / "run"
-    if result_path.is_file():
-        result = json.loads(result_path.read_text(encoding="utf-8"))
+    if task.existing is not None:
+        result = task.existing
         if measure_again and "measures" in result:
             records = bot_events.load(run_dir / "infolog.txt", (ai,), teams={BOT_TEAM})
             result["measures"] = measure(game_dir / STATE_NAME, records.events, unit_defs)
             _write_json_atomic(result_path, result)
         return result
-    if game_dir.exists():
-        shutil.rmtree(game_dir)
-    game_dir.mkdir(parents=True)
+
+    def check_install():
+        content = _content(engine_dir, data_dir, identity["version"], scenario.map_name, ai)
+        if content != identity["content"]:
+            raise SystemExit(f"Installed files changed for {game_dir}. Use a fresh output.")
+
+    check_install()
+    game_dir.mkdir(parents=True, exist_ok=True)
     script = game_dir / "script.txt"
-    script.write_text(
-        scenario_script(scenario, game=game, ai=ai, seed=seed, options=options), encoding="utf-8"
-    )
+    script.write_text(task.script, encoding="utf-8")
     state = game_dir / "state.jsonl"
     played = headless_run.play(
         argparse.Namespace(
             data_dir=str(data_dir),
-            engine_dir=str(engine_dir) if engine_dir else None,
+            engine_dir=str(engine_dir),
             run_dir=str(run_dir),
             keep=True,
-            speed=100,
-            threads=1,
-            timeout=timeout,
+            speed=SPEED,
+            threads=WORKER_THREADS,
+            timeout=identity["timeout"],
             widget=[str(ORDERS_WIDGET)],
-            set=[f"{ORDERS_SETTING}={orders_setting(scenario)}"],
+            set=[f"{ORDERS_SETTING}={identity['settings'][ORDERS_SETTING]}"],
             var=[],
             snapshots=True,
-            snapshot_seconds=5,
+            snapshot_seconds=SNAPSHOT_SECONDS,
             max_frame=0,
             out=str(state),
             target=str(script),
         )
     )
-    result: dict = {
-        "scenario": scenario.name,
-        "game": game_dir.name,
-        "seed": seed,
-        "ai": ai,
-        "options": dict(options or {}),
-        "run": played,
-    }
+    check_install()
+    result = {key: identity[key] for key in RESULT_FIELDS}
+    result.update(identity=identity, run=played)
     ok = played["exit_code"] == 0 and not played["timed_out"]
     ok = ok and played["frames"] >= scenario.frames - 1 and state.is_file()
     if state.is_file():
@@ -571,11 +586,49 @@ def orders_given(infolog: Path) -> int:
 
 
 def collect(out_dir: Path) -> list[dict]:
-    """The results of the games played into `out_dir`, by game."""
-    return [
-        json.loads(path.read_text(encoding="utf-8"))
-        for path in sorted(out_dir.glob(f"*/{RESULT_NAME}"))
-    ]
+    """Read the last completed selection, including its failed games."""
+    selection = out_dir / SELECTION_NAME
+    if not selection.exists():
+        # Historical comparisons predate selections and can only report the whole folder.
+        results = [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(out_dir.glob(f"*/{RESULT_NAME}"))
+        ]
+        if any("identity" in result for result in results):
+            raise SystemExit(f"Missing {selection}. Finish the scenario run before comparing.")
+        return results
+
+    try:
+        games = json.loads(selection.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot read {selection}: {error}") from error
+    if not isinstance(games, dict) or not games:
+        raise SystemExit(f"Invalid game selection in {selection}")
+    results = []
+    for name, identity in games.items():
+        if (
+            not isinstance(identity, dict)
+            or not set(RESULT_FIELDS).issubset(identity)
+            or identity["game"] != name
+            or not name
+            or Path(name).name != name
+            or name == ".."
+        ):
+            raise SystemExit(f"Invalid game {name!r} in {selection}")
+        result = _saved_game(out_dir / name, identity)
+        if result is None:
+            raise SystemExit(f"Missing selected game {out_dir / name}")
+        results.append(result)
+    return results
+
+
+def _saved_game(folder: Path, identity: dict) -> dict | None:
+    return verified_result(
+        folder,
+        identity,
+        fields=RESULT_FIELDS,
+        measurements="measures",
+    )
 
 
 def spread(results: Sequence[dict]) -> dict[str, dict]:
@@ -680,34 +733,28 @@ def play_scenario(
     """Play the games of one scenario into `out_dir`, print its table and return the names
     of the games that failed."""
     data_dir = Path(args.data_dir).resolve()
-    engine_dir = Path(args.engine_dir).resolve() if args.engine_dir else None
-    options = parse_options(args.ai_option)
+    engine_dir = (
+        Path(args.engine_dir).resolve()
+        if args.engine_dir
+        else headless_run.find_engine(data_dir, None)
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     jobs = max(1, getattr(args, "jobs", 1))
-    tasks = [
-        (seed, repeat) for seed in parse_seeds(args.seeds) for repeat in range(1, args.repeats + 1)
-    ]
+    tasks = _prepare_games(scenario, out_dir, args, data_dir=data_dir, engine_dir=engine_dir)
     memory_lock = threading.Lock()
     print_lock = threading.Lock()
 
-    def one(task: tuple[int, int]) -> dict:
-        seed, repeat = task
-        game_dir = out_dir / f"{seed:03d}-{repeat}"
-        if not (game_dir / RESULT_NAME).is_file():
+    def one(task: ScenarioGame) -> dict:
+        if task.existing is None:
             with memory_lock:
                 wait_for_memory(args.free_memory)
         result = play_game(
             scenario,
-            game_dir,
-            game=args.game,
-            ai=args.ai,
-            seed=seed,
+            task,
             data_dir=data_dir,
             engine_dir=engine_dir,
-            timeout=args.timeout,
             unit_defs=unit_defs,
             measure_again=args.measure_again,
-            options=options,
         )
         run_facts = result["run"]
         with print_lock:
@@ -724,12 +771,65 @@ def play_scenario(
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             played = list(pool.map(one, tasks))
     failed = [f"{scenario.name} {result['game']}" for result in played if not result["ok"]]
-    results = collect(out_dir)
-    table = spread(results)
+    _write_json_atomic(
+        out_dir / SELECTION_NAME, {task.folder.name: task.identity for task in tasks}
+    )
+    table = spread(played)
     _write_json_atomic(out_dir / SPREAD_NAME, table)
-    print(f"{scenario.name}: {sum(1 for result in results if result.get('ok'))} games")
+    print(f"{scenario.name}: {sum(1 for result in played if result.get('ok'))} games")
     print(spread_text(table))
     return failed
+
+
+def _prepare_games(
+    scenario: Scenario, out_dir: Path, args: argparse.Namespace, *, data_dir: Path, engine_dir: Path
+) -> list[ScenarioGame]:
+    options = dict(sorted(parse_options(args.ai_option).items()))
+    seeds = parse_seeds(args.seeds)
+    if not seeds or len(set(seeds)) != len(seeds) or args.repeats < 1:
+        raise SystemExit("Select distinct seeds and at least one game per seed.")
+    content = _content(engine_dir, data_dir, args.game, scenario.map_name, args.ai)
+    tasks = []
+    for seed in seeds:
+        script = scenario_script(scenario, game=args.game, ai=args.ai, seed=seed, options=options)
+        launch = headless_run.with_speed(script, SPEED)
+        for repeat in range(1, args.repeats + 1):
+            folder = out_dir / f"{seed:03d}-{repeat}"
+            identity = {
+                "scenario": scenario.name,
+                "game": folder.name,
+                "seed": seed,
+                "ai": args.ai,
+                "options": options,
+                "version": args.game,
+                "map": scenario.map_name,
+                "timeout": args.timeout,
+                "script_sha256": hashlib.sha256(launch.encode()).hexdigest(),
+                "settings": {
+                    **headless_run.BASE_SETTINGS,
+                    "WorkerThreadCount": WORKER_THREADS,
+                    "Reason8SnapshotFrames": SNAPSHOT_SECONDS * FRAMES_PER_SECOND,
+                    "Reason8Events": 1,
+                    ORDERS_SETTING: orders_setting(scenario),
+                },
+                "content": content,
+            }
+            tasks.append(
+                ScenarioGame(
+                    folder=folder,
+                    script=script,
+                    identity=identity,
+                    existing=_saved_game(folder, identity),
+                )
+            )
+    return tasks
+
+
+def _content(engine_dir: Path, data_dir: Path, game: str, map_name: str, ai: str) -> dict:
+    return {
+        **installed_content(engine_dir, data_dir, game, map_name, (ai, "NullAI")),
+        "orders_widget_sha256": _sha256(ORDERS_WIDGET),
+    }
 
 
 def run(args: argparse.Namespace) -> int:
