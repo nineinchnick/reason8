@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import shutil
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -33,12 +35,76 @@ def complete(output: Path, inputs: dict[str, str], *, table: bool) -> bool:
     return True
 
 
+def staged(output: Path) -> Path:
+    """Where a replacement of `output` is built: in a folder of its own under one no output's
+    name can take, with the output's own name, which manifests record. It is next to the
+    folder a link of `output` leads to, on the same disk."""
+    return output.resolve().parent / ".replacing" / output.name / output.name
+
+
+def built_in(output: Path, inputs: dict[str, str], *, replace: bool) -> Path:
+    """Where a step is built: in `output`, or with `replace` in `staged` when `output`
+    holds what other inputs made, or a swap stopped after moving it away. A builder
+    removes whatever is where it publishes, so the old output is left alone until
+    `swap_in` puts the complete new one in its place."""
+    if output.is_symlink() and not output.exists():
+        raise stale(output, f"a link to {output.readlink()}, which is missing")
+    if not replace:
+        return output
+    found = staged(output)
+    building = found.with_name(found.name + ".building")
+    if outdated(output, inputs):
+        return found
+    if not _holds_files(output) and (found.exists() or building.exists()):
+        return found
+    return output
+
+
+def outdated(output: Path, inputs: dict[str, str]) -> bool:
+    """Whether `output` holds a record made from inputs other than `inputs`."""
+    try:
+        saved = read_record(output / MARKER)
+    except ValueError:
+        return False
+    return isinstance(saved.get("inputs"), dict) and saved["inputs"] != inputs
+
+
+def swap_in(built: Path, output: Path) -> None:
+    """Puts the complete `built` in the place of `output`. Each rename is atomic: a stop
+    leaves the old output, or `built` complete with no output, which the next rebuild
+    renames in. The old output is deleted last, or by the next rebuild of the step. A link
+    of `output` keeps leading where it did: the folders behind it are swapped."""
+    replaced = staged(output).with_name(output.name + ".replaced")
+    real = output.resolve()
+    if built != output:
+        check_finished(built)
+        if replaced.exists():
+            shutil.rmtree(replaced)
+        if real.exists():
+            real.rename(replaced)
+        built.rename(real)
+    if replaced.exists():
+        shutil.rmtree(replaced)
+    for emptied in (replaced.parent, replaced.parent.parent):
+        with contextlib.suppress(OSError):
+            emptied.rmdir()
+
+
 def finish(output: Path, inputs: dict[str, str]) -> None:
     _check_inputs(output, inputs, read_record(output / MARKER))
+    check_finished(output)
+    write_record(output / MARKER, {"inputs": inputs, "files": _files(output)})
+
+
+def check_finished(output: Path) -> None:
+    """Refuses a build whose manifest is missing or counts failed games."""
     manifest = read_record(output / "manifest.json")
     if manifest.get("counts", {}).get("failed"):
         raise stale(output, "some games failed")
-    write_record(output / MARKER, {"inputs": inputs, "files": _files(output)})
+
+
+def _holds_files(directory: Path) -> bool:
+    return directory.is_dir() and any(directory.iterdir())
 
 
 def record_chunk(directory: Path, *, destination: Path) -> None:

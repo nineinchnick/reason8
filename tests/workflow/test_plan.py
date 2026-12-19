@@ -72,20 +72,121 @@ def test_the_plan_writes_nothing_but_its_cache(data, tmp_path, capsys):
         ("state-v8/date=unknown/game.hits.parquet", "army", "army samples"),
     ],
 )
-def test_a_changed_input_refuses_its_step_and_runs_what_follows(
+def test_a_changed_input_builds_its_step_and_what_follows_apart_from_the_old_ones(
     built, tmp_path, dependency, step, after
 ):
     args, paths, _ = built
     os.utime(tmp_path / dependency, ns=(1, 1))
     made = plan.make_plan(args)
-    assert made.decisions[step].action is Action.REFUSE
-    assert "changed rebuild inputs (state)" in made.decisions[step].reason
-    assert made.decisions[after].action is Action.REFUSE
-    assert "made from the earlier" in made.decisions[after].reason
-    assert made.failed
-    # what the plan says is what the rebuild does
+    name = paths[step].name
+    assert made.decisions[step].action is Action.RUN
+    assert made.decisions[step].reason.startswith(
+        f"changed rebuild inputs (state): builds in .replacing/{name}/{name} and puts it in "
+        f"the place of the old {name} once complete. Nothing may read the "
+        "old folder then: the run cannot see a training that does"
+    )
+    assert made.decisions[after].action is Action.RUN
+    assert "builds in .replacing/" in made.decisions[after].reason
+    assert not made.failed
+    # what the plan says is what the rebuild does: by hand it refuses, as the run it replaces
     with pytest.raises(ValueError, match=rf"{paths[step].name}.*changed rebuild inputs \(state\)"):
         rebuild.run(args)
+    args.replace = True
+    assert rebuild.run(args) == 0
+    assert not plan.make_plan(args).decisions[step].builds
+
+
+def test_another_sample_is_refused_not_replaced(built):
+    args, _, _ = built
+    games = pl.read_parquet(args.sample)
+    games.with_columns(map=pl.lit("Other")).write_parquet(args.sample)
+    made = plan.make_plan(args)
+    assert made.decisions["decisions"].action is Action.REFUSE
+    assert made.decisions["decisions"].reason == "changed rebuild inputs (sample)"
+
+
+def test_an_output_to_replace_is_freed_on_the_disk_once_replaced(built, tmp_path):
+    args, paths, _ = built
+    os.utime(tmp_path / "state-v8/date=unknown/game.events.parquet", ns=(1, 1))
+    made = plan.make_plan(args)
+    writes = plan._writes(
+        made.steps[[step.name for step in made.steps].index("decisions")],
+        made.estimates["decisions"],
+        made.decisions["decisions"],
+    )
+    held = sum(path.stat().st_size for path in paths["decisions"].rglob("*") if path.is_file())
+    # freed last, on the output's disk, once the new table and its scratch are written
+    assert [write.freed_gb for write in writes[:-1]] == [0.0] * (len(writes) - 1)
+    assert writes[-1].target == paths["decisions"]
+    assert writes[-1].freed_gb == pytest.approx(held / plan.checks.GB)
+
+
+def test_a_swap_stopped_between_its_renames_is_resumed_not_refused(built):
+    """Its chunks name the staged folder, which a complete record outweighs."""
+    args, paths, calls = built
+    samples = paths["army samples"]
+    staged = rebuild_cache.staged(samples)
+    staged.parent.mkdir(parents=True)
+    samples.rename(staged)
+    made = plan.make_plan(args)
+    assert made.decisions["army samples"].action is Action.RESUME
+    assert made.decisions["army samples"].reason == (
+        f"puts the complete .replacing/{samples.name}/{samples.name} in its place"
+    )
+    args.replace = True
+    assert rebuild.run(args) == 0
+    assert not calls
+    assert plan.make_plan(args).decisions["army samples"].action is Action.REUSE
+
+
+def test_a_linked_output_is_replaced_on_the_disk_its_link_leads_to(built, tmp_path):
+    args, paths, calls = built
+    samples = paths["army samples"]
+    real = tmp_path / "samples-disk" / samples.name
+    real.parent.mkdir()
+    samples.rename(real)
+    samples.symlink_to(real)
+    os.utime(tmp_path / "state-v8/date=unknown/game.hits.parquet", ns=(1, 1))
+    made = plan.make_plan(args)
+    (write, *_) = plan._writes(
+        next(step for step in made.steps if step.name == "army samples"),
+        made.estimates["army samples"],
+        made.decisions["army samples"],
+    )
+    assert write.target == real.parent / ".replacing" / samples.name / samples.name
+    args.replace = True
+    assert rebuild.run(args) == 0
+    assert samples.readlink() == real
+    assert (real / rebuild_cache.MARKER).is_file()
+    assert write.target in calls
+    assert not (real.parent / ".replacing").exists()
+    assert not list(samples.parent.rglob(".replacing"))
+
+
+def test_a_link_to_a_missing_folder_is_refused(built, tmp_path):
+    args, paths, _ = built
+    samples = paths["army samples"]
+    shutil.rmtree(samples)
+    samples.symlink_to(tmp_path / "gone")
+    made = plan.make_plan(args)
+    assert made.decisions["army samples"].action is Action.REFUSE
+    assert (
+        made.decisions["army samples"].reason == f"a link to {tmp_path / 'gone'}, which is missing"
+    )
+    args.replace = True
+    with pytest.raises(ValueError, match="which is missing"):
+        rebuild.run(args)
+    assert not (tmp_path / "gone").exists()
+
+
+def test_a_rerun_refuses_an_output_without_a_record(built, tmp_path):
+    """The rebuild replaces only an output it knows the inputs of."""
+    args, paths, _ = built
+    os.utime(tmp_path / "state-v8/date=unknown/game.hits.parquet", ns=(1, 1))
+    (paths["army samples"] / rebuild_cache.MARKER).unlink()
+    made = plan.make_plan(args)
+    assert made.decisions["army"].action is Action.RUN
+    assert made.decisions["army samples"].action is Action.REFUSE
 
 
 def test_a_moved_step_runs_again_with_everything_after_it(built, tmp_path):
@@ -120,8 +221,8 @@ def test_a_leftover_attempt_resumes_only_when_its_record_matches(built, tmp_path
     rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": record["inputs"]})
     made = plan.make_plan(args)
     assert made.decisions["policy"].action is Action.RESUME
-    # the army table finished from the earlier policy table is in the way
-    assert made.decisions["army"].action is Action.REFUSE
+    # the army table finished from the earlier policy table is built again beside it
+    assert made.decisions["army"].action is Action.RUN
 
     changed = {**record["inputs"], "code": "earlier"}
     rebuild_cache.write_record(work / rebuild_cache.MARKER, {"inputs": changed})
@@ -292,8 +393,10 @@ def test_changed_players_refuse_the_policy_samples(built):
     games = pl.read_parquet(args.sample)
     synthetic.write_clean_games(rebuild.clean.dataset_dir(), games, unclean=[7])
     made = plan.make_plan(args)
-    assert made.decisions["policy samples"].action is Action.REFUSE
-    assert made.decisions["policy samples"].reason == "changed rebuild inputs (selection)"
+    assert made.decisions["policy samples"].action is Action.RUN
+    assert made.decisions["policy samples"].reason.startswith(
+        "changed rebuild inputs (selection): builds in .replacing/"
+    )
     with pytest.raises(ValueError, match="selection"):
         rebuild.run(args)
 
@@ -439,6 +542,25 @@ def test_a_peak_above_the_final_size_counts_only_while_its_step_runs(tmp_path, m
     assert found.detail == "35 GB free at the lowest, during the samples; floor 40 GB"
 
 
+def test_an_old_output_is_freed_only_after_its_step_has_written_everything(tmp_path, monkeypatch):
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    mounted_at(monkeypatch, disk)
+    monkeypatch.setattr(checks.shutil, "disk_usage", lambda path: Usage(0, 0, 100 * GB))
+    host = checks.Host(name="here", disk_stop_gb={str(disk): 40})
+    writes = [
+        checks.Write(step="samples", target=disk / "staged", peak_gb=40, size_gb=40),
+        checks.Write(step="samples", target=disk / "scratch", peak_gb=30, size_gb=0),
+        checks.Write(step="samples", target=disk / "samples", peak_gb=0, size_gb=0, freed_gb=40),
+    ]
+    # the new samples fit, but not with their scratch beside both copies
+    (found,) = checks.disks(writes, host)
+    assert found.problem == (
+        "30 GB free at the lowest, during the samples; floor 40 GB: would fall under the "
+        "floor, 10 GB short"
+    )
+
+
 def test_floors_of_paths_on_one_disk_keep_the_highest(tmp_path, monkeypatch):
     disk = tmp_path / "disk"
     (disk / "home").mkdir(parents=True)
@@ -517,6 +639,14 @@ RECORD_CASES = {
         ),
     ),
     "finished with changed files": ("army", _changed_files),
+    # a record no finish writes, but one a person may
+    "finished with failed games": (
+        "army",
+        lambda output: (
+            _finished(output),
+            (output / "manifest.json").write_text('{"counts": {"failed": 1}}'),
+        ),
+    ),
     "table without its completion record": ("army", _without_completion),
     "unfinished samples": ("army samples", _without_completion),
     "samples with a manifest but no completion record": ("army samples", _with_manifest),
@@ -524,24 +654,33 @@ RECORD_CASES = {
 }
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["in its output", "staged"])
 @pytest.mark.parametrize("case", RECORD_CASES)
-def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case):
-    """`records.decide` repeats the rules of `rebuild_cache.complete` without its writes;
-    this holds the two together, run on copies of one folder."""
+def test_the_plan_judges_a_record_as_the_rebuild_does(tmp_path, case, staged):
+    """`records.decide` repeats the rules of `rebuild_cache.complete` and `swap_in` without
+    their writes; this holds them together, run on copies of one folder, there or where a
+    replacement is staged with no output left."""
     name, make = RECORD_CASES[case]
     for side in ("plan", "rebuild"):
-        make(tmp_path / side / "out")
+        out = tmp_path / side / "out"
+        made_in = rebuild_cache.staged(out) if staged else out
+        made_in.parent.mkdir(parents=True, exist_ok=True)
+        make(made_in)
     step = _written_to(name, tmp_path / "plan" / "out")
     decision = plan.records.decide(step, INPUTS)
     try:
-        # the rebuild builds its tables beside their outputs, its samples in them
-        reused = rebuild_cache.complete(
-            tmp_path / "rebuild" / "out", INPUTS, table=name != "army samples"
-        )
+        # as the run gives it, with --replace
+        target = rebuild_cache.built_in(out, INPUTS, replace=True)
+        reused = rebuild_cache.complete(target, INPUTS, table=name != "army samples")
+        if reused and target != out:
+            rebuild_cache.check_finished(target)
     except ValueError, OSError:
         expected = {Action.REFUSE}
     else:
-        expected = {Action.REUSE} if reused else {Action.RUN, Action.RESUME}
+        if not reused:
+            expected = {Action.RUN, Action.RESUME}
+        else:
+            expected = {Action.RESUME} if target != out else {Action.REUSE}
     assert decision.action in expected
 
 

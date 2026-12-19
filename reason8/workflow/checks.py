@@ -38,12 +38,14 @@ class Check:
 @dataclass(frozen=True, kw_only=True)
 class Write:
     """What a step to run writes on a disk: `peak_gb` at most while it runs, `size_gb` once
-    it is done; None when unknown."""
+    it is done; None when unknown. `freed_gb` is what it removes once done: an old output
+    it replaced."""
 
     step: str
     target: Path
     peak_gb: float | None
     size_gb: float | None
+    freed_gb: float = 0.0
 
 
 def game_versions(content: Path, games: pl.DataFrame) -> Check:
@@ -126,11 +128,15 @@ def disks(writes: list[Write], host: Host | None) -> list[Check]:
             if disk not in lowest or free - write.peak_gb < lowest[disk][0]:
                 lowest[disk] = (free - write.peak_gb, write.step)
             size = write.size_gb if write.size_gb is not None else write.peak_gb
-            left[disk] = free - size
+            left[disk] = free - size + write.freed_gb
     for disk, (free_gb, step) in sorted(lowest.items()):
         floor = floors.get(disk, 0.0)
         detail = f"{free_gb:.0f} GB free at the lowest, during the {step}; floor {floor:.0f} GB"
-        problem = f"{detail}: would fall under the floor" if free_gb < floor else None
+        problem = (
+            f"{detail}: would fall under the floor, {floor - free_gb:.0f} GB short"
+            if free_gb < floor
+            else None
+        )
         checks.append(Check(f"disk {disk}", problem, detail))
     checks.extend(
         Check(f"disk {disk}", f"cannot be checked, disk peak unknown: {', '.join(steps)}")

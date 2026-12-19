@@ -1,6 +1,8 @@
 """Tests for the rebuild of the tables (`reason8.context.rebuild`)."""
 
 import gzip
+import json
+import shutil
 
 import numpy as np
 import polars as pl
@@ -57,6 +59,9 @@ def pipeline(tmp_path, monkeypatch):
         )
         pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(work / "unit_types.parquet")
         (work / "manifest.json").write_text("{}")
+        # as the builders end: the old table goes only once the new one is complete
+        if out.exists():
+            shutil.rmtree(out)
         work.rename(out)
 
     def policy_samples(decisions, policy, inputs, out, workers, **settings):
@@ -66,6 +71,11 @@ def pipeline(tmp_path, monkeypatch):
 
     def army_samples(army, decisions, out, workers, **settings):
         calls[out] = workers
+        # one chunk published as the workers do, recorded against the folder it is in
+        chunk = out / "train" / "part-0"
+        chunk.mkdir(parents=True, exist_ok=True)
+        (chunk / "samples.npz").write_bytes(b"0")
+        rebuild_cache.record_chunk(chunk, destination=chunk)
         (out / "manifest.json").write_text("{}")
 
     monkeypatch.setattr(rebuild.decision_table, "build_table", table)
@@ -74,6 +84,118 @@ def pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(rebuild.policy_samples, "prepare", policy_samples)
     monkeypatch.setattr(rebuild.army_samples, "prepare", army_samples)
     return args, rebuild.names(args.suffix), calls
+
+
+def test_replace_builds_apart_from_what_other_inputs_made_and_swaps_it_in(pipeline, monkeypatch):
+    """With --replace a changed input rebuilds every step after it in a staged folder,
+    which stays as it was until the new one is complete. Without it the rebuild refuses."""
+    args, paths, calls = pipeline
+    assert rebuild.run(args) == 0
+    calls.clear()
+    old = {name: (path / rebuild_cache.MARKER).read_bytes() for name, path in paths.items()}
+    original = rebuild.policy_inputs
+    monkeypatch.setattr(
+        rebuild, "policy_inputs", lambda *given: {**original(*given), "state": "changed"}
+    )
+    with pytest.raises(ValueError, match="changed rebuild inputs"):
+        rebuild.run(args)
+    args.replace = True
+    seen = {}
+
+    def samples_seen_staged(army, decisions, out, workers, **settings):
+        seen["old army samples"] = (paths["army samples"] / rebuild_cache.MARKER).read_bytes()
+        calls[out] = workers
+        (out / "manifest.json").write_text("{}")
+
+    monkeypatch.setattr(rebuild.army_samples, "prepare", samples_seen_staged)
+    assert rebuild.run(args) == 0
+    assert seen["old army samples"] == old["army samples"]
+    assert set(calls) == {
+        rebuild_cache.staged(paths[name])
+        for name in ("policy", "policy samples", "army", "army samples")
+    }
+    for name, path in paths.items():
+        assert (path / rebuild_cache.MARKER).read_bytes() != old[name] or name == "decisions"
+        assert not path.with_name(path.name + ".building").exists()
+    assert not rebuild_cache.staged(paths["policy"]).parent.parent.exists()
+    calls.clear()
+    assert rebuild.run(args) == 0
+    assert not calls
+
+
+def test_a_swap_stopped_between_its_renames_is_finished_by_the_next_rebuild(pipeline):
+    args, paths, calls = pipeline
+    args.replace = True
+    assert rebuild.run(args) == 0
+    samples = paths["army samples"]
+    staged = rebuild_cache.staged(samples)
+    staged.parent.mkdir(parents=True)
+    samples.rename(staged)
+    calls.clear()
+    assert rebuild.run(args) == 0
+    assert not calls
+    assert (samples / rebuild_cache.MARKER).is_file()
+    assert not staged.exists()
+
+
+def test_a_replacement_with_a_failed_game_leaves_the_old_output(pipeline, monkeypatch):
+    """The rebuild refuses a table with failed games before it takes the old one's place."""
+    args, paths, calls = pipeline
+    args.replace = True
+    assert rebuild.run(args) == 0
+    old = (paths["army"] / rebuild_cache.MARKER).read_bytes()
+    built = rebuild.army.build
+
+    def failing(out, *given, **settings):
+        built(out, *given, **settings)
+        (out / "manifest.json").write_text(json.dumps({"counts": {"failed": 1}}))
+
+    monkeypatch.setattr(rebuild.army, "build", failing)
+    original = rebuild.army_inputs
+    monkeypatch.setattr(rebuild, "army_inputs", lambda *given: {**original(*given), "x": "1"})
+    with pytest.raises(ValueError, match="failed"):
+        rebuild.run(args)
+    assert (paths["army"] / rebuild_cache.MARKER).read_bytes() == old
+
+
+def test_a_linked_output_is_replaced_behind_its_link_on_the_disk_it_leads_to(tmp_path):
+    elsewhere, output = tmp_path / "other-disk" / "samples", tmp_path / "data" / "samples"
+    for folder in (elsewhere, output.parent):
+        folder.mkdir(parents=True)
+    (elsewhere / "manifest.json").write_text('{"old": true}')
+    output.symlink_to(elsewhere)
+    built = rebuild_cache.staged(output)
+    assert built == tmp_path / "other-disk" / ".replacing" / "samples" / "samples"
+    built.mkdir(parents=True)
+    (built / "manifest.json").write_text("{}")
+    rebuild_cache.swap_in(built, output)
+    assert output.readlink() == elsewhere
+    assert (elsewhere / "manifest.json").read_text() == "{}"
+    assert not (tmp_path / "other-disk" / ".replacing").exists()
+
+
+def test_a_swap_refuses_a_staged_build_with_failed_games(tmp_path):
+    output, built = tmp_path / "out", rebuild_cache.staged(tmp_path / "out")
+    for folder, manifest in ((output, "{}"), (built, '{"counts": {"failed": 1}}')):
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(manifest)
+    with pytest.raises(ValueError, match="some games failed"):
+        rebuild_cache.swap_in(built, output)
+    assert (output / "manifest.json").read_text() == "{}"
+    assert built.is_dir()
+
+
+def test_an_old_output_left_by_a_stopped_swap_goes_at_the_next_rebuild(pipeline):
+    args, paths, calls = pipeline
+    args.replace = True
+    assert rebuild.run(args) == 0
+    replaced = rebuild_cache.staged(paths["army"]).with_name(paths["army"].name + ".replaced")
+    replaced.mkdir(parents=True)
+    (replaced / "games.parquet").write_text("old rows")
+    calls.clear()
+    assert rebuild.run(args) == 0
+    assert not calls
+    assert not replaced.parent.exists()
 
 
 @pytest.mark.parametrize(("memory", "workers"), [(3 * rebuild.PEAK_GB["decisions"], 3), (1, 1)])

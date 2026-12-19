@@ -25,7 +25,7 @@ from pathlib import Path
 
 import polars as pl
 
-from reason8.context.rebuild_cache import MARKER, fingerprint, read_record, write_record
+from reason8.context.rebuild_cache import MARKER, fingerprint, read_record, staged, write_record
 from reason8.paths import data_dir
 from reason8.workflow import records
 from reason8.workflow.records import Action, Decision
@@ -138,6 +138,9 @@ class Step:
     #: given the recorded and the current fingerprint, why it counts as the same; it
     #: raises `NotTheSame` with what else changed
     still_the_same: Mapping[str, Callable[[str | None, str], str]] = field(default_factory=dict)
+    #: the inputs that are the command's arguments, not what it reads: a step whose output
+    #: was made with other ones is refused, not rebuilt
+    arguments: tuple[str, ...] = ()
     #: what a run of it took, attached by the chain; a step not measured is "unknown"
     measured: Measured = Measured(sources=())
 
@@ -174,6 +177,19 @@ class Step:
     def work(self) -> Path:
         """The folder it writes while it builds."""
         return self.building_in or self.output
+
+    @property
+    def staged(self) -> Path:
+        """Where the rebuild builds the output anew while an output of other inputs stays
+        (`reason8.context.rebuild_cache.built_in`)."""
+        return staged(self.output)
+
+    @property
+    def staged_folders(self) -> tuple[Path, ...]:
+        """What a staged build writes: a table's work folder beside it, then the folder."""
+        if self.building_in is None:
+            return (self.staged,)
+        return (self.staged.with_name(self.staged.name + ".building"), self.staged)
 
     @property
     def shown_command(self) -> str:

@@ -88,7 +88,7 @@ def test_the_plan_notices_a_game_version_changed(built, capsys, tmp_path):
     shutil.rmtree(tmp_path / "bar" / "rapid")
     write_rapid_package(tmp_path / "bar", "Selected", {"units/armcom.lua": b"return {1}"})
     code, out, parts = planned(args, capsys)
-    assert code == 1
+    assert code == 0
     assert "changed rebuild inputs (packages)" in out
     assert parts["unit files of"] == ["read, now in the cache"]
 

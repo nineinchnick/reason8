@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 
 from reason8 import cli
-from reason8.context.rebuild_cache import MARKER, fingerprint
+from reason8.context.rebuild_cache import MARKER, fingerprint, staged
 from reason8.jobs.queue import Job, JobQueue, default_root
 from reason8.openings import clean
 from reason8.paths import data_dir
@@ -99,20 +99,18 @@ def test_only_the_step_out_of_date_runs(built, commands):
 
 
 def test_a_changed_input_runs_its_step_and_those_after_it(built, commands):
+    """Apart from their old outputs, which the rebuild replaces: the run moves nothing aside."""
     args, _, calls = built
     write_state(args.state_dir, "game", game="Selected", tables=("visibility",))
-    assert running(args) == 1  # the old policy table is refused, as the rebuild refuses it
-    assert commands == []
-    for name in ("policy", "policy samples", "army", "army samples"):
-        output = rebuild_output(args, name)
-        output.rename(output.with_name(output.name + ".old"))
     assert running(args) == 0
     assert [command[:2] for command in commands] == [["context", "rebuild"]]
     built_now = set(calls)
     assert rebuild_output(args, "decisions") not in built_now
     assert built_now == {
-        rebuild_output(args, name) for name in ("policy", "policy samples", "army", "army samples")
+        staged(rebuild_output(args, name))
+        for name in ("policy", "policy samples", "army", "army samples")
     }
+    assert set(actions(args).values()) <= {Action.REUSE, Action.NOT_TRACKED}
 
 
 def rebuild_output(args, name):
