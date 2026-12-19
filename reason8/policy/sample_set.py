@@ -2,10 +2,12 @@
 
 Games re-simulated after a full rebuild are built as a folder of their own and read
 alongside the earlier ones, numbered as they are with what is new appended
-(`reason8.policy.samples.extend_numbering`). Several folders are read as one set only
-when they hold the same kind of samples, every index of a sample means the same in the
-folder whose numbering the set reads with, and each game is in one folder, in the split
-its match id gives it.
+(`reason8.policy.samples.extend_numbering`). The looks at idle units are a folder of their
+own too (`reason8.policy.samples.LOOK_ROWS`), read beside the folders of every step of the
+same games. Several folders are read as one set only when they hold the same kind of
+samples, every index of a sample means the same in the folder whose numbering the set
+reads with, and each game is in one folder of each kind of rows, in the split its match
+id gives it.
 """
 
 from __future__ import annotations
@@ -21,7 +23,13 @@ import numpy as np
 
 from reason8.openings.dataset import split_of
 from reason8.policy import network
-from reason8.policy.samples import APPENDED_NUMBERINGS, Inputs, numbering_difference
+from reason8.policy.samples import (
+    ALL_ROWS,
+    APPENDED_NUMBERINGS,
+    LOOK_ROWS,
+    Inputs,
+    numbering_difference,
+)
 
 #: What the folders of a set must agree on besides their numberings: the samples' format,
 #: the definition of the inputs and answers, the state the samples were made from and how
@@ -38,6 +46,11 @@ class SampleSet:
     folders: tuple[Path, ...]
     numbered_by: Path
     manifest: Mapping[str, Any]
+
+    @property
+    def has_looks(self) -> bool:
+        """Whether the set holds looks at idle units (`reason8.policy.looks`)."""
+        return any(rows_of(folder) == LOOK_ROWS for folder in self.folders)
 
     @property
     def name(self) -> str:
@@ -67,12 +80,29 @@ def open_set(folders: Path | Sequence[Path]) -> SampleSet:
     if repeated:
         raise ValueError(f"sample folders given more than once: {', '.join(map(str, repeated))}")
     manifests = [json.loads((folder / "manifest.json").read_text()) for folder in folders]
+    if all(manifest.get("rows", ALL_ROWS) == LOOK_ROWS for manifest in manifests):
+        raise ValueError(
+            f"only looks at idle units in {', '.join(map(str, folders))}: "
+            "they are read beside a folder of every step"
+        )
     if len(folders) == 1:
         return SampleSet(folders=folders, numbered_by=folders[0], manifest=manifests[0])
-    longest = max(range(len(folders)), key=lambda position: _numbered(manifests[position]))
+    # numbered by a folder of every step, whose manifest a training reads
+    longest = max(
+        range(len(folders)),
+        key=lambda position: (
+            _numbered(manifests[position]),
+            manifests[position].get("rows", ALL_ROWS) == ALL_ROWS,
+        ),
+    )
     check_same_samples(folders, manifests, longest)
     check_games(folders)
     return SampleSet(folders=folders, numbered_by=folders[longest], manifest=manifests[longest])
+
+
+def rows_of(folder: Path) -> str:
+    """What a sample folder holds (`reason8.policy.samples.ROWS`)."""
+    return json.loads((folder / "manifest.json").read_text()).get("rows", ALL_ROWS)
 
 
 def parts_of(directory: Path, split: str) -> list[Path]:
@@ -101,16 +131,18 @@ def check_same_samples(
 
 
 def check_games(folders: Sequence[Path]) -> None:
-    """Each game in one folder only, and in the split its match id gives it, so that a later
-    folder can neither repeat a game nor move one between training and the held-out games."""
-    folder_of: dict[int, Path] = {}
+    """Each game in one folder of each kind of rows only, and in the split its match id
+    gives it, so that a later folder can neither repeat a game nor move one between
+    training and the held-out games."""
+    folder_of: dict[str, dict[int, Path]] = {}
     for folder in folders:
+        of_rows = folder_of.setdefault(rows_of(folder), {})
         for split in SPLITS:
             if not (folder / split).is_dir():
                 continue
             for part in parts_of(folder, split):
                 for match_id in _match_ids(part):
-                    _check_game(match_id, split, folder, part, folder_of)
+                    _check_game(match_id, split, folder, part, of_rows)
 
 
 def _check_game(

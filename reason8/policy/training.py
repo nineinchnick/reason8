@@ -39,7 +39,7 @@ from torch.nn import functional
 
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
-from reason8.policy.sample_set import check_model_numbering, numbering_hash, open_set
+from reason8.policy.sample_set import check_model_numbering, numbering_hash, open_set, rows_of
 
 VECTOR = [*samples.VECTOR_ARRAYS, "mask"]
 STRATEGY = ["strategy_opening", "strategy_factories", "strategy_roles", "strategy_known"]
@@ -250,11 +250,18 @@ def array_names(
 
 class ArmRows:
     """What an arm changes in the samples it reads (`ArmSettings`): without ``stay_idle``
-    the checkpoints are left out, without ``reclaim_unit`` it is answered as ``reclaim``."""
+    the checkpoints are left out, without ``reclaim_unit`` it is answered as ``reclaim``.
+    Beside looks at idle units (`looks`) the checkpoints are left out too: the looks teach
+    "leave it" in their place."""
 
-    def __init__(self, arm: ArmSettings, manifest: Mapping[str, Any]) -> None:
+    def __init__(
+        self, arm: ArmSettings, manifest: Mapping[str, Any], *, looks: bool = False
+    ) -> None:
         answers = manifest["inputs"]["answers"]
+        if looks and not arm.leave_apart:
+            raise ValueError("looks at idle units teach a policy that leaves units apart only")
         self.arm = arm
+        self.looks = looks
         self.stay = answers.index("stay_idle") if "stay_idle" in answers else None
         self.reclaim_unit = (
             answers.index(samples.RECLAIM_UNIT_ANSWER)
@@ -265,7 +272,7 @@ class ArmRows:
 
     def kept(self, orders_what: np.ndarray) -> np.ndarray:
         """Which samples, by their orders' answers, the arm learns from."""
-        if self.arm.stay or self.stay is None:
+        if (self.arm.stay and not self.looks) or self.stay is None:
             return np.ones(orders_what.shape[0], bool)
         return np.asarray(orders_what[:, 0]) != self.stay
 
@@ -352,18 +359,27 @@ class PinnedBatchPool:
         return out
 
 
+#: Arrays a part may lack, and what fills them then: a sample weighs one, and a part of
+#: every step holds no look at an idle unit.
+FILLED = {
+    "sample_weight": (1.0, np.float32),
+    samples.LOOK_LEFT: (samples.NOT_A_LOOK, np.int8),
+}
+
+
 def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndarray]:
     def load_one(part: Path) -> dict[str, np.ndarray]:
         arrays: dict[str, np.ndarray] = {}
         for name in names:
             path = part / f"{name}.npy"
-            if name == "sample_weight" and not path.is_file():
+            if name in FILLED and not path.is_file():
                 continue
             array = np.load(path)
             arrays[name] = array.astype(np.int32) if array.dtype == np.uint16 else array
-        if "sample_weight" in names and "sample_weight" not in arrays:
-            count = len(next(iter(arrays.values())))
-            arrays["sample_weight"] = np.ones(count, dtype=np.float32)
+        count = len(next(iter(arrays.values())))
+        for name, (value, dtype) in FILLED.items():
+            if name in names and name not in arrays:
+                arrays[name] = np.full(count, value, dtype=dtype)
         return arrays
 
     if len(parts) > 1:
@@ -604,9 +620,17 @@ def losses(
             leave_weights = (
                 sample_weight.float() if leave_weights is None else leave_weights * sample_weight
             )
-        found["leave"] = _binary_cross_entropy(
-            out["leave"], left.float(), valid[:, 0], leave_weights
-        )
+        look_left = batch.get(samples.LOOK_LEFT)
+        if look_left is None:
+            found["leave"] = _binary_cross_entropy(
+                out["leave"], left.float(), valid[:, 0], leave_weights
+            )
+        else:
+            # beside looks at idle units only they teach it: a look asks whether the
+            # player leaves the unit until the next look (reason8.policy.looks)
+            found["leave"] = _binary_cross_entropy(
+                out["leave"], (look_left == 1).float(), look_left >= 0, leave_weights
+            )
         valid = valid & ~left.unsqueeze(1)
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
@@ -852,12 +876,19 @@ def train(
         wanted = math.ceil(config.training_games / samples.GAMES_PER_CHUNK)
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
     all_validation_parts = sample_set.parts("validation")
-    validation_parts = all_validation_parts[
-        :: max(1, len(all_validation_parts) // config.validation_parts)
-    ][: config.validation_parts]
+    # as many parts of each kind of rows, so that the looks' leave is validated too
+    validation_parts = [
+        part
+        for parts in _by_rows(all_validation_parts)
+        for part in parts[:: max(1, len(parts) // config.validation_parts)][
+            : config.validation_parts
+        ]
+    ]
     arm = arm_settings(config.arm, manifest)
-    arm_rows = ArmRows(arm, manifest)
+    arm_rows = ArmRows(arm, manifest, looks=sample_set.has_looks)
     names = array_names(config.use_entities, config.use_strategy, arm)
+    if sample_set.has_looks:
+        names = [*names, samples.LOOK_LEFT]
     train_samples = sum(
         int(arm_rows.kept(np.load(part / "orders_what.npy", mmap_mode="r")).sum())
         for part in train_parts
@@ -895,6 +926,7 @@ def train(
             use_action_weights=config.action_weights,
             objectives_path=objectives_path,
             train_parts=train_parts,
+            leave_from_looks=sample_set.has_looks,
         )
         log(
             f"{config.name}: sample weighting enabled "
@@ -1174,3 +1206,14 @@ def load(path: Path, device: torch.device) -> tuple[network.Policy, dict[str, An
     model = network.Policy(network.Shape.from_json(document["shape"]))
     model.load_state_dict(document["state"])
     return model.to(device).eval(), document
+
+
+def _by_rows(parts: Sequence[Path]) -> list[list[Path]]:
+    """`parts` by what their folders hold (`reason8.policy.samples.ROWS`), every step
+    first, each in its order."""
+    kinds = {folder: rows_of(folder) for folder in {part.parent.parent for part in parts}}
+    return [
+        found
+        for rows in samples.ROWS
+        if (found := [part for part in parts if kinds[part.parent.parent] == rows])
+    ]

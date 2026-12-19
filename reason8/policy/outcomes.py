@@ -28,6 +28,7 @@ import polars as pl
 
 from reason8.paths import data_dir
 from reason8.policy import samples
+from reason8.policy.samples import LOOK_LEFT, NOT_A_LOOK
 
 #: Game minutes sampled from ``minutes.parquet`` for player performance scoring.
 OUTCOME_MINUTES = (10, 15)
@@ -330,9 +331,11 @@ class SampleWeighter:
         use_action_weights: bool = False,
         objectives_path: Path | None = None,
         train_parts: Sequence[Path] | None = None,
+        leave_from_looks: bool = False,
     ) -> None:
         self.use_outcome_weights = use_outcome_weights
         self.use_action_weights = use_action_weights
+        self.leave_from_looks = leave_from_looks
         self.objectives_path = objectives_path or objectives_dir()
         self.outcome_table: OutcomeTable | None = None
         self.answer_weights: np.ndarray | None = None
@@ -366,8 +369,15 @@ class SampleWeighter:
             needed.extend(["clicked", "builder_kind"])
         return needed
 
+    def _leave_taught(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
+        """The samples whose "leave it" yes or no the training learns: the looks at idle
+        units when it reads them (`reason8.policy.looks`), else every first order."""
+        if self.leave_from_looks:
+            return group[LOOK_LEFT] >= 0
+        return group["orders_what"][:, 0] >= 0
+
     def _raw_leave_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
-        valid = group["orders_what"][:, 0] >= 0
+        valid = self._leave_taught(group)
         weights = np.ones(len(valid), dtype=np.float32)
         if self.use_outcome_weights and self.outcome_table is not None:
             weights = self.outcome_table.lookup(group["match_id"], group["player_slot"])
@@ -415,11 +425,18 @@ class SampleWeighter:
         arrays_needed = ["orders_what", *self.required_arrays()]
         for part in parts:
             group = {name: np.load(part / f"{name}.npy") for name in arrays_needed}
+            if self.leave_from_looks:
+                looks_path = part / f"{LOOK_LEFT}.npy"
+                group[LOOK_LEFT] = (
+                    np.load(looks_path)
+                    if looks_path.is_file()
+                    else np.full(len(group["orders_what"]), NOT_A_LOOK, np.int8)
+                )
             raw = self._raw_weights(group)
             total_sum += float(raw.sum(dtype=np.float64))
             total_count += int((group["orders_what"] >= 0).sum())
             leave_sum += float(self._raw_leave_weights(group).sum(dtype=np.float64))
-            leave_count += int((group["orders_what"][:, 0] >= 0).sum())
+            leave_count += int(self._leave_taught(group).sum())
         self.combined_scale = total_sum / max(total_count, 1) if total_count > 0 else 1.0
         self.leave_scale = leave_sum / leave_count if leave_sum > 0.0 else 1.0
 
