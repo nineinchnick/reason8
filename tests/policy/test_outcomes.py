@@ -499,3 +499,8 @@ def test_command_parses_finetune_flags():
     assert args.outcome_weights is True
     assert args.action_weights is True
     assert args.objectives_dir == Path("/tmp/objectives")
+
+
+def test_reclaiming_an_own_building_is_classified_as_a_job():
+    classified = outcomes.classify_answers([samples.RECLAIM_UNIT_ANSWER, "assist"])
+    assert [answer.bucket for answer in classified] == ["job", "job"]
