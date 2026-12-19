@@ -13,6 +13,9 @@
 # own options (a sanitizer's, say) come before the ones the tests are always
 # compiled with. The programs are left in <work dir>.
 #
+# Set TEST_RECOIL_DIR to the absolute path of a staged Linux recoil tree to
+# include tests using the engine headers and BARb's generated Reason8Build.h.
+#
 # --windows is for a compiler that makes Windows programs (MinGW): they are
 # linked statically, and run only where Windows programs run (WSL).
 set -euo pipefail
@@ -74,6 +77,7 @@ cmake_args=(
 	"-DCMAKE_CXX_COMPILER=$cxx"
 	"-DNATIVE_DIR=$here"
 	"-DJSON_LIB=$json_lib"
+	"-DRECOIL_DIR=${TEST_RECOIL_DIR:-}"
 	"-DORT_INCLUDE=$ort_dir/include"
 	"-DOUTPUT_DIR=$work_dir"
 	"-DFIXTURE_ROOT=$fixture_root"

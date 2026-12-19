@@ -92,7 +92,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/library-sources
       - uses: ./.github/actions/library-ccache
-      - run: JOBS=$(nproc) ai/native/build.sh ~/native
+      - name: Build and test with the engine headers
+        run: TEST_RECOIL_DIR=~/native/recoil JOBS=$(nproc) ai/native/build.sh ~/native
       - run: ccache --show-stats
       - run: cat ~/native/reason8_library.json
 

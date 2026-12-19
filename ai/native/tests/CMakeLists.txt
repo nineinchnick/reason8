@@ -5,6 +5,7 @@ include(CTest)
 
 set(NATIVE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." CACHE PATH "ai/native source directory")
 set(JSON_LIB "" CACHE PATH "BARb src/lib directory holding json/jsoncpp.cpp")
+set(RECOIL_DIR "" CACHE PATH "Optional Recoil tree with the generated BARb build header")
 set(ORT_INCLUDE "" CACHE PATH "ONNX Runtime include directory")
 set(OUTPUT_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "Directory for test executables")
 set(FIXTURE_ROOT "" CACHE STRING "Model fixture directory as seen by the test executables")
@@ -68,6 +69,20 @@ add_native_test(
 add_native_test(test_army_state USES_JSON)
 add_native_test(test_enemy_sightings USES_JSON)
 add_native_test(test_team_pings USES_JSON)
+
+if(RECOIL_DIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	function(add_engine_test target)
+		add_native_test(${target} ${ARGN})
+		target_include_directories(${target} SYSTEM PRIVATE
+			"${RECOIL_DIR}/rts"
+			"${RECOIL_DIR}/AI/Skirmish/BARb/src"
+		)
+	endfunction()
+
+	add_engine_test(test_governor SOURCES "${NATIVE_DIR}/Events.cpp")
+	add_engine_test(test_empty_wait SOURCES "${NATIVE_DIR}/Events.cpp")
+	add_engine_test(test_enemy_units USES_JSON)
+endif()
 
 # Prebuilt libonnxruntime.so manages its own arena/threads and can crash LSan's
 # stop-the-world leak scan at exit; keep ASan memory checks and UBSan active.
