@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import polars as pl
 import pytest
@@ -123,6 +124,42 @@ def started(out, names):
     games = [out.parent / name / "stock" / "seed" for name in names]
     screen0._start(out, games, NO_WEAPONS, pl.DataFrame({"weapon_def": [], "deaths": []}))
     return json.loads((out / screen0.MANIFEST).read_text())["games"]
+
+
+def test_resuming_skips_a_game_only_when_every_result_is_present(tmp_path, monkeypatch):
+    out = tmp_path / "run"
+    game = tmp_path / "a" / "stock" / "seed"
+    folders = (
+        "steps",
+        "missions",
+        "deaths",
+        "state",
+        "reference",
+        "death_rules",
+        "chains",
+        "threats",
+    )
+    results = screen0.GameResults(
+        **{folder: pl.DataFrame({"source": [folder]}) for folder in folders}
+    )
+    score = Mock(return_value=results)
+    monkeypatch.setattr(screen0, "_score_game", score)
+
+    def resume():
+        screen0._write_game(out, game, KINDS, None, NO_WEAPONS, tmp_path)
+
+    resume()
+    resume()
+    score.assert_called_once()
+    assert {path.name for path in out.iterdir()} == set(folders)
+    for folder in folders:
+        path = out / folder / "a-seed.parquet"
+        assert pl.read_parquet(path).to_dicts() == [{"source": folder, "game": "a-seed"}]
+        path.unlink()
+        score.reset_mock()
+        resume()
+        score.assert_called_once()
+        assert path.is_file()
 
 
 def test_a_run_with_other_games_keeps_the_files_and_reports_only_its_games(tmp_path):
