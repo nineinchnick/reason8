@@ -29,27 +29,32 @@ def random_moments(batch=3):
     return inputs, on_map
 
 
-def test_every_horizon_holds_the_destinations_at_the_most_likely_target():
+def test_every_horizon_holds_the_destinations_averaged_over_the_likeliest_targets():
     model = small_orders()
     inputs, on_map = random_moments()
     with torch.no_grad():
         shares, _ = export.DestinationsAsShares(model).forward_read(inputs, on_map)
-        _, plans, destinations = model(inputs, on_map)
-        # a target other than the most likely one, on the map, gives other destinations
-        other_cells = torch.stack(
-            [
-                cells[cells != plans[row].argmax()][0]
-                for row, cells in enumerate(on_map.nonzero()[:, 1].split(on_map.sum(1).tolist()))
-            ]
-        )
-        other = model.destinations_at(model.read(inputs), other_cells, on_map)
+        features = model.read(inputs)
+        _, plans = model.when_and_plan(features, on_map)
+        expected = torch.zeros(3, model.placed_classes, general.CELLS)
+        likeliest = []
+        for row in range(3):
+            order = sorted(range(general.CELLS), key=lambda cell: -float(plans[row, cell]))
+            cells = order[: export.TARGETS]
+            likeliest.append(cells[0])
+            probabilities = plans[row, cells].exp() / plans[row, cells].exp().sum()
+            for cell, probability in zip(cells, probabilities, strict=True):
+                at = model.destinations_at(
+                    features[row : row + 1], torch.tensor([cell]), on_map[row : row + 1]
+                )
+                expected[row] += probability * at[0].exp()
+        single = model.destinations_at(features, torch.tensor(likeliest), on_map).exp()
     assert shares.shape == (3, model.placed_classes, len(general.HORIZONS) - 1, general.CELLS)
+    placed = on_map[:, None].expand_as(expected)
     for horizon in range(shares.shape[2]):
-        torch.testing.assert_close(shares[:, :, horizon], destinations, rtol=0, atol=0)
-    assert not torch.allclose(
-        destinations[on_map[:, None].expand_as(destinations)],
-        other[on_map[:, None].expand_as(other)],
-    )
+        torch.testing.assert_close(shares[:, :, horizon].exp()[placed], expected[placed])
+    # the single likeliest target's destinations, the first screen's reading, differ
+    assert (shares[:, :, 0].exp()[placed] - single[placed]).abs().max() > 1e-3
 
 
 def test_a_zeroed_tick_gives_the_answer_without_a_tick_whatever_the_library_sets():
@@ -152,11 +157,13 @@ def test_a_saved_network_without_heading_plays_its_tick_free_answer_from_the_man
     without_tick = inputs.clone()
     without_tick[:, general.CHANNELS.index("tick")] = 0
     with torch.no_grad():
-        _, _, expected = trained(without_tick, on_map)
+        expected, _ = export.DestinationsAsShares(trained).forward_read(
+            without_tick.index_select(1, trained.channel_index), on_map
+        )
     mask = on_map.numpy()[:, None, :].repeat(trained.placed_classes, 1)
     for horizon in range(log_shares.shape[2]):
         assert shares_export.difference(
-            log_shares[:, :, horizon][mask], expected.numpy()[mask]
+            log_shares[:, :, horizon][mask], expected[:, :, horizon].numpy()[mask]
         ) <= (shares_export.TOLERANCE)
 
 

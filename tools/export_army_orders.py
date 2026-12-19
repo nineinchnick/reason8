@@ -9,9 +9,11 @@
 destinations in games before the library plays its own answers. It is a screen, never
 the shipped reading:
 
-- the network's ``destinations`` at its main target's most likely cell take the place
-  of the shares 60 s ahead, in every horizon, so the library's matching places the
-  units by them;
+- the network's ``destinations``, averaged over its `TARGETS` likeliest main targets
+  weighted by their probabilities, take the place of the shares 60 s ahead, in every
+  horizon, so the library's matching places the units by them. The destinations at the
+  single likeliest target alone hold the army where it stands: that target is often
+  where it already is;
 - the ``when`` answer is ignored: the library decides at its ticks and events, as it
   does for a share network;
 - the ``tick`` channel's weights are zeroed. The network trained on steps, at which
@@ -38,12 +40,16 @@ from tools import army_general_train
 from tools import export_army_general as shares_export
 
 VECTOR_MOMENTS = 6
+#: The main targets whose destinations are averaged: on held-out steps the eight likeliest
+#: hold 93% of the target's probability.
+TARGETS = 8
 
 
 class DestinationsAsShares(nn.Module):
-    """An `ArmyOrders` network's destinations at its main target's most likely cell, in
-    the layout of a share network's log-shares: batch x classes x later horizons x
-    `general.CELLS`, the same destinations in every horizon."""
+    """An `ArmyOrders` network's destinations averaged over its `TARGETS` likeliest main
+    targets, weighted by their probabilities among them, in the layout of a share
+    network's log-shares: batch x classes x later horizons x `general.CELLS`, the same
+    destinations in every horizon."""
 
     def __init__(self, model: general.ArmyOrders) -> None:
         super().__init__()
@@ -57,7 +63,20 @@ class DestinationsAsShares(nn.Module):
     def forward_read(self, inputs: torch.Tensor, on_map: torch.Tensor) -> tuple[torch.Tensor, None]:
         features = self.model.read(inputs)
         _, plans = self.model.when_and_plan(features, on_map)
-        destinations = self.model.destinations_at(features, plans.argmax(1), on_map)
+        likeliest = plans.topk(TARGETS, dim=1)
+        weights = torch.softmax(likeliest.values, dim=1)
+        shares = sum(
+            weights[:, target, None, None]
+            * self.model.destinations_at(features, likeliest.indices[:, target], on_map).exp()
+            for target in range(TARGETS)
+        )
+        # summed as shares, not log-shares: a log-sum of cells off the map, minus infinity
+        # in every term, is not a number in the exported graph
+        destinations = torch.where(
+            on_map[:, None, :],
+            shares.clamp_min(torch.finfo(shares.dtype).tiny).log(),
+            torch.tensor(float("-inf"), dtype=shares.dtype),
+        )
         return destinations[:, :, None, :].repeat(1, 1, len(general.HORIZONS) - 1, 1), None
 
 
@@ -124,7 +143,7 @@ def export_shares(out: Path, run: Path, packed: Path, games: Path) -> None:
             },
             "screen": {
                 "of": "army orders",
-                "reading": "destinations at the main target's most likely cell",
+                "reading": f"destinations averaged over the {TARGETS} likeliest main targets",
                 "ignored": ["when"],
                 "zeroed_channels": ["tick"] if "tick" in model.channels else [],
             },
