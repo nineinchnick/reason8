@@ -30,7 +30,9 @@ import shutil
 import tempfile
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from queue import SimpleQueue
 
 from reason8.headless import run as headless_run
 from reason8.headless import setup, tables
@@ -156,13 +158,37 @@ def run(args: argparse.Namespace) -> int:
         settings=tuple(args.set),
     )
 
+    # Keep reporting completed games while the next download blocks.
+    finished: SimpleQueue[tuple[Path, Future | dict] | None] = SimpleQueue()
     ok = True
+    with ThreadPoolExecutor(max_workers=1) as producer:
+        submission = producer.submit(_submit_replays, args, replays, options, finished)
+        submission.add_done_callback(lambda _: finished.put(None))
+        while (item := finished.get()) is not None:
+            replay, outcome = item
+            try:
+                result = outcome.result() if isinstance(outcome, Future) else outcome
+            except (Exception, SystemExit) as error:
+                result = {
+                    "target": replay.name,
+                    "ok": False,
+                    "error": f"{type(error).__name__}: {error}",
+                }
+            if not result["ok"]:
+                ok = False
+            print(json.dumps(result), flush=True)
+        submission.result()
+    return 0 if ok else 1
 
-    def finished(future: Future) -> None:
-        nonlocal ok
-        result = future.result()
-        ok = ok and result["ok"]
-        print(json.dumps(result), flush=True)
+
+def _submit_replays(
+    args: argparse.Namespace,
+    replays: list[Path],
+    options: PlayOptions,
+    finished: SimpleQueue[tuple[Path, Future | dict] | None],
+) -> None:
+    def report(replay: Path, future: Future) -> None:
+        finished.put((replay, future))
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         for replay in replays:
@@ -171,23 +197,22 @@ def run(args: argparse.Namespace) -> int:
                 needs_tables = target.exists() and not tables.converted(target)
                 if needs_tables:
                     tables.convert(target)
-                print(
-                    json.dumps(
+                finished.put(
+                    (
+                        replay,
                         {
                             "target": replay.name,
                             "ok": True,
                             "skipped": True,
                             "converted": needs_tables,
-                        }
-                    ),
-                    flush=True,
+                        },
+                    )
                 )
                 continue
             failed = [] if args.no_fetch else fetch_content(args.data_dir, replay)
             if failed:
-                ok = False
-                print(json.dumps({"target": replay.name, "ok": False, "missing": failed}))
+                finished.put((replay, {"target": replay.name, "ok": False, "missing": failed}))
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            pool.submit(play, replay.resolve(), target, options).add_done_callback(finished)
-    return 0 if ok else 1
+            future = pool.submit(play, replay.resolve(), target, options)
+            future.add_done_callback(partial(report, replay))
