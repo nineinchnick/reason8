@@ -56,8 +56,14 @@ each version would be another full copy, three times the space for the three. Th
 newest one holds every file's full contents: it stands on its own, and a pull makes a complete
 cache that needs no earlier version and shares no space with one.
 
+For a versioned directory, sync copies the root manifest only after every payload transfer
+succeeds. A filtered sync leaves that manifest alone. Once the destination has a manifest,
+sync can repair a copy of that build. A small record in ``.sync/``, outside the data being
+copied, binds an unfinished version to its source manifest before any files move. This keeps
+two writers or a later retry from combining different builds under one manifest.
+
 A file is copied when the other side doesn't have it or has it with a different size; nothing is
-ever deleted on either side. All the copies of a run share one pool of ``--jobs`` threads, which
+ever deleted on either side. Each transfer phase uses one pool of ``--jobs`` threads, which
 also send the parts of large files (S3 multipart transfers); a file whose transfer was
 interrupted is missing on the other side and is copied again, whole, by the next run. Other
 files in these directories (``.part`` and ``.tmp`` files, hidden files, leftovers of earlier
@@ -75,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import re
 import sys
@@ -84,6 +91,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 
 from reason8.data import download, storage
 from reason8.data.storage import Bucket
@@ -185,6 +193,10 @@ class Area:
     #: ``None`` for the one directory of the area's name.
     families: Callable[[], tuple[str, ...]] | None = None
     referenced_files: Callable[[Iterable[str], Callable[[str], bytes]], set[str]] | None = None
+
+    @property
+    def completion_marker(self) -> str | None:
+        return COMPLETE_MARKER if self.families else None
 
 
 def model_payloads(paths: Iterable[str], read: Callable[[str], bytes]) -> set[str]:
@@ -390,14 +402,17 @@ def sync_area(
 ) -> SyncSummary:
     """Copy one area between the data directory and the bucket in ``direction``.
 
-    Raises `LayoutError` when either side still has data files outside the date partitions.
+    Raises `LayoutError` for misplaced partitions or changes to a published version.
     """
     if direction not in (PUSH, PULL):
         raise ValueError(f"direction must be {PUSH!r} or {PULL!r}, not {direction!r}")
     area = find_area(area_name)
     root = data_directory or data_dir()
     summary = SyncSummary()
-    to_copy: list[tuple[str, int]] = []  # paths relative to the data directory, sizes
+    marker = area.completion_marker
+    selected = match is not None or since is not None or until is not None
+    payloads: list[tuple[str, int]] = []
+    manifests: list[tuple[str, int]] = []
     for directory in area_directories(area_name, area, direction, root, bucket, log):
         local_sizes = local_files(root / directory)
         bucket_sizes = bucket.list_files(directory)
@@ -421,27 +436,128 @@ def sync_area(
         paths = sorted(
             path
             for path in source_sizes
-            if is_data_file(path, area, match, since, until, referenced=path in referenced)
+            if not (selected and path == marker)
+            and is_data_file(path, area, match, since, until, referenced=path in referenced)
         )
+        if marker is not None and not selected:
+            # Readers discover complete shards by listing the split directory.
+            # Publishing over an extra shard would include it in training.
+            for path in sorted(destination_sizes.keys() - source_sizes.keys()):
+                if is_data_file(path, area):
+                    raise LayoutError(
+                        f"cannot {direction} {directory}: destination has extra file {path}"
+                    )
+        if marker is not None and paths:
+            destination_sizes = reusable_version_files(
+                directory,
+                marker,
+                bucket=bucket,
+                root=root,
+                direction=direction,
+                destination=destination_sizes,
+                dry_run=dry_run,
+            )
         changed = [path for path in paths if destination_sizes.get(path) != source_sizes[path]]
         summary.files += len(paths)
         summary.already_there += len(paths) - len(changed)
-        to_copy += [(f"{directory}/{path}", source_sizes[path]) for path in changed]
-    summary.copied = len(to_copy)
-    summary.bytes = sum(size for _, size in to_copy)
+        for path in changed:
+            batch = manifests if path == marker else payloads
+            batch.append((f"{directory}/{path}", source_sizes[path]))
 
-    if dry_run:
-        for relative_path, size in to_copy:
-            log(f"would {direction} {relative_path} ({size / 1e6:.2f} MB)")
-    else:
-        copy_files(bucket, to_copy, direction, root, jobs, log)
+    for batch in (payloads, manifests):
+        if not batch:
+            continue
+        summary.copied += len(batch)
+        summary.bytes += sum(size for _, size in batch)
+        if dry_run:
+            for relative_path, size in batch:
+                log(f"would {direction} {relative_path} ({size / 1e6:.2f} MB)")
+            continue
+        copy_files(bucket, batch, direction, root, jobs, log)
 
-    selected = match is not None or since is not None or until is not None
     for name, merge in area.merged_files.items() if not selected else ():
         if merge_file(bucket, area_name, name, merge, direction, root / area_name, dry_run):
             summary.merged.append(name)
             log(f"{'would merge' if dry_run else 'merged'} {area_name}/{name} ({direction})")
     return summary
+
+
+def reusable_version_files(
+    directory: str,
+    marker: str,
+    *,
+    bucket: Bucket,
+    root: Path,
+    direction: str,
+    destination: dict[str, int],
+    dry_run: bool,
+) -> dict[str, int]:
+    manifest = source_reader(bucket, direction, root, directory)(marker)
+    if marker in destination:
+        other = PULL if direction == PUSH else PUSH
+        if source_reader(bucket, other, root, directory)(marker) == manifest:
+            return destination
+    else:
+        digest = hashlib.sha256(manifest).hexdigest().encode()
+        # Files left by an older sync without a manifest have no known source.
+        # Keep recopying them through retries until we publish this build.
+        refresh = b"refresh " + digest
+        reservation = reserve_version(
+            directory,
+            refresh if destination else digest,
+            bucket=bucket,
+            root=root,
+            direction=direction,
+            dry_run=dry_run,
+        )
+        if reservation == digest:
+            return destination
+        if reservation == refresh:
+            return {}
+    side = BUCKET_SIDE if direction == PUSH else LOCAL_SIDE
+    raise LayoutError(
+        f"cannot {direction} {directory}: the {side} has a different build of this version"
+    )
+
+
+def reserve_version(
+    directory: str,
+    value: bytes,
+    *,
+    bucket: Bucket,
+    root: Path,
+    direction: str,
+    dry_run: bool,
+) -> bytes:
+    # Keep the reservation outside the directory whose contents the rebuild hashes.
+    record = f".sync/{directory}.sha256"
+    if direction == PUSH:
+        if not dry_run and bucket.write_once(record, value):
+            return value
+        existing = bucket.read(record)
+        if existing is None:
+            if dry_run:
+                return value
+            raise FileNotFoundError(f"missing sync reservation {record} in the bucket")
+        return existing
+    target = root / record
+    if dry_run:
+        return target.read_bytes() if target.exists() else value
+    if reserve_local(target, value):
+        return value
+    return target.read_bytes()
+
+
+def reserve_local(target: Path, digest: bytes) -> bool:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as temporary:
+        temporary.write(digest)
+        temporary.close()
+        try:
+            target.hardlink_to(temporary.name)
+        except FileExistsError:
+            return False
+    return True
 
 
 def source_reader(

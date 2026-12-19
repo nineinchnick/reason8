@@ -57,6 +57,13 @@ working copy that can be rebuilt from it.
   they go only when named, and then only the newest complete version of each:
   sample caches hard-link the arrays they share with earlier versions, and S3
   would store each version as a full copy.
+- A version of a dataset or sample cache identifies one build. Before copying
+  files, sync reserves the version for the source manifest. The destination
+  keeps that record under `.sync/`, outside the tables that rebuilds check.
+  Only a full transfer publishes the root manifest, after all its files
+  arrive. A retry with the same manifest can repair missing or truncated
+  files. If the manifests differ, sync stops to keep the two builds separate.
+  Use a new version for a different build.
 - The bucket is opt-in (`REASON8_S3_URI` or `--s3-uri`), so a fresh clone
   works without AWS. Nothing in it is public, and nothing derived from it is
   published without anonymising it first.
