@@ -31,7 +31,7 @@ from reason8.paths import REPO_ROOT, data_dir
 from reason8.policy import samples as policy_samples
 from reason8.policy.samples import WRITING
 from reason8.replays import tables as replay_tables
-from reason8.workflow import lock_changes, records
+from reason8.workflow import comparison, lock_changes, records
 from reason8.workflow.records import Action, Decision
 from reason8.workflow.steps import Step
 
@@ -76,7 +76,10 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
             fingerprints=lambda: rebuild.decision_inputs(args, sample),
             # other games than those of the table are another table, of another --suffix
             arguments=("sample",),
-            still_the_same={"dependencies": lock_changes.only_gained_packages},
+            still_the_same={
+                "dependencies": lock_changes.only_gained_packages,
+                "code": comparison.same_rows("decisions", outputs["decisions"]),
+            },
         ),
         Step(
             name="policy",
@@ -99,6 +102,7 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
             fingerprints=lambda: rebuild.policy_inputs(
                 outputs["decisions"], args.state_dir, sample
             ),
+            still_the_same={"code": comparison.same_rows("policy", outputs["policy"])},
         ),
         Step(
             name="policy samples",

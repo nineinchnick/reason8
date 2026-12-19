@@ -32,6 +32,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -115,10 +116,17 @@ def rebuild_army(args: argparse.Namespace, log) -> None:
 
 
 def build_decisions(
-    args: argparse.Namespace, paths: dict[str, Path], sample: pl.DataFrame, log
+    args: argparse.Namespace,
+    paths: dict[str, Path],
+    sample: pl.DataFrame,
+    log,
+    *,
+    roles: list[str] | None = None,
 ) -> None:
     """Each step of the rebuild, into `paths` (`names`): it is reused when complete, goes on
-    when stopped, and with ``--replace`` is built apart from an output of other inputs."""
+    when stopped, and with ``--replace`` is built apart from an output of other inputs.
+    `roles`, the unit roles of another table, gives the decision table that table's columns
+    in place of those its own training games would choose."""
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     decisions = paths["decisions"]
     inputs = decision_inputs(args, sample)
@@ -126,6 +134,10 @@ def build_decisions(
     if complete(built, inputs, table=True):
         log(f"{built} is complete")
     else:
+        roles_path = built.with_name(built.name + ".building") / "roles.json"
+        if roles is not None and not roles_path.is_file():
+            # the builder keeps the roles it finds there, as it does when resumed
+            roles_path.write_text(json.dumps(roles))
         workers = workers_for("decisions", args.memory, args.workers)
         log(f"building {built} with {workers} processes")
         decision_table.build_table(
@@ -226,7 +238,11 @@ def build_army_table(args: argparse.Namespace, paths: dict[str, Path], classes: 
     swap_in(built, out)
 
 
-def build_army_samples(args: argparse.Namespace, paths: dict[str, Path], log) -> None:
+def build_army_samples(
+    args: argparse.Namespace, paths: dict[str, Path], log, *, inputs_from: Path | None = None
+) -> None:
+    """The army samples; with `inputs_from`, encoded with the vocabulary of the samples
+    there, as a build of a few of their games compared with them must be."""
     os.environ.setdefault("POLARS_MAX_THREADS", "4")
     decisions, out, cache = paths["decisions"], paths["army"], paths["army samples"]
     inputs = sample_inputs("army samples", out)
@@ -235,6 +251,10 @@ def build_army_samples(args: argparse.Namespace, paths: dict[str, Path], log) ->
         log(f"{built} is complete")
     else:
         _check_samples(built)
+        if inputs_from is not None:
+            # the targets too: samples with an encoding but no targets count as the old 'all'
+            for name in (army_samples.TARGETS_FILE, "inputs.json"):
+                shutil.copyfile(inputs_from / name, built / name)
         workers = workers_for("army samples", args.memory, args.workers)
         log(f"writing {built} with {workers} processes")
         army_samples.prepare(out, decisions, built, workers, log=log)

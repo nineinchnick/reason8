@@ -314,7 +314,14 @@ def _decide(
     for name in in_run:
         step = by_name[name]
         if (before := _rebuilt_before(step, by_name, decisions)) is not None:
-            decisions[name] = records.after_rerun(step, by_name[before].title)
+            decision = records.after_rerun(step, by_name[before].title)
+            if decisions[before].action is Action.COMPARE and decision.action is Action.RUN:
+                decision = Decision(
+                    Action.RUN,
+                    f"{decision.reason}; unless the {by_name[before].title}'s comparison "
+                    "matches, then it is renewed after it",
+                )
+            decisions[name] = decision
             continue
         if refused := step.in_the_way():
             decisions[name] = refused
@@ -394,7 +401,13 @@ def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
 def _checked(step: Step, decision: Decision, decisions: dict[str, Decision]) -> Decision:
     """The checks the step makes besides its records before it is reused, built or goes on,
     given the decisions of the steps before it."""
-    if decision.action not in (Action.REUSE, Action.RENEW, Action.RUN, Action.RESUME):
+    if decision.action not in (
+        Action.REUSE,
+        Action.RENEW,
+        Action.COMPARE,
+        Action.RUN,
+        Action.RESUME,
+    ):
         return decision
     if problem := step.in_the_way_after_record(decision, decisions):
         return Decision(Action.REFUSE, problem)

@@ -134,11 +134,19 @@ order and what each one talks to.
 
 `workflow run`
 : Build what `workflow plan` (same options) finds out of date: renew the
-  records it marks `renew` first, then clean games here, then
-  `context rebuild` as a job of the queue on this host, waited for through
-  pauses (`--in-place` runs it here). Start nothing and exit with 1 when the
-  plan fails a check; say `nothing to do` when everything is built
-  ([workflow](workflows.md#running-a-build)).
+  records it marks `renew` first, compare the steps it marks `compare`, then
+  clean games here, then `context rebuild` as a job of the queue on this host,
+  waited for through pauses (`--in-place` runs it here). Start nothing and
+  exit with 1 when the plan fails a check; say `nothing to do` when everything
+  is built ([workflow](workflows.md#running-a-build)).
+
+`workflow compare`
+: Build the 20 comparison games of `--sample` with the code as it is, through
+  the last table whose code changed since its record (the decision or the
+  policy table), into `data/scratch/workflow-compare/`, and write for each
+  such table whether the stored one holds the same rows of them, in
+  `data/cache/workflow-compare/`. `workflow run` starts it and plans again
+  from the verdicts ([workflow](workflows.md#planning-a-build)).
 
 `context queues`
 : Count how many of the units the policy and army tables give an order took it

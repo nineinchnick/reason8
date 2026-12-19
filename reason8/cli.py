@@ -278,6 +278,12 @@ COMMANDS: list[Command | tuple[str, str, list[Command]]] = [
                 CommandTarget("reason8.workflow.run"),
                 "build what the plan finds out of date, the rebuild through the job queue",
             ),
+            (
+                "compare",
+                CommandTarget("reason8.workflow.comparison"),
+                "build a few games with the changed code of the rebuild's steps and compare "
+                "them with the stored tables, for the run",
+            ),
         ],
     ),
     (

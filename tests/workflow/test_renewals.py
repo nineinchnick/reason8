@@ -266,7 +266,7 @@ def test_a_lock_edited_while_it_was_read_is_not_renewed(stored, monkeypatch):
     assert made.decisions["decisions"].action is Action.RUN
 
 
-@pytest.mark.parametrize("change", ["code", "state", "sample"])
+@pytest.mark.parametrize("change", ["state", "sample"])
 def test_another_changed_input_is_not_renewed(stored, monkeypatch, change):
     args, _, repository, _ = stored
     add_package(repository)
