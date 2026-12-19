@@ -107,6 +107,12 @@ from reason8.replays.replay import GAME_SPEED
 #: mobile builders, and whether a job is given on an area and its radius.
 NAME = "policy_samples_v6"
 RECLAIM_UNIT_ANSWER = "reclaim_unit"
+#: The answers whose order goes to a target, by the group of entities the target is in: a
+#: unit to assist, guard, repair or, for one of the team's own buildings, reclaim; a
+#: feature to reclaim or resurrect. Every other answer goes to a spot or a place.
+UNIT_TARGET_ANSWERS = (builders.ASSIST, builders.REPAIR, RECLAIM_UNIT_ANSWER)
+FEATURE_TARGET_ANSWERS = (builders.RECLAIM, builders.RESURRECT)
+TARGET_ANSWERS = (*UNIT_TARGET_ANSWERS, *FEATURE_TARGET_ANSWERS)
 FORMAT = "reason8.policy-samples/5"
 MAX_UNITS = 128
 #: The nearest 64 features hold 33% of the features players reclaim or resurrect, 256 hold

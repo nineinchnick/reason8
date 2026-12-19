@@ -157,12 +157,7 @@ def rollout(
     extractor = torch.tensor(
         [name in set(inputs["extractors"]) for name in answers], device=target_device
     )
-    job_units = torch.tensor(
-        [name in ("assist", "repair") for name in answers], device=target_device
-    )
-    job_features = torch.tensor(
-        [name in ("reclaim", "resurrect") for name in answers], device=target_device
-    )
+    job_units, job_features = target_groups(answers, target_device)
     generator = torch.Generator(device=target_device).manual_seed(seed)
     count = arrays["numeric"].shape[0]
     found = {
@@ -217,6 +212,17 @@ def rollout(
                 if not alive.any():
                     break
     return found
+
+
+def target_groups(
+    answers: Sequence[str], device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per answer, whether its order goes to a unit, and whether to a feature."""
+    units = torch.tensor([name in samples.UNIT_TARGET_ANSWERS for name in answers], device=device)
+    features = torch.tensor(
+        [name in samples.FEATURE_TARGET_ANSWERS for name in answers], device=device
+    )
+    return units, features
 
 
 def batch_lengths(stops: np.ndarray, what: np.ndarray) -> np.ndarray:

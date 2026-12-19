@@ -59,3 +59,28 @@ def test_rollout_encodes_each_batch_only_once(monkeypatch):
     monkeypatch.setattr(model, "encode", counted_encode)
     rollout.rollout(model, arrays, inputs, seed=1, batch_size=4, device="cpu")
     assert calls == 2  # 6 steps in batches of 4 -> 2 encode calls total
+
+
+def test_a_job_goes_to_the_target_of_its_own_group_as_the_next_order_reads_it():
+    model, inputs = export.synthetic_model()
+    arrays = export.synthetic_batch(inputs, 2)
+    batch = {name: torch.from_numpy(np.ascontiguousarray(array)) for name, array in arrays.items()}
+    answers = ["armmex", "armlab", samples.RECLAIM_UNIT_ANSWER, "reclaim"]
+    job_units, job_features = rollout.target_groups(answers, torch.device("cpu"))
+    batch["builder_kind"] = torch.zeros(2, dtype=torch.int8)  # mobile builders, not factories
+    batch["units_dx"][:, 3], batch["units_dz"][:, 3] = 1200, -800
+    batch["features_dx"][:, 5], batch["features_dz"][:, 5] = -400, 900
+    with torch.no_grad():
+        torso, entities = model.encode(batch)
+        out = model.decode(torso, entities, batch)
+    # the same scores for both rows: the unit 3 first, then the feature 5
+    out["target"][:, 0] = -10.0
+    out["target"][:, 0, 3] = 5.0
+    out["target"][:, 0, samples.MAX_UNITS + 5] = 4.0
+    chosen = torch.tensor([answers.index(samples.RECLAIM_UNIT_ANSWER), answers.index("reclaim")])
+    extractor = torch.tensor([name == "armmex" for name in answers])
+    dx, dz, has = rollout._place(model, out, batch, 0, chosen, extractor, job_units, job_features)
+    # reclaiming an own building goes to the unit, reclaiming a wreck to the feature
+    assert dx.tolist() == [1200, -400]
+    assert dz.tolist() == [-800, 900]
+    assert has.tolist() == [1, 1]

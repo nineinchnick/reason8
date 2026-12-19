@@ -67,8 +67,8 @@ COMBAT_T2_UNIT_MULTIPLIER = 2.6
 CONSTRUCTION_TURRET_MULTIPLIER = 0.55
 DEFAULT_ANSWER_MULTIPLIER = 1.0
 
-#: Non-unit routine builder job answers.
-ROUTINE_JOBS = frozenset({"assist", "reclaim", "repair", "resurrect"})
+#: The answers of jobs on a target, not of a unit or structure to build.
+ROUTINE_JOBS = frozenset(samples.TARGET_ANSWERS)
 #: Unit buckets considered combat / fighting units.
 COMBAT_BUCKETS = frozenset({"army", "air", "sea", "strategic"})
 #: Fallback classifications for valid unit answers absent from ``unit_types.parquet``.
