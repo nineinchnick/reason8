@@ -130,7 +130,9 @@ def test_a_training_reads_both_folders_and_validates_on_each(folders, tmp_path):
         name="both", epochs=1, batch=16, warmup_steps=2, arm=training.LEAVE_APART
     )
     path = training.train(list(folders), tmp_path / "models", config, log=logged.append)
-    shape = network.Shape.from_json(torch.load(path, weights_only=False)["shape"])
+    document = torch.load(path, weights_only=False)
+    assert document["samples"]["folder_paths"] == [str(folder.resolve()) for folder in folders]
+    shape = network.Shape.from_json(document["shape"])
     assert shape.leave_answer == STAY
     # 2 training games of 40 steps less their 10 checkpoints, and 2 of 40 looks
     assert any("140 samples" in line for line in logged)

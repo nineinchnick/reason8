@@ -1152,6 +1152,8 @@ def train(
                 "directory": sample_set.numbered_by.name,
                 "path": str(sample_set.numbered_by.resolve()),
                 "folders": [folder.name for folder in sample_set.folders],
+                # where they were, to find the looks the policy file takes its timing from
+                "folder_paths": [str(folder.resolve()) for folder in sample_set.folders],
                 "numbering": numbering_hash(manifest["inputs"], model.shape),
                 "built_at": manifest["built_at"],
                 "train_samples": train_samples,
