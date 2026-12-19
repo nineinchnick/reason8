@@ -3,8 +3,10 @@
 import gzip
 import hashlib
 import json
+import os
 import re
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -187,16 +189,14 @@ def test_barb_takes_cheating_from_the_library_alone():
     reversed call would leave the option to BARb, whose flag the native test cannot see.
     The line's exact spelling is pinned on purpose. Should BARb's source change so that
     the patch no longer applies, `ai/native/build.sh` stops: `patch` fails under
-    `set -e`, and every build applies it again until `reason8::CheatingOn` is in."""
+    `set -e`."""
     native_dir = Path(__file__).parents[2] / "ai" / "native"
     patch = (native_dir / "Cheating.patch").read_text()
     added = [line[1:].strip() for line in patch.splitlines() if line.startswith("+\t")]
     assert added == [
         "isCheating = reason8::CheatingOn(skirmishAIId, StringToBool(value));  // Reason8"
     ]
-    assert (
-        'patch -s -d "$barb" -p1 <"$here/Cheating.patch"' in (native_dir / "build.sh").read_text()
-    )
+    assert '"$here/Cheating.patch"' in (native_dir / "build.sh").read_text()
 
 
 def test_ai_options_need_the_limits_only_markers():
@@ -529,3 +529,96 @@ def test_assemble_with_onnx_runtime_library(tmp_path):
     assert files["reason8/policy.r8onnx"] == b"R8ONNX01"
     assert files["libonnxruntime.so.1"] == b"ort"
     assert facts["policy"]["name"] == "neural_policy_v9"
+
+
+STAGE_PATCHES = Path(__file__).parents[2] / "ai" / "native" / "stage_patches.sh"
+UPSTREAM = {"src/AIExport.cpp": "init();\nrelease();\n", "src/CircuitAI.cpp": "start();\n"}
+#: Two branches' patches: this one patches both files, the other only the first, and
+#: differently, so that each would compile against the other's headers only by mistake.
+THIS_BRANCH = {
+    "export.patch": """--- a/src/AIExport.cpp
++++ b/src/AIExport.cpp
+@@ -1,2 +1,3 @@
+ init();
++reason8::NextOrderUnitGiven();
+ release();
+""",
+    "circuit.patch": """--- a/src/CircuitAI.cpp
++++ b/src/CircuitAI.cpp
+@@ -1 +1,2 @@
+ start();
++reason8::CheatingOn();
+""",
+}
+OTHER_BRANCH = {
+    "export.patch": """--- a/src/AIExport.cpp
++++ b/src/AIExport.cpp
+@@ -1,2 +1,3 @@
+ init();
++reason8::ArmyControlEnemySight();
+ release();
+""",
+}
+
+
+def stage(barb: Path, patches: dict[str, str], directory: Path) -> None:
+    directory.mkdir(exist_ok=True)
+    paths = []
+    for name, text in patches.items():
+        (directory / name).write_text(text)
+        paths.append(str(directory / name))
+    subprocess.run(["bash", str(STAGE_PATCHES), str(barb), *paths], check=True)
+
+
+@pytest.fixture
+def barb(tmp_path):
+    root = tmp_path / "BARb"
+    for name, text in UPSTREAM.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "upstream"]):
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *command],
+            check=True,
+        )
+    return root
+
+
+def test_one_work_directory_takes_each_branchs_patches_in_both_directions(barb, tmp_path):
+    this = tmp_path / "this"
+    other = tmp_path / "other"
+    stage(barb, THIS_BRANCH, this)
+    assert (barb / "src/AIExport.cpp").read_text() == (
+        "init();\nreason8::NextOrderUnitGiven();\nrelease();\n"
+    )
+    assert (barb / "src/CircuitAI.cpp").read_text() == "start();\nreason8::CheatingOn();\n"
+    # back to the other branch: no call of this one stays, and its untouched file is BARb's
+    stage(barb, OTHER_BRANCH, other)
+    assert (barb / "src/AIExport.cpp").read_text() == (
+        "init();\nreason8::ArmyControlEnemySight();\nrelease();\n"
+    )
+    assert (barb / "src/CircuitAI.cpp").read_text() == UPSTREAM["src/CircuitAI.cpp"]
+    # and forward again
+    stage(barb, THIS_BRANCH, this)
+    assert (barb / "src/AIExport.cpp").read_text() == (
+        "init();\nreason8::NextOrderUnitGiven();\nrelease();\n"
+    )
+    assert (barb / "src/CircuitAI.cpp").read_text() == "start();\nreason8::CheatingOn();\n"
+    assert not list(tmp_path.glob("reason8-patches.*"))
+
+
+def test_staging_the_same_patches_again_leaves_the_files_as_they_are(barb, tmp_path):
+    stage(barb, THIS_BRANCH, tmp_path / "this")
+    patched = barb / "src/AIExport.cpp"
+    os.utime(patched, ns=(1, 1))
+    stage(barb, THIS_BRANCH, tmp_path / "this")
+    assert patched.stat().st_mtime_ns == 1  # Ninja rebuilds nothing
+
+
+def test_a_file_edited_after_patching_is_put_back(barb, tmp_path):
+    stage(barb, THIS_BRANCH, tmp_path / "this")
+    (barb / "src/AIExport.cpp").write_text("init();\nleftover();\nrelease();\n")
+    stage(barb, THIS_BRANCH, tmp_path / "this")
+    assert (barb / "src/AIExport.cpp").read_text() == (
+        "init();\nreason8::NextOrderUnitGiven();\nrelease();\n"
+    )
