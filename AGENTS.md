@@ -141,6 +141,14 @@ evaluation funnel.
   slice (e.g. 600 games, 3 epochs) and a 1-game `bot check --state` before
   full-dataset or multi-seed trainings, and run Tier 1–2 screening (scenarios
   and 10-minute games) before a full 20-game confirmation.
+- **Measure before fixing.** When the bot's inputs or behaviour differ from
+  what it was trained on, first measure what the difference changes in its
+  decisions, with a line named beforehand. Write code only for what crosses
+  the line; record the rest. A passed review is no reason to keep a change the
+  measurement has made unnecessary.
+- **Stop at twice the estimate.** When a change reaches twice the lines or
+  review rounds it was expected to take, stop and ask again whether it is
+  needed and whether a plainer way exists, before repairing it further.
 - **Respect the noise floor.** Do not treat a change smaller than the
   evaluation noise floor (×1.10 at 10:00 or ×1.38 at 20:00 in 20 games) as a
   win, and do not chase small (< 2 point) offline replay-accuracy gains
