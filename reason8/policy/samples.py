@@ -99,7 +99,7 @@ from reason8.openings import clean
 from reason8.openings.dataset import _code_version
 from reason8.openings.extract import unit_role
 from reason8.paths import data_dir, file_date
-from reason8.policy import memory_views_sql, sample_scalars_sql
+from reason8.policy import looks, memory_views_sql, sample_scalars_sql
 from reason8.replays import tables as replay_tables
 from reason8.replays.replay import GAME_SPEED
 
@@ -152,6 +152,21 @@ AREA_JOBS = ("reclaim", "repair", "resurrect")
 MOBILE_STAY_START = factory_state.IDLE_START_OFFSET
 MOBILE_STAY_INTERVAL = factory_state.IDLE_INTERVAL
 MOBILE_STAY_MOD = factory_state.IDLE_SUBSAMPLE_MOD
+#: What a folder of samples holds: every step and ``stay_idle`` checkpoint, or only the
+#: looks at idle units (`reason8.policy.looks`) of the same games, which a training reads
+#: beside a folder of every step.
+ALL_ROWS = "all"
+LOOK_ROWS = "looks"
+ROWS = (ALL_ROWS, LOOK_ROWS)
+#: A look row's array: 1 when the unit is still idle at the next look, 0 when the player
+#: orders it before then; `NOT_A_LOOK` in every other row.
+LOOK_LEFT = "look_left"
+#: frames from a look to the order that ended its stretch before the next look;
+#: `NOT_A_LOOK` at a look the player left the unit and in a row that is no look
+LOOK_ORDERED_AFTER = "look_ordered_after"
+NOT_A_LOOK = -1
+#: The answer of a row that teaches no answer: a look.
+NO_ANSWER = -1
 OPENING = 10
 FACTORIES = 4
 STRATEGY_MINUTES = (10, 20)
@@ -1012,6 +1027,7 @@ def idle_checkpoint_samples(
     idle: IdleRows,
     builder_orders: pl.DataFrame | None = None,
     memories: memory_views_sql.MemoryViews | None = None,
+    look_weight: float = looks.LOOK_KEEP_ONE_IN,
 ) -> None:
     """Fill entity, order, vector, and metadata arrays for one game's checkpoints of idle
     factories and idle mobile builders (`STAY_IDLE`). A mobile builder's previous answer
@@ -1138,11 +1154,19 @@ def idle_checkpoint_samples(
         entity_arrays(view, centre, type_moves, arrays, sample)
         if memories is not None:
             memory_arrays(memories.at(*key), centre, arrays, sample)
-        arrays["orders_what"][sample, 0] = stay_idle_idx
-        arrays["orders_kind"][sample, 0] = FACTORY if factory else MOBILE_STAY
-        arrays["orders_stop"][sample, 0] = 1
-        arrays["batch_size"][sample] = 1
-        arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT if factory else MOBILE_STAY_MOD
+        if checkpoint.left is None:
+            arrays["orders_what"][sample, 0] = stay_idle_idx
+            arrays["orders_kind"][sample, 0] = FACTORY if factory else MOBILE_STAY
+            arrays["orders_stop"][sample, 0] = 1
+            arrays["batch_size"][sample] = 1
+            arrays["sample_weight"][sample] = IDLE_SAMPLE_WEIGHT if factory else MOBILE_STAY_MOD
+        else:
+            # a look teaches only whether the player leaves the unit until the next look:
+            # it has no order for the other answers, which the order's own step teaches
+            arrays[LOOK_LEFT][sample] = int(checkpoint.left)
+            if checkpoint.ordered_after is not None:
+                arrays[LOOK_ORDERED_AFTER][sample] = checkpoint.ordered_after
+            arrays["sample_weight"][sample] = look_weight
 
         # Order history strictly before checkpoint.frame without polluting normal steps.
         frames_list = player_frames.get(slot, [])
@@ -1237,7 +1261,7 @@ def idle_checkpoint_samples(
         idle.metadata["player_slot"][idle_row] = slot
         idle.metadata["step_idx"][idle_row] = cur_step_idx
         idle.metadata["frame"][idle_row] = checkpoint.frame
-        idle.metadata["what"][idle_row] = stay_idle_idx
+        idle.metadata["what"][idle_row] = stay_idle_idx if checkpoint.left is None else NO_ANSWER
         idle.metadata["mask"][idle_row] = inputs.mask_index.get(
             f"{game_version}|{checkpoint.builder_unit}", 0
         )
@@ -1429,6 +1453,8 @@ def part_samples(
     states: Path | None = None,
     content_dir: Path | None = None,
     replay_tables_dir: Path | None = None,
+    rows: str = ALL_ROWS,
+    look_keep_one_in: int = looks.LOOK_KEEP_ONE_IN,
 ) -> dict[str, Any]:
     """The samples of one steps file `part` (one split, a chunk of games), written to the
     directory `out` as one NumPy file per array; their count and how long it took. The
@@ -1437,7 +1463,9 @@ def part_samples(
     `sql_threads` threads and `sql_memory` of memory, the build progress of its
     structures from the state tables in `states` (by default `state_dir`), and the
     commands that end its builders' idle stretches from the replay tables in
-    `replay_tables_dir` (by default `reason8.replays.tables.tables_dir`)."""
+    `replay_tables_dir` (by default `reason8.replays.tables.tables_dir`). With `rows`
+    `LOOK_ROWS` only the looks at idle units (`reason8.policy.looks`) are written, with
+    the steps read for the players' order history."""
     states = states or state_dir()
     replay_tables_dir = replay_tables_dir or replay_tables.tables_dir()
     content = content_dir or (data_dir() / "bar")
@@ -1454,6 +1482,7 @@ def part_samples(
         .sort(*PLAYER, "step_idx")
     )
     steps = kept_steps(raw_steps, late_share)
+    written_steps = steps if rows == ALL_ROWS else steps.clear()
     split = steps["split"][0]
     if split not in _DATASETS:
         _DATASETS[split] = PolicyDataset(policy_dir, split, columns=["match_id"])
@@ -1586,17 +1615,31 @@ def part_samples(
             until_frame,
         )
         stretches_by_game[match_id] = stretches
-        mobile = memory_views_sql.stay_checkpoints(
-            stretches,
-            replay,
-            dict(game_types.select("unit_def", "builder_unit").iter_rows()),
-            start=MOBILE_STAY_START,
-            interval=MOBILE_STAY_INTERVAL,
-            keep_one_in=MOBILE_STAY_MOD,
-        )
+        builder_units = dict(game_types.select("unit_def", "builder_unit").iter_rows())
+        if rows == LOOK_ROWS:
+            found = [
+                *looks.factory_looks(
+                    timeline, replay, looks.LOOK_GRID, keep_one_in=look_keep_one_in
+                ),
+                *looks.mobile_looks(
+                    stretches, replay, builder_units, looks.LOOK_GRID, keep_one_in=look_keep_one_in
+                ),
+            ]
+        else:
+            found = [
+                *timeline.idle_checkpoints(replay, subsample=True),
+                *memory_views_sql.stay_checkpoints(
+                    stretches,
+                    replay,
+                    builder_units,
+                    start=MOBILE_STAY_START,
+                    interval=MOBILE_STAY_INTERVAL,
+                    keep_one_in=MOBILE_STAY_MOD,
+                ),
+            ]
         checkpoints = [
             cp
-            for cp in [*timeline.idle_checkpoints(replay, subsample=True), *mobile]
+            for cp in found
             if cp.team in human_players
             and (
                 split != "train"
@@ -1616,7 +1659,7 @@ def part_samples(
     keys = [*PLAYER, "decision_index"]
     income = pl.col("metal_income") if "metal_income" in steps.columns else pl.lit(0)
     step_rows = (
-        steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
+        written_steps.select(*keys, income.cast(pl.Float32).fill_null(0).alias("step_income"))
         .join(
             orders.select(*keys, "state_frame", "builder_id"),
             on=keys,
@@ -1645,13 +1688,16 @@ def part_samples(
     sample_rows = pl.concat([step_rows, idle_rows], how="diagonal")
     moments = sample_rows.select("match_id", "state_frame", "team").drop_nulls().unique()
 
-    normal_count = steps.height
+    normal_count = written_steps.height
     idle_count = sum(len(cps) for cps in idle_by_game.values())
     total_count = normal_count + idle_count
     destroyed = pl.concat(destroyed_by_game)
     hits = pl.concat(hits_by_game)
     arrays = _empty(total_count)
     arrays["army_metal"] = np.zeros(total_count, np.float32)
+    if rows == LOOK_ROWS:
+        arrays[LOOK_LEFT] = np.full(total_count, NOT_A_LOOK, np.int8)
+        arrays[LOOK_ORDERED_AFTER] = np.full(total_count, NOT_A_LOOK, np.int16)
     step_scalars: list[pl.DataFrame] = []
     idle_numeric = np.zeros((idle_count, len(inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(inputs.categorical)), dtype=np.int16)
@@ -1677,6 +1723,7 @@ def part_samples(
     idle_offset = 0
     for index, (match_id, game_steps) in enumerate(steps.group_by("match_id", maintain_order=True)):
         mid = int(match_id[0])
+        game_written = game_steps if rows == ALL_ROWS else game_steps.clear()
         if index % GAMES_PER_RUN == 0:
             together = games[index : index + GAMES_PER_RUN]
             team_views_sql.load_games(
@@ -1734,14 +1781,14 @@ def part_samples(
                 *losses.get_columns(),
             ]
         )
-        arrays["army_metal"][offset : offset + game_steps.height] = (
-            moment_numbers["army_metal"].head(game_steps.height).to_numpy()
+        arrays["army_metal"][offset : offset + game_written.height] = (
+            moment_numbers["army_metal"].head(game_written.height).to_numpy()
         )
         arrays["army_metal"][normal_count + idle_offset :][: len(idle_by_game[mid])] = (
-            moment_numbers["army_metal"].slice(game_steps.height).to_numpy()
+            moment_numbers["army_metal"].slice(game_written.height).to_numpy()
         )
         step_scalars.append(
-            scalars.head(game_steps.height).select(
+            scalars.head(game_written.height).select(
                 *V5_NUMERIC,
                 *GLOBAL_AWARENESS_NUMERIC,
                 *memory_views_sql.IDLE_SCALARS,
@@ -1749,17 +1796,18 @@ def part_samples(
                 *memory_views_sql.LOSS_NUMERIC,
             )
         )
-        game_samples(
-            game_steps,
-            orders.filter(pl.col("match_id") == mid),
-            game,
-            inputs,
-            type_moves,
-            arrays,
-            offset,
-            memories,
-        )
-        offset += game_steps.height
+        if game_written.height:
+            game_samples(
+                game_written,
+                orders.filter(pl.col("match_id") == mid),
+                game,
+                inputs,
+                type_moves,
+                arrays,
+                offset,
+                memories,
+            )
+        offset += game_written.height
         checkpoints = idle_by_game[mid]
         if checkpoints:
             idle_checkpoint_samples(
@@ -1768,7 +1816,7 @@ def part_samples(
                 game_version=game_ver,
                 game_steps=raw_by_game.get(mid, game_steps),
                 factory_orders=factory_orders.filter(pl.col("match_id") == mid),
-                scalars=scalars.slice(game_steps.height),
+                scalars=scalars.slice(game_written.height),
                 builder_info=builder_info_by_game.get(game_ver, {}),
                 game=game,
                 inputs=inputs,
@@ -1783,15 +1831,16 @@ def part_samples(
                 ),
                 builder_orders=mobile_orders.filter(pl.col("match_id") == mid),
                 memories=memories,
+                look_weight=look_keep_one_in,
             )
             idle_offset += len(checkpoints)
         del game, memories
     connection.close()
     shutil.rmtree(temporary, ignore_errors=True)
 
-    steps = steps.with_columns(pl.concat(step_scalars).get_columns())
-    base_vector = vector_arrays(steps, inputs)
-    base_meta = meta_arrays(steps, inputs)
+    written_steps = written_steps.with_columns(pl.concat(step_scalars).get_columns())
+    base_vector = vector_arrays(written_steps, inputs)
+    base_meta = meta_arrays(written_steps, inputs)
     first_reclaim_unit = arrays["orders_kind"][:normal_count, 0] == RECLAIM_UNIT
     if first_reclaim_unit.any():
         base_meta["what"][first_reclaim_unit] = inputs.answers.index(RECLAIM_UNIT_ANSWER)
@@ -1810,7 +1859,7 @@ def part_samples(
     else:
         arrays |= base_vector
         arrays |= base_meta
-        arrays |= strategy_arrays(steps, strategies, inputs.roles)
+        arrays |= strategy_arrays(written_steps, strategies, inputs.roles)
     write_part(
         out, arrays, {ENEMY_DISGUISES: "1\n", MASK_NUMBERING: mask_numbering(inputs.mask_index)}
     )
@@ -1943,6 +1992,8 @@ def prepare(
     verified_chunks: bool = False,
     replay_tables_dir: Path | None = None,
     numbered_as: Path | None = None,
+    rows: str = ALL_ROWS,
+    look_keep_one_in: int = looks.LOOK_KEEP_ONE_IN,
 ) -> dict[str, Any]:
     """Write the samples of the clean players (by the clean-games table `clean_games`, by
     default `reason8.openings.clean.dataset_dir`) of every split of the decision table
@@ -1960,7 +2011,11 @@ def prepare(
     its `steps_dir`. The saved steps must match the record written after the last file.
     A verified rebuild can keep complete chunks with their original masks. With
     `numbered_as`, an earlier sample folder, the samples are numbered as its samples, so
-    that both can be read as one set (`reason8.policy.sample_set`)."""
+    that both can be read as one set (`reason8.policy.sample_set`). With `rows`
+    `LOOK_ROWS` only the looks at idle units are written, to be read beside a folder of
+    every step of the same games."""
+    if rows not in ROWS:
+        raise ValueError(f"rows must be one of {', '.join(ROWS)}, not {rows!r}")
     check_map_inputs(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
@@ -2019,6 +2074,8 @@ def prepare(
                     states,
                     content_dir,
                     replay_tables_dir,
+                    rows,
+                    look_keep_one_in,
                 )
             )
         for future in futures:
@@ -2052,6 +2109,12 @@ def prepare(
             "players": len(sampled_players),
         },
         "inputs_and_answers": definition.name,
+        "rows": rows,
+        **(
+            {"looks": {**looks.LOOK_GRID.to_json(), "keep_one_in": look_keep_one_in}}
+            if rows == LOOK_ROWS
+            else {}
+        ),
         "inputs": inputs.to_json(),
         "settings": {
             "max_units": MAX_UNITS,

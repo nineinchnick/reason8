@@ -102,6 +102,11 @@ class IdleCheckpoint:
     #: the kind of builder (`reason8.context.builders.BUILDER_KINDS`): factories here,
     #: mobile builders' checkpoints are made by `reason8.policy.samples`
     builder_kind: str = "factory"
+    #: at a look of `reason8.policy.looks`: whether the unit is still idle at the next
+    #: look; none at a ``stay_idle`` checkpoint
+    left: bool | None = None
+    #: at a look the player ordered the unit after, the frames from the look to the order
+    ordered_after: int | None = None
 
 
 @dataclass

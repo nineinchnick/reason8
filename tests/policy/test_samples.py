@@ -259,7 +259,10 @@ def test_builder_answers_follow_the_steps_order_within_a_frame():
     }
 
 
-def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
+@pytest.mark.parametrize(
+    "left", [None, True, False], ids=["checkpoint", "look-left", "look-ordered"]
+)
+def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history(left):
     from types import SimpleNamespace
 
     from reason8.context import entities
@@ -358,13 +361,26 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
         team_frames={0: [1000]}, team_counts={0: [(0, 1)]}, idle_intervals=[]
     )
     checkpoint = factory_state.IdleCheckpoint(
-        team=0, unit_id=10, unit_def="armlab", builder_unit="armlab", frame=1800, x=100.0, z=100.0
+        team=0,
+        unit_id=10,
+        unit_def="armlab",
+        builder_unit="armlab",
+        frame=1800,
+        x=100.0,
+        z=100.0,
+        left=left,
+        ordered_after=12 if left is False else None,
     )
 
     normal_count = 2
     idle_count = 2
     arrays = samples._empty(normal_count + idle_count)
     arrays["orders_what"][:normal_count, 0] = [0, 1]
+    if left is not None:
+        arrays[samples.LOOK_LEFT] = np.full(normal_count + idle_count, samples.NOT_A_LOOK, np.int8)
+        arrays[samples.LOOK_ORDERED_AFTER] = np.full(
+            normal_count + idle_count, samples.NOT_A_LOOK, np.int16
+        )
     idle_numeric = np.zeros((idle_count, len(built_inputs.numeric)), dtype=np.float16)
     idle_categorical = np.zeros((idle_count, len(built_inputs.categorical)), dtype=np.int16)
     idle_meta = {
@@ -427,26 +443,32 @@ def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
                 metadata=idle_meta,
                 idle_offset=idle_offset,
             ),
+            look_weight=3.0,
         )
 
     stay_idle_idx = built_inputs.answers.index(samples.STAY_IDLE)
-    assert arrays["orders_what"][:, 0].tolist() == [0, 1, stay_idle_idx, stay_idle_idx]
+    # a look teaches no answer but whether the unit is left to the next look
+    answer = stay_idle_idx if left is None else samples.NO_ANSWER
+    assert arrays["orders_what"][:, 0].tolist() == [0, 1, answer, answer]
+    if left is not None:
+        assert arrays[samples.LOOK_LEFT].tolist() == [samples.NOT_A_LOOK] * 2 + [int(left)] * 2
+        ordered_after = samples.NOT_A_LOOK if left else 12
+        assert (
+            arrays[samples.LOOK_ORDERED_AFTER].tolist()
+            == [samples.NOT_A_LOOK] * 2 + [ordered_after] * 2
+        )
     assert arrays["units_health"][:, 0].tolist() == [samples.HEALTH_UNKNOWN] * 2 + [100, 100]
     assert arrays["orders_what"][normal_count, 1] == -1
-    assert arrays["orders_stop"][normal_count, 0] == 1
+    assert arrays["orders_stop"][normal_count, 0] == (1 if left is None else -1)
     assert arrays["orders_target"][normal_count, 0] == -1
     assert arrays["orders_spot"][normal_count, 0] == -1
     assert arrays["orders_anchor"][normal_count, 0] == -1
     assert arrays["orders_cell"][normal_count, 0] == -1
     assert arrays["orders_facing"][normal_count, 0] == -1
-    assert arrays["sample_weight"].tolist() == [
-        1,
-        1,
-        samples.IDLE_SAMPLE_WEIGHT,
-        samples.IDLE_SAMPLE_WEIGHT,
-    ]
+    weight = samples.IDLE_SAMPLE_WEIGHT if left is None else 3.0
+    assert arrays["sample_weight"].tolist() == [1, 1, weight, weight]
     assert idle_meta["match_id"].tolist() == [1, 2]
-    assert idle_meta["what"].tolist() == [stay_idle_idx, stay_idle_idx]
+    assert idle_meta["what"].tolist() == [answer, answer]
     assert idle_meta["mask"].tolist() == [1, 1]
     assert idle_categorical[:, list(built_inputs.categorical).index("faction")].tolist() == [0, 1]
     np.testing.assert_array_equal(

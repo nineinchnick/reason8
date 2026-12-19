@@ -39,7 +39,7 @@ from reason8.context import inputs_and_answers
 from reason8.context.policy import dataset_dir as policy_dir
 from reason8.context.table import dataset_dir
 from reason8.models.ngram import models_dir
-from reason8.policy import samples
+from reason8.policy import looks, samples
 
 NAME = "neural_policy_v2"
 INPUTS_HELP = (
@@ -74,6 +74,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=None,
         help="a file of the match ids to prepare, one a line (default: every game)",
+    )
+    preparer.add_argument(
+        "--rows",
+        choices=samples.ROWS,
+        default=samples.ALL_ROWS,
+        help="every step, or only the looks at idle units, to be read beside a folder of "
+        f"every step of the same games (default: {samples.ALL_ROWS})",
+    )
+    preparer.add_argument(
+        "--keep-one-look-in",
+        type=int,
+        default=looks.LOOK_KEEP_ONE_IN,
+        help="with --rows looks: write one look in this many, each weighing as many; 1 "
+        f"writes every look, to follow stretches look by look (default: {looks.LOOK_KEEP_ONE_IN})",
     )
     preparer.add_argument("--workers", type=int, default=6)
     preparer.add_argument("--games-per-chunk", type=int, default=samples.GAMES_PER_CHUNK)
@@ -304,6 +318,8 @@ def run(args: argparse.Namespace) -> int:
                 if args.games is not None
                 else None
             ),
+            rows=args.rows,
+            look_keep_one_in=args.keep_one_look_in,
         )
         print(f"{args.out}: {manifest['samples']}, {manifest['seconds']:.0f} s")
         return 0
