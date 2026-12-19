@@ -1,4 +1,6 @@
 import base64
+import re
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -105,6 +107,13 @@ def test_the_threats_a_general_read_come_as_rows_with_their_units():
     reach = 1200
     assert 2200.5 - found["x"][0] <= reach < 2200.5 - int(found["x"][0])
     assert general_inputs.threat_openings({3: []}).height == 0
+
+
+def test_the_check_sizes_a_threat_within_the_librarys_reach():
+    native = Path(__file__).parents[2] / "ai" / "native" / "GeneralController.cpp"
+    reach = re.search(r"constexpr float THREAT_REACH = ([\d.]+)f;", native.read_text())
+    assert reach is not None
+    assert general_inputs.live_settings(18000)["threat_reach"] == float(reach.group(1))
 
 
 def test_a_logged_grid_decodes_to_its_half_precision_values():

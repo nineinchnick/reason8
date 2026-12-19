@@ -654,13 +654,15 @@ def test_a_step_sizes_a_threat_by_the_enemy_army_in_sight_at_the_step(tmp_path, 
     assert kinds_at(tables, 1200) == ["threat"]
 
 
-def test_a_tick_sizes_a_threat_by_the_enemy_army_at_its_first_event(tmp_path, monkeypatch):
+def test_a_tick_sizes_a_threat_by_the_enemy_army_in_sight_at_its_first_event(tmp_path, monkeypatch):
+    # tank 22 (100 metal) is in sight at (1200, 500) at 1200 and out of sight at 2000:
+    # the army table's sizes, which count what the team saw later, are ignored
     monkeypatch.setitem(general_data.SETTINGS, "big_metal", 100)
     tables = build(
-        tmp_path, monkeypatch, threats=[(1200, 1500, 600, 0.0), (2000, 3400, 3400, 5000.0)]
+        tmp_path, monkeypatch, threats=[(1200, 1500, 600, 0.0), (2000, 1500, 600, 5000.0)]
     )
-    assert kinds_at(tables, 1200) == ["threat"]
-    assert kinds_at(tables, 2000) == ["big", "threat"]
+    assert kinds_at(tables, 1200) == ["big", "threat"]
+    assert kinds_at(tables, 2000) == ["threat"]
 
 
 def test_moments_know_whether_the_side_won(game):

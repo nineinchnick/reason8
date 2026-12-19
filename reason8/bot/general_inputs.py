@@ -317,7 +317,13 @@ def bundle_channels(bundle: Path) -> list[str]:
 
 
 def live_settings(span: int) -> dict:
-    return {**training.SETTINGS, "end_frame": span, "last_frame": span}
+    # a threat is sized within the reach the library measures it in (`THREAT_REACH`)
+    return {
+        **training.SETTINGS,
+        "threat_reach": training.ANSWER_SETTINGS["threat_reach"],
+        "end_frame": span,
+        "last_frame": span,
+    }
 
 
 def clamp_times(packed: general.Packed, unclamped: set[int]) -> None:

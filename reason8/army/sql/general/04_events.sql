@@ -10,21 +10,24 @@
 -- (`03_snapshots.sql`).
 set variable step_frames = coalesce(getvariable('step_frames'), 0);
 
--- How much enemy army the team had in sight around each threat. With ticks, at the
--- threat's first event, as the army table measured it and today's library is checked.
--- With steps, at the first step at or after the threat opens, where the player
--- measures it live: every enemy army unit the team has in sight then, finished or not,
--- within `threat_reach` of the threat's place (its first event's), so that the samples
--- and the player count the same units at the same moment from the same point. The
--- player learns that a threat is big at that step.
+-- How much enemy army the team had in sight around each threat, as the player measures
+-- it live when the threat opens: every enemy army unit the team has in sight then,
+-- finished or not, within `threat_reach` of the threat's place (its first event's), so
+-- that the samples and the player count the same units at the same moment from the
+-- same point. With steps the threat opens at the first step at or after its first
+-- event, with ticks at its first event. The army table's own measure (`threats`'
+-- `enemy_metal`) also counts what the team learned of later, which the player could
+-- not know when it decided. The player learns that a threat is big when it opens.
 create or replace temp table threat_sizes as
 with opened as (
     select row_number() over () as threat, threat.team, team.ally_team, threat.x, threat.z,
-        (ceil(threat.frame / getvariable('step_frames')) * getvariable('step_frames'))::integer
-            as step_frame
+        if(
+            getvariable('step_frames') > 0,
+            ceil(threat.frame / getvariable('step_frames')) * getvariable('step_frames'),
+            threat.frame
+        )::integer as step_frame
     from threats as threat
     join teams as team using (team)
-    where getvariable('step_frames') > 0
 ),
 seen as (
     select opened.threat, life.metal,
@@ -52,9 +55,8 @@ sizes as (
     group by threat
 )
 
-select team, frame, x, z, enemy_metal from threats where getvariable('step_frames') = 0
-union all
-select opened.team, opened.step_frame, opened.x, opened.z, coalesce(sizes.enemy_metal, 0)
+select opened.team, opened.step_frame as frame, opened.x, opened.z,
+    coalesce(sizes.enemy_metal, 0) as enemy_metal
 from opened
 left join sizes using (threat);
 
