@@ -424,9 +424,20 @@ On 60 games the five steps took 25 minutes, each with one or two processes.
 ## Planning a build
 
 Before a rebuild, and to see what a finished build would redo.
-`reason8 workflow plan` takes the options of `context rebuild` and plans that
-run, then the steps after it up to the bot folder. It changes nothing but its
-own cache.
+
+A step's record is a small file next to its output. It says what the output
+was made from: a hash of the step's code, of its settings and of each input,
+and the names, sizes and times of the files the step left. A step whose record
+still matches is reused. `context rebuild` writes the records of its steps
+itself (`rebuild.json`). For clean games the workflow writes `workflow.json`
+around `reason8 clean-games --state-only`, which writes none. It removes the
+old record before the command starts and writes the new one after the command
+succeeded, so a step stopped halfway has no record. A record holds hashes of
+the inputs, not the inputs. It cannot notice a change that leaves a file's
+size and times as they were, or an input the step reads that its record does
+not name. `reason8 workflow plan` takes the options of `context rebuild` and
+plans that run, then the steps after it up to the bot folder. It changes
+nothing but its own cache.
 
 ```sh
 uv run reason8 workflow plan --memory 19 --workers 6
@@ -446,9 +457,25 @@ fingerprints of the inputs. Of the tables it reads only small files: the
 games' `game` tables and the lists of games and players. With everything built
 and nothing changed it ends with `nothing to do`. If the decision table was
 made for other games than `--sample` names, a line under it says how many it
-shares with the sample. The steps after the samples (trainings, health report,
-exports, bot build) record no inputs yet. They are listed as
-`not tracked yet`, with their commands and what they read and write.
+shares with the sample.
+
+Clean games is reused while its code, the unit classes, the events tables of
+the re-simulated games and its own files are as recorded. A table without a
+record yet runs once, which takes minutes: it is built, not adopted. Without
+the unit classes, which the rebuild makes from the policy table, it waits: the
+next plan after the rebuild runs it. When clean games runs again, the steps
+after it are reused only if its files came out byte for byte as before, since
+the rebuild's records hold the content of those files. Otherwise they are
+refused until moved aside, like any step whose inputs changed. The steps after
+the samples (trainings, health report, exports, bot build) record no inputs
+yet. They are listed as `not tracked yet`, with their commands and what they
+read and write.
+
+The rebuild makes the unit classes that clean games needs only after the
+policy samples, and the policy samples need every game's state checked by
+clean games. With no unit classes yet, newly re-simulated games therefore
+would stop the build at the policy samples, after the tables before them. The
+plan refuses then, with the number of such games and one of them.
 
 For each step to build, it gives the processes `--memory` allows, the time,
 the memory, the most disk the step holds at once and what it leaves. A refused

@@ -2,8 +2,9 @@
 
 Each step is declared by the package that makes it (`reason8.workflow.steps`); the chain
 lists them in the order they run and attaches what a measured run of each took. The first
-five are the steps of ``reason8 context rebuild``, whose ``rebuild.json`` records say what
-each was made from (`reason8.workflow.rebuild_steps`). Nothing records the inputs of the
+five after clean games are the steps of ``reason8 context rebuild``, whose ``rebuild.json``
+records say what each was made from (`reason8.workflow.rebuild_steps`); the workflow
+writes clean games' record. Nothing records the inputs of the
 later steps yet: they are declared here until they are tracked.
 """
 
@@ -15,14 +16,22 @@ import dataclasses
 import polars as pl
 
 from reason8.context import rebuild
+from reason8.context import table as decision_table
+from reason8.openings import clean_games_step
 from reason8.paths import data_dir
 from reason8.workflow import rebuild_steps
-from reason8.workflow.steps import Measured, PerGames, Step, shown
+from reason8.workflow.steps import Fixed, Measured, PerGames, Step, shown
 
 _FULL_REBUILD = "the rebuild of 2,986 games, docs/research/tables-of-format-8.md"
 
 
 MEASURED = {
+    # It checks every game of its table, not only the sample's, and writes a new table
+    # beside the old one before it replaces it.
+    "clean games": Measured(
+        sources=("disk: the clean games table of 42,904 games on 2026-12-18",),
+        size_gb=Fixed(0.003),
+    ),
     "decisions": Measured(
         sources=(_FULL_REBUILD,),
         minutes=PerGames(26, 2986),
@@ -70,13 +79,7 @@ def chain(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
     """The steps in the order they run, for the options of ``context rebuild`` `args` and
     the games of `sample`, each with what a measured run of it took."""
     steps = [
-        Step(
-            name="clean games",
-            title="clean games",
-            command="reason8 clean-games --state-only",
-            reads={"state": (args.state_dir,), "replays": ("tables",)},
-            writes=(data_dir() / "datasets" / "clean_games",),
-        ),
+        clean_games_step.declared(args.state_dir, decision_table.state_dir()),
         *rebuild_steps.declared(args, sample),
         *_untracked(args),
     ]

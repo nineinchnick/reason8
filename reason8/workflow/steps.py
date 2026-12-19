@@ -7,6 +7,11 @@ and, when it has one, what keeps it from being built before its record is compar
 plan shows the reads and compares the fingerprints with the record, so what it shows is
 what it compares.
 
+The steps of ``context rebuild`` write their records themselves (``rebuild.json``). For a
+step whose command writes none, the workflow writes ``workflow.json`` in the same shape: it
+removes the old record before the command starts and writes the new one only after the
+command succeeded, so a step stopped halfway has no record and runs again.
+
 To track a step, write its `Step` in the package that makes the step and list it in
 `reason8.workflow.chain`; the workflow code stays as it is.
 """
@@ -20,8 +25,12 @@ from pathlib import Path
 
 import polars as pl
 
+from reason8.context.rebuild_cache import fingerprint, read_record, write_record
 from reason8.paths import data_dir
 from reason8.workflow.records import Action, Decision
+
+#: The record the workflow writes for a step whose command writes none.
+RECORD = "workflow.json"
 
 
 @dataclass(frozen=True)
@@ -35,17 +44,27 @@ class PerGames:
         return self.amount * games / self.games
 
 
+@dataclass(frozen=True)
+class Fixed:
+    """An amount that does not grow with the number of games of the sample."""
+
+    amount: float
+
+    def scaled(self, _games: int) -> float:
+        return self.amount
+
+
 @dataclass(frozen=True, kw_only=True)
 class Measured:
     """What a run of a step took: the reference its estimates are scaled from."""
 
     sources: tuple[str, ...]
-    minutes: PerGames | None = None
+    minutes: PerGames | Fixed | None = None
     # the processes the measured time had
     processes: int | None = None
     # what the step leaves on disk, and the most it holds at once while it writes
-    size_gb: PerGames | None = None
-    peak_disk_gb: PerGames | None = None
+    size_gb: PerGames | Fixed | None = None
+    peak_disk_gb: PerGames | Fixed | None = None
     # what the command's own process takes besides its workers
     main_process_gb: float | None = None
     # what it keeps in data/scratch until it is done
@@ -107,7 +126,8 @@ class Step:
     #: a folder it fills while it runs and empties when done; the plan checks the disk
     #: there for `Measured.scratch_gb`
     scratch: Path | None = None
-    #: whether the command writes the step's record itself, as ``context rebuild`` does
+    #: whether the command writes the step's record itself, as ``context rebuild`` does;
+    #: the workflow writes the record of any other tracked step around its command
     keeps_record: bool = False
     #: what a run of it took, attached by the chain; a step not measured is "unknown"
     measured: Measured = Measured(sources=())
@@ -161,3 +181,45 @@ def shown(path: Path | str) -> str:
         return path
     data = data_dir()
     return str(path.relative_to(data)) if path.is_relative_to(data) else str(path)
+
+
+def reuse_or_run(step: Step, inputs: dict[str, str]) -> Decision:
+    """Whether a step whose record the workflow writes is reused or runs again."""
+    record = step.output / RECORD
+    if not record.is_file():
+        return Decision(Action.RUN, f"no {RECORD} yet")
+    try:
+        saved = read_record(record)
+    except ValueError:
+        return Decision(Action.RUN, f"unreadable {RECORD}")
+    previous = saved.get("inputs")
+    if not isinstance(previous, dict):
+        return Decision(Action.RUN, f"no inputs in {RECORD}")
+    if previous != inputs:
+        changed = sorted(
+            name
+            for name in inputs.keys() | previous.keys()
+            if previous.get(name) != inputs.get(name)
+        )
+        return Decision(Action.RUN, f"changed inputs ({', '.join(changed)})")
+    if saved.get("files") != output_files(step.output):
+        return Decision(Action.RUN, "missing or changed output files")
+    return Decision(Action.REUSE, "its record matches")
+
+
+def forget(output: Path) -> None:
+    """Removes the record before the command starts, so a stop halfway leaves none."""
+    (output / RECORD).unlink(missing_ok=True)
+
+
+def remember(output: Path, inputs: dict[str, str]) -> None:
+    """Writes the record after the command succeeded: the inputs taken before it started,
+    and the files it left. The record is renamed into place, so it is never half written."""
+    write_record(output / RECORD, {"inputs": inputs, "files": output_files(output)})
+
+
+def output_files(directory: Path) -> str:
+    """The names, sizes and times of a step's files, its record left out."""
+    record = directory / RECORD
+    paths = (path for path in directory.rglob("*") if path.is_file() and path != record)
+    return fingerprint(paths, base=directory)
