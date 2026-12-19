@@ -312,7 +312,13 @@ def check_infolog(
         game = events.load(infolog, (ai_short_name, LOGGED_NAME), teams=teams_played)
     log = check_loading(infolog, ai_short_name, teams_played)
     if reason := not_checked(game):
-        return {"source": game.summary(), **log, **dict.fromkeys(RECORD_CHECKS, reason)}
+        return {
+            "source": game.summary(),
+            **log,
+            **dict.fromkeys(RECORD_CHECKS, reason),
+            "notes": [],
+            "inputs_off_teams": inputs_off_teams(game),
+        }
     found = check_events(game, max_decision_ms=max_decision_ms)
     log["errors"] += found.pop("errors")
     return {"source": game.summary(), **log, **found}
@@ -473,15 +479,20 @@ def check_events(game: events.GameEvents, max_decision_ms: float | None = None) 
         "pings": team_pings.total(pings) if pings else None,
         "control_by_team": dict(sorted(control.items())),
         **{f"{kind}_by_team": dict(sorted(teams.items())) for kind, teams in timings.items()},
-        # teams whose AI said it logs no inputs (the AI option log_inputs off)
-        "inputs_off_teams": sorted(
-            {
-                event.team
-                for event in game.events
-                if event.kind == "notice" and event.code == "inputs_off"
-            }
-        ),
+        "inputs_off_teams": inputs_off_teams(game),
     }
+
+
+def inputs_off_teams(game: events.GameEvents) -> list[int]:
+    """The teams whose AI said it logs no inputs (the AI option log_inputs off); the engine
+    log carries that notice too, so it is known without the event file."""
+    return sorted(
+        {
+            event.team
+            for event in game.events
+            if event.kind == "notice" and event.code == "inputs_off"
+        }
+    )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -566,7 +577,7 @@ def run(args: argparse.Namespace) -> int:
             "policy_inputs_by_team": args.state,
         }
         log |= {name: reason for name, wanted in requested.items() if wanted}
-    if args.state and any(event.kind == "army_inputs" for event in game.events):
+    if args.state and not reason and any(event.kind == "army_inputs" for event in game.events):
         from reason8.bot import army_inputs
 
         log["army_inputs_by_team"] = army_inputs.compare_game(
@@ -602,7 +613,7 @@ def run(args: argparse.Namespace) -> int:
             for team, team_events in by_team.items()
             if any(event.kind == "inputs" for event in team_events)
         }
-    if args.policy:
+    if args.policy and not reason:
         log["policy_stops_by_team"] = {
             team: policy_inputs.compare_stops(team_events, args.policy)
             for team, team_events in by_team.items()
