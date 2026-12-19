@@ -62,6 +62,7 @@ from reason8.context import builders
 from reason8.context import policy as policy_table
 from reason8.context import table as decision_table
 from reason8.context.entities import GameEntities, read_timelines
+from reason8.context.views_sql import temporary_database
 from reason8.game import unitdefs, versions
 from reason8.game.versions import current_unit_name
 from reason8.headless import tables as state_tables
@@ -230,10 +231,27 @@ class Game:
         vocabulary: list[str],
         extractors: list[str],
         spots: pl.DataFrame,
+        *,
+        state: dict[str, pl.DataFrame],
     ) -> None:
         self.entities = GameEntities(timelines, teams, spots, vocabulary, extractors)
         self.teams = teams
         units = timelines["units"].sort("unit_id", "from_frame")
+        with temporary_database() as database:
+            database.register(
+                "units", units.select("unit_id", "from_frame", "until_frame").to_arrow()
+            )
+            database.register(
+                "events", state["events"].select("unit_id", "kind", "frame").to_arrow()
+            )
+            query = Path(__file__).with_name("unit_births.sql").read_text()
+            self.birth = database.execute(query).fetchnumpy()["birth"]
+            visibility = state["visibility"].select(
+                "unit_id", "ally_team", "sense", "frame", "entered"
+            )
+            database.register("visibility", visibility.with_row_index("sequence").to_arrow())
+            query = Path(__file__).with_name("target_sight.sql").read_text()
+            self.target_sight = database.execute(query).fetchnumpy()
         self.life_id = units["unit_id"].to_numpy().astype(np.int64)
         self.life_from = units["from_frame"].to_numpy().astype(np.int64)
         self.life_until = units["until_frame"].fill_null(2**31 - 1).to_numpy().astype(np.int64)
@@ -267,8 +285,8 @@ class Game:
         """The index of the life of each unit id at each frame, or -1."""
         unit_ids = np.asarray(unit_ids, np.int64)
         frames = np.asarray(frames, np.int64)
-        if unit_ids.size == 0:
-            return np.zeros(0, np.int64)
+        if self.life_key.size == 0:
+            return np.full(unit_ids.size, -1, np.int64)
         wanted = (unit_ids << 32) | np.maximum(frames, 0)
         found = np.searchsorted(self.life_key, wanted, side="right") - 1
         ok = found >= 0
@@ -316,10 +334,14 @@ class Game:
         return self._army[key]
 
     def target_seen(self, life: int, ally_team: int, frame: int) -> str:
-        stretches = (self.sight_unit == self.life_id[life]) & (self.sight_ally == ally_team)
-        stretches &= self.sight_from <= frame
-        now = stretches & (self.sight_until > frame)
-        if (now & self.sight_los).any():
+        sight = self.target_sight
+        unit = self.life_id[life]
+        start, stop = np.searchsorted(sight["unit_id"], [unit, unit + 1])
+        stretches = sight["ally_team"][start:stop] == ally_team
+        entered = sight["from_frame"][start:stop]
+        stretches &= (entered >= self.birth[life]) & (entered <= frame)
+        now = stretches & (sight["until_frame"][start:stop] > frame)
+        if (now & sight["los"][start:stop]).any():
             return "los"
         if now.any():
             return "radar"
@@ -381,14 +403,14 @@ def lost_to_the_enemy(hurt: pl.DataFrame) -> pl.DataFrame:
     did: an extractor replaced in peace is no loss."""
     hits = (
         hurt.filter((pl.col("how") != "lost") & (pl.col("by_team") >= 0))
-        .select("unit_id", pl.col("frame").alias("_hit"), pl.col("by_team").alias("_by"))
+        .select("unit_id", "birth", pl.col("frame").alias("_hit"), pl.col("by_team").alias("_by"))
         .sort("_hit")
     )
     found = hurt.sort("frame").join_asof(
         hits,
         left_on="frame",
         right_on="_hit",
-        by="unit_id",
+        by=["unit_id", "birth"],
         tolerance=HIT_BEFORE,
         check_sortedness=False,
     )
@@ -477,6 +499,7 @@ def hurt_events(
             prev = previous[drop]
             lives = game.life_at(unit_ids[cur], frames[cur])
             ok = lives >= 0
+            ok[ok] = frames[prev[ok]] >= game.birth[lives[ok]]
             cur, prev, lives = cur[ok], prev[ok], lives[ok]
             team = game.life_team[lives]
             dmg = damage.filter(pl.col("frame") <= span).select(
@@ -515,16 +538,18 @@ def hurt_events(
                     schema_overrides={"by_team": pl.Int32},
                 )
             )
-    hurt = lost_to_the_enemy(pl.concat(rows, how="vertical_relaxed").sort("frame"))
-    lives = game.life_at(hurt["unit_id"].to_numpy(), hurt["frame"].to_numpy() - 1)
+    hurt = pl.concat(rows, how="vertical_relaxed").sort("frame")
+    ids = hurt["unit_id"].to_numpy()
+    frames = hurt["frame"].to_numpy()
     lost = hurt["how"].to_numpy() == "lost"
-    # a destroyed unit's life ends in its frame
-    retry = (lives < 0) & lost
-    if retry.any():
-        lives[retry] = game.life_at(
-            hurt["unit_id"].to_numpy()[retry], hurt["frame"].to_numpy()[retry] - 2
-        )
+    # A destroyed unit's life ends in its frame. Its last hit can be in that frame too.
+    lives = game.life_at(ids, frames - 1)
+    first_frame = (lives < 0) & ~lost
+    lives[first_frame] = game.life_at(ids[first_frame], frames[first_frame])
     hurt = hurt.with_columns(pl.Series("life", lives)).filter(pl.col("life") >= 0)
+    hurt = lost_to_the_enemy(
+        hurt.with_columns(pl.Series("birth", game.birth[hurt["life"].to_numpy()]))
+    ).drop("birth")
     life = hurt["life"].to_numpy()
     return hurt.with_columns(
         pl.Series("team", game.life_team[life]),
@@ -1353,7 +1378,11 @@ class GameInputs:
         match_id = game_row["match_id"]
         replay = game_row["replay"]
         teams = settings["teams"].get(match_id, {})
+        self._state_stem = decision_table.state_stem(settings["states"], replay)
+        self.events = self.read_state_table("events")
+        self.visibility = self.read_state_table("visibility")
         self.game = Game(
+            state={"events": self.events, "visibility": self.visibility},
             timelines=read_timelines(settings["policy"], game_row["split"], match_id),
             teams=teams,
             unit_class=settings["unit_class"],
@@ -1361,11 +1390,8 @@ class GameInputs:
             extractors=settings["extractors"],
             spots=settings["spots"].filter(pl.col("map") == game_row["map"]),
         )
-        self._state_stem = decision_table.state_stem(settings["states"], replay)
         self.hits = self.read_state_table("hits")
-        self.events = self.read_state_table("events")
         damage = self.read_state_table("damage")
-        self.visibility = self.read_state_table("visibility")
         self.hurt = hurt_events(self.game, self.hits, self.events, damage, until_frame)
 
         self.commands = read_commands(settings["tables"], replay, until_frame=until_frame)

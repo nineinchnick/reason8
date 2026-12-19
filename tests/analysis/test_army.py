@@ -4,6 +4,7 @@ import numpy as np
 import polars as pl
 
 from reason8.analysis import army
+from reason8.context.entities import TIMELINES
 from tests import synthetic
 
 SECOND = army.SECOND
@@ -132,7 +133,7 @@ def test_other_players_and_far_places_do_not_count():
 
 def test_a_unit_gone_without_a_destroyer_is_lost_only_when_an_enemy_hurt_it_before():
     def row(frame: int, unit_id: int, how: str, by_team: int) -> dict:
-        return {"frame": frame, "unit_id": unit_id, "how": how, "by_team": by_team}
+        return {"birth": 0, "frame": frame, "unit_id": unit_id, "how": how, "by_team": by_team}
 
     hurt = pl.DataFrame(
         [
@@ -150,3 +151,106 @@ def test_a_unit_gone_without_a_destroyer_is_lost_only_when_an_enemy_hurt_it_befo
     lost = found.filter(pl.col("how") == "lost")
     assert dict(zip(lost["unit_id"], lost["by_team"], strict=True)) == {1: 5, 4: 6}
     assert found.filter(pl.col("how") == "hit").height == 2
+
+
+def test_reused_id_resets_history_but_a_transfer_keeps_it():
+
+    segments = [(0, 10, 0), (10, 20, 1), (20, 30, 0), (40, 50, 0)]
+    rows = {
+        "units": [
+            (0, 7, "corak", team, 0, 0, start, 0, end, True) for start, end, team in segments
+        ],
+        "places": [
+            (0, 7, frame, 0, 0, health, 100)
+            for frame, health in [(5, 100), (15, 70), (25, 40), (45, 10)]
+        ],
+        "sight": [(0, 7, 2, "los", 5, 12), (0, 7, 2, "radar", 8, 14), (0, 7, 2, "los", 17, None)],
+    }
+    tables = {
+        name: pl.DataFrame(rows.get(name, []), schema=schema, orient="row")
+        for name, schema in TIMELINES.items()
+    }
+    events = pl.DataFrame(
+        [
+            {
+                "unit_id": 7,
+                "team": team,
+                "frame": frame,
+                "kind": kind,
+                "by_team": -1,
+                "reclaimed": False,
+                "attacker": -1,
+                "x": 0,
+                "z": 0,
+            }
+            for frame, team, kind in [
+                (0, 0, "created"),
+                (10, 1, "given"),
+                (20, 1, "destroyed"),
+                (20, 0, "created"),
+                (30, 0, "destroyed"),
+                (40, 0, "created"),
+                (50, 0, "destroyed"),
+            ]
+        ]
+    )
+    spots = pl.DataFrame(
+        schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
+    )
+    visibility = pl.DataFrame(
+        [
+            (5, "los", True),
+            (8, "radar", True),
+            (12, "los", False),
+            (14, "radar", False),
+            (17, "los", True),
+            (26, "los", True),
+        ],
+        schema=["frame", "sense", "entered"],
+        orient="row",
+    ).with_columns(unit_id=7, ally_team=2)
+    game = army.Game(
+        tables,
+        {0: 0, 1: 0, 2: 1},
+        {},
+        ["corak"],
+        [],
+        spots,
+        state={"events": events, "visibility": visibility},
+    )
+    assert game.target_seen(1, 2, 11) == "los"
+    assert game.target_seen(1, 2, 12) == "radar"
+    assert game.target_seen(1, 2, 16) == "seen_before"
+    assert game.target_seen(2, 2, 25) == "never"
+    assert game.target_seen(2, 2, 26) == "los"
+
+    hits = pl.DataFrame(
+        [
+            {
+                "unit_id": 7,
+                "frame": frame,
+                "team": 0,
+                "by_team": 2,
+                "by_def": "corak",
+                "by": 8,
+                "x": 0,
+                "z": 0,
+            }
+            for frame in [6, 35, 50]
+        ]
+    )
+    damage = pl.DataFrame({"team": [1, 0, 0], "frame": [13, 23, 43], "by_team": [2] * 3})
+    hurt = army.hurt_events(game, hits, events, damage, 50)
+    assert hurt.select("frame", "how", "team", "by_team").rows() == [
+        (6, "hit", 0, 2),
+        (13, "damaged", 1, 2),
+        (20, "lost", 1, 2),
+        (50, "hit", 0, 2),
+        (50, "lost", 0, 2),
+    ]
+
+    without_damage = army.hurt_events(game, hits, events, damage.clear(), 50)
+    assert without_damage.filter(pl.col("how") == "lost").select("frame", "team").rows() == [
+        (20, 1),
+        (50, 0),
+    ]

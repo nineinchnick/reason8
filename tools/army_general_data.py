@@ -305,6 +305,7 @@ class Sources:
         }
         settings = self.settings
         played = army_analysis.Game(
+            state=found,
             timelines=lines,
             teams=allies,
             unit_class=settings["unit_class"],

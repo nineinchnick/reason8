@@ -6,6 +6,7 @@ import polars as pl
 from reason8.analysis import army as analysis
 from reason8.analysis import threat_outcomes
 from reason8.context.entities import TIMELINES
+from reason8.headless.tables import TABLE_SCHEMAS
 
 SPOTS = pl.DataFrame(
     schema={"spot": pl.Int32, "x": pl.Float32, "z": pl.Float32, "metal": pl.Float32}
@@ -31,7 +32,15 @@ def game() -> analysis.Game:
         name: pl.DataFrame(units if name == "units" else [], schema=schema)
         for name, schema in TIMELINES.items()
     }
-    return analysis.Game(tables, {0: 0, 1: 1}, UNIT_CLASS, ["armsolar", "corak"], [], SPOTS)
+    return analysis.Game(
+        tables,
+        {0: 0, 1: 1},
+        UNIT_CLASS,
+        ["armsolar", "corak"],
+        [],
+        SPOTS,
+        state={name: pl.DataFrame(schema=TABLE_SCHEMAS[name]) for name in ("events", "visibility")},
+    )
 
 
 def test_damage_taken_and_dealt_near_the_threat_in_its_span():
