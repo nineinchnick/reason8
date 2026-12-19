@@ -128,7 +128,10 @@ def test_the_heartbeat_keeps_running_games_hidden():
 def test_the_runner_uploads_the_state_and_tables_with_the_game_table_last(
     bucket, tmp_path, monkeypatch
 ):
-    message = game(1, out_area="state-v7")
+    message = GameMessage(
+        game(1).replay, BatchSettings(out_area="state-v7", settings=("A=B=C", "A=2"))
+    )
+    message = GameMessage.from_json(message.to_json())
     bucket.write(message.replay_path, b"replay")
     uploaded = []
     upload = bucket.upload
@@ -140,6 +143,7 @@ def test_the_runner_uploads_the_state_and_tables_with_the_game_table_last(
     def fake_play(replay, target, options):
         assert replay.read_bytes() == b"replay"
         assert options.data_dir == tmp_path / "bar"
+        assert options.settings == (("A", "B=C"), ("A", "2"))
         target.write_bytes(b"state")
         stem = target.name.removesuffix(".jsonl.gz")
         for table in ("game", "units"):

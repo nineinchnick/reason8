@@ -43,6 +43,7 @@ from reason8.cloud.messages import LOGS_DIRECTORY, GameMessage, MessageError, re
 from reason8.data import storage
 from reason8.data.storage import Bucket
 from reason8.headless import batch
+from reason8.headless.run import parse_settings
 from reason8.headless.state import state_path
 
 logger = logging.getLogger("reason8.cloud.worker")
@@ -256,7 +257,7 @@ class ReplayRunner:
                 max_frame=message.batch.max_frame,
                 snapshot_seconds=message.batch.snapshot_seconds,
                 timeout=message.batch.timeout,
-                settings=message.batch.settings,
+                settings=parse_settings(message.batch.settings),
             )
             result = batch.play(replay, target, options)
             if result["ok"]:

@@ -103,7 +103,7 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
     engine_dir.mkdir(parents=True)
     (engine_dir / "spring-headless").write_bytes(b"")
     script = tmp_path / "script.txt"
-    script.write_text("[GAME]\n{\n\tMapName=x;\n}\n", encoding="utf-8")
+    script.write_text("[GAME]\n{\n\tMapName=$MAP;\n}\n", encoding="utf-8")
 
     isolated = tmp_path / "isolated"
     isolated.write_text("0-1\n", encoding="utf-8")
@@ -131,33 +131,37 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
     merges: list[bool] = []
     monkeypatch.setattr(run, "offer_pages_for_merging", lambda: merges.append(True))
 
-    def make_args(**overrides):
-        base = {
-            "data_dir": str(data_dir),
-            "engine_dir": str(engine_dir),
-            "run_dir": str(tmp_path / "run"),
-            "keep": True,
-            "speed": 0,
-            "threads": 0,
-            "timeout": 10,
-            "widget": [],
-            "set": [],
-            "var": [],
-            "snapshots": False,
-            "snapshot_seconds": 5,
-            "max_frame": 0,
-            "out": None,
-            "target": str(script),
-        }
-        return argparse.Namespace(**(base | overrides))
+    def launch(folder, **kwargs):
+        parser = argparse.ArgumentParser()
+        run.add_arguments(parser)
+        args = parser.parse_args(
+            [
+                str(script),
+                "--data-dir",
+                str(data_dir),
+                "--run-dir",
+                str(tmp_path / folder),
+                "--threads",
+                "2",
+                "--set",
+                "WorkerThreadCount=1",
+                "--var",
+                "MAP=example",
+                "--speed",
+                "0",
+            ]
+        )
+        run.run(args, **kwargs)
 
     # Default: excludes isolated CPUs automatically.
-    run.play(make_args())
+    launch("run")
+    assert "MapName=example;" in (tmp_path / "run/script.txt").read_text()
+    assert "WorkerThreadCount = 1\n" in (tmp_path / "run/springsettings.cfg").read_text()
     assert applied == [(0, {2, 3})]
 
     # Explicit cpu_affinity parameter overrides isolated auto-detection.
     applied.clear()
-    run.play(make_args(run_dir=str(tmp_path / "run2")), cpu_affinity={1, 3})
+    launch("run2", cpu_affinity={1, 3})
     assert applied == [(0, {1, 3})]
 
     # No isolated CPUs and no explicit affinity: the engine keeps its CPUs, and every
@@ -165,7 +169,7 @@ def test_play_applies_cpu_affinity_via_preexec(tmp_path, monkeypatch):
     applied.clear()
     merges.clear()
     isolated.write_text("", encoding="utf-8")
-    run.play(make_args(run_dir=str(tmp_path / "run3")))
+    launch("run3")
     assert applied == []
     assert merges == [True]
 

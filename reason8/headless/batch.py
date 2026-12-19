@@ -53,7 +53,7 @@ def fetch_content(data_dir: Path, replay: Path) -> list[str]:
     return failed
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PlayOptions:
     """How the replays of a batch are played; the same for every replay."""
 
@@ -64,8 +64,8 @@ class PlayOptions:
     snapshot_seconds: float = 5
     #: Kill the engine after this many seconds.
     timeout: float = 3600
-    #: Engine settings, ``KEY=VALUE``.
-    settings: tuple[str, ...] = ()
+    #: Engine settings in override order. The last value for a key wins.
+    settings: tuple[tuple[str, str], ...] = ()
 
 
 def play(replay: Path, target: Path, options: PlayOptions) -> dict:
@@ -73,27 +73,18 @@ def play(replay: Path, target: Path, options: PlayOptions) -> dict:
     `headless_run.play()`, with ``ok`` when the game was played to its end without a desync."""
     with tempfile.TemporaryDirectory(prefix="state-", dir=target.parent) as scratch:
         plain = Path(scratch) / "state.jsonl"
-        arguments = [
-            str(replay),
-            "--data-dir",
-            str(options.data_dir),
-            "--threads",
-            "1",
-            "--snapshots",
-            "--snapshot-seconds",
-            str(options.snapshot_seconds),
-            "--max-frame",
-            str(options.max_frame),
-            "--timeout",
-            str(options.timeout),
-            "--out",
-            str(plain),
-        ]
-        for setting in options.settings:
-            arguments += ["--set", setting]
-        run_parser = argparse.ArgumentParser()
-        headless_run.add_arguments(run_parser)
-        result = headless_run.play(run_parser.parse_args(arguments))
+        request = headless_run.prepare(
+            replay,
+            data_dir=options.data_dir,
+            threads=1,
+            snapshots=True,
+            snapshot_seconds=options.snapshot_seconds,
+            max_frame=options.max_frame,
+            timeout=options.timeout,
+            out=plain,
+            overrides=options.settings,
+        )
+        result = headless_run.play(request)
         result["ok"] = (
             result["exit_code"] == 0
             and not result["timed_out"]
@@ -155,7 +146,7 @@ def run(args: argparse.Namespace) -> int:
         max_frame=args.max_frame,
         snapshot_seconds=args.snapshot_seconds,
         timeout=args.timeout,
-        settings=tuple(args.set),
+        settings=headless_run.parse_settings(args.set),
     )
 
     # Keep reporting completed games while the next download blocks.

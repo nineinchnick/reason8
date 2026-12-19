@@ -258,7 +258,7 @@ def launches(installed_engine, monkeypatch):
     played = []
 
     def launch(args):
-        played.append(Path(args.target))
+        played.append(args)
         lines = state_lines([])
         lines[1] = snapshot(150, [resources(0, 3, 30), resources(1, 4, 40)], [])
         Path(args.out).write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -861,7 +861,10 @@ def suite_args(root, *, compare=False, nested=False):
     )
 
 
-def test_play_game_records_real_files_and_canonical_script(tmp_path, installed_engine, launches):
+def test_play_game_records_real_files_and_canonical_script(
+    tmp_path, installed_engine, launches, monkeypatch
+):
+    monkeypatch.setattr(evaluation_games, "SNAPSHOT_SECONDS", 0.25)
     spec = game_specs([1], "Reason8", "BARb", ("Armada", "Cortex"))[1]
     kwargs = dict(
         out_dir=tmp_path / "out",
@@ -884,7 +887,12 @@ def test_play_game_records_real_files_and_canonical_script(tmp_path, installed_e
     files = identity["bots"]["Reason8"]["files_sha256"]
     assert files["libSkirmishAI.so"] == hashlib.sha256(b"Reason8").hexdigest()
     assert files["reason8/policy.r8onnx"] == hashlib.sha256(b"weights").hexdigest()
-    script = evaluation_games.headless_run.with_speed(launches[0].read_text(), 100)
+    request = launches[0]
+    script = evaluation_games.headless_run.with_speed(request.target.read_text(), 100)
+    assert request.script == script
+    assert identity["settings"] == request.settings
+    assert identity["settings"]["Reason8SnapshotFrames"] == 7
+    assert identity["timeout"] == request.timeout
     assert identity["script_sha256"] == hashlib.sha256(script.encode()).hexdigest()
     again = evaluation_games.play_game(
         spec, **kwargs, options=dict(reversed(options.items())), deathmode="com"

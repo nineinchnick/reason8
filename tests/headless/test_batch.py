@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,8 +26,16 @@ def test_read_list_skips_comments_and_empty_lines(tmp_path):
     ]
 
 
-def test_play_passes_the_options_to_the_engine_run_and_keeps_the_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("max_frame", "expected_frame"), [(36000, 36000), (0, 42030)])
+def test_play_passes_the_options_to_the_engine_run_and_keeps_the_state(
+    tmp_path, monkeypatch, max_frame, expected_frame
+):
     seen = {}
+    engine = tmp_path / "bar/engine/recoil_1"
+    engine.mkdir(parents=True)
+    (engine / "spring-headless").touch()
+    header = SimpleNamespace(engine_version="1 BAR", frames=42000)
+    monkeypatch.setattr(batch.headless_run.sdfz, "read_header", lambda path: header)
 
     def fake_play(arguments):
         seen["arguments"] = arguments
@@ -38,13 +47,24 @@ def test_play_passes_the_options_to_the_engine_run_and_keeps_the_state(tmp_path,
     target = tmp_path / "date=2026-11-01" / "a.jsonl.gz"
     target.parent.mkdir()
     options = batch.PlayOptions(
-        data_dir=tmp_path / "bar", max_frame=36000, timeout=60, settings=("A=1",)
+        data_dir=tmp_path / "bar", max_frame=max_frame, timeout=60, settings=(("A", "1"),)
     )
     result = batch.play(tmp_path / "a.sdfz", target, options)
     assert result["ok"] and result["state_file"] == str(target) and target.is_file()
-    arguments = seen["arguments"]
-    assert (arguments.max_frame, arguments.timeout, arguments.set) == (36000, 60, ["A=1"])
-    assert arguments.data_dir == str(tmp_path / "bar") and arguments.snapshots
+    request = seen["arguments"]
+    assert request.engine_dir == engine
+    assert request.timeout == 60
+    assert request.widgets == (batch.headless_run.STATE_WIDGET,)
+    assert request.settings == {
+        **batch.headless_run.BASE_SETTINGS,
+        "Reason8MaxFrame": expected_frame,
+        "Reason8SnapshotFrames": 150,
+        "Reason8Events": 1,
+        "Reason8Speed": 100,
+        "HostPortDefault": 0,
+        "WorkerThreadCount": 1,
+        "A": "1",
+    }
 
 
 def test_a_game_with_tables_but_no_state_file_is_not_played_again(tmp_path, monkeypatch, capsys):
