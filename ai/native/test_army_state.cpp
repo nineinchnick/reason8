@@ -47,10 +47,17 @@ void TestThreats()
 	EXPECT(book.Add(army::ECONOMY, 400, 0.f, 0.f).second);
 	Threat* threat = book.Find(id);
 	EXPECT(threat->frames.size() == 2);
-	// a health drop known late goes where it happened
+	// a health drop known late goes where it happened, and the threat starts there
+	EXPECT(!book.Find(2)->StartsAt(400));
 	book.Add(army::ECONOMY, 390, 5.f, 5.f);
 	const Threat* economy = book.Find(2);
 	EXPECT(economy->frames.front() == 390 && economy->xs.front() == 5.f);
+	EXPECT(economy->StartsAt(390));
+	// a later event moves nothing, nor one at the first event's frame
+	book.Add(army::ECONOMY, 395, 7.f, 7.f);
+	EXPECT(!economy->StartsAt(395) && economy->xs.front() == 5.f);
+	book.Add(army::ECONOMY, 390, 6.f, 6.f);
+	EXPECT(!economy->StartsAt(390) && economy->xs.front() == 5.f);
 
 	// open from its first event to 30 s after the latest known, at most 2 minutes
 	Threat open;

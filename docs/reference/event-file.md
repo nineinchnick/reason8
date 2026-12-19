@@ -609,5 +609,11 @@ The bot's own control of the whole army, with the AI option
   (`threat_frame`), whether it is the team's own (`own`) or an ally's, its
   place as the size was measured from it (`x`, `z`), the metal of the enemy
   army and scouts in sight within reach of it (`metal`, a big threat from
-  2,000) and those units' ids (`enemies`).
+  2,000) and those units' ids (`enemies`). A threat whose first event moved
+  earlier, by a health drop the team learned of at the next snapshot, is read
+  and logged again with the new first event and place and the size measured
+  when the news is read, up to a snapshot after that event, unless the general
+  has forgotten the threat by then; the line does not say which threat it
+  moves. The threat keeps the big fight of its opening, moved with it: the
+  training measures a threat once.
   `reason8.bot.general_inputs.threat_openings` reads them as a table.

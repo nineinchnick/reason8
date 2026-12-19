@@ -24,6 +24,10 @@ struct Threat {
 	int team = -1;
 	int frame = 0;  // its first event
 	float x = 0.f, z = 0.f;
+	/* -1 when the threat opens. Otherwise the id of the news it opened with: an
+	 * event the poster learned late (a health drop, at the next snapshot)
+	 * happened before the first one it told of, and is the first event now. */
+	long opened = -1;
 };
 
 struct Hurt {

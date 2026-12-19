@@ -585,7 +585,28 @@ struct Happening {
 	int frame = 0;
 	int kind = PING;
 	float x = 0.f, z = 0.f;
+	long news = -1;  // the threat news it came from, if any
 };
+
+/* Moves the happenings of the threat that news `opened` told of, the threat and its big
+ * fight, to its first event as it is known now, at `frame` in (`x`, `z`), as the
+ * training dates a threat by its first event however late that event became known.
+ * The size stays the one measured at the opening, as the training measures a threat
+ * once. Whether the threat is among them. */
+inline bool MoveThreat(std::vector<Happening>& happenings, long opened, int frame, float x, float z)
+{
+	bool found = false;
+	for (Happening& happening : happenings) {
+		if (happening.news != opened) {
+			continue;
+		}
+		happening.frame = frame;
+		happening.x = x;
+		happening.z = z;
+		found = found || happening.kind == THREAT || happening.kind == ALLY_THREAT;
+	}
+	return found;
+}
 
 /* Metal at a place: enemy army in sight a moment ago, a wreck. */
 struct Placed {
