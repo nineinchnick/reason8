@@ -4,12 +4,16 @@ the cell each class heads for given that target.
 
 uv run python -m tools.army_general_train pack GAMES PACKED --placed-classes 9
 uv run python -m tools.army_orders_train fit PACKED RUN --width 128 --blocks 10 --epochs 3
-uv run python -m tools.army_orders_train fit PACKED RUN --standing
-uv run python -m tools.army_orders_train score PACKED RUN
+uv run python -m tools.army_orders_train fit PACKED RUN --standing --own-share 0.5
+uv run python -m tools.army_orders_train score PACKED RUN [--draw]
 
 GAMES are built with ``tools.army_general_data --steps``. ``--standing`` lets the
 network read the main target of the orders the army follows; ``score`` then feeds it
-its own last choice, step after step, as the game would. The inputs leave out where the
+its own last choice, step after step, as the game would; with ``--draw`` that choice is
+drawn from its plan, as the player of the library draws it. ``--own-share`` feeds the
+network, in that share of the steps after its first epoch, the target it drew itself at
+the step before instead of the player's, so that it learns to play on from its own
+targets and not to copy the player's. The inputs leave out where the
 army is heading (``--without heading``, the default): the queues of a step's end show
 the orders the answers are made of.
 """
@@ -65,6 +69,12 @@ def main(argv=None):
         "--standing", action="store_true", help="read the main target the army follows"
     )
     fitting.add_argument(
+        "--own-share",
+        type=float,
+        default=0.0,
+        help="share of steps after the first epoch that read the network's own last target",
+    )
+    fitting.add_argument(
         "--without-target",
         action="store_true",
         help="no answer for the main target: when to give new orders and the shares only",
@@ -77,14 +87,19 @@ def main(argv=None):
     scoring.add_argument("packed", type=Path)
     scoring.add_argument("run", type=Path)
     scoring.add_argument("--split", default="heldout")
+    scoring.add_argument(
+        "--draw", action="store_true", help="draw the main target from the plan, as the library"
+    )
     arguments = parser.parse_args(argv)
     if arguments.command == "fit":
         fit(arguments)
     elif arguments.command == "score":
-        score(arguments.packed, arguments.run, arguments.split)
+        score(arguments.packed, arguments.run, arguments.split, draw=arguments.draw)
 
 
 def fit(arguments) -> None:
+    if arguments.own_share and not arguments.standing:
+        raise ValueError("--own-share feeds the standing target: it needs --standing")
     torch.manual_seed(arguments.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train = general.OnDevice(general.Packed.load(arguments.packed / "train"), device)
@@ -120,13 +135,16 @@ def fit(arguments) -> None:
         schedule.load_state_dict(saved["schedule"])
         history, first_epoch = saved["history"], saved["epochs"]
         torch.manual_seed(arguments.seed * 1000 + first_epoch)
+    own = None
+    if arguments.own_share and first_epoch > 0:
+        own = _own_targets(model, train, train_pool, arguments.seed * 1000 + first_epoch)
     batches = _batches(train_pool, arguments.batch)
     for epoch in range(first_epoch, arguments.epochs):
         started = time.monotonic()
         model.train()
         totals = torch.zeros(3, dtype=torch.float64, device=device)
         for _ in range(per_pass):
-            parts = losses(model, train, next(batches))
+            parts = losses(model, train, next(batches), own, arguments.own_share)
             loss = parts.sum()
             optimizer.zero_grad()
             loss.backward()
@@ -143,6 +161,8 @@ def fit(arguments) -> None:
         }
         history.append(record)
         print(json.dumps(record), flush=True)
+        if arguments.own_share:
+            own = _own_targets(model, train, train_pool, arguments.seed * 1000 + epoch + 1)
         if arguments.checkpoint is not None:
             state = {
                 "model": model.state_dict(),
@@ -187,19 +207,50 @@ def run_settings(arguments, train, model, placed_classes, channels, epochs) -> d
         "without": arguments.without,
         "channels": list(channels),
         "standing": arguments.standing,
+        "own_share": arguments.own_share,
         "target": not arguments.without_target,
         "train_games": arguments.train_games,
         "parameters": sum(p.numel() for p in model.parameters()),
     }
 
 
-def losses(model, data, moments) -> torch.Tensor:
-    """The three answers' mean losses at `moments` (`loss_sums`)."""
-    sums, counts = loss_sums(model, data, moments)
+def losses(model, data, moments, own=None, own_share=0.0) -> torch.Tensor:
+    """The three answers' mean losses at `moments` (`loss_sums`), reading in `own_share`
+    of them the network's own last target (`_fed_standing`)."""
+    sums, counts = loss_sums(model, data, moments, _fed_standing(data, moments, own, own_share))
     return sums / counts.clamp_min(1)
 
 
-def loss_sums(model, data, moments) -> tuple[torch.Tensor, torch.Tensor]:
+def _fed_standing(data, moments, own, share) -> torch.Tensor:
+    """The main target each of `moments` reads as the orders the army follows: the
+    player's (`Data.standing`), or in `share` of the moments after a step of the same
+    player the target the network left the army with at that step (`own`)."""
+    standing = data.standing(moments)
+    if own is None or share <= 0:
+        return standing
+    previous = data.previous[moments]
+    fed = (previous >= 0) & (torch.rand(len(moments), device=moments.device) < share)
+    return torch.where(fed, own[previous.clamp_min(0)], standing)
+
+
+@torch.no_grad()
+def _own_targets(model, data, pool, seed, batch=4096) -> torch.Tensor:
+    """The main target the army follows after each step of `pool` had the network given
+    the orders there: one drawn from its plan where it reorders, the one it followed
+    before where it does not. Each reads the player's history up to the step, so it is
+    one step of the network's own play; a rollout over many is `_play`'s."""
+    model.eval()
+    draws = torch.Generator(device=data.device).manual_seed(seed)
+    own = torch.full((data.size,), general.NO_PLAN, dtype=torch.long, device=data.device)
+    for chunk in pool.split(batch):
+        standing = data.standing(chunk)
+        when, plans, _ = model(data.inputs(chunk), data.on_map(chunk), standing)
+        drawn = torch.multinomial(plans.exp(), 1, generator=draws).squeeze(1)
+        own[chunk] = torch.where(when > 0, drawn, standing)
+    return own
+
+
+def loss_sums(model, data, moments, standing=None) -> tuple[torch.Tensor, torch.Tensor]:
     """The three answers' summed losses at `moments` and how many terms each sums,
     teacher-forced on the player's main target: whether the player gave new orders
     (binary cross-entropy, every step), the main target's cell (cross-entropy, steps with
@@ -208,9 +259,9 @@ def loss_sums(model, data, moments) -> tuple[torch.Tensor, torch.Tensor]:
     its batches by their counts, so batch boundaries do not weigh them."""
     reordered = data.reordered(moments)
     plan = data.answer_plans[moments, 0].clamp_min(0)
-    when, plans, destinations = model(
-        data.inputs(moments), data.on_map(moments), data.standing(moments), plan
-    )
+    if standing is None:
+        standing = data.standing(moments)
+    when, plans, destinations = model(data.inputs(moments), data.on_map(moments), standing, plan)
     when_loss = functional.binary_cross_entropy_with_logits(when, reordered.float())
     answered = reordered & (data.answer_plans[moments, 0] >= 0)
     zero = when_loss * 0
@@ -268,7 +319,7 @@ def load_model(run, device):
 
 
 @torch.no_grad()
-def score(packed: Path, run: Path, split: str) -> None:
+def score(packed: Path, run: Path, split: str, *, draw: bool = False) -> None:
     """The held-out measures of the first training's stop rule: the main target at the
     steps where the player changed it, against simple baselines; how often the network
     gives new orders and changes its target, against players; and the spread of its
@@ -281,7 +332,8 @@ def score(packed: Path, run: Path, split: str) -> None:
     if data.unit_classes_sha256 != settings["unit_classes_sha256"]:
         raise ValueError(f"{split}: unit classes differ from training")
     usual = _usual_targets(general.Packed.load(packed / "train"))
-    played, sent = _play(model, data)
+    draws = torch.Generator(device=device).manual_seed(1) if draw else None
+    played, sent = _play(model, data, draws=draws)
     steps = played["moment"]
     table = pl.DataFrame(
         {name: values.cpu().numpy() for name, values in played.items()}
@@ -301,6 +353,9 @@ def score(packed: Path, run: Path, split: str) -> None:
             "network": float(table["network_changed"].mean() * STEPS_A_MINUTE),
             "players": float(table["changed"].mean() * STEPS_A_MINUTE),
         },
+        "target_moves_at_reorders": _moves_at_reorders(table),
+        "own_cell_share_at_reorders": _own_cell_shares(table),
+        "drawn": draw,
         "spread": _spread(table),
         "steps": len(table),
         "games": table["match_id"].n_unique(),
@@ -321,13 +376,16 @@ def score(packed: Path, run: Path, split: str) -> None:
     )
 
 
-def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+def _play(
+    model, data, batch=2048, draws=None
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """Every player's steps in order, all players' k-th step together. The orders the
     army follows are the network's own: its target where it gave new orders, the one
     before where it did not, the player's at a player's first step and at the first after
     a gap, a step without an army, as training reads them (`Data.standing`). Also the network's
     destinations where it gave new orders: each class's share per cell, from
-    `SENT_SHARE` up."""
+    `SENT_SHARE` up. With `draws`, a generator, the network's target is drawn from its
+    plan instead of its likeliest cell."""
     steps = data.steps(torch.arange(data.size, device=data.device))
     player = data.player[steps]
     first = torch.ones(len(steps), dtype=torch.bool, device=data.device)
@@ -345,6 +403,8 @@ def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, t
             ("network_cell", torch.long),
             ("network_changed", torch.bool),
             ("network_cells_effective", torch.float32),
+            ("network_own_share", torch.float32),
+            ("players_own_share", torch.float32),
         )
     }
     sent = []
@@ -354,9 +414,13 @@ def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, t
             moments = steps[chunk]
             players = group[chunk]
             standing = data.standing(moments) if k == 0 else own_target[players]
-            when, plans, destinations = model(data.inputs(moments), data.on_map(moments), standing)
+            inputs, on_map = data.inputs(moments), data.on_map(moments)
+            when, plans, destinations = model(inputs, on_map, standing)
             reorders = when > 0
             cell = plans.argmax(1)
+            if draws is not None:
+                cell = torch.multinomial(plans.exp(), 1, generator=draws).squeeze(1)
+                _, _, destinations = model(inputs, on_map, standing, cell)
             point = _cell_centres(cell)
             moved = (point - own_point[players]).norm(dim=1) > CHANGED_DISTANCE
             found["network_reorders"][chunk] = reorders
@@ -365,6 +429,13 @@ def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, t
             metal = data.class_metal[moments]
             army = general.army_shares(destinations.exp()[:, :, None], metal)[:, 0]
             found["network_cells_effective"][chunk] = 1 / (army**2).sum(1).clamp_min(1e-12)
+            # weighed by the classes the player still had at the step's end, as its own share
+            actual = data.destination_targets(moments)
+            remaining = metal * (actual.sum(2) > 0)
+            found["network_own_share"][chunk] = _own_cell_share(
+                inputs, destinations.exp(), remaining
+            )
+            found["players_own_share"][chunk] = _own_cell_share(inputs, actual, remaining)
             present = data.class_metal[moments] > 0
             row, placed, cell_index = torch.nonzero(
                 (destinations.exp() >= SENT_SHARE) & (reorders[:, None] & present)[:, :, None],
@@ -399,6 +470,43 @@ def _play(model, data, batch=2048) -> tuple[dict[str, torch.Tensor], dict[str, t
         "players_cells_effective": 1 / (army**2).sum(1).clamp_min(1e-12),
         "second_share": data.answer_plan_shares[steps, 1],
     }, sent
+
+
+#: The inputs that say where each placed class of the player's army stands.
+OWN_CLASS_CHANNELS = tuple(
+    general.CHANNELS.index("own_scouts" if name == "scout" else f"own_{name}")
+    for name in general.PLACED_CLASSES
+)
+
+
+def _own_cell_share(inputs, shares, metal) -> torch.Tensor:
+    """The share of the army's metal that `shares` (steps x classes x cells) leave on
+    cells where each class already stands, each class weighed by its `metal`."""
+    placed = shares.shape[1]
+    stands = (inputs[:, list(OWN_CLASS_CHANNELS[:placed])] > 0).flatten(2)
+    per_class = (shares * stands).sum(2) / shares.sum(2).clamp_min(1e-12)
+    return (per_class * metal).sum(1) / metal.sum(1).clamp_min(1e-12)
+
+
+def _moves_at_reorders(table: pl.DataFrame) -> dict:
+    """The share of the reorders that moved the main target over `CHANGED_DISTANCE`
+    from the one the army followed, the network's in its own play and the players'."""
+    return {
+        "network": float(table.filter("network_reorders")["network_changed"].mean()),
+        "players": float(table.filter("reordered")["changed"].mean()),
+    }
+
+
+def _own_cell_shares(table: pl.DataFrame) -> dict:
+    """The army's metal left where it stands at reorders, weighed by the army's metal."""
+
+    def weighed(rows: pl.DataFrame, share: str) -> float:
+        return float((rows[share] * rows["army_metal"]).sum() / rows["army_metal"].sum())
+
+    return {
+        "network": weighed(table.filter("network_reorders"), "network_own_share"),
+        "players": weighed(table.filter("reordered"), "players_own_share"),
+    }
 
 
 def _cell_centres(cells: torch.Tensor) -> torch.Tensor:
