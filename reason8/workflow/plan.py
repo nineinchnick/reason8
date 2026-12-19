@@ -264,11 +264,12 @@ def _state_checks(
     found += checks.state_tables_present(
         subject, [decision_table.state_stem(default, replay) for replay in replays]
     )
-    given = len(decision_table.game_states(args.state_dir, replays))
-    here = len(decision_table.game_states(default, replays))
-    if here < given:
+    # the same games, not as many: another game's state here does not stand in for one
+    given = set(decision_table.game_states(args.state_dir, replays)["replay"])
+    here = set(decision_table.game_states(default, replays)["replay"])
+    if missing := given - here:
         problem = (
-            f"{given - here} of the games re-simulated in {args.state_dir} have no state "
+            f"{len(missing)} of the games re-simulated in {args.state_dir} have no state "
             "here, where the army table reads it"
         )
         found.append(checks.Check(subject, problem))
