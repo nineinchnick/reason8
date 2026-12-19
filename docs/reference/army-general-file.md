@@ -3,8 +3,8 @@
 The files the bot's library reads the army's general from, the network that
 places the army by class with `army_control=general`. What the general does in
 a game is in [`in-game.md`](in-game.md#placing-the-army-by-class). The code is
-`tools/export_army_general.py`, `tools/export_army_orders.py` and
-`ai/native/GeneralController.h`.
+`tools/export_army_general.py`, `tools/export_army_orders.py`,
+`ai/native/GeneralController.h` and `ai/native/ArmyOrders.h`.
 
 ## Format 3
 
@@ -49,4 +49,12 @@ new orders, at the target it chose. The manifest says `"answers": "orders"`
 and names both networks under `networks`. It has no horizons, and its settings
 give the step the network trained on, `step_frames`. The test vectors give the
 destinations twice: at the plan's first choice, and at the likeliest cell at
-least 1,500 map units from it. The library does not load this format yet.
+least 1,500 map units from it.
+
+The library reads format 4 with `ai/native/ArmyOrders.h`. It refuses a
+manifest of another format or classes, graphs whose bytes are not the ones it
+names, and graphs with other inputs or outputs than it names. It refuses
+inputs that are not whole moments and a main target off its moment's map.
+`ai/native/test_army_general.cpp` runs the body on the vectors' inputs and the
+destinations on the body's own features, as the player will, at both targets.
+The army's controller does not play this format yet.
