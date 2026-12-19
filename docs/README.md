@@ -205,6 +205,8 @@ The models and the bot:
   the library evaluates it and its test vectors.
 - [`army-model-file.md`](reference/army-model-file.md): the experimental army
   model's file, how the library evaluates it and its test vectors.
+- [`army-general-file.md`](reference/army-general-file.md): the army general's
+  files, what the library reads from them and how they are exported.
 - [`event-file.md`](reference/event-file.md): the file in which the bot
   reports what it did in a game, its schema and how it is read.
 - [`in-game.md`](reference/in-game.md): how the bot is built on BARb's library

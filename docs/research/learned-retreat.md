@@ -30,7 +30,7 @@ against 888). On the 1,738 games main's general learned from, the larger one
 had the higher held-out loss (5.86 against 5.57) at about the same distance
 (920 against 924): it needs the whole set. Longer training was not tried. It
 reads what else the team knew besides its units
-([`in-game.md`](../reference/in-game.md#placing-the-army-by-class)), and is
+([`army-general-file.md`](../reference/army-general-file.md#format-3)), and is
 not told where its units are already going
 ([why](../reference/evaluation.md#phase-3-against-barblimited)). A second head
 learned where players send new units at birth; only training uses it, the
