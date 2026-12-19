@@ -41,7 +41,9 @@ writes).
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
@@ -62,6 +64,7 @@ from scipy.spatial import cKDTree
 
 from reason8.analysis import unit_classes
 from reason8.context import builders, factory_state, inputs_and_answers, team_views_sql, views_sql
+from reason8.context import policy as policy_table
 from reason8.context.builder_measure import HISTORY_GROUP, load_builder_steps
 from reason8.context.entities import ALLY, BUILD_SCHEMA, ENEMY, FREE, OWN, TAKEN_OWN, build_rows
 from reason8.context.factory_state import (
@@ -358,8 +361,19 @@ class Inputs:
         return cls(**document)
 
 
-def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
-    """The inputs of the `definition` and the policy table in `policy_dir`."""
+def make_inputs(
+    definition: InputsAndAnswers, policy_dir: Path, numbered_as: Path | None = None
+) -> Inputs:
+    """The inputs of the `definition` and the policy table in `policy_dir`; with
+    `numbered_as`, an earlier sample folder, numbered as its samples are (`extend_numbering`)."""
+    found = _found_inputs(definition, policy_dir)
+    if numbered_as is None:
+        return found
+    earlier = Inputs.from_json(json.loads((numbered_as / "manifest.json").read_text())["inputs"])
+    return extend_numbering(earlier, found, str(numbered_as))
+
+
+def _found_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
     answers = list(definition.answers)
     for extra in (RECLAIM_UNIT_ANSWER, STAY_IDLE):
         if extra not in answers:
@@ -437,6 +451,93 @@ def make_inputs(definition: InputsAndAnswers, policy_dir: Path) -> Inputs:
         extractors=list(manifest["extractors"]),
         maps=maps,
     )
+
+
+#: How many maps a sample's `map` (int8) can number.
+MAPS_HELD = np.iinfo(np.int8).max + 1
+#: Numberings the definition of the inputs and answers fixes: samples of other ones cannot
+#: be read together.
+FIXED_NUMBERINGS = ("answers", "numeric", "categorical", "roles")
+#: Numberings that grow with the games: a later build keeps the earlier entries where they
+#: are and appends its own.
+APPENDED_NUMBERINGS = ("unit_types", "extractors", "maps", "masks")
+
+
+def extend_numbering(earlier: Inputs, found: Inputs, earlier_name: str) -> Inputs:
+    """`found` numbered as `earlier`: every index of an earlier sample means what it meant,
+    and what only `found` has follows. The unit types are numbered by the policy table
+    (`reason8.context.policy.build_policy_table`), which has to have numbered them so."""
+    for name in FIXED_NUMBERINGS:
+        before, after = _ordered(getattr(earlier, name)), _ordered(getattr(found, name))
+        if after != before:
+            raise ValueError(
+                f"cannot number these samples as {earlier_name}: its {name} differ"
+                f" ({_first_difference(before, after)})"
+            )
+    if found.unit_types[: len(earlier.unit_types)] != earlier.unit_types:
+        raise ValueError(
+            f"cannot number these samples as {earlier_name}: the policy table numbers unit "
+            f"types otherwise ({_first_difference(earlier.unit_types, found.unit_types)}); "
+            "build it numbered as that folder"
+        )
+    masks = [list(allowed) for allowed in earlier.masks]
+    row_of = {tuple(allowed): row for row, allowed in enumerate(masks)}
+    mask_index = dict(earlier.mask_index)
+    for key, found_row in sorted(found.mask_index.items()):
+        allowed = tuple(found.masks[found_row])
+        if allowed not in row_of:
+            row_of[allowed] = len(masks)
+            masks.append(list(allowed))
+        if mask_index.setdefault(key, row_of[allowed]) != row_of[allowed]:
+            raise ValueError(
+                f"cannot number these samples as {earlier_name}: builder {key} has mask "
+                f"{mask_index[key]} there, {list(allowed)} here"
+            )
+    maps = policy_table.appended(earlier.maps, found.maps)
+    if len(maps) > MAPS_HELD:
+        raise ValueError(
+            f"cannot number these samples as {earlier_name}: {len(maps)} maps, and a sample "
+            f"holds the index of at most {MAPS_HELD}"
+        )
+    return dataclasses.replace(
+        found,
+        extractors=policy_table.appended(earlier.extractors, found.extractors),
+        maps=maps,
+        masks=masks,
+        mask_index=mask_index,
+    )
+
+
+def numbering_difference(earlier: Inputs, later: Inputs) -> str | None:
+    """Why an index of a sample numbered by `earlier` can mean something else in `later`,
+    or None when `later` numbers everything of `earlier` as it does."""
+    for name in FIXED_NUMBERINGS:
+        before, after = _ordered(getattr(earlier, name)), _ordered(getattr(later, name))
+        if after != before:
+            return f"its {name} differ ({_first_difference(before, after)})"
+    for name in APPENDED_NUMBERINGS:
+        before, after = getattr(earlier, name), getattr(later, name)
+        if after[: len(before)] != before:
+            return f"its {name} are numbered otherwise ({_first_difference(before, after)})"
+    for key, row in sorted(earlier.mask_index.items()):
+        if later.mask_index.get(key) != row:
+            return f"builder {key} has mask {row} in one, {later.mask_index.get(key)} in the other"
+    return None
+
+
+def _ordered(numbering: Sequence | Mapping) -> list:
+    # The categorical inputs are encoded in the order of their columns, which a dict's
+    # equality ignores.
+    return list(numbering.items()) if isinstance(numbering, Mapping) else list(numbering)
+
+
+def _first_difference(earlier: Sequence, found: Sequence) -> str:
+    """The first entry of two numberings that differs, for a message."""
+    # the shorter one has run out where they differ
+    for position, (before, after) in enumerate(itertools.zip_longest(earlier, found)):
+        if before != after:
+            return f"entry {position}: {before!r} against {after!r}"
+    return "equal"
 
 
 @lru_cache(maxsize=64)
@@ -1841,6 +1942,7 @@ def prepare(
     *,
     verified_chunks: bool = False,
     replay_tables_dir: Path | None = None,
+    numbered_as: Path | None = None,
 ) -> dict[str, Any]:
     """Write the samples of the clean players (by the clean-games table `clean_games`, by
     default `reason8.openings.clean.dataset_dir`) of every split of the decision table
@@ -1856,11 +1958,13 @@ def prepare(
     The steps are written to `steps_dir` (default: a new directory under the data
     directory's scratch) and removed at the end. A run that stopped is resumed by giving
     its `steps_dir`. The saved steps must match the record written after the last file.
-    A verified rebuild can keep complete chunks with their original masks."""
+    A verified rebuild can keep complete chunks with their original masks. With
+    `numbered_as`, an earlier sample folder, the samples are numbered as its samples, so
+    that both can be read as one set (`reason8.policy.sample_set`)."""
     check_map_inputs(out)
     started = time.monotonic()
     definition = inputs_and_answers.load(inputs_file)
-    inputs = make_inputs(definition, policy_dir)
+    inputs = make_inputs(definition, policy_dir, numbered_as)
     groups = sorted({entry.group for entry in definition.inputs} - {HISTORY_GROUP})
     type_moves = type_moves_of(policy_dir, inputs.unit_types)
     scratch = steps_dir or data_dir() / "scratch" / f"policy-steps-{os.getpid()}"

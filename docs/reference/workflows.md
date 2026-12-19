@@ -410,6 +410,19 @@ answers the samples read (`--inputs`, `whole_game/inputs_and_answers_v2.json`
 by default). `--suffix=-sample` with `--sample` builds the same into names
 ending in `-sample`, for a trial on a few games.
 
+Games re-simulated after a full rebuild are built as a sample folder of their
+own: a `--sample` of only those games, a fresh `--suffix`, and
+`--numbering-from` the earlier sample folder. The decision table then takes
+the earlier unit roles as they are (a role only the new games have counts as
+`other`). The policy table and the samples keep every unit type, mask, map and
+extractor of the earlier folder at its index and append what only the new
+games have, so that `policy train --samples` reads both folders as one set.
+The build stops when it cannot keep an index: the definition's answers or
+inputs differ, or a builder's mask changed. A model trained on the earlier
+folder alone cannot start a training of both, nor be scored on both, when the
+new games add unit types: its table of unit types is shorter. New maps, masks
+or extractors alone do not change its size.
+
 For the 2,986 games it wrote 125 GB in 5.1 hours with 6 processes in 19 GB.
 `--memory` is what the processes of a step may take together, by the peak one
 was measured to take (at most 4.5 GB, the policy table's); the policy table
@@ -658,6 +671,13 @@ For tables built before player verdicts, run
 to recover their clean players. If the player selection changed or the cache
 predates `selection.sha256`, use fresh directories for `--out` and `--steps`.
 When using a custom output directory, pass it to `policy train --samples`.
+
+`policy train` and `policy score` read several sample folders as one set
+(`--samples FOLDER`, repeated, in that order). They refuse folders whose
+format, inputs and answers with their numberings, state or sample settings
+differ, a game found in two folders, and a game in another split than its
+match id gives it, so a later folder cannot leak a held-out game into
+training. One folder is read exactly as before.
 
 Training runs on the GPU. The network and its scores are in
 [`neural-policy.md`](../research/neural-policy.md), the file the bot reads in

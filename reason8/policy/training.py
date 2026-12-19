@@ -39,6 +39,7 @@ from torch.nn import functional
 
 from reason8.openings.dataset import _code_version
 from reason8.policy import network, outcomes, samples
+from reason8.policy.sample_set import check_model_numbering, numbering_hash, open_set
 
 VECTOR = [*samples.VECTOR_ARRAYS, "mask"]
 STRATEGY = ["strategy_opening", "strategy_factories", "strategy_roles", "strategy_known"]
@@ -278,10 +279,6 @@ class ArmRows:
         if kept.all():
             return group
         return {name: array[kept] for name, array in group.items()}
-
-
-def parts_of(directory: Path, split: str) -> list[Path]:
-    return sorted(path for path in (directory / split).iterdir() if path.is_dir())
 
 
 PREFETCH_DEPTH = 8
@@ -783,11 +780,15 @@ def evaluate_losses(
     return per_head
 
 
-def load_initial_weights(path: Path, model: network.Policy) -> dict[str, torch.Tensor]:
-    """Load and validate weights from an existing policy checkpoint into ``model``."""
+def load_initial_weights(
+    path: Path, model: network.Policy, inputs: Mapping[str, Any]
+) -> dict[str, torch.Tensor]:
+    """Load and validate weights from an existing policy checkpoint into ``model``, which
+    reads samples with `inputs`."""
     document = torch.load(path, map_location="cpu", weights_only=False)
     if "shape" not in document or "state" not in document:
         raise ValueError(f"{path} is not a policy checkpoint (missing 'shape' or 'state')")
+    check_model_numbering(path, document, inputs)
     init_shape = network.Shape.from_json(document["shape"])
     if init_shape != model.shape:
         diffs = [
@@ -810,13 +811,13 @@ def append_run_ledger(out: Path, entry: Mapping[str, Any]) -> Path:
 
 
 def train(
-    directory: Path,
+    folders: Path | Sequence[Path],
     out: Path,
     config: Config,
     log=lambda message: print(message, file=sys.stderr, flush=True),
     overwrite: bool = False,
 ) -> Path:
-    """Train a policy on the samples in `directory`; write it to ``out/<name>.pt``."""
+    """Train a policy on the samples in `folders`; write it to ``out/<name>.pt``."""
     if config.loss_weighting not in LOSS_WEIGHTINGS:
         raise ValueError(
             f"unknown loss_weighting {config.loss_weighting!r}; expected one of {LOSS_WEIGHTINGS}"
@@ -835,14 +836,17 @@ def train(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         torch.set_float32_matmul_precision("high")
-    manifest = json.loads((directory / "manifest.json").read_text())
+    sample_set = open_set(folders)
+    # what the training opened: a manifest rewritten while it runs changes neither
+    samples_read = sample_set.identity()
+    manifest = sample_set.manifest
     config = dataclasses.replace(config, arm=config.arm or default_arm(manifest))
-    train_parts = parts_of(directory, "train")
+    train_parts = sample_set.parts("train")
     if config.training_games is not None:
         chosen = generator.permutation(len(train_parts))
         wanted = math.ceil(config.training_games / samples.GAMES_PER_CHUNK)
         train_parts = [train_parts[k] for k in sorted(chosen[:wanted])]
-    all_validation_parts = parts_of(directory, "validation")
+    all_validation_parts = sample_set.parts("validation")
     validation_parts = all_validation_parts[
         :: max(1, len(all_validation_parts) // config.validation_parts)
     ][: config.validation_parts]
@@ -864,7 +868,7 @@ def train(
     anchor_model: network.Policy | None = None
     if config.init_from is not None:
         init_path = Path(config.init_from)
-        init_state = load_initial_weights(init_path, model)
+        init_state = load_initial_weights(init_path, model, manifest["inputs"])
         log(f"{config.name}: initialised weights from {init_path}")
         if config.kl_weight > 0.0:
             anchor_model = make_model(manifest, config)
@@ -925,6 +929,13 @@ def train(
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
         if saved["config"] != config.to_json():
             raise RuntimeError(f"{checkpoint} was trained with another config: remove it first")
+        # Checkpoints written before trainings read several folders do not say; they read
+        # one folder.
+        stopped_on = saved.get("samples", samples_read if len(sample_set.folders) == 1 else None)
+        if stopped_on != samples_read:
+            raise RuntimeError(
+                f"{checkpoint} was trained on other samples ({stopped_on}): remove it first"
+            )
         model.load_state_dict(saved["model"])
         optimiser.load_state_dict(saved["optimiser"])
         scheduler.load_state_dict(saved["scheduler"])
@@ -1069,6 +1080,7 @@ def train(
                     "best_state": best_total_validation_state,
                     "best_what": best_answer_validation,
                     "minutes": minutes(),
+                    "samples": samples_read,
                 },
                 checkpoint.with_suffix(".tmp"),
             )
@@ -1098,10 +1110,13 @@ def train(
             "state": {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()},
             "config": config.to_json(),
             "samples": {
-                "directory": directory.name,
+                "directory": sample_set.numbered_by.name,
+                "path": str(sample_set.numbered_by.resolve()),
+                "folders": [folder.name for folder in sample_set.folders],
+                "numbering": numbering_hash(manifest["inputs"], model.shape),
                 "built_at": manifest["built_at"],
                 "train_samples": train_samples,
-                "train_parts": [part.name for part in train_parts],
+                "train_parts": [f"{part.parent.parent.name}/{part.name}" for part in train_parts],
             },
             "training": {
                 "trained_at": trained_at,
@@ -1129,7 +1144,8 @@ def train(
             "code": code_version,
             "config": config.to_json(),
             "samples": {
-                "directory": directory.name,
+                "directory": sample_set.numbered_by.name,
+                "folders": [str(folder.resolve()) for folder in sample_set.folders],
                 "built_at": manifest["built_at"],
                 "train_samples": train_samples,
             },

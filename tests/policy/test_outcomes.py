@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 import torch
 
-from reason8.policy import command, outcomes, samples, training
+from reason8.policy import command, outcomes, sample_set, samples, training
 from tests.policy.test_training import synthetic_part
 
 RICH_ANSWERS = [
@@ -254,7 +254,7 @@ def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
 ):
     objectives = _write_objectives(tmp_path / "objectives")
     manifest = json.loads((rich_samples_dir / "manifest.json").read_text())
-    train_parts = training.parts_of(rich_samples_dir, "train")
+    train_parts = sample_set.parts_of(rich_samples_dir, "train")
     weighter = outcomes.SampleWeighter(
         manifest,
         use_outcome_weights=True,

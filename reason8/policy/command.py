@@ -98,7 +98,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
     trainer = commands.add_parser("train", help="train the policy by imitation")
-    trainer.add_argument("--samples", type=Path, default=samples.cache_dir())
+    trainer.add_argument(
+        "--samples",
+        type=Path,
+        action="append",
+        help=f"a sample folder (default {samples.NAME}); repeat it to read several as one "
+        "set: games re-simulated later come as a folder of their own",
+    )
     trainer.add_argument("--out", type=Path, default=models_dir())
     trainer.add_argument("--name", default=NAME)
     trainer.add_argument("--epochs", type=float, default=None)
@@ -215,7 +221,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
     scorer = commands.add_parser("score", help="score policy files on held-out games")
     scorer.add_argument("models", type=Path, nargs="+")
-    scorer.add_argument("--samples", type=Path, default=samples.cache_dir())
+    scorer.add_argument(
+        "--samples",
+        type=Path,
+        action="append",
+        help=f"a sample folder (default {samples.NAME}); repeat it to read several as one "
+        "set: games re-simulated later come as a folder of their own",
+    )
     scorer.add_argument("--split", default="validation", choices=["validation", "test"])
     scorer.add_argument("--rounds", type=int, default=1000)
     scorer.add_argument("--out", type=Path, default=None)
@@ -334,7 +346,8 @@ def run(args: argparse.Namespace) -> int:
         config.use_strategy = not args.no_strategy
         config.compile = args.compile
         config.scaled_pointers = args.scaled_pointers
-        path = training.train(args.samples, args.out, config, overwrite=args.overwrite)
+        folders = args.samples or [samples.cache_dir()]
+        path = training.train(folders, args.out, config, overwrite=args.overwrite)
         print(path)
         return 0
     if args.action in ("rollout", "draws"):
@@ -387,7 +400,8 @@ def run(args: argparse.Namespace) -> int:
         return 0 if export.check_vectors(out) else 1
     from reason8.policy import scoring
 
-    text = scoring.score(args.samples, args.models, args.split, args.rounds)
+    folders = args.samples or [samples.cache_dir()]
+    text = scoring.score(folders, args.models, args.split, args.rounds)
     print(text)
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from reason8.policy import network, samples, training
+from reason8.policy import network, sample_set, samples, training
 
 #: The library's choice threshold (``Choice.h``).
 THRESHOLD = 0.05
@@ -322,7 +322,8 @@ def run(
         else torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
     manifest = json.loads((samples_dir / "manifest.json").read_text())
-    model, _ = training.load(model_path, resolved)
+    model, document = training.load(model_path, resolved)
+    sample_set.check_model_numbering(model_path, document, manifest["inputs"])
     arrays = load_steps(samples_dir, split, parts, limit)
     found = rollout(model, arrays, manifest["inputs"], seed, device=resolved)
     return compare(arrays, found, manifest["inputs"]["answers"])

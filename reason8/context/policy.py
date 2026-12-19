@@ -757,13 +757,18 @@ def build_policy_table(
     spots: pl.DataFrame | None = None,
     extractors: Sequence[str] | None = None,
     log=lambda message: print(message, file=sys.stderr),
+    unit_types_first: Sequence[str] = (),
+    extractors_first: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the policy table for the games of the decision table `decisions`; return its
     manifest. `source` is the opening dataset, `states` the state tables, `tables` the
     replay tables and `content` the game's content directory (unit files and maps).
     `limit` keeps the first games of each split, for a quick build. `spots` (the metal
     spots, `reason8.game.metal_spots.SPOT_SCHEMA`) and `extractors` (the unit types that
-    extract metal) are read from `content` unless given.
+    extract metal) are read from `content` unless given. `unit_types_first` and
+    `extractors_first` are numbered first, in their order, so that samples of these games
+    can be read with those of an earlier build that numbered them so; what only these
+    games have follows.
 
     `workers` processes join `games_per_chunk` games each at a time, which bounds the
     memory; each chunk is written to ``<out_dir>.building/parts`` when done, and a stopped
@@ -784,7 +789,7 @@ def build_policy_table(
         spots = maps_metal_spots(games["map"].unique().to_list(), content / "maps")
     if extractors is None:
         extractors = extractor_types(games["game"].unique().to_list(), content)
-    extractors = list(extractors)
+    extractors = appended(extractors_first, extractors)
     settings = {
         "source": source,
         "states": states,
@@ -873,7 +878,7 @@ def build_policy_table(
     strategies.write_parquet(work_dir / "strategies.parquet")
     spots.write_parquet(work_dir / "metal_spots.parquet")
     team_rows(states, games).write_parquet(work_dir / "teams.parquet")
-    vocabulary = sorted(
+    found = sorted(
         set(
             pl.scan_parquet(work_dir / "timelines" / "units" / "*.parquet")
             .select("unit_def")
@@ -882,6 +887,7 @@ def build_policy_table(
             .to_list()
         )
     ) + [entities.RADAR_BLIP]
+    vocabulary = appended(unit_types_first, found)
     pl.DataFrame({"type": list(range(len(vocabulary))), "unit_def": vocabulary}).with_columns(
         pl.col("unit_def").is_in(extractors).alias("extractor")
     ).write_parquet(work_dir / "unit_types.parquet")
@@ -923,6 +929,12 @@ def build_policy_table(
         shutil.rmtree(out_dir)
     os.replace(work_dir, out_dir)
     return manifest
+
+
+def appended(first: Sequence[str], found: Sequence[str]) -> list[str]:
+    """`first` in its order, then what only `found` has, in the order of `found`."""
+    known = set(first)
+    return [*first, *(name for name in found if name not in known)]
 
 
 def resolved_counts(rows: pl.LazyFrame) -> dict[str, Any]:

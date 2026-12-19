@@ -784,6 +784,7 @@ def build_table(
     keep_roles: Sequence[str] = (),
     workers: int = 1,
     log=lambda message: print(message, file=sys.stderr),
+    roles_of_earlier: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build the decision table of the re-simulated games of `sample`; return its manifest.
 
@@ -793,7 +794,9 @@ def build_table(
 
     `keep_roles` are unit roles the table has columns for whether or not its games make
     them common (those of the definition of the inputs and answers the models share,
-    `reason8.context.inputs_and_answers`), before its own.
+    `reason8.context.inputs_and_answers`), before its own. `roles_of_earlier` are the
+    roles of an earlier build, taken as they are, so that samples of both are read alike:
+    a role only these games have counts as `OTHER`.
 
     The games are joined `games_per_chunk` at a time, each chunk written to
     ``<out_dir>.building/parts``; a stopped build keeps the chunks it wrote and goes on
@@ -879,6 +882,8 @@ def build_table(
     if keep_roles and not roles_path.is_file():
         # the earlier model's columns first, so that its inputs are all there
         roles = merged_roles(keep_roles, roles)
+    if roles_of_earlier is not None and not roles_path.is_file():
+        roles = list(roles_of_earlier)
     if not roles_path.is_file():
         roles_path.write_text(json.dumps(roles))
     if types is None:
