@@ -43,11 +43,17 @@ def data(pipeline, tmp_path):  # noqa: F811
 @pytest.fixture
 def built(data):
     args, paths, calls = data
-    assert rebuild.run(args) == 0
+    build(args)
     calls.clear()
+    return args, paths, calls
+
+
+def build(args):
+    """Runs the rebuild for `args` and records the clean games table it was made from, as a
+    finished build leaves both."""
+    assert rebuild.run(args) == 0
     clean_games = clean_games_step.declared(args.state_dir, decision_table.state_dir())
     steps.remember(clean_games.output, steps.fingerprints_of(clean_games))
-    return args, paths, calls
 
 
 def write_replay_tables(*replays):
