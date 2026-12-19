@@ -34,21 +34,39 @@ windows)
 	;;
 esac
 
+headers=(onnxruntime_c_api.h onnxruntime_error_code.h onnxruntime_ep_c_api.h)
 marker=$dest/.version
-if [ -f "$dest/include/onnxruntime_c_api.h" ] && [ -f "$dest/$runtime_lib" ] &&
+
+has_runtime() {
+	local root=$1 library=$2 header
+	nonempty_file "$root/$library" || return 1
+	for header in "${headers[@]}"; do
+		nonempty_file "$root/include/$header" || return 1
+	done
+}
+
+nonempty_file() {
+	[ -f "$1" ] && [ -s "$1" ]
+}
+
+install_runtime() {
+	local root=$1 header
+	rm -f "$marker"
+	for header in "${headers[@]}"; do
+		cp -T "$root/include/$header" "$dest/include/$header"
+	done
+	cp -T "$root/$archive_lib" "$dest/$runtime_lib"
+	echo "$ort_version-$platform" >"$marker"
+}
+
+if has_runtime "$dest" "$runtime_lib" &&
 	[ "$(cat "$marker" 2>/dev/null || true)" = "$ort_version-$platform" ]; then
 	exit 0
 fi
 
 mkdir -p "$dest/include"
-if [ -n "${ONNXRUNTIME_DIR:-}" ] && [ -f "$ONNXRUNTIME_DIR/include/onnxruntime_c_api.h" ] &&
-	[ -f "$ONNXRUNTIME_DIR/$archive_lib" ]; then
-	cp "$ONNXRUNTIME_DIR/include/onnxruntime_c_api.h" \
-		"$ONNXRUNTIME_DIR/include/onnxruntime_error_code.h" \
-		"$ONNXRUNTIME_DIR/include/onnxruntime_ep_c_api.h" \
-		"$dest/include/"
-	cp "$ONNXRUNTIME_DIR/$archive_lib" "$dest/$runtime_lib"
-	echo "$ort_version-$platform" >"$marker"
+if [ -n "${ONNXRUNTIME_DIR:-}" ] && has_runtime "$ONNXRUNTIME_DIR" "$archive_lib"; then
+	install_runtime "$ONNXRUNTIME_DIR"
 	exit 0
 fi
 
@@ -70,9 +88,4 @@ else
 	extracted=$tmp/onnxruntime-win-x64-$ort_version
 fi
 
-cp "$extracted/include/onnxruntime_c_api.h" \
-	"$extracted/include/onnxruntime_error_code.h" \
-	"$extracted/include/onnxruntime_ep_c_api.h" \
-	"$dest/include/"
-cp "$extracted/$archive_lib" "$dest/$runtime_lib"
-echo "$ort_version-$platform" >"$marker"
+install_runtime "$extracted"
