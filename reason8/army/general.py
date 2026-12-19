@@ -423,6 +423,19 @@ _COUNTED = {
 }
 
 
+def logged_cells() -> pl.Expr:
+    """A cell's `value` of channel `name` as `pack` writes it: the logarithm of its metal
+    in hundreds or of its count, the value itself in other channels. The bot check logs
+    the cells it rebuilds with it, since NumPy's logarithm can round otherwise."""
+    return (
+        pl.when(col("name").is_in(LOG_METAL_CHANNELS))
+        .then((col("value") / 100).log1p())
+        .when(col("name").is_in(LOG_COUNT_CHANNELS))
+        .then(col("value").log1p())
+        .otherwise(col("value"))
+    )
+
+
 def pack_to(
     path: Path,
     directory: Path,
@@ -559,13 +572,7 @@ def _pack_game(
     share = cells.filter(col("name") == "own_army").with_columns(
         name=pl.lit("own_share"), value=(col("value") / col("army")).cast(pl.Float32)
     )
-    cells = pl.concat([cells, share]).with_columns(
-        value=pl.when(col("name").is_in(LOG_METAL_CHANNELS))
-        .then((col("value") / 100).log1p())
-        .when(col("name").is_in(LOG_COUNT_CHANNELS))
-        .then(col("value").log1p())
-        .otherwise(col("value"))
-    )
+    cells = pl.concat([cells, share]).with_columns(value=logged_cells())
     channel_index = {name: index for index, name in enumerate(CELL_CHANNELS)}
     cells = cells.with_columns(
         channel=col("name").replace_strict(channel_index, return_dtype=pl.Int8)
