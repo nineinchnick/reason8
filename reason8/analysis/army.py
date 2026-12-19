@@ -74,6 +74,14 @@ from reason8.replays.replay import GAME_SPEED
 #: the bot's checks read their unit types and spots, which a model's inputs are numbered by.
 POLICY_TABLE = policy_table.NAME
 DECISION_TABLE = decision_table.NAME
+UNIT_BIRTHS_SQL = Path(__file__).with_name("unit_births.sql")
+TARGET_SIGHT_SQL = Path(__file__).with_name("target_sight.sql")
+GAME_SOURCES = (
+    "analysis/army.py",
+    f"analysis/{UNIT_BIRTHS_SQL.name}",
+    f"analysis/{TARGET_SIGHT_SQL.name}",
+    "context/views_sql.py",
+)
 OUT = "answering"
 SPLITS = ("train", "validation", "test")
 GAMES_PER_CHUNK = 25
@@ -244,13 +252,13 @@ class Game:
             database.register(
                 "events", state["events"].select("unit_id", "kind", "frame").to_arrow()
             )
-            query = Path(__file__).with_name("unit_births.sql").read_text()
+            query = UNIT_BIRTHS_SQL.read_text()
             self.birth = database.execute(query).fetchnumpy()["birth"]
             visibility = state["visibility"].select(
                 "unit_id", "ally_team", "sense", "frame", "entered"
             )
             database.register("visibility", visibility.with_row_index("sequence").to_arrow())
-            query = Path(__file__).with_name("target_sight.sql").read_text()
+            query = TARGET_SIGHT_SQL.read_text()
             self.target_sight = database.execute(query).fetchnumpy()
         self.life_id = units["unit_id"].to_numpy().astype(np.int64)
         self.life_from = units["from_frame"].to_numpy().astype(np.int64)
