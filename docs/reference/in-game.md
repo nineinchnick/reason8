@@ -1399,7 +1399,14 @@ for AIs gives, where the export and the training place it at its base, which
 the state widget reads: a structure exactly on a cell's edge can fall into the
 next cell. A unit destroyed without a named attacker, such as a shot-down
 aircraft that crashes, counts as lost in the library as in the training: when
-an enemy hurt it in the 30 seconds before.
+an enemy hurt it in the 30 seconds before. Until it hits the ground, such an
+aircraft of the player or a teammate still counts in the general's view of its
+side, at negative health, since the training keeps a unit until its destroyed
+event. The library tells it from a unit in its death sequence, which the
+engine also still lists at no health, by the neutral mark BAR gives a falling
+aircraft. The mark stays through the aircraft's own death sequence after it
+hits the ground, so the library may count it for those few frames after the
+training stopped.
 
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and

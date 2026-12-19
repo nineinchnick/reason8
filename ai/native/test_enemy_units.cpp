@@ -42,6 +42,9 @@ std::vector<int> enemies;
 std::vector<int> neutral;
 std::map<int, Owner> owners;
 std::map<int, float> healths;  // the engine's 0 for a unit it does not show
+std::set<int> beingBuilt;
+std::set<int> neutralUnits;
+std::set<int> flyingDefs;
 std::map<int, int> teamAllyTeams = {{0, 0}, {1, 0}, {2, 1}, {3, 1}, {GAIA, 2}};
 std::set<std::pair<int, int>> alliances;  // (first, second): first counts second as allied
 
@@ -66,6 +69,9 @@ SSkirmishAICallback Engine()
 	engine.Unit_getTeam = [](int, int id) { return owners[id].team; };
 	engine.Unit_getAllyTeam = [](int, int id) { return owners[id].allyTeam; };
 	engine.Unit_getHealth = [](int, int id) { return healths[id]; };
+	engine.Unit_isBeingBuilt = [](int, int id) { return beingBuilt.contains(id); };
+	engine.Unit_isNeutral = [](int, int id) { return neutralUnits.contains(id); };
+	engine.UnitDef_isAbleToFly = [](int, int defId) { return flyingDefs.contains(defId); };
 	return engine;
 }
 
@@ -75,6 +81,9 @@ void Reset()
 	neutral.clear();
 	owners.clear();
 	healths.clear();
+	beingBuilt.clear();
+	neutralUnits.clear();
+	flyingDefs.clear();
 	alliances.clear();
 }
 
@@ -143,6 +152,26 @@ void SightComesFromTheOwnerNotTheHealth()
 	EXPECT(reason8::IsGaiaInSight(&engine, AI, 42));
 }
 
+void AFallingAircraftCountsAndADeadUnitDoesNot()
+{
+	// a teammate's fighter (type 7) shot down and falling, at negative health
+	// and made neutral; a tank (8) in its death sequence, still listed at
+	// negative health; a closed turret (9), neutral on the ground, in its death
+	// sequence; a fighter flying whole; a nanoframe
+	Reset();
+	const SSkirmishAICallback engine = Engine();
+	flyingDefs = {7};
+	healths = {{50, -35.f}, {51, -120.f}, {54, -60.f}, {52, 270.f}, {53, 10.f}};
+	neutralUnits = {50, 54};
+	beingBuilt = {53};
+	EXPECT(reason8::CountsAsFriendly(&engine, AI, 50, 7));
+	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 51, 8));
+	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 54, 9));
+	EXPECT(reason8::CountsAsFriendly(&engine, AI, 52, 7));
+	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 53, 7));
+	EXPECT(!reason8::CountsAsFriendly(&engine, AI, 52, -1));  // an id the engine no longer lists
+}
+
 }  // namespace
 
 int main()
@@ -151,6 +180,7 @@ int main()
 	AnAllyOfAnotherNumberIsNoEnemy();
 	AOneWayAllianceBringsInNoNeutralUnit();
 	SightComesFromTheOwnerNotTheHealth();
+	AFallingAircraftCountsAndADeadUnitDoesNot();
 	if (failures != 0) {
 		std::fprintf(stderr, "%d failed\n", failures);
 		return EXIT_FAILURE;

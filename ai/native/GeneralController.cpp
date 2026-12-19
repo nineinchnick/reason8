@@ -1263,8 +1263,7 @@ private:
 		for (const int unitId : friends) {
 			const auto life = known.find(unitId);
 			const int defId = engine->Unit_getDef(Id(), unitId);
-			if (life == known.end() || defId < 0 || engine->Unit_getHealth(Id(), unitId) <= 0.f
-				|| engine->Unit_isBeingBuilt(Id(), unitId)) {
+			if (life == known.end() || !CountsAsFriendly(engine, Id(), unitId, defId)) {
 				continue;
 			}
 			const Kind& kind = KindOf(defId);
