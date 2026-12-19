@@ -1,7 +1,6 @@
 """Add the player's visible army counts to complete, regular command histories."""
 
 import argparse
-import json
 from pathlib import Path
 
 import polars as pl
@@ -23,7 +22,7 @@ def attach(connection, rows):
 
 
 def build(orders, windows, out):
-    manifest = json.loads((orders / "manifest.json").read_text())
+    manifest = army_orders.read_manifest(orders)
     policy = army_orders.policy_table(manifest)
     classes = (
         army_orders.read_unit_classes(manifest).filter(col("class").is_in(ARMY)).select("unit_def")
