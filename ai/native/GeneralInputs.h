@@ -35,6 +35,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -1361,6 +1362,31 @@ inline std::array<float, CELLS> Shares(const float* logShares, const StaticPlane
 		shares[cell] = std::isfinite(scores[cell]) ? static_cast<float>(std::exp(scores[cell] - highest) / sum) : 0.f;
 	}
 	return shares;
+}
+
+/* Orders that put a place at the end of a unit's queue: MOVE, PATROL, FIGHT, and
+ * ATTACK and AREA_ATTACK on the ground (reason8.army.general_data.PLACE_COMMANDS). */
+constexpr std::array<int, 5> PLACE_COMMANDS = {10, 15, 16, 20, 21};
+
+/* One order of a unit's queue as the engine gives it: its command, how many of its
+ * parameters it has up to three, and the first and third of them. */
+struct QueuedOrder {
+	int command = 0;
+	int params = 0;
+	float x = 0.f, z = 0.f;
+};
+
+/* The last place in a unit's queue, the way the queries read the export's army
+ * queues (reason8.army.general_data.queue_ends): the last order of PLACE_COMMANDS
+ * with a position. None when the queue has none. */
+inline std::optional<std::array<float, 2>> LastPlace(std::span<const QueuedOrder> queue)
+{
+	for (const QueuedOrder& order : queue | std::views::reverse) {
+		if (std::ranges::find(PLACE_COMMANDS, order.command) != PLACE_COMMANDS.end() && order.params >= 3) {
+			return std::array<float, 2>{order.x, order.z};
+		}
+	}
+	return std::nullopt;
 }
 
 /* The matching (a stopgap standing in for the officer; module docs). */

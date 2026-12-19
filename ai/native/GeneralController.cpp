@@ -75,9 +75,6 @@ constexpr int RETREAT_CHECK_FRAMES = SECOND / 2;
 /* A unit going back is matched again over this share of its health, as BARb's
  * fighters rejoin (a stopgap for the officer). */
 constexpr float RETURN_HEALTH = 0.98f;
-/* Orders that put a place at the end of a unit's queue: MOVE, PATROL, FIGHT, and
- * ATTACK and AREA_ATTACK on the ground (reason8.army.general_data.PLACE_COMMANDS). */
-constexpr std::array<int, 5> PLACE_COMMANDS = {10, 15, 16, 20, 21};
 /* A decision slower than this is a slow one (the bot check's limit). */
 constexpr double SLOW_MS = 50.;
 /* Enemy army in sight within this of a threat's first event is its size
@@ -1125,17 +1122,18 @@ private:
 	std::optional<std::array<float, 2>> Heading(int unitId) const
 	{
 		const SSkirmishAICallback* engine = Engine();
-		for (int index = engine->Unit_getCurrentCommands(Id(), unitId) - 1; index >= 0; --index) {
-			const int command = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
-			if (std::ranges::find(PLACE_COMMANDS, command) == PLACE_COMMANDS.end()) {
-				continue;
-			}
-			float position[3];
-			if (engine->Unit_CurrentCommand_getParams(Id(), unitId, index, position, 3) == 3) {
-				return std::array<float, 2>{position[0], position[2]};
-			}
+		const int count = engine->Unit_getCurrentCommands(Id(), unitId);
+		std::vector<QueuedOrder> queue(static_cast<std::size_t>(std::max(count, 0)));
+		for (int index = 0; index < count; ++index) {
+			QueuedOrder& order = queue[static_cast<std::size_t>(index)];
+			order.command = engine->Unit_CurrentCommand_getId(Id(), unitId, index);
+			// the engine writes only the params a command has
+			float position[3] = {};
+			order.params = engine->Unit_CurrentCommand_getParams(Id(), unitId, index, position, 3);
+			order.x = position[0];
+			order.z = position[2];
 		}
-		return std::nullopt;
+		return LastPlace(queue);
 	}
 
 	/* The team's sight at the export's coverage sample at `stateFrame`, and the enemy
