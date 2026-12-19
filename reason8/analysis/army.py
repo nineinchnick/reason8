@@ -1517,21 +1517,23 @@ def load_settings(
 def prepare_classes(data: Path, policy: Path, *, refresh: bool = False) -> Path:
     path = data / OUT / "unit_classes.parquet"
     if path.is_file() and not refresh:
-        check_classes(path, policy)
+        check_classes(path, policy, data / "bar")
         return path
     if (path.parent / "parts").is_dir():
         raise ValueError(f"{path}: move the old analysis parts aside before rebuilding classes")
     games, wanted = _class_inputs(policy)
-    table = classes.unit_classes(games, data / "bar", wanted)
+    content = data / "bar"
+    signature = _class_signature(content, games, wanted)
+    table = classes.unit_classes(games, content, wanted)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".building")
-    table.write_parquet(temporary, metadata={"reason8.classes": _class_signature(games, wanted)})
+    table.write_parquet(temporary, metadata={"reason8.classes": signature})
     temporary.replace(path)
     return path
 
 
-def check_classes(path: Path, policy: Path) -> None:
-    expected = _class_signature(*_class_inputs(policy))
+def check_classes(path: Path, policy: Path, content: Path) -> None:
+    expected = _class_signature(content, *_class_inputs(policy))
     if pl.read_parquet_metadata(path).get("reason8.classes") != expected:
         raise ValueError(
             f"{path}: unit definitions or classification rules changed or unknown; "
@@ -1546,8 +1548,9 @@ def _class_inputs(policy: Path) -> tuple[list[str], list[str]]:
     return sorted(set(games["game"])), wanted
 
 
-def _class_signature(games: list[str], wanted: list[str]) -> str:
+def _class_signature(content: Path, games: list[str], wanted: list[str]) -> str:
     digest = hashlib.sha256(json.dumps([games, wanted]).encode())
+    digest.update(unitdefs.unit_files_sha256(content, set(games)).encode())
     for module in (classes, unitdefs, versions):
         digest.update(Path(module.__file__).read_bytes())
     return digest.hexdigest()
@@ -1555,7 +1558,7 @@ def _class_signature(games: list[str], wanted: list[str]) -> str:
 
 def army_classes(data: Path, policy: Path) -> pl.DataFrame:
     path = data / OUT / "unit_classes.parquet"
-    check_classes(path, policy)
+    check_classes(path, policy, data / "bar")
     return _with_builders(pl.read_parquet(path), policy)
 
 

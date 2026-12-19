@@ -134,3 +134,35 @@ def test_reuse_requires_the_same_rules_versions_and_unit_names(tmp_path, monkeyp
     pl.read_parquet(path).write_parquet(path)
     with pytest.raises(ValueError, match="classes-only"):
         army.prepare_classes(tmp_path, policy)
+
+
+def test_only_selected_unit_files_invalidate_cached_prices_and_classes(tmp_path):
+    import gzip
+
+    import polars as pl
+
+    from reason8.analysis import army
+    from tests.bot.test_build import write_rapid_package
+
+    policy = tmp_path / "policy"
+    policy.mkdir()
+    pl.DataFrame({"game": ["Selected"]}).write_parquet(policy / "games.parquet")
+    pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(policy / "unit_types.parquet")
+    content = tmp_path / "bar"
+    write_rapid_package(
+        content, "Selected", {"units/mobile.lua": b"return {mobile = {speed=51, metalcost=50}}"}
+    )
+    path = army.prepare_classes(tmp_path, policy)
+    assert pl.read_parquet(path).select("class", "metal").row(0) == ("support", 50)
+
+    (content / "packages" / "ffff.sdp").write_bytes(gzip.compress(b""))
+    assert army.prepare_classes(tmp_path, policy) == path
+
+    (pooled,) = (content / "pool").glob("*/*.gz")
+    pooled.write_bytes(gzip.compress(b"return {mobile = {speed=0, metalcost=90}}"))
+    with pytest.raises(ValueError, match="classes-only"):
+        army.prepare_classes(tmp_path, policy)
+    with pytest.raises(ValueError, match="classes-only"):
+        army.army_classes(tmp_path, policy)
+    army.prepare_classes(tmp_path, policy, refresh=True)
+    assert pl.read_parquet(path).select("class", "metal").row(0) == ("structure", 90)
