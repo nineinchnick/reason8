@@ -83,6 +83,9 @@ class IdleInterval:
     z: float
     start_frame: int
     end_frame: int
+    #: whether an order or a unit begun ended it, not the factory's death or gift or the
+    #: end of the game
+    ended_by_order: bool = False
 
 
 @dataclass(frozen=True)
@@ -284,7 +287,7 @@ def play_back_factories(
         frames.append(frame)
         values.append(entry)
 
-    def close_idle(factory: _FactoryState, end_frame: int) -> None:
+    def close_idle(factory: _FactoryState, end_frame: int, *, by_order: bool = False) -> None:
         if factory.idle_since is None:
             return
         if end_frame > factory.idle_since:
@@ -298,6 +301,7 @@ def play_back_factories(
                     z=factory.z,
                     start_frame=factory.idle_since,
                     end_frame=end_frame,
+                    ended_by_order=by_order,
                 )
             )
         factory.idle_since = None
@@ -361,7 +365,7 @@ def play_back_factories(
             continue
         elif kind == "order":
             if count > 0:
-                close_idle(factory, frame)
+                close_idle(factory, frame, by_order=True)
                 factory.queue[unit_type] += count
             elif count < 0:
                 factory.queue[unit_type] = max(0, factory.queue[unit_type] + count)
@@ -370,7 +374,7 @@ def play_back_factories(
         elif kind == "repeat":
             factory.repeat = count > 0
         elif kind == "started":
-            close_idle(factory, frame)
+            close_idle(factory, frame, by_order=True)
             factory.active_builds.add(child_id)
         elif kind == "built":
             factory.active_builds.discard(child_id)

@@ -261,7 +261,8 @@ def idle_builders(
     """The idle stretches (``idle_builders.sql``) of one game's mobile builders of
     `kinds` (`idle_builder_kinds`), from its state's `events` and `queues` (``frame``,
     ``unit_id``, ``empty``, in the table's order) and the replay's `commands` to them
-    (``frame``, ``unit_id``: `builder_commands`), up to `last_frame`."""
+    (``frame``, ``unit_id``: `builder_commands`), up to `last_frame`; each with
+    ``ended_by_order``, whether a command filling its queue ended it."""
     connection.execute(f"set variable last_frame = {int(last_frame)}::integer")
     connection.execute(f"set variable command_frames = {COMMAND_FRAMES}::integer")
     connection.execute(f"set variable arrival_frames = {ARRIVAL_FRAMES}::integer")

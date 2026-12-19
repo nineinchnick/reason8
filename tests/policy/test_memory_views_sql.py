@@ -719,3 +719,26 @@ def test_extractor_level_marks_the_second_tier():
     assert memory_views_sql.extractor_level("armmex") == memory_views_sql.LEVEL_FIRST
     assert memory_views_sql.extractor_level("armmoho") == memory_views_sql.LEVEL_UPGRADED
     assert memory_views_sql.extractor_level("cormexp") == memory_views_sql.LEVEL_UPGRADED
+
+
+def test_a_stretch_records_whether_an_order_ended_it(connection):
+    game_events = events(
+        (0, "finished", 1, "armcom", 0),
+        (100, "idle", 1, "armcom", 0),
+        (0, "finished", 2, "armck", 0),
+        (50, "idle", 2, "armck", 0),
+        (500, "destroyed", 2, "armck", 0),
+        (0, "finished", 3, "armrectr", 0),
+        (60, "idle", 3, "armrectr", 0),
+        (80, "idle", 3, "armrectr", 0),
+    )
+    game_queues = queues((200, 1, False), (300, 1, True))
+    found = memory_views_sql.idle_builders(
+        connection, game_events, game_queues, commanded(game_queues), KINDS, 1000
+    )
+    assert found.select("unit_id", "from_frame", "until_frame", "ended_by_order").rows() == [
+        (1, 100, 200, True),  # a command filled its queue
+        (1, 300, 1000, False),  # the game's state ended
+        (2, 50, 500, False),  # it died
+        (3, 60, 1000, False),  # two idle lines are one stretch, to the end
+    ]

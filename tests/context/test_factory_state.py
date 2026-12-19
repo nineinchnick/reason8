@@ -185,3 +185,30 @@ def test_factory_playback_handles_repeat_removal_and_destruction():
     assert timeline.counts_at(0, 650) == (1, 0)
     assert timeline.counts_at(0, 650, exclude_unit_id=10) == (0, 0)
     assert timeline.counts_at(0, 650, exclude_unit_id=11) == (1, 0)
+
+
+def test_factory_idle_intervals_record_whether_an_order_ended_them():
+    events = _events(
+        [
+            (900, "created", 10, "armlab", 0, None, 100.0, 200.0),
+            (1000, "finished", 10, "armlab", 0, None, 100.0, 200.0),
+            (1810, "created", 201, "armpw", 0, 10, 100.0, 200.0),
+            (2000, "finished", 201, "armpw", 0, None, 100.0, 200.0),
+            (900, "created", 11, "armlab", 0, None, 300.0, 200.0),
+            (1000, "finished", 11, "armlab", 0, None, 300.0, 200.0),
+            (1500, "destroyed", 11, "armlab", 0, None, 300.0, 200.0),
+        ]
+    )
+    orders = _orders([(1800, 10, "armpw", 1)])
+    timeline = factory_state.play_back_factories(
+        events, orders, factory_defs={"armlab"}, ally_teams={0: 0}, until_frame=5000
+    )
+    ends = sorted(
+        (stretch.unit_id, stretch.start_frame, stretch.end_frame, stretch.ended_by_order)
+        for stretch in timeline.idle_intervals
+    )
+    assert ends == [
+        (10, 1000, 1800, True),  # ordered
+        (10, 2000, 5000, False),  # the game ended
+        (11, 1000, 1500, False),  # destroyed
+    ]

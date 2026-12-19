@@ -230,7 +230,11 @@ runs as (
         coalesce(
             lead(frame) over (partition by unit_id, stretch_from order by frame),
             stretch_until
-        ) as next_frame
+        ) as next_frame,
+        -- a change that ends an idle run within the stretch is a command filling the
+        -- queue; at the stretch's end the builder died, was given or the state ended
+        lead(frame) over (partition by unit_id, stretch_from order by frame) is not null
+        as ended_by_order
     from last_of_frame
 )
 
@@ -241,7 +245,8 @@ select
     builder_kind,
     build_power,
     frame as from_frame,
-    next_frame as until_frame
+    next_frame as until_frame,
+    ended_by_order
 from runs
 where idle and frame < next_frame;
 
@@ -271,6 +276,7 @@ select
     any_value(builder_kind) as builder_kind,
     any_value(build_power) as build_power,
     min(from_frame) as from_frame,
-    max(until_frame) as until_frame
+    max(until_frame) as until_frame,
+    arg_max(ended_by_order, until_frame) as ended_by_order
 from numbered
 group by unit_id, run, team;
