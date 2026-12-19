@@ -5,11 +5,16 @@ shape sdfz-demo-parser 5.15.1 emits, and the demo file is built byte by byte.
 """
 
 import gzip
+import hashlib
+import json
+import os
 import struct
+import subprocess
 
 import pytest
 
-from reason8.replays import tables
+from reason8.paths import REPO_ROOT
+from reason8.replays import parse, tables
 from reason8.replays.codes import command_name, option_names
 from reason8.replays.parse import ParseError, compact, failures_by, summarize
 from reason8.replays.replay import Replay
@@ -193,6 +198,35 @@ def raw_for_doc():
         RawCommandPacket(14, (RawCommand(34923, 0, (1.0,)),)),
         RawCommandPacket(11, (RawCommand(1, 128, (0.0, -4.0, 0.0)),)),
     ]
+
+
+def test_parser_source_tracks_the_executable(tmp_path, monkeypatch):
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    parser = parse.default_parser()
+    parser.parent.mkdir(parents=True)
+    parser.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(parsed_doc())}\nEOF\n")
+    parser.chmod(0o755)
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\nexit 1\n")
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    fetched = subprocess.check_output([REPO_ROOT / "tools/fetch-parser.sh"], text=True)
+    assert fetched.strip() == str(parser)
+
+    replay = tmp_path / "demo.sdfz"
+    replay.touch()
+    monkeypatch.setattr(parse, "read_command_packets_file", lambda _: raw_for_doc())
+    monkeypatch.setattr(parse, "PARSER_SHA256", hashlib.sha256(parser.read_bytes()).hexdigest())
+    document, _ = parse.parse_replay(parser, replay)
+    assert document["source"]["parser"] == f"sdfz-demo-parser {parse.PARSER_VERSION}"
+
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(parser.read_bytes() + b"# custom build\n")
+    replacement.chmod(0o755)
+    replacement.replace(parser)
+    document, _ = parse.parse_replay(parser, replay)
+    digest = hashlib.sha256(parser.read_bytes()).hexdigest()
+    assert document["source"]["parser"] == f"custom sdfz-demo-parser sha256:{digest}"
 
 
 def test_compact():
