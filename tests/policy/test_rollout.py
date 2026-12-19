@@ -61,26 +61,38 @@ def test_rollout_encodes_each_batch_only_once(monkeypatch):
     assert calls == 2  # 6 steps in batches of 4 -> 2 encode calls total
 
 
-def test_a_job_goes_to_the_target_of_its_own_group_as_the_next_order_reads_it():
+def test_a_job_goes_to_the_target_of_its_own_group_as_the_next_order_reads_it(monkeypatch):
     model, inputs = export.synthetic_model()
     arrays = export.synthetic_batch(inputs, 2)
-    batch = {name: torch.from_numpy(np.ascontiguousarray(array)) for name, array in arrays.items()}
-    answers = ["armmex", "armlab", samples.RECLAIM_UNIT_ANSWER, "reclaim"]
-    job_units, job_features = rollout.target_groups(answers, torch.device("cpu"))
-    batch["builder_kind"] = torch.zeros(2, dtype=torch.int8)  # mobile builders, not factories
-    batch["units_dx"][:, 3], batch["units_dz"][:, 3] = 1200, -800
-    batch["features_dx"][:, 5], batch["features_dz"][:, 5] = -400, 900
-    with torch.no_grad():
-        torso, entities = model.encode(batch)
-        out = model.decode(torso, entities, batch)
-    # the same scores for both rows: the unit 3 first, then the feature 5
-    out["target"][:, 0] = -10.0
-    out["target"][:, 0, 3] = 5.0
-    out["target"][:, 0, samples.MAX_UNITS + 5] = 4.0
-    chosen = torch.tensor([answers.index(samples.RECLAIM_UNIT_ANSWER), answers.index("reclaim")])
-    extractor = torch.tensor([name == "armmex" for name in answers])
-    dx, dz, has = rollout._place(model, out, batch, 0, chosen, extractor, job_units, job_features)
-    # reclaiming an own building goes to the unit, reclaiming a wreck to the feature
-    assert dx.tolist() == [1200, -400]
-    assert dz.tolist() == [-800, 900]
-    assert has.tolist() == [1, 1]
+    arrays["mask"] = np.array([0, 1], np.int16)
+    arrays["builder_kind"] = np.zeros(2, np.int8)  # mobile builders, not factories
+    arrays["units_dx"][:, 3], arrays["units_dz"][:, 3] = 1200, -800
+    arrays["features_dx"][:, 5], arrays["features_dz"][:, 5] = -400, 900
+    answers = [samples.RECLAIM_UNIT_ANSWER, "reclaim", *inputs["answers"][2:-1], samples.UNKNOWN]
+    # the first builder may only reclaim an own building, the second only a wreck
+    inputs = {**inputs, "answers": answers, "masks": [[0], [1]]}
+    original_decode = model.decode
+    original_orders = model.orders
+    previous_orders = []
+
+    def scored_decode(torso, entities, batch):
+        out = original_decode(torso, entities, batch)
+        out["target"][:] = -10.0
+        out["target"][:, :, 3] = 5.0  # the unit 3 first, then the feature 5
+        out["target"][:, :, samples.MAX_UNITS + 5] = 4.0
+        out["stop"][:] = -1e9  # the batch goes on to a second order
+        return out
+
+    def seen_orders(torso, batch):
+        previous_orders.append(
+            [batch[name][:, 0].tolist() for name in ("orders_dx", "orders_dz", "orders_has_place")]
+        )
+        return original_orders(torso, batch)
+
+    monkeypatch.setattr(model, "decode", scored_decode)
+    monkeypatch.setattr(model, "orders", seen_orders)
+    found = rollout.rollout(model, arrays, inputs, seed=1, device="cpu")
+    assert found["what"][:, 0].tolist() == [0, 1]
+    # the later orders read the first one's place: the unit for reclaiming an own building,
+    # the feature for reclaiming a wreck
+    assert previous_orders[-1] == [[1200, -400], [-800, 900], [1, 1]]
