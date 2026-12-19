@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -465,6 +466,93 @@ inline std::map<int, int> AcrossFront(std::string_view map, std::span<const Star
 	return pairs;
 }
 
+/* A map's recommended start spots for a game of two sides of `playersPerSide` players
+ * (ADR 0014), as the bundle's maps.json gives them from the map list. */
+struct StartLayout {
+	int playersPerSide = 0;
+	std::array<std::vector<std::array<float, 2>>, 2> sides;
+};
+
+/* The enemy starts an ally team knows: the map's start spots on the side it does not
+ * hold, the side whose spots lie nearest its own teams' starts summed over them (lower
+ * side on a tie), in the layout for the game's most players on one ally team
+ * (02_army.sql's enemy_starts). Which spot each enemy took is known only once seen, so
+ * every spot of that side is a start. A start's `team` is the spot's number over both
+ * sides; empty when the map has no such layout. */
+inline std::vector<Start> EnemySpots(std::span<const StartLayout> layouts, std::span<const Start> starts, int allyTeam)
+{
+	std::map<int, int> players;
+	for (const Start& start : starts) {
+		++players[start.allyTeam];
+	}
+	int playersPerSide = 0;
+	for (const auto& entry : players) {
+		playersPerSide = std::max(playersPerSide, entry.second);
+	}
+	const auto found = std::ranges::find(layouts, playersPerSide, &StartLayout::playersPerSide);
+	if (found == layouts.end()) {
+		return {};
+	}
+	std::array<double, 2> distances{};
+	for (std::size_t side = 0; side < distances.size(); ++side) {
+		for (const Start& start : starts) {
+			if (start.allyTeam != allyTeam) {
+				continue;
+			}
+			double nearest = std::numeric_limits<double>::infinity();
+			for (const auto& spot : found->sides[side]) {
+				nearest = std::min(nearest, std::hypot(static_cast<double>(spot[0]) - start.x, static_cast<double>(spot[1]) - start.z));
+			}
+			distances[side] += nearest;
+		}
+	}
+	const std::size_t held = distances[1] < distances[0] ? 1 : 0;
+	std::vector<Start> enemies;
+	int spot = 0;
+	for (std::size_t side = 0; side < found->sides.size(); ++side) {
+		for (const auto& point : found->sides[side]) {
+			if (side != held) {
+				enemies.push_back({.team = spot, .allyTeam = -1, .x = point[0], .z = point[1]});
+			}
+			++spot;
+		}
+	}
+	return enemies;
+}
+
+/* The spot across the front from `team`: of its ally team's enemy spots, the one nearest
+ * its mirrored start, paired one to one within the ally team with the least total
+ * squared distance (reason8.army.general.across_front); -1 on a map with no front known. */
+inline int AcrossSpot(std::string_view map, std::span<const Start> starts, const Start& own, std::span<const Start> enemies,
+	float width, float depth)
+{
+	std::vector<Start> friends;
+	std::ranges::copy_if(starts, std::back_inserter(friends), [&own](const Start& start) { return start.allyTeam == own.allyTeam; });
+	std::ranges::sort(friends, {}, &Start::team);
+	std::vector<std::vector<double>> cost(friends.size(), std::vector<double>(enemies.size()));
+	for (std::size_t row = 0; row < friends.size(); ++row) {
+		const auto mirrored = Mirrored(map, width, depth, friends[row]);
+		if (!mirrored) {
+			return -1;
+		}
+		for (std::size_t column = 0; column < enemies.size(); ++column) {
+			const double dx = mirrored->x - enemies[column].x;
+			const double dz = mirrored->z - enemies[column].z;
+			cost[row][column] = dx * dx + dz * dz;
+			if (!std::isfinite(cost[row][column])) {
+				return -1;
+			}
+		}
+	}
+	const std::vector<int> pairs = LeastCostPairs(cost);
+	for (std::size_t row = 0; row < pairs.size(); ++row) {
+		if (friends[row].team == own.team && pairs[row] >= 0) {
+			return enemies[static_cast<std::size_t>(pairs[row])].team;
+		}
+	}
+	return -1;
+}
+
 using StaticPlanes = std::array<float, STATIC_CHANNELS * CELLS>;
 
 /* The ground of each of a map's cells (reason8.game.terrain), rows of columns. */
@@ -473,8 +561,11 @@ using Ground = std::vector<std::vector<std::array<float, TERRAIN>>>;
 /* A player's map (reason8.army.general._static): which cells are on it, where they
  * are, how far towards the enemy, the starts, the metal spots and the ground,
  * rounded. */
-inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& starts, const Start* own, int acrossTeam,
-	const std::vector<std::array<float, 2>>& spots, const Ground& ground = {})
+/* The map's planes for the player at `own`: its ally team's starts from `starts`, the
+ * enemy starts it knows from `enemies`, the one whose `team` is `across` as the start
+ * across the front. */
+inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& starts, const Start* own,
+	std::span<const Start> enemies, int across, const std::vector<std::array<float, 2>>& spots, const Ground& ground = {})
 {
 	std::array<double, STATIC_CHANNELS * CELLS> planes{};
 	const auto plane = [&planes](int channel, int cell) -> double& { return planes[channel * CELLS + cell]; };
@@ -487,14 +578,12 @@ inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& st
 		}
 	}
 	if (own != nullptr) {
-		std::vector<const Start*> friends, enemies;
-		for (const Start& start : starts) {
-			(start.allyTeam == own->allyTeam ? friends : enemies).push_back(&start);
-		}
-		const auto nearest = [](const std::vector<const Start*>& group, double x, double z) {
+		std::vector<Start> friends;
+		std::ranges::copy_if(starts, std::back_inserter(friends), [own](const Start& start) { return start.allyTeam == own->allyTeam; });
+		const auto nearest = [](std::span<const Start> group, double x, double z) {
 			double best = std::numeric_limits<double>::infinity();
-			for (const Start* start : group) {
-				best = std::min(best, std::hypot(x - start->x, z - start->z));
+			for (const Start& start : group) {
+				best = std::min(best, std::hypot(x - start.x, z - start.z));
 			}
 			return best;
 		};
@@ -508,13 +597,13 @@ inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& st
 			}
 		}
 		plane(OWN_START, layout.CellOf(own->x, own->z)) += 1.;
-		for (const Start* start : friends) {
-			if (start->team != own->team) {
-				plane(ALLY_STARTS, layout.CellOf(start->x, start->z)) += 1.;
+		for (const Start& start : friends) {
+			if (start.team != own->team) {
+				plane(ALLY_STARTS, layout.CellOf(start.x, start.z)) += 1.;
 			}
 		}
-		for (const Start* start : enemies) {
-			plane(start->team == acrossTeam ? ACROSS_START : ENEMY_STARTS, layout.CellOf(start->x, start->z)) += 1.;
+		for (const Start& start : enemies) {
+			plane(start.team == across ? ACROSS_START : ENEMY_STARTS, layout.CellOf(start.x, start.z)) += 1.;
 		}
 	}
 	for (const auto& spot : spots) {
@@ -534,6 +623,19 @@ inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& st
 		rounded[index] = RoundToHalf(static_cast<float>(value));
 	}
 	return rounded;
+}
+
+/* The map's planes with the enemy teams' starts of the start script as the enemy starts
+ * and the team `acrossTeam` as the one across the front: the rule of bundles made
+ * before the general learned the map's start spots. */
+inline StaticPlanes MapInputs(const Layout& layout, const std::vector<Start>& starts, const Start* own, int acrossTeam,
+	const std::vector<std::array<float, 2>>& spots, const Ground& ground = {})
+{
+	std::vector<Start> enemies;
+	if (own != nullptr) {
+		std::ranges::copy_if(starts, std::back_inserter(enemies), [own](const Start& start) { return start.allyTeam != own->allyTeam; });
+	}
+	return MapInputs(layout, starts, own, enemies, acrossTeam, spots, ground);
 }
 
 /* A unit of the player's team (`own`) or its allies, finished and alive at the moment,

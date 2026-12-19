@@ -245,6 +245,56 @@ void TestStarts()
 	EXPECT(Near(WayForward(starts, 0, 1000.f, 1000.f), 0.) && Near(WayForward(starts, 0, 900.f, 9300.f), 1.));
 }
 
+// The values reason8.army.general's across_front and _static give for the same starts
+// and spots, with 02_army.sql's held side.
+void TestStartSpots()
+{
+	const std::vector<Start> starts = {{0, 0, 1100.f, 1050.f}, {1, 0, 4900.f, 1100.f}, {2, 1, 4000.f, 7500.f}, {3, 1, 1000.f, 9200.f}};
+	const std::vector<StartLayout> layouts = {
+		{.playersPerSide = 3, .sides = {{{{0.f, 0.f}}, {{9000.f, 9000.f}}}}},
+		{.playersPerSide = 2, .sides = {{{{1000.f, 1000.f}, {5000.f, 1000.f}}, {{5100.f, 9100.f}, {900.f, 9300.f}}}}},
+	};
+	const std::vector<Start> enemies = EnemySpots(layouts, starts, 0);
+	EXPECT(enemies.size() == 2 && enemies[0].team == 2 && enemies[0].x == 5100.f && enemies[1].team == 3 && enemies[1].z == 9300.f);
+	const std::vector<Start> others = EnemySpots(layouts, starts, 1);
+	EXPECT(others.size() == 2 && others[0].team == 0 && others[1].team == 1);
+	EXPECT(AcrossSpot("All That Glitters v2.2.3", starts, starts[0], enemies, 6144.f, 10240.f) == 3);
+	EXPECT(AcrossSpot("All That Glitters v2.2.3", starts, starts[1], enemies, 6144.f, 10240.f) == 2);
+	EXPECT(AcrossSpot("All That Glitters v2.2.3", starts, starts[3], others, 6144.f, 10240.f) == 0);
+	EXPECT(AcrossSpot("Some Other Map", starts, starts[0], enemies, 6144.f, 10240.f) == -1);
+	// the layout is the one for the most players of one ally team; none for one of four
+	const std::vector<Start> bigger = {{0, 0, 1100.f, 1050.f}, {1, 0, 4900.f, 1100.f}, {4, 0, 3000.f, 1000.f}, {2, 1, 5000.f, 9000.f}};
+	EXPECT(EnemySpots(layouts, bigger, 0).size() == 1 && EnemySpots(layouts, bigger, 0)[0].team == 1);
+	EXPECT(EnemySpots(layouts, bigger, 1).size() == 1 && EnemySpots(layouts, bigger, 1)[0].team == 0);
+	// both players' mirrored starts are nearest spot 5: the least total gives it to team 1, which is
+	// nearer, and team 0 its second choice, where pairing in team order would not
+	const std::vector<Start> crowded = {{0, 0, 1400.f, 1000.f}, {1, 0, 1000.f, 1000.f}, {2, 1, 9.f, 9.f}};
+	const std::vector<Start> spotsAcross = {{5, -1, 1100.f, 9240.f}, {6, -1, 4000.f, 9240.f}};
+	EXPECT(AcrossSpot("All That Glitters v2.2.3", crowded, crowded[0], spotsAcross, 6144.f, 10240.f) == 6);
+	EXPECT(AcrossSpot("All That Glitters v2.2.3", crowded, crowded[1], spotsAcross, 6144.f, 10240.f) == 5);
+	const std::vector<Start> fours = {{0, 0, 0.f, 0.f}, {1, 0, 1.f, 0.f}, {2, 0, 2.f, 0.f}, {3, 0, 3.f, 0.f}, {4, 1, 9.f, 9.f}};
+	EXPECT(EnemySpots(layouts, fours, 0).empty());
+	// equally near both sides: the lower side is held
+	const std::vector<StartLayout> even = {{.playersPerSide = 1, .sides = {{{{0.f, 100.f}}, {{0.f, -100.f}}}}}};
+	const std::vector<Start> middle = {{0, 0, 0.f, 0.f}, {1, 1, 9.f, 9.f}};
+	EXPECT(EnemySpots(even, middle, 0).size() == 1 && EnemySpots(even, middle, 0)[0].team == 1);
+
+	const Layout layout = Layout::Of(6144.f, 10240.f, 1100.f, 1050.f);
+	const StaticPlanes map = MapInputs(layout, starts, &starts[0], enemies, 3, {});
+	EXPECT(map[OWN_START * CELLS + 1 * SIDE + 1] == 1.f && map[ALLY_STARTS * CELLS + 1 * SIDE + 4] == 1.f);
+	EXPECT(map[ACROSS_START * CELLS + 9 * SIDE + 0] == 1.f && map[ENEMY_STARTS * CELLS + 8 * SIDE + 4] == 1.f);
+	float across = 0.f, enemy = 0.f;
+	for (int cell = 0; cell < CELLS; ++cell) {
+		across += map[ACROSS_START * CELLS + cell];
+		enemy += map[ENEMY_STARTS * CELLS + cell];
+	}
+	// the enemy teams' own starts are not read: team 2 started away from every spot
+	EXPECT(across == 1.f && enemy == 1.f);
+	EXPECT(map[FRONT * CELLS + 0] == 0.08306884765625f && map[FRONT * CELLS + 4] == 0.0709228515625f);
+	EXPECT(map[FRONT * CELLS + 2 * SIDE + 3] == 0.2264404296875f && map[FRONT * CELLS + 5 * SIDE + 2] == 0.54443359375f);
+	EXPECT(map[FRONT * CELLS + 9 * SIDE + 5] == 0.9130859375f);
+}
+
 void TestInputs()
 {
 	const std::vector<Start> starts = {{0, 0, 1000.f, 1000.f}, {1, 1, 5000.f, 9000.f}};
@@ -1102,6 +1152,7 @@ int main(int argc, char** argv)
 	TestLayout();
 	TestMirroredStart();
 	TestStarts();
+	TestStartSpots();
 	TestInputs();
 	TestKnowledge();
 	TestMapWeaponReach();

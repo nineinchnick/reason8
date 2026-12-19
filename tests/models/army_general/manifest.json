@@ -1,5 +1,6 @@
 {
  "format": "reason8.army-general/3",
+ "starts": "map_spots",
  "cell": 1024,
  "side": 12,
  "classes": [
@@ -197,7 +198,7 @@
  },
  "maps": {
   "file": "maps.json",
-  "sha256": "e0337c63c1ddfcd06b761f14ba87c904e76ecee40cd5d2da40690fc028b588c7"
+  "sha256": "573d2b81299d3a008d676e67652eac07d04c89869853b5e2db5b1995390e7579"
  },
  "vectors": {
   "file": "vectors.json",

@@ -12,6 +12,7 @@ from reason8.army.general_data import (
     SETTINGS,
     unit_classes_sha256,
 )
+from reason8.game import maps
 from tools import army_general_data
 from tools import army_general_train as train
 from tools import export_army_general as export
@@ -223,6 +224,7 @@ def test_repacking_without_first_preserves_disjoint_evaluation_games(tmp_path, m
         split = general.Packed.load(packed / name)
         assert split.moments["match_id"].to_list() == [match]
         assert split.unit_classes_sha256 == "abc"
+    assert json.loads((packed / "pack.json").read_text())["starts"] == "map_spots"
 
 
 @pytest.mark.parametrize("validation_hash", ["different", ""])
@@ -294,9 +296,119 @@ def test_maps_carry_each_cells_ground_as_the_examples_round_it(tmp_path, monkeyp
     ).write_parquet(table)
     export.write_tables(tmp_path, tmp_path / "datasets", {})
     maps = json.loads((tmp_path / "maps.json").read_text())
+    assert "start_spots" not in maps
     written = np.array(maps["terrain"]["All That Glitters"])
     assert written.shape == ground.shape
     np.testing.assert_allclose(written, np.float16(1 / 3), rtol=1e-5)
+
+
+def test_maps_carry_the_start_spots_numbered_as_the_examples_number_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        export.terrain, "cell_terrain", lambda name, cell: np.zeros((10, 6, 3), np.float32)
+    )
+
+    def point(name, x, z):
+        return maps.SpawnPoint(id=name, x=x, z=z, role=None)
+
+    two_sides = maps.Layout(
+        2,
+        2,
+        (
+            (point("P1", 1000.0, 1000.0), point("P2", 5000.0, 1000.0)),
+            (point("P3", 5100.0, 9100.0), point("P4", 900.0, 9300.0)),
+        ),
+    )
+    four_sides = maps.Layout(4, 1, tuple((point(f"Q{n}", n, n),) for n in range(4)))
+    listed = {
+        "All That Glitters": maps.MapMetadata(
+            maps.StartPositions((four_sides, two_sides)), None, {}
+        )
+    }
+    monkeypatch.setattr(maps, "load_map_list", lambda path=None: listed)
+    _write_spots(tmp_path)
+    table = tmp_path / "datasets/army_v5/unit_classes.parquet"
+    table.parent.mkdir()
+    pl.DataFrame(
+        {"unit_def": ["armflea"], "class": ["scout"], "metal": [21], "extractor": [False]}
+    ).write_parquet(table)
+    export.write_tables(tmp_path, tmp_path / "datasets", {}, start_spots=True)
+    (written,) = json.loads((tmp_path / "maps.json").read_text())["start_spots"][
+        "All That Glitters"
+    ]
+    assert written["players_per_side"] == 2
+    teams = pl.DataFrame({"team": [0, 1, 2, 3], "ally_team": [0, 0, 1, 1]})
+    numbered = general_data.start_spots("All That Glitters", teams, 7).sort("spot")
+    flattened = [spot for side in written["sides"] for spot in side]
+    assert flattened == [list(row) for row in numbered.select("x", "z").iter_rows()]
+    assert [len(side) for side in written["sides"]] == [2, 2]
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "pack", "expected"),
+    [
+        ({"starts": "map_spots"}, {}, "map_spots"),
+        ({}, {"starts": "map_spots"}, "map_spots"),
+        ({"starts": "script"}, {}, "script"),
+        ({}, {}, None),
+    ],
+)
+def test_the_start_rule_is_the_one_the_training_recorded(tmp_path, checkpoint, pack, expected):
+    settings = checkpoint | {"pack_sha256": _write_pack(tmp_path, pack)}
+    assert export.recorded_start_rule(settings, tmp_path) == expected
+    manifest = export.base_manifest(starts=expected)
+    assert manifest.get("starts") == ("map_spots" if expected == "map_spots" else None)
+
+
+def test_a_checkpoint_takes_no_rule_from_a_pack_it_did_not_train_on(tmp_path):
+    _write_pack(tmp_path, {"starts": "map_spots"})
+    assert export.recorded_start_rule({"pack_sha256": "another pack"}, tmp_path) is None
+
+
+def test_a_pack_of_the_current_examples_must_record_its_start_rule(tmp_path):
+    current = {"extraction_sha256": army_general_data.extraction_sha256(), "steps": False}
+    settings = {"pack_sha256": _write_pack(tmp_path, current)}
+    with pytest.raises(ValueError, match="pass --games"):
+        export.recorded_start_rule(settings, tmp_path)
+
+
+def test_the_examples_give_the_rule_of_a_pack_without_its_record(tmp_path):
+    for name in ("train/1", "validation/2"):
+        (tmp_path / "games" / name).mkdir(parents=True)
+        (tmp_path / "games" / name / "enemy_starts.parquet").write_bytes(b"")
+    pack = {
+        "extraction_sha256": army_general_data.extraction_sha256(),
+        "steps": False,
+        "splits": {"train": [1], "heldout": [2]},
+    }
+    settings = {"pack_sha256": _write_pack(tmp_path, pack)}
+    assert export.recorded_start_rule(settings, tmp_path, tmp_path / "games") == "map_spots"
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "pack"),
+    [({"starts": "map_spots"}, {"starts": "script"}), ({"starts": "map_spot"}, {})],
+)
+def test_other_or_unknown_start_rules_are_refused(tmp_path, checkpoint, pack):
+    settings = checkpoint | {"pack_sha256": _write_pack(tmp_path, pack)}
+    with pytest.raises(ValueError, match="record other enemy starts|unknown rule"):
+        export.recorded_start_rule(settings, tmp_path)
+
+
+def test_the_examples_start_rule_is_read_from_their_enemy_starts(tmp_path):
+    spots, script = tmp_path / "spots", tmp_path / "script"
+    for folder in (spots, script):
+        folder.mkdir()
+    (spots / "enemy_starts.parquet").write_bytes(b"")
+    assert train.start_rule([spots, spots]) == "map_spots"
+    assert train.start_rule([script]) == "script"
+    with pytest.raises(ValueError, match="both rules"):
+        train.start_rule([spots, script])
+
+
+def test_an_export_refuses_a_map_without_start_spots_for_two_sides(tmp_path, monkeypatch):
+    monkeypatch.setattr(maps, "load_map_list", lambda path=None: {})
+    with pytest.raises(ValueError, match="All That Glitters: the map list has no start spots"):
+        export.map_start_spots(["All That Glitters"])
 
 
 def _flat_ground(monkeypatch):
@@ -306,6 +418,13 @@ def _flat_ground(monkeypatch):
         "cell_terrain",
         lambda name, cell: np.array([[[0.0, 0.0, 1.0]] * 12] * 12, np.float32),
     )
+
+
+def _write_pack(directory, description) -> str:
+    """A pack.json of `description` in `directory`, with the SHA-256 a training records."""
+    manifest = directory / "pack.json"
+    manifest.write_text(json.dumps(description))
+    return export.file_sha256(manifest)
 
 
 def _write_spots(directory):
@@ -496,6 +615,15 @@ def small_training(tmp_path, monkeypatch):
         "--checkpoint",
         str(tmp_path / "state.pt"),
     ]
+
+
+@pytest.mark.parametrize("recorded", [{"starts": "map_spots"}, {}])
+def test_a_checkpoint_keeps_the_start_rule_its_pack_recorded(small_training, tmp_path, recorded):
+    manifest = tmp_path / "pack.json"
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()) | recorded))
+    train.main(small_training)
+    saved = torch.load(tmp_path / "run" / "model.pt", map_location="cpu")
+    assert saved["settings"]["starts"] == recorded.get("starts")
 
 
 def test_only_selected_games_supply_late_wins(small_training):

@@ -182,13 +182,14 @@ The file and the AIs:
   only BARbLimited takes), `inputs_on`, `inputs_off` (the AI option
   `log_inputs`), and the army general's `general_missing`, `general_unknown`,
   `general_unreadable`, `general_no_spots`, `general_no_start`,
-  `general_no_front`, `general_no_ground`, `general_ground_mismatch`,
-  `general_failed`, `general_retreat_unreadable` and `general_retreat_unknown`
-  (all but `general_no_spots`, `general_no_front` and `general_no_ground` fail
-  `reason8 bot check`). For `construction_interrupted`, the text gives the
-  builder, the source of the move (`player` or `unknown`) and how many queued
-  sites it replaced. Older runs can also report `barb_recovery` when a
-  movement failure cleared a construction queue.
+  `general_no_start_spots`, `general_no_front`, `general_no_ground`,
+  `general_ground_mismatch`, `general_failed`, `general_retreat_unreadable`
+  and `general_retreat_unknown` (all but `general_no_spots`,
+  `general_no_front` and `general_no_ground` fail `reason8 bot check`). For
+  `construction_interrupted`, the text gives the builder, the source of the
+  move (`player` or `unknown`) and how many queued sites it replaced. Older
+  runs can also report `barb_recovery` when a movement failure cleared a
+  construction queue.
 
 `model`
 : A model file read: `role` (`policy`, `army`), `name`, `file`, `sha256` and
@@ -559,10 +560,14 @@ The bot's own control of the whole army, with the AI option
 ### Army general
 
 `general_models`
-: The model folder, manifest and network hashes, opponent across the front,
-  time clamp and input logging settings. `retreat_cut` gives the effective cut
-  at startup. `retreat_cut_source` is `option`, `manifest` or `off` (cut
-  zero).
+: The model folder, manifest and network hashes, where the enemy starts come
+  from (`starts`: `map_spots`, the map's start spots on the side the ally team
+  does not hold, or `script`, the enemy teams' starts of the start script, as
+  bundles without the rule have them), the start across the front
+  (`across_team` with the script's starts, `across_spot` with the map's spots,
+  -1 otherwise), time clamp and input logging settings. `retreat_cut` gives
+  the effective cut at startup. `retreat_cut_source` is `option`, `manifest`
+  or `off` (cut zero).
 
 `general_decision`
 : The state frame (`moment`), tick and event kinds, army totals, each present
