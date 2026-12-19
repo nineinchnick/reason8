@@ -16,7 +16,7 @@ from reason8.jobs.queue import Job
 
 
 def prepare_replays(data: Path, host: Host, jobs: list[Job], *, dry_run: bool) -> dict[str, Job]:
-    batches = [job for job in jobs if "resim-job.sh" in job.command]
+    batches = [(job, name) for job in jobs if (name := list_name(job)) is not None]
     if not batches:
         return {}
     base = data / "scratch/resim-bulk"
@@ -40,8 +40,7 @@ def prepare_replays(data: Path, host: Host, jobs: list[Job], *, dry_run: bool) -
     destination = script.parent / "rebalanced-lists"
     with TemporaryDirectory() as temporary:
         lists = Path(temporary)
-        for job in batches:
-            name = list_name(job)
+        for job, name in batches:
             relative = replay_files(archives, name, data / "replays")
             files.update(relative)
             if not dry_run:
@@ -61,18 +60,26 @@ def prepare_replays(data: Path, host: Host, jobs: list[Job], *, dry_run: bool) -
     return prepared
 
 
-def list_name(job: Job) -> str:
+def list_name(job: Job) -> str | None:
+    words = shlex.shlex(job.command, posix=True)
+    words.whitespace_split = True
+    words.commenters = ""
     try:
-        parts = shlex.split(job.command)
+        if next(words, None) != "bash":
+            return None
+        script = next(words, "")
+    except ValueError:
+        return None
+    if Path(script).name != "resim-job.sh":
+        return None
+
+    try:
+        arguments = list(words)
     except ValueError as error:
         raise SystemExit(f"{job.id}: cannot parse replay command: {error}") from error
-    match parts:
-        case ["bash", script, path, _, _] if Path(script).name == "resim-job.sh":
-            if (
-                len(job.collect) == 1
-                and job.collect[0].get("files")
-                and Path(path).suffix == ".txt"
-            ):
+    match arguments:
+        case [path, _, _] if Path(path).suffix == ".txt":
+            if len(job.collect) == 1 and job.collect[0].get("files"):
                 return Path(path).name
     raise SystemExit(f"{job.id}: expected resim-job.sh LIST BAR STATE and one collection file list")
 
