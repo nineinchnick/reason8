@@ -38,6 +38,11 @@ class NotTheSame(Exception):
     """A changed input that does not count as the same, with what changed."""
 
 
+class NotCompared(Exception):
+    """A changed input that counts as the same only once a comparison says so, with what
+    the run does to find out."""
+
+
 @dataclass(frozen=True)
 class PerGames:
     """An amount measured on a number of games."""

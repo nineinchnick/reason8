@@ -619,3 +619,15 @@ def test_an_earlier_rebuild_keeps_the_steps_before_it_from_running(queued, comma
     assert running(args, in_place=False) == 1
     assert "1-earlier of an earlier run has not ended, and the steps" in capsys.readouterr().out
     assert commands == []
+
+
+def test_an_earlier_comparison_keeps_a_run_here_from_building(queued, commands, capsys):
+    """A comparison job outlives the run that queued it and reads the tables a build here
+    would replace."""
+    args = queued
+    make_clean_games_out_of_date()
+    queue = JobQueue(default_root())
+    queue.add([Job(id="1-earlier", name="workflow-compare-t", command="true", commit="abc123")])
+    assert running(args) == 1
+    assert "1-earlier of an earlier run has not ended, and the steps" in capsys.readouterr().out
+    assert commands == []

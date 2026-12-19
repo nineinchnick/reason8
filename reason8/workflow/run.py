@@ -50,16 +50,19 @@ from reason8.jobs import wait as waiting
 from reason8.jobs.hosts import load_hosts
 from reason8.jobs.queue import Job, JobQueue, default_root, new_job_id
 from reason8.paths import REPO_ROOT, data_dir
-from reason8.workflow import cache, plan, rebuild_steps, records, renewals, steps
+from reason8.workflow import cache, comparison, plan, rebuild_steps, records, renewals, steps
 from reason8.workflow.plan import Plan
 
-#: The plans a run makes at most: one more after the rebuild made the unit classes, one
-#: more after clean games changed what the samples read.
-ROUNDS = 3
+#: The plans a run makes at most: one more after a comparison, one more after the records
+#: it allows are renewed, one more after the rebuild made the unit classes, one more after
+#: clean games changed what the samples read.
+ROUNDS = 5
 #: The task that runs all of the rebuild's steps in one ``context rebuild``.
 REBUILD_TASK = "tables_and_samples"
 #: the start of the name of the job a run adds for the rebuild, the suffix after it
 JOB_NAME = "workflow-rebuild"
+#: the same of the job that compares a few games built with changed code
+COMPARE_JOB = "workflow-compare"
 #: Where doit keeps what it ran, beside the plan's cache.
 DOIT_AREA = Path("cache") / "workflow-run"
 #: Memory a queued rebuild asks for besides what `--memory` gives its workers: the
@@ -100,10 +103,16 @@ def _rounds(args: argparse.Namespace, area: Path) -> int:
             return 1
         if made.nothing_to_do:
             return 0
-        if _renews(made) and not _earlier_rebuild_ended(args):
+        if (_renews(made) or _compares(made)) and not _earlier_rebuild_ended(args):
             return 1
         if renew_records(made):
             print("records renewed; planning again", flush=True)
+            continue
+        if _compares(made):
+            if not compare_steps(args, made):
+                print("the comparison stopped: see what failed above", flush=True)
+                return 1
+            print("compared; planning again", flush=True)
             continue
         if round_number == ROUNDS:
             break
@@ -128,7 +137,8 @@ def renew_records(made: Plan) -> bool:
             continue
         inputs = steps.fingerprints_of(step)
         renewal = renewals.check(step, inputs, {}, by_name)
-        if renewal.decision is None:
+        # a renewal that waits for a comparison again, its verdict gone, is no renewal
+        if renewal.decision is None or renewal.decision.action is not records.Action.RENEW:
             print(f"{step.title}: not renewed, {renewal.note or 'it changed since the plan'}")
             continue
         renewals.renew(step, inputs)
@@ -177,22 +187,28 @@ def run_steps(args: argparse.Namespace, progress: cache.Progress, area: Path, ma
 
 
 def _earlier_rebuild_ended(args: argparse.Namespace) -> bool:
-    """Waits for the rebuild an earlier run queued before any step changes what it reads,
-    when it is the rebuild this run would queue; whether it was done. A run stopped while it
-    waited leaves its job in the queue."""
-    earlier = _unfinished(default_root())
-    if earlier is None:
-        return True
-    command = _job_command(list(rebuild_steps.command(args)))
-    if args.in_place or earlier.commit != commit() or earlier.command != command:
-        print(
-            f"job {earlier.id} of an earlier run has not ended, and the steps would change "
-            "what it reads: wait for it, or cancel it (reason8 jobs cancel)",
-            flush=True,
-        )
-        return False
-    print(f"job {earlier.id} of an earlier run has not ended; waiting for it", flush=True)
-    return waiting.wait(JobQueue(default_root()), earlier.id).done
+    """Waits for the rebuild or comparison an earlier run queued before any step changes
+    what it reads, when it is the job this run would queue; whether it was done. A run
+    stopped while it waited leaves its job in the queue, and a comparison reads the tables
+    and writes the folder a comparison here would."""
+    for prefix, command in (
+        (JOB_NAME, list(rebuild_steps.command(args))),
+        (COMPARE_JOB, _compare_command(args)),
+    ):
+        earlier = _unfinished(default_root(), prefix)
+        if earlier is None:
+            continue
+        if args.in_place or earlier.commit != commit() or earlier.command != _job_command(command):
+            print(
+                f"job {earlier.id} of an earlier run has not ended, and the steps would change "
+                "what it reads: wait for it, or cancel it (reason8 jobs cancel)",
+                flush=True,
+            )
+            return False
+        print(f"job {earlier.id} of an earlier run has not ended; waiting for it", flush=True)
+        if not waiting.wait(JobQueue(default_root()), earlier.id).done:
+            return False
+    return True
 
 
 def _own_task(name: str, fresh: Callable[[], Plan]) -> dict:
@@ -201,6 +217,32 @@ def _own_task(name: str, fresh: Callable[[], Plan]) -> dict:
         "actions": [lambda: run_recorded(name, fresh())],
         "uptodate": [lambda: not fresh().decisions[name].builds],
     }
+
+
+def _compares(made: Plan) -> bool:
+    return any(decision.action is records.Action.COMPARE for decision in made.decisions.values())
+
+
+def compare_steps(args: argparse.Namespace, made: Plan) -> bool:
+    """Runs ``workflow compare`` with the rebuild's options, through the queue or here;
+    whether it ended well. It writes the verdicts the next plan reads."""
+    command = _compare_command(args)
+    if args.in_place:
+        return execute(_here(command)) == 0
+    return queue_and_wait(
+        made,
+        f"{COMPARE_JOB}{args.suffix}",
+        command,
+        _unfinished(default_root(), COMPARE_JOB),
+        threads=comparison.JOB_THREADS,
+        memory_gb=comparison.JOB_MEMORY_GB,
+    )
+
+
+def _compare_command(args: argparse.Namespace) -> list[str]:
+    command = ["workflow", "compare", *rebuild_steps.command(args)[2:]]
+    command.remove("--replace")
+    return command
 
 
 def _renews(made: Plan) -> bool:

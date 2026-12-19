@@ -34,6 +34,9 @@ class Action(enum.Enum):
     REFUSE = "refuse"
     #: only a change that counts as the same: the run writes the record anew, builds nothing
     RENEW = "renew"
+    #: only its code changed: the run builds a few games with it, and renews the record
+    #: when they come out as stored, or builds the step again (`reason8.workflow.comparison`)
+    COMPARE = "compare"
     NOT_TRACKED = "not tracked yet"
     LEFT_OUT = "left out"
 
@@ -46,7 +49,8 @@ class Decision:
     @property
     def builds(self) -> bool:
         """Whether the step is built: now, or once what is in its way is moved aside."""
-        return self.action in (Action.RUN, Action.RESUME, Action.REFUSE)
+        # a comparison may end in a build: the plan counts its time and disk
+        return self.action in (Action.RUN, Action.RESUME, Action.REFUSE, Action.COMPARE)
 
 
 def decide(step: Step, inputs: dict[str, str]) -> Decision:
@@ -85,7 +89,7 @@ def decide(step: Step, inputs: dict[str, str]) -> Decision:
             return Decision(Action.RESUME, f"{lead}{found.reason}, {replaces(step)}")
         case Action.REFUSE:
             return Decision(Action.REFUSE, f"{_staged_name(step)}: {found.reason}")
-        case Action.RENEW | Action.NOT_TRACKED | Action.LEFT_OUT:
+        case Action.RENEW | Action.COMPARE | Action.NOT_TRACKED | Action.LEFT_OUT:
             raise ValueError(f"{step.name}: no staged build is judged {found.action.value}")
 
 

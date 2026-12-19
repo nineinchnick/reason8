@@ -2,10 +2,12 @@
 
 A step's record is renewed when its output is complete and every input that changed
 counts as the same: the step declares why for that input (`Step.still_the_same`, such as a
-uv.lock that only gained packages), or the input is the record of an earlier step that was
-renewed so. A renewed record keeps under ``previous`` the fingerprints of the records it
-replaced, which is how a later step's record, made from the earlier one, is known to hold
-the same thing. The plan only asks (`check`); the run renews (`renew`), under its lock.
+uv.lock that only gained packages, or code whose comparison found the same rows), or the
+input is the record of an earlier step that was renewed so. A changed input that counts as
+the same only once it is compared makes the plan ask for the comparison first. A renewed
+record keeps under ``previous`` the fingerprints of the records it replaced, which is how a
+later step's record, made from the earlier one, is known to hold the same thing. The plan
+only asks (`check`); the run renews (`renew`), under its lock.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 
 from reason8.context.rebuild_cache import fingerprint, read_record
 from reason8.workflow.records import Action, Decision
-from reason8.workflow.steps import NotTheSame, Step
+from reason8.workflow.steps import NotCompared, NotTheSame, Step
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ def check(
         name for name in inputs.keys() | recorded.keys() if inputs.get(name) != recorded.get(name)
     )
     reasons = []
+    pending = []
     for name in changed:
         if name not in step.still_the_same or name not in inputs:
             continue
@@ -53,6 +56,9 @@ def check(
             why = step.still_the_same[name](recorded.get(name), inputs[name])
         except NotTheSame as error:
             return Renewal(note=f"not renewed: {name} changed: {error}")
+        except NotCompared as error:
+            pending.append(f"{name} changed: {error}")
+            continue
         reasons.append(f"{name} changed, but {why}")
     others = []
     for name in changed:
@@ -64,10 +70,12 @@ def check(
             continue
         others.append(name)
     if others:
-        if not reasons:
+        if not reasons and not pending:
             return Renewal()
         blocked = f"not renewed, as {', '.join(others)} changed too"
         return Renewal(note="; ".join([*reasons, blocked]))
+    if pending:
+        return Renewal(decision=Decision(Action.COMPARE, "; ".join([*reasons, *pending])))
     for name, before in step.upstream.items():
         upstream = decisions.get(before)
         if name not in changed and upstream is not None and upstream.action is Action.RENEW:

@@ -486,6 +486,36 @@ refused, since the rebuild would refuse it after the renewal. The rule cannot
 notice a package that changes what a step computes merely by being installed,
 such as a plugin another package loads by itself.
 
+A step is `compare` when nothing but its code changed: an edit of the decision
+table's or the policy table's code. The run then builds 20 comparison games
+with the code as it is now, each table into `data/scratch/workflow-compare/`,
+and compares every file of the build with what the stored table holds of those
+games. The decision table is built with the stored table's unit roles, and so
+its columns, which its whole training split chose. Equal rows renew the
+record, and the steps after it with it. Any difference rebuilds the table
+apart from the old one, as a changed input does. The verdict of each table is
+kept in `data/cache/workflow-compare/`, bound to the record, the code it
+compared and the comparison's own code.
+
+The risk accepted with it: a change of the code that alters only the rows of
+games outside the 20 goes unseen, and the stored table keeps the old rows of
+those games. The samples and the army table are not compared, and a change of
+their code rebuilds them in full. The samples number units and categories over
+all the games of a build, and the army table classes units by the builders of
+all its games, so a build of a few games comes out otherwise where nothing
+changed.
+
+The comparison games are chosen by a rule, not listed: of the sample's clean
+games, the same number on each map (7, 7 and 6), those whose count of rows in
+the stored decision table lies between the 25th and 75th percentile of their
+map, taken in the order of a hash of their match id. The choice stays the same
+while the table does, and it never takes a game far larger than the rest, such
+as the one whose policy chunk takes 21 GB. Counting the rows reads one column
+of the table: 8 s on the 5,520 games. The comparison stops, and takes no other
+games, when a chosen game's state is missing on the host, when a map has too
+few games for its share, or when the sample or the games' state is not what
+the stored tables were built from.
+
 Clean games is reused while its code, the unit classes, the events tables of
 the re-simulated games and its own files are as recorded. A table without a
 record yet runs once, which takes minutes: it is built, not adopted. Without
@@ -569,7 +599,10 @@ from the plan's cache. It renews the records the plan marks `renew`, in the
 order of the chain and each checked again from what is on disk, then plans
 again before it decides what to build. It first waits for an earlier run's
 rebuild job, which reads those records. A run stopped halfway leaves the
-records it renewed, and the next run renews the rest.
+records it renewed, and the next run renews the rest. A step marked `compare`
+is compared before anything is built (`workflow compare`, through the queue
+like the rebuild, or here with `--in-place`), and the run plans again from its
+verdicts.
 
 ```sh
 uv run reason8 workflow run --memory 24 --workers 6             # the rebuild through the queue

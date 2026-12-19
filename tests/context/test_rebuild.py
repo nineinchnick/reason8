@@ -50,6 +50,8 @@ def pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(rebuild.inputs_and_answers, "load", lambda path: definition)
     monkeypatch.setattr(rebuild.army_analysis.classes, "game_unit_defs", lambda directory, game: {})
     calls = {}
+    # the rows each table holds of the game, which a comparison of code compares
+    rows = games.select("match_id", value=pl.lit(1))
 
     def table(out, *args, workers, **settings):
         calls[out] = workers
@@ -57,8 +59,14 @@ def pipeline(tmp_path, monkeypatch):
         games.with_columns(replay=pl.lit("game"), game=pl.lit("version")).write_parquet(
             work / "games.parquet"
         )
-        pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(work / "unit_types.parquet")
-        (work / "manifest.json").write_text("{}")
+        if out.name.startswith("policy"):
+            pl.DataFrame({"unit_def": ["mobile"]}).write_parquet(work / "unit_types.parquet")
+        rows.write_parquet(work / "train.parquet")
+        # as the decision table's builder: the roles of a resumed build are kept
+        roles = work / "roles.json"
+        kept = json.loads(roles.read_text()) if roles.is_file() else ["mobile"]
+        roles.unlink(missing_ok=True)
+        (work / "manifest.json").write_text(json.dumps({"unit_roles": {"roles": kept}}))
         # as the builders end: the old table goes only once the new one is complete
         if out.exists():
             shutil.rmtree(out)
@@ -494,3 +502,11 @@ def test_army_chunk_cannot_replace_another_game_range(pipeline, monkeypatch):
     (parts / "8-8").rename(parts / "7-7")
     with pytest.raises(ValueError, match="incomplete or changed chunk"):
         rebuild.rebuild_army(args, lambda message: None)
+
+
+def test_the_decision_table_takes_given_roles_in_place_of_its_own(pipeline):
+    args, paths, _ = pipeline
+    sample = rebuild.pl.read_parquet(args.sample)
+    rebuild.build_decisions(args, paths, sample, print, roles=["given"])
+    manifest = json.loads((paths["decisions"] / "manifest.json").read_text())
+    assert manifest["unit_roles"]["roles"] == ["given"]
