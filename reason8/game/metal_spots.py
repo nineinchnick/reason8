@@ -59,15 +59,36 @@ class MetalMap:
     size_z: int
 
 
-def read_smf_metal_map(data: bytes) -> MetalMap:
-    """The metal map of a map file (``.smf``)."""
+@dataclass(frozen=True, kw_only=True)
+class SmfHeader:
+    squares_x: int
+    squares_z: int
+    lowest: float
+    highest: float
+    height_offset: int
+    metal_offset: int
+
+
+def read_smf_header(data: bytes) -> SmfHeader:
     if not data.startswith(SMF_MAGIC):
         raise ValueError("not a Spring map file")
     fields = _SMF_HEADER.unpack_from(data, len(SMF_MAGIC))
-    squares_x, squares_z, metal_offset = fields[2], fields[3], fields[13]
-    width, height = squares_x // 2, squares_z // 2
-    values = np.frombuffer(data, dtype=np.uint8, count=width * height, offset=metal_offset)
-    return MetalMap(values.reshape(height, width), squares_x * 8, squares_z * 8)
+    return SmfHeader(
+        squares_x=fields[2],
+        squares_z=fields[3],
+        lowest=fields[7],
+        highest=fields[8],
+        height_offset=fields[9],
+        metal_offset=fields[13],
+    )
+
+
+def read_smf_metal_map(data: bytes) -> MetalMap:
+    """The metal map of a map file (``.smf``)."""
+    header = read_smf_header(data)
+    width, height = header.squares_x // 2, header.squares_z // 2
+    values = np.frombuffer(data, dtype=np.uint8, count=width * height, offset=header.metal_offset)
+    return MetalMap(values.reshape(height, width), header.squares_x * 8, header.squares_z * 8)
 
 
 def metal_spots(metal_map: MetalMap, max_metal: float = 1.0) -> list[dict]:
