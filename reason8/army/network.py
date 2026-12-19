@@ -43,7 +43,7 @@ import torch
 from torch import nn
 from torch.nn import functional
 
-from reason8.army import samples
+from reason8.army import command, samples
 from reason8.context.army_loader import CLASS_INDEX, ORDER_COMMANDS, THREAT_FEATURES, THREAT_KINDS
 from reason8.policy.network import _mlp, _pool
 
@@ -69,7 +69,7 @@ ANCHOR_GROUPS = ("hurt", "enemies", "remembered")
 
 
 @dataclass
-class Shape:
+class Shape(command.GroupOptions):
     """The sizes of the network and the inputs it uses; recorded with its weights."""
 
     unit_types: int
@@ -86,9 +86,6 @@ class Shape:
     query: int = 32
     answer_embedding: int = 16
     cell_hidden: int = 64
-    use_enemies: bool = True
-    use_remembered: bool = True
-    use_hurt: bool = True
     scaled_pointers: bool = False
 
     def to_json(self) -> dict:
@@ -102,7 +99,8 @@ class Shape:
 
     def groups(self) -> tuple[str, ...]:
         """The groups of entities the network is shown."""
-        return tuple(group for group in samples.GROUPS if getattr(self, f"use_{group}", True))
+        excluded = self.excluded_groups()
+        return tuple(group for group in samples.GROUPS if group not in excluded)
 
     def anchor_groups(self) -> tuple[str, ...]:
         return tuple(group for group in ANCHOR_GROUPS if group in self.groups())
