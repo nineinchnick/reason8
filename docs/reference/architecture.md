@@ -3,9 +3,9 @@
 Four levels, each a closer look at one box of the level before: what Reason8
 is among the things around it, the parts it is made of, what is inside the two
 largest parts, and the network that decides. Each level links the docs that
-hold its detail; this page holds none of its own. [The terms](#the-terms) at
-the end explains the machine-learning and project words the docs, issues and
-pull requests use.
+hold its detail; this page holds none of its own beyond a rounded cost per
+step of level 3a. [The terms](#the-terms) at the end explains the
+machine-learning and project words the docs, issues and pull requests use.
 
 ## Level 1: Reason8 and what is around it
 
@@ -135,6 +135,30 @@ The army has the same chain with its own table, samples and model
 ([`army-dataset.md`](army-dataset.md),
 [`army-model-file.md`](army-model-file.md)). Commands for each step:
 [`workflows.md`](workflows.md).
+
+### What each step costs
+
+Rounded, for 1,000 games on the main host. Re-simulation takes nearly all of
+the time, which is why only a sample of the replays is played again. The
+samples take most of the disk.
+
+| step                             | time   | with                      | on disk |
+| -------------------------------- | ------ | ------------------------- | ------- |
+| download the replays             | 20 min | one a second, by choice   | 4 GB    |
+| parse them into tables of orders | 15 min | 4 processes               | 1.5 GB  |
+| re-simulate for the game state   | 25 h   | 10 engines, 6 GB RAM each | 7 GB    |
+| decision and policy tables       | 15 min | 6 processes               | 6 GB    |
+| policy samples                   | 15 min | 6 processes               | 27 GB   |
+| train the policy, 10 epochs      | 20 min | one GPU                   | 3 MB    |
+| army table and samples           | 75 min | 4 to 6 processes          | 9 GB    |
+
+The exported policy file is 3 MB. The first three steps count replays, the
+others the games built into tables. `reason8 workflow plan` gives the time and
+disk of a run on the games at hand. The measurements:
+[parsing](replay-format.md), [re-simulation](machines.md) and
+[an engine's memory](../research/state-extraction.md),
+[tables and samples](../research/tables-of-format-8.md#sizes-and-time-of-the-full-rebuild),
+[training](../research/policy-on-whole-games.md).
 
 ## Level 3b: the bot in a game
 
