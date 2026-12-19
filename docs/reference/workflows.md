@@ -580,6 +580,100 @@ leaves no record, so the next run builds it again. With `--only policy` the
 rebuild makes no unit classes, so without them clean games stays left out and
 the run still ends with `nothing to do`.
 
+## Renewing records after a change that changes no rows
+
+An edit of a step's code, or of `uv.lock`, makes its record differ, and the
+rebuild refuses the step and everything after it, even when the edit changes
+no row, as a speed-up or a new dependency does. `reason8 workflow restamp`
+takes the options of `context rebuild` and `--base`, the commit whose code
+built the stored tables. Without `--base` it takes the commit the decision
+table's manifest names, when that build had no uncommitted changes. It renews
+such records once it has checked that the rows stay the same. It refuses while
+a workflow run holds the lock, so it never renews a table that a run is
+writing. A `context rebuild` started by hand does not take the lock: start
+restamp only when none runs.
+
+```sh
+uv run reason8 workflow restamp --suffix=-v6 --base <commit>
+uv run reason8 workflow restamp --suffix=-v6 --base <commit> --games 40   # a wider check
+```
+
+The base must be the code that built the tables. Restamp unpacks it from git
+only when a step needs it. Before it builds a step with the base's code, it
+refuses when the base's fingerprints of that step's code, of the steps before
+it, or of `uv.lock` are not the ones the records hold. Before it renews a
+change of `uv.lock`, it refuses when the base's `uv.lock` is not the one the
+records hold. It reads the records once, before it renews any of them. Then it
+goes through the rebuild's steps in order and says for each which inputs
+changed and what it did:
+
+- A step whose record matches is left as it is.
+- A step whose code changed first has its edit read. Restamp lists the files
+  of the step's code that differ from the base's, and the definitions in them
+  that changed: functions, classes, assigned names and names bound by imports,
+  leaving out comments and docstrings. It refuses an edit of the rebuild
+  itself (`context/rebuild.py`, `context/rebuild_cache.py`), since it calls
+  the builders as the base's rebuild does. It also refuses an edit of a
+  definition that the builders of the policy samples, the army table or the
+  army samples reach, with the base's code or with this code, since those
+  steps cannot be compared yet.
+- Then the step is built on 20 of its games twice, with the base's code and
+  with the code checked out, into `data/scratch/workflow-restamp/`, which it
+  empties first. The two builds are compared file by file: Parquet files by
+  their columns, types and rows in order, `manifest.json` apart from how it
+  was built (`built_at`, `code`, `build_seconds` and `bytes`, also inside it),
+  other files byte for byte. A `README.md` is not compared: it repeats the
+  manifest in words. It prints each file with its rows. The first difference
+  refuses the step, naming the file, the game, the row and the column, with
+  both values. A build on 20 games cannot be compared with the stored table
+  itself: the decision table takes its unit roles, and the policy table its
+  numbering of unit types, from the games it is given.
+- A change of `uv.lock` is renewed when it only adds packages: every package
+  of the base's lock file is locked with the same entries, whole, as before,
+  and the lock file's own fields are the same. The project's own entry may
+  only gain dependencies: every dependency it declared stays, with its extras,
+  markers and version range. What every step imports is then as it was, so no
+  build is needed.
+- A step whose only changed input is the record of the step before it, which
+  restamp renewed, is renewed without a build: the files it read are the same.
+  The policy table is the exception: after a change of the decision table's
+  code it is built and compared too, before the decision table's record is
+  renewed, since its builder calls some of that code and keeps what it gives
+  that the decision table leaves out.
+- Before renewing a step, restamp makes the checks the rebuild makes besides
+  the records, as the plan does: the army table's unit classes, the policy
+  samples' players and the army samples' targets. A step that fails one is
+  refused, since the rebuild would rebuild it.
+- Any other change, of the games, the state, the settings or a record a
+  rebuild rewrote, is refused, since that is a rebuild.
+
+A renewed record holds the new fingerprints, the same files and, under
+`previous`, the fingerprints of the records it replaced. That is how the step
+after it knows its changed input was renewed. Restamp stops at the first step
+it refuses. The steps before it stay renewed. Only the decision table and the
+policy table can be built on a few games yet, so a change of the samples' or
+the army table's code is refused.
+
+The 20 games are chosen by a fixed rule from the decision table's games that
+it holds rows of. Of the games it left out, a tenth as many of each reason it
+gave are built too, at least one, so that an edit that lets such a game in
+adds rows the comparison finds. Each set is chosen by the same rule: spread as
+evenly as possible over the maps, a map with too few games leaving its share
+to the others, and on each map at evenly spaced places of its games ordered by
+game version and then by a hash of the match, so that they cover its versions
+and the months they span.
+
+What it cannot notice:
+
+- A difference that shows only in games outside the 20. A change that alters
+  rows only for a rare situation, such as one map position or one late game
+  version, can pass. `--games` widens the check at the cost of two longer
+  builds.
+- A later step's builder that reaches a changed definition in a way the source
+  does not name: through `getattr`, a string, or a method of an object whose
+  class the builder never names. Restamp reads what each definition names; it
+  does not run the code.
+
 ## Building the decision table
 
 After a batch of the context sample has played. The decision table joins every

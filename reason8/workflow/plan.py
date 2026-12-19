@@ -343,6 +343,15 @@ def step_inputs(
     }
 
 
+def reuse_problem(step: str, outputs: dict[str, Path]) -> str | None:
+    """What the rebuild checks besides a step's record before it reuses the step: the army
+    table's unit classes, the policy samples' players and the army samples' targets."""
+    if step == "army" and (refused := _classes_problem(outputs)):
+        return refused.reason
+    checked = _checked(step, outputs, Decision(Action.REUSE, ""), clean_games_runs=False)
+    return checked.reason if checked.action is Action.REFUSE else None
+
+
 def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
     """Whether the decision table was made for other games than the sample's: a record
     made from another sample is refused for its inputs, which do not say whose."""
