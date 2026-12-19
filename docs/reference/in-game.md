@@ -1376,8 +1376,9 @@ most 10% of a channel's values. What the export rebuilds from its 5 s samples
 (the enemy seen and remembered, hurt units, damage, wrecks and the events) may
 differ by 80%, the flags of one moment in 15% of the moments. A channel must
 differ in more than 5% of the moments to fail by its values. If the queries
-leave a channel empty, any difference fails. The check also fails for a
-non-finite reading or a team with logged grids but no matching moments.
+leave a channel empty, any difference fails, but for the kinds judged over the
+game below. The check also fails for a non-finite reading or a team with
+logged grids but no matching moments.
 
 The original comparison of four confirmation games and one smoke game used the
 queries from the frozen model's training. The largest sampled differences were
@@ -1393,20 +1394,33 @@ library reads the same 5 s samples. Three of the 40 teams failed: one on its
 losses, two on a fusion reactor on a cell's edge (its own energy buildings
 43%, an ally's 11%).
 
-One of the differences is a fault of the library, not of the sampling. The
-library places a unit at the middle of its body, which the engine's interface
-for AIs gives, where the export and the training place it at its base, which
-the state widget reads: a structure exactly on a cell's edge can fall into the
-next cell. A unit destroyed without a named attacker, such as a shot-down
-aircraft that crashes, counts as lost in the library as in the training: when
-an enemy hurt it in the 30 seconds before. Until it hits the ground, such an
-aircraft of the player or a teammate still counts in the general's view of its
-side, at negative health, since the training keeps a unit until its destroyed
-event. The library tells it from a unit in its death sequence, which the
-engine also still lists at no health, by the neutral mark BAR gives a falling
-aircraft. The mark stays through the aircraft's own death sequence after it
-hits the ground, so the library may count it for those few frames after the
-training stopped.
+The two sides read different points of a unit. The library reads the middle of
+its body, the only point the engine's interface for AIs gives, and the export
+and the training read its base. A unit near a cell's edge can then count in
+the next cell. The check accepts these unit positions when they differ in at
+most 25% of the game's team-moments, and prints the count.
+
+A threat that only one side opens differs whole for as long as it lasts. So
+the threat channels are judged over the whole game too: they fail when they
+differ in more than 20% of the game's team-moments, or 65% for
+`event_ally_threat`. The notes count the moments each accepted kind of
+difference differs in.
+
+To judge a new kind of difference, run the network on both versions of the
+logged moments and count the moments whose main target changes. Accept the
+kind when that stays under 1%. For scale: all known differences together
+change it in 2.5% of moments, and two seeds of one network in 27.7%.
+
+A unit destroyed without a named attacker, such as a shot-down aircraft that
+crashes, counts as lost in the library as in the training: when an enemy hurt
+it in the 30 seconds before. Until it hits the ground, such an aircraft of the
+player or a teammate still counts in the general's view of its side, at
+negative health, since the training keeps a unit until its destroyed event.
+The library tells it from a unit in its death sequence, which the engine also
+still lists at no health, by the neutral mark BAR gives a falling aircraft.
+The mark stays through the aircraft's own death sequence after it hits the
+ground, so the library may count it for those few frames after the training
+stopped.
 
 BAR makes some units neutral that the team still sees: a nanoframe until 5% of
 its build, an aircraft while its plant builds it, a crashing aircraft and

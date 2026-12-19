@@ -306,11 +306,11 @@ def test_a_comparison_names_the_channels_beyond_tolerance():
     size = len(general.CHANNELS) * general.CELLS
     theirs = np.full(size, 0.5, np.float32)
     mine = theirs.copy()
-    channel = general.CHANNELS.index("own_army")
+    channel = general.CHANNELS.index("own_buildings_energy")
     mine[channel * general.CELLS : (channel + 1) * general.CELLS] = 0.0
     frames = pl.DataFrame({"team": [3], "frame": [900]})
     found = general_inputs.compare_inputs([logged_grid(900, mine)], theirs[None], frames, 3)
-    assert found["beyond_tolerance"] == ["own_army"]
+    assert found["beyond_tolerance"] == ["own_buildings_energy"]
 
 
 def compare_channel(name: str, theirs_value: float, mine_value: float) -> dict:
@@ -349,6 +349,67 @@ def test_the_sampled_channels_are_inputs_and_leave_out_the_map():
     assert general_inputs.SAMPLED <= set(general.CHANNELS)
     assert "enemy_starts" not in general_inputs.SAMPLED
     assert "enemy_starts_uncleared" in general_inputs.SAMPLED
+
+
+def test_a_kind_judged_over_the_game_leaves_the_channel_limits():
+    empty = {"moments": 3, "difference_share": None}
+    found = {"own_army": empty, "event_big": empty, "wreck_metal": empty}
+    assert general_inputs.beyond_tolerance(found, 20) == ["wreck_metal"]
+
+
+def test_the_kinds_judged_over_the_game_and_their_limits():
+    expected = {"unit positions": 0.25, "own threats": 0.20, "allies' threats": 0.65}
+    assert general_inputs.KIND_LIMITS == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "limit"), [("unit positions", 25), ("own threats", 20), ("allies' threats", 65)]
+)
+def test_a_kind_fails_beyond_its_share_of_the_games_moments(kind, limit):
+
+    def differing(moments_by_team: dict[int, tuple[int, int]]) -> dict:
+        return {
+            team: {
+                "compared": compared,
+                "kinds": dict.fromkeys(general_inputs.ACCEPTED_KINDS, 0) | {kind: moments},
+            }
+            for team, (compared, moments) in moments_by_team.items()
+        }
+
+    # one team differs in all of its moments; over the game's 100 it is the limit
+    assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 10)})) == []
+    assert general_inputs.kind_errors(differing({3: (10, 10), 4: (90, limit - 9)})) == [
+        f"general inputs, {kind}: differ in {limit + 1} of 100 team-moments, more than {limit}%"
+    ]
+
+
+def test_the_notes_count_each_moment_once_per_kind_and_only_read_channels():
+    size = len(general.CHANNELS) * general.CELLS
+    theirs = np.full(size, np.log1p(0.9), np.float32)
+    mine = theirs.copy()
+    for name in ("own_army", "ally_raider", "event_threat", "big", "event_ally_threat", "damaged"):
+        channel = general.CHANNELS.index(name)
+        mine[channel * general.CELLS : (channel + 1) * general.CELLS] = np.log1p(1.8)
+    frames = pl.DataFrame({"team": [3], "frame": [900]})
+    read = [name for name in general.CHANNELS if name != "damaged"]
+    found = general_inputs.compare_inputs(
+        [logged_grid(900, mine)], theirs[None], frames, 3, channels=read
+    )
+    assert found["kinds"]["unit positions"] == 1
+    assert found["kinds"]["own threats"] == 1
+    assert found["kinds"]["allies' threats"] == 1
+    assert found["kinds"]["damaged"] == 0
+    assert found["beyond_tolerance"] == []
+    notes = general_inputs.kind_notes({3: found, 4: found})
+    assert "general inputs, unit positions: differ in 2 of 2 team-moments" in notes
+    assert "general inputs, damaged: differ in 0 of 2 team-moments" in notes
+
+
+def test_the_accepted_kinds_name_inputs():
+    for channels in general_inputs.ACCEPTED_KINDS.values():
+        assert channels
+        assert set(channels) <= set(general.CHANNELS)
+    assert set(general_inputs.KIND_LIMITS) <= set(general_inputs.ACCEPTED_KINDS)
 
 
 def test_a_sparse_difference_on_an_empty_channel_always_fails():
