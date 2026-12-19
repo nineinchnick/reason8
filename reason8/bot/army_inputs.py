@@ -175,7 +175,9 @@ class TableGame:
             for row in rows["teams"][0]
             if not row.get("gaia")
         }
-        self.game = analysis.Game(timelines, teams, unit_class, vocabulary, extractors, spots)
+        self.game = analysis.Game(
+            timelines, teams, unit_class, vocabulary, extractors, spots, state=game
+        )
         # the whole game the state holds
         self.span = int(rows["last_frame"][0])
         self.hurt = analysis.hurt_events(

@@ -401,7 +401,13 @@ class GameTables:
         ally = {int(row["team"]): int(row["ally_team"]) for row in teams}
         map_spots = self.spots.filter(pl.col("map") == map_name).select("spot", "x", "z", "metal")
         analysed = analysis.Game(
-            self.timelines, ally, unit_class, vocabulary, extractors, map_spots
+            self.timelines,
+            ally,
+            unit_class,
+            vocabulary,
+            extractors,
+            map_spots,
+            state=found,
         )
         hurt = analysis.hurt_events(
             analysed, found["hits"], found["events"], found["damage"], self.span

@@ -155,7 +155,13 @@ def load_game(stem: Path, settings: Settings) -> tuple[analysis.Game, dict[str, 
     teams = {int(row["team"]): int(row["ally_team"]) for row in rows["teams"][0] if not row["gaia"]}
     spots = settings.spots.filter(pl.col("map") == rows["map"][0]).select("spot", "x", "z", "metal")
     game = analysis.Game(
-        timelines, teams, settings.unit_class, settings.vocabulary, settings.extractors, spots
+        timelines,
+        teams,
+        settings.unit_class,
+        settings.vocabulary,
+        settings.extractors,
+        spots,
+        state=found,
     )
     return game, found
 
