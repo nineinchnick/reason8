@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from reason8.game.metal_spots import _SMF_HEADER, SMF_MAGIC, archive_files, archive_name
+from reason8.game.metal_spots import archive_files, archive_name, read_smf_header
 from reason8.paths import data_dir
 
 #: Map units between two heights of the height map (``SQUARE_SIZE``).
@@ -33,17 +33,15 @@ def read_smf_heights(data: bytes, mapinfo: str = "") -> np.ndarray:
     """The height map of a map file (``.smf``) in map units, ``heights[z, x]``, one more
     than the map's squares on each side, with the lowest and highest heights of its
     `mapinfo` (``mapinfo.lua``) where it gives them."""
-    if not data.startswith(SMF_MAGIC):
-        raise ValueError("not a Spring map file")
-    fields = _SMF_HEADER.unpack_from(data, len(SMF_MAGIC))
-    squares_x, squares_z = fields[2], fields[3]
-    lowest = _mapinfo_number(mapinfo, "minheight", fields[7])
-    highest = _mapinfo_number(mapinfo, "maxheight", fields[8])
-    offset = fields[9]
-    count = (squares_x + 1) * (squares_z + 1)
-    raw = np.frombuffer(data, dtype="<u2", count=count, offset=offset).astype(np.float32)
+    header = read_smf_header(data)
+    lowest = _mapinfo_number(mapinfo, "minheight", header.lowest)
+    highest = _mapinfo_number(mapinfo, "maxheight", header.highest)
+    width, height = header.squares_x + 1, header.squares_z + 1
+    raw = np.frombuffer(
+        data, dtype="<u2", count=width * height, offset=header.height_offset
+    ).astype(np.float32)
     heights = lowest + (highest - lowest) * raw / 65535
-    return heights.reshape(squares_z + 1, squares_x + 1)
+    return heights.reshape(height, width)
 
 
 def _mapinfo_number(mapinfo: str, key: str, default: float) -> float:

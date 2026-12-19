@@ -11,9 +11,11 @@ from reason8.game import metal_spots
 def smf(metal: np.ndarray) -> bytes:
     """A map file with only a header and a metal map."""
     height, width = metal.shape
-    header_size = len(metal_spots.SMF_MAGIC) + metal_spots._SMF_HEADER.size
-    fields = [1, 0, width * 2, height * 2, 8, 8, 32, 0.0, 1.0, 0, 0, 0, 0, header_size, 0, 0]
-    return metal_spots.SMF_MAGIC + struct.pack("<iiiiiiiffiiiiiii", *fields) + metal.tobytes()
+    header = bytearray(96)
+    header[:16] = b"spring map file\0"
+    struct.pack_into("<ii", header, 24, width * 2, height * 2)
+    struct.pack_into("<i", header, 68, 96)
+    return bytes(header) + metal.tobytes()
 
 
 def test_spots_group_touching_squares_diagonals_included():
@@ -24,6 +26,7 @@ def test_spots_group_touching_squares_diagonals_included():
     metal[0, 5] = 255  # on the border, which the game does not read
     metal_map = metal_spots.read_smf_metal_map(smf(metal))
     assert (metal_map.size_x, metal_map.size_z) == (12 * 16, 10 * 16)
+    np.testing.assert_array_equal(metal_map.values, metal, strict=True)
     spots = metal_spots.metal_spots(metal_map, max_metal=2.0)
     assert len(spots) == 2
     first, second = spots
