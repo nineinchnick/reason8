@@ -109,9 +109,11 @@ int ReactionWait(CCircuitUnit@ unit, bool isFactory)
 		return 0;
 	busyUnits.removeAt(busy);
 	// Where the policy times the unit's idle itself, its "leave it" already holds the
-	// idle time the delays were measured from: it waits only for the samples' first look.
-	const int firstLook = FirstLookWait(unit);
-	const int frames = firstLook >= 0 ? firstLook : DrawReaction(ReactionKind(unit, isFactory));
+	// idle time the delays were measured from: the library holds it until the samples'
+	// first look, in the frame the look is due.
+	if (HoldForFirstLook(unit) >= 0)
+		return 0;
+	const int frames = DrawReaction(ReactionKind(unit, isFactory));
 	if (frames <= 0)
 		return 0;
 	waitingUnits.insertLast(unit.id);

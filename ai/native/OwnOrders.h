@@ -36,13 +36,23 @@ namespace reason8 {
  * (policy::LookGrid), when it is decided for again. */
 inline const char* const STAY_IDLE_ANSWER = "stay_idle";
 inline const char* const RECLAIM_UNIT_ANSWER = "reclaim_unit";
-/* At most this many builders left idle are looked at again in one frame: a
+/* Two waits of the library's own, not answers of the policy: a builder whose
+ * batch ended waits for the grid's first look (first_look), and one the
+ * player orders at a look waits until the time drawn for the order within
+ * the interval to the next look (order_later), when it is decided for. */
+inline const char* const FIRST_LOOK_ANSWER = "first_look";
+inline const char* const ORDER_LATER_ANSWER = "order_later";
+/* At most this many builders waiting for a look are looked at in one frame: a
  * limit on the work of a frame, not on when the player looks. Looks are due
  * on the policy file's grid and checked every frame; a team that left
  * dozens idle at the same moment spreads their decisions over the next frames,
  * and the decision times count each look this limit held back
  * (`looks_held`). */
 constexpr std::size_t STAY_LOOKS_PER_FRAME = 2;
+
+/* BARb's idle task gives a unit no new task until this many frames after its
+ * last one ended (CIdleTask::Update). */
+constexpr int BARB_IDLE_HOLD_FRAMES = 20;
 
 /* A builder left idle whose look is due: since `frame`. */
 struct DueLook {
@@ -587,11 +597,14 @@ inline bool AreaRepairTakes(bool canRepair, bool canAssist, MoveState moveState,
 	return canAssist;
 }
 
-/* Whether `order` is a builder the policy left idle (stay_idle), which is
- * looked at again on the policy file's grid (FirstLooks). */
-inline bool IsLeftIdle(const OwnOrder& order)
+/* Whether `order` is a builder waiting for a look (left idle, waiting for its
+ * first look, or for the time of its order), which ends in the frame it is
+ * due, at most STAY_LOOKS_PER_FRAME a frame (FirstLooks). */
+inline bool IsWaitForLook(const OwnOrder& order)
 {
-	return order.command == Command::WAIT && order.answer == STAY_IDLE_ANSWER;
+	return order.command == Command::WAIT
+		&& (order.answer == STAY_IDLE_ANSWER || order.answer == FIRST_LOOK_ANSWER
+			|| order.answer == ORDER_LATER_ANSWER);
 }
 
 /* A construction turret's fight goes to a place this far from it on each

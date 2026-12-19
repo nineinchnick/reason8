@@ -51,6 +51,7 @@ constexpr int SCHEMA_VERSION = 1;
 	KIND(reaction_wait, "unit frames") \
 	KIND(contact, "contact_frame what") \
 	KIND(decision, "unit unit_def builder_kind x z again outcome answer p candidates possible answers top held_back leave") \
+	KIND(look, "unit unit_def builder_kind look since idle lag then until leave") \
 	KIND(batch_choice, "unit unit_def builder_kind position outcome answer p") \
 	KIND(batch_follows, "unit position follows dx dz placed stop ends") \
 	KIND(batch_ended, "unit position answer why reason") \

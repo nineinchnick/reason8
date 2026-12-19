@@ -131,7 +131,7 @@ struct OrderTimes {
 		if (row.size() == 1) {
 			return static_cast<int>(std::lround(row.front()));
 		}
-		const double place = std::clamp(chance, 0.0, 1.0) * static_cast<double>(row.size() - 1);
+		const double place = std::clamp<double>(chance, 0, 1) * static_cast<double>(row.size() - 1);
 		const std::size_t below = std::min(static_cast<std::size_t>(place), row.size() - 2);
 		const double between = place - static_cast<double>(below);
 		return static_cast<int>(std::lround(row[below] + between * (row[below + 1] - row[below])));

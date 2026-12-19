@@ -605,7 +605,8 @@ public:
 		}
 
 		last = {builder, model->Predict(builder)};
-		const std::string chosen = LeavesIdle(def) ? STAY_IDLE_ANSWER : Choose(def, "");
+		const std::string atLook = AnswerAtLook(def);
+		const std::string chosen = atLook.empty() ? Choose(def, "") : atLook;
 		if (logInputs && policyModel != nullptr && decisions % INPUTS_LOGGED_EVERY == 0) {
 			LogInputs(builder, policyModel->Current().vector);
 		}
@@ -828,6 +829,9 @@ public:
 			fight.place = "next to its own place";
 			Busy(fight.unitId, fight.givenFrame);  // not idle build power from now on
 			return Give(unit, fight);
+		}
+		if (std::optional<OwnOrder> wait = WaitForFirstLook(unit)) {
+			return Give(unit, *wait);
 		}
 		phases.ended = Since(phases);
 		std::string answer = Decide(unit);
@@ -1216,14 +1220,18 @@ public:
 		return made->finished ? End::DONE : End::UNFINISHED;
 	}
 
-	/* How long the scripts hold an idle unit before its first decision when the
-	 * policy times its idle itself (CanLeaveIdle): until the samples' first look
-	 * at it, with no reaction delay (reaction.as) drawn on top. The samples ask
+	/* Whether the library holds an idle unit until the samples' first look at
+	 * it, asked by the scripts for a unit whose batch ended (reaction.as): the
+	 * frames to that look when the policy times its idle itself (CanLeaveIdle),
+	 * with no reaction delay drawn on top, 0 once it is due. The samples ask
 	 * "leave it" from that look on, so the policy's leaves already hold the idle
-	 * time players take, the time the reaction delays were measured from
-	 * (ADR 0004). -1 when the policy does not time it: the scripts draw the
-	 * delay. */
-	int FirstLookWait(CCircuitUnit* unit) const
+	 * time players take, the time the reaction delays were measured from (ADR
+	 * 0004). The library's own wait ends in the frame of the look
+	 * (WaitForFirstLook, LookAgain), where a wait of the scripts ends when
+	 * BARb's managers next update the unit, most of a second late at a first
+	 * look one second after going idle. -1 when the policy does not time it: the
+	 * scripts draw the delay. */
+	int HoldForFirstLook(CCircuitUnit* unit)
 	{
 		if (!on || unit == nullptr || policyModel == nullptr || !policyModel->Network().HasLeaveOutput()) {
 			return -1;
@@ -1237,7 +1245,35 @@ public:
 			return -1;
 		}
 		const int now = circuit->GetLastFrame();
-		return LookGridOf(kind)->FirstLookWait(IdleSince(unit->GetId()).value_or(now), now);
+		const int since = IdleSince(unit->GetId()).value_or(now);
+		const int frames = LookGridOf(kind)->FirstLookWait(since, now);
+		if (frames > 0) {
+			heldForFirstLook[unit->GetId()] = since;
+		}
+		return frames;
+	}
+
+	/* The wait of a unit the scripts asked the library to hold until the first
+	 * look of its idle stretch (HoldForFirstLook); none once the look is due or
+	 * the unit has gone idle anew since. */
+	std::optional<OwnOrder> WaitForFirstLook(CCircuitUnit* unit)
+	{
+		const auto held = heldForFirstLook.find(unit->GetId());
+		if (held == heldForFirstLook.end()) {
+			return std::nullopt;
+		}
+		const int since = held->second;
+		heldForFirstLook.erase(held);
+		const policy::LookGrid* grid = LookGridOf(Kind(unit->GetCircuitDef()));
+		const int now = circuit->GetLastFrame();
+		if (grid == nullptr || IdleSince(unit->GetId()) != since || grid->Asks(since, now)) {
+			return std::nullopt;
+		}
+		OwnOrder wait = NewOrder(unit, FIRST_LOOK_ANSWER);
+		wait.command = Command::WAIT;
+		wait.untilFrame = grid->LookFrame(since, 0);
+		wait.place = "waits for the first look at frame " + std::to_string(wait.untilFrame);
+		return wait;
 	}
 
 	/* Whether `unit` should proactively hand off to BARb's retreat task
@@ -1957,6 +1993,17 @@ private:
 			order.command = Command::WAIT;
 			order.untilFrame = grid->NextLook(idleFrame, order.givenFrame);
 			order.place = "left idle until frame " + std::to_string(order.untilFrame);
+			return order;
+		}
+		if (answer == ORDER_LATER_ANSWER) {
+			const auto later = orderLater.find(unit->GetId());
+			if (later == orderLater.end()) {
+				reason = "no time was drawn for the order";
+				return std::nullopt;
+			}
+			order.command = Command::WAIT;
+			order.untilFrame = later->second.orderFrame;
+			order.place = "ordered at frame " + std::to_string(order.untilFrame);
 			return order;
 		}
 		// an area that cannot be given is drawn again, as any order that cannot
@@ -3477,7 +3524,7 @@ private:
 				ending.emplace_back(unit, End::NOTHING_STARTED);
 				continue;
 			}
-			if (IsLeftIdle(order)) {
+			if (IsWaitForLook(order)) {
 				continue;  // looked at again on the grid, every frame (LookAgain)
 			}
 			if (order.untilFrame >= 0 && frame >= order.untilFrame) {
@@ -3537,15 +3584,16 @@ private:
 		}
 	}
 
-	/* Builders the player left idle whose next look is due, in the frame it is
-	 * due: their wait ends, and the player decides for them again. At most
+	/* Builders waiting for a look that is due, in the frame it is due: their
+	 * wait ends, and the player decides for them when BARb's managers next
+	 * update their idle units, every 8 frames. At most
 	 * STAY_LOOKS_PER_FRAME a frame, those due longest first (FirstLooks); a look
 	 * that limit holds to a later frame is counted. */
 	void LookAgain(int frame)
 	{
 		std::vector<DueLook> due;
 		for (const auto& [unitId, given] : orders) {
-			if (!IsLeftIdle(given.order) || frame < given.order.untilFrame || given.endAt >= 0) {
+			if (!IsWaitForLook(given.order) || frame < given.order.untilFrame || given.endAt >= 0) {
 				continue;
 			}
 			const CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
@@ -3560,36 +3608,79 @@ private:
 				++looksHeld;
 			}
 			lookScheduled[unitId] = scheduled;
-			EndOrder(circuit->GetTeamUnit(unitId), End::TIMED_OUT);
+			CCircuitUnit* unit = circuit->GetTeamUnit(unitId);
+			EndOrder(unit, End::TIMED_OUT);
+			// BARb's idle task asks for a unit's next task only BARB_IDLE_HOLD_FRAMES after
+			// its last one ended, against the engine's idle event a task's commands leave
+			// behind. A wait gives no command, so the unit is taken at the idle task's next
+			// update. It is not decided for here: this runs before the AI handles the
+			// frame, on the state of the frame before.
+			if (unit->GetTask() != nullptr && unit->GetTask()->GetType() == IUnitTask::Type::IDLE) {
+				unit->SetTaskFrame(frame - BARB_IDLE_HOLD_FRAMES);
+			}
 		}
 	}
 
-	/* Whether the player leaves the builder of the last decision as it is, for
-	 * a policy that decides it apart from the order: drawn with the policy's
-	 * probability, before the order and once for the batch, as the samples ask
-	 * it of the builders they leave idle (CanLeaveIdle), and only once a look of
-	 * theirs is due: the first comes `first_frames` after the builder went idle,
-	 * and a player who gets to it sooner orders it without being asked. The
-	 * player gets to the first look no sooner than the reaction delay lets them
-	 * notice the builder (reaction.as), so the policy reads how long it has
-	 * stood idle then (builder_idle_seconds); the later looks are on the
-	 * schedule (LookAgain). The decision event says so when it leaves it; Choose's
-	 * event carries the probability when it does not. */
-	bool LeavesIdle(CCircuitDef* def)
+	/* What the player does at a look at the builder of the last decision, for
+	 * a policy that decides "leave it" apart from the order: stay_idle when it
+	 * leaves it as it is, order_later when it orders it later within the
+	 * interval to the next look, "" when it decides the order now. "Leave it"
+	 * is drawn with the policy's probability, before the order and once for the
+	 * batch, as the samples ask it of the builders they leave idle
+	 * (CanLeaveIdle), and only once a look of theirs is due: the first comes
+	 * `first_frames` after the builder went idle, and a player who gets to it
+	 * sooner orders it without being asked. The player gets to the first look
+	 * no sooner than the reaction delay lets them notice the builder
+	 * (reaction.as), so the policy reads how long it has stood idle then
+	 * (builder_idle_seconds); the later looks are on the grid (LookAgain).
+	 *
+	 * When the player orders at a look, the time of the order is drawn from the
+	 * players' times after that look (policy::OrderTimes), counted from the
+	 * frame the look was due; a time still to come is waited for, and then the
+	 * order is decided with the state as it is then, without asking "leave it"
+	 * again. The look event says what became of each look; the decision event
+	 * says so when the player leaves the builder, and Choose's event carries the
+	 * probability when it does not. */
+	std::string AnswerAtLook(CCircuitDef* def)
 	{
 		lastLeave = std::nullopt;
 		const IdleBuilder& builder = last.builder;
-		NoteLookLag(builder);
+		const std::optional<int> scheduled = NoteLookLag(builder);
 		if (policyModel == nullptr || !policyModel->Network().HasLeaveOutput() || !CanLeaveIdle(def, builder.kind)) {
-			return false;
+			return "";
 		}
-		if (!StayLookDue(builder)) {
-			return false;
+		if (!StayLookDue(builder) || TakeOrderLater(builder)) {
+			return "";
 		}
 		lastLeave = policyModel->Leave();
-		if (!lastLeave || std::uniform_real_distribution<float>(0.f, 1.f)(random) >= *lastLeave) {
-			return false;
+		if (!lastLeave) {
+			return "";
 		}
+		const policy::LookGrid& grid = *LookGridOf(builder.kind);
+		const int since = *IdleSince(builder.unitId);
+		const int look = grid.LookIndex(since, scheduled.value_or(builder.frame));
+		const int lookFrame = grid.LookFrame(since, look);
+		events::Event lookEvent(Id(), circuit->GetTeamId(), builder.frame, events::Kind::look);
+		Unit(lookEvent, builder).Int("look", look).Int("since", since).Int("idle", lookFrame - since);
+		if (scheduled) {
+			lookEvent.Int("lag", builder.frame - *scheduled);
+		} else {
+			lookEvent.Null("lag");
+		}
+		if (std::uniform_real_distribution<float>(0.f, 1.f)(random) >= *lastLeave) {
+			const double chance = std::uniform_real_distribution<double>(0, 1)(random);
+			const int orderFrame = lookFrame + policyModel->Network().OrderTimesOf(builder.kind).Draw(look, chance);
+			const bool later = orderFrame > builder.frame;
+			lookEvent.Str("then", later ? "later" : "order")
+				.Int("until", std::max(orderFrame, builder.frame))
+				.Num("leave", *lastLeave);
+			if (!later) {
+				return "";
+			}
+			orderLater[builder.unitId] = {since, orderFrame};
+			return ORDER_LATER_ANSWER;
+		}
+		lookEvent.Str("then", "left").Int("until", grid.NextLook(since, builder.frame)).Num("leave", *lastLeave);
 		lastOutcome = Outcome::CHOSEN;
 		++outcomes[static_cast<int>(Outcome::CHOSEN)];
 		events::Event event(Id(), circuit->GetTeamId(), builder.frame, events::Kind::decision);
@@ -3601,23 +3692,39 @@ private:
 			.Str("answer", STAY_IDLE_ANSWER)
 			.Num("p", *lastLeave)
 			.Num("leave", *lastLeave);
-		return true;
+		return STAY_IDLE_ANSWER;
 	}
 
-	/* A look at a builder left idle was due at a frame (LookAgain): how long
-	 * after it the player decides, BARb's idle units taking a few frames to come
-	 * back to us, counted for the decision times. */
-	void NoteLookLag(const IdleBuilder& builder)
+	/* Whether the player decided at a look of the builder's idle stretch to
+	 * order it at this moment (AnswerAtLook), which is then asked no more. */
+	bool TakeOrderLater(const IdleBuilder& builder)
+	{
+		const auto later = orderLater.find(builder.unitId);
+		if (later == orderLater.end()) {
+			return false;
+		}
+		const bool sameStretch = IdleSince(builder.unitId) == later->second.idleSince;
+		orderLater.erase(later);
+		return sameStretch;
+	}
+
+	/* A look at a builder waiting for one was due at a frame (LookAgain): how
+	 * long after it the player decides, BARb's idle units taking a few frames to
+	 * come back to us, counted for the decision times. Returns the frame it was
+	 * due, none for a decision no look of ours was due at. */
+	std::optional<int> NoteLookLag(const IdleBuilder& builder)
 	{
 		const auto scheduled = lookScheduled.find(builder.unitId);
 		if (scheduled == lookScheduled.end()) {
-			return;
+			return std::nullopt;
 		}
-		const int lag = builder.frame - scheduled->second;
+		const int due = scheduled->second;
+		const int lag = builder.frame - due;
 		lookScheduled.erase(scheduled);
 		++lookLags;
 		lookLagFrames += lag;
 		lookLagMaxFrames = std::max(lookLagMaxFrames, lag);
+		return due;
 	}
 
 	/* The frame the builder's idle stretch began, as the samples begin it; none
@@ -3626,7 +3733,7 @@ private:
 
 	/* Whether a look of the samples at the builder is due: they ask whether the
 	 * player leaves a builder idle only on its kind's grid (LookGrid),
-	 * whether a policy decides it apart from the order (LeavesIdle) or as one
+	 * whether a policy decides it apart from the order (AnswerAtLook) or as one
 	 * of its answers (Choose, FallBack). */
 	bool StayLookDue(const IdleBuilder& builder) const
 	{
@@ -5149,6 +5256,12 @@ private:
 	Outcome lastOutcome = Outcome::NO_ANSWERS;
 	std::optional<float> lastLeave;  // the last decision's probability of "leave it", when asked
 	std::unordered_map<int, int> lookScheduled;  // by builder left idle: the frame its look was due, until decided
+	std::unordered_map<int, int> heldForFirstLook;  // by unit: the frame its idle stretch began (HoldForFirstLook)
+	struct OrderLater {
+		int idleSince = 0;   // the frame the idle stretch began
+		int orderFrame = 0;  // when the player orders it
+	};
+	std::unordered_map<int, OrderLater> orderLater;  // by builder the player orders after a look (AnswerAtLook)
 	long looks = 0;       // looks at builders left idle (LookAgain)
 	long looksHeld = 0;   // of them, held past their frame by STAY_LOOKS_PER_FRAME
 	long lookLags = 0;    // looks decided, and the frames from when each was due
@@ -5340,8 +5453,8 @@ void RegisterNextOrder(asIScriptEngine* engine, CCircuitAI* circuit)
 		asMETHOD(NextOrders, Seat));
 	registerBinding("bool Reason8ShouldRetreat(CCircuitUnit@)",
 		asMETHOD(NextOrders, ShouldRetreat));
-	registerBinding("int Reason8FirstLookWait(CCircuitUnit@)",
-		asMETHOD(NextOrders, FirstLookWait));
+	registerBinding("int Reason8HoldForFirstLook(CCircuitUnit@)",
+		asMETHOD(NextOrders, HoldForFirstLook));
 	registerBinding("void Reason8LogStart(float, float, int, int, int)",
 		asMETHOD(NextOrders, LogStart));
 	StartArmy(circuit, object);

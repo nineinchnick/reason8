@@ -1129,10 +1129,16 @@ void ReclaimUnitAndStayIdleOrdersAreTrackedCleanly()
 	stayIdle.untilFrame = stayIdle.givenFrame + 300;
 	EXPECT(reason8::EndsBatch(stayIdle) && !reason8::BatchTakes(stayIdle));
 	EXPECT(reason8::EngineCommandId(stayIdle.command, 0) == 0);
-	EXPECT(reason8::IsLeftIdle(stayIdle));
+	EXPECT(reason8::IsWaitForLook(stayIdle));
 	OwnOrder nothing = stayIdle;
 	nothing.answer = "";  // the model chose nothing: a wait, not a builder left idle
-	EXPECT(!reason8::IsLeftIdle(nothing));
+	EXPECT(!reason8::IsWaitForLook(nothing));
+	// the library's own waits for a look end in the frame it is due too
+	for (const char* answer : {reason8::FIRST_LOOK_ANSWER, reason8::ORDER_LATER_ANSWER}) {
+		OwnOrder wait = stayIdle;
+		wait.answer = answer;
+		EXPECT(reason8::IsWaitForLook(wait) && reason8::EndsBatch(wait));
+	}
 }
 
 void AreaJobsTakeTheRadiusTheirHeadDraws()
