@@ -52,6 +52,7 @@ import math
 import shutil
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -84,7 +85,6 @@ HOLD_LIMIT_SECONDS = 150
 SMALLEST_DIFFERENCE = 0.05
 DISTANCE_BINS = (1000, 2000, 3000, 4000)
 MANIFEST = "manifest.json"
-FOLDERS = ("steps", "missions", "deaths", "state", "reference", "death_rules", "chains", "threats")
 WEAPONS = "weapons"
 AGREEMENT = "agreement"
 #: Where the sums at a threat come from, a closed set: eval fights' own
@@ -1025,6 +1025,21 @@ def compare_rows(queried: pl.DataFrame, reference: pl.DataFrame) -> dict[str, in
 # --- one game
 
 
+@dataclass(frozen=True, kw_only=True)
+class GameResults:
+    steps: pl.DataFrame
+    missions: pl.DataFrame
+    deaths: pl.DataFrame
+    state: pl.DataFrame
+    reference: pl.DataFrame
+    death_rules: pl.DataFrame
+    chains: pl.DataFrame
+    threats: pl.DataFrame
+
+
+RESULT_FOLDERS = tuple(field.name for field in fields(GameResults))
+
+
 def _write_game(
     out: Path,
     game_dir: Path,
@@ -1034,9 +1049,23 @@ def _write_game(
     scratch: Path,
 ) -> None:
     name = _game_name(game_dir)
-    paths = {folder: out / folder / f"{name}.parquet" for folder in FOLDERS}
+    paths = {folder: out / folder / f"{name}.parquet" for folder in RESULT_FOLDERS}
     if all(path.is_file() for path in paths.values()):
         return
+    results = _score_game(game_dir, kinds, army, weapons, scratch)
+    for folder, path in paths.items():
+        frame = getattr(results, folder)
+        _write(path, frame.with_columns(pl.lit(name).alias("game")))
+    print(f"scored {name}", file=sys.stderr, flush=True)
+
+
+def _score_game(
+    game_dir: Path,
+    kinds: pl.DataFrame,
+    army: fights.Settings,
+    weapons: chains.Weapons,
+    scratch: Path,
+) -> GameResults:
     game = outcomes.read_game(game_dir, kinds, army)
     result = json.loads((game_dir / "result.json").read_text())
     ours = sorted({row["team"] for row in result["teams"] if row["ai"] == AI})
@@ -1049,16 +1078,14 @@ def _write_game(
         counted = outcomes.counted_deaths(connection)
         pool = _death_pool(game, outcomes.death_causes(connection))
         fight_deaths, classes = _death_classes(game, counted, pool, kinds)
-        made = {"steps": outcomes.extractor_steps(connection)}
-        made["missions"] = outcomes.score_missions(connection, found)
-        made["deaths"] = outcomes.mission_deaths(connection)
-        made["state"] = outcomes.mission_state(connection)
-        made["threats"] = _threats(
-            game, army, fight_deaths, counted, pool, classes, ours, connection
-        )
+        steps = outcomes.extractor_steps(connection)
+        scored = outcomes.score_missions(connection, found)
+        deaths = outcomes.mission_deaths(connection)
+        state = outcomes.mission_state(connection)
+        threats = _threats(game, army, fight_deaths, counted, pool, classes, ours, connection)
     reference = reference_rows(game, counted, found, kinds)
-    made["reference"] = pl.DataFrame([compare_rows(made["deaths"], reference)])
-    made["death_rules"] = pl.concat(
+    comparison = pl.DataFrame([compare_rows(deaths, reference)])
+    death_rules = pl.concat(
         [
             frame.group_by("class")
             .agg(
@@ -1077,7 +1104,7 @@ def _write_game(
         ],
         how="diagonal_relaxed",
     )
-    made["chains"] = (
+    chain_counts = (
         pool.with_columns(pl.col("team").is_in(ours).alias("evaluated"))
         .group_by(
             "evaluated",
@@ -1095,9 +1122,16 @@ def _write_game(
         )
         .agg(pl.len().cast(pl.Int64).alias("deaths"), pl.col("metal").sum())
     )
-    for folder, frame in made.items():
-        _write(paths[folder], frame.with_columns(pl.lit(name).alias("game")))
-    print(f"scored {name}", file=sys.stderr, flush=True)
+    return GameResults(
+        steps=steps,
+        missions=scored,
+        deaths=deaths,
+        state=state,
+        reference=comparison,
+        death_rules=death_rules,
+        chains=chain_counts,
+        threats=threats,
+    )
 
 
 def _threats(
@@ -1492,7 +1526,7 @@ def _start(
     }
     path = out / MANIFEST
     if path.is_file() and json.loads(path.read_text()).get("settings") != settings:
-        for folder in FOLDERS:
+        for folder in RESULT_FOLDERS:
             shutil.rmtree(out / folder, ignore_errors=True)
     out.mkdir(parents=True, exist_ok=True)
     manifest = {"games": [_game_name(game_dir) for game_dir in games], "settings": settings}
