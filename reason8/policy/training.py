@@ -409,9 +409,11 @@ def batches(
             group = arm_rows(group)
         if use_weights and weighter is not None:
             order_weights = weighter(group)
+            leave_weights = weighter.leave_weights(group)
             for extra in extra_names:
                 del group[extra]
             group["order_weights"] = order_weights
+            group["leave_weights"] = leave_weights
         count = len(group[names[0]])
         rows = generator.permutation(count) if shuffle else np.arange(count)
         for first in range(0, count, size):
@@ -597,13 +599,16 @@ def losses(
     if leave_answer is not None:
         # The player leaving the builder teaches only the yes or no; every other head
         # learns from the orders players gave, as if the builder was not left at all.
-        # The yes or no is weighted as the sample's first order is.
+        # The yes or no takes the sample's and the outcome's weight but not the action
+        # weights: those rank what is ordered, and would move when a builder is left.
         left = what[:, 0] == leave_answer
+        leave_weights = batch.get("leave_weights")
+        if sample_weight is not None:
+            leave_weights = (
+                sample_weight.float() if leave_weights is None else leave_weights * sample_weight
+            )
         found["leave"] = _binary_cross_entropy(
-            out["leave"],
-            left.float(),
-            valid[:, 0],
-            None if order_weights is None else order_weights[:, 0],
+            out["leave"], left.float(), valid[:, 0], leave_weights
         )
         valid = valid & ~left.unsqueeze(1)
     kind = batch["orders_kind"].long()

@@ -277,7 +277,7 @@ def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
         pool=pool,
         weighter=weighter,
     ):
-        assert "order_weights" in batch
+        assert "order_weights" in batch and "leave_weights" in batch
         # Temporary metadata arrays used to compute weights should not stay in model batches.
         assert "match_id" not in batch and "clicked" not in batch
         all_weights.append(batch["order_weights"].clone())
@@ -287,6 +287,40 @@ def test_sample_weighter_calibrates_and_streams_through_pinned_pool(
     valid_tensor = torch.cat(all_valid, dim=0)
     assert weights_tensor[~valid_tensor].abs().max().item() == 0.0
     assert weights_tensor[valid_tensor].mean().item() == pytest.approx(1.0, abs=1e-4)
+
+
+def test_the_leave_weight_follows_the_outcome_and_not_the_action(
+    rich_samples_dir: Path, tmp_path: Path
+):
+    objectives = _write_objectives(tmp_path / "objectives")
+    manifest = json.loads((rich_samples_dir / "manifest.json").read_text())
+    train_parts = training.parts_of(rich_samples_dir, "train")
+    both = outcomes.SampleWeighter(
+        manifest,
+        use_outcome_weights=True,
+        use_action_weights=True,
+        objectives_path=objectives,
+        train_parts=train_parts,
+    )
+    action_only = outcomes.SampleWeighter(
+        manifest, use_action_weights=True, objectives_path=objectives, train_parts=train_parts
+    )
+    names = ["orders_what", "match_id", "player_slot", "clicked", "builder_kind"]
+    groups = [{name: np.load(part / f"{name}.npy") for name in names} for part in train_parts]
+
+    outcome = [both.outcome_table.lookup(g["match_id"], g["player_slot"]) for g in groups]
+    valid = [g["orders_what"][:, 0] >= 0 for g in groups]
+    mean_outcome = np.concatenate([o[v] for o, v in zip(outcome, valid, strict=True)]).mean()
+    for group, per_sample, first_valid in zip(groups, outcome, valid, strict=True):
+        expected = np.where(first_valid, per_sample / mean_outcome, 0.0)
+        np.testing.assert_allclose(both.leave_weights(group), expected, rtol=1e-5)
+        np.testing.assert_array_equal(
+            action_only.leave_weights(group), first_valid.astype(np.float32)
+        )
+    # the order weights of the same samples do carry the action weights
+    first_orders = np.concatenate([both(g)[:, 0] for g in groups])
+    leaves = np.concatenate([both.leave_weights(g) for g in groups])
+    assert not np.allclose(first_orders, leaves, rtol=1e-2)
 
 
 def test_weighted_cross_entropy_and_bce_match_reference():

@@ -338,6 +338,7 @@ class SampleWeighter:
         self.answer_weights: np.ndarray | None = None
         self.action_scale: float = 1.0
         self.combined_scale: float = 1.0
+        self.leave_scale: float = 1.0
 
         if use_outcome_weights:
             self.outcome_table = load_outcome_table(self.objectives_path)
@@ -364,6 +365,13 @@ class SampleWeighter:
         if self.use_action_weights:
             needed.extend(["clicked", "builder_kind"])
         return needed
+
+    def _raw_leave_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
+        valid = group["orders_what"][:, 0] >= 0
+        weights = np.ones(len(valid), dtype=np.float32)
+        if self.use_outcome_weights and self.outcome_table is not None:
+            weights = self.outcome_table.lookup(group["match_id"], group["player_slot"])
+        return np.where(valid, weights, np.float32(0.0)).astype(np.float32)
 
     def _raw_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
         orders_what = group["orders_what"]
@@ -402,13 +410,18 @@ class SampleWeighter:
 
         total_sum = 0.0
         total_count = 0
+        leave_sum = 0.0
+        leave_count = 0
         arrays_needed = ["orders_what", *self.required_arrays()]
         for part in parts:
             group = {name: np.load(part / f"{name}.npy") for name in arrays_needed}
             raw = self._raw_weights(group)
             total_sum += float(raw.sum(dtype=np.float64))
             total_count += int((group["orders_what"] >= 0).sum())
+            leave_sum += float(self._raw_leave_weights(group).sum(dtype=np.float64))
+            leave_count += int((group["orders_what"][:, 0] >= 0).sum())
         self.combined_scale = total_sum / max(total_count, 1) if total_count > 0 else 1.0
+        self.leave_scale = leave_sum / leave_count if leave_sum > 0.0 else 1.0
 
     def __call__(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
         """Return normalised per-order weights (float32, shape ``(N, SEQUENCE)``)."""
@@ -416,3 +429,9 @@ class SampleWeighter:
         if self.combined_scale > 0.0:
             return (raw / np.float32(self.combined_scale)).astype(np.float32)
         return raw
+
+    def leave_weights(self, group: Mapping[str, np.ndarray]) -> np.ndarray:
+        """Return normalised per-sample weights of the "leave it" yes or no (float32, shape
+        ``(N,)``): the outcome weight alone, since the action weights rank what is ordered,
+        not whether to order now."""
+        return (self._raw_leave_weights(group) / np.float32(self.leave_scale)).astype(np.float32)

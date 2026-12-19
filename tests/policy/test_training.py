@@ -619,7 +619,7 @@ def test_leaving_the_builder_teaches_only_the_yes_or_no(v6_directory):
     assert "leave" not in found
 
 
-def test_the_leave_loss_weighs_each_sample_by_its_sample_and_order_weights(v6_directory):
+def test_the_leave_loss_weighs_each_sample_by_its_sample_and_leave_weights(v6_directory):
     manifest = json.loads((v6_directory / "manifest.json").read_text())
     config = training.Config(name="apart", arm=training.LEAVE_APART, use_strategy=False)
     torch.manual_seed(0)
@@ -639,16 +639,16 @@ def test_the_leave_loss_weighs_each_sample_by_its_sample_and_order_weights(v6_di
     batch = training.to_device(batch, torch.device("cpu"))
     count = batch["orders_what"].shape[0]
     batch["sample_weight"] = torch.linspace(0.5, 2.0, count)
-    # outcome and action weights, of which only the first order's counts for the leave
+    batch["leave_weights"] = torch.linspace(3.0, 0.25, count)
+    # the orders' outcome and action weights do not weigh the leave
     batch["order_weights"] = (
-        torch.linspace(3.0, 0.25, count).unsqueeze(1).expand(-1, batch["orders_what"].shape[1])
-        + torch.arange(batch["orders_what"].shape[1]).float()
+        torch.linspace(0.25, 3.0, count).unsqueeze(1).expand(-1, batch["orders_what"].shape[1])
     )
 
     scores = model(batch)["leave"].float()
     assert scores.std() > 0  # the samples are scored differently
     left = (batch["orders_what"][:, 0] == stay).float()
-    weights = batch["sample_weight"] * batch["order_weights"][:, 0]
+    weights = batch["sample_weight"] * batch["leave_weights"]
     probability = torch.sigmoid(scores)
     per_sample = -(left * torch.log(probability) + (1 - left) * torch.log(1 - probability))
     expected = (per_sample * weights).sum() / weights.sum()
