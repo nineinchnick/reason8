@@ -83,6 +83,26 @@ inline bool InSight(const SSkirmishAICallback* engine, int ai, int unitId)
 	return engine->Unit_getTeam(ai, unitId) >= 0;
 }
 
+/* Whether the general counts a friendly unit of type `defId` the engine lists: a
+ * finished one that is alive, or a shot-down aircraft while it falls. BAR makes
+ * a falling aircraft neutral, and the training counts it until its destroyed
+ * event, for about three seconds at no health. Any other unit listed at no
+ * health is in its death sequence, which the training no longer counts; BAR's
+ * neutral walls and closed turrets among them do not fly. An aircraft that hit
+ * the ground stays neutral through its own death sequence, so the general may
+ * count it for those few frames after the training stopped: the engine's
+ * interface for AIs tells neither its fall nor its death apart. */
+inline bool CountsAsFriendly(const SSkirmishAICallback* engine, int ai, int unitId, int defId)
+{
+	if (defId < 0 || engine->Unit_isBeingBuilt(ai, unitId)) {
+		return false;
+	}
+	if (engine->Unit_getHealth(ai, unitId) > 0.f) {
+		return true;
+	}
+	return engine->UnitDef_isAbleToFly(ai, defId) && engine->Unit_isNeutral(ai, unitId);
+}
+
 /* Whether a unit the team has in sight is Gaia's: a critter, a ruin. On radar
  * only the engine does not tell, as for any blip. */
 inline bool IsGaiaInSight(const SSkirmishAICallback* engine, int ai, int unitId)
