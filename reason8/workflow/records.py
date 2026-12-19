@@ -25,6 +25,8 @@ class Action(enum.Enum):
     RUN = "run"
     RESUME = "resume"
     REFUSE = "refuse"
+    #: only a change that counts as the same: the run writes the record anew, builds nothing
+    RENEW = "renew"
     NOT_TRACKED = "not tracked yet"
     LEFT_OUT = "left out"
 

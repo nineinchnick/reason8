@@ -459,6 +459,22 @@ and nothing changed it ends with `nothing to do`. If the decision table was
 made for other games than `--sample` names, a line under it says how many it
 shares with the sample.
 
+A step is `renew` when its output is complete and every input that changed
+still makes the same output. Its line says which input changed and why it
+counts as the same, and that the run writes the record anew and rebuilds
+nothing. Today one change counts: a `uv.lock` that only gained packages. Every
+package it locked before is locked as it was, its own fields are the same, and
+the project still declares every dependency it declared. The earlier lock is
+the one in git with the fingerprint the record holds. A step after a renewed
+one whose input is that record is renewed too.
+
+A lock with any other change leaves the step out of date as before, with a
+line under it that names the change. So does a gained package when another
+input changed too. Unfinished work made from a record the run would renew is
+refused, since the rebuild would refuse it after the renewal. The rule cannot
+notice a package that changes what a step computes merely by being installed,
+such as a plugin another package loads by itself.
+
 Clean games is reused while its code, the unit classes, the events tables of
 the re-simulated games and its own files are as recorded. A table without a
 record yet runs once, which takes minutes: it is built, not adopted. Without
@@ -536,7 +552,11 @@ side then.
 `reason8 workflow run` takes the options of `workflow plan`, makes the same
 plan and builds what it finds out of date. When the plan fails a check it
 starts nothing and exits with 1. With nothing to do it says so in seconds,
-from the plan's cache.
+from the plan's cache. It renews the records the plan marks `renew`, in the
+order of the chain and each checked again from what is on disk, then plans
+again before it decides what to build. It first waits for an earlier run's
+rebuild job, which reads those records. A run stopped halfway leaves the
+records it renewed, and the next run renews the rest.
 
 ```sh
 uv run reason8 workflow run --memory 19 --workers 6             # the rebuild through the queue
@@ -603,7 +623,9 @@ builds in (`building_in`), the files it needs (`required_files`), what it does
 with unfinished work (`on_unfinished_work`) and what refuses it once its
 records have decided (`in_the_way_after_record`), as the five in
 `reason8/workflow/rebuild_steps.py` do; `upstream` names the earlier step
-whose record an input reads. Keep the step out of the files a record hashes: a
+whose record an input reads. An input whose fingerprint can change while the
+output stays the same declares a check in `still_the_same`, as the two steps
+that read `uv.lock` do. Keep the step out of the files a record hashes: a
 change to one of those makes every output built from it out of date.
 
 ## Building the decision table
