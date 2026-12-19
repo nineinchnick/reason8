@@ -210,6 +210,12 @@ evaluation funnel.
   words, including when the result is negative or the numbers are low, then
   what can be used from it. A reader should know the conclusion and what to do
   with it without reading the rest.
+- A reference doc is for a person to read. It says what a part does, what it
+  accepts or refuses and what a reader needs to run or check it. How the code
+  gets there stays in comments next to the code: search limits, the order of
+  its steps, the cases its tests cover. Measurements that led to a rule go to
+  a research doc or the issue. Keep a paragraph to one point and about eight
+  lines.
 
 ## Formatting and checks
 
