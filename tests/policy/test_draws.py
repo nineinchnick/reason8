@@ -1,6 +1,6 @@
 import numpy as np
 
-from reason8.policy import draws
+from reason8.policy import draws, samples
 
 ANSWERS = ["armmex", "armlab", "armwin", "assist", "armpw"]
 KINDS = draws.answer_kinds(ANSWERS, ["armmex"])
@@ -85,3 +85,10 @@ def test_compare_reports_every_rule():
     assert first["players"]["extractor"] == 1.0
     assert first["rules"]["5% and 0.50 of the top"]["kinds"]["factory"] == 0.0
     assert first["rules"]["5%"]["kinds"]["factory"] > 0.0
+
+
+def test_every_job_on_a_target_is_a_job():
+    kinds = draws.answer_kinds(
+        [samples.RECLAIM_UNIT_ANSWER, "reclaim", "repair", "resurrect", samples.STAY_IDLE], []
+    )
+    assert kinds.tolist() == ["job", "job", "job", "job", "other"]

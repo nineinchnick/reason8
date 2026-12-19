@@ -420,6 +420,21 @@ def validate_inputs(shape: network.Shape, inputs: Mapping[str, Any]) -> None:
         )
 
 
+def parts_the_file_cannot_hold(shape: network.Shape) -> list[str]:
+    """The inputs and outputs of a policy of `shape` that the policy file and the library
+    do not have yet, so that a file written without them would play another network."""
+    parts = []
+    if shape.memories:
+        parts.append("the remembered and lost structures")
+    if shape.spot_levels:
+        parts.append("the levels of the extractors on metal spots")
+    if shape.area_heads:
+        parts.append("the area and radius outputs")
+    if shape.leave_answer is not None:
+        parts.append("the 'leave it' output")
+    return parts
+
+
 def resolve_samples_dir(
     document: Mapping[str, Any],
     samples_dir: Path | None = None,
@@ -507,6 +522,9 @@ def export(
     defaulting to the directory recorded in the checkpoint, and the skill quantiles of
     `inputs_file`, by default the one the models share) to `out`; what was written."""
     model, document = training.load(model_path, torch.device("cpu"))
+    missing = parts_the_file_cannot_hold(model.shape)
+    if missing:
+        raise ValueError(f"{model_path}: the policy file has no place for {', '.join(missing)}")
     resolved_samples = resolve_samples_dir(document, samples_dir, model_path=model_path)
     manifest = json.loads((resolved_samples / "manifest.json").read_text())
     validate_inputs(model.shape, manifest["inputs"])

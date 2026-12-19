@@ -56,6 +56,19 @@ ORDERS = [
     "orders_has_place",
     "orders_stop",
 ]
+MEMORIES = [name for name in samples.MEMORY_ARRAYS if name != "spots_level"]
+AREAS = ["orders_area", "orders_radius"]
+#: What the samples of `samples.NAME` add to those the shipped policy learned from
+#: (`policy_samples_v4`), by group, each of which a training can leave out (`Config`).
+SHIPPED = "shipped"
+ANSWERS = "answers"
+NEW = "new"
+#: `ANSWERS` with "leave it" decided apart from the order (`network.Shape.leave_answer`).
+LEAVE_APART = "leave-apart"
+ARMS = (SHIPPED, ANSWERS, NEW, LEAVE_APART)
+#: The numbers `ANSWERS` keeps of the new inputs: how long the asked builder has stood
+#: idle, which "leave it" needs and the live library knows of every builder it looks at.
+ASKED_IDLE = ("builder_idle", "builder_idle_seconds")
 #: The kinds of orders whose target is a unit or a feature.
 UNIT_TARGETS = (samples.ASSIST_BUILD, samples.GUARD, samples.REPAIR, samples.RECLAIM_UNIT)
 FEATURE_TARGETS = (samples.RESURRECT, samples.RECLAIM_FEATURE)
@@ -98,6 +111,26 @@ class Config:
     outcome_weights: bool = False
     action_weights: bool = False
     objectives_dir: str | None = None
+    #: The inputs and answers of the samples it learns from (see `arm_settings`):
+    #: `SHIPPED` those the shipped policy had, `NEW` those and what `samples.NAME` adds;
+    #: by default `default_arm` of the samples.
+    arm: str | None = None
+    #: What training hides at random (`network.Regularisation`).
+    dropout: float = 0.0
+    attention_dropout: float = 0.0
+    entity_dropout: float = 0.0
+    group_dropout: float = 0.0
+    #: How much the facing of buildings counts in the loss, against 1 for each other
+    #: answer: at 1 the shared layers learn the training games' facings by heart.
+    facing_weight: float = 1.0
+
+    def regularisation(self) -> network.Regularisation:
+        return network.Regularisation(
+            dropout=self.dropout,
+            attention_dropout=self.attention_dropout,
+            entity_dropout=self.entity_dropout,
+            group_dropout=self.group_dropout,
+        )
 
     def to_json(self) -> dict[str, Any]:
         document = dataclasses.asdict(self)
@@ -121,16 +154,130 @@ class Config:
             del document["action_weights"]
         if self.objectives_dir is None:
             del document["objectives_dir"]
+        if self.arm is None:
+            del document["arm"]
+        for name in ("dropout", "attention_dropout", "entity_dropout", "group_dropout"):
+            if document[name] == 0.0:
+                del document[name]
+        if self.facing_weight == 1.0:
+            del document["facing_weight"]
         return document
 
 
-def array_names(use_entities: bool, use_strategy: bool) -> list[str]:
+@dataclass(frozen=True, kw_only=True)
+class ArmSettings:
+    """What a training takes of the samples: the vector's numbers it drops, whether it
+    keeps the ``stay_idle`` checkpoints and the ``reclaim_unit`` answer, and the groups
+    the network reads and answers."""
+
+    numeric_dropped: tuple[str, ...] = ()
+    stay: bool = True
+    reclaim_unit: bool = True
+    memories: bool = False
+    spot_levels: bool = False
+    area_heads: bool = False
+    leave_apart: bool = False
+
+
+def default_arm(manifest: Mapping[str, Any]) -> str | None:
+    """The arm a training of the samples of `manifest` takes when given none:
+    `LEAVE_APART`, the arm of the full training, for samples of `samples.FORMAT`; for
+    older samples none, which learns from everything in them."""
+    return LEAVE_APART if manifest.get("format") == samples.FORMAT else None
+
+
+def checkpoint_arm(document: Mapping[str, Any], manifest: Mapping[str, Any]) -> ArmSettings:
+    """`ArmSettings` of the training that wrote the checkpoint `document`: the arm of its
+    config or, without one, everything of the samples, as trainings without an arm read
+    them."""
+    arm = document.get("config", {}).get("arm")
+    return arm_settings(arm, manifest) if arm else ArmSettings()
+
+
+def arm_settings(arm: str | None, manifest: Mapping[str, Any]) -> ArmSettings:
+    """`ArmSettings` of an `arm`. `SHIPPED` drops every number, answer and group the
+    samples added after ``policy_samples_v4``. `ANSWERS` keeps the inputs of `SHIPPED`,
+    with `ASKED_IDLE`, and learns every new answer: "leave it", reclaiming an own
+    building and jobs on an area with their radius. `NEW` keeps them all, except the
+    numbers of unfinished work and of the map the v5 samples added, which did not ship
+    (they drifted from the live game's), and keeps the factories' busy and idle counts
+    as idle builders. Without an arm, `default_arm`."""
+    arm = arm or default_arm(manifest)
+    if arm is None:
+        return ArmSettings()
+    settings = manifest["settings"]
+    unfinished = [name for name in settings.get("v5_numeric", []) if "factories" not in name]
+    added = [
+        *settings.get("v5_numeric", []),
+        *settings.get("global_awareness_numeric", []),
+        *settings.get("idle_numeric", []),
+        *settings.get("wreck_numeric", []),
+        *settings.get("loss_numeric", []),
+    ]
+    if arm == SHIPPED:
+        return ArmSettings(numeric_dropped=tuple(added), stay=False, reclaim_unit=False)
+    if arm in (ANSWERS, LEAVE_APART):
+        return ArmSettings(
+            numeric_dropped=tuple(name for name in added if name not in ASKED_IDLE),
+            area_heads=True,
+            leave_apart=arm == LEAVE_APART,
+        )
+    if arm == NEW:
+        return ArmSettings(
+            numeric_dropped=(*unfinished, *settings.get("global_awareness_numeric", [])),
+            memories=True,
+            spot_levels=True,
+            area_heads=True,
+        )
+    raise ValueError(f"unknown arm {arm!r}; expected one of {ARMS}")
+
+
+def array_names(
+    use_entities: bool, use_strategy: bool, arm: ArmSettings | None = None
+) -> list[str]:
+    arm = arm or ArmSettings()
     return [
         *VECTOR,
         *(STRATEGY if use_strategy else []),
         *(ENTITIES if use_entities else []),
+        *(MEMORIES if use_entities and arm.memories else []),
+        *(["spots_level"] if use_entities and arm.spot_levels else []),
         *ORDERS,
+        *(AREAS if arm.area_heads else []),
     ]
+
+
+class ArmRows:
+    """What an arm changes in the samples it reads (`ArmSettings`): without ``stay_idle``
+    the checkpoints are left out, without ``reclaim_unit`` it is answered as ``reclaim``."""
+
+    def __init__(self, arm: ArmSettings, manifest: Mapping[str, Any]) -> None:
+        answers = manifest["inputs"]["answers"]
+        self.arm = arm
+        self.stay = answers.index("stay_idle") if "stay_idle" in answers else None
+        self.reclaim_unit = (
+            answers.index(samples.RECLAIM_UNIT_ANSWER)
+            if samples.RECLAIM_UNIT_ANSWER in answers
+            else None
+        )
+        self.reclaim = answers.index("reclaim") if "reclaim" in answers else None
+
+    def kept(self, orders_what: np.ndarray) -> np.ndarray:
+        """Which samples, by their orders' answers, the arm learns from."""
+        if self.arm.stay or self.stay is None:
+            return np.ones(orders_what.shape[0], bool)
+        return np.asarray(orders_what[:, 0]) != self.stay
+
+    def __call__(self, group: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        if not self.arm.reclaim_unit and self.reclaim_unit is not None:
+            # "what" is the first order's answer, which scoring reads
+            for name in ("orders_what", "what"):
+                if name in group:
+                    group[name][group[name] == self.reclaim_unit] = self.reclaim
+        kept = self.kept(group["orders_what"])
+        if kept.all():
+            return group
+        return {name: array[kept] for name, array in group.items()}
 
 
 def parts_of(directory: Path, split: str) -> list[Path]:
@@ -215,7 +362,8 @@ def load_parts(parts: Sequence[Path], names: Sequence[str]) -> dict[str, np.ndar
             path = part / f"{name}.npy"
             if name == "sample_weight" and not path.is_file():
                 continue
-            arrays[name] = np.load(path)
+            array = np.load(path)
+            arrays[name] = array.astype(np.int32) if array.dtype == np.uint16 else array
         if "sample_weight" in names and "sample_weight" not in arrays:
             count = len(next(iter(arrays.values())))
             arrays["sample_weight"] = np.ones(count, dtype=np.float32)
@@ -238,6 +386,7 @@ def batches(
     shuffle: bool = True,
     pool: PinnedBatchPool | None = None,
     weighter: outcomes.SampleWeighter | None = None,
+    arm_rows: ArmRows | None = None,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Batches of `size` samples of `parts`, read `parts_at_once` at a time and shuffled
     together (`shuffle`), as CPU tensors (or pre-allocated pinned buffers when `pool` is
@@ -256,6 +405,8 @@ def batches(
     order = generator.permutation(len(parts)) if shuffle else np.arange(len(parts))
     for start in range(0, len(order), parts_at_once):
         group = load_parts([parts[k] for k in order[start : start + parts_at_once]], load_names)
+        if arm_rows is not None:
+            group = arm_rows(group)
         if use_weights and weighter is not None:
             order_weights = weighter(group)
             for extra in extra_names:
@@ -441,10 +592,24 @@ def losses(
         order_weights = expanded if order_weights is None else order_weights * expanded
     what = batch["orders_what"].long()
     valid = what >= 0
+    found = {}
+    leave_answer = model.shape.leave_answer
+    if leave_answer is not None:
+        # The player leaving the builder teaches only the yes or no; every other head
+        # learns from the orders players gave, as if the builder was not left at all.
+        # The yes or no is weighted as the sample's first order is.
+        left = what[:, 0] == leave_answer
+        found["leave"] = _binary_cross_entropy(
+            out["leave"],
+            left.float(),
+            valid[:, 0],
+            None if order_weights is None else order_weights[:, 0],
+        )
+        valid = valid & ~left.unsqueeze(1)
     kind = batch["orders_kind"].long()
     allowed = masks[batch["mask"].long()].unsqueeze(1).expand(-1, what.shape[1], -1).clone()
     allowed.scatter_(2, what.clamp(min=0).unsqueeze(-1), True)  # the player's answer counts
-    found = {
+    found |= {
         "what": _cross_entropy(
             out["what"].masked_fill(~allowed, network.NEGATIVE), what, valid, order_weights
         )
@@ -453,6 +618,15 @@ def losses(
     found["stop"] = _binary_cross_entropy(out["stop"], stop, valid, order_weights)
     facing = batch["orders_facing"].long()
     found["facing"] = _cross_entropy(out["facing"], facing, valid & (facing >= 0), order_weights)
+    if model.shape.area_heads:
+        area = batch["orders_area"].long()
+        found["area"] = _binary_cross_entropy(
+            out["area"], area.float(), valid & (area >= 0), order_weights
+        )
+        radius = batch["orders_radius"].long()
+        found["radius"] = _cross_entropy(
+            out["radius"], radius, valid & (radius >= 0), order_weights
+        )
     if anchor_model is not None:
         with torch.no_grad():
             anchor_out = anchor_model(batch)
@@ -467,6 +641,8 @@ def losses(
     found["spot"] = _cross_entropy(out["spot"], spot, valid & (spot >= 0), order_weights)
     anchor = batch["orders_anchor"].long()
     placed = valid & (anchor >= 0) & (batch["orders_cell"] >= 0)
+    if not model.shape.area_heads:
+        placed = placed & (kind != samples.AREA_JOB)
     found["anchor"] = _cross_entropy(out["anchor"], anchor, placed, order_weights)
     cell = model.cell_logits(out["given"], out["anchor_entities"], anchor)
     found["cell"] = _cross_entropy(cell, batch["orders_cell"].long(), placed, order_weights)
@@ -477,6 +653,7 @@ def combine_losses(
     found: Mapping[str, HeadLoss],
     weighting: str = "uniform",
     kl_weight: float = 0.0,
+    facing_weight: float = 1.0,
 ) -> torch.Tensor:
     """Combine per-head mean losses into one scalar training loss.
 
@@ -485,9 +662,14 @@ def combine_losses(
     with only a few examples in a batch do not inject gradient spikes equal to
     a full batch of ``what`` orders. ``"sqrt"`` weights by ``sqrt(count / what_count)``
     as an intermediate compromise. If ``"kl"`` is present and ``kl_weight > 0``,
-    adds ``kl_weight * kl`` on top of the combined prediction loss.
+    adds ``kl_weight * kl`` on top of the combined prediction loss. The facing's loss
+    counts `facing_weight` times on top of the weighting.
     """
-    head_items = [(head, (loss.mean, loss.count)) for head, loss in found.items() if head != "kl"]
+    head_items = [
+        (head, (loss.mean * facing_weight if head == "facing" else loss.mean, loss.count))
+        for head, loss in found.items()
+        if head != "kl"
+    ]
     if weighting == "uniform":
         total = sum(value for _, (value, _) in head_items)
     elif weighting == "frequency":
@@ -515,6 +697,7 @@ def numeric_normalisation(parts: Sequence[Path], count: int = 4) -> tuple[np.nda
 
 def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
     inputs = manifest["inputs"]
+    arm = arm_settings(config.arm, manifest)
     shape = network.Shape(
         answers=len(inputs["answers"]),
         unit_types=len(inputs["unit_types"]),
@@ -528,18 +711,33 @@ def make_model(manifest: Mapping[str, Any], config: Config) -> network.Policy:
         attention_nearest=config.attention_nearest,
         attention_spots=config.attention_spots,
         scaled_pointers=config.scaled_pointers,
+        memories=arm.memories,
+        spot_levels=arm.spot_levels,
+        area_heads=arm.area_heads,
+        leave_answer=inputs["answers"].index(samples.STAY_IDLE) if arm.leave_apart else None,
+        numeric_dropped=tuple(inputs["numeric"].index(name) for name in arm.numeric_dropped),
     )
     shape = shape.widened(config.width)
     if config.entity is not None:
         shape = dataclasses.replace(shape, entity=config.entity)
-    return network.Policy(shape)
+    return network.Policy(shape, config.regularisation())
 
 
-def mask_table(manifest: Mapping[str, Any], device: torch.device) -> torch.Tensor:
+def mask_table(
+    manifest: Mapping[str, Any], device: torch.device, arm: ArmSettings | None = None
+) -> torch.Tensor:
+    """Which answers each builder can give; an arm without ``stay_idle`` or
+    ``reclaim_unit`` cannot give them."""
     inputs = manifest["inputs"]
     table = torch.zeros(len(inputs["masks"]), len(inputs["answers"]), dtype=torch.bool)
     for row, allowed in enumerate(inputs["masks"]):
         table[row, allowed] = True
+    arm = arm or ArmSettings()
+    answers = inputs["answers"]
+    if (not arm.stay or arm.leave_apart) and "stay_idle" in answers:
+        table[:, answers.index("stay_idle")] = False
+    if not arm.reclaim_unit and samples.RECLAIM_UNIT_ANSWER in answers:
+        table[:, answers.index(samples.RECLAIM_UNIT_ANSWER)] = False
     return table.to(device)
 
 
@@ -552,10 +750,12 @@ def evaluate_losses(
     batch: int = 4096,
     cached_batches: Sequence[Mapping[str, torch.Tensor]] | None = None,
     anchor_model: network.Policy | None = None,
+    arm_rows: ArmRows | None = None,
 ) -> dict[str, float]:
-    """The mean loss of each head on `parts`, with the whole strategy shown: each batch's
-    mean counts by the weight it is taken over (`HeadLoss`), so that the result does not
-    depend on how the samples are split into batches."""
+    """The mean loss of each head on `parts` as the arm reads them (`arm_rows`, which
+    `cached_batches` must have been read with), with the whole strategy shown: each
+    batch's mean counts by the weight it is taken over (`HeadLoss`), so that the result
+    does not depend on how the samples are split into batches."""
     model.eval()
     sums: dict[str, torch.Tensor] = {}
     weights: dict[str, torch.Tensor] = {}
@@ -563,7 +763,7 @@ def evaluate_losses(
     source = (
         cached_batches
         if cached_batches is not None
-        else batches(parts, names, batch, generator, len(parts), shuffle=False)
+        else batches(parts, names, batch, generator, len(parts), shuffle=False, arm_rows=arm_rows)
     )
     with torch.no_grad(), autocast(device):
         for cpu in source:
@@ -636,6 +836,7 @@ def train(
     if device.type == "cuda":
         torch.set_float32_matmul_precision("high")
     manifest = json.loads((directory / "manifest.json").read_text())
+    config = dataclasses.replace(config, arm=config.arm or default_arm(manifest))
     train_parts = parts_of(directory, "train")
     if config.training_games is not None:
         chosen = generator.permutation(len(train_parts))
@@ -645,9 +846,12 @@ def train(
     validation_parts = all_validation_parts[
         :: max(1, len(all_validation_parts) // config.validation_parts)
     ][: config.validation_parts]
-    names = array_names(config.use_entities, config.use_strategy)
+    arm = arm_settings(config.arm, manifest)
+    arm_rows = ArmRows(arm, manifest)
+    names = array_names(config.use_entities, config.use_strategy, arm)
     train_samples = sum(
-        np.load(part / "orders_what.npy", mmap_mode="r").shape[0] for part in train_parts
+        int(arm_rows.kept(np.load(part / "orders_what.npy", mmap_mode="r")).sum())
+        for part in train_parts
     )
     steps_per_epoch = math.ceil(train_samples / config.batch)
     total_steps = int(steps_per_epoch * config.epochs)
@@ -688,7 +892,7 @@ def train(
             f"(outcome={config.outcome_weights}, action={config.action_weights}, "
             f"scale={weighter.combined_scale:.4f})"
         )
-    masks = mask_table(manifest, device)
+    masks = mask_table(manifest, device, arm)
     adam_kwargs: dict[str, Any] = {
         "lr": config.learning_rate,
         "weight_decay": config.weight_decay,
@@ -748,6 +952,7 @@ def train(
                 np.random.default_rng(0),
                 len(validation_parts),
                 shuffle=False,
+                arm_rows=arm_rows,
             )
         )
         if config.cache_validation and validation_parts
@@ -771,6 +976,7 @@ def train(
                 config.parts_at_once,
                 pool=pool,
                 weighter=weighter,
+                arm_rows=arm_rows,
             )
 
     model.train()
@@ -782,7 +988,12 @@ def train(
         batch = with_strategy_kept(to_device(cpu, device), config.keep_opening, config.keep_counts)
         with autocast(device):
             found = losses(active_model, batch, masks, anchor_model=active_anchor)
-        loss = combine_losses(found, config.loss_weighting, kl_weight=config.kl_weight)
+        loss = combine_losses(
+            found,
+            config.loss_weighting,
+            kl_weight=config.kl_weight,
+            facing_weight=config.facing_weight,
+        )
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -807,6 +1018,7 @@ def train(
                 device,
                 cached_batches=validation_batches,
                 anchor_model=anchor_model,
+                arm_rows=arm_rows,
             )
             record = {
                 "step": step,

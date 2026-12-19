@@ -901,6 +901,32 @@ def expand_queues(queues: pl.DataFrame) -> pl.DataFrame:
     return queues.with_columns(pl.Series("queue", whole, dtype=pl.List(_ORDER)))
 
 
+def queue_lengths(queues: pl.DataFrame) -> pl.Series:
+    """How many orders each unit's whole queue holds after each row of `queues`, by the
+    rule of `expand_queues` without building the queues: a row of the change log can add
+    no order to a queue that still has some."""
+    lengths: list[int] = []
+    last: dict[tuple, int] = {}
+    for replay, unit_id, change, dropped, added in queues.select(
+        pl.col("replay").cast(pl.String),
+        "unit_id",
+        "change",
+        "dropped",
+        pl.col("orders").list.len(),
+    ).iter_rows():
+        before = last.get((replay, unit_id), 0)
+        match change:
+            case "set":
+                length = added
+            case "head":
+                length = added + max(before - 1, 0)
+            case _:
+                length = max(before - (dropped or 0), 0) + added
+        last[(replay, unit_id)] = length
+        lengths.append(length)
+    return pl.Series("queue_length", lengths, dtype=pl.Int32)
+
+
 @dataclass(kw_only=True, slots=True)
 class _FeatureLife:
     feature_id: int

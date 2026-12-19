@@ -43,5 +43,6 @@ def test_each_rebuild_step_declares_the_inputs_its_record_holds(built, capsys):
     samples = next(index for index, line in enumerate(shown) if line.startswith("policy samples"))
     assert shown[samples + 1] == (
         "reads code its code in reason8/; table datasets/policy_v2-t; "
-        "selection datasets/clean_games/games.parquet, datasets/clean_games/players.parquet"
+        "selection datasets/clean_games/games.parquet, datasets/clean_games/players.parquet; "
+        "state state-v8"
     )

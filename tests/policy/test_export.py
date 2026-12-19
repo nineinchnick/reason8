@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from reason8 import cli
-from reason8.policy import export, network, samples
+from reason8.policy import export, network, samples, training
 
 
 def _write_checkpoint(
@@ -256,4 +256,37 @@ def test_policy_export_raises_when_recorded_samples_missing(
 
     with pytest.raises(FileNotFoundError, match=r"policy_samples_v4-v5.*--samples"):
         cli.main(["policy", "export", str(checkpoint), "--out", str(out)])
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("arm", training.ARMS)
+def test_policy_export_refuses_the_inputs_and_outputs_the_file_cannot_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str
+) -> None:
+    monkeypatch.setenv("REASON8_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(export, "skill_quantiles", lambda _path=None: {"0.9": 40.0})
+    _write_policy_table(tmp_path)
+    _, inputs = export.synthetic_model()
+    inputs["answers"] = [*inputs["answers"], samples.STAY_IDLE]
+    samples_dir = _write_samples_manifest(tmp_path / "samples", inputs)
+    manifest = json.loads((samples_dir / "manifest.json").read_text())
+    manifest["settings"] = {"idle_numeric": ["metal"]}
+    (samples_dir / "manifest.json").write_text(json.dumps(manifest))
+    config = training.Config(name=arm, arm=arm, use_strategy=False)
+    checkpoint = _write_checkpoint(tmp_path / "model.pt", training.make_model(manifest, config))
+    out = tmp_path / "policy.r8onnx"
+    missing = {
+        training.SHIPPED: [],
+        training.ANSWERS: ["area and radius"],
+        training.NEW: ["remembered and lost", "levels of the extractors", "area and radius"],
+        training.LEAVE_APART: ["area and radius", "'leave it'"],
+    }[arm]
+
+    if not missing:
+        export.export(checkpoint, samples_dir, out)
+        assert export.read_header(out)["inputs"]["answers"] == inputs["answers"]
+        return
+    with pytest.raises(ValueError, match="no place for") as error:
+        export.export(checkpoint, samples_dir, out)
+    assert [part for part in missing if part not in str(error.value)] == []
     assert not out.exists()

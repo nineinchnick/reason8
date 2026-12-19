@@ -1,5 +1,7 @@
 """Tests for the samples of the neural policy: places as anchors and cells, order kinds."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
@@ -8,7 +10,7 @@ from reason8.context import factory_state, global_awareness, team_views_sql, vie
 from reason8.context.entities import BUILD_SCHEMA
 from reason8.context.table import state_stem
 from reason8.headless import tables
-from reason8.policy import sample_scalars_sql, samples
+from reason8.policy import memory_views_sql, sample_scalars_sql, samples
 
 
 def test_a_place_is_labelled_with_its_nearest_anchor_and_cell():
@@ -114,7 +116,7 @@ def test_builds_are_the_structures_snapshots_seen_with_health(tmp_path):
     assert found.rows() == [(7, 1, 150, 5), (7, 1, 450, 0)]
 
 
-def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
+def test_make_inputs_adds_v6_scalars_and_stay_idle_for_builders_that_can_wait(tmp_path):
     import json
 
     from reason8.context import builders, inputs_and_answers
@@ -218,6 +220,9 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
         "metal_income",
         *samples.V5_NUMERIC,
         *samples.GLOBAL_AWARENESS_NUMERIC,
+        *memory_views_sql.IDLE_SCALARS,
+        *samples.WRECK_NUMERIC,
+        *memory_views_sql.LOSS_NUMERIC,
     ]
 
     stay_idle_idx = built.answers.index(samples.STAY_IDLE)
@@ -228,13 +233,30 @@ def test_make_inputs_adds_v5_scalars_and_factory_only_stay_idle(tmp_path):
     com_mask = built.masks[built.mask_index["g1|armcom"]]
     rez_mask = built.masks[built.mask_index["g1|armrectr"]]
     assert stay_idle_idx in lab_mask
-    assert stay_idle_idx not in ck_mask
-    assert stay_idle_idx not in com_mask
-    assert stay_idle_idx not in rez_mask
+    assert stay_idle_idx in ck_mask
+    assert stay_idle_idx in com_mask
+    assert stay_idle_idx in rez_mask
     assert reclaim_unit_idx not in lab_mask
     assert reclaim_idx in ck_mask and reclaim_unit_idx in ck_mask
     assert reclaim_idx in com_mask and reclaim_unit_idx in com_mask
-    assert reclaim_idx in rez_mask and reclaim_unit_idx not in rez_mask
+    assert reclaim_idx in rez_mask and reclaim_unit_idx in rez_mask
+
+
+def test_builder_answers_follow_the_steps_order_within_a_frame():
+    # two players order builder 7 in one frame; the later player's order comes last, as
+    # it does in the steps' builder_previous, whatever the order of the rows
+    orders = pl.DataFrame(
+        {
+            "player_slot": [1, 0, 0, 1],
+            "decision_index": [0, 4, 3, 1],
+            "frame": [300, 300, 300, 100],
+            "builder_id": [7, 7, 7, 7],
+            "answer": ["armpw", "armmex", "armsolar", "armwin"],
+        }
+    )
+    assert samples.builder_answers(orders) == {
+        7: ([100, 300, 300, 300], ["armwin", "armsolar", "armmex", "armpw"])
+    }
 
 
 def test_idle_checkpoint_samples_encode_weight_masks_and_unpolluted_history():
@@ -475,7 +497,7 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
                 "commander",
                 "commander",
                 "commander",
-                "other",
+                "tower",
             ],
         }
     )
@@ -494,6 +516,7 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
         "target_z": 150.0,
         "place_x": None,
         "place_z": None,
+        "area_radius": None,
         "facing": None,
         "spot": None,
         "builder_id": 10,
@@ -527,8 +550,10 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
                 "target_z": None,
                 "place_x": 200.0,
                 "place_z": 200.0,
+                "area_radius": 450.0,
             },
-            # Enemy, ally, mobile-unit, and other-builder reclaims must not be reclaim_unit.
+            # Enemy, mobile-unit and ally reclaims are not reclaim_unit; a turret's
+            # reclaim of an own structure is.
             base_job | {"decision_index": 3, "batch_index": 3, "target_unit": 30},
             base_job | {"decision_index": 4, "batch_index": 4, "target_unit": 40},
             base_job | {"decision_index": 5, "batch_index": 5, "target_unit": 50},
@@ -591,7 +616,18 @@ def test_game_samples_splits_reclaim_unit_and_reclaim_feature_answers():
     assert arrays["orders_target"][1, 0] == samples.MAX_UNITS  # feature slot 0 for feature_id 99
     assert arrays["orders_kind"][2, 0] == samples.AREA_JOB
     assert arrays["orders_what"][2, 0] == reclaim_idx
-    for sample_idx in (3, 4, 5, 6):
+    np.testing.assert_array_equal(arrays["orders_area"][:3, 0], [0, 0, 1])
+    np.testing.assert_array_equal(
+        arrays["orders_radius"][:3, 0], [-1, -1, samples.radius_bin(450.0)]
+    )
+    edges = samples.RADIUS_EDGES
+    assert edges[samples.radius_bin(450.0) - 1] <= 450.0 < edges[samples.radius_bin(450.0)]
+    assert samples.radius_bin(50.0) == 0
+    assert samples.radius_bin(5000.0) == samples.RADIUS_BINS - 1
+    assert arrays["orders_kind"][6, 0] == samples.RECLAIM_UNIT
+    assert arrays["orders_what"][6, 0] == reclaim_unit_idx
+    assert arrays["orders_target"][6, 0] == 2
+    for sample_idx in (3, 4, 5):
         assert arrays["orders_kind"][sample_idx, 0] == samples.UNRESOLVED_JOB
         assert arrays["orders_what"][sample_idx, 0] == reclaim_idx
         assert arrays["orders_target"][sample_idx, 0] == -1
@@ -702,6 +738,48 @@ def test_prepare_refuses_to_mix_old_enemy_counts_with_new_samples(tmp_path):
         samples.check_map_inputs(tmp_path)
     samples.write_part(part, arrays, {samples.ENEMY_DISGUISES: "1\n"})
     samples.check_map_inputs(tmp_path)
+
+
+def test_resume_numbers_the_steps_masks_again_and_keeps_the_idle_checkpoints(tmp_path):
+    part = tmp_path / "part-train-000000.parquet"
+    pl.DataFrame(
+        {
+            "match_id": [1, 1],
+            "player_slot": [0, 0],
+            "split": ["train", "train"],
+            "step_idx": [1, 0],
+            "frame": [20, 10],
+            "game_version": ["v", "v"],
+            "builder_unit": ["armcom", "armck"],
+        }
+    ).write_parquet(part)
+    out = tmp_path / "train" / "part-train-000000"
+    out.mkdir(parents=True)
+    idle_checkpoint = 7
+    written = {"v|armck": 5, "v|armcom": 4, "v|armrectr": idle_checkpoint}
+
+    def write_chunk(masks, numbering):
+        np.save(out / "mask.npy", np.array(masks, np.int16))
+        (out / samples.MASK_NUMBERING).unlink(missing_ok=True)
+        if numbering is not None:
+            (out / samples.MASK_NUMBERING).write_text(samples.mask_numbering(numbering))
+
+    write_chunk([5, 4, idle_checkpoint], written)
+    samples.renumber_masks(part, SimpleNamespace(mask_index=written), out)
+    assert np.load(out / "mask.npy").tolist() == [5, 4, idle_checkpoint]
+
+    # without idle checkpoints the steps' masks are all there is, whatever the numbering
+    write_chunk([1, 2], None)
+    samples.renumber_masks(part, SimpleNamespace(mask_index=written), out)
+    assert np.load(out / "mask.npy").tolist() == [5, 4]
+    assert (out / samples.MASK_NUMBERING).read_text() == samples.mask_numbering(written)
+
+    # the steps' builders keep their rows, the one only a checkpoint has moved
+    moved = {"v|armck": 5, "v|armcom": 4, "v|armrectr": idle_checkpoint + 1}
+    for numbering in (written, None):
+        write_chunk([5, 4, idle_checkpoint], numbering)
+        with pytest.raises(RuntimeError, match="numbered anew"):
+            samples.renumber_masks(part, SimpleNamespace(mask_index=moved), out)
 
 
 @pytest.mark.parametrize("part", ["part-train-000000.parquet", "train/part-train-000000"])

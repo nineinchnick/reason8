@@ -59,7 +59,7 @@ def answer_kinds(answers: Sequence[str], extractors: Sequence[str]) -> np.ndarra
             return "factory"
         if any(part in role for part in ENERGY_ROLES):
             return "energy"
-        if name in ("assist", "reclaim", "repair", "resurrect"):
+        if name in samples.TARGET_ANSWERS:
             return "job"
         return "other"
 

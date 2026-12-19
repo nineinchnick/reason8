@@ -755,6 +755,7 @@ def test_format_8_tables(tmp_path):
     queues = tables.expand_queues(game["queues"])
     whole = [[order["command"] for order in queue] for queue in queues["queue"]]
     assert whole == [[-EXTRACTOR], [-BOT], [-BOT], []]
+    assert tables.queue_lengths(game["queues"]).to_list() == [len(queue) for queue in whole]
     assert queues["queue"][2][0]["params"] == [100, 30, 112, 0]
 
 
@@ -829,3 +830,22 @@ def test_check_of_format_8(tmp_path):
     other = tables.check_file(write_state(tmp_path / "other.jsonl.gz", lines))["army"]
     coverage = other["coverage"]
     assert (coverage["units_in_sight"], coverage["in_a_square_in_sight"]) == (1, 1)
+
+
+def test_queue_lengths_count_the_orders_left_after_a_drop_that_adds_none():
+    def orders(*commands):
+        return [{"command": command, "params": []} for command in commands]
+
+    queues = pl.DataFrame(
+        {
+            "replay": ["r"] * 6,
+            "unit_id": [1, 1, 1, 2, 1, 1],
+            "change": ["set", "drop", "head", "set", "drop", "drop"],
+            "dropped": [None, 1, None, None, 1, 5],
+            "orders": [orders(1, 2, 3), [], orders(4), [], [], orders(5)],
+        },
+        schema_overrides={"orders": pl.List(tables._ORDER), "dropped": pl.Int32},
+    )
+    whole = tables.expand_queues(queues)["queue"].list.len().to_list()
+    assert whole == [3, 2, 2, 0, 1, 1]
+    assert tables.queue_lengths(queues).to_list() == whole

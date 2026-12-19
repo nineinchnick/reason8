@@ -108,8 +108,13 @@ def declared(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
             ),
             required_files=lambda _played: [games, players],
             scratch=_saved_steps(outputs["policy samples"]),
-            reads={"code": _CODE, "table": (outputs["policy"],), "selection": (games, players)},
-            fingerprints=lambda: rebuild.sample_inputs("policy samples", outputs["policy"]),
+            reads={
+                "code": _CODE,
+                "table": (outputs["policy"],),
+                "selection": (games, players),
+                "state": (args.state_dir,),
+            },
+            fingerprints=lambda: rebuild.policy_sample_inputs(outputs["policy"], args.state_dir),
         ),
         Step(
             name="army",

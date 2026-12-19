@@ -207,15 +207,20 @@ def load_frames(
         table_of(connection, name, frame, append)
 
 
-def queries() -> list[tuple[str, str]]:
-    """The files of the queries in the order they run, with their text."""
-    return [(path.name, path.read_text()) for path in QUERY_FILES]
+def queries(observed: Sequence[Path] = ()) -> list[tuple[str, str]]:
+    """The files of the queries in the order they run, with their text; the `observed`
+    queries run once the units' observations are made, before ``units.sql`` drops them."""
+    files = list(QUERY_FILES)
+    position = files.index(SHARED_SQL / "unit_states.sql") + 1
+    files[position:position] = observed
+    return [(path.name, path.read_text()) for path in files]
 
 
-def run_queries(connection: duckdb.DuckDBPyConnection) -> None:
+def run_queries(connection: duckdb.DuckDBPyConnection, observed: Sequence[Path] = ()) -> None:
     """Make ``view_units`` and ``view_spots`` of every moment loaded into `connection`
-    (`load_games`, `load_frames`), and ``feature_states`` of its games."""
-    for _, text in queries():
+    (`load_games`, `load_frames`), and ``feature_states`` of its games; with `observed`,
+    the queries that need the observations of moving units (``moving_states``) too."""
+    for _, text in queries(observed):
         connection.execute(text)
 
 

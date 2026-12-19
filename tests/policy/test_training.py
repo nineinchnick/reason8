@@ -1,10 +1,12 @@
 """Tests for training and scoring the neural policy, on synthetic samples."""
 
+import dataclasses
 import json
 
 import numpy as np
 import pytest
 import torch
+from torch import nn
 
 from reason8.policy import network, samples, scoring, training
 
@@ -89,6 +91,27 @@ def test_the_network_stays_small():
     )
     assert network.weights(network.Policy(shape)) < 700_000
     assert network.multiply_adds(shape) < 4_000_000
+
+
+def test_multiply_adds_count_every_remembered_and_lost_structure_the_samples_keep():
+    shape = network.Shape(
+        answers=561, unit_types=598, roles=161, numeric=502, categories=(4, 4, 17, 6, 561)
+    )
+    with_memories = dataclasses.replace(shape, memories=True)
+    encoders = network.Policy(with_memories).entities
+
+    def linear(module):
+        return sum(
+            m.in_features * m.out_features for m in module.modules() if isinstance(m, nn.Linear)
+        )
+
+    pooled = 2 * len(network.MEMORY_GROUPS) * shape.entity * shape.torso
+    expected = (
+        linear(encoders.remembered) * samples.MAX_REMEMBERED
+        + linear(encoders.lost) * samples.MAX_LOST
+        + pooled
+    )
+    assert network.multiply_adds(with_memories) - network.multiply_adds(shape) == expected
 
 
 def test_a_wider_policy_trains_and_keeps_its_shape(directory, tmp_path):
@@ -245,6 +268,22 @@ def test_combine_losses_weights_sparse_heads():
     assert torch.isclose(training.combine_losses(found, "sqrt"), torch.tensor(2.0 + 4.0 * 0.2))
     with pytest.raises(ValueError, match="unknown loss_weighting"):
         training.combine_losses(found, "bogus")
+
+
+def test_the_facing_weight_scales_only_the_facing_loss():
+    found = {
+        "what": training.HeadLoss(torch.tensor(2.0), torch.tensor(100), torch.tensor(100.0)),
+        "facing": training.HeadLoss(torch.tensor(4.0), torch.tensor(25), torch.tensor(25.0)),
+    }
+    assert torch.isclose(
+        training.combine_losses(found, "uniform", facing_weight=0.25), torch.tensor(3.0)
+    )
+    assert torch.isclose(
+        training.combine_losses(found, "sqrt", facing_weight=0.25),
+        torch.tensor(2.0 + 4.0 * 0.5 * 0.25),
+    )
+    assert "facing_weight" not in training.Config(name="x").to_json()
+    assert training.Config(name="x", facing_weight=0.25).to_json()["facing_weight"] == 0.25
 
 
 def test_scaled_pointers_scales_policy_dot_products_without_breaking_legacy_shapes(directory):
@@ -424,3 +463,247 @@ def test_export_validates_and_writes_v5_507_numeric_and_563_answers(tmp_path):
         samples.STAY_IDLE,
         "<unknown>",
     ]
+
+
+@pytest.fixture
+def v6_directory(tmp_path):
+    answers = [*ANSWERS[:-1], samples.RECLAIM_UNIT_ANSWER, samples.STAY_IDLE, "<unknown>"]
+    stay = answers.index(samples.STAY_IDLE)
+    reclaim_unit = answers.index(samples.RECLAIM_UNIT_ANSWER)
+    generator = np.random.default_rng(0)
+    for split, games in (("train", 2), ("validation", 1)):
+        for game in range(games):
+            out = tmp_path / split / f"part-{split}-{game:06d}"
+            out.mkdir(parents=True)
+            arrays = synthetic_part(40, 100 + game, generator)
+            arrays["orders_what"][:10, 0] = stay
+            arrays["orders_kind"][:10, 0] = samples.MOBILE_STAY
+            arrays["orders_what"][10:20, 2] = reclaim_unit
+            arrays["remembered_type"][:, :5] = generator.integers(0, 3, (40, 5))
+            arrays["remembered_age"][:, :5] = 120
+            arrays["lost_type"][:, :2] = 1
+            arrays["spots_level"][:, :10] = generator.integers(0, 3, (40, 10))
+            arrays["orders_area"][:, 2] = generator.integers(0, 2, 40)
+            arrays["orders_radius"][:, 2] = np.where(
+                arrays["orders_area"][:, 2] == 1, generator.integers(0, samples.RADIUS_BINS, 40), -1
+            )
+            for name, array in arrays.items():
+                np.save(out / f"{name}.npy", array)
+    built = inputs()
+    built.answers = answers
+    built.masks = [list(range(len(answers))), list(range(1, len(answers)))]
+    manifest = {
+        "built_at": "now",
+        "inputs": built.to_json(),
+        "settings": {"v5_numeric": [], "idle_numeric": ["metal"], "wreck_numeric": []},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    return tmp_path
+
+
+def test_arm_rows_leave_out_stays_and_answer_reclaim_unit_as_reclaim(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    answers = manifest["inputs"]["answers"]
+    group = {
+        "orders_what": np.array(
+            [
+                [answers.index(samples.STAY_IDLE), -1],
+                [answers.index(samples.RECLAIM_UNIT_ANSWER), 0],
+            ]
+        ),
+        "frame": np.array([1, 2]),
+    }
+    shipped = training.ArmRows(training.arm_settings(training.SHIPPED, manifest), manifest)
+    kept = shipped({name: array.copy() for name, array in group.items()})
+    np.testing.assert_array_equal(kept["frame"], [2])
+    np.testing.assert_array_equal(kept["orders_what"], [[answers.index("reclaim"), 0]])
+    new = training.ArmRows(training.arm_settings(training.NEW, manifest), manifest)
+    np.testing.assert_array_equal(new(group.copy())["orders_what"], group["orders_what"])
+
+
+def test_the_answers_arm_learns_every_new_answer_with_the_shipped_inputs():
+    manifest = {
+        "settings": {
+            "v5_numeric": ["busy_factories"],
+            "global_awareness_numeric": ["enemy_seen_mobile_light"],
+            "idle_numeric": ["idle_constructors", *training.ASKED_IDLE],
+            "wreck_numeric": ["wreck_metal"],
+            "loss_numeric": ["lost_assault_1_min"],
+        }
+    }
+    arm = training.arm_settings(training.ANSWERS, manifest)
+    assert arm.numeric_dropped == (
+        "busy_factories",
+        "enemy_seen_mobile_light",
+        "idle_constructors",
+        "wreck_metal",
+        "lost_assault_1_min",
+    )
+    assert arm.stay and arm.reclaim_unit and arm.area_heads
+    assert not arm.memories and not arm.spot_levels
+    assert "lost_assault_1_min" in training.arm_settings(training.SHIPPED, manifest).numeric_dropped
+    assert "lost_assault_1_min" not in training.arm_settings(training.NEW, manifest).numeric_dropped
+
+
+def test_a_training_of_the_newest_samples_decides_leave_it_apart_by_default():
+    settings = {"v5_numeric": [], "idle_numeric": [*training.ASKED_IDLE], "wreck_numeric": []}
+    newest = {"format": samples.FORMAT, "settings": settings}
+    older = {"format": "reason8.policy-samples/4", "settings": settings}
+    assert training.default_arm(newest) == training.LEAVE_APART
+    assert training.arm_settings(None, newest) == training.arm_settings(
+        training.LEAVE_APART, newest
+    )
+    assert training.default_arm(older) is None
+    assert training.arm_settings(None, older) == training.ArmSettings()
+
+
+def test_validation_reads_the_arm_s_samples_with_and_without_the_cache(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="shipped", arm=training.SHIPPED, use_strategy=False)
+    model = training.make_model(manifest, config)
+    arm = training.arm_settings(training.SHIPPED, manifest)
+    arm_rows = training.ArmRows(arm, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    parts = training.parts_of(v6_directory, "validation")
+    names = training.array_names(True, False, arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    assert any((np.load(part / "orders_what.npy")[:, 0] == stay).any() for part in parts)
+    cached = list(
+        training.batches(
+            parts, names, 4096, np.random.default_rng(0), len(parts), False, arm_rows=arm_rows
+        )
+    )
+    device = torch.device("cpu")
+    read = training.evaluate_losses(model, parts, names, masks, device, arm_rows=arm_rows)
+    from_cache = training.evaluate_losses(
+        model, parts, names, masks, device, cached_batches=cached, arm_rows=arm_rows
+    )
+    assert read == pytest.approx(from_cache)
+    # the arm leaves out the stay_idle checkpoints, which the plain samples score
+    assert training.evaluate_losses(model, parts, names, masks, device) != pytest.approx(read)
+
+
+def test_leaving_the_builder_teaches_only_the_yes_or_no(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="apart", arm=training.LEAVE_APART, use_strategy=False)
+    model = training.make_model(manifest, config)
+    arm = training.arm_settings(training.LEAVE_APART, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    assert not masks[:, stay].any()
+    names = [*training.array_names(True, False, arm), "sample_weight"]
+    (batch,) = training.batches(
+        training.parts_of(v6_directory, "train")[:1],
+        names,
+        1 << 20,
+        np.random.default_rng(0),
+        1,
+        shuffle=False,
+    )
+    batch = training.to_device(batch, torch.device("cpu"))
+    left = batch["orders_what"][:, 0] == stay
+    assert left.any() and (~left).any()
+
+    found = training.losses(model, batch, masks)
+    ordered = {name: array[~left] for name, array in batch.items()}
+    alone = training.losses(model, ordered, masks)
+
+    assert found["leave"][1] == left.numel()
+    for head in ("what", "stop", "target"):
+        torch.testing.assert_close(found[head], alone[head])
+    one_answer = training.Config(name="d", arm=training.ANSWERS, use_strategy=False)
+    one_answer_masks = training.mask_table(
+        manifest, torch.device("cpu"), training.arm_settings(training.ANSWERS, manifest)
+    )
+    found = training.losses(training.make_model(manifest, one_answer), batch, one_answer_masks)
+    assert "leave" not in found
+
+
+def test_the_leave_loss_weighs_each_sample_by_its_sample_and_order_weights(v6_directory):
+    manifest = json.loads((v6_directory / "manifest.json").read_text())
+    config = training.Config(name="apart", arm=training.LEAVE_APART, use_strategy=False)
+    torch.manual_seed(0)
+    model = training.make_model(manifest, config).eval()
+    arm = training.arm_settings(training.LEAVE_APART, manifest)
+    masks = training.mask_table(manifest, torch.device("cpu"), arm)
+    stay = manifest["inputs"]["answers"].index(samples.STAY_IDLE)
+    names = [*training.array_names(True, False, arm), "sample_weight"]
+    (batch,) = training.batches(
+        training.parts_of(v6_directory, "train")[:1],
+        names,
+        1 << 20,
+        np.random.default_rng(0),
+        1,
+        shuffle=False,
+    )
+    batch = training.to_device(batch, torch.device("cpu"))
+    count = batch["orders_what"].shape[0]
+    batch["sample_weight"] = torch.linspace(0.5, 2.0, count)
+    # outcome and action weights, of which only the first order's counts for the leave
+    batch["order_weights"] = (
+        torch.linspace(3.0, 0.25, count).unsqueeze(1).expand(-1, batch["orders_what"].shape[1])
+        + torch.arange(batch["orders_what"].shape[1]).float()
+    )
+
+    scores = model(batch)["leave"].float()
+    assert scores.std() > 0  # the samples are scored differently
+    left = (batch["orders_what"][:, 0] == stay).float()
+    weights = batch["sample_weight"] * batch["order_weights"][:, 0]
+    probability = torch.sigmoid(scores)
+    per_sample = -(left * torch.log(probability) + (1 - left) * torch.log(1 - probability))
+    expected = (per_sample * weights).sum() / weights.sum()
+    reversed_labels = (
+        -((1 - left) * torch.log(probability) + left * torch.log(1 - probability)) * weights
+    ).sum() / weights.sum()
+
+    found, _ = training.losses(model, batch, masks)["leave"][:2]
+    torch.testing.assert_close(found, expected, rtol=1e-5, atol=1e-6)
+    assert not torch.isclose(found, reversed_labels)
+
+
+@pytest.mark.parametrize("arm", training.ARMS)
+def test_each_arm_trains_and_keeps_its_inputs(v6_directory, tmp_path, arm):
+    config = training.Config(name=arm, epochs=1, batch=16, warmup_steps=2, arm=arm)
+    path = training.train(v6_directory, tmp_path / "models", config, log=lambda _: None)
+    document = torch.load(path, weights_only=False)
+    shape = network.Shape.from_json(document["shape"])
+    assert shape.memories == (arm == training.NEW)
+    assert shape.area_heads == (arm != training.SHIPPED)
+    assert shape.numeric_dropped == ((1,) if arm != training.NEW else ())
+    assert (shape.leave_answer is not None) == (arm == training.LEAVE_APART)
+    network.Policy(shape).load_state_dict(document["state"])
+
+
+def test_scoring_reads_each_checkpoint_as_its_arm_on_the_steps_every_arm_reads(
+    v6_directory, tmp_path
+):
+    paths = [
+        training.train(
+            v6_directory,
+            tmp_path / "models",
+            training.Config(name=arm, epochs=1, batch=16, warmup_steps=2, arm=arm),
+            log=lambda _: None,
+        )
+        for arm in training.ARMS
+    ]
+    # the validation game has 40 steps, of which 10 are idle checkpoints the shipped arm
+    # does not read
+    text = scoring.score(v6_directory, paths, "validation", rounds=20)
+    assert "1 games, 30 steps" in text
+    assert "10 idle checkpoints are left out" in text
+    for arm in training.ARMS:
+        assert f"| {arm} " in text
+    without_shipped = scoring.score(v6_directory, paths[1:], "validation", rounds=20)
+    assert "1 games, 40 steps" in without_shipped
+
+
+def test_leave_combines_with_the_orders_as_its_complement():
+    orders = torch.tensor([[0.5, 0.0, 0.25, 0.25], [0.0, 0.0, 1.0, 0.0]], dtype=torch.float64)
+    leave_logit = torch.tensor([0.0, np.log(3.0)])  # P(leave) 0.5 and 0.75
+
+    combined = scoring.with_leave(orders, leave_logit, leave_answer=1)
+
+    torch.testing.assert_close(
+        combined,
+        torch.tensor([[0.25, 0.5, 0.125, 0.125], [0.0, 0.75, 0.25, 0.0]], dtype=torch.float64),
+    )
