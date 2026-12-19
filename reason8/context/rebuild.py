@@ -334,7 +334,7 @@ _CODE = {
     ),
     "army": (
         "context/army.py",
-        "analysis/army.py",
+        *army_analysis.GAME_SOURCES,
         "analysis/threat_outcomes.py",
         "analysis/player_objectives.py",
         "analysis/unit_classes.py",

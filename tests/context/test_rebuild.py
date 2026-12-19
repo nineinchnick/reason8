@@ -108,6 +108,8 @@ def test_rebuild_only_skips_cache_for_the_current_players(pipeline):
         ("context/entities.py", "policy"),
         ("context/sql/team_views/units.sql", "policy samples"),
         ("analysis/threat_outcomes.py", "army"),
+        ("analysis/unit_births.sql", "army"),
+        ("analysis/target_sight.sql", "army"),
         ("army/sql/sample_entities/01_moment_places.sql", "army samples"),
     ],
 )
