@@ -3,7 +3,8 @@
 The files the bot's library reads the army's general from, the network that
 places the army by class with `army_control=general`. What the general does in
 a game is in [`in-game.md`](in-game.md#placing-the-army-by-class). The code is
-`tools/export_army_general.py` and `ai/native/GeneralController.h`.
+`tools/export_army_general.py`, `tools/export_army_orders.py` and
+`ai/native/GeneralController.h`.
 
 ## Format 3
 
@@ -33,3 +34,19 @@ For export, pass `--unit-classes GAMES/unit_kinds.parquet` to
 learned. The
 [training recipe](../research/learned-retreat.md#train-with-the-same-games-and-settings)
 uses the same unit definitions for placement and retreat.
+
+## Format 4
+
+The network that decides the player's orders to the army
+(`reason8.army.general.ArmyOrders`, trained by `tools.army_orders_train`) is
+exported by `tools.export_army_orders` in format `reason8.army-general/4`. It
+gives three answers: whether the player gives the army new orders now, the
+main target's cell, and, given a main target, each class's destinations. The
+answers need two networks. `orders_body.onnx` gives the first two answers and
+the features. `orders_destinations.onnx` turns the features and the main
+target's cell into the destinations, so the player runs it only when it gives
+new orders, at the target it chose. The manifest says `"answers": "orders"`
+and names both networks under `networks`. It has no horizons, and its settings
+give the step the network trained on, `step_frames`. The test vectors give the
+destinations twice: at the plan's first choice, and at the likeliest cell at
+least 1,500 map units from it. The library does not load this format yet.

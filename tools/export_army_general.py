@@ -540,7 +540,8 @@ def tensor(document: dict) -> np.ndarray:
 
 
 def dtype_name(dtype) -> str:
-    return {"bool": "bool", "uint8": "uint8", "float32": "float32"}[np.dtype(dtype).name]
+    names = {"bool": "bool", "uint8": "uint8", "int64": "int64", "float32": "float32"}
+    return names[np.dtype(dtype).name]
 
 
 def single(value) -> float:
