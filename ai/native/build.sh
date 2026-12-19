@@ -29,6 +29,7 @@
 set -euo pipefail
 
 micromamba_version=2.10.0-0
+micromamba_package_sha256=9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b
 micromamba_sha256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
 default_tag=2026.09.03
 default_commit=8688dcc2690a8db4e6624dd516ef5da8cf3c5ec8
@@ -125,9 +126,16 @@ elif [ "$platform" = windows ]; then
 	-e JOBS="$jobs" "$windows_image")
 elif [ ! -x tools/env/bin/x86_64-conda-linux-gnu-g++ ]; then
 	mkdir -p tools/bin
-	curl -fsSL -o tools/micromamba.download \
-		"https://github.com/mamba-org/micromamba-releases/releases/download/$micromamba_version/micromamba-linux-64"
+	curl -fsSL -o tools/micromamba.tar.bz2 \
+		"https://conda.anaconda.org/conda-forge/linux-64/micromamba-$micromamba_version.tar.bz2"
+	echo "$micromamba_package_sha256  tools/micromamba.tar.bz2" | sha256sum --check --quiet
+	# python3 unpacks it: tar needs bzip2, which not every host has
+	python3 -c 'import sys, tarfile
+with tarfile.open(sys.argv[1], "r:bz2") as package, open(sys.argv[2], "wb") as binary:
+    binary.write(package.extractfile("bin/micromamba").read())' \
+		tools/micromamba.tar.bz2 tools/micromamba.download
 	echo "$micromamba_sha256  tools/micromamba.download" | sha256sum --check --quiet
+	rm tools/micromamba.tar.bz2
 	chmod +x tools/micromamba.download
 	mv tools/micromamba.download tools/bin/micromamba
 	MAMBA_ROOT_PREFIX=$work_dir/tools/mamba tools/bin/micromamba create -y -q \
