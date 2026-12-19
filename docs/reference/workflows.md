@@ -433,6 +433,10 @@ uv run reason8 workflow plan --memory 19 --workers 6
 uv run reason8 workflow plan --sample games.parquet --suffix=-sample   # a trial
 ```
 
+Under each step the plan lists what each of its inputs reads, from what the
+step declares about itself (`reason8/workflow/steps.py`). For a tracked step
+these are the inputs its record holds, so the plan shows what it compares.
+
 Each step is `reuse`, `run`, `resume` or `refuse`, with the reason: which
 recorded input changed, or which leftover is in the way. `refuse` means that
 `context rebuild` would stop at the step. A step after a step that runs again

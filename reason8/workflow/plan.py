@@ -25,8 +25,10 @@ records are made from: with everything built and nothing changed it says "nothin
 It writes nothing but its own cache (`reason8.workflow.cache`), which keeps what it read
 of the games' state, the game versions and the replay tables for the next plan;
 ``--no-cache`` reads everything again. While it works it says on stderr what it reads.
-The steps after the samples record no inputs yet: they are listed as "not tracked yet",
-with what they read and write.
+Under each step it lists what each of its inputs reads, from what the step declares
+(`reason8.workflow.steps`): for a tracked step, the inputs its record holds. The steps
+after the samples record no inputs yet: they are listed as "not tracked yet", with their
+commands and what they write.
 """
 
 from __future__ import annotations
@@ -35,13 +37,11 @@ import argparse
 import hashlib
 import json
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import polars as pl
 
-from reason8.analysis import army as army_analysis
 from reason8.army import samples as army_samples
 from reason8.context import inputs_and_answers, rebuild
 from reason8.context import table as decision_table
@@ -54,8 +54,10 @@ from reason8.paths import data_dir
 from reason8.policy import samples as policy_samples
 from reason8.replays import tables as replay_tables
 from reason8.workflow import cache, checks, records
-from reason8.workflow.chain import POLICY_STEPS, REBUILD_STEPS, Measured, Step, chain
+from reason8.workflow.chain import chain
+from reason8.workflow.rebuild_steps import POLICY_STEPS, REBUILD_STEPS
 from reason8.workflow.records import Action, Decision
+from reason8.workflow.steps import Measured, Step, fingerprints_of, shown
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -126,10 +128,7 @@ def make_plan(
 ) -> Plan:
     """The plan; with `kept` lent to the rebuild's code (`cache.lent`), from its cache."""
     progress = progress or cache.Progress()
-    outputs = rebuild.names(args.suffix)
     definition = args.inputs or inputs_and_answers.default_path()
-    steps = chain(outputs, sample=args.sample, states=args.state_dir, inputs=definition)
-    measured = {step.name: step.measured for step in steps if step.measured is not None}
     in_run = [step for step in REBUILD_STEPS if args.only != "policy" or step in POLICY_STEPS]
     host = _host(args.host)
     found: list[checks.Check] = []
@@ -138,6 +137,9 @@ def make_plan(
     else:
         found.append(checks.Check("sample", f"{args.sample} is missing"))
         sample = pl.DataFrame(schema={"replay_file_name": pl.String, "map": pl.String})
+    steps = chain(args, sample)
+    measured = {step.name: step.measured for step in steps}
+    outputs = {step.name: step.output for step in steps if step.tracked}
     replays = sample["replay_file_name"].str.strip_suffix(".sdfz")
     states = decision_table.game_states(args.state_dir, replays)
     found.extend(_state_checks(args, replays, army="army" in in_run))
@@ -153,7 +155,7 @@ def make_plan(
         ).stored
     found.append(checks.replays_parsed(set(states["replay"]), parsed))
     if args.sample.is_file():
-        decisions = _decide(args, outputs, sample, steps, in_run, progress)
+        decisions = _decide(steps, in_run, progress)
     else:
         decisions = {step: Decision(Action.REFUSE, "no sample of games") for step in in_run}
     for step in REBUILD_STEPS:
@@ -201,11 +203,14 @@ def render(plan: Plan, *, seconds: float) -> str:
         lines.append(f"{step.title:<{width}}  {decision.action.value:<15}  {decision.reason}")
         if note := plan.notes.get(step.name):
             lines.append(f"{'':<{width}}    {note}")
-        if not step.tracked:
-            lines.append(f"{'':<{width}}    {step.command}")
-            lines.append(f"{'':<{width}}    reads {', '.join(step.reads)}")
-            if step.writes:
-                lines.append(f"{'':<{width}}    writes {', '.join(step.writes)}")
+        lines.append(f"{'':<{width}}    reads {_reads(step)}")
+        if step.tracked:
+            continue
+        lines.append(f"{'':<{width}}    {step.shown_command}")
+        if step.writes:
+            lines.append(
+                f"{'':<{width}}    writes {', '.join(shown(path) for path in step.writes)}"
+            )
     if plan.estimates:
         lines += [
             "",
@@ -226,6 +231,12 @@ def render(plan: Plan, *, seconds: float) -> str:
     else:
         lines.append("ready to run")
     return "\n".join(lines)
+
+
+def _reads(step: Step) -> str:
+    return "; ".join(
+        f"{name} {', '.join(shown(path) for path in paths)}" for name, paths in step.reads.items()
+    )
 
 
 def _estimate_lines(plan: Plan, width: int) -> list[str]:
@@ -276,38 +287,27 @@ def _state_checks(
     return found
 
 
-def _decide(
-    args: argparse.Namespace,
-    outputs: dict[str, Path],
-    sample: pl.DataFrame,
-    steps: list[Step],
-    in_run: list[str],
-    progress: cache.Progress,
-) -> dict[str, Decision]:
-    inputs: dict[str, Callable[[], dict[str, str]]] = {
-        "decisions": lambda: rebuild.decision_inputs(args, sample),
-        "policy": lambda: rebuild.policy_inputs(outputs["decisions"], args.state_dir, sample),
-        "policy samples": lambda: rebuild.sample_inputs("policy samples", outputs["policy"]),
-        "army": lambda: rebuild.army_inputs(outputs["policy"], _classes()),
-        "army samples": lambda: rebuild.sample_inputs("army samples", outputs["army"]),
-    }
-    titles = {step.name: step.title for step in steps}
-    upstream = {step.name: before for step in steps for before in step.after if before in inputs}
+def _decide(steps: list[Step], in_run: list[str], progress: cache.Progress) -> dict[str, Decision]:
+    """What becomes of each step of `in_run`, in order, from what the step declares."""
+    by_name = {step.name: step for step in steps}
+    outputs = {step.name: step.output for step in steps if step.tracked}
     decisions: dict[str, Decision] = {}
-    for step in in_run:
-        before = upstream.get(step)
+    for name in in_run:
+        step = by_name[name]
+        before = next((before for before in step.after if before in decisions), None)
         if before is not None and decisions[before].action is not Action.REUSE:
-            decisions[step] = records.after_rerun(step, outputs[step], titles[before])
+            # its record names the earlier output of the step before, about to be replaced
+            decisions[name] = records.after_rerun(name, step.output, by_name[before].title)
             continue
-        if step == "army" and (refused := _classes_problem(outputs)):
-            decisions[step] = refused
+        if refused := step.in_the_way():
+            decisions[name] = refused
             continue
-        with progress.part(f"inputs and records of the {titles[step]}"):
+        with progress.part(f"inputs and records of the {step.title}"):
             try:
-                decision = records.decide(step, outputs[step], inputs[step]())
+                decision = records.decide(name, step.output, fingerprints_of(step))
             except FileNotFoundError as error:
                 decision = Decision(Action.REFUSE, f"an input cannot be read: {error}")
-            decisions[step] = _checked(step, outputs, decision)
+            decisions[name] = _checked(name, outputs, decision)
     return decisions
 
 
@@ -326,30 +326,6 @@ def _other_games(table: Path, sample: pl.DataFrame) -> str | None:
         f"{table.name} was made for {len(made_for):,} games, {len(made_for & wanted):,} of "
         f"them among the sample's {len(wanted):,}: is --sample the one it was built from?"
     )
-
-
-def _classes_problem(outputs: dict[str, Path]) -> Decision | None:
-    """What stops the army table at its unit classes, which the rebuild prepares before it
-    compares the table's record (`reason8.analysis.army.prepare_classes`)."""
-    classes = _classes()
-    if classes.is_file():
-        try:
-            army_analysis.check_classes(classes, outputs["policy"])
-        except ValueError as error:
-            return Decision(Action.REFUSE, str(error))
-        return None
-    if (classes.parent / "parts").is_dir():
-        return Decision(
-            Action.REFUSE, f"{classes.parent / 'parts'}: move the old analysis parts aside"
-        )
-    army = outputs["army"]
-    if any(path.exists() for path in (army, army.with_name(army.name + ".building"))):
-        return Decision(
-            Action.REFUSE,
-            f"{classes} is missing, so the record cannot be compared: make it with "
-            f"reason8 analysis army --classes-only --policy {outputs['policy']}",
-        )
-    return None
 
 
 def _checked(step: str, outputs: dict[str, Path], decision: Decision) -> Decision:
@@ -486,10 +462,6 @@ def _host(name: str | None) -> Host | None:
             raise SystemExit(f"{path} has no host {name!r}; it has {', '.join(hosts)}")
         return hosts[name]
     return next((host for host in hosts.values() if host.is_local), None)
-
-
-def _classes() -> Path:
-    return data_dir() / army_analysis.OUT / "unit_classes.parquet"
 
 
 def _minutes(minutes: float | None) -> str:

@@ -1,65 +1,25 @@
-"""The chain from the clean, re-simulated games to the bot folder, as data.
+"""The chain from the clean, re-simulated games to the bot folder: the steps in order.
 
-Each step names the command that makes it, what it reads and writes, the steps it comes
-after and what a measured run of it took. The first five are the steps of
-``reason8 context rebuild``, whose ``rebuild.json`` records say what each was made from;
-nothing records the inputs of the later steps yet.
+Each step is declared by the package that makes it (`reason8.workflow.steps`); the chain
+lists them in the order they run and attaches what a measured run of each took. The first
+five are the steps of ``reason8 context rebuild``, whose ``rebuild.json`` records say what
+each was made from (`reason8.workflow.rebuild_steps`). Nothing records the inputs of the
+later steps yet: they are declared here until they are tracked.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
+import argparse
+import dataclasses
 
+import polars as pl
+
+from reason8.context import rebuild
 from reason8.paths import data_dir
-
-#: The steps of `reason8.context.rebuild`, in the order it runs them.
-REBUILD_STEPS = ("decisions", "policy", "policy samples", "army", "army samples")
-#: The steps `context rebuild --only policy` runs.
-POLICY_STEPS = ("decisions", "policy", "policy samples")
+from reason8.workflow import rebuild_steps
+from reason8.workflow.steps import Measured, PerGames, Step, shown
 
 _FULL_REBUILD = "the rebuild of 2,986 games, docs/research/tables-of-format-8.md"
-
-
-@dataclass(frozen=True)
-class PerGames:
-    """An amount measured on a number of games."""
-
-    amount: float
-    games: int
-
-    def scaled(self, games: int) -> float:
-        return self.amount * games / self.games
-
-
-@dataclass(frozen=True, kw_only=True)
-class Measured:
-    """What a run of a step took: the reference its estimates are scaled from."""
-
-    sources: tuple[str, ...]
-    minutes: PerGames | None = None
-    # the processes the measured time had
-    processes: int | None = None
-    # what the step leaves on disk, and the most it holds at once while it writes
-    size_gb: PerGames | None = None
-    peak_disk_gb: PerGames | None = None
-    # what the command's own process takes besides its workers
-    main_process_gb: float | None = None
-    # what it keeps in data/scratch until it is done
-    scratch_gb: PerGames | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class Step:
-    name: str
-    title: str
-    command: str
-    reads: tuple[str, ...]
-    writes: tuple[str, ...]
-    after: tuple[str, ...] = ()
-    # whether the step is one of `context rebuild`'s, whose record says what it was made from
-    tracked: bool = False
-    measured: Measured | None = None
 
 
 MEASURED = {
@@ -106,98 +66,56 @@ MEASURED = {
 }
 
 
-def chain(outputs: dict[str, Path], *, sample: Path, states: Path, inputs: Path) -> list[Step]:
-    """The steps in the order they run. `outputs` holds the folders of the rebuild's steps
-    (`reason8.context.rebuild.names`), `sample` the games, `states` their state tables and
-    `inputs` the definition of the inputs and answers."""
-    data = data_dir()
-
-    def shown(path: Path) -> str:
-        return str(path.relative_to(data)) if path.is_relative_to(data) else str(path)
-
-    clean = shown(data / "datasets" / "clean_games")
-    models = shown(data / "models")
-    tables = {name: shown(path) for name, path in outputs.items()}
-    return [
+def chain(args: argparse.Namespace, sample: pl.DataFrame) -> list[Step]:
+    """The steps in the order they run, for the options of ``context rebuild`` `args` and
+    the games of `sample`, each with what a measured run of it took."""
+    steps = [
         Step(
             name="clean games",
             title="clean games",
             command="reason8 clean-games --state-only",
-            reads=(shown(states), "tables"),
-            writes=(clean,),
+            reads={"state": (args.state_dir,), "replays": ("tables",)},
+            writes=(data_dir() / "datasets" / "clean_games",),
         ),
-        Step(
-            name="decisions",
-            title="decision table",
-            command="reason8 context rebuild",
-            reads=(shown(sample), shown(states), "tables", "datasets/openings_v2", shown(inputs)),
-            writes=(tables["decisions"],),
-            after=("clean games",),
-            tracked=True,
-            measured=MEASURED["decisions"],
-        ),
-        Step(
-            name="policy",
-            title="policy table",
-            command="reason8 context rebuild",
-            reads=(tables["decisions"], shown(states), "bar/maps"),
-            writes=(tables["policy"],),
-            after=("decisions",),
-            tracked=True,
-            measured=MEASURED["policy"],
-        ),
-        Step(
-            name="policy samples",
-            title="policy samples",
-            command="reason8 context rebuild",
-            reads=(tables["decisions"], tables["policy"], clean, shown(inputs)),
-            writes=(tables["policy samples"],),
-            after=("policy",),
-            tracked=True,
-            measured=MEASURED["policy samples"],
-        ),
-        Step(
-            name="army",
-            title="army table",
-            command="reason8 context rebuild",
-            reads=(tables["policy"], clean, shown(states), "answering/unit_classes.parquet"),
-            writes=(tables["army"],),
-            after=("policy",),
-            tracked=True,
-            measured=MEASURED["army"],
-        ),
-        Step(
-            name="army samples",
-            title="army samples",
-            command="reason8 context rebuild",
-            reads=(tables["army"], tables["decisions"], clean),
-            writes=(tables["army samples"],),
-            after=("army",),
-            tracked=True,
-            measured=MEASURED["army samples"],
-        ),
+        *rebuild_steps.declared(args, sample),
+        *_untracked(args),
+    ]
+    return [
+        dataclasses.replace(step, measured=MEASURED[step.name]) if step.name in MEASURED else step
+        for step in steps
+    ]
+
+
+def _untracked(args: argparse.Namespace) -> list[Step]:
+    """The steps after the samples, which record no inputs yet."""
+    data = data_dir()
+    clean = shown(data / "datasets" / "clean_games")
+    models = shown(data / "models")
+    tables = {name: shown(path) for name, path in rebuild.names(args.suffix).items()}
+    return [
         Step(
             name="builders' trainings",
-            title="builders' trainings",
             command="reason8 policy train, then policy train --init-from (stage 2)",
-            reads=(tables["policy samples"],),
+            reads={"samples": (tables["policy samples"],)},
             writes=(f"{models}/<name>.pt",),
             after=("policy samples",),
         ),
         Step(
             name="army trainings",
-            title="army trainings",
             command="tools.army_general_data, tools.army_general_train pack and fit; "
             "tools.learned_retreat_data, tools.learned_retreat_train",
-            reads=(tables["policy"], clean, shown(states)),
+            reads={
+                "policy": (tables["policy"],),
+                "games": (clean,),
+                "state": (shown(args.state_dir),),
+            },
             writes=(f"{models}/army_general_<name>/",),
             after=("policy",),
         ),
         Step(
             name="health report",
-            title="health report",
             command="no command yet",
-            reads=(f"{models}/<name>.pt", f"{models}/army_general_<name>/"),
+            reads={"models": (f"{models}/<name>.pt", f"{models}/army_general_<name>/")},
             writes=(),
             after=("builders' trainings", "army trainings"),
         ),
@@ -206,14 +124,13 @@ def chain(outputs: dict[str, Path], *, sample: Path, states: Path, inputs: Path)
             title="exports and test vectors",
             command="reason8 policy export, policy vectors --model; tools.export_army_general; "
             "reason8 bot export-reactions, export-factory-counts, export-next-order",
-            reads=(
-                f"{models}/<name>.pt",
-                tables["policy samples"],
-                f"{models}/army_general_<name>/",
-                tables["decisions"],
-                "reactions/idle.parquet",
-                "datasets/openings_v2",
-            ),
+            reads={
+                "models": (f"{models}/<name>.pt", f"{models}/army_general_<name>/"),
+                "samples": (tables["policy samples"],),
+                "decisions": (tables["decisions"],),
+                "reactions": ("reactions/idle.parquet",),
+                "openings": ("datasets/openings_v2",),
+            },
             writes=(
                 f"{models}/<name>.r8onnx",
                 f"{models}/<name>.vectors.json",
@@ -225,9 +142,11 @@ def chain(outputs: dict[str, Path], *, sample: Path, states: Path, inputs: Path)
         ),
         Step(
             name="bot build",
-            title="bot build",
             command="reason8 bot build",
-            reads=(f"{models}/<name>.r8onnx", "ai/Reason8", "ai/native", "bar"),
+            reads={
+                "model": (f"{models}/<name>.r8onnx",),
+                "bot": ("ai/Reason8", "ai/native", "bar"),
+            },
             writes=("<engine copy>/AI/Skirmish/Reason8/",),
             after=("exports",),
         ),
